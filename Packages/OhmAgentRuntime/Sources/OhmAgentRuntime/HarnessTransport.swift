@@ -500,11 +500,34 @@ public enum SubprocessLifecycle {
             "\(path)|\(st.st_mtimespec.tv_sec).\(st.st_mtimespec.tv_nsec)|\(st.st_ctimespec.tv_sec).\(st.st_ctimespec.tv_nsec)|\(st.st_size)"
     }
 
-    /// Drains and closes a pipe on a background thread using non-blocking `poll()`, keeping only the first `cap` bytes.
+    /// Drains and closes a pipe on a background thread using non-blocking `poll()`.
+    /// Without `headBytes`, keeps the first `cap` bytes; with `0 < headBytes < cap`, keeps a head + tail window.
     final class CappedOutput: Sendable {
-        private let state = Mutex<(data: Data, truncated: Bool, stop: Bool)>((Data(), false, false))
+        private struct State {
+            var head = Data()
+            var tail: [UInt8] = []
+            var tailWrite = 0
+            var dropped = 0
+            var truncated = false
+            var stop = false
+        }
 
-        init(fd: Int32, cap: Int, group: DispatchGroup) {
+        private let headCap: Int
+        private let tailCap: Int
+        private let useHeadTail: Bool
+        private let state = Mutex(State())
+
+        init(fd: Int32, cap: Int, headBytes: Int? = nil, group: DispatchGroup) {
+            let safeCap = max(0, cap)
+            if let headBytes, headBytes > 0, headBytes < safeCap {
+                headCap = headBytes
+                tailCap = safeCap - headBytes
+                useHeadTail = true
+            } else {
+                headCap = safeCap
+                tailCap = 0
+                useHeadTail = false
+            }
             _ = SubprocessLifecycle.setNonBlocking(fd: fd)
             group.enter()
             DispatchQueue.global(qos: .userInitiated).async { [self] in
@@ -514,9 +537,7 @@ public enum SubprocessLifecycle {
                     let count = Darwin.read(fd, &buffer, buffer.count)
                     if count > 0 {
                         state.withLock { output in
-                            let room = max(cap - output.data.count, 0)
-                            output.data.append(contentsOf: buffer[0..<min(count, room)])
-                            if count > room { output.truncated = true }
+                            append(buffer[0..<count], to: &output)
                         }
                     } else if count == 0 {
                         break
@@ -535,9 +556,65 @@ public enum SubprocessLifecycle {
             }
         }
 
+        private func append(_ bytes: ArraySlice<UInt8>, to output: inout State) {
+            let room = max(headCap - output.head.count, 0)
+            let taken = min(bytes.count, room)
+            if taken > 0 {
+                let end = bytes.index(bytes.startIndex, offsetBy: taken)
+                output.head.append(contentsOf: bytes[bytes.startIndex..<end])
+            }
+            guard taken < bytes.count else { return }
+            let overflow = bytes[bytes.index(bytes.startIndex, offsetBy: taken)...]
+            guard useHeadTail, tailCap > 0 else {
+                output.truncated = true
+                return
+            }
+            var rest = overflow
+            if output.tail.count < tailCap {
+                let fill = min(tailCap - output.tail.count, rest.count)
+                let end = rest.index(rest.startIndex, offsetBy: fill)
+                output.tail.append(contentsOf: rest[rest.startIndex..<end])
+                rest = rest[end...]
+            }
+            guard !rest.isEmpty else { return }
+            output.truncated = true
+            output.dropped += rest.count
+            if rest.count >= tailCap {
+                let start = rest.index(rest.endIndex, offsetBy: -tailCap)
+                output.tail.replaceSubrange(0..<tailCap, with: rest[start..<rest.endIndex])
+                output.tailWrite = 0
+                return
+            }
+            let firstCount = min(tailCap - output.tailWrite, rest.count)
+            let mid = rest.index(rest.startIndex, offsetBy: firstCount)
+            output.tail.replaceSubrange(output.tailWrite..<(output.tailWrite + firstCount), with: rest[..<mid])
+            let secondCount = rest.count - firstCount
+            if secondCount > 0 {
+                output.tail.replaceSubrange(0..<secondCount, with: rest[mid...])
+            }
+            output.tailWrite = (output.tailWrite + rest.count) % tailCap
+        }
+
         func stopReading() { state.withLock { $0.stop = true } }
-        var data: Data { state.withLock { $0.data } }
-        var text: String { state.withLock { String(decoding: $0.data, as: UTF8.self) } }
+
+        var data: Data {
+            state.withLock { output in
+                guard useHeadTail else { return output.head }
+                if !output.truncated {
+                    if output.tail.isEmpty { return output.head }
+                    var combined = output.head
+                    combined.append(contentsOf: output.tail)
+                    return combined
+                }
+                var combined = output.head
+                combined.append(contentsOf: "\n...[truncated \(output.dropped) bytes]...\n".utf8)
+                combined.append(contentsOf: output.tail[output.tailWrite..<output.tail.count])
+                combined.append(contentsOf: output.tail[0..<output.tailWrite])
+                return combined
+            }
+        }
+
+        var text: String { String(decoding: data, as: UTF8.self) }
         var truncated: Bool { state.withLock { $0.truncated } }
     }
 
@@ -570,7 +647,8 @@ public enum SubprocessLifecycle {
         environment: [String: String]? = nil,
         stdinData: Data? = nil,
         timeoutSeconds: TimeInterval,
-        maxOutputBytes: Int = 64 * 1024
+        maxOutputBytes: Int = 64 * 1024,
+        headBytes: Int? = nil
     ) async -> CapturedResult {
         if Task.isCancelled { return .failure(cancelled: true) }
         let pidBox = LivePIDBox()
@@ -596,8 +674,10 @@ public enum SubprocessLifecycle {
                     }
                     pidBox.set(child.pid)
                     let readers = DispatchGroup()
-                    let stdout = CappedOutput(fd: child.stdout, cap: maxOutputBytes, group: readers)
-                    let stderr = CappedOutput(fd: stderrFD, cap: maxOutputBytes, group: readers)
+                    let stdout = CappedOutput(
+                        fd: child.stdout, cap: maxOutputBytes, headBytes: headBytes, group: readers)
+                    let stderr = CappedOutput(
+                        fd: stderrFD, cap: maxOutputBytes, headBytes: headBytes, group: readers)
                     if let stdinFD = child.stdin {
                         let payload = stdinData ?? Data()
                         DispatchQueue.global(qos: .utility).async {
@@ -943,8 +1023,13 @@ public enum HarnessToolKind: String, Sendable, Codable, Equatable, Hashable {
     case other
 
     private static let ohmToolPrefixes = ["mcp__ohm__", "ohm/", "ohm__"]
-    private static let knownOhmFamilies = ["browser_", "vault_", "memory_", "workspace_", "thread_", "orchestrator_"]
-    private static let exactOhmToolNames: Set<String> = ["computer", "delegate_task", "task_status", "task_cancel"]
+    private static let knownOhmFamilies = [
+        "browser_", "vault_", "memory_", "workspace_", "thread_", "orchestrator_", "device_", "activity_",
+    ]
+    private static let exactOhmToolNames: Set<String> = [
+        "computer", "delegate_task", "task_status", "task_cancel", "watch_job", "watch_pull_request",
+        "schedule_task", "request_secret", "worktree_handoff", "tool_search", "tool_call",
+    ]
     private static let shellNames: Set<String> = ["sh", "bash", "zsh", "fish", "dash", "ksh"]
     private static let agentRuntimePathFragments = [
         "/ohm/ask/providers/", "/antigravity-acp/", "/providers/antigravity/", "/.gemini/antigravity/",

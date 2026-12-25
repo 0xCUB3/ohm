@@ -422,7 +422,10 @@ struct OhmWorkspaceServiceTests {
         }
         let read = await call(dispatcher, "workspace_read", ["path": "big.txt"])
         #expect(read.json["truncated"] as? Bool == true)
-        #expect((read.json["content"] as? String)?.utf8.count == OhmWorkspaceService.maxReadBytes)
+        #expect((read.json["content"] as? String)?.utf8.count == OhmWorkspaceService.maxDefaultReadBytes)
+        let ranged = await call(dispatcher, "workspace_read", ["path": "big.txt", "startLine": 1, "endLine": 1])
+        #expect(ranged.json["truncated"] as? Bool == true)
+        #expect((ranged.json["content"] as? String)?.utf8.count == OhmWorkspaceService.maxReadBytes)
         let fingerprint = try #require(await dispatcher.workspaceService.fileSnapshots[root + "/big.txt"])
         #expect(fingerprint.truncated && fingerprint.version.size == Int64(big.utf8.count))
         #expect(fingerprint.sha256 == read.json["sha256"] as? String)

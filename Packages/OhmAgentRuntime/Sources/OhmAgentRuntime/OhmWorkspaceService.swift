@@ -218,6 +218,20 @@ public struct WorkspaceReadResult: Sendable, Equatable, Codable {
     public let sha256: String
     public let lineCount: Int
     public let truncated: Bool
+    public let nextStartLine: Int?
+
+    public init(
+        path: String, relativePath: String, content: String, sha256: String, lineCount: Int, truncated: Bool,
+        nextStartLine: Int? = nil
+    ) {
+        self.path = path
+        self.relativePath = relativePath
+        self.content = content
+        self.sha256 = sha256
+        self.lineCount = lineCount
+        self.truncated = truncated
+        self.nextStartLine = nextStartLine
+    }
 }
 
 public struct WorkspaceWriteResult: Sendable, Equatable, Codable {
@@ -246,7 +260,10 @@ public actor OhmWorkspaceService {
 
     public static let projectsRootDefaultsKey = "ohm.workspace.projectsRoot"
     public static let maxReadBytes = 512 * 1024
-    public static let maxRunOutputBytes = 64 * 1024
+    public static let maxDefaultReadLines = 500
+    public static let maxDefaultReadBytes = 48 * 1024
+    public static let maxRunOutputBytes = 24 * 1024
+    static let runOutputHeadBytes = 8 * 1024
     public static let defaultRunTimeout: Double = 30
     public static let maxRunTimeout: Double = 3_600
     static let sandboxExecutable = "/usr/bin/sandbox-exec"
@@ -505,14 +522,52 @@ public actor OhmWorkspaceService {
         fileSnapshots[absolute] = fingerprint
         var content = String(decoding: bytes.prefix(Self.maxReadBytes), as: UTF8.self)
         let lines = content.split(separator: "\n", omittingEmptySubsequences: false)
+        var truncated = fingerprint.truncated
+        var nextStartLine: Int?
         if startLine != nil || endLine != nil {
             let first = max(1, startLine ?? 1) - 1
             let last = min(endLine ?? lines.count, lines.count)
             content = first < last ? lines[first..<last].joined(separator: "\n") : ""
+        } else {
+            let hasMoreLines = lines.count > Self.maxDefaultReadLines
+            let joined = hasMoreLines ? lines[..<Self.maxDefaultReadLines].joined(separator: "\n") : content
+            if joined.utf8.count > Self.maxDefaultReadBytes {
+                let capped = Self.truncateUTF8(
+                    joined, maxBytes: Self.maxDefaultReadBytes, totalLines: lines.count)
+                content = capped.content
+                truncated = true
+                nextStartLine = capped.nextStartLine
+            } else if hasMoreLines {
+                content = joined
+                truncated = true
+                nextStartLine = Self.maxDefaultReadLines + 1
+            }
         }
         return WorkspaceReadResult(
             path: absolute, relativePath: components.joined(separator: "/"), content: content,
-            sha256: fingerprint.sha256, lineCount: lines.count, truncated: fingerprint.truncated)
+            sha256: fingerprint.sha256, lineCount: lines.count, truncated: truncated, nextStartLine: nextStartLine)
+    }
+
+    private static func truncateUTF8(
+        _ text: String, maxBytes: Int, totalLines: Int
+    ) -> (content: String, nextStartLine: Int?) {
+        let utf8 = text.utf8
+        guard utf8.count > maxBytes else { return (text, nil) }
+        let rawEnd = utf8.index(utf8.startIndex, offsetBy: maxBytes)
+        if let lastNewline = utf8[..<rawEnd].lastIndex(of: 0x0A) {
+            let slice = text[..<lastNewline]
+            let keptLines = slice.split(separator: "\n", omittingEmptySubsequences: false).count
+            return (String(slice), keptLines + 1)
+        }
+        var safeEnd = rawEnd
+        let scalars = text.unicodeScalars
+        while safeEnd > utf8.startIndex && safeEnd.samePosition(in: scalars) == nil {
+            safeEnd = utf8.index(before: safeEnd)
+        }
+        guard let scalarEnd = safeEnd.samePosition(in: scalars) else {
+            return ("", totalLines > 1 ? 2 : nil)
+        }
+        return (String(scalars[..<scalarEnd]), totalLines > 1 ? 2 : nil)
     }
 
     // MARK: - Write
@@ -1231,13 +1286,15 @@ public actor OhmWorkspaceService {
         let scratch = canonicalPath(scratchURL.path) ?? scratchURL.path
         let profile = try seatbeltProfile(workspace: directory, temporary: scratch, home: home)
         guard !Task.isCancelled else { throw WorkspaceError.cancelled }
+        let headBytes = outputCap >= 3 ? min(Self.runOutputHeadBytes, outputCap / 3) : nil
         let res = await SubprocessLifecycle.runCaptured(
             executable: sandboxExecutable,
             arguments: ["-p", profile, "/bin/sh", "-c", command],
             cwd: URL(fileURLWithPath: directory, isDirectory: true),
             environment: sandboxEnvironment(workspace: directory, temporary: scratch),
             timeoutSeconds: timeout,
-            maxOutputBytes: outputCap)
+            maxOutputBytes: outputCap,
+            headBytes: headBytes)
         guard res.spawnError == nil else { throw WorkspaceError.io("Could not start the command") }
         guard !res.cancelled, !Task.isCancelled else { throw WorkspaceError.cancelled }
         return WorkspaceRunResult(

@@ -60,26 +60,92 @@ public enum BrowserFetchService {
         public let error: String?
     }
 
-    private final class FetchRedirectGuard: NSObject, URLSessionTaskDelegate, @unchecked Sendable {
+    private struct BoundedFetchResult: Sendable {
+        let response: URLResponse?
+        let data: Data
+        let truncated: Bool
+        let blocked: Bool
+        let sawRedirect: Bool
+        let statusRejected: Bool
+    }
+
+    private final class FetchRedirectGuard: NSObject, URLSessionDataDelegate, @unchecked Sendable {
         private typealias MetricsWaiter = (id: UUID, continuation: CheckedContinuation<Bool, Never>)
+        private struct BodyState {
+            var response: URLResponse?
+            var data = Data()
+            var limit: Int
+            let maxLimit: Int
+            let textLimit: Int?
+            var canUpgradeToBinary: Bool
+            var truncated = false
+            var blocked = false
+            var sawRedirect = false
+            var statusRejected = false
+            var callerCancelled = false
+            var finished = false
+            var continuation: CheckedContinuation<Result<BoundedFetchResult, Error>, Never>?
+        }
+
         let initialURL: URL
+        let rawURL: String
         let allowedOrigins: Set<String>?
-        private let blocked = Mutex(false)
+        let validateTargets: Bool
+        let acceptStatus: (@Sendable (Int) -> Bool)?
+        private let bodyState: Mutex<BodyState>
         private let metricsState = Mutex<(validated: Bool, completed: Bool, waiters: [MetricsWaiter])>(
             (false, false, []))
 
-        var wasBlocked: Bool { blocked.withLock { $0 } }
+        var wasBlocked: Bool { bodyState.withLock { $0.blocked } }
 
-        init(initialURL: URL, allowedOrigins: Set<String>? = nil) {
+        init(
+            initialURL: URL, rawURL: String? = nil, allowedOrigins: Set<String>? = nil,
+            maxLimit: Int, textLimit: Int? = nil, validateTargets: Bool = true,
+            acceptStatus: (@Sendable (Int) -> Bool)? = nil
+        ) {
             self.initialURL = initialURL
+            self.rawURL = rawURL ?? initialURL.absoluteString
             self.allowedOrigins = allowedOrigins
-            if !BrowserFetchService.isOriginAllowed(initialURL, allowedOrigins: allowedOrigins) {
-                blocked.withLock { $0 = true }
+            self.validateTargets = validateTargets
+            self.acceptStatus = acceptStatus
+            let initiallyBlocked =
+                validateTargets && !BrowserFetchService.isOriginAllowed(initialURL, allowedOrigins: allowedOrigins)
+            bodyState = Mutex(
+                BodyState(
+                    limit: textLimit ?? maxLimit,
+                    maxLimit: maxLimit,
+                    textLimit: textLimit,
+                    canUpgradeToBinary: textLimit != nil,
+                    blocked: initiallyBlocked))
+        }
+
+        func fetch(request: URLRequest, session: URLSession) async throws -> BoundedFetchResult {
+            let task = session.dataTask(with: request)
+            task.delegate = self
+            let result = await withTaskCancellationHandler {
+                await withCheckedContinuation { continuation in
+                    let immediate = bodyState.withLock { state -> Result<BoundedFetchResult, Error>? in
+                        if state.finished { return .success(Self.snapshot(state)) }
+                        if state.callerCancelled && !state.blocked { return .failure(CancellationError()) }
+                        state.continuation = continuation
+                        return nil
+                    }
+                    if let immediate {
+                        continuation.resume(returning: immediate)
+                    } else {
+                        task.resume()
+                    }
+                }
+            } onCancel: {
+                bodyState.withLock { $0.callerCancelled = true }
+                task.cancel()
             }
+            return try result.get()
         }
 
         func waitForMetrics(timeoutMilliseconds: Int = 1_000) async -> Bool {
-            await withCheckedContinuation { continuation in
+            guard validateTargets else { return true }
+            return await withCheckedContinuation { continuation in
                 let waiterID = UUID()
                 let immediate = metricsState.withLock { state -> Bool? in
                     if state.validated { return true }
@@ -96,6 +162,77 @@ public enum BrowserFetchService {
                     self?.expireWaiter(id: waiterID)
                 }
             }
+        }
+
+        private static func snapshot(_ state: BodyState) -> BoundedFetchResult {
+            BoundedFetchResult(
+                response: state.response, data: state.data, truncated: state.truncated, blocked: state.blocked,
+                sawRedirect: state.sawRedirect, statusRejected: state.statusRejected)
+        }
+
+        private typealias BodyContinuation = CheckedContinuation<Result<BoundedFetchResult, Error>, Never>
+
+        private func resolveBody(error: Error?) {
+            let pending = bodyState.withLock { state -> (BodyContinuation?, Result<BoundedFetchResult, Error>)? in
+                guard !state.finished else { return nil }
+                state.finished = true
+                let continuation = state.continuation
+                state.continuation = nil
+                if state.blocked || state.truncated || state.statusRejected {
+                    return (continuation, .success(Self.snapshot(state)))
+                }
+                if state.callerCancelled {
+                    return (continuation, .failure(CancellationError()))
+                }
+                if let error {
+                    return (continuation, .failure(error))
+                }
+                return (continuation, .success(Self.snapshot(state)))
+            }
+            pending?.0?.resume(returning: pending!.1)
+        }
+
+        private func configureLimit(for response: URLResponse, finalURL: URL) {
+            let http = response as? HTTPURLResponse
+            let contentType = (http?.value(forHTTPHeaderField: "Content-Type") ?? "").lowercased()
+            let status = http?.statusCode ?? 200
+            let lowerRaw = rawURL.lowercased()
+            let paths = [initialURL.path, finalURL.path]
+            let isBinaryHeaderOrPath =
+                contentType.contains("application/pdf") || lowerRaw.hasSuffix(".pdf")
+                || paths.contains { $0.lowercased().hasSuffix(".pdf") }
+                || contentType.contains("application/zip") || contentType.contains("application/x-zip")
+                || paths.contains { $0.lowercased().hasSuffix(".zip") }
+            bodyState.withLock { state in
+                state.response = response
+                if let textLimit = state.textLimit {
+                    if status < 400 && isBinaryHeaderOrPath {
+                        state.limit = state.maxLimit
+                        state.canUpgradeToBinary = false
+                    } else {
+                        state.limit = min(textLimit, state.maxLimit)
+                        state.canUpgradeToBinary = status < 400
+                    }
+                } else {
+                    state.limit = state.maxLimit
+                    state.canUpgradeToBinary = false
+                }
+                if response.expectedContentLength > 0 {
+                    let initialReserve = min(Int(response.expectedContentLength), min(state.limit, 1 * 1024 * 1024))
+                    if initialReserve > 0 { state.data.reserveCapacity(initialReserve) }
+                }
+            }
+        }
+
+        private func hasBinaryMagic(existing: Data, incoming: Data) -> Bool {
+            var prefix = [UInt8]()
+            prefix.reserveCapacity(5)
+            for byte in existing.prefix(5) { prefix.append(byte) }
+            if prefix.count < 5 {
+                for byte in incoming.prefix(5 - prefix.count) { prefix.append(byte) }
+            }
+            if prefix.starts(with: BrowserFetchService.pdfMagic) { return true }
+            return prefix.starts(with: [0x50, 0x4B, 0x03, 0x04]) || prefix.starts(with: [0x50, 0x4B, 0x05, 0x06])
         }
 
         private func expireWaiter(id: UUID) {
@@ -120,10 +257,13 @@ public enum BrowserFetchService {
             _ session: URLSession, task: URLSessionTask, willPerformHTTPRedirection response: HTTPURLResponse,
             newRequest request: URLRequest, completionHandler: @escaping (URLRequest?) -> Void
         ) {
-            guard FetchTargetPolicy.isResolvedTargetAllowed(initialURL: initialURL, candidateURL: request.url),
-                BrowserFetchService.isOriginAllowed(request.url, allowedOrigins: allowedOrigins)
+            bodyState.withLock { $0.sawRedirect = true }
+            guard
+                !validateTargets
+                    || (FetchTargetPolicy.isResolvedTargetAllowed(initialURL: initialURL, candidateURL: request.url)
+                        && BrowserFetchService.isOriginAllowed(request.url, allowedOrigins: allowedOrigins))
             else {
-                blocked.withLock { $0 = true }
+                bodyState.withLock { $0.blocked = true }
                 completionHandler(nil)
                 task.cancel()
                 return
@@ -131,15 +271,95 @@ public enum BrowserFetchService {
             completionHandler(request)
         }
 
+        private struct DispositionReply: @unchecked Sendable {
+            let call: (URLSession.ResponseDisposition) -> Void
+        }
+
+        private func responseDisposition(for response: URLResponse, finalURL: URL) -> URLSession.ResponseDisposition {
+            let status = (response as? HTTPURLResponse)?.statusCode ?? 200
+            if let acceptStatus, !acceptStatus(status) {
+                bodyState.withLock { state in
+                    state.response = response
+                    state.statusRejected = true
+                }
+                return .cancel
+            }
+            configureLimit(for: response, finalURL: finalURL)
+            return .allow
+        }
+
+        func urlSession(
+            _ session: URLSession, dataTask: URLSessionDataTask, didReceive response: URLResponse,
+            completionHandler: @escaping (URLSession.ResponseDisposition) -> Void
+        ) {
+            let finalURL = (response as? HTTPURLResponse)?.url ?? initialURL
+            if bodyState.withLock({ $0.blocked || $0.callerCancelled }) {
+                completionHandler(.cancel)
+                return
+            }
+            guard validateTargets else {
+                completionHandler(responseDisposition(for: response, finalURL: finalURL))
+                return
+            }
+            guard BrowserFetchService.isOriginAllowed(finalURL, allowedOrigins: allowedOrigins) else {
+                bodyState.withLock { $0.blocked = true }
+                completionHandler(.cancel)
+                return
+            }
+            let reply = DispositionReply(call: completionHandler)
+            Task { [self] in
+                let allowed = await FetchTargetPolicy.isResolvedTargetAllowedAsync(
+                    initialURL: initialURL, candidateURL: finalURL)
+                guard allowed else {
+                    bodyState.withLock { $0.blocked = true }
+                    reply.call(.cancel)
+                    return
+                }
+                guard !bodyState.withLock({ $0.blocked || $0.callerCancelled }) else {
+                    reply.call(.cancel)
+                    return
+                }
+                reply.call(responseDisposition(for: response, finalURL: finalURL))
+            }
+        }
+
+        func urlSession(_ session: URLSession, dataTask: URLSessionDataTask, didReceive data: Data) {
+            let shouldCancel = bodyState.withLock { state -> Bool in
+                if state.blocked || state.truncated || state.statusRejected || state.callerCancelled { return true }
+                if state.canUpgradeToBinary && state.data.count < 5 {
+                    if hasBinaryMagic(existing: state.data, incoming: data) {
+                        state.limit = state.maxLimit
+                        state.canUpgradeToBinary = false
+                    } else if state.data.count + data.count >= 5 {
+                        state.canUpgradeToBinary = false
+                    }
+                }
+                let remaining = state.limit - state.data.count
+                if remaining <= 0 {
+                    state.truncated = true
+                    return true
+                }
+                if data.count > remaining {
+                    state.data.append(data.prefix(remaining))
+                    state.truncated = true
+                    return true
+                }
+                state.data.append(data)
+                return false
+            }
+            if shouldCancel { dataTask.cancel() }
+        }
+
         func urlSession(
             _ session: URLSession, task: URLSessionTask, didFinishCollecting metrics: URLSessionTaskMetrics
         ) {
             defer { finishMetrics(validated: true) }
+            guard validateTargets else { return }
             for tx in metrics.transactionMetrics where tx.resourceFetchType == .networkLoad && !tx.isProxyConnection {
                 guard let addr = tx.remoteAddress, !addr.isEmpty,
                     FetchTargetPolicy.isAllowedResolvedIPAddress(addr, initialURL: initialURL)
                 else {
-                    blocked.withLock { $0 = true }
+                    bodyState.withLock { $0.blocked = true }
                     task.cancel()
                     return
                 }
@@ -148,6 +368,7 @@ public enum BrowserFetchService {
 
         func urlSession(_ session: URLSession, task: URLSessionTask, didCompleteWithError error: Error?) {
             finishMetrics(validated: false)
+            resolveBody(error: error)
         }
     }
 
@@ -155,6 +376,7 @@ public enum BrowserFetchService {
 
     public static let maxBatchConcurrency = 4
     public static let maxResponseBodyBytes = 512 * 1024 * 1024
+    public static let maxTextResponseBodyBytes = 8 * 1024 * 1024
     private static let maxStructuredTables = 12
     private static let maxStructuredRows = 60
     private static let maxStructuredColumns = 12
@@ -331,10 +553,12 @@ public enum BrowserFetchService {
         req.httpMethod = "GET"
         req.timeoutInterval = 12
 
-        let redirectGuard = FetchRedirectGuard(initialURL: url, allowedOrigins: origins)
+        let redirectGuard = FetchRedirectGuard(
+            initialURL: url, rawURL: rawURL, allowedOrigins: origins, maxLimit: maxResponseBodyBytes,
+            textLimit: maxTextResponseBodyBytes)
         do {
-            let (bytes, response) = try await sharedSession.bytes(for: req, delegate: redirectGuard)
-            let http = response as? HTTPURLResponse
+            let fetched = try await redirectGuard.fetch(request: req, session: sharedSession)
+            let http = fetched.response as? HTTPURLResponse
             let status = http?.statusCode ?? 200
             let finalURL = http?.url ?? url
             let final = finalURL.absoluteString
@@ -349,16 +573,16 @@ public enum BrowserFetchService {
                     links: links, truncated: truncated, error: error, needsBrowserFallback: fallback, nextOffset: next)
             }
             let blockMsg =
-                finalURL == url ? "Blocked private or disallowed host" : "Blocked redirect to disallowed host"
-            if redirectGuard.wasBlocked { return reply(status: 0, contentType: "", error: blockMsg) }
+                fetched.sawRedirect || finalURL != url
+                ? "Blocked redirect to disallowed host" : "Blocked private or disallowed host"
+            if fetched.blocked || redirectGuard.wasBlocked { return reply(status: 0, contentType: "", error: blockMsg) }
             guard isOriginAllowed(finalURL, allowedOrigins: origins),
                 await FetchTargetPolicy.isResolvedTargetAllowedAsync(initialURL: url, candidateURL: finalURL)
-            else { return reply(error: "Blocked redirect to disallowed host") }
+            else { return reply(status: 0, contentType: "", error: blockMsg) }
 
             let grepTerms = parseGrepTerms(grep)
-            let (data, bodyTruncated) = try await readBoundedBody(
-                from: bytes, expectedLength: response.expectedContentLength, limit: maxResponseBodyBytes,
-                shouldStop: { redirectGuard.wasBlocked })
+            let data = fetched.data
+            let bodyTruncated = fetched.truncated
             let metricsValidated = await redirectGuard.waitForMetrics()
             if redirectGuard.wasBlocked || !metricsValidated {
                 return reply(status: 0, contentType: "", error: blockMsg)
@@ -416,32 +640,6 @@ public enum BrowserFetchService {
                 rawURL, error: error.localizedDescription,
                 needsBrowserFallback: (error as? URLError).map { tlsFailures.contains($0.code) } == true ? true : nil)
         }
-    }
-
-    private static func readBoundedBody(
-        from bytes: URLSession.AsyncBytes, expectedLength: Int64, limit: Int, shouldStop: () -> Bool = { false }
-    ) async throws -> (data: Data, truncated: Bool) {
-        let chunkSize = min(16_384, max(1, limit))
-        var data = Data()
-        if expectedLength > 0 { data.reserveCapacity(min(Int(expectedLength), limit)) }
-        var chunk: [UInt8] = []
-        chunk.reserveCapacity(chunkSize)
-        var truncated = false
-        for try await byte in bytes {
-            if shouldStop() { break }
-            if data.count + chunk.count >= limit {
-                truncated = true
-                break
-            }
-            chunk.append(byte)
-            if chunk.count == chunkSize {
-                data.append(contentsOf: chunk)
-                chunk.removeAll(keepingCapacity: true)
-            }
-        }
-        if !chunk.isEmpty { data.append(contentsOf: chunk) }
-        if truncated || shouldStop() { bytes.task.cancel() }
-        return (data, truncated)
     }
 
     private static func isOriginAllowed(_ url: URL?, allowedOrigins: Set<String>?) -> Bool {
@@ -1314,14 +1512,14 @@ public enum BrowserFetchService {
         req.httpBody = Data((comps.percentEncodedQuery ?? "").utf8)
 
         do {
-            let (bytes, response) = try await sharedSession.bytes(for: req)
-            let status = (response as? HTTPURLResponse)?.statusCode ?? 200
-            guard status == 200 else {
-                bytes.task.cancel()
+            let collector = FetchRedirectGuard(
+                initialURL: endpoint, maxLimit: 250_000, validateTargets: false, acceptStatus: { $0 == 200 })
+            let body = try await collector.fetch(request: req, session: sharedSession)
+            let status = (body.response as? HTTPURLResponse)?.statusCode ?? 200
+            guard !body.statusRejected, status == 200 else {
                 return SearchResponse(query: trimmed, hits: [], fetched: nil, error: "Search HTTP \(status)")
             }
-            let (data, _) = try await readBoundedBody(
-                from: bytes, expectedLength: response.expectedContentLength, limit: 250_000)
+            let data = body.data
             let hits = parseDDGLite(html: String(decoding: data, as: UTF8.self), limit: max(1, limit))
             let fetchCount = max(0, min(fetchTop, min(4, hits.count)))
             let fetched =
