@@ -268,10 +268,9 @@ final class MobileBrowserPage: NSObject, BrowserMediaSessionCommandEndpoint {
     var webKitEnginePage: WebKitEnginePage? { webKitPage }
     var contentRules: BrowserPageContentRuleSession? { contentRuleSession }
 
-    func routeModifiedLink(_ request: URLRequest, selecting: Bool) {
+    func routeModifiedLink(_ request: URLRequest, in spaceID: UUID, selecting: Bool) {
         guard let url = request.url, let host,
-            let registration = host.browser.openModifiedLink(
-                url, in: linkNavigationContext?.spaceID ?? spaceID, selecting: selecting)
+            let registration = host.browser.openModifiedLink(url, in: spaceID, selecting: selecting)
         else { return }
         host.loadOpenedLink(registration, request: request, selecting: selecting, opener: corePage.id)
     }

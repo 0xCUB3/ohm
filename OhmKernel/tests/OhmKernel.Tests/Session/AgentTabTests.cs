@@ -97,7 +97,7 @@ public sealed partial class BrowserContractsTests {
     }
 
     [Fact]
-    public void ClosingAnAgentsTabsSparesWhatThePersonTookAndWhatAWindowShows() {
+    public void ClosingAgentTabsSparesWhatThePersonTookAndWhatAWindowShows() {
         var (app, _, workspace, window, space, mine, agent, agents, other) = AgentTabs();
         using (app) {
             var kept = Guid.NewGuid();
@@ -111,14 +111,35 @@ public sealed partial class BrowserContractsTests {
             var state = AgentSpace(app, workspace, space);
             var ids = state.Tabs.Select(tab => tab.Id).ToArray();
             Assert.DoesNotContain(agents[0], ids);
-            Assert.All([mine, kept, agents[1]], id => Assert.Equal(TabPlacement.Current, state.Tabs.Single(tab => tab.Id == id).Placement));
+            Assert.All([mine, kept], id => Assert.Equal(TabPlacement.Current, state.Tabs.Single(tab => tab.Id == id).Placement));
             Assert.All(state.Tabs.Where(tab => tab.Placement.IsPersons), tab => Assert.Null(tab.AgentId));
+            var watched = state.Tabs.Single(tab => tab.Id == agents[1]);
+            Assert.Equal((TabPlacement.Agent, agent), (watched.Placement, watched.AgentId));
             Assert.Equal(TabPlacement.Agent, state.Tabs.Single(tab => tab.Id == other).Placement);
             Assert.Equal(agents[1], Shown(app, workspace, window, space));
             Assert.Equal(archived, state.ArchivedTabs.Count);
 
             // No one but an agent puts a tab among the agents'.
             Assert.Throws<Rejected>(() => app.Send(new MoveTab(workspace, space, mine, TabPlacement.Agent, null, null, LeavesSplit: false)));
+        }
+    }
+
+    [Fact]
+    public void ClosingAgentTabsKeepsTheAgentTabRememberedInAnotherSpace() {
+        var (app, _, workspace, window, space, _, agent, agents, _) = AgentTabs();
+        using (app) {
+            Guid away = Guid.NewGuid(), remembered = Guid.NewGuid();
+            app.Send(new CreateSpace(workspace, window, away));
+            app.Send(new OpenAgentTab(workspace, away, remembered, agent, "https://remembered.example/"));
+            app.Send(new ShowTab(window, away, remembered));
+            app.Send(new ShowSpace(window, space));
+
+            app.Send(new CloseAgentTabs(workspace, window, agent, KeepsShown: true));
+
+            Assert.DoesNotContain(AgentSpace(app, workspace, space).Tabs, tab => agents.Contains(tab.Id));
+            Assert.Equal(remembered, Shown(app, workspace, window, away));
+            var tab = AgentSpace(app, workspace, away).Tabs.Single(candidate => candidate.Id == remembered);
+            Assert.Equal((TabPlacement.Agent, agent), (tab.Placement, tab.AgentId));
         }
     }
 }

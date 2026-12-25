@@ -94,7 +94,11 @@ extension BrowserPlatformPage {
         }
         if let engineNavigation { corePage.discardStagedLink(engineNavigation) }
         if decision.opensTab {
-            routeModifiedLink(navigationAction.request, selecting: decision.selectsTab)
+            let opener = linkNavigationContext
+            BrowserStore.$modifiedLinkOpenerID.withValue(opener?.tabID) {
+                routeModifiedLink(
+                    navigationAction.request, in: opener?.spaceID ?? spaceID, selecting: decision.selectsTab)
+            }
             decisionHandler(.cancel)
             return
         }

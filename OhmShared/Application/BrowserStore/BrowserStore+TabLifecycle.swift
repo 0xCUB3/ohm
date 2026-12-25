@@ -1,8 +1,14 @@
 import Foundation
 
-// MARK: - Opening
-
 extension BrowserStore {
+    // MARK: - Static Variables
+
+    /// The source tab for the duration of WebKit's synchronous link-opening callbacks.
+    /// A background page can open a link while the window shows a different tab.
+    @TaskLocal static var modifiedLinkOpenerID: UUID?
+
+    // MARK: - Actions - Opening
+
     /// Opens the new tab the person asked for: a Start Page where the app's
     /// preferences put a new tab.
     @discardableResult
@@ -98,10 +104,21 @@ extension BrowserStore {
     /// Opens `url` in a new tab of Space `spaceID` for a modified link,
     /// selected when `selecting`, and answers the tab with its Space.
     func openModifiedLink(_ url: URL, in spaceID: UUID, selecting: Bool) -> BrowserModifiedLinkRegistration? {
-        guard let tabID = openNewTab(url: url, in: spaceID, selecting: selecting, placesAsNewTab: true),
-            let space = spaceModel(spaceID),
-            let tab = space.shownTab(tabID)
-        else { return nil }
+        guard !isDeleting(spaceID), let space = spaceModel(spaceID) else { return nil }
+        let tabID: UUID
+        if let opener = Self.modifiedLinkOpenerID.flatMap(space.shownTab), opener.placement == .agent {
+            guard let agentID = opener.agentID, let id = openAgentTab(url, for: agentID, in: spaceID) else {
+                return nil
+            }
+            if selecting { activateSessionTab(id, in: spaceID) }
+            tabID = id
+        } else {
+            guard let id = openNewTab(url: url, in: spaceID, selecting: selecting, placesAsNewTab: true) else {
+                return nil
+            }
+            tabID = id
+        }
+        guard let tab = space.shownTab(tabID) else { return nil }
         return BrowserModifiedLinkRegistration(tab: tab, space: space)
     }
 

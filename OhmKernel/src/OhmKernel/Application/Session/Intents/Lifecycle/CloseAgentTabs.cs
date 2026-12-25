@@ -5,10 +5,8 @@ namespace OhmKernel.Contracts;
 
 /// Closes every tab the agent `AgentId` opened, in every Space, for good: none
 /// is archived. A tab the person made theirs is no longer among them. With
-/// `KeepsShown`, as when a chat ends on its own, a tab some window shows
-/// becomes the person's instead, so nothing goes from under their eyes;
-/// without it, the window that asked shows the tab its Space falls back to.
-/// Changes nothing when the agent has no tab.
+/// `KeepsShown`, a tab a window shows or remembers in another Space stays
+/// open and belongs to the same agent until the person keeps it.
 public sealed record CloseAgentTabs(Guid WorkspaceId, Guid WindowId, Guid AgentId, bool KeepsShown) : SessionIntent(WorkspaceId) {
     #region Actions - Routing
 
@@ -23,11 +21,10 @@ public sealed record CloseAgentTabs(Guid WorkspaceId, Guid WindowId, Guid AgentI
     internal override SessionEdit? Edit(NativeSessionAuthority workspace, SessionTurn turn) {
         var followUp = new WindowFollowUp(workspace.IssuingWindow(WindowId));
         var replaced = new List<SpaceState>();
-        foreach (var space in turn.Basis.Spaces.Where(space => space.Tabs.Any(IsAgents))) {
-            var edited = BrowserTabCollection.Restore(space);
+        foreach (var space in turn.Basis.Spaces) {
             var closing = Closing(space, workspace).ToArray();
-            foreach (var kept in space.Tabs.Where(IsAgents).Where(tab => !closing.Contains(tab.Id)))
-                edited.MoveTab(kept.Id, TabPlacement.Current, null, null, true, turn.Now);
+            if (closing.Length == 0) continue;
+            var edited = BrowserTabCollection.Restore(space);
             var shown = followUp.Window?.Tab(space.Id);
             var next = edited.DismissTabs(closing, shown, null, turn.Now, ArchiveReason.Closed,
                 ensureSelection: shown is { } id && closing.Contains(id));

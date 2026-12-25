@@ -33,7 +33,6 @@ final class OhmMacExternalAgentHost {
             self.repl = repl
             let result = try await repl.evaluate(code, context: policy)
             guard isOneCommand else { return result.reply }
-            bridge.keepOwnTabs()
             return (result.logs + [result.valueJSON]).joined(separator: "\n")
         }
 

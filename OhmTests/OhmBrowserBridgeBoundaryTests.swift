@@ -273,12 +273,49 @@ final class OhmBrowserBridgeBoundaryTests: XCTestCase {
             let third = try XCTUnwrap(model.browser.openAgentTab(page, for: chat, in: space.id))
             XCTAssertTrue(model.browser.closeAgentTabs(of: chat, keepingShown: true))
             XCTAssertNil(space.tabs.model(third))
-            XCTAssertEqual(space.tabs.model(first)?.placement, .current)
+            XCTAssertEqual(space.tabs.model(first)?.placement, .agent)
+            XCTAssertEqual(space.tabs.model(first)?.agentID, chat)
             XCTAssertEqual(space.tabs.model(second)?.placement, .current)
+            XCTAssertNil(space.tabs.model(second)?.agentID)
             XCTAssertEqual(model.browser.selectedTabID(in: space.id), first)
             let left = await bridge.listTabs(includePrivate: false).filter(\.isAgentTab)
-            XCTAssertTrue(left.isEmpty)
+            XCTAssertEqual(left.map(\.id), [first])
         }
+    }
+
+    func testModifiedLinksFollowTheOpeningTabsAgentUntilThePersonKeepsIt() async throws {
+        let app = try BrowserMacApplication()
+        let space = try XCTUnwrap(app.browser.shownSpace)
+        let mine = try Self.openTab("about:blank", in: space, of: app.browser)
+        let agent = UUID()
+        let source = try XCTUnwrap(app.browser.openAgentTab(try Self.url("about:blank"), for: agent, in: space.id))
+        let opener = try XCTUnwrap(space.tabs.model(source))
+        let page = try XCTUnwrap(app.pages.agentPage(for: opener, in: space))
+        let server = try await OhmHiddenCopyTests.Server(html: "<title>Link</title>")
+        defer { server.listener.cancel() }
+
+        func openLink(_ modifiers: NSEvent.ModifierFlags) throws -> TabStateModel {
+            let before = Set(space.tabs.models.map(\.id))
+            let click = StubPopupNavigationAction(
+                url: server.url, navigationType: .linkActivated, modifierFlags: modifiers)
+            page.decideLinkPolicy(for: click, in: page.webView) { XCTAssertEqual($0, .cancel) }
+            return try XCTUnwrap(space.tabs.models.first { !before.contains($0.id) })
+        }
+
+        let background = try openLink(.command)
+        XCTAssertEqual(background.placement, .agent)
+        XCTAssertEqual(background.agentID, agent)
+        XCTAssertEqual(app.browser.selectedTabID(in: space.id), mine)
+
+        let foreground = try openLink([.command, .shift])
+        XCTAssertEqual(foreground.placement, .agent)
+        XCTAssertEqual(foreground.agentID, agent)
+        XCTAssertEqual(app.browser.selectedTabID(in: space.id), foreground.id)
+
+        XCTAssertTrue(app.browser.keepAgentTab(source, in: space.id))
+        let personal = try openLink(.command)
+        XCTAssertTrue(personal.placement.isPersons)
+        XCTAssertNil(personal.agentID)
     }
 
     // MARK: - Actions - Locked Spaces
@@ -450,9 +487,8 @@ final class OhmBrowserBridgeBoundaryTests: XCTestCase {
         }
     }
 
-    /// Each `ohm` command is a connection of its own, so what one opens is an ordinary tab the next one finds. A script's
-    /// borrowed tab never becomes one, and an agent that stays connected keeps its tabs to itself until it hangs up,
-    /// which leaves them to the person.
+    /// One-shot commands share background tabs. A lasting connection owns its own tabs,
+    /// and disconnecting closes the unseen ones without giving the others to the person.
     func testATabOneCommandOpensIsThereForTheNextAndALastingAgentLeavesItsOwn() async throws {
         let app = try BrowserMacApplication()
         let (host, socket) = try await commandLine(of: app)
@@ -472,7 +508,8 @@ final class OhmBrowserBridgeBoundaryTests: XCTestCase {
 
         _ = try await ohm("browser_open", ["url": server.url.absoluteString, "returnSnapshot": false])
         let tab = try XCTUnwrap(opened().first)
-        XCTAssertTrue(tab.placement.isPersons)
+        let cli = try XCTUnwrap(tab.agentID)
+        XCTAssertEqual(tab.placement, .agent)
         let id = tab.id.uuidString
         let tabs = try await ohm("browser_tabs")
         XCTAssertTrue(tabs.contains(id))
@@ -484,12 +521,16 @@ final class OhmBrowserBridgeBoundaryTests: XCTestCase {
         let picture = try await ohm("browser_screenshot", ["tabID": id])
         XCTAssertTrue(picture.contains("base64"))
 
+        // Background opens reuse an existing tab at the same URL. Borrow a different page.
+        let address = server.url.absoluteString
         let read = try await ohm(
-            "browser_repl", ["code": "await withTab('\(server.url.absoluteString)', (p) => p.title())"])
+            "browser_repl", ["code": "await withTab('\(address)/borrowed', (p) => p.title())"])
         XCTAssertTrue(read.contains("Opened"), read)
         XCTAssertEqual(opened().map(\.id), [tab.id], "A script's borrowed tab goes with it")
-        _ = try await ohm("browser_repl", ["code": "(await openBackgroundTab('\(server.url.absoluteString)')).id"])
-        XCTAssertEqual(opened().map(\.placement.isPersons), [true, true], "A tab a script leaves is the person's")
+        XCTAssertEqual(tab.agentID, cli)
+        _ = try await ohm("browser_repl", ["code": "(await openBackgroundTab('\(address)/script')).id"])
+        XCTAssertEqual(opened().map(\.agentID), [cli, cli])
+        XCTAssertEqual(opened().map(\.placement), [.agent, .agent])
         _ = try await ohm("browser_close", ["tabID": id])
         XCTAssertFalse(opened().contains { $0.id == tab.id })
 
@@ -507,18 +548,31 @@ final class OhmBrowserBridgeBoundaryTests: XCTestCase {
         XCTAssertTrue(mine.contains(own.id.uuidString))
         let others = try await ohm("browser_tabs")
         XCTAssertFalse(others.contains(own.id.uuidString))
+        let owner = try XCTUnwrap(own.agentID)
+        app.browser.selectTab(own.id)
+        _ = try await rpc(
+            connection, "tools/call",
+            ["name": "browser_open", "arguments": ["url": "\(address)/unseen", "returnSnapshot": false]])
+        let unseen = try XCTUnwrap(space.tabs.models.first { $0.agentID == owner && $0.id != own.id })
         Darwin.close(connection)
-        try await waitUntil("the agent's tab to become the person's") {
-            space.tabs.model(own.id)?.placement.isPersons == true
-        }
+        try await waitUntil("the unseen tab to close") { space.tabs.model(unseen.id) == nil }
         XCTAssertEqual(Set(space.tabs.models.map(\.id)), left.union([own.id]))
+        XCTAssertEqual(space.tabs.model(own.id)?.agentID, owner)
+        XCTAssertEqual(space.tabs.model(own.id)?.placement, .agent)
+        XCTAssertTrue(app.browser.keepAgentTab(own.id, in: space.id))
+        XCTAssertEqual(space.tabs.model(own.id)?.placement, .current)
+        XCTAssertNil(space.tabs.model(own.id)?.agentID)
 
-        // It hangs up while a script runs: the tab the script left open stays, the one it borrowed goes.
+        // Disconnecting during a script closes all its unseen tabs, including the borrowed one.
         let before = Set(space.tabs.models.map(\.id))
         let busy = try XCTUnwrap(OhmMCPStdioBridge.connectUnixSocket(path: socket.path))
-        let address = server.url.absoluteString
-        let script =
-            "await openBackgroundTab('\(address)'); await withTab('\(address)', async () => { await openBackgroundTab('\(address)'); await sleep(20000) })"
+        let script = """
+            await openBackgroundTab('\(address)/first');
+            await withTab('\(address)/borrowed', async () => {
+              await openBackgroundTab('\(address)/last');
+              await sleep(20000);
+            });
+            """
         for (id, method, params) in [
             (1, "ohm_auth", ["nonce": key, "clientName": "claude-code"] as [String: Any]),
             (2, "tools/call", ["name": "browser_repl", "arguments": ["code": script]]),
@@ -532,14 +586,10 @@ final class OhmBrowserBridgeBoundaryTests: XCTestCase {
         try await waitUntil("the script's three tabs") {
             scripts().count == 3 && scripts().allSatisfy { $0.title != "" }
         }
-        try await Task.sleep(for: .milliseconds(300))
-        XCTAssertEqual(scripts().filter(\.placement.isPersons).count, 0)
-        let borrowed = scripts()[1].id
+        XCTAssertTrue(scripts().allSatisfy { $0.placement == .agent })
         Darwin.close(busy)
-        try await waitUntil("the borrowed tab to close and the others to be the person's") {
-            scripts().count == 2 && scripts().allSatisfy(\.placement.isPersons)
-        }
-        XCTAssertNil(space.tabs.model(borrowed))
+        try await waitUntil("the disconnected script's tabs to close") { scripts().isEmpty }
+        XCTAssertEqual(Set(space.tabs.models.map(\.id)), before)
     }
 
     // MARK: - Actions - Password suggestions

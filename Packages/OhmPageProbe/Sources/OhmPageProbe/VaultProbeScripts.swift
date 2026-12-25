@@ -448,7 +448,10 @@ extension ProbeScript {
             return support.supported ? ours(support, native) : await native();
             };
             const override = (name, ours) => {
-            const descriptor = Object.getOwnPropertyDescriptor(PublicKeyCredential, name);
+            // WebKit can inherit isConditionalMediationAvailable from Credential.
+            // Shadow it only on PublicKeyCredential, leaving other credential types alone.
+            const descriptor = Object.getOwnPropertyDescriptor(PublicKeyCredential, name)
+            ?? Object.getOwnPropertyDescriptor(Object.getPrototypeOf(PublicKeyCredential), name);
             const native = descriptor?.value?.bind(PublicKeyCredential);
             if (!native) return;
             const wrapped = { async [name]() { return await answers(native, ours); } }[name];

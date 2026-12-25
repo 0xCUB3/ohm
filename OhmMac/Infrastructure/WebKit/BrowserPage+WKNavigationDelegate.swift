@@ -136,8 +136,8 @@ extension BrowserPage: WKNavigationDelegate {
     }
 
     /// Opens a modified click's link in a new tab of the page's Space.
-    func routeModifiedLink(_ request: URLRequest, selecting: Bool) {
-        openModifiedLink(request, linkNavigationContext?.spaceID ?? spaceID, selecting)
+    func routeModifiedLink(_ request: URLRequest, in spaceID: UUID, selecting: Bool) {
+        openModifiedLink(request, spaceID, selecting)
     }
 
     private func peekSourcePresentation(
