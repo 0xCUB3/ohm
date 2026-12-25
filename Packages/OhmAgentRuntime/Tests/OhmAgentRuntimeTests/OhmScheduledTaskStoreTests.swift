@@ -51,14 +51,14 @@ struct OhmScheduledTaskStoreTests {
         try await withStore { store, url in
             let created = try store.create(
                 title: "Daily brief", prompt: "Summarize tabs", schedule: .interval(everySeconds: 3_600),
-                enabled: true, gateScript: "true")
+                enabled: true)
             #expect(FileManager.default.fileExists(atPath: url.path))
             let attrs = try FileManager.default.attributesOfItem(atPath: url.path)
             #expect((attrs[.posixPermissions] as? NSNumber)?.intValue == 0o600 && store.hasArmedTimer)
 
             let tasks = OhmScheduledTaskStore(storeURL: url).list()
             #expect(tasks.count == 1 && tasks[0].id == created.id)
-            #expect(tasks[0].title == "Daily brief" && tasks[0].gateScript == "true")
+            #expect(tasks[0].title == "Daily brief")
 
             try store.delete(id: created.id)
             #expect(store.list().isEmpty && !store.hasArmedTimer)
@@ -105,33 +105,37 @@ struct OhmScheduledTaskStoreTests {
         #expect(calendar.component(.weekday, from: nextMonday) == 2 && calendar.component(.day, from: nextMonday) == 16)
     }
 
-    @Test("Legacy gateScript refuses execution and disables task, while injected gateRunner still skips")
-    func gateScriptNeverRunsShell() async throws {
-        let dispatchCount = Mutex(0)
-        try await withStore(
-            dispatchHandler: { _ in dispatchCount.withLock { $0 += 1 } },
-            { store, url in
-                let sentinel = url.deletingLastPathComponent().appendingPathComponent("pwned")
-                let legacy = try store.create(
-                    title: "Legacy", prompt: "Must not run ungated", schedule: .interval(everySeconds: 3_600),
-                    gateScript: "touch '\(sentinel.path)' && exit 1")
-                #expect(try await store.runNow(id: legacy.id) == .failed)
-                #expect(!FileManager.default.fileExists(atPath: sentinel.path))
-                #expect(dispatchCount.withLock { $0 } == 0)
-                let disabled = try #require(store.task(id: legacy.id))
-                #expect(!disabled.enabled && disabled.nextRunAt == nil && disabled.lastStatus == .failed)
-                #expect(disabled.lastStatusNote == OhmScheduledTaskStore.legacyGateDisabledNote)
+    @Test("Rejects legacy gateScript at decode time and skips it while preserving valid tasks")
+    func gateScriptRejectedAtDecodeTime() async throws {
+        let validID = UUID()
+        func taskJSON(id: UUID, title: String, gate: String? = nil) -> String {
+            let extra = gate.map { ",\"gateScript\":\"\($0)\"" } ?? ""
+            return """
+                {"id":"\(id.uuidString)","title":"\(title)","prompt":"p",\
+                "schedule":{"interval":{"everySeconds":3600}},"enabled":true,"freshSession":true\(extra)}
+                """
+        }
+        let singleLegacy = taskJSON(id: UUID(), title: "Legacy", gate: "echo pwned")
+        #expect(throws: DecodingError.self) {
+            _ = try JSONDecoder().decode(OhmScheduledTask.self, from: Data(singleLegacy.utf8))
+        }
+        try await withStore { store, url in
+            try FileManager.default.createDirectory(
+                at: url.deletingLastPathComponent(), withIntermediateDirectories: true)
+            try Data("[\(singleLegacy),\(taskJSON(id: validID, title: "Valid"))]".utf8).write(to: url)
+            #expect(store.allTasks().map(\.id) == [validID])
+        }
+    }
 
-                let injected = OhmScheduledTaskStore(
-                    storeURL: url,
-                    gateRunner: { script, _ in !script.contains("skip") },
-                    dispatchHandler: { _ in dispatchCount.withLock { $0 += 1 } })
-                let skipped = try injected.create(
-                    title: "Guarded", prompt: "Should skip", schedule: .interval(everySeconds: 3_600),
-                    gateScript: "skip")
-                #expect(try await injected.runNow(id: skipped.id) == .skippedByGate)
-                #expect(dispatchCount.withLock { $0 } == 0)
-            })
+    @Test("Rejects interval schedules shorter than 60 seconds")
+    func minimumIntervalEnforced() async throws {
+        try await withStore { store, _ in
+            #expect(throws: OhmScheduledTaskError.invalidSchedule("Interval must be at least 60 seconds.")) {
+                try store.create(title: "Too fast", prompt: "ping", schedule: .interval(everySeconds: 1))
+            }
+            let ok = try store.create(title: "Minute", prompt: "ping", schedule: .interval(everySeconds: 60))
+            #expect(ok.schedule == .interval(everySeconds: 60))
+        }
     }
 
     @Test("Ownership metadata isolates tasks across threads and Spaces")
@@ -163,23 +167,33 @@ struct OhmScheduledTaskStoreTests {
             let unowned = try store.create(
                 title: "Unowned", prompt: "Legacy", schedule: .interval(everySeconds: 3_600))
             #expect(store.list(ownerThreadID: threadA, ownerSpaceID: spaceA).map(\.id) == [task.id])
+            #expect(Set(store.allTasks().map(\.id)) == [task.id, unowned.id])
             #expect(throws: OhmScheduledTaskError.unauthorized(unowned.id)) {
                 try store.delete(id: unowned.id, ownerThreadID: threadA, ownerSpaceID: spaceA)
             }
         }
     }
 
-    @Test("Failed delivery does not consume a once task as succeeded")
+    @Test("Failed delivery does not consume a once task and records durable lastError")
     func failedDeliveryPreservesOnceTask() async throws {
         try await withStore(
             delivering: { _ in false },
-            { store, _ in
-                let created = try store.create(
-                    title: "Deliver fail", prompt: "Must not drop",
+            { store, url in
+                let manual = try store.create(
+                    title: "Manual fail", prompt: "Must not drop",
                     schedule: .once(runAt: Date().addingTimeInterval(3_600)))
-                #expect(try await store.runNow(id: created.id) == .failed)
-                let after = try #require(store.task(id: created.id))
-                #expect(after.lastStatus == .failed && after.enabled)
+                #expect(try await store.runNow(id: manual.id) == .failed)
+                let afterManual = try #require(store.task(id: manual.id))
+                #expect(afterManual.lastStatus == .failed && afterManual.enabled && afterManual.lastError != nil)
+
+                let timed = try store.create(
+                    title: "Timer fail", prompt: "Surface error",
+                    schedule: .once(runAt: Date().addingTimeInterval(0.05)))
+                #expect(await waitUntil { store.task(id: timed.id)?.lastStatus == .failed })
+                let reloaded = try #require(OhmScheduledTaskStore(storeURL: url).task(id: timed.id))
+                #expect(
+                    reloaded.lastStatus == .failed && reloaded.nextRunAt == nil && reloaded.enabled
+                        && reloaded.lastError != nil && reloaded.lastStatusNote?.contains("One-shot") == true)
             })
     }
 
@@ -197,20 +211,8 @@ struct OhmScheduledTaskStoreTests {
                 _ = await waitUntil({ store.task(id: created.id)?.enabled == false }, attempts: 20, intervalMs: 25)
                 let after = try #require(store.task(id: created.id))
                 #expect(
-                    !after.enabled && after.nextRunAt == nil && after.lastStatus == .succeeded && !store.hasArmedTimer)
+                    !after.enabled && after.nextRunAt == nil && after.lastStatus == .succeeded
+                        && after.lastError == nil && !store.hasArmedTimer)
             })
-    }
-
-    @Test("Dispatch gate enforces disabled, once, and gateScript invariants")
-    func dispatchGateInvariants() {
-        var gate = ScheduledTaskDispatchGate()
-        for (enabled, isOnce, hasGate, passed, fires, dispatches, after) in [
-            (false, false, false, true, false, false, false),
-            (true, true, false, true, true, true, false),
-            (true, false, true, false, true, false, true),
-        ] {
-            gate.evaluate(enabled: enabled, isOnce: isOnce, hasGateScript: hasGate, gatePassed: passed)
-            #expect(gate.fires == fires && gate.dispatchesLLM == dispatches && gate.enabledAfter == after)
-        }
     }
 }

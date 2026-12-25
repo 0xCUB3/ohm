@@ -65,7 +65,7 @@ struct OhmCLI {
                      | screenshot <id> [--max-width <n>] [--format jpeg|png] [--out <path>] [--json]
                      | close <id> [--owner <name>] [--shutdown] [--json]
           ohm schedule list [--json]
-                       | create --title <t> --prompt <p> (--every <s> | --at <HH:MM> [--weekdays 1,2,...] | --once <iso8601>) [--gate <script>] [--cwd <path>] [--json]
+                       | create --title <t> --prompt <p> (--every <s> | --at <HH:MM> [--weekdays 1,2,...] | --once <iso8601>) [--cwd <path>] [--json]
                        | pause <id> [--json] | resume <id> [--json] | delete <id> [--json] | run <id> [--json]
           ohm mcp
           ohm connect [--install|--uninstall claude|codex|cursor|opencode|all]
@@ -130,7 +130,7 @@ struct OhmCLI {
         case "computer": handleComputer(rest, target: target)
         case "sign-in": handleSignIn(rest, target: target)
         case "device": await handleDevice(rest)
-        case "schedule": await handleSchedule(rest)
+        case "schedule": handleSchedule(rest, target: target)
         case "mcp": handleMCP(target: target)
         case "connect": handleConnect(rest)
         case "exec": await handleExec(rest, target: target)
@@ -919,78 +919,105 @@ struct OhmCLI {
         }
     }
 
-    private static func handleSchedule(_ args: [String]) async {
+    private static func handleSchedule(_ args: [String], target: OhmLiveTarget) {
         let parsed = parseFlags(
             args,
             bools: ["--json"],
             valued: ["--title", "--prompt", "--every", "--at", "--weekdays", "--once", "--gate", "--cwd"],
             usage: usage(for: "schedule"))
+        if parsed.value("--gate") != nil {
+            fail(
+                "ohm schedule: --gate is no longer supported; \(OhmScheduledTaskStore.legacyGateDisabledNote).",
+                code: 2)
+        }
         let sub = parsed.positional.first ?? "list"
         let asJSON = parsed.has("--json")
-        let store = OhmScheduledTaskStore()
         func requireID() -> UUID {
             guard parsed.positional.count > 1, let id = UUID(uuidString: parsed.positional[1]) else {
                 fail("ohm schedule \(sub): missing or invalid task UUID.", code: 2)
             }
             return id
         }
-        do {
-            switch sub {
-            case "list":
-                let tasks = store.list()
-                if asJSON { return printJSON(tasks) }
-                if tasks.isEmpty { return print("No scheduled tasks.") }
-                for t in tasks {
-                    let next = t.nextRunAt.map { $0.ISO8601Format() } ?? "-"
-                    print("\(t.id.uuidString)\t\(t.enabled ? "on" : "paused")\t\(next)\t\(t.title)")
-                }
-            case "create":
-                guard let title = parsed.value("--title"), let prompt = parsed.value("--prompt") else {
-                    fail("ohm schedule create: requires --title and --prompt.", code: 2)
-                }
-                let schedule: OhmTaskSchedule
-                if let raw = parsed.value("--every"), let secs = Int(raw) {
-                    schedule = .interval(everySeconds: secs)
-                } else if let hhmm = parsed.value("--at") {
-                    let parts = hhmm.split(separator: ":").compactMap { Int($0) }
-                    guard parts.count == 2 else { fail("ohm schedule create: --at must be HH:MM.", code: 2) }
-                    let days = parsed.value("--weekdays")?.split(separator: ",").compactMap {
-                        Int($0.trimmingCharacters(in: .whitespaces))
-                    }
-                    schedule = .fixedTime(hour: parts[0], minute: parts[1], weekdays: days)
-                } else if let iso = parsed.value("--once"), let date = ISO8601DateFormatter().date(from: iso) {
-                    schedule = .once(runAt: date)
-                } else {
-                    fail("ohm schedule create: specify --every, --at HH:MM, or --once <ISO-8601>.", code: 2)
-                }
-                let task = try store.create(
-                    title: title, prompt: prompt, schedule: schedule,
-                    workspacePath: parsed.value("--cwd"), gateScript: parsed.value("--gate"))
-                if asJSON { return printJSON(task) }
-                print(task.id.uuidString)
-            case "pause":
-                let task = try store.pause(id: requireID())
-                if asJSON { return printJSON(task) }
-                print("paused \(task.id.uuidString)")
-            case "resume":
-                let task = try store.resume(id: requireID())
-                if asJSON { return printJSON(task) }
-                print("resumed \(task.id.uuidString)")
-            case "delete":
-                let id = requireID()
-                try store.delete(id: id)
-                printJSONOr(asJSON, ["ok": true, "deleted": id.uuidString]) { print("deleted \(id.uuidString)") }
-            case "run":
-                let id = requireID()
-                let status = try await store.runNow(id: id)
-                printJSONOr(asJSON, ["ok": true, "id": id.uuidString, "status": status.rawValue]) {
-                    print("\(id.uuidString)\t\(status.rawValue)")
-                }
-            default:
-                fail("ohm schedule: unknown subcommand '\(sub)'. Run `ohm schedule --help`.", code: 2)
+        var toolArgs: [String: Any]
+        switch sub {
+        case "list":
+            toolArgs = ["action": "list"]
+        case "create":
+            guard let title = parsed.value("--title"), let prompt = parsed.value("--prompt") else {
+                fail("ohm schedule create: requires --title and --prompt.", code: 2)
             }
+            toolArgs = ["action": "create", "title": title, "prompt": prompt]
+            if let raw = parsed.value("--every"), let secs = Int(raw) {
+                guard secs >= OhmTaskSchedule.minimumIntervalSeconds else {
+                    fail(
+                        "ohm schedule create: --every must be at least \(OhmTaskSchedule.minimumIntervalSeconds)s.",
+                        code: 2)
+                }
+                toolArgs["scheduleType"] = "interval"
+                toolArgs["everySeconds"] = secs
+            } else if let hhmm = parsed.value("--at") {
+                let parts = hhmm.split(separator: ":").compactMap { Int($0) }
+                guard parts.count == 2 else { fail("ohm schedule create: --at must be HH:MM.", code: 2) }
+                toolArgs["scheduleType"] = "fixed_time"
+                toolArgs["hour"] = parts[0]
+                toolArgs["minute"] = parts[1]
+                if let days = parsed.value("--weekdays")?.split(separator: ",").compactMap({
+                    Int($0.trimmingCharacters(in: .whitespaces))
+                }), !days.isEmpty {
+                    toolArgs["weekdays"] = days
+                }
+            } else if let iso = parsed.value("--once"),
+                ISO8601DateFormatter().date(from: iso) != nil
+            {
+                toolArgs["scheduleType"] = "once"
+                toolArgs["runAt"] = iso
+            } else {
+                fail("ohm schedule create: specify --every, --at HH:MM, or --once <ISO-8601>.", code: 2)
+            }
+            if let cwd = parsed.value("--cwd") { toolArgs["workspacePath"] = cwd }
+        case "pause", "resume", "delete":
+            toolArgs = ["action": sub, "id": requireID().uuidString]
+        case "run":
+            toolArgs = ["action": "run_now", "id": requireID().uuidString]
+        default:
+            fail("ohm schedule: unknown subcommand '\(sub)'. Run `ohm schedule --help`.", code: 2)
+        }
+        let reply: String
+        do {
+            reply = try OhmSocketClient(target: target).callTool(
+                "tool_call", arguments: ["name": "schedule_task", "arguments": toolArgs])
+        } catch OhmSocketClientError.notRunning {
+            fail(
+                "ohm schedule: Ohm must be running to manage scheduled tasks. "
+                    + "Open Ohm and turn on Command Line access in Ohm Settings → Advanced → Command Line.")
         } catch {
             fail("ohm schedule: \(error)")
+        }
+        if asJSON { return print(reply) }
+        switch sub {
+        case "list":
+            guard let tasks = try? JSONDecoder().decode([OhmScheduledTask].self, from: Data(reply.utf8)) else {
+                return print(reply)
+            }
+            if tasks.isEmpty { return print("No scheduled tasks.") }
+            for t in tasks {
+                let next = t.nextRunAt.map { $0.ISO8601Format() } ?? "-"
+                let status = t.lastStatus == .failed ? "failed" : (t.enabled ? "on" : "paused")
+                let note = t.lastError.map { " (\($0))" } ?? ""
+                print("\(t.id.uuidString)\t\(status)\t\(next)\t\(t.title)\(note)")
+            }
+        case "create":
+            let id = (OhmJSON.parseObject(reply)?["id"] as? String) ?? reply
+            print(id)
+        case "pause", "resume", "delete":
+            print("\(sub)d \(toolArgs["id"] ?? "")")
+        case "run":
+            let id = (toolArgs["id"] as? String) ?? ""
+            let status = (OhmJSON.parseObject(reply)?["status"] as? String) ?? "unknown"
+            print("\(id)\t\(status)")
+            if status == OhmScheduledTaskStatus.failed.rawValue { exit(1) }
+        default:
+            print(reply)
         }
     }
 

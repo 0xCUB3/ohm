@@ -17,7 +17,7 @@ Extensions in Ohm for Mac run in the engine that shows the page. Chromium runs e
 | --- | --- |
 | Chromium pages in Ohm for Mac | Extensions from the Chrome Web Store |
 | WebKit pages in Ohm for Mac | The same extensions, on macOS 15.4 or later |
-| Ohm on iPhone and iPad | None |
+| Ohm on iPhone and iPad | Extensions from the Chrome Web Store via `WKWebExtension` |
 
 Ohm installs extensions from the Chrome Web Store, and unpacked ones in developer mode. Many extensions made for other browsers are also published on the store.
 
