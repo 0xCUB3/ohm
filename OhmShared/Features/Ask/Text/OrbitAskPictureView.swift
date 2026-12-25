@@ -18,21 +18,17 @@ struct OrbitAskHostFiles: Equatable {
         one.chat == other.chat && one.macName == other.macName && one.isReachable == other.isReachable
             && one.isRunning == other.isRunning
     }
-
-    @MainActor
-    func kept(_ path: String, pixels: Int?) async -> URL? {
+    @MainActor func kept(_ path: String, pixels: Int?) async -> URL? {
         guard let chat else { return nil }
         return await ask.files.kept(path, of: chat, pixels: pixels)
     }
-
-    @MainActor
-    func file(
+    @MainActor func file(
         _ path: String, pixels: Int?, onProgress: (@Sendable (_ received: Int, _ total: Int) -> Void)? = nil
     ) async -> AskFileCache.Answer {
         guard let chat else { return macName == nil ? .refused : .away }
         return await ask.files.file(
-            path, of: chat, pixels: pixels,
-            from: { [ask] in try await ask.remote.file($0, on: $1) }, onProgress: onProgress)
+            path, of: chat, pixels: pixels, from: { [ask] in try await ask.remote.file($0, on: $1) },
+            onProgress: onProgress)
     }
 }
 
@@ -84,11 +80,22 @@ struct OrbitAskPictureView: View {
 
     // MARK: - Static Variables
 
+    fileprivate static let edgeShape = RoundedRectangle(cornerRadius: 10, style: .continuous)
+    fileprivate static let cutMask = LinearGradient(
+        stops: [.init(color: .black, location: 0.86), .init(color: .black.opacity(0.25), location: 1)],
+        startPoint: .top, endPoint: .bottom)
     nonisolated(unsafe) private static let kept: NSCache<NSString, Shown> = {
         let cache = NSCache<NSString, Shown>()
         cache.totalCostLimit = 32 << 20
         return cache
     }()
+    nonisolated(unsafe) private static let wholeOptions: CFDictionary =
+        [
+            kCGImageSourceCreateThumbnailFromImageAlways: true,
+            kCGImageSourceCreateThumbnailWithTransform: true,
+        ] as CFDictionary
+    nonisolated private static let remoteSession = URLSession(configuration: .ephemeral)
+    nonisolated private static let rgbSpace = CGColorSpaceCreateDeviceRGB()
     nonisolated private static let tile = CGSize(width: 736, height: 460)
 
     // MARK: - Variables
@@ -150,9 +157,9 @@ struct OrbitAskPictureView: View {
                 .buttonStyle(.bordered).controlSize(.small)
             case .waiting, .loading:
                 if let knownSize, knownSize.width > 0, knownSize.height > 0 {
-                    RoundedRectangle(cornerRadius: 10, style: .continuous).fill(.fill.quaternary)
-                        .modifier(OrbitAskPictureFrame(size: knownSize, scale: displayScale, tallest: tallest))
-                        .overlay { OrbitQuietProgressRing(size: 14) }.modifier(OrbitAskPictureEdge())
+                    Self.edgeShape.fill(.fill.quaternary)
+                        .pictureFrame(size: knownSize, scale: displayScale, tallest: tallest)
+                        .overlay { OrbitQuietProgressRing(size: 14) }.pictureEdge()
                 } else {
                     OrbitQuietProgressRing(size: 14)
                 }
@@ -193,22 +200,25 @@ struct OrbitAskPictureView: View {
                 .overlay(alignment: isTall ? .center : .top) { view.aspectRatio(contentMode: isTall ? .fit : .fill) }
                 .clipped()
         } else {
-            view.modifier(
-                OrbitAskPictureFrame(
-                    size: CGSize(width: image.width, height: image.height), scale: displayScale, tallest: tallest))
+            view.pictureFrame(
+                size: CGSize(width: image.width, height: image.height), scale: displayScale, tallest: tallest)
         }
     }
 
     private func picture(_ image: CGImage, isTop: Bool) -> some View {
-        framed(image).modifier(OrbitAskPictureCut(isCut: isTop)).modifier(OrbitAskPictureEdge())
-            .contentShape(OrbitAskPictureEdge.shape)
+        let hasPath = path != nil
+        return framed(image).pictureCut(isTop).pictureEdge().contentShape(Self.edgeShape)
             .overlay {
                 if isOpening { OrbitQuietProgressRing(size: 20).padding(8).background(.regularMaterial, in: Circle()) }
             }
-            .onTapGesture { if path != nil { Task { previewed = await original() } } }
-            .accessibilityAddTraits(path == nil ? [] : .isButton)
+            .onTapGesture { if hasPath { Task { previewed = await original() } } }
+            .accessibilityAddTraits(hasPath ? .isButton : [])
             #if os(macOS)
-                .pointerStyle(path == nil ? nil : .zoomIn)
+                .pointerStyle(hasPath ? .zoomIn : nil)
+                .onDrag {
+                    url.flatMap { $0.isFileURL && files == nil ? NSItemProvider(contentsOf: $0) : nil }
+                        ?? NSItemProvider()
+                }
             #endif
             .quickLookPreview($previewed)
             .contextMenu {
@@ -216,29 +226,22 @@ struct OrbitAskPictureView: View {
                     if let page { Button("Open Page", systemImage: "safari") { openURL(page) } }
                     Button("Copy Image", systemImage: "doc.on.doc") {
                         Task {
-                            let whole = path == nil ? nil : await original().flatMap(Self.whole)
+                            let whole = hasPath ? await original().flatMap(Self.whole) : nil
                             if let png = (whole ?? image).ohmPNG { OrbitAskMarkdownView.copyImage(png) }
                         }
                     }
                     #if os(macOS)
-                        if path != nil {
+                        if hasPath {
                             Button("Save As…", systemImage: "square.and.arrow.down") { Task { await save() } }
                         }
                     #endif
                 }
                 .labelStyle(.titleAndIcon)
             }
-            #if os(macOS)
-                .onDrag {
-                    url.flatMap { $0.isFileURL && files == nil ? NSItemProvider(contentsOf: $0) : nil }
-                        ?? NSItemProvider()
-                }
-            #endif
     }
 
     private func video(_ player: AVPlayer, size: CGSize) -> some View {
-        VideoPlayer(player: player)
-            .modifier(OrbitAskPictureFrame(size: size, scale: displayScale, tallest: tallest))
+        VideoPlayer(player: player).pictureFrame(size: size, scale: displayScale, tallest: tallest)
             .overlay {
                 if !hasStarted {
                     Button("Play", systemImage: "play.fill") { player.play() }.labelStyle(.iconOnly)
@@ -247,8 +250,7 @@ struct OrbitAskPictureView: View {
                 }
             }
             .onReceive(player.publisher(for: \.timeControlStatus)) { if $0 != .paused { hasStarted = true } }
-            .modifier(OrbitAskPictureEdge()).accessibilityLabel(Text(verbatim: title))
-            .onDisappear { player.pause() }
+            .pictureEdge().accessibilityLabel(Text(verbatim: title)).onDisappear { player.pause() }
     }
 
     // MARK: - Actions - Loading
@@ -267,19 +269,16 @@ struct OrbitAskPictureView: View {
         guard let files, let path else { return url }
         isOpening = true
         defer { isOpening = false }
-        guard case .file(let whole) = await files.file(path, pixels: nil) else { return copy }
-        return whole
+        if case .file(let whole) = await files.file(path, pixels: nil) { return whole }
+        return copy
     }
 
     private func read() async {
-        if case .waiting = load {
-            if case .shown = current { load = current } else { load = .loading }
-        }
+        if case .waiting = load { load = if case .shown = current { current } else { .loading } }
         guard let files, let path else { return await show(url) }
         if copy == nil, let kept = await files.kept(path, pixels: pixels) { await show(kept, asCopy: true) }
-        let answer = await files.file(path, pixels: pixels)
-        guard !Task.isCancelled else { return }
-        switch answer {
+        switch await files.file(path, pixels: pixels) {
+        case _ where Task.isCancelled: return
         case .file(let file): if file != copy { await show(file, asCopy: true) }
         case .away:
             if copy == nil { load = files.macName.map(Load.away) ?? .missing }
@@ -323,18 +322,13 @@ struct OrbitAskPictureView: View {
 
     nonisolated private static func whole(in file: URL) -> CGImage? {
         CGImageSourceCreateWithURL(file as CFURL, nil).flatMap {
-            CGImageSourceCreateThumbnailAtIndex(
-                $0, 0,
-                [
-                    kCGImageSourceCreateThumbnailFromImageAlways: true,
-                    kCGImageSourceCreateThumbnailWithTransform: true,
-                ] as CFDictionary)
+            CGImageSourceCreateThumbnailAtIndex($0, 0, wholeOptions)
         }
     }
 
     @concurrent
     nonisolated private static func picture(from address: URL) async -> Shown? {
-        let data = try? await URLSession(configuration: .ephemeral).data(from: address).0
+        let data = try? await remoteSession.data(from: address).0
         return data.flatMap { picture(in: CGImageSourceCreateWithData($0 as CFData, nil)) }
     }
 
@@ -374,8 +368,8 @@ struct OrbitAskPictureView: View {
             kCGImageSourceThumbnailMaxPixelSize: (max(size.width, size.height) * part).rounded(.up),
         ]
         guard let image = CGImageSourceCreateThumbnailAtIndex(source, 0, options as CFDictionary) else { return nil }
-        guard isLong, let top = top(of: image) else { return Shown(image, isTop: false, changed: changed) }
-        return Shown(top, isTop: true, changed: changed)
+        let cropped = isLong ? top(of: image) : nil
+        return Shown(cropped ?? image, isTop: cropped != nil, changed: changed)
     }
 
     /// Copies the top slice so the full screenshot bitmap is not retained in memory.
@@ -384,7 +378,7 @@ struct OrbitAskPictureView: View {
         guard let part = image.cropping(to: size),
             let context = CGContext(
                 data: nil, width: part.width, height: part.height, bitsPerComponent: 8, bytesPerRow: 0,
-                space: part.colorSpace.flatMap { $0.model == .rgb ? $0 : nil } ?? CGColorSpaceCreateDeviceRGB(),
+                space: part.colorSpace.flatMap { $0.model == .rgb ? $0 : nil } ?? rgbSpace,
                 bitmapInfo: CGImageAlphaInfo.premultipliedFirst.rawValue | CGBitmapInfo.byteOrder32Little.rawValue)
         else { return nil }
         context.draw(part, in: size)
@@ -425,7 +419,6 @@ private struct OrbitAskWrapLayout: Layout {
     func placeSubviews(in bounds: CGRect, proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) {
         _ = layout(subviews: subviews, width: bounds.width, origin: bounds.origin)
     }
-
     private func layout(subviews: Subviews, width: CGFloat, origin: CGPoint?) -> CGSize {
         var (place, rowHeight, maxX, maxY) = (CGPoint.zero, CGFloat.zero, CGFloat.zero, CGFloat.zero)
         let proposed = ProposedViewSize(width: width.isFinite ? width : nil, height: nil)
@@ -448,10 +441,9 @@ private struct OrbitAskWrapLayout: Layout {
 
 /// Shows one picture at its natural cap or several pictures side by side.
 struct OrbitAskPicturesView: View {
-    private static let gridColumns: [Int: [GridItem]] = Dictionary(
-        uniqueKeysWithValues: (1...3).map {
-            ($0, Array(repeating: GridItem(.flexible(), spacing: 12, alignment: .topLeading), count: $0))
-        })
+    private static let columnSets: [[GridItem]] = (1...3).map {
+        Array(repeating: GridItem(.flexible(), spacing: 12, alignment: .topLeading), count: $0)
+    }
 
     let pictures: [BrowserAskMathParser.Picture]
     var isInTable = false
@@ -470,7 +462,7 @@ struct OrbitAskPicturesView: View {
     }
 
     private func grid(columns: Int) -> some View {
-        LazyVGrid(columns: Self.gridColumns[columns] ?? Self.gridColumns[1]!, alignment: .leading, spacing: 14) {
+        LazyVGrid(columns: Self.columnSets[max(0, min(columns - 1, 2))], alignment: .leading, spacing: 14) {
             ForEach(pictures.indices, id: \.self) { view(of: pictures[$0], isTile: true) }
         }
     }
@@ -484,42 +476,22 @@ struct OrbitAskPicturesView: View {
     }
 }
 
-// MARK: - Modifiers & Sound
+// MARK: - Helpers & Sound
 
-private struct OrbitAskPictureFrame: ViewModifier {
-    let size: CGSize
-    let scale: CGFloat
-    let tallest: CGFloat
-
-    func body(content: Content) -> some View {
+extension View {
+    fileprivate func pictureFrame(size: CGSize, scale: CGFloat, tallest: CGFloat) -> some View {
         let shape = size.width / max(size.height, 1)
-        content.aspectRatio(shape, contentMode: .fit)
+        return aspectRatio(shape, contentMode: .fit)
             .frame(maxWidth: min(size.width / scale, tallest * shape)).fixedSize(horizontal: false, vertical: true)
     }
-}
 
-private struct OrbitAskPictureCut: ViewModifier {
-    let isCut: Bool
-
-    func body(content: Content) -> some View {
-        if isCut {
-            content.mask {
-                LinearGradient(
-                    stops: [.init(color: .black, location: 0.86), .init(color: .black.opacity(0.25), location: 1)],
-                    startPoint: .top, endPoint: .bottom)
-            }
-        } else {
-            content
-        }
+    @ViewBuilder
+    fileprivate func pictureCut(_ isCut: Bool) -> some View {
+        if isCut { mask { OrbitAskPictureView.cutMask } } else { self }
     }
-}
-
-private struct OrbitAskPictureEdge: ViewModifier {
-    static let shape = RoundedRectangle(cornerRadius: 10, style: .continuous)
-
-    func body(content: Content) -> some View {
-        content.clipShape(Self.shape)
-            .overlay { Self.shape.strokeBorder(.separator, lineWidth: 1).allowsHitTesting(false) }
+    fileprivate func pictureEdge() -> some View {
+        clipShape(OrbitAskPictureView.edgeShape)
+            .overlay { OrbitAskPictureView.edgeShape.strokeBorder(.separator, lineWidth: 1).allowsHitTesting(false) }
     }
 }
 
@@ -536,36 +508,28 @@ private struct OrbitAskSoundView: View {
                 .accessibilityLabel(Text(verbatim: title)).onDisappear { player.pause() }
         #else
             TimelineView(.animation(minimumInterval: 0.2, paused: !isPlaying)) { _ in
+                let currentTime = min(player.currentTime().seconds, seconds)
                 HStack(spacing: 12) {
-                    Button(
-                        isPlaying ? "Pause" : "Play", systemImage: isPlaying ? "pause.fill" : "play.fill", action: turn
-                    )
+                    Button(isPlaying ? "Pause" : "Play", systemImage: isPlaying ? "pause.fill" : "play.fill") {
+                        if isPlaying { return player.pause() }
+                        if currentTime >= seconds - 0.05 { player.seek(to: .zero) }
+                        player.play()
+                    }
                     .labelStyle(.iconOnly).contentTransition(.symbolEffect(.replace)).frame(width: 24, height: 44)
-                    Slider(value: place, in: 0...max(seconds, 0.1)).accessibilityLabel(Text(verbatim: title))
-                    Text(
-                        Duration.seconds(isPlaying ? place.wrappedValue : seconds),
-                        format: .time(pattern: .minuteSecond)
+                    Slider(
+                        value: Binding(
+                            get: { currentTime },
+                            set: { player.seek(to: CMTime(seconds: $0, preferredTimescale: 600)) }),
+                        in: 0...max(seconds, 0.1)
                     )
-                    .font(.footnote.monospacedDigit()).foregroundStyle(.secondary)
+                    .accessibilityLabel(Text(verbatim: title))
+                    Text(Duration.seconds(isPlaying ? currentTime : seconds), format: .time(pattern: .minuteSecond))
+                        .font(.footnote.monospacedDigit()).foregroundStyle(.secondary)
                 }
             }
             .padding(.horizontal, 14).background(.fill.tertiary, in: .rect(cornerRadius: 14, style: .continuous))
             .onReceive(player.publisher(for: \.timeControlStatus)) { isPlaying = $0 != .paused }
             .onDisappear { player.pause() }
         #endif
-    }
-
-    private var place: Binding<Double> {
-        Binding {
-            min(player.currentTime().seconds, seconds)
-        } set: {
-            player.seek(to: CMTime(seconds: $0, preferredTimescale: 600))
-        }
-    }
-
-    private func turn() {
-        if isPlaying { return player.pause() }
-        if place.wrappedValue >= seconds - 0.05 { player.seek(to: .zero) }
-        player.play()
     }
 }
