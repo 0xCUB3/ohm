@@ -3,6 +3,10 @@ import SwiftUI
 
 /// Searchable conversation history shared by Ask tabs and the inspector.
 struct OrbitAskThreadSidebar: View {
+    // MARK: - Static Variables
+
+    private static let rowHeight: CGFloat = 40
+
     // MARK: - Types
 
     private struct RowHeader: Equatable {
@@ -58,6 +62,22 @@ struct OrbitAskThreadSidebar: View {
         let showsHost: Bool
     }
 
+    /// A bar over the top of the list, whose rows fade out as they go under it.
+    private struct TopBar<Bar: View>: ViewModifier {
+        @ViewBuilder let bar: Bar
+
+        func body(content: Content) -> some View {
+            if #available(macOS 26, *) {
+                content.safeAreaBar(edge: .top, spacing: 0) { bar }.scrollEdgeEffectStyle(.soft, for: .top)
+            } else {
+                VStack(spacing: 0) {
+                    bar
+                    content.orbitScrollEdgeFade(top: 8, bottom: 0)
+                }
+            }
+        }
+    }
+
     // MARK: - Variables
 
     let ask: AskSessionStore
@@ -101,46 +121,55 @@ struct OrbitAskThreadSidebar: View {
         let currentBuckets = ask.triageBuckets(
             in: browser?.shownSpace?.id, workingShelfEnabled: workingShelfEnabled, query: searchText)
         let folders = ask.folderChoices(in: browser?.shownSpace?.id)
-        VStack(spacing: 0) {
-            HStack(spacing: 8) {
-                OrbitSettingsSearchField(
-                    text: $searchText, accessibilityLabel: String(localized: "Search Chats"), onExit: onExitSearch)
-                if !folders.isEmpty {
-                    OrbitAskFolderFilter(ask: ask, choices: folders).menuStyle(.button).buttonStyle(.borderless)
-                        .fixedSize()
-                }
-                if showsNewThread {
-                    Button("New Chat", systemImage: "square.and.pencil") { onNewThread(nil) }
-                        .labelStyle(.iconOnly)
-                        .buttonStyle(.borderless)
-                        .help("New Chat")
-                        .accessibilityIdentifier("orbit-ask-new-thread")
-                }
-            }
-            .padding(.horizontal, 10)
-            .frame(height: 36)
-
-            if currentBuckets.isEmpty {
-                Text(searchText.isEmpty ? "No Chats" : "No Results")
-                    .foregroundStyle(.secondary)
-                    .frame(maxWidth: .infinity, maxHeight: .infinity)
-            } else {
+        Group {
+            if !currentBuckets.isEmpty {
                 OrbitAskKept(key: key(of: currentBuckets, folders: folders)) {
                     list(of: currentBuckets, folders: folders)
                 }
                 .equatable()
+            } else if searchText.isEmpty {
+                ContentUnavailableView("No Chats", systemImage: "bubble.left.and.text.bubble.right")
+                    .controlSize(.small)
+            } else {
+                ContentUnavailableView.search(text: searchText).controlSize(.small)
             }
         }
+        .frame(maxWidth: .infinity, maxHeight: .infinity)
+        .modifier(TopBar { header(folders: folders) })
         // What the person types filters at once. A chat that leaves a shelf goes as the others close the gap.
         .transaction(value: searchText) { $0.animation = nil }
-        .animation(reduceMotion ? nil : .default, value: currentBuckets.ids)
-        .animation(reduceMotion ? nil : .default, value: isUndoOffered)
+        .animation(OhmMotion.resolved(OhmMotion.chrome, reduceMotion: reduceMotion), value: currentBuckets.ids)
+        .animation(OhmMotion.resolved(OhmMotion.chrome, reduceMotion: reduceMotion), value: isUndoOffered)
         .onChange(of: currentBuckets.ids) { rowsAreMoving = true }
         .task { await ask.readFolders() }
         .task(id: currentBuckets.ids) {
             try? await Task.sleep(for: .milliseconds(300))
             if !Task.isCancelled { rowsAreMoving = false }
         }
+    }
+
+    // MARK: - Actions - Header
+
+    private func header(folders: [AskFolderGroup]) -> some View {
+        HStack(spacing: 2) {
+            OrbitSettingsSearchField(
+                text: $searchText, accessibilityLabel: String(localized: "Search Chats"), onExit: onExitSearch
+            )
+            .controlSize(.large)
+            .padding(.trailing, 4)
+            Group {
+                if !folders.isEmpty { OrbitAskFolderFilter(ask: ask, choices: folders).menuStyle(.button) }
+                if showsNewThread {
+                    Button("New Chat", systemImage: "square.and.pencil") { onNewThread(nil) }
+                        .labelStyle(.iconOnly)
+                        .help("New Chat")
+                        .accessibilityIdentifier("orbit-ask-new-thread")
+                }
+            }
+            .buttonStyle(BrowserFieldButtonStyle(symbolSize: 14, size: CGSize(width: 28, height: 28)))
+        }
+        .padding(.horizontal, 10)
+        .padding(.vertical, 8)
     }
 
     // MARK: - Actions - List
@@ -222,13 +251,32 @@ struct OrbitAskThreadSidebar: View {
 
     // MARK: - Actions - Rows
 
+    /// A shelf of chats, which says how many it holds while it is closed.
     @ViewBuilder
     private func threadSection(
-        _ title: LocalizedStringKey, isExpanded: Binding<Bool>, items: [BrowserAskThread]
+        _ title: LocalizedStringKey, isExpanded: Binding<Bool>, items: [BrowserAskThread], offersUndo: Bool = false
     ) -> some View {
         if !items.isEmpty {
-            Section(title, isExpanded: shown(isExpanded)) {
+            let isExpanded = shown(isExpanded)
+            Section(isExpanded: isExpanded) {
                 ForEach(items) { threadRow($0).tag($0.id) }
+            } header: {
+                HStack(spacing: 5) {
+                    Text(title).foregroundStyle(.secondary)
+                    if !isExpanded.wrappedValue {
+                        Text(items.count, format: .number).monospacedDigit().foregroundStyle(.tertiary)
+                    }
+                    if offersUndo {
+                        Spacer(minLength: 4)
+                        // Only words, no taller than the title's, so the rows stay where they are as it comes and goes.
+                        Button("Undo", action: onUndoSettle)
+                            .buttonStyle(.borderless)
+                            .fontWeight(.regular)
+                            .foregroundStyle(.tint)
+                            // The list shows its own arrow there under the pointer.
+                            .padding(.trailing, 16)
+                    }
+                }
             }
         }
     }
@@ -241,24 +289,9 @@ struct OrbitAskThreadSidebar: View {
     /// The settled chats, last in the list. Closed, the section still shows the chat that is open.
     @ViewBuilder
     private func settledSection(_ items: [BrowserAskThread]) -> some View {
-        if !items.isEmpty {
-            let isExpanded = shown($settledExpanded)
-            Section(isExpanded: isExpanded) {
-                ForEach(items) { threadRow($0).tag($0.id) }
-            } header: {
-                HStack(spacing: 6) {
-                    Text("Settled")
-                    Text(items.count, format: .number).monospacedDigit().foregroundStyle(.tertiary)
-                    Spacer(minLength: 4)
-                    // No taller than the words, so the rows stay where they are when it comes and goes.
-                    if isUndoOffered { Button("Undo", action: onUndoSettle).controlSize(.small).frame(height: 14) }
-                }
-                // The list shows its own arrow there under the pointer.
-                .padding(.trailing, 16)
-            }
-            if !isExpanded.wrappedValue, let open = items.first(where: { $0.id == selectedThreadID }) {
-                threadRow(open).tag(open.id)
-            }
+        threadSection("Settled", isExpanded: $settledExpanded, items: items, offersUndo: isUndoOffered)
+        if !shown($settledExpanded).wrappedValue, let open = items.first(where: { $0.id == selectedThreadID }) {
+            threadRow(open).tag(open.id)
         }
     }
 
@@ -277,6 +310,9 @@ struct OrbitAskThreadSidebar: View {
     private func threadRow(_ item: BrowserAskThread, group: AskFolderGroup? = nil) -> some View {
         if renamingThreadID == item.id {
             TextField("Chat title", text: $renameDraft)
+                .font(OrbitAskSidebarRowContent.titleFont)
+                .padding(.leading, OrbitAskSidebarRowContent.gutter)
+                .frame(minHeight: Self.rowHeight)
                 .focused($renamingFieldFocused)
                 .onAppear { renamingFieldFocused = true }
                 .onSubmit { commitRename(for: item) }
@@ -302,11 +338,12 @@ struct OrbitAskThreadSidebar: View {
                     )
                     .labelStyle(.iconOnly)
                     .buttonStyle(.borderless)
+                    .frame(height: 16)
                     .foregroundStyle(ask.effectiveLifecycleState(of: item).settleBlocker == nil ? .primary : .tertiary)
                 }
             }
-            .animation(.easeOut(duration: 0.15), value: isHovered)
-            .frame(minHeight: 38)
+            .animation(OhmMotion.resolved(OhmMotion.hoverFade, reduceMotion: reduceMotion), value: isHovered)
+            .frame(minHeight: Self.rowHeight)
             .onHover { hovering in
                 if hovering {
                     hoveredThreadID = item.id

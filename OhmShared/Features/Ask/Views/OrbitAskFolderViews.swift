@@ -104,6 +104,10 @@ struct OrbitAskFolderHeader: View {
     let isExpanded: Bool
     let onNewChat: (AskFolder) -> Void
     let onEdit: (AskFolder) -> Void
+    #if os(macOS)
+        @Environment(\.accessibilityReduceMotion) private var reduceMotion
+        @State private var isHovered = false
+    #endif
 
     /// What a closed group most needs the person for, or that one of its chats is at work.
     private var state: BrowserAskLifecycleState? {
@@ -116,7 +120,7 @@ struct OrbitAskFolderHeader: View {
     var body: some View {
         HStack(spacing: 6) {
             if let folder = group.folder {
-                OrbitAskFolderIcon(entry: ask.entry(of: folder))
+                OrbitAskFolderIcon(entry: ask.entry(of: folder), size: 13)
                 Text(verbatim: ask.name(of: folder)).lineLimit(1).truncationMode(.middle)
             } else {
                 Text("No Folder")
@@ -136,10 +140,17 @@ struct OrbitAskFolderHeader: View {
             .labelStyle(.iconOnly)
             .buttonStyle(.borderless)
             .tint(.secondary)
+            #if os(macOS)
+                // They come with the list's own arrow, which the pointer brings.
+                .opacity(isHovered ? 1 : 0)
+            #endif
         }
         #if os(macOS)
-            // The list shows its own arrow there under the pointer.
+            .foregroundStyle(.secondary)
             .padding(.trailing, 16)
+            .contentShape(.rect)
+            .onHover { isHovered = $0 }
+            .animation(OhmMotion.resolved(OhmMotion.hoverFade, reduceMotion: reduceMotion), value: isHovered)
         #endif
         .contextMenu { if let folder = group.folder { menu(folder) } }
     }
