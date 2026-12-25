@@ -3,6 +3,55 @@ import OhmCore
 import SwiftUI
 import UIKit
 
+// MARK: - Types
+
+/// Observable per-window, per-Space override remembering when the person explicitly chose this device over a paired Mac.
+@Observable
+@MainActor
+private final class MobileLocalHostChoice {
+    static let shared = MobileLocalHostChoice()
+
+    private struct WeakModel {
+        weak var value: MobileBrowserRootModel?
+    }
+
+    private var entries: [(model: WeakModel, spaceIDs: Set<UUID>)] = []
+    private var defaultLocalModels: [ObjectIdentifier: WeakModel] = [:]
+
+    func prefersLocal(model: MobileBrowserRootModel, spaceID: UUID?) -> Bool {
+        let targetID = ObjectIdentifier(model)
+        if let spaceID {
+            return entries.first { $0.model.value.map(ObjectIdentifier.init) == targetID }?.spaceIDs.contains(spaceID)
+                ?? false
+        }
+        return defaultLocalModels[targetID]?.value != nil
+    }
+
+    func setPrefersLocal(_ prefersLocal: Bool, model: MobileBrowserRootModel, spaceID: UUID?) {
+        prune()
+        let targetID = ObjectIdentifier(model)
+        guard let spaceID else {
+            defaultLocalModels[targetID] = prefersLocal ? WeakModel(value: model) : nil
+            return
+        }
+        if let index = entries.firstIndex(where: { $0.model.value.map(ObjectIdentifier.init) == targetID }) {
+            if prefersLocal {
+                entries[index].spaceIDs.insert(spaceID)
+            } else {
+                entries[index].spaceIDs.remove(spaceID)
+                if entries[index].spaceIDs.isEmpty { entries.remove(at: index) }
+            }
+        } else if prefersLocal {
+            entries.append((WeakModel(value: model), [spaceID]))
+        }
+    }
+
+    private func prune() {
+        entries.removeAll { $0.model.value == nil }
+        defaultLocalModels = defaultLocalModels.filter { $0.value.value != nil }
+    }
+}
+
 // MARK: - Actions - Ask
 
 /// Ask in this window's Space so chats from other Spaces never appear or receive prompts.
@@ -28,6 +77,9 @@ extension MobileBrowserRootModel {
     var openedChatID: UUID? { shownChat.flatMap { $0.turns.isEmpty && $0.remoteSessionID == nil ? nil : $0.id } }
     var askMac: BrowserLinkedDevice? {
         if let chat = shownChat { return pairedMacs.first { $0.id == chat.hostDeviceID } }
+        if canAskLocally, MobileLocalHostChoice.shared.prefersLocal(model: self, spaceID: browser.shownSpace?.id) {
+            return nil
+        }
         return pairedMacs.first { $0.id == presentation.conversation?.macID }
             ?? askStore?.macForNewChat(in: browser.shownSpace?.id)
     }
@@ -36,7 +88,11 @@ extension MobileBrowserRootModel {
     var canSendPrompt: Bool {
         presentation.conversation != nil && presentation.conversation?.pending == nil && hasPrompt && askIsReady
     }
-    var askIsReadyForScratchpad: Bool { askIsReady }
+    var askIsReadyForScratchpad: Bool {
+        guard askIsReady else { return false }
+        let usesLocal = shownChat.map { $0.hostDeviceID == nil } ?? (askMac == nil)
+        return !usesLocal
+    }
     private var trimmedDraft: String { presentation.draft.trimmingCharacters(in: .whitespacesAndNewlines) }
     private var askIsReady: Bool {
         guard let askStore else { return false }
@@ -92,6 +148,7 @@ extension MobileBrowserRootModel {
     }
     func openChat(_ thread: BrowserAskThread) {
         guard let askStore, askStore.isVisible(thread), let spaceID = askStore.spaceID(of: thread) else { return }
+        ensureLocalProvidersLoaded()
         if let requested = askStore.requestedChatID, requested != thread.id, requested != thread.remoteSessionID {
             askStore.requestedChatID = nil
         }
@@ -408,19 +465,11 @@ extension MobileBrowserRootModel {
 
     /// Sends a rendered iPad scratch pad drawing as the next prompt, keeping any typed draft as its text.
     func sendScratchpad(_ imageURL: URL, key: OrbitAskScratchpadStore.Key) {
-        guard UIDevice.current.userInterfaceIdiom == .pad, ohm?.activate() != nil, let askStore, askIsReady else {
-            return
-        }
-        let hostID: UUID?
-        if let mac = askMac {
-            hostID = mac.id
-        } else if canAskLocally {
-            hostID = nil
-        } else {
-            return
-        }
+        guard UIDevice.current.userInterfaceIdiom == .pad, ohm?.activate() != nil, let askStore,
+            askIsReadyForScratchpad, let mac = askMac
+        else { return }
         let draft = trimmedDraft
-        let thread = shownChat ?? startChat(in: askStore, on: hostID)
+        let thread = shownChat ?? startChat(in: askStore, on: mac.id)
         let page = presentation.conversation?.attachesPage == true ? askPageContext : nil
         _ = submitAsk(
             draft.isEmpty ? String(localized: "Here is my work.") : draft, page: page,
@@ -445,7 +494,17 @@ extension MobileBrowserRootModel {
     }
     var askFolder: AskFolder { AskFolder(hostID: askMac?.id, path: shownChat?.workspacePath) }
     func chooseFolder(_ folder: AskFolder) {
-        guard let askStore, let mac = folder.hostID else { return }
+        guard let askStore else { return }
+        guard let mac = folder.hostID else {
+            guard canAskLocally else { return }
+            MobileLocalHostChoice.shared.setPrefersLocal(true, model: self, spaceID: browser.shownSpace?.id)
+            ensureLocalProvidersLoaded()
+            if let chat = shownChat, !chat.isRunning, chat.turns.isEmpty, chat.hostDeviceID != nil {
+                askStore.setHost(nil, for: chat.id)
+            }
+            return
+        }
+        MobileLocalHostChoice.shared.setPrefersLocal(false, model: self, spaceID: browser.shownSpace?.id)
         if let chat = shownChat, !chat.turns.isEmpty { return askStore.setFolder(folder, for: chat.id) }
         if pairedMacs.contains(where: { $0.id == mac && $0.isReachable }) {
             if let chat = shownChat {
@@ -505,8 +564,8 @@ extension MobileBrowserRootModel {
         return true
     }
 
-    private func ensureLocalProvidersLoaded() {
-        guard let askStore, canAskLocally, !askStore.hasFoundProviders, !askStore.isRefreshingProviders else { return }
+    func ensureLocalProvidersLoaded() {
+        guard let askStore, canAskLocally, askStore.providers.isEmpty, !askStore.isRefreshingProviders else { return }
         Task { await askStore.refreshProviders() }
     }
     private func withChatID(in askStore: AskSessionStore, on macID: UUID?, _ update: (UUID) -> Void) {

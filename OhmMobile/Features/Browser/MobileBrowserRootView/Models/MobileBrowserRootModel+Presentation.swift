@@ -49,6 +49,7 @@ extension MobileBrowserRootModel {
     /// tap to any of them.
     func startAsking() {
         guard OhmAIFeatures.shared.isEnabled, !browser.isPrivateBrowsing, !selectedSpaceIsLocked else { return }
+        ensureLocalProvidersLoaded()
         if let space = browser.shownSpace, let shown = browser.shownTab, shown.surface == .webPage {
             askPageReturn = MobileAskPageReturn(tabID: shown.id, spaceID: space.id, chatID: nil)
         }

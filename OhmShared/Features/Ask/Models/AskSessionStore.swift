@@ -670,10 +670,18 @@ final class AskSessionStore {
         return (id, settings.modelID, settings.effortID)
     }
 
+    static func isOnDeviceOnlyProvider(_ providerID: String?) -> Bool {
+        providerID == "apple-intelligence"
+    }
+
     func selection(of thread: BrowserAskThread) -> (providerID: String?, modelID: String?, effortID: String?) {
         let defaults = defaultSelection(for: thread.hostDeviceID)
         guard let id = thread.providerID else {
             return (defaults.providerID, thread.modelID ?? defaults.modelID, thread.effortID ?? defaults.effortID)
+        }
+        // Never silently route an on-device conversation to a cloud or CLI provider.
+        if Self.isOnDeviceOnlyProvider(id) {
+            return (id, thread.modelID, thread.effortID)
         }
         guard mayRun(id, on: thread.hostDeviceID) else { return defaults }
         return (id, thread.modelID ?? defaults.modelID, thread.effortID ?? defaults.effortID)
@@ -763,7 +771,10 @@ final class AskSessionStore {
         saveMacModels()
         guard snapshot.isRefreshing != true else { return }
         var changed = false
-        for index in _threads.indices where _threads[index].hostDeviceID == hostID && !_threads[index].isRunning {
+        for index in _threads.indices
+        where _threads[index].hostDeviceID == hostID && !_threads[index].isRunning
+            && !Self.isOnDeviceOnlyProvider(_threads[index].providerID)
+        {
             if !mapped.contains(where: { $0.id == _threads[index].providerID }) {
                 withMutation(keyPath: \.threads) {
                     _threads[index].providerID = mac.providerID
@@ -813,6 +824,7 @@ final class AskSessionStore {
             return isRefreshingProviders || !hasFoundProviders ? .checking : .noAgentsInstalled
         }
         if let provider = provider(providerID) { return provider.readiness }
+        if Self.isOnDeviceOnlyProvider(providerID) { return .noAgentsInstalled }
         return providers.contains(where: \.isReady) ? .ready : .signInRequired
     }
 
@@ -830,6 +842,12 @@ final class AskSessionStore {
 
     func sendBlocker(in thread: BrowserAskThread?) -> String? {
         if let id = thread?.id, case .underway(let mac) = moves[id] { return String(localized: "Moving to \(mac)…") }
+        if let thread, host(of: thread)?.isLocal == true, Self.isOnDeviceOnlyProvider(thread.providerID),
+            hasFoundProviders, provider(thread.providerID) == nil
+        {
+            return String(
+                localized: "On-device Apple Intelligence isn’t available right now. Choose another agent to continue.")
+        }
         if let blocker = blocker(in: thread) { return blocker.guidance ?? blocker.title }
         if hasLockedAttachedPage(for: thread?.id) || thread.map(isVisible) == false {
             return String(localized: "Unlock the Space this chat uses to go on.")
@@ -1663,6 +1681,8 @@ final class AskSessionStore {
         #if os(macOS)
             if allowOffload, tries == 0, runsLocally, request.hostDeviceID == nil, !request.isRunningThere,
                 !askedElsewhere.contains(id), !request.isOffloaded,
+                !Self.isOnDeviceOnlyProvider(request.providerID),
+                !Self.isOnDeviceOnlyProvider(threadMetadata(id)?.providerID),
                 let isPrivateSpace, let isSpaceLocked,
                 UserDefaults.standard.object(forKey: Self.autoOffloadDefaultsKey) as? Bool ?? true
             {
@@ -2105,6 +2125,7 @@ final class AskSessionStore {
         for task in titleTasks.values { task.cancel() }
         titleTasks.removeAll()
         for thread in _threads {
+            takeover.clearSurfaces(for: thread.id)
             guard let turn = thread.runningTurn else { continue }
             setTurn(turn.id, in: thread.id, syncsShell: false) { $0.endedByQuit = true }
             stop(thread.id)
@@ -2436,6 +2457,10 @@ final class AskSessionStore {
         }
         markIndexDirty()
         let thread = _threads[index]
+        // Keep on-device conversations purely local; never send excerpts to a cloud/CLI title provider.
+        guard !Self.isOnDeviceOnlyProvider(turn.providerID),
+            !Self.isOnDeviceOnlyProvider(thread.providerID)
+        else { return }
         guard settingsSnapshot(for: thread.hostDeviceID)?.titleChoice != .off, isVisible(thread) else { return }
         let request = ChatTitleRequest(
             sessionID: thread.remoteSessionID, prompt: turn.displayPrompt, reply: turn.plainReply,

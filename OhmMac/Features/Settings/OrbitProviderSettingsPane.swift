@@ -385,26 +385,33 @@ struct OrbitProviderSettingsPane<General: View>: View {
     /// Where the provider's command line and account live, which no other Mac shares.
     @ViewBuilder
     private func localRows(_ provider: RemoteProviderStatus) -> some View {
-        if ProviderDraft.homePathKinds.contains(provider.baseKindID) {
+        if provider.baseKindID == "apple-intelligence" {
+            OrbitSettingsRow("Model") {
+                Text("Built-in on-device model")
+                    .foregroundStyle(.secondary)
+            }
+        } else {
+            if ProviderDraft.homePathKinds.contains(provider.baseKindID) {
+                fieldRow(
+                    .homePath, title: "Config directory",
+                    placeholder: provider.baseKindID == "codex" ? "~/.codex" : "~/.claude", provider: provider,
+                    resetHelp: "Use default config directory",
+                    showsReset: !draft[.homePath].isEmpty || provider.homePath != nil,
+                    helpText: HarnessDiscovery.expandTildePath(draft[.homePath]) ?? "", directories: true)
+            }
             fieldRow(
-                .homePath, title: "Config directory",
-                placeholder: provider.baseKindID == "codex" ? "~/.codex" : "~/.claude", provider: provider,
-                resetHelp: "Use default config directory",
-                showsReset: !draft[.homePath].isEmpty || provider.homePath != nil,
-                helpText: HarnessDiscovery.expandTildePath(draft[.homePath]) ?? "", directories: true)
-        }
-        fieldRow(
-            .customPath, title: "CLI path", placeholder: provider.detectedBinaryPath ?? "Auto-detected from PATH",
-            provider: provider, resetHelp: "Use auto-detected CLI path",
-            showsReset: !draft[.customPath].isEmpty || provider.customBinaryPath != nil,
-            helpText: HarnessDiscovery.expandTildePath(draft[.customPath]) ?? provider.detectedBinaryPath ?? "",
-            directories: false)
-        if provider.supportsCustomArguments {
-            fieldRow(
-                .customArgs, title: "Arguments",
-                placeholder: provider.defaultArguments.isEmpty
-                    ? "None" : provider.defaultArguments.joined(separator: " "),
-                provider: provider)
+                .customPath, title: "CLI path", placeholder: provider.detectedBinaryPath ?? "Auto-detected from PATH",
+                provider: provider, resetHelp: "Use auto-detected CLI path",
+                showsReset: !draft[.customPath].isEmpty || provider.customBinaryPath != nil,
+                helpText: HarnessDiscovery.expandTildePath(draft[.customPath]) ?? provider.detectedBinaryPath ?? "",
+                directories: false)
+            if provider.supportsCustomArguments {
+                fieldRow(
+                    .customArgs, title: "Arguments",
+                    placeholder: provider.defaultArguments.isEmpty
+                        ? "None" : provider.defaultArguments.joined(separator: " "),
+                    provider: provider)
+            }
         }
     }
 

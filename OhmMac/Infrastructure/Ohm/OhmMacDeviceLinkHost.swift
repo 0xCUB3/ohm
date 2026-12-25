@@ -234,18 +234,29 @@ final class OhmMacDeviceLinkHost: BrowserDeviceLinkHosting {
                 onProvideRoutes: { [weak self] in await self?.currentHostRoutes() ?? [] },
                 onViewChat: { [weak self] id, peer in await self?.view(id, on: peer.peerID) },
                 onFetchProviderSettings: { [weak self] forceRefresh in
+                    guard let self,
+                        await MainActor.run(body: { OhmAIFeatures.shared.isEnabled && self.ask() != nil })
+                    else { return RemoteProviderSettingsSnapshot(isRefreshing: false) }
                     let snapshot = await Task.detached(priority: .userInitiated) {
                         providerSettings.latestSnapshot(forceRefresh: forceRefresh).redactedForRemote()
                     }.value
-                    return snapshot.with(await self?.permissions()).with(hostLoad: await self?.currentHostLoad())
+                    return snapshot.with(await self.permissions()).with(hostLoad: await self.currentHostLoad())
                 },
-                onUpdateProviderSettings: { [weak self] patch, _ in
-                    await self?.updateProviderSettings(patch, using: providerSettings)
+                onUpdateProviderSettings: { [weak self] patch, peer in
+                    guard let self,
+                        peer.effectiveScope >= .approve,
+                        await MainActor.run(body: { OhmAIFeatures.shared.isEnabled && self.ask() != nil })
+                    else { return nil }
+                    return await self.updateProviderSettings(patch, using: providerSettings)
                 },
                 onWriteTitle: { [weak self] request in
+                    guard let self,
+                        await MainActor.run(body: { OhmAIFeatures.shared.isEnabled && self.ask() != nil }),
+                        request.providerID != FoundationModelsHarness.providerID
+                    else { return nil }
                     guard let title = await titles.title(for: request) else { return nil }
                     if let sessionID = request.sessionID {
-                        await self?.shareableThread(sessionID)?.ask.adoptTitle(title, for: sessionID)
+                        await self.shareableThread(sessionID)?.ask.adoptTitle(title, for: sessionID)
                     }
                     return title
                 },

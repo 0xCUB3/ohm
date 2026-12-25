@@ -1565,16 +1565,16 @@ public final class LocalProviderSettingsService: @unchecked Sendable {
                 || userConfig?.customBinaryPath?.isEmpty == false
             if shown, seen.insert(id).inserted { ids.append(id) }
         }
+        for id in config.addedOrder where config.providers[id] != nil && seen.insert(id).inserted { ids.append(id) }
+        for id in config.providers.keys.sorted() where config.providers[id]?.isAdded == true && seen.insert(id).inserted
+        {
+            ids.append(id)
+        }
         let onDeviceID = FoundationModelsHarness.providerID
         if discoveredByID[onDeviceID] != nil || config.providers[onDeviceID]?.isAdded == true,
             seen.insert(onDeviceID).inserted
         {
             ids.append(onDeviceID)
-        }
-        for id in config.addedOrder where config.providers[id] != nil && seen.insert(id).inserted { ids.append(id) }
-        for id in config.providers.keys.sorted() where config.providers[id]?.isAdded == true && seen.insert(id).inserted
-        {
-            ids.append(id)
         }
         return ids
     }
@@ -1609,7 +1609,8 @@ public final class LocalProviderSettingsService: @unchecked Sendable {
         if baseKindID == FoundationModelsHarness.providerID {
             guard
                 let base = discoveredByID[id] ?? discoveredByID[baseKindID]
-                    ?? (FoundationModelsHarness.isAvailable ? FoundationModelsHarness.discoveredHarness() : nil)
+                    ?? (scanOverride == nil && FoundationModelsHarness.isAvailable
+                        ? FoundationModelsHarness.discoveredHarness() : nil)
             else { return nil }
             return DiscoveredHarness(
                 name: base.name, executablePath: FoundationModelsHarness.builtinExecutablePath,

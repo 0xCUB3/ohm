@@ -248,7 +248,11 @@ struct OrbitMobilePromptOptions: View {
     private var isRunning: Bool { model.shownChat?.isRunning == true }
     /// The Mac whose models show, while the app is in front.
     private var shownMacID: UUID? { scenePhase == .active ? model.askMac?.id : nil }
-    private var providers: [BrowserAskProvider] { model.askMac.flatMap { ask?.providers(for: $0.id) } ?? [] }
+    private var isTargetReachable: Bool { model.askMac?.isReachable ?? model.canAskLocally }
+    private var providers: [BrowserAskProvider] {
+        if let mac = model.askMac { return ask?.providers(for: mac.id) ?? [] }
+        return model.canAskLocally ? (ask?.providers(for: nil) ?? []) : []
+    }
 
     /// The provider and model the next prompt runs on.
     private var selection: ModelSelection? {
@@ -386,30 +390,30 @@ struct OrbitMobilePromptOptions: View {
     private func folderLabel(_ ask: AskSessionStore) -> some View {
         let folder = model.askFolder
         let mac = model.askMac
-        let macSymbol = mac?.isReachable == false ? "wifi.slash" : mac?.symbol ?? "desktopcomputer"
+        let localHost = ask.hosts.first(where: { $0.id == nil })
+        let hostName = mac?.name ?? localHost?.name ?? String(localized: "This Device")
+        let hostSymbol = mac?.isReachable == false ? "wifi.slash" : mac?.symbol ?? localHost?.symbol ?? "iphone"
         let hasPath = folder.path != nil
         return Label {
             HStack(spacing: 6) {
                 if hasPath { Text(verbatim: ask.name(of: folder)) }
-                Text(verbatim: mac?.name ?? String(localized: "Mac"))
+                Text(verbatim: hostName)
                     .foregroundStyle(hasPath ? .secondary : .primary)
             }
         } icon: {
-            Image(systemName: !hasPath || mac?.isReachable == false ? macSymbol : "folder")
+            Image(systemName: !hasPath || mac?.isReachable == false ? hostSymbol : "folder")
         }
     }
 
     private func folderButton(_ ask: AskSessionStore) -> some View {
         let folder = model.askFolder
         let mac = model.askMac
+        let localHost = ask.hosts.first(where: { $0.id == nil })
+        let hostName = mac?.name ?? localHost?.name ?? String(localized: "This Device")
         return Menu {
-            OrbitAskFolderChoices(
-                ask: ask, selected: folder,
-                isRunning: isRunning && model.shownChat?.lifecycleState != .unreachable,
-                onSelect: model.chooseFolder, chatID: model.shownChat?.id, onChooseOther: { browsedMac = $0 }
-            )
-            .labelStyle(.titleAndIcon)
-            if folder.path != nil {
+            mobileHostChoices(ask: ask, selected: folder)
+                .labelStyle(.titleAndIcon)
+            if mac != nil, folder.path != nil {
                 Divider()
                 Button("Folder Settings…", systemImage: "gearshape") { editedFolder = folder }
                     .labelStyle(.titleAndIcon)
@@ -420,7 +424,70 @@ struct OrbitMobilePromptOptions: View {
         .sheet(item: $editedFolder) { OrbitAskFolderSettings($0, ask: ask) }
         .sheet(item: $browsedMac) { OrbitAskFolderBrowser(ask: ask, mac: $0, onChoose: model.chooseFolder) }
         .accessibilityLabel(Text("Folder"))
-        .accessibilityValue(Text(verbatim: [folder.name, mac?.name].compactMap(\.self).joined(separator: ", ")))
+        .accessibilityValue(
+            Text(
+                verbatim: [folder.path == nil ? nil : folder.name, hostName].compactMap(\.self).joined(separator: ", "))
+        )
+    }
+
+    @ViewBuilder
+    private func mobileHostChoices(ask: AskSessionStore, selected: AskFolder) -> some View {
+        let hosts = ask.hosts
+        let recents = ask.recentFolders(on: Set(hosts.map(\.id)))
+        let current = ask.resolved(selected)
+        let movable = model.shownChat.map { ask.macs(toMove: $0.id) } ?? []
+        let lockedToHost = isRunning && model.shownChat?.lifecycleState != .unreachable
+        ForEach(hosts) { host in
+            if host.id == nil {
+                Section {
+                    Toggle(
+                        isOn: Binding(
+                            get: { current.hostID == nil },
+                            set: { _ in model.chooseFolder(AskFolder(hostID: nil)) })
+                    ) {
+                        Label(host.name, systemImage: host.symbol)
+                    }
+                }
+                .disabled(lockedToHost && selected.hostID != nil)
+            } else {
+                let used = recents.filter { $0.hostID == host.id }.prefix(8)
+                let isElsewhere = current.path == nil || current.hostID != host.id || used.contains(current)
+                let folders = isElsewhere ? Array(used) : [current] + used
+                Section {
+                    if host.id != current.hostID, current.path != nil, let chatID = model.shownChat?.id,
+                        movable.contains(host)
+                    {
+                        Button("Move “\(ask.name(of: current))” Here", systemImage: "arrow.left.arrow.right") {
+                            ask.move(chatID, to: host)
+                        }
+                    }
+                    ForEach(folders) { item in
+                        Toggle(
+                            isOn: Binding(
+                                get: { item == current },
+                                set: { _ in model.chooseFolder(item) })
+                        ) {
+                            Text(verbatim: ask.name(of: item))
+                            if folders.count(where: { ask.name(of: $0) == ask.name(of: item) }) > 1 {
+                                Text(verbatim: item.place)
+                            }
+                            OrbitAskFolderIcon(entry: ask.entry(of: item))
+                        }
+                    }
+                    Toggle(
+                        isOn: Binding(
+                            get: { AskFolder(hostID: host.id) == current },
+                            set: { _ in model.chooseFolder(AskFolder(hostID: host.id)) })
+                    ) {
+                        Label(ask.name(of: AskFolder(hostID: host.id)), systemImage: "circle.slash")
+                    }
+                    Button("Choose Other…", systemImage: "folder.badge.plus") { browsedMac = host }
+                } header: {
+                    Text(verbatim: host.isReachable ? host.name : String(localized: "\(host.name) (Offline)"))
+                }
+                .disabled(host.id != selected.hostID && (lockedToHost || !host.isReachable))
+            }
+        }
     }
 
     /// How far agents go on their own on the Mac that answers (that Mac's own setting across all its chats).
@@ -456,7 +523,7 @@ struct OrbitMobilePromptOptions: View {
 
     private func modelMenu(_ selection: ModelSelection) -> some View {
         Button(action: { showsModels = true }, label: { modelLabel(selection) })
-            .disabled(isRunning || model.askMac?.isReachable != true)
+            .disabled(isRunning || !isTargetReachable)
             .popover(isPresented: $showsModels) {
                 OrbitAskModelPicker(
                     providers: providers, selectedProviderID: selection.provider.id,
@@ -467,7 +534,13 @@ struct OrbitMobilePromptOptions: View {
                         providerID: provider.id, modelID: choice.id, effortID: kept?.id ?? choice.defaultEffortID)
                 }
                 .presentationCompactAdaptation(.popover)
-                .task { if let macID = model.askMac?.id { await ask?.refreshRemoteProviders(for: macID) } }
+                .task {
+                    if let macID = model.askMac?.id {
+                        await ask?.refreshRemoteProviders(for: macID)
+                    } else if model.canAskLocally {
+                        await ask?.refreshProviders()
+                    }
+                }
             }
             .accessibilityLabel(Text("Model"))
             .accessibilityValue(Text(verbatim: selection.model?.title ?? selection.provider.title))
@@ -489,7 +562,7 @@ struct OrbitMobilePromptOptions: View {
         } label: {
             Label(effort.title, systemImage: "gauge.with.dots.needle.50percent")
         }
-        .disabled(isRunning || model.askMac?.isReachable != true)
+        .disabled(isRunning || !isTargetReachable)
         .accessibilityLabel(Text("Reasoning effort"))
         .accessibilityValue(Text(verbatim: effort.title))
     }

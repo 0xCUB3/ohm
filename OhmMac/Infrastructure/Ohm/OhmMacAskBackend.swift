@@ -79,9 +79,19 @@ final class OhmMacAskBackend: BrowserAskBackend {
     private static let logger = Logger(subsystem: "app.ohm.browser", category: "MacAskBackend")
     static let maxWarmIdleTransports = 2
     private static let maxStopHookRetries = 3
+    private static let maxOnDevicePageExcerptCharacters = 2_400
 
     private static var missingAgentMessage: String {
         String(localized: "Install Claude Code or Codex to use Ask on this Mac.")
+    }
+    private static var onDeviceUnavailableMessage: String {
+        String(localized: "On-device Apple Intelligence isn’t available on this Mac right now.")
+    }
+    private static var onDeviceAttachmentsUnsupportedMessage: String {
+        String(
+            localized:
+                "On-device Apple Intelligence doesn’t support file or image attachments. Switch to another agent to attach files."
+        )
     }
 
     // MARK: - Variables
@@ -402,7 +412,11 @@ final class OhmMacAskBackend: BrowserAskBackend {
         }
         guard isValid() else { return nil }
         guard let providerID = requestedProviderID ?? preferredProviderID(), let harness = harnesses[providerID] else {
-            onFailure?(Self.missingAgentMessage)
+            if requestedProviderID == FoundationModelsHarness.providerID {
+                onFailure?(Self.onDeviceUnavailableMessage)
+            } else {
+                onFailure?(Self.missingAgentMessage)
+            }
             return nil
         }
         if requireConfiguredHarness, harness.authStatus != .authenticated, harness.authStatus != .configured {
@@ -547,6 +561,12 @@ final class OhmMacAskBackend: BrowserAskBackend {
                 })
         else { return }
         let (providerID, active, host, savedID) = (session.providerID, session.active, session.host, session.savedID)
+        let isOnDevice = active.transport.kind == .foundationModels
+        if isOnDevice, !request.attachments.isEmpty {
+            sawTerminal = true
+            continuation.yield(.failed(Self.onDeviceAttachmentsUnsupportedMessage))
+            return
+        }
         host.excludedTools = (active.transport.kind == .codex && session.mode == .fullAccess) ? ["workspace_run"] : []
         await host.dispatcher.setOrchestrationHost(makeOrchestrationHost?(request.threadID, request.turnID))
         guard canContinue(threadID: request.threadID, turnID: request.turnID) else { return }
@@ -572,6 +592,11 @@ final class OhmMacAskBackend: BrowserAskBackend {
         var prompt: String
         if !origin.access.isPrivateSpace && isPageSpaceAllowed(), let prefetchTask {
             (pageExcerpt, bundle, prompt) = await (prefetchTask.value, bundleTask, promptTask)
+        } else if isOnDevice, !contextIsPrivate, isPageSpaceAllowed(), let targetTabID {
+            prefetchTask?.cancel()
+            async let onDeviceExcerpt = host.dispatcher.prefetchPageContext(
+                tabID: targetTabID, maxChars: Self.maxOnDevicePageExcerptCharacters, context: policy)
+            (pageExcerpt, bundle, prompt) = await (onDeviceExcerpt, bundleTask, promptTask)
         } else {
             prefetchTask?.cancel()
             pageExcerpt = nil
@@ -581,7 +606,8 @@ final class OhmMacAskBackend: BrowserAskBackend {
         else { return }
         continuation.yield(.memoryUsed(spaceID: origin.spaceID, receipts: bundle.receipts.map(Self.receipt)))
         var besideCommand = request.command.map { String(prompt.dropFirst($0.count)) }
-        let canRunHooks = !origin.access.isPrivateSpace && browser.trust(of: request.threadID).dial != .look
+        let canRunHooks =
+            !isOnDevice && !origin.access.isPrivateSpace && browser.trust(of: request.threadID).dial != .look
         if canRunHooks, pendingStopHookRetryThreads.remove(request.threadID) == nil {
             stopHookRetryCount[request.threadID] = 0
         }
@@ -617,13 +643,17 @@ final class OhmMacAskBackend: BrowserAskBackend {
         let kept = transports[request.threadID].flatMap {
             $0.sessionID == active.sessionID ? $0.lastPrefetchedPage : nil
         }
-        if let prefetched = pageExcerpt, kept?.tabID != prefetchTabID || kept?.page != prefetched,
+        if !isOnDevice, let prefetched = pageExcerpt, kept?.tabID != prefetchTabID || kept?.page != prefetched,
             let block = OhmContextLayer.userPageExcerptBlock(
                 url: prefetched.url, title: prefetched.title, excerpt: prefetched.excerpt,
                 isPrivateSpace: origin.access.isPrivateSpace)
         {
             prompt = "\(block)\n\n\(prompt)"
             besideCommand = besideCommand.map { "\(block)\n\n\($0)" }
+        }
+        if isOnDevice {
+            prompt = Self.sanitizedOnDevicePrompt(prompt)
+            besideCommand = nil
         }
         var resumeFallbackPrompt: String?
         if !request.priorTurns.isEmpty {
@@ -632,7 +662,10 @@ final class OhmMacAskBackend: BrowserAskBackend {
                 from: request.priorTurns, to: targetName, activeURLs: [request.page?.address].compactMap { $0 },
                 isPrivateSpace: origin.access.isPrivateSpace)
             let wrapped = handoff?.wrapping(prompt)
-            if needsHandoff {
+            if isOnDevice {
+                // FoundationModelsHarness seeds history only when constructing a fresh/overflowed/steered session.
+                resumeFallbackPrompt = wrapped
+            } else if needsHandoff {
                 if let handoff { besideCommand = besideCommand.map(handoff.wrapping) }
                 if let wrapped { prompt = wrapped }
             } else {
@@ -645,15 +678,25 @@ final class OhmMacAskBackend: BrowserAskBackend {
             } else {
                 (nil, nil)
             }
+        let dynamicContextPrompt: String?
+        if isOnDevice {
+            dynamicContextPrompt = Self.onDeviceDynamicContext(
+                pageTitle: contextIsPrivate ? nil : (request.page?.title ?? tabMetadata.title),
+                pageAddress: contextIsPrivate ? nil : (request.page?.address ?? tabMetadata.address),
+                excerpt: contextIsPrivate ? nil : pageExcerpt,
+                isPrivateSpace: contextIsPrivate)
+        } else {
+            dynamicContextPrompt = OhmContextLayer.turnContext(
+                pageTitle: contextIsPrivate ? nil : (request.page?.title ?? tabMetadata.title),
+                pageAddress: contextIsPrivate ? nil : (request.page?.address ?? tabMetadata.address),
+                tabID: contextIsPrivate ? nil : targetTabID, space: browser.spaceContext(for: request), memory: bundle,
+                isPrivateSpace: contextIsPrivate, supportsHandwriting: request.supportsHandwriting)
+        }
         let harnessRequest = makeHarnessRequest(
             threadID: request.threadID, session: session, prompt: prompt,
             command: request.command.flatMap { words in besideCommand.map { (words, $0) } },
             resumeFallbackPrompt: resumeFallbackPrompt,
-            dynamicContextPrompt: OhmContextLayer.turnContext(
-                pageTitle: contextIsPrivate ? nil : (request.page?.title ?? tabMetadata.title),
-                pageAddress: contextIsPrivate ? nil : (request.page?.address ?? tabMetadata.address),
-                tabID: contextIsPrivate ? nil : targetTabID, space: browser.spaceContext(for: request), memory: bundle,
-                isPrivateSpace: contextIsPrivate, supportsHandwriting: request.supportsHandwriting),
+            dynamicContextPrompt: dynamicContextPrompt,
             modelID: request.modelID, effortID: request.effortID, policy: policy)
         let readPage =
             contextIsPrivate
@@ -790,6 +833,7 @@ final class OhmMacAskBackend: BrowserAskBackend {
     ) -> HarnessRequest {
         let server = session.host.server
         let personWait = session.host.dispatcher.personWait
+        let forbidsTools = session.active.transport.kind == .foundationModels
         let request = HarnessRequest(
             sessionID: session.active.sessionID,
             prompt: prompt,
@@ -799,15 +843,16 @@ final class OhmMacAskBackend: BrowserAskBackend {
             reasoningEffort: effortID.flatMap(HarnessReasoningEffort.init(rawValue:)) ?? .low,
             // Codex answers sooner for more of the plan; Claude would charge for it.
             fastMode: transports[threadID]?.transport.kind == .codex,
-            workingDirectory: session.folder,
+            workingDirectory: forbidsTools ? nil : session.folder,
             policyContext: policy,
-            permissionMode: session.mode,
-            mcpSocketPath: session.mcpSocketPath,
-            mcpNonce: session.mcpNonce,
+            permissionMode: forbidsTools ? .guardMode : session.mode,
+            mcpSocketPath: forbidsTools ? nil : session.mcpSocketPath,
+            mcpNonce: forbidsTools ? nil : session.mcpNonce,
             resumeSessionID: session.savedID,
             persistSession: true,
-            command: command,
-            showsSuggestions: true,
+            command: forbidsTools ? nil : command,
+            showsSuggestions: !forbidsTools,
+            forbidsTools: forbidsTools,
             pack: session.host.dispatcher.pack,
             isToolCallBusy: { [weak server] in server?.hasActiveRequests ?? false },
             isWaitingForPerson: { [personWait] in personWait.isWaiting })
@@ -828,6 +873,43 @@ final class OhmMacAskBackend: BrowserAskBackend {
     private func mode(of id: UUID, in folder: URL?, for access: MemoryAccessContext) -> HarnessPermissionMode {
         HarnessPermissionMode(
             browser.trust(of: id).permissions.folder(folder != nil, isPrivateSpace: access.isPrivateSpace))
+    }
+
+    private static func onDeviceDynamicContext(
+        pageTitle: String?,
+        pageAddress: String?,
+        excerpt: PrefetchedPageExcerpt?,
+        isPrivateSpace: Bool
+    ) -> String? {
+        guard !isPrivateSpace else { return nil }
+        var parts: [String] = []
+        let cleanTitle = pageTitle?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+        let cleanAddress = pageAddress?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+        if !cleanTitle.isEmpty || !cleanAddress.isEmpty {
+            let line = [
+                cleanTitle.isEmpty ? nil : "Page: \(cleanTitle)",
+                cleanAddress.isEmpty ? nil : "URL: \(cleanAddress)",
+            ]
+            .compactMap { $0 }
+            .joined(separator: "\n")
+            parts.append(line)
+        }
+        if let excerpt {
+            let bounded = String(excerpt.excerpt.prefix(maxOnDevicePageExcerptCharacters))
+            if let block = OhmContextLayer.userPageExcerptBlock(
+                url: excerpt.url, title: excerpt.title, excerpt: bounded, isPrivateSpace: false)
+            {
+                parts.append(block)
+            }
+        }
+        return parts.isEmpty ? nil : parts.joined(separator: "\n\n")
+    }
+
+    private static func sanitizedOnDevicePrompt(_ prompt: String) -> String {
+        prompt.components(separatedBy: "\n\n").filter { block in
+            !block.hasPrefix("The person attached these open tabs.")
+                && !block.hasPrefix("Attached files (read each from its path")
+        }.joined(separator: "\n\n").trimmingCharacters(in: .whitespacesAndNewlines)
     }
 
     private static func prompt(for request: BrowserAskTurnRequest) async -> String {

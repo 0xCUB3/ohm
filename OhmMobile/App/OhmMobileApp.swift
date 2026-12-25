@@ -86,15 +86,25 @@ private final class BrowserMobileApplication {
         presentsInstalledApplicationUI = launchEnvironment.presentsInstalledApplicationUI
         let core = try BrowserStore.launchCore(for: launchEnvironment)
         let spaceAccess = BrowserSpaceAccessController(core: core)
-        let ohm = OhmIntelligenceHost { [weak core, weak spaceAccess] in
+        @MainActor
+        final class PageTextReaderBox {
+            var read: ((BrowserAskPageContext) async -> String?)?
+        }
+        let pageTextReaderBox = PageTextReaderBox()
+        let ohm = OhmIntelligenceHost { [weak core, weak spaceAccess, pageTextReaderBox] in
             let intelligence = OhmIntelligence(
                 local: { _, _ in
-                    OhmFoundationModelsAskBackend { [weak core] spaceID in
-                        guard let core, let spaceID else { return false }
-                        return core.state.workspaces.values.contains {
-                            $0.kind.isPrivate && $0.spaces.model(spaceID) != nil
+                    OhmFoundationModelsAskBackend(
+                        isPrivateSpace: { [weak core] spaceID in
+                            guard let core, let spaceID else { return false }
+                            return core.state.workspaces.values.contains {
+                                $0.kind.isPrivate && $0.spaces.model(spaceID) != nil
+                            }
+                        },
+                        readPageText: { page in
+                            await pageTextReaderBox.read?(page)
                         }
-                    }
+                    )
                 },
                 hosting: { _, _ in nil })
             intelligence.ask.localHostIdentity =
@@ -168,6 +178,23 @@ private final class BrowserMobileApplication {
 
         self.browser = browser
         self.sync = sync
+        pageTextReaderBox.read = { [weak browser, weak pages, weak spaceAccess] page in
+            guard let browser, let pages, let spaceAccess, !browser.isPrivateBrowsing,
+                let tabID = page.tabID,
+                let spaceID = page.spaceID ?? browser.core.state.spaceID(forTab: tabID),
+                let space = browser.spaceModel(spaceID), !spaceAccess.isLocked(space),
+                !browser.core.state.workspaces.values.contains(where: {
+                    $0.kind.isPrivate && $0.spaces.model(spaceID) != nil
+                }),
+                let resident = pages.residentPage(ofTab: tabID),
+                resident.spaceID == spaceID,
+                resident.webView.url?.webScheme != nil
+            else { return nil }
+            let script = "(document.body ? document.body.innerText : '').slice(0, 6000)"
+            guard let raw = try? await resident.webView.evaluateJavaScript(script) as? String else { return nil }
+            let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+            return trimmed.isEmpty ? nil : trimmed
+        }
         agentRuns = MobileAgentRuns(
             ohm: ohm, isIsolated: usesIsolatedLaunch, usesCloud: { [weak cloudSync] in cloudSync?.isEnabled == true },
             requiresUnlocking: { [weak core] spaceID in
