@@ -6,6 +6,9 @@ struct BrowserDeviceLinkingView: View {
     // MARK: - Variables
 
     let deviceLink: DeviceLinkSessionStore
+    var onLinked: (() async -> Void)?
+    @State private var isSyncingAfterLink = false
+    @State private var previouslyPairedIDs: Set<UUID> = []
 
     private var unlinkedNearby: [BrowserNearbyDevice] {
         let linked = Set(deviceLink.paired.map { $0.id.uuidString.lowercased() })
@@ -17,16 +20,20 @@ struct BrowserDeviceLinkingView: View {
     var body: some View {
         NavigationStack {
             Form {
-                switch deviceLink.linking {
-                case .idle: EmptyView()
-                case .choosing: choices
-                case .comparing(let mac, nil): OrbitSettingsProgressRow("Connecting to “\(mac)”…")
-                case .comparing(let mac, let number?):
-                    BrowserLinkNumberSection(mac: mac, number: number, confirm: deviceLink.confirmLinking)
-                case .failed(let reason):
-                    Section {
-                        Text(verbatim: reason)
-                        Button("Try Again", action: deviceLink.startLinking)
+                if isSyncingAfterLink {
+                    OrbitSettingsProgressRow("Syncing your Spaces…")
+                } else {
+                    switch deviceLink.linking {
+                    case .idle: EmptyView()
+                    case .choosing: choices
+                    case .comparing(let mac, nil): OrbitSettingsProgressRow("Connecting to “\(mac)”…")
+                    case .comparing(let mac, let number?):
+                        BrowserLinkNumberSection(mac: mac, number: number, confirm: deviceLink.confirmLinking)
+                    case .failed(let reason):
+                        Section {
+                            Text(verbatim: reason)
+                            Button("Try Again", action: deviceLink.startLinking)
+                        }
                     }
                 }
             }
@@ -37,8 +44,19 @@ struct BrowserDeviceLinkingView: View {
             #endif
             .toolbar {
                 ToolbarItem(placement: .cancellationAction) {
-                    Button("Cancel", action: deviceLink.stopLinking)
+                    Button("Cancel", action: deviceLink.stopLinking).disabled(isSyncingAfterLink)
                 }
+            }
+        }
+        .onAppear { previouslyPairedIDs = Set(deviceLink.paired.map(\.id)) }
+        .onChange(of: deviceLink.paired.map(\.id)) { _, current in
+            guard let onLinked, !isSyncingAfterLink, current.contains(where: { !previouslyPairedIDs.contains($0) })
+            else { return }
+            previouslyPairedIDs.formUnion(current)
+            isSyncingAfterLink = true
+            Task {
+                await onLinked()
+                isSyncingAfterLink = false
             }
         }
         #if os(macOS)

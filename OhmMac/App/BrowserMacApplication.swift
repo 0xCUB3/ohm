@@ -207,7 +207,23 @@ final class BrowserMacApplication {
             linkDestinationHost: BrowserLinkDestinationHost(browser: privateBrowser, spaceAccess: spaceAccess))
         (browser.tabCopying, privateBrowser.tabCopying) = (pages, privatePages)
         let windowLayouts = BrowserWindowLayouts(defaults: sidebarDefaults)
-        _ = try? core.send(AdoptSetupCompletion(completed: true))
+        let forcesOnboarding =
+            launchEnvironment.forcesOnboardingWelcome
+            || launchEnvironment.forcesMacOnboardingSetup
+            || launchEnvironment.forcesMobileOnboardingSetup
+        let launchPlan = try? core.query(LaunchWindows(environment: launchEnvironment.coreEnvironment))
+        let hasRealSpaces = browser.workspaceModel?.isDisposableSeed == false
+        let alreadyCompleted =
+            legacyDevice.setupCompleted
+            || hasRealSpaces
+            || (launchPlan != nil && launchPlan?.setup == nil)
+            || (isolated && !forcesOnboarding)
+        if !forcesOnboarding && alreadyCompleted {
+            _ = try? core.send(AdoptSetupCompletion(completed: true))
+        } else {
+            // Keep DeviceAdoption.SetupCompletion unadopted so completing onboarding persists to SQLite.
+            core.state.setupCompleted = false
+        }
         BrowserReleasePage.noteLaunch(in: core, environment: launchEnvironment)
         let startupBehavior = browser.startupBehavior(for: launchEnvironment)
         windowLayouts.adoptLegacyRecords(into: core)
@@ -342,6 +358,7 @@ final class BrowserMacApplication {
         )
         .environment(softwareUpdates).environment(vault).environment(ohm).environment(browser.core)
         .environment(browser.core.engines).environment(sync).environment(\.filterListUpdater, filterLists)
+        .browserSetupOverlay(browser: browser, sync: sync, ohm: ohm)
     }
 
     var privateWindowContent: some View {

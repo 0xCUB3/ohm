@@ -121,9 +121,11 @@ final class BrowserMacShell {
         running?.commandLine.start()
         application.ohm.resumeHostingIfChosen()
         application.filterLists.start()
-        // Sync waits past the first frame, which it would otherwise contend with.
+        // Sync waits past the first frame except during onboarding, where CloudKit should race ahead.
         Task {
-            try? await Task.sleep(for: BrowserCloudSyncController.launchDelay)
+            if application.browser.core.state.setupCompleted != false {
+                try? await Task.sleep(for: BrowserCloudSyncController.launchDelay)
+            }
             await application.sync.start()
         }
         // Another device may have changed something while this Mac slept or the person was elsewhere.

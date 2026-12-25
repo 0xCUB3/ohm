@@ -253,6 +253,31 @@ public sealed partial class BrowserContractsTests {
         Assert.Same(replaced, stored.Session.Current);
     }
 
+    [Fact]
+    public void PeerSyncReplacesAnUntouchedSeedAndPreservesExistingSpaces() {
+        using var seedDirectory = new StorageDirectory();
+        var untouched = UntouchedSession();
+        using var seedStored = StoredSyncing(seedDirectory, untouched.Document, keepsSeed: true);
+        var peerSpace = Guid.NewGuid();
+        var peerTab = Guid.NewGuid();
+        SyncRecord[] peerRecords = [CloudSpace(peerSpace, Guid.NewGuid(), 5), CloudTab(peerTab, peerSpace, 5)];
+
+        seedStored.App.Send(new MergePeerSyncRecords(peerRecords));
+        var replaced = seedStored.Session.Current;
+        Assert.Null(replaced.DisposableSeedMarker);
+        Assert.Equal(peerSpace, Assert.Single(replaced.Spaces).Id);
+        Assert.Contains(replaced.KnownSpace(peerSpace).Tabs, tab => tab.Id == peerTab);
+
+        using var usedDirectory = new StorageDirectory();
+        var saved = SavedSession();
+        using var usedStored = StoredSyncing(usedDirectory, saved.Document);
+        var secondPeerSpace = Guid.NewGuid();
+        usedStored.App.Send(new MergePeerSyncRecords([CloudSpace(secondPeerSpace, Guid.NewGuid(), 6)]));
+        var merged = usedStored.Session.Current;
+        Assert.Contains(merged.Spaces, space => space.Id == saved.Space);
+        Assert.Contains(merged.Spaces, space => space.Id == secondPeerSpace);
+    }
+
     /// A session still marked as a first launch's seed that a person has used
     /// is theirs: neither the cloud nor a paired device replaces it, and what
     /// another device holds joins it.

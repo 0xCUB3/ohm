@@ -91,6 +91,22 @@ final class DeviceLinkSessionStore {
             }
         }
     }
+    /// Exchanges session records with newly linked device `id` so peer Spaces
+    /// land before onboarding finishes.
+    func exchangeAfterLink(_ id: UUID) async throws {
+        setSyncing(true)
+        standings[id] = .syncing
+        do {
+            try await bridge.exchange(with: id)
+            standings[id] = .upToDate
+        } catch {
+            if let mac = paired.first(where: { $0.id == id }) {
+                standings[id] =
+                    error as? PeerSyncError == .refused ? .waiting(.syncOff(on: mac.name)) : .waiting(.device(mac.name))
+            }
+            throw error
+        }
+    }
     private func followMacs() {
         let macs = isSyncing ? Set(paired.filter(\.isMac).map(\.id)) : []
         for (id, follower) in followers where !macs.contains(id) {

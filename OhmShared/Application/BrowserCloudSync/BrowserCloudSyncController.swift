@@ -1,6 +1,13 @@
 import Foundation
 import Observation
 
+/// What attempting to restore a fresh session from iCloud returned.
+enum BrowserCloudRestoreOutcome: Equatable, Sendable {
+    case restored
+    case empty
+    case unavailable
+}
+
 /// Executes the iCloud sync steps chosen by the core and publishes its status.
 @Observable
 @MainActor
@@ -43,6 +50,7 @@ final class BrowserCloudSyncController {
     @ObservationIgnored private var transport: (any BrowserCloudSyncTransport)?
     @ObservationIgnored private var comparedRecords: [SyncRecord] = []
     @ObservationIgnored private var comparedGeneration = 0
+    @ObservationIgnored private var startTask: Task<Void, Never>?
     @ObservationIgnored private var retryTask: Task<Void, Never>?
     @ObservationIgnored private var retryCount = 0
     @ObservationIgnored private var accountObservation: (any NSObjectProtocol)?
@@ -77,7 +85,43 @@ final class BrowserCloudSyncController {
 
     // MARK: - Actions - Requests
 
-    func start() async { await resetAndRun(StartCloudSync()) }
+    func start() async {
+        if let startTask {
+            await startTask.value
+            return
+        }
+        let task = Task { [weak self] in
+            guard let self else { return }
+            await self.resetAndRun(StartCloudSync())
+        }
+        startTask = task
+        await task.value
+        startTask = nil
+    }
+
+    /// Waits for the active `StartCloudSync` cycle (or runs one if idle and not
+    /// ready) and reports whether iCloud restored data, was empty, or was out of
+    /// reach.
+    func restoreFromCloud() async -> BrowserCloudRestoreOutcome {
+        guard status.isEnabled, status.problem != .notConfigured, status.problem != .entitlementMissing else {
+            return .unavailable
+        }
+        if let startTask {
+            await startTask.value
+        } else if status.phase != .ready {
+            await start()
+        }
+        guard status.isEnabled, status.account == .available,
+            status.problem != .notConfigured, status.problem != .entitlementMissing,
+            status.failureMessage == nil,
+            status.phase != .failed, status.phase != .waitingForAccount
+        else { return .unavailable }
+        let seedGone = core.state.workspaces.values.first { $0.kind == .persistent }?.isDisposableSeed == false
+        let sawCloudRecords = (status.observedCloudRecords ?? 0) > 0 || status.lastFetchedRecords > 0
+        if seedGone || sawCloudRecords || status.phase == .needsReconciliation { return .restored }
+        return .empty
+    }
+
     func refresh() async { await resetAndRun(RequestCloudSync()) }
     func localChangesDidStage() async { await resetAndRun(NotifyCloudLocalChanges()) }
     func resolveUsingThisDevice(matching token: UUID? = nil) async { await resolve(usesCloud: false, matching: token) }

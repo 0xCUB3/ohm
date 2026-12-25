@@ -158,7 +158,23 @@ private final class BrowserMobileApplication {
                 core?.state.space(spaceID)?.settings.requiresAuthentication ?? false
             })
         filterLists = BrowserFilterListUpdater(core: core)
-        _ = try? core.send(AdoptSetupCompletion(completed: true))
+        let forcesOnboarding =
+            launchEnvironment.forcesOnboardingWelcome
+            || launchEnvironment.forcesMacOnboardingSetup
+            || launchEnvironment.forcesMobileOnboardingSetup
+        let launchPlan = try? core.query(LaunchWindows(environment: launchEnvironment.coreEnvironment))
+        let hasRealSpaces = browser.workspaceModel?.isDisposableSeed == false
+        let alreadyCompleted =
+            legacyDevice.setupCompleted
+            || hasRealSpaces
+            || (launchPlan != nil && launchPlan?.setup == nil)
+            || (usesIsolatedLaunch && !forcesOnboarding)
+        if !forcesOnboarding && alreadyCompleted {
+            _ = try? core.send(AdoptSetupCompletion(completed: true))
+        } else {
+            // Keep DeviceAdoption.SetupCompletion unadopted so completing onboarding persists to SQLite.
+            core.state.setupCompleted = false
+        }
         BrowserReleasePage.noteLaunch(in: core, environment: launchEnvironment)
         self.pages = pages
         self.spaceAccess = spaceAccess
@@ -256,11 +272,14 @@ private final class BrowserMobileApplication {
             }
         }
         .environment(\.filterListUpdater, filterLists)
+        .browserSetupOverlay(browser: browser, sync: sync, ohm: ohm)
         .task {
             self.browser.family.configureSpaceDataCleanup(self.pageStoreRegistry, from: self.browser)
             self.filterLists.start()
             self.ohm.activateIfLinked()
-            guard (try? await Task.sleep(for: BrowserCloudSyncController.launchDelay)) != nil else { return }
+            if self.browser.core.state.setupCompleted != false {
+                guard (try? await Task.sleep(for: BrowserCloudSyncController.launchDelay)) != nil else { return }
+            }
             await self.sync.start()
         }
     }
