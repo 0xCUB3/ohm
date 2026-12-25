@@ -36,6 +36,7 @@ struct OrbitMobileAskConversation: View {
     @State private var pace = OrbitAskPace()
     @State private var places = OrbitAskTurnPlaces()
     @State private var fileOpener = OrbitAskFileOpener()
+    @State private var previewedFile: OrbitAskPreviewedFile?
     @State private var scratchpadStore = OrbitAskScratchpadStore.shared
     @State private var activeRunningChatIDs: Set<UUID> = []
     @State private var fetchedSettledSessionKeys: Set<RemoteSurfaceSessionKey> = []
@@ -181,7 +182,20 @@ struct OrbitMobileAskConversation: View {
                         bodyFontSize: bodySize,
                         onEditAndResend: { model.send(.typedPrompt($0)) },
                         onOpenSettings: { model.openSettings(section: .devices) },
-                        onOpenLink: { model.openLink($0, from: $1) },
+                        onOpenLink: { url, page in
+                            if url.scheme == nil || url.isFileURL,
+                                let fileLink = ChatFileLink(url: url) ?? ChatFileLink(target: url.absoluteString),
+                                chat.hostDeviceID != nil
+                            {
+                                let mac = ask.host(of: chat)
+                                let hostFiles = OrbitAskHostFiles(
+                                    ask: ask, chat: AskFileCache.Chat(chat), macName: mac?.name,
+                                    isReachable: mac?.isReachable == true, isRunning: chat.isRunning)
+                                fileOpener.open(fileLink, from: hostFiles, fromRow: false)
+                                return true
+                            }
+                            return model.openLink(url, from: page)
+                        },
                         onOpenChat: { if let chat = ask.thread($0) { model.openChat(chat) } }
                     )
                     if UIDevice.current.userInterfaceIdiom == .pad,
@@ -218,9 +232,23 @@ struct OrbitMobileAskConversation: View {
                     OhmMotion.resolved(OhmMotion.chrome, reduceMotion: reduceMotion),
                     value: fileOpener.state.isInlineLoading)
         }
+        .sheet(item: $previewedFile) { item in
+            OrbitAskFilePreviewSheet(
+                file: item,
+                onOpenExternal: { url in
+                    MobileBrowserFilePresenter().previewFile(url, page: item.link.page)
+                }
+            )
+        }
         .onAppear {
             fileOpener.present = { url, link in
-                MobileBrowserFilePresenter().previewFile(url, page: link.page)
+                if link.isCodeOrText {
+                    let hostName = chat.hostDeviceID != nil ? ask.host(of: chat)?.name : nil
+                    previewedFile = OrbitAskPreviewedFile(
+                        url: url, link: link, hostName: hostName, isRemote: chat.hostDeviceID != nil)
+                } else {
+                    MobileBrowserFilePresenter().previewFile(url, page: link.page)
+                }
             }
             fileOpener.onFailure = { message in
                 model.pages.notices.show(.failure(message))

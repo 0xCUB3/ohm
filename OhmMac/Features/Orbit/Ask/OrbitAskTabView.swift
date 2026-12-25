@@ -297,6 +297,7 @@ private struct OrbitAskTabContent: View, Equatable {
     @State private var places = OrbitAskTurnPlaces()
     @State private var railPlace = OrbitAskRailPlace()
     @State private var fileOpener = OrbitAskFileOpener()
+    @State private var previewedFile: OrbitAskPreviewedFile?
     @State private var undoClearTask: Task<Void, Never>?
     @State private var surfaceID = UUID()
     @State private var threadPendingDeletion: BrowserAskThread?
@@ -393,9 +394,26 @@ private struct OrbitAskTabContent: View, Equatable {
         }
         .animation(OhmMotion.resolved(OhmMotion.morph, reduceMotion: reduceMotion), value: ask.activeTakeover?.id)
         .task(id: remoteSurfaceLoadKey) { await followRemoteSurfaces() }
+        .sheet(item: $previewedFile) { item in
+            OrbitAskFilePreviewSheet(
+                file: item,
+                onOpenExternal: { url in
+                    Self.openLocalFile(url, fragment: item.link.page.map { "page=\($0)" }, in: model)
+                },
+                onRevealInFinder: item.isRemote ? nil : { Self.reveal($0) }
+            )
+        }
         .onAppear {
             fileOpener.present = { [model] url, link in
-                Self.openLocalFile(url, fragment: link.page.map { "page=\($0)" }, in: model)
+                if link.isCodeOrText {
+                    let active = current
+                    previewedFile = OrbitAskPreviewedFile(
+                        url: url, link: link,
+                        hostName: active.flatMap { $0.hostDeviceID != nil ? ask.host(of: $0)?.name : nil },
+                        isRemote: active?.hostDeviceID != nil)
+                } else {
+                    Self.openLocalFile(url, fragment: link.page.map { "page=\($0)" }, in: model)
+                }
             }
             fileOpener.onFailure = { BrowserNoticeCenter.shared.post(.failure($0)) }
             header.content = OrbitAskHeader.Content(
@@ -484,13 +502,24 @@ private struct OrbitAskTabContent: View, Equatable {
     // MARK: - Actions - Links
 
     /// Opens what a reply links to. A file, named whole or from the chat's folder, opens in Ohm (preserving any
-    /// `#page=N` fragment) or shows in Finder, and never launches another app directly.
+    /// `#page=N` fragment or `#L` line range), previews remote Mac code/text files over Device Link, or shows in Finder.
     private func openLink(_ link: URL, from page: BrowserAskReadPage?, in thread: BrowserAskThread) -> Bool {
         guard link.scheme == nil || link.isFileURL else { return ask.openLink?(link, page) == true }
+        let parsedLink = ChatFileLink(url: link) ?? ChatFileLink(target: link.absoluteString)
+        if thread.hostDeviceID != nil {
+            guard let parsedLink else {
+                BrowserNoticeCenter.shared.post(.failure(String(localized: "Couldn’t open that file link.")))
+                return true
+            }
+            let mac = ask.host(of: thread)
+            let hostFiles = OrbitAskHostFiles(
+                ask: ask, chat: AskFileCache.Chat(thread), macName: mac?.name,
+                isReachable: mac?.isReachable == true, isRunning: thread.isRunning)
+            fileOpener.open(parsedLink, from: hostFiles, fromRow: false)
+            return true
+        }
         let filePath: String
-        if let fileLink = ChatFileLink(url: link),
-            let resolved = ChatFileLink.resolve(fileLink.path, in: thread.workspacePath)
-        {
+        if let parsedLink, let resolved = ChatFileLink.resolve(parsedLink.path, in: thread.workspacePath) {
             filePath = resolved
         } else {
             let folder = thread.workspacePath.map { URL(filePath: $0, directoryHint: .isDirectory) }
@@ -498,10 +527,12 @@ private struct OrbitAskTabContent: View, Equatable {
                 .path(percentEncoded: false)
         }
         let file = URL(filePath: filePath).standardizedFileURL
-        guard thread.hostDeviceID == nil,
-            FileManager.default.fileExists(atPath: file.path(percentEncoded: false))
-        else {
+        guard FileManager.default.fileExists(atPath: file.path(percentEncoded: false)) else {
             BrowserNoticeCenter.shared.post(.failure(String(localized: "“\(file.lastPathComponent)” isn’t there.")))
+            return true
+        }
+        if let parsedLink, parsedLink.isCodeOrText {
+            previewedFile = OrbitAskPreviewedFile(url: file, link: parsedLink, hostName: nil, isRemote: false)
             return true
         }
         Self.openLocalFile(file, fragment: link.fragment(), in: model)
