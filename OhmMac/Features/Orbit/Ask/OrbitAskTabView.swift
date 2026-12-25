@@ -388,24 +388,6 @@ private struct OrbitAskTabContent: View, Equatable {
             .onChange(of: inlineHistory) { _, _ in header.showsThreadList = false }
         }
         .environment(\.orbitAskVisualTabs, visualTabs).environment(\.orbitAskFileOpener, fileOpener)
-        .overlay {
-            if let takeoverRequest = ask.activeTakeover {
-                let shape = RoundedRectangle(cornerRadius: 14, style: .continuous)
-                ZStack {
-                    Color.black.opacity(0.28).contentShape(Rectangle())
-                        .onTapGesture { ask.dismissRemoteTakeover() }
-                    OrbitAskTakeoverView(
-                        request: takeoverRequest, controller: ask.takeover, ask: ask,
-                        onDismiss: { ask.dismissRemoteTakeover() }
-                    )
-                    .frame(maxWidth: 1080, maxHeight: 780).clipShape(shape)
-                    .overlay { shape.strokeBorder(Color(nsColor: .separatorColor).opacity(0.6), lineWidth: 0.5) }
-                    .shadow(color: .black.opacity(0.36), radius: 36, y: 14).padding(28)
-                }
-                .transition(reduceMotion ? .opacity : OhmMotion.inPlaceTransition).zIndex(20)
-            }
-        }
-        .animation(OhmMotion.resolved(OhmMotion.morph, reduceMotion: reduceMotion), value: ask.activeTakeover?.id)
         .task(id: remoteSurfaceLoadKey) { await followRemoteSurfaces() }
         .sheet(item: $previewedFile) { item in
             OrbitAskFilePreviewSheet(

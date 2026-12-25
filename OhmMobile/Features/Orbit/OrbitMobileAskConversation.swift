@@ -53,20 +53,6 @@ struct OrbitMobileAskConversation: View {
         scenePhase == .active && (model.presentation.sheet == nil || ask?.activeTakeover != nil) ? chatID : nil
     }
 
-    private var iPadTakeoverBinding: Binding<AskTakeoverRequest?> {
-        Binding(
-            get: { horizontalSizeClass == .regular ? ask?.activeTakeover : nil },
-            set: { if $0 == nil { ask?.dismissRemoteTakeover() } }
-        )
-    }
-
-    private var iPhoneTakeoverBinding: Binding<AskTakeoverRequest?> {
-        Binding(
-            get: { horizontalSizeClass != .regular ? ask?.activeTakeover : nil },
-            set: { if $0 == nil { ask?.dismissRemoteTakeover() } }
-        )
-    }
-
     // MARK: - Body
 
     var body: some View {
@@ -117,22 +103,6 @@ struct OrbitMobileAskConversation: View {
         }
         .onChange(of: viewedID, initial: true) { _, id in ask?.setViewedThread(id, forSurface: surfaceID) }
         .onDisappear { ask?.setViewedThread(nil, forSurface: surfaceID) }
-        .sheet(item: iPadTakeoverBinding) { request in
-            if let ask {
-                OrbitAskTakeoverView(
-                    request: request, controller: ask.takeover, ask: ask,
-                    onDismiss: { ask.dismissRemoteTakeover() }
-                )
-            }
-        }
-        .fullScreenCover(item: iPhoneTakeoverBinding) { request in
-            if let ask {
-                OrbitAskTakeoverView(
-                    request: request, controller: ask.takeover, ask: ask,
-                    onDismiss: { ask.dismissRemoteTakeover() }
-                )
-            }
-        }
     }
 
     // MARK: - Actions - Composer

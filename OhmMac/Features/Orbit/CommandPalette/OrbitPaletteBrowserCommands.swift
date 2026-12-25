@@ -68,6 +68,7 @@ enum OrbitPaletteBrowserCommands {
         activeWebPage: BrowserPage?,
         windows: BrowserMacWindows? = nil,
         layoutDirection: LayoutDirection = .leftToRight,
+        ohm: OhmIntelligenceHost? = nil,
         onToggleSidebar: (() -> Void)? = nil,
         onOpenSettings: ((BrowserSettingsDestination?) -> Void)? = nil
     ) -> [OrbitPaletteBrowserCommand] {
@@ -76,6 +77,7 @@ enum OrbitPaletteBrowserCommands {
             activeWebPage: activeWebPage,
             windows: windows,
             layoutDirection: layoutDirection,
+            ohm: ohm,
             onToggleSidebar: onToggleSidebar,
             onOpenSettings: onOpenSettings
         )
@@ -95,6 +97,7 @@ enum OrbitPaletteBrowserCommands {
         activeWebPage: BrowserPage?,
         windows: BrowserMacWindows?,
         layoutDirection: LayoutDirection,
+        ohm: OhmIntelligenceHost?,
         onToggleSidebar: (() -> Void)?,
         onOpenSettings: ((BrowserSettingsDestination?) -> Void)?
     ) -> [OrbitPaletteBrowserCommand] {
@@ -206,6 +209,37 @@ enum OrbitPaletteBrowserCommands {
                     action: { actions.selectSpace(spaceID) }
                 )
             )
+        }
+
+        if let ohm, !model.browser.isPrivateBrowsing {
+            for device in ohm.intelligence?.deviceLink.pairedMacs ?? [] where device.isReachable {
+                let macID = device.id
+                let macName = device.name
+                let windowID = model.windowID
+                appendUnique(
+                    OrbitPaletteBrowserCommand(
+                        id: "cmd-view-screen-\(macID.uuidString)",
+                        title: String(localized: "View \(macName)’s Screen"),
+                        symbol: "display",
+                        keywords: [
+                            "screen share",
+                            "share screen",
+                            "view screen",
+                            "remote desktop",
+                            "display",
+                            macName.lowercased(),
+                        ],
+                        action: {
+                            actions.chrome.dismissCommandPalette()
+                            ohm.activate().ask.takeover.viewScreen(
+                                of: macID,
+                                named: macName,
+                                in: windowID
+                            )
+                        }
+                    )
+                )
+            }
         }
 
         appendUnique(

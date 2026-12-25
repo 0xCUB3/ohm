@@ -132,8 +132,6 @@ struct OrbitAskTakeoverView: View {
     let session: AskLiveSession
     let controller: AskTakeoverController
     let ask: AskSessionStore
-    /// Whether Ask's own views show it. The Mac's window does that now, so there it shows nothing.
-    private let isNested: Bool
     let onDismiss: () -> Void
 
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
@@ -176,33 +174,11 @@ struct OrbitAskTakeoverView: View {
         onDismiss: @escaping () -> Void
     ) {
         (self.session, self.controller, self.ask, self.onDismiss) = (session, controller, ask, onDismiss)
-        isNested = false
-    }
-
-    /// For the places in Ask that still present a handoff themselves. It goes once they no longer do.
-    init(
-        request: AskTakeoverRequest, controller: AskTakeoverController, ask: AskSessionStore,
-        onDismiss: @escaping () -> Void
-    ) {
-        (session, self.controller, self.ask, self.onDismiss) = (.handoff(request), controller, ask, onDismiss)
-        #if os(macOS)
-            isNested = true
-        #else
-            isNested = false
-        #endif
     }
 
     // MARK: - Body
 
     var body: some View {
-        if isNested {
-            Color.clear.allowsHitTesting(false)
-        } else {
-            viewer
-        }
-    }
-
-    private var viewer: some View {
         ZStack(alignment: .top) {
             Color.black.ignoresSafeArea()
             OrbitAskTakeoverSurface(

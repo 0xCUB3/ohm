@@ -740,7 +740,7 @@ struct OrbitCommandPaletteOverlay: View {
     private func matchedCommands(_ filter: String, allowAll: Bool) -> [OrbitPaletteBrowserCommand] {
         let commands = OrbitPaletteBrowserCommands.matched(
             query: filter, allowAllWhenEmpty: allowAll, model: model, activeWebPage: activeWebPage,
-            windows: windows, layoutDirection: layoutDirection,
+            windows: windows, layoutDirection: layoutDirection, ohm: ohm,
             onToggleSidebar: onToggleSidebar, onOpenSettings: onOpenSettings)
         guard !OhmAIFeatures.shared.isEnabled else { return commands }
         return commands.filter { $0.id != "cmd-device-simulator" }
