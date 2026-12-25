@@ -167,8 +167,8 @@ struct OrbitAskTurnView: View, Equatable {
             guard running != nil || latest.state.isRunning else { return }
             withAnimation(turn.shape == latest.shape || reduceMotion ? nil : OrbitAskWorkTimelineView.motion) {
                 running = latest.state.isRunning ? latest : nil
-                pace?.follow(latest)
             }
+            pace?.follow(latest)
         }
     }
 

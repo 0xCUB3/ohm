@@ -23,7 +23,7 @@ final class OrbitAskPaceTests: XCTestCase {
             XCTAssertTrue(came.hasPrefix(shown), "No character is cut in two.")
             // The last word waits for its end, which a later part may bring.
             let late = arrivals.dropLast().first { $0.count > pacer.shown + 20 }
-            XCTAssertLessThan(now - (late?.time ?? now), 0.45)
+            XCTAssertLessThan(now - (late?.time ?? now), 0.20)
             guard now < 60 else { return XCTFail("Never all shown") }
         }
     }
@@ -38,5 +38,31 @@ final class OrbitAskPaceTests: XCTestCase {
         XCTAssertEqual(shown("Here:\n\n| A | B |\n|---|"), "Here:\n\n")
         XCTAssertEqual(shown("| A | B |\n|---|---|\n| 1 | 2 |\n| 3"), "| A | B |\n|---|---|\n| 1 | 2 |\n")
         XCTAssertEqual(shown("```swift\nlet a = \"**\""), "```swift\nlet a = \"**\"")
+    }
+
+    func testDeltaBatcherFlushesFirstTextImmediatelyAndClampsTextInterval() async {
+        var flushed: [(String, String)] = []
+        let batcher = AskDeltaBatcher(interval: .milliseconds(500)) { text, reasoning, _ in
+            flushed.append((text, reasoning))
+        }
+        batcher.appendReasoning("think")
+        XCTAssertEqual(flushed.count, 1)
+        XCTAssertEqual(flushed.last?.1, "think")
+
+        // First text delta flushes immediately even right after reasoning.
+        batcher.appendText("Hi")
+        XCTAssertEqual(flushed.count, 2)
+        XCTAssertEqual(flushed.last?.0, "Hi")
+
+        // Subsequent text deltas coalesce and flush under the 16 ms clamp, not 500 ms.
+        batcher.appendText(" there")
+        XCTAssertEqual(flushed.count, 2)
+        let deadline = ContinuousClock.now + .milliseconds(150)
+        while flushed.count < 3, ContinuousClock.now < deadline {
+            try? await Task.sleep(for: .milliseconds(5))
+        }
+        XCTAssertEqual(flushed.count, 3)
+        XCTAssertEqual(flushed.last?.0, " there")
+        batcher.cancel()
     }
 }

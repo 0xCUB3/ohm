@@ -89,11 +89,14 @@ struct OrbitAskStepRow<Icon: View>: View {
         HStack(spacing: 6) {
             icon.font(.orbitAsk(14, iOS: .subheadline))
                 .foregroundStyle(OrbitAskStepMetrics.quiet).frame(width: OrbitAskStepMetrics.iconWidth)
-            if isActive {
-                OrbitActivityShimmer(reduceMotion: reduceMotion) { words }
-            } else {
-                words.foregroundStyle(OrbitAskStepMetrics.quiet)
+            ZStack(alignment: .leading) {
+                if isActive {
+                    OrbitActivityShimmer(reduceMotion: reduceMotion) { words }.transition(.opacity)
+                } else {
+                    words.foregroundStyle(OrbitAskStepMetrics.quiet).transition(.opacity)
+                }
             }
+            .animation(reduceMotion ? nil : OrbitAskWorkTimelineView.motion, value: isActive)
             if let lines { OrbitAskLineCounts(lines: lines) }
             Spacer(minLength: 8)
             Group {
@@ -162,6 +165,7 @@ struct OrbitAskThoughtView: View {
     let text: String
     let toggle: (() -> Void) -> Void
     @ScaledMetric(relativeTo: .subheadline) private var size = OrbitAskStepMetrics.thoughtSize
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @Environment(\.orbitAskQuoting) private var quoting
     @Environment(\.orbitAskSource) private var source
     @Environment(\.orbitAskPlaces) private var places
@@ -178,7 +182,9 @@ struct OrbitAskThoughtView: View {
             ) { toggle { places?.toggle(id, of: source?.turnID) } }
             if isOpen {
                 OrbitAskMarkdownView(text: text, fontSize: size, isMuted: true)
-                    .padding(.leading, OrbitAskStepMetrics.iconWidth + 6).padding(.bottom, 6).transition(.opacity)
+                    .padding(.leading, OrbitAskStepMetrics.iconWidth + 6).padding(.bottom, 6)
+                    .clipped()
+                    .transition(OrbitAskWorkTimelineView.reveal(reduceMotion: reduceMotion))
             }
         }
         .onChange(of: quoting?.leads(to: source) == true, initial: true) {
@@ -204,6 +210,7 @@ struct OrbitAskStepView: View {
     let turn: BrowserAskTurn
     let actions: OrbitAskStepActions
     let toggle: (() -> Void) -> Void
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @Environment(\.orbitAskQuoting) private var quoting
     @Environment(\.orbitAskPlaces) private var places
     @State private var read: AgentStepWork?
@@ -253,7 +260,9 @@ struct OrbitAskStepView: View {
                 .help(step.page?.address ?? detail ?? "").contextMenu { items }
                 if isOpen {
                     OrbitAskStepDetail(step: step, work: work, picture: picture, actions: actions)
-                        .padding(.bottom, 6).transition(.opacity)
+                        .padding(.bottom, 6)
+                        .clipped()
+                        .transition(OrbitAskWorkTimelineView.reveal(reduceMotion: reduceMotion))
                         .environment(\.orbitAskSource, OrbitAskSource(.step(step.id), of: turn))
                 }
             }

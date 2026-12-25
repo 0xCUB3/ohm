@@ -117,6 +117,11 @@ enum OrbitAskStandIn {
 /// Lays out Ask's text, on the Mac and on iPhone and iPad, and draws what lies behind it. Only the lines on screen are
 /// drawn, so a long output costs what its visible part does.
 final class OrbitAskTextLayout: NSLayoutManager {
+    // MARK: - Static Variables
+
+    /// The alpha used for a newly revealed trailing chunk before it eases to full opacity.
+    private static let entryAlpha: CGFloat = 0.52
+
     // MARK: - Variables
 
     /// How wide a line's ground is, which a line that scrolls sideways is wider than.
@@ -135,11 +140,8 @@ final class OrbitAskTextLayout: NSLayoutManager {
     var selected: NSRange? {
         didSet { if selected != oldValue { changed() } }
     }
-    /// The alpha used for a newly revealed trailing chunk before it settles to full opacity.
-    private static let entryAlpha: CGFloat = 0.52
-
-    /// The trailing chunk that just arrived, settled in a single step instead of redrawing at 120 Hz.
-    private var coming: (range: NSRange, start: CFTimeInterval)?
+    /// Ordered, non-overlapping newly revealed chunks easing to full opacity on the display clock.
+    private var coming: [(range: NSRange, start: CFTimeInterval)] = []
     var isInFront = true {
         didSet { if isInFront != oldValue, selected != nil { changed() } }
     }
@@ -175,11 +177,12 @@ final class OrbitAskTextLayout: NSLayoutManager {
             }
         }
         let characters = characterRange(forGlyphRange: glyphs, actualGlyphRange: nil)
+        let now = CACurrentMediaTime()
         storage.enumerateAttribute(.orbitChip, in: characters) { color, range, _ in
             guard let color = color as? OrbitPlatformColor else { return }
-            let isComing = self.coming.map { NSIntersectionRange($0.range, range).length > 0 } ?? false
+            let alpha = self.alpha(intersecting: range, at: now)
             self.fill(
-                range, with: isComing ? color.withAlphaComponent(color.cgColor.alpha * Self.entryAlpha) : color,
+                range, with: alpha < 1 ? color.withAlphaComponent(color.cgColor.alpha * alpha) : color,
                 at: origin,
                 in: storage)
         }
@@ -206,27 +209,38 @@ final class OrbitAskTextLayout: NSLayoutManager {
         invalidateDisplay(forCharacterRange: NSRange(location: 0, length: storage.length))
     }
 
-    /// Marks `range` to draw softly once; any previous chunk promotes to full opacity immediately.
-    func comeIn(_ range: NSRange) {
-        guard range.length > 0 else { return }
-        if let previous = coming, let length = textStorage?.length, NSMaxRange(previous.range) <= length {
-            invalidateDisplay(forCharacterRange: previous.range)
-        }
-        coming = (range, CACurrentMediaTime())
+    private static func alpha(at time: CFTimeInterval, since start: CFTimeInterval) -> CGFloat {
+        let left = min(max(1 - (time - start) / OrbitAskPace.fade, 0), 1)
+        return entryAlpha + (1 - entryAlpha) * (1 - left * left * left)
     }
 
-    /// Promotes the trailing chunk to full opacity once its hold elapses, avoiding 120 Hz CPU redraws.
-    func fadeOn(to time: CFTimeInterval) -> Bool {
-        guard let entry = coming else { return false }
+    private func alpha(intersecting range: NSRange, at time: CFTimeInterval) -> CGFloat {
+        coming.first { NSIntersectionRange($0.range, range).length > 0 }
+            .map { Self.alpha(at: time, since: $0.start) } ?? 1
+    }
+
+    /// Marks `range` to ease smoothly from `entryAlpha` to full opacity on the display clock.
+    func comeIn(_ range: NSRange) {
+        guard range.length > 0 else { return }
         let length = textStorage?.length ?? 0
-        guard NSMaxRange(entry.range) <= length else {
-            coming = nil
-            return false
+        coming.removeAll { entry in
+            guard NSMaxRange(entry.range) > range.location else { return false }
+            if NSMaxRange(entry.range) <= length { invalidateDisplay(forCharacterRange: entry.range) }
+            return true
         }
-        guard time - entry.start >= OrbitAskPace.fade * 0.5 else { return true }
-        coming = nil
-        invalidateDisplay(forCharacterRange: entry.range)
-        return false
+        coming.append((range, CACurrentMediaTime()))
+    }
+
+    /// Advances fading chunks along the `0.14 s` ease-out ramp on the shared display clock.
+    func fadeOn(to time: CFTimeInterval) -> Bool {
+        guard !coming.isEmpty else { return false }
+        let length = textStorage?.length ?? 0
+        coming = coming.compactMap { entry in
+            guard NSMaxRange(entry.range) <= length else { return nil }
+            invalidateDisplay(forCharacterRange: entry.range)
+            return time - entry.start < OrbitAskPace.fade ? entry : nil
+        }
+        return !coming.isEmpty
     }
 
     override func drawGlyphs(forGlyphRange glyphs: NSRange, at origin: CGPoint) {
@@ -236,18 +250,26 @@ final class OrbitAskTextLayout: NSLayoutManager {
             let context = UIGraphicsGetCurrentContext()
         #endif
         guard let context else { return }
-        guard let entry = coming, let length = textStorage?.length, NSMaxRange(entry.range) <= length else {
+        guard !coming.isEmpty, let length = textStorage?.length else {
             return draw(glyphs, at: origin, in: context)
         }
-        let part = NSIntersectionRange(glyphRange(forCharacterRange: entry.range, actualCharacterRange: nil), glyphs)
-        guard part.length > 0 else { return draw(glyphs, at: origin, in: context) }
-        draw(NSRange(location: glyphs.location, length: part.location - glyphs.location), at: origin, in: context)
-        context.saveGState()
-        context.setAlpha(Self.entryAlpha)
-        draw(part, at: origin, in: context)
-        context.restoreGState()
-        draw(
-            NSRange(location: NSMaxRange(part), length: NSMaxRange(glyphs) - NSMaxRange(part)), at: origin, in: context)
+        let now = CACurrentMediaTime()
+        var cursor = glyphs.location
+        let end = NSMaxRange(glyphs)
+        for entry in coming where NSMaxRange(entry.range) <= length {
+            let part = NSIntersectionRange(
+                glyphRange(forCharacterRange: entry.range, actualCharacterRange: nil),
+                NSRange(location: cursor, length: end - cursor))
+            guard part.length > 0 else { continue }
+            draw(NSRange(location: cursor, length: part.location - cursor), at: origin, in: context)
+            context.saveGState()
+            context.setAlpha(Self.alpha(at: now, since: entry.start))
+            draw(part, at: origin, in: context)
+            context.restoreGState()
+            cursor = NSMaxRange(part)
+            if cursor >= end { return }
+        }
+        draw(NSRange(location: cursor, length: end - cursor), at: origin, in: context)
     }
 
     private func draw(_ glyphs: NSRange, at origin: CGPoint, in context: CGContext) {

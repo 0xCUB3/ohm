@@ -44,7 +44,7 @@ enum OrbitAskScrollFollow {
 private final class OrbitAskScrollKeeper {
     // MARK: - Static Variables
 
-    private static let stiffness = 14.0
+    private static let stiffness = 20.0
 
     // MARK: - Variables
 

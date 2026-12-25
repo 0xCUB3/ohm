@@ -37,6 +37,15 @@ struct OrbitAskWorkTimelineView: View, Equatable {
 
     static let motion = Animation.smooth(duration: 0.26)
 
+    /// Crisp, clipped top-anchored reveal for expanding and collapsing tool cards.
+    static func reveal(reduceMotion: Bool) -> AnyTransition {
+        reduceMotion
+            ? .opacity
+            : .asymmetric(
+                insertion: .opacity.combined(with: .scale(scale: CGFloat(DesignMotion.entranceScale), anchor: .top)),
+                removal: .opacity)
+    }
+
     // MARK: - Variables
 
     let turn: BrowserAskTurn
@@ -232,7 +241,9 @@ struct OrbitAskWorkTimelineView: View, Equatable {
                         .frame(minHeight: OrbitAskStepMetrics.rowHeight, alignment: .leading).transition(.opacity)
                     }
                 }
-                .padding(.bottom, isRunning ? 0 : 10).transition(.opacity)
+                .padding(.bottom, isRunning ? 0 : 10)
+                .clipped()
+                .transition(Self.reveal(reduceMotion: reduceMotion))
             } else if !collapsedImages.isEmpty || !tasks.isEmpty {
                 VStack(alignment: .leading, spacing: 8) {
                     if !collapsedImages.isEmpty { OrbitAskViewedImagesView(images: collapsedImages) }
@@ -279,7 +290,8 @@ struct OrbitAskWorkTimelineView: View, Equatable {
             if isOpen {
                 VStack(alignment: .leading, spacing: OrbitAskStepMetrics.rowSpacing) { rows(of: entries) }
                     .padding(.leading, OrbitAskStepMetrics.indent).environment(\.orbitAskStepsAreNarrow, isNarrow)
-                    .transition(.opacity)
+                    .clipped()
+                    .transition(Self.reveal(reduceMotion: reduceMotion))
             } else if isLatest {
                 if case .thought(_, let text)? = entries.last { rows(of: [.thought(id: "latest", text: text)]) }
                 ForEach(active) { OrbitAskStepView(step: $0, turn: turn, actions: actions, toggle: toggle) }
