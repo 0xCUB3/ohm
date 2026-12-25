@@ -190,13 +190,19 @@ struct OrbitTopbarView: View {
     // MARK: - Actions - Strip Queries
 
     static func supportsInlineEditing(in model: BrowserRootModel) -> Bool {
-        guard let space = model.browser.shownSpace, !model.spaceAccess.isLocked(space),
-            let tab = model.browser.shownTab
-        else { return false }
-        if tab.placement == .pinned { return space.shownPins.contains { $0.id == tab.id } }
-        if tab.placement == .agent { return model.browser.shownCards.count == 1 }
-        guard let groupID = tab.splitGroupID else { return true }
-        return model.browser.shownCards.filter { $0.splitGroupID == groupID }.count <= 1
+        guard let space = model.browser.shownSpace, !model.spaceAccess.isLocked(space) else { return false }
+        if let tab = model.browser.shownTab, tab.placement == .pinned {
+            return space.shownPins.contains { $0.id == tab.id }
+        }
+        return model.browser.shownCards.count <= 1
+    }
+
+    static func usesCompactToolbar(in model: BrowserRootModel, layout: BrowserTabLayout) -> Bool {
+        layout.inline && supportsInlineEditing(in: model)
+    }
+
+    static func showsSeparateStrip(in model: BrowserRootModel, layout: BrowserTabLayout) -> Bool {
+        layout.hasSeparateStrip(supportsInlineEditing: supportsInlineEditing(in: model)) && needsStrip(in: model)
     }
 
     static func needsStrip(in model: BrowserRootModel) -> Bool {
@@ -209,6 +215,12 @@ struct OrbitTopbarView: View {
         if let stripModel = OrbitTabStripModel.make(in: model, ask: ohm?.intelligence?.ask) {
             let entryIDs = stripModel.entryIDs
             let stripHeight = compact ? 36 : OrbitTabTrack.height
+            let showsSelectedInline =
+                stripModel.selectedID != nil
+                && (stripModel.entryID(for: stripModel.selectedID) != nil
+                    || stripModel.pins.contains { $0.id == stripModel.selectedID }
+                    || (stripModel.isAgentTabSelected && !stripModel.agents.isEmpty))
+            let overlaysInlineEditor = compact && !showsSelectedInline && editor != nil
             GeometryReader { proxy in
                 let room = proxy.frame(in: .global)
                 let span =
@@ -219,19 +231,27 @@ struct OrbitTopbarView: View {
                     : room.minX...room.maxX
                 let total = span.upperBound - span.lowerBound
                 let lead = layoutDirection == .rightToLeft ? room.maxX - span.upperBound : span.lowerBound - room.minX
-                strip(stripModel, width: total)
-                    .frame(width: total, height: stripHeight).clipShape(Capsule())
-                    .modifier(OrbitTabStripSurface(isShown: compact)).modifier(OrbitTabTrack(isShown: !compact))
-                    .padding(.leading, lead).frame(maxWidth: .infinity, alignment: .leading)
-                    .onHover { inside in
-                        isPointerInside = inside
-                        if !inside { heldCount = nil }
+                ZStack {
+                    strip(stripModel, width: total, showsSelectedInline: showsSelectedInline)
+                        .opacity(overlaysInlineEditor ? 0 : 1)
+                        .allowsHitTesting(!overlaysInlineEditor)
+                    if overlaysInlineEditor, let editor {
+                        editor.frame(height: 32)
                     }
-                    .onChange(of: entryIDs) { old, new in
-                        let next = isPointerInside && new.count < old.count ? max(heldCount ?? 0, old.count) : nil
-                        if heldCount != next { heldCount = next }
-                    }
-                    .animation(motion, value: stripModel.structuralIdentity(compact: compact, heldCount: heldCount))
+                }
+                .animation(nil, value: overlaysInlineEditor)
+                .frame(width: total, height: stripHeight).clipShape(Capsule())
+                .modifier(OrbitTabStripSurface(isShown: compact)).modifier(OrbitTabTrack(isShown: !compact))
+                .padding(.leading, lead).frame(maxWidth: .infinity, alignment: .leading)
+                .onHover { inside in
+                    isPointerInside = inside
+                    if !inside { heldCount = nil }
+                }
+                .onChange(of: entryIDs) { old, new in
+                    let next = isPointerInside && new.count < old.count ? max(heldCount ?? 0, old.count) : nil
+                    if heldCount != next { heldCount = next }
+                }
+                .animation(motion, value: stripModel.structuralIdentity(compact: compact, heldCount: heldCount))
             }
             .frame(height: stripHeight).padding(.horizontal, compact ? 0 : 8).padding(.bottom, compact ? 0 : 6)
         }
@@ -249,7 +269,7 @@ struct OrbitTopbarView: View {
             comfortable: beside + 420 + (count - 1) * 160, most: beside + count * 624)
     }
 
-    private func strip(_ stripModel: OrbitTabStripModel, width total: CGFloat) -> some View {
+    private func strip(_ stripModel: OrbitTabStripModel, width total: CGFloat, showsSelectedInline: Bool) -> some View {
         let pins = stripModel.pins
         let entries = stripModel.entries
         let agents = stripModel.agents
@@ -275,10 +295,15 @@ struct OrbitTopbarView: View {
             ForEach(visible) { pinnedTab($0, in: space, selectedID: selectedID, address: address).transition(.opacity) }
             if hasMenu { overflowMenu(of: pins.dropFirst(visibleCount), in: space, selectedID: selectedID) }
             if !hidesEmptyTabs {
-                tabs(
-                    stripModel, available: room - address, total: total,
-                    minimumWidth: minimumWidth - OrbitTabStripLayout.spacing,
-                    extra: opensInPlace ? 0 : extra)
+                if compact, !showsSelectedInline, entries.isEmpty {
+                    BrowserLocationButton(model: model, compact: true)
+                        .frame(maxWidth: .infinity).frame(height: 32)
+                } else {
+                    tabs(
+                        stripModel, available: room - address, total: total,
+                        minimumWidth: minimumWidth - OrbitTabStripLayout.spacing,
+                        extra: opensInPlace ? 0 : extra)
+                }
             }
             if !agents.isEmpty {
                 agentTabs(

@@ -1485,9 +1485,7 @@ private struct OrbitSeparateStripHost: View {
     let layout: BrowserTabLayout
 
     var body: some View {
-        if layout.hasSeparateStrip(supportsInlineEditing: OrbitTopbarView.supportsInlineEditing(in: model)),
-            OrbitTopbarView.needsStrip(in: model)
-        {
+        if OrbitTopbarView.showsSeparateStrip(in: model, layout: layout) {
             OrbitTopbarView(model: model, compact: false)
             Divider()
         }

@@ -220,6 +220,13 @@ final class BrowserMacWindows {
     }
 
     func openNewWindow(beside source: UUID?) {
+        if source == nil, !controllers.contains(where: { $0.kind.hasWindowModel }),
+            let reopened = try? application.browser.core.query(
+                WindowToReopen(windowIDs: application.stackedWindowIDs))
+        {
+            open(.reopening(reopened.windowID), activation: .key)
+            return
+        }
         let request = BrowserMacWindowRequest.normal(sourceWindowID: source)
         application.startPageWindowIDs = [request.id]
         open(request, activation: .key)

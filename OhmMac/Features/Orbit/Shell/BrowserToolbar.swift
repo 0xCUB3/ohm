@@ -55,7 +55,7 @@ final class BrowserToolbarState {
     }
     var locationWidths: ClosedRange<CGFloat> {
         let field = Self.fieldWidth(besidePageOf: pageWidth, besideSidebar: showsSidebar)
-        let isInline = layout.inline && OrbitTopbarView.supportsInlineEditing(in: model)
+        let isInline = OrbitTopbarView.usesCompactToolbar(in: model, layout: layout)
         return field...(isInline ? max(field, pageWidth) : field)
     }
 
@@ -254,13 +254,10 @@ struct BrowserToolbarLocation: View {
 
     var body: some View {
         let editor = (state.paletteController?.isPresented ?? state.isEditing) ? state.actions?.editor() : nil
-        let supportsInline = OrbitTopbarView.supportsInlineEditing(in: state.model)
-        if state.layout.inline, supportsInline {
+        if OrbitTopbarView.usesCompactToolbar(in: state.model, layout: state.layout) {
             OrbitTopbarView(model: state.model, compact: true, editor: editor, page: state.page)
         } else {
-            let showsSeparateStrip =
-                state.layout.hasSeparateStrip(supportsInlineEditing: supportsInline)
-                && OrbitTopbarView.needsStrip(in: state.model)
+            let showsSeparateStrip = OrbitTopbarView.showsSeparateStrip(in: state.model, layout: state.layout)
             let space = state.model.browser.shownSpace
             let agents =
                 (!showsSeparateStrip && !state.layout.showsSidebar)
