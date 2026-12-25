@@ -18,6 +18,7 @@ final class OhmOhmBrowserBridge: OhmBrowserBridge {
     private static let customScriptTimeout: Duration = .seconds(3600)
     private static let loadTimeout: Duration = .seconds(8)
     private static let inputTimeout: Duration = .seconds(10)
+    static var renderingHoldIdleTimeout: Duration = .seconds(15)
     private static let patience: Duration = .seconds(8)
     private static let noticeInterval: Duration = .seconds(6)
     private static let maxWarmAgentTabs = 6
@@ -76,7 +77,9 @@ final class OhmOhmBrowserBridge: OhmBrowserBridge {
     }
     private var refs: [UUID: [PageRef]] = [:]
     private var trees: [UUID: String] = [:]
+    var renderingHoldIdleTimeout: Duration = OhmOhmBrowserBridge.renderingHoldIdleTimeout
     private var held: [UUID: EnginePage.RenderingHold] = [:]
+    private var holdIdleTasks: [UUID: Task<Void, Never>] = [:]
     var observed: [UUID: UUID] = [:]
     var consoleRead: [UUID: Int64] = [:]
     var networkRead: [UUID: Int64] = [:]
@@ -133,9 +136,7 @@ final class OhmOhmBrowserBridge: OhmBrowserBridge {
     /// Releases every tab Ask held at turn end (stops rendering and activity observation).
     func release() {
         isReleased = true
-        for (tabID, hold) in held {
-            if let page = agentEnginePage(tabID), page.id == hold.pageID { page.releaseRendering(hold) }
-        }
+        releaseRenderingHolds()
         for (tabID, pageID) in observed {
             if shouldKeepTelemetryAlive(for: tabID) { continue }
             if let page = agentEnginePage(tabID), page.id == pageID { page.observeActivity(false) }
@@ -147,7 +148,6 @@ final class OhmOhmBrowserBridge: OhmBrowserBridge {
         for desk in desks.values { desk.close() }
         desks.removeAll()
         frames.removeAll()
-        held.removeAll()
         hiddenCopies.closeAll()
         personActivity.stop()
         gates.removeAll()
@@ -155,6 +155,21 @@ final class OhmOhmBrowserBridge: OhmBrowserBridge {
         for tabID in marked { OhmPageMarks.shared.marks[tabID] = nil }
         marked.removeAll()
         onWork = nil
+    }
+
+    /// Re-arms idle release timers for all active rendering holds (e.g. when a REPL script finishes).
+    func refreshHoldIdleTimers() {
+        for tabID in Array(held.keys) { scheduleHoldIdleRelease(for: tabID) }
+    }
+
+    /// Releases all active rendering holds and cancels their idle timers without ending the bridge session.
+    func releaseRenderingHolds() {
+        for task in holdIdleTasks.values { task.cancel() }
+        holdIdleTasks.removeAll()
+        for (tabID, hold) in held {
+            if let page = agentEnginePage(tabID), page.id == hold.pageID { page.releaseRendering(hold) }
+        }
+        held.removeAll()
     }
 
     /// Closes the agent's own tabs as its connection ends, keeping any the person is viewing.
@@ -240,6 +255,7 @@ final class OhmOhmBrowserBridge: OhmBrowserBridge {
                 guard !isFresh, aggressively || isExpired || idx < overflow else { continue }
                 if store?.closeSessionTab(tab.id, in: targetSpace.id) == true {
                     Self.lastTouchedByTab.removeValue(forKey: tab.id)
+                    releaseRenderingHold(for: tab.id)
                     forget(tab.id)
                     application.vault.clearTrackedSecrets(forTab: tab.id)
                     closedAny = true
@@ -321,8 +337,8 @@ final class OhmOhmBrowserBridge: OhmBrowserBridge {
     /// Closes tab `id`, refusing to close an agent tab currently shown to the person.
     func closeTab(id: UUID) async -> Bool {
         if hiddenCopies.close(id) {
+            releaseRenderingHold(for: id)
             forget(id)
-            held[id] = nil
             observed[id] = nil
             return true
         }
@@ -331,6 +347,7 @@ final class OhmOhmBrowserBridge: OhmBrowserBridge {
             tab.agentID == agentID ? target.closeSessionTab(id, in: space.id) : target.closeTab(id, in: space.id)
         else { return false }
         application.pages.reconcile()
+        releaseRenderingHold(for: id)
         forget(id)
         clearDevToolsCursors(for: id)
         observed[id] = nil
@@ -372,8 +389,8 @@ final class OhmOhmBrowserBridge: OhmBrowserBridge {
             return true
         }
         guard await page.move(to: target) else { return false }
+        releaseRenderingHold(for: tabID)
         forget(tabID)
-        held[tabID] = nil
         observed[tabID] = nil
         if let reloaded = try? self.page(tabID) {
             await settle(reloaded)
@@ -1730,6 +1747,7 @@ final class OhmOhmBrowserBridge: OhmBrowserBridge {
             }
             held[tabID] = hold
         }
+        if held[tabID] != nil { scheduleHoldIdleRelease(for: tabID) }
         if observed[tabID] != enginePage.id, enginePage.observeActivity(true) {
             observed[tabID] = enginePage.id
             consoleRead[tabID] = nil
@@ -1747,6 +1765,42 @@ final class OhmOhmBrowserBridge: OhmBrowserBridge {
 
     static func isReadable(_ url: URL) -> Bool {
         url.webScheme != nil || url.isFileURL || url.absoluteString == "about:blank"
+    }
+
+    func hasRenderingHold(for tabID: UUID) -> Bool { held[tabID] != nil }
+
+    private func releaseRenderingHold(for tabID: UUID) {
+        holdIdleTasks.removeValue(forKey: tabID)?.cancel()
+        if let hold = held.removeValue(forKey: tabID), let page = agentEnginePage(tabID), page.id == hold.pageID {
+            page.releaseRendering(hold)
+        }
+    }
+
+    private func scheduleHoldIdleRelease(for tabID: UUID) {
+        holdIdleTasks.removeValue(forKey: tabID)?.cancel()
+        guard let expectedHold = held[tabID] else { return }
+        let timeout = renderingHoldIdleTimeout
+        holdIdleTasks[tabID] = Task { @MainActor [weak self] in
+            try? await Task.sleep(for: timeout)
+            guard let self, !Task.isCancelled else { return }
+            guard !self.isReleased,
+                let current = self.held[tabID],
+                current.token == expectedHold.token,
+                current.pageID == expectedHold.pageID
+            else {
+                self.holdIdleTasks.removeValue(forKey: tabID)
+                return
+            }
+            guard !self.isRunningScript else {
+                self.scheduleHoldIdleRelease(for: tabID)
+                return
+            }
+            self.holdIdleTasks.removeValue(forKey: tabID)
+            self.held.removeValue(forKey: tabID)
+            if let page = self.agentEnginePage(tabID), page.id == expectedHold.pageID {
+                page.releaseRendering(expectedHold)
+            }
+        }
     }
 
     private func agentEnginePage(_ tabID: UUID) -> EnginePage? {
@@ -1876,6 +1930,9 @@ final class OhmOhmBrowserBridge: OhmBrowserBridge {
         frames[tabID] = nil
         Self.latestGenerationByTab[tabID] = nil
         trees[tabID] = nil
+        if held[tabID] == nil {
+            holdIdleTasks.removeValue(forKey: tabID)?.cancel()
+        }
     }
 
     private func engineKind(of engine: EngineKind?) -> BrowserEngine {

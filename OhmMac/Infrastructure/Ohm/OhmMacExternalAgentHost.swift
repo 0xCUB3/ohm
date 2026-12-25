@@ -28,7 +28,14 @@ final class OhmMacExternalAgentHost {
 
         func run(_ code: String, _ policy: AgentPolicyContext, isOneCommand: Bool) async throws -> String {
             bridge.isRunningScript = true
-            defer { bridge.isRunningScript = false }
+            defer {
+                bridge.isRunningScript = false
+                if isOneCommand {
+                    bridge.releaseRenderingHolds()
+                } else {
+                    bridge.refreshHoldIdleTimers()
+                }
+            }
             let repl = repl ?? OhmJSREPL(dispatcher: dispatcher, artifactsDirectory: artifacts)
             self.repl = repl
             let result = try await repl.evaluate(code, context: policy)

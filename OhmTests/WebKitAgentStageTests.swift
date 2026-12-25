@@ -564,6 +564,86 @@ final class WebKitAgentStageTests: XCTestCase {
         XCTAssertFalse(WebKitPageAgents.shouldRestoreResponder(hiddenComposer, for: webView, in: hidden))
     }
 
+    func testAdHocStageEndsAfterIdleTimeout() async throws {
+        let binding = WebKitEngineBinding()
+        let webView = BrowserDesktopWebView(frame: .zero, configuration: WKWebViewConfiguration())
+        let page = WebKitEnginePage(
+            id: UUID(), profileID: UUID(), webView: webView, contentRuleLists: [], ownsUserContentController: true)
+        binding.pages[page.id] = .init(value: page)
+        let agents = binding.enginePages.agents
+        agents.adHocStageIdleTimeout = .milliseconds(80)
+        defer { agents.leave(page) }
+
+        XCTAssertTrue(agents.hover(HoverPage(pageID: page.id, inputID: UUID(), point: PagePoint(x: 10, y: 10))))
+        XCTAssertTrue(agents.hasStage(for: page.id))
+        XCTAssertNotNil(webView.window)
+
+        // Wait for the 1s acting window plus the 80ms ad-hoc idle timeout.
+        for _ in 0..<120 where agents.hasStage(for: page.id) {
+            try await Task.sleep(for: .milliseconds(25))
+        }
+        XCTAssertFalse(agents.hasStage(for: page.id))
+        XCTAssertNil(webView.window)
+
+        // Subsequent input transparently re-stages the detached web view.
+        XCTAssertTrue(agents.hover(HoverPage(pageID: page.id, inputID: UUID(), point: PagePoint(x: 12, y: 12))))
+        XCTAssertTrue(agents.hasStage(for: page.id))
+        XCTAssertNotNil(webView.window)
+    }
+
+    func testExplicitHoldSurvivesAdHocIdleTimeoutUntilReleased() async throws {
+        let binding = WebKitEngineBinding()
+        let webView = BrowserDesktopWebView(frame: .zero, configuration: WKWebViewConfiguration())
+        let page = WebKitEnginePage(
+            id: UUID(), profileID: UUID(), webView: webView, contentRuleLists: [], ownsUserContentController: true)
+        binding.pages[page.id] = .init(value: page)
+        let agents = binding.enginePages.agents
+        agents.adHocStageIdleTimeout = .milliseconds(80)
+        defer { agents.leave(page) }
+
+        // Start with an ad-hoc stage, then promote it to an explicit rendering hold.
+        XCTAssertTrue(agents.hover(HoverPage(pageID: page.id, inputID: UUID(), point: PagePoint(x: 10, y: 10))))
+        XCTAssertTrue(agents.hold(HoldPageRendering(pageID: page.id, held: true, width: 800, height: 600)))
+
+        try await Task.sleep(for: .milliseconds(1200))
+        XCTAssertTrue(agents.hasStage(for: page.id))
+        XCTAssertNotNil(webView.window)
+
+        XCTAssertTrue(agents.hold(HoldPageRendering(pageID: page.id, held: false, width: 0, height: 0)))
+        XCTAssertFalse(agents.hasStage(for: page.id))
+        XCTAssertNil(webView.window)
+    }
+
+    func testBridgeRenderingHoldReleasesAfterIdleAndReacquires() async throws {
+        let app = try BrowserMacApplication()
+        let bridge = OhmOhmBrowserBridge(application: app)
+        bridge.renderingHoldIdleTimeout = .milliseconds(80)
+        let space = try XCTUnwrap(app.browser.shownSpace)
+        let url = try XCTUnwrap(URL(string: "https://example.com/"))
+        let tabID = try XCTUnwrap(app.browser.openNewTab(url: url, in: space.id, selecting: false))
+        defer { bridge.release() }
+
+        _ = try bridge.page(tabID)
+        XCTAssertTrue(bridge.hasRenderingHold(for: tabID))
+
+        // While a script is executing, the idle timer must keep the hold alive.
+        bridge.isRunningScript = true
+        try await Task.sleep(for: .milliseconds(200))
+        XCTAssertTrue(bridge.hasRenderingHold(for: tabID))
+
+        // Once the script ends and idle timers refresh, the hold releases cleanly.
+        bridge.isRunningScript = false
+        bridge.refreshHoldIdleTimers()
+        for _ in 0..<80 where bridge.hasRenderingHold(for: tabID) {
+            try await Task.sleep(for: .milliseconds(25))
+        }
+        XCTAssertFalse(bridge.hasRenderingHold(for: tabID))
+
+        // Subsequent tool access transparently re-acquires the hold.
+        _ = try bridge.page(tabID)
+        XCTAssertTrue(bridge.hasRenderingHold(for: tabID))
+    }
+
     private func answer(_ webView: WKWebView) async throws -> [Any] {
         let answer = try await webView.callAsyncJavaScript(Self.probe, contentWorld: .page)
         return try XCTUnwrap(answer as? [Any])

@@ -190,7 +190,10 @@ final class WebKitPageAgents {
     private var loopbackScripts: [UUID: WKUserScript] = [:]
     private var loopbackHandlers: [UUID: WebKitAgentActivityHandler] = [:]
     private var urlObservations: [UUID: NSKeyValueObservation] = [:]
+    var adHocStageIdleTimeout: Duration = .seconds(10)
     private var stages: [UUID: WebKitAgentStage] = [:]
+    private var explicitStageHoldIDs: Set<UUID> = []
+    private var adHocStageReleaseTasks: [UUID: Task<Void, Never>] = [:]
     private var acting: [UUID: Int] = [:]
     private var lastPointerPoints: [UUID: PagePoint] = [:]
     private var nextEventNumber = 1
@@ -408,6 +411,10 @@ final class WebKitPageAgents {
 
     private func ensureStagedWindow(for page: WebKitEnginePage) -> NSWindow? {
         stages[page.id]?.ensureStaged()
+        if stages[page.id] != nil {
+            if !explicitStageHoldIDs.contains(page.id) { scheduleAdHocStageRelease(for: page.id) }
+            return page.webView.window
+        }
         if let window = page.webView.window { return window }
         let size = page.webView.bounds.size
         let stageSize =
@@ -415,6 +422,7 @@ final class WebKitPageAgents {
         let stage = WebKitAgentStage(for: page.webView, size: stageSize)
         stages[page.id] = stage
         stage.ensureStaged()
+        if !explicitStageHoldIDs.contains(page.id) { scheduleAdHocStageRelease(for: page.id) }
         return page.webView.window
     }
 
@@ -664,10 +672,14 @@ final class WebKitPageAgents {
 
     func hold(_ request: HoldPageRendering) -> Bool {
         guard request.held else {
+            explicitStageHoldIDs.remove(request.pageID)
+            adHocStageReleaseTasks.removeValue(forKey: request.pageID)?.cancel()
             stages.removeValue(forKey: request.pageID)?.end()
             return pages.page(request.pageID) != nil
         }
         guard let page = pages.page(request.pageID), request.width >= 1, request.height >= 1 else { return false }
+        explicitStageHoldIDs.insert(request.pageID)
+        adHocStageReleaseTasks.removeValue(forKey: request.pageID)?.cancel()
         if stages[request.pageID] == nil {
             stages[request.pageID] = WebKitAgentStage(
                 for: page.webView, size: CGSize(width: request.width, height: request.height))
@@ -675,10 +687,27 @@ final class WebKitPageAgents {
         return true
     }
 
+    func hasStage(for pageID: UUID) -> Bool { stages[pageID] != nil }
+
     func leave(_ page: WebKitEnginePage) {
+        explicitStageHoldIDs.remove(page.id)
+        adHocStageReleaseTasks.removeValue(forKey: page.id)?.cancel()
         stages.removeValue(forKey: page.id)?.end()
         stopObserving(page)
         lastPointerPoints.removeValue(forKey: page.id)
+    }
+
+    private func scheduleAdHocStageRelease(for pageID: UUID) {
+        adHocStageReleaseTasks.removeValue(forKey: pageID)?.cancel()
+        let timeout = adHocStageIdleTimeout
+        adHocStageReleaseTasks[pageID] = Task { @MainActor [weak self] in
+            try? await Task.sleep(for: timeout)
+            guard let self, !Task.isCancelled else { return }
+            self.adHocStageReleaseTasks.removeValue(forKey: pageID)
+            guard !self.explicitStageHoldIDs.contains(pageID) else { return }
+            guard self.acting[pageID] == nil else { return }
+            self.stages.removeValue(forKey: pageID)?.end()
+        }
     }
 
     // MARK: - Actions - Acting
@@ -693,6 +722,9 @@ final class WebKitPageAgents {
             try? await Task.sleep(for: .seconds(1))
             guard let self, let count = acting[pageID] else { return }
             acting[pageID] = count > 1 ? count - 1 : nil
+            if acting[pageID] == nil, stages[pageID] != nil, !explicitStageHoldIDs.contains(pageID) {
+                scheduleAdHocStageRelease(for: pageID)
+            }
         }
     }
 
