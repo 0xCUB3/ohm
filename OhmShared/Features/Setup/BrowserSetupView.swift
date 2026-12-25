@@ -1050,7 +1050,7 @@ struct BrowserSetupView: View {
             let symbol = spaceSymbol.isEmpty ? space.settings.symbol : spaceSymbol
             browser.updateSpaceIdentity(starterSpaceID, name: name, symbol: symbol, accent: spaceAccent)
         }
-        if UserDefaults.standard.object(forKey: OhmAIFeatures.enabledKey) == nil {
+        if UserDefaults.standard.object(forKey: OhmAIFeatures.storageKey) == nil {
             setAIEnabled(aiEnabled)
         }
         sync.setOn(syncsWithICloud)

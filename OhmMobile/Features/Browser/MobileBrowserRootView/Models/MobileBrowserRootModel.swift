@@ -75,11 +75,13 @@ extension MobileBrowserRootModel {
             .moved(
                 to: .init(
                     spaceID: browser.shownSpace?.id ?? browser.selectedSpaceID, tabID: browser.shownTab?.id,
-                    isLocked: selectedSpaceIsLocked, canAsk: !browser.isPrivateBrowsing)))
+                    isLocked: selectedSpaceIsLocked,
+                    canAsk: !browser.isPrivateBrowsing && OhmAIFeatures.shared.isEnabled)))
     }
 
     private var askDraftKey: UUID? {
-        browser.isPrivateBrowsing ? nil : (presentation.threadID ?? browser.shownSpace?.id)
+        (!browser.isPrivateBrowsing && OhmAIFeatures.shared.isEnabled)
+            ? (presentation.threadID ?? browser.shownSpace?.id) : nil
     }
 
     private func apply(_ event: BrowserPresentation.Event) {
@@ -87,7 +89,7 @@ extension MobileBrowserRootModel {
         var next = presentation
         let effects = next.apply(event)
         if next != presentation { presentation = next }
-        if !browser.isPrivateBrowsing {
+        if !browser.isPrivateBrowsing, OhmAIFeatures.shared.isEnabled {
             switch event {
             case .typedPrompt(let text): askStore?.setDraft(text, for: askDraftKey)
             case .accepted(_, let threadID):

@@ -159,7 +159,7 @@ final class OhmMacAskBackend: BrowserAskBackend {
         self.savedSessions = sessionArchive.read() ?? [:]
         // Only allocate/arm persistent reactive stores when non-empty state exists on disk.
         // PR watches are loaded after `installCancellationGenerationProvider` so restored watches pin cleanly.
-        if Self.hasNonEmptyStore(at: OhmScheduledTaskStore.defaultStoreURL) {
+        if OhmAIFeatures.shared.isEnabled, Self.hasNonEmptyStore(at: OhmScheduledTaskStore.defaultStoreURL) {
             _ = scheduledTaskStore()
         }
         credentialsObserver = NotificationCenter.default.addObserver(
@@ -933,6 +933,7 @@ final class OhmMacAskBackend: BrowserAskBackend {
         processWatcherStorage?.stop()
         pullRequestWatcherStorage?.stop()
         scheduledTaskStoreStorage?.stopTimer()
+        scheduledTaskStoreStorage = nil
         for entry in turnTasks.values { entry.task.cancel() }
         turnTasks.removeAll()
         for task in openingHosts.values { task.cancel() }
@@ -1347,6 +1348,7 @@ final class OhmMacAskBackend: BrowserAskBackend {
     }
 
     var liveScheduledTaskStore: OhmScheduledTaskStore? {
+        guard OhmAIFeatures.shared.isEnabled else { return nil }
         if let existing = scheduledTaskStoreStorage { return existing }
         guard Self.hasNonEmptyStore(at: OhmScheduledTaskStore.defaultStoreURL) else { return nil }
         return scheduledTaskStore()
@@ -1355,7 +1357,8 @@ final class OhmMacAskBackend: BrowserAskBackend {
     private func scheduledTaskStore() -> OhmScheduledTaskStore {
         if let existing = scheduledTaskStoreStorage { return existing }
         let created = OhmScheduledTaskStore(delivering: { [weak self] task in
-            await self?.handleScheduledTask(task) ?? false
+            guard await MainActor.run(body: { OhmAIFeatures.shared.isEnabled }) else { return false }
+            return await self?.handleScheduledTask(task) ?? false
         })
         created.loadIfNeeded()
         scheduledTaskStoreStorage = created

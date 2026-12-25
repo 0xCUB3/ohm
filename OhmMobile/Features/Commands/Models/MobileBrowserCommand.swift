@@ -101,11 +101,14 @@ struct MobileBrowserCommand {
         // Ask sends what it reads to a paired Mac, so private browsing never
         // offers it.
         .toggleAskPanel: .init(
-            isAvailable: { !$0.isPrivate },
+            isAvailable: { !$0.isPrivate && OhmAIFeatures.shared.isEnabled },
             run: { $0.model.send($0.model.presentation.isAsking ? .close : .ask(attachingPage: false)) }),
-        .openAsk: .init(isAvailable: { !$0.isPrivate }, run: { $0.model.openAskTab() }),
+        .openAsk: .init(
+            isAvailable: { !$0.isPrivate && OhmAIFeatures.shared.isEnabled },
+            run: { $0.model.openAskTab() }),
         .askAboutPage: .init(
-            isAvailable: { !$0.isPrivate }, isEnabled: hasPage, run: { $0.model.send(.ask(attachingPage: true)) }),
+            isAvailable: { !$0.isPrivate && OhmAIFeatures.shared.isEnabled }, isEnabled: hasPage,
+            run: { $0.model.send(.ask(attachingPage: true)) }),
     ]
 
     private static let hasPage = { @MainActor (context: Context) in context.page != nil }

@@ -20,7 +20,8 @@ final class OhmIntelligence {
         let bridge = OhmDeviceLinkBridge()
         let vault = OhmLocalMemoryBackend()
         weak var askStore: AskSessionStore?
-        let deviceLink = DeviceLinkSessionStore(bridge: bridge, hosting: hosting(bridge) { askStore })
+        let deviceLink = DeviceLinkSessionStore(
+            bridge: bridge, hosting: hosting(bridge) { OhmAIFeatures.shared.isEnabled ? askStore : nil })
         let ask = AskSessionStore(
             local: local(bridge, vault), remote: OhmRemoteAskBackend(bridge: bridge), deviceLink: deviceLink)
         let memory = MemorySessionStore(backend: vault)
@@ -34,9 +35,12 @@ final class OhmIntelligence {
         await memory.relieveMemoryPressure()
         await onMemoryPressure()
     }
-    func shutdown() async {
+    func suspendAI() async {
         await ask.shutdown()
         await memory.relieveMemoryPressure()
+    }
+    func shutdown() async {
+        await suspendAI()
         await deviceLink.suspendHosting()
     }
 }
@@ -233,11 +237,11 @@ final class OhmIntelligenceHost {
         return made
     }
     func activateIfLinked() {
-        guard OhmAIFeatures.shared.isEnabled, OhmDeviceLinkBridge.hasDevices else { return }
+        guard OhmDeviceLinkBridge.hasDevices else { return }
         activate()
     }
     func resumeHostingIfChosen() {
-        guard OhmAIFeatures.shared.isEnabled, !BrowserLaunchEnvironment.current.requiresIsolation else { return }
+        guard !BrowserLaunchEnvironment.current.requiresIsolation else { return }
         guard UserDefaults.standard.bool(forKey: DeviceLinkSessionStore.hostingPreferenceKey) else { return }
         let deviceLink = activate().deviceLink
         if deviceLink.canHost { Task { await deviceLink.setHosting(true) } }
@@ -246,13 +250,17 @@ final class OhmIntelligenceHost {
         func wakeBackgroundWorkIfNeeded() {
             guard OhmAIFeatures.shared.isEnabled, !BrowserLaunchEnvironment.current.requiresIsolation else { return }
             guard OhmMacAskBackend.hasPersistedBackgroundWork() else { return }
-            activate()
+            _ = activate().ask.scheduledTaskStore
         }
     #endif
     func suspendForAIDisabled() async {
         guard let current = intelligence else { return }
-        intelligence = nil
-        await current.shutdown()
+        if current.deviceLink.isHosting || !current.deviceLink.paired.isEmpty {
+            await current.suspendAI()
+        } else {
+            intelligence = nil
+            await current.shutdown()
+        }
     }
     func shutdown() async { await intelligence?.shutdown() }
 }

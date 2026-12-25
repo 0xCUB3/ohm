@@ -238,7 +238,11 @@ private final class BrowserMobileApplication {
     /// Follows the chats of `macs`, and no longer those of any other.
     func follow(_ macs: [UUID]) {
         following?.cancel()
-        following = macs.isEmpty ? nil : Task { [ohm] in await ohm.intelligence?.ask.followMacs(macs) }
+        guard OhmAIFeatures.shared.isEnabled, !macs.isEmpty else {
+            following = nil
+            return
+        }
+        following = Task { [ohm] in await ohm.intelligence?.ask.followMacs(macs) }
     }
 
     func windowContent(id windowID: UUID) -> some View {
@@ -271,6 +275,16 @@ private final class BrowserMobileApplication {
         }
         .environment(\.filterListUpdater, filterLists)
         .browserSetupOverlay(browser: browser, sync: sync, ohm: ohm)
+        .onChange(of: OhmAIFeatures.shared.isEnabled) { _, isEnabled in
+            if isEnabled {
+                let macIDs = self.ohm.intelligence?.deviceLink.pairedMacs.map(\.id) ?? []
+                if !macIDs.isEmpty { self.follow(macIDs) }
+            } else {
+                self.following?.cancel()
+                self.following = nil
+                Task { @MainActor in await self.ohm.suspendForAIDisabled() }
+            }
+        }
         .task {
             self.browser.family.configureSpaceDataCleanup(self.pageStoreRegistry, from: self.browser)
             self.filterLists.start()

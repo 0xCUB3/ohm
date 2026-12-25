@@ -331,6 +331,7 @@ private struct OrbitPaneCardContent: View, Equatable {
     let isSplit: Bool
     let isSpaceLocked: Bool
     let isOverlayActive: Bool
+    let isAIEnabled: Bool
     let onAskAboutSelection: ((BrowserAskPageContext) -> Void)?
     let onOpenCommandPalette: () -> Void
     let onOpenSettings: (BrowserSettingsDestination?) -> Void
@@ -348,6 +349,7 @@ private struct OrbitPaneCardContent: View, Equatable {
         (self.space, self.spaceID, self.model) = (space, space.id, model)
         (self.isFirstCard, self.isFocused, self.isSplit) = (isFirstCard, isFocused, isSplit)
         (self.isSpaceLocked, self.isOverlayActive) = (isSpaceLocked, isOverlayActive)
+        self.isAIEnabled = OhmAIFeatures.shared.isEnabled
         (self.onAskAboutSelection, self.onOpenCommandPalette) = (onAskAboutSelection, onOpenCommandPalette)
         (self.onOpenSettings, self.onDockAskToSidebar) = (onOpenSettings, onDockAskToSidebar)
     }
@@ -359,6 +361,7 @@ private struct OrbitPaneCardContent: View, Equatable {
             && lhs.surface == rhs.surface && lhs.isFirstCard == rhs.isFirstCard && lhs.isFocused == rhs.isFocused
             && lhs.isSplit == rhs.isSplit && lhs.isSpaceLocked == rhs.isSpaceLocked
             && lhs.isOverlayActive == rhs.isOverlayActive
+            && lhs.isAIEnabled == rhs.isAIEnabled
             && (lhs.onAskAboutSelection != nil) == (rhs.onAskAboutSelection != nil)
             && (lhs.onDockAskToSidebar != nil) == (rhs.onDockAskToSidebar != nil)
     }
@@ -373,7 +376,7 @@ private struct OrbitPaneCardContent: View, Equatable {
             isFocused: isFocused, isSplit: isSplit, isOverlayActive: isOverlayActive
         ) {
             ZStack {
-                if tab.nativeView == .ask {
+                if tab.nativeView == .ask, isAIEnabled {
                     OrbitAskTabView(onOpenSettings: onOpenSettings, onDockToSidebar: onDockAskToSidebar)
                         .transformEnvironment(\.askHoldsWindowControls) { if !isFirstCard { $0 = false } }
                 } else if let page = residentPage {

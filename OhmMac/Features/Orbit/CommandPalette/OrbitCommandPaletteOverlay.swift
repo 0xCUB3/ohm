@@ -732,12 +732,7 @@ struct OrbitCommandPaletteOverlay: View {
             windows: windows, layoutDirection: layoutDirection,
             onToggleSidebar: onToggleSidebar, onOpenSettings: onOpenSettings)
         guard !OhmAIFeatures.shared.isEnabled else { return commands }
-        return commands.filter { command in
-            command.id != "cmd-device-simulator"
-                && command.id != "cmd-\(ShortcutCommand.toggleAskPanel.name)"
-                && command.id != "cmd-\(ShortcutCommand.openAsk.name)"
-                && command.id != "cmd-\(ShortcutCommand.askAboutPage.name)"
-        }
+        return commands.filter { $0.id != "cmd-device-simulator" }
     }
 
     static func isNavigationItemAllowed(_ item: OrbitPaletteNavigationItem, in model: BrowserRootModel) -> Bool {

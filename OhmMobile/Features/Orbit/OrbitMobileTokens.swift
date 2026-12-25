@@ -161,7 +161,7 @@ struct OrbitMobilePageCardView: View {
             } else {
                 Group {
                     switch tab?.nativeView {
-                    case .ask?:
+                    case .ask? where OhmAIFeatures.shared.isEnabled:
                         OrbitMobileAskView(
                             model: model, bottomOverlayInset: bottomOverlayInset + systemSafeAreaBottom,
                             onComposerFocus: onFocusTap)

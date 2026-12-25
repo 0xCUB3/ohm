@@ -161,7 +161,7 @@ struct OrbitMobileTabMenu: View {
                 }
             }
         }
-        if !browser.isPrivateBrowsing, page?.live.displayURL ?? savedURL != nil {
+        if !browser.isPrivateBrowsing, OhmAIFeatures.shared.isEnabled, page?.live.displayURL ?? savedURL != nil {
             Button("Ask about Page", systemImage: "sparkles") {
                 if let onAskAboutPage { return onAskAboutPage() }
                 model.selectTab(tab.id)

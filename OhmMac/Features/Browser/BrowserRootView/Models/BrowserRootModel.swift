@@ -140,7 +140,8 @@ extension BrowserRootModel {
     }
 
     var isShowingAskSurface: Bool {
-        !browser.isPrivateBrowsing && !selectedSpaceIsLocked && browser.shownTab?.nativeView == .ask
+        OhmAIFeatures.shared.isEnabled && !browser.isPrivateBrowsing && !selectedSpaceIsLocked
+            && browser.shownTab?.nativeView == .ask
     }
 
     func openNewTab() {

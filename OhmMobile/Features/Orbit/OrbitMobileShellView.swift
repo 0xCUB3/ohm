@@ -216,8 +216,12 @@ private struct OrbitMobileShellSheets: ViewModifier {
             )
             .presentationSizing(.page)
         case .agents:
-            OrbitMobileAgentsSheet(model: model)
-                .presentationDetents([.medium, .large])
+            if OhmAIFeatures.shared.isEnabled {
+                OrbitMobileAgentsSheet(model: model)
+                    .presentationDetents([.medium, .large])
+            } else {
+                Color.clear.onAppear(perform: dismiss)
+            }
         case .downloads:
             if let space = browser.shownSpace {
                 MobileDownloadsView(
@@ -264,6 +268,7 @@ private struct OrbitMobileShellObservers: ViewModifier {
             }
             .onAppear { model.ohm = ohm }
             .onChange(of: model.selection, initial: true) { model.followSelection() }
+            .onChange(of: OhmAIFeatures.shared.isEnabled) { model.followSelection() }
             .onChange(of: model.presentation.surface == .overview) { model.overview.followPresentation() }
             .onChange(of: model.lockedSpaceIDs, initial: true) { _, locked in
                 model.tabPictures.forget(spaces: locked)

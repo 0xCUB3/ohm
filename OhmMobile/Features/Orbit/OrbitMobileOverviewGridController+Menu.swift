@@ -85,7 +85,7 @@ extension OrbitMobileOverviewGridController {
                     Task { await model.toggleAdBlocker(blocking, for: tab.id) }
                 })
         }
-        if !model.browser.isPrivateBrowsing {
+        if !model.browser.isPrivateBrowsing, OhmAIFeatures.shared.isEnabled {
             items.append(
                 item(String(localized: "Ask about Page"), "sparkles") { [model] in
                     model.selectTab(tab.id)

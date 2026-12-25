@@ -47,7 +47,8 @@ struct OrbitMobilePageStage: View {
         let page: MobileBrowserPage? =
             isLocked || slot.tab?.surface != .webPage
             ? nil : isShown ? model.selectedPage : slot.tab.flatMap { model.pages.swipePreviewPage(for: $0.id) }
-        let isAsk = slot.tab?.nativeView == .ask && model.presentation.conversation != nil
+        let isAsk =
+            OhmAIFeatures.shared.isEnabled && slot.tab?.nativeView == .ask && model.presentation.conversation != nil
         let hasPicture = slot.tab.map { model.tabPictures[$0.id] != nil } == true
         let isBlank = (page?.committedNavigationCount ?? 0) == 0 && page?.live.failure == nil
         let isWeb = slot.tab?.surface == .webPage && !isLocked && slot.id != drag.outgoingID

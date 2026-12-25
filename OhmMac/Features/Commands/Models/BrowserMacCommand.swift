@@ -231,7 +231,7 @@ struct BrowserMacWindowlessCommand {
 
 extension BrowserCommandActions {
     fileprivate var offersAsk: Bool {
-        quickWindowPage == nil && !browser.isPrivateBrowsing
+        OhmAIFeatures.shared.isEnabled && quickWindowPage == nil && !browser.isPrivateBrowsing
             && !(browser.shownSpace.map(spaceAccess.isLocked) ?? false)
     }
 }
