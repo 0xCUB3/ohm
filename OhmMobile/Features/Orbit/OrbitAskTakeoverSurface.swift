@@ -1,220 +1,266 @@
 import SwiftUI
 import UIKit
 
-/// iOS and iPadOS interactive surface for `OrbitAskTakeoverView`: draws the
-/// remote page and translates taps, drags, two-finger scroll, pinch zoom, and
-/// software keyboard input into takeover events.
+/// The iPhone's and iPad's side of the live viewer: holds the picture, zooms and moves it here, and turns taps, drags,
+/// scrolling and the keyboard into input for the other Mac.
 struct OrbitAskTakeoverSurface: UIViewRepresentable {
-    // MARK: - Static Variables
-
-    static let background = Color(uiColor: .systemBackground)
-
     // MARK: - Variables
 
-    let image: CGImage
+    let controller: AskTakeoverController
+    let state: OrbitLiveSurfaceState
     @Binding var wantsKeyboard: Bool
-    @Binding var zoomScale: CGFloat
-    @Binding var lastZoomScale: CGFloat
-    let onInput: (AskTakeoverInput) -> Void
+    @Binding var showsActualSize: Bool
+    let onTopEdge: (Bool) -> Void
+    let onTap: () -> Void
     let onEscape: () -> Void
 
     // MARK: - Actions - UIViewRepresentable
 
-    func makeUIView(context: Context) -> TakeoverUIView {
-        let view = TakeoverUIView()
-        view.onInput = onInput
-        view.onKeyboardDismissed = { wantsKeyboard = false }
-        view.update(image: image, zoomScale: zoomScale)
-        return view
-    }
+    func makeUIView(context: Context) -> TakeoverUIView { TakeoverUIView(controller: controller) }
 
-    func updateUIView(_ uiView: TakeoverUIView, context: Context) {
-        uiView.onInput = onInput
-        uiView.onKeyboardDismissed = { wantsKeyboard = false }
-        uiView.update(image: image, zoomScale: zoomScale)
-        if wantsKeyboard, !uiView.isFirstResponder {
-            uiView.becomeFirstResponder()
-        } else if !wantsKeyboard, uiView.isFirstResponder {
-            uiView.resignFirstResponder()
+    func updateUIView(_ view: TakeoverUIView, context: Context) {
+        view.onTap = onTap
+        view.onKeyboardDismissed = { if wantsKeyboard { wantsKeyboard = false } }
+        view.onZoomed = { if showsActualSize { showsActualSize = false } }
+        view.update(state, showsActualSize: showsActualSize)
+        if wantsKeyboard, !view.isFirstResponder {
+            view.becomeFirstResponder()
+        } else if !wantsKeyboard, view.isFirstResponder {
+            view.resignFirstResponder()
         }
     }
 }
 
 final class TakeoverUIView: UIView, UIKeyInput, UIGestureRecognizerDelegate {
+    // MARK: - Static Variables
+
+    private static let returnKeyCode: UInt16 = 36
+    private static let deleteKeyCode: UInt16 = 51
+    private static let doubleTapTime: TimeInterval = 0.35
+    private static let doubleTapDistance: CGFloat = 24
+    private static let scrollSpeed: CGFloat = 1.5
+    /// From here on the picture is asked for as large as it comes.
+    private static let magnified: CGFloat = 1.5
+
     // MARK: - Variables
 
-    var onInput: ((AskTakeoverInput) -> Void)?
+    var onTap: (() -> Void)?
     var onKeyboardDismissed: (() -> Void)?
+    /// Called once the person zooms by hand.
+    var onZoomed: (() -> Void)?
 
-    private let imageView = UIImageView()
-    private var currentZoom: CGFloat = 1.0
-    private var lastPanTranslation: CGPoint = .zero
-    private var isDraggingPointer = false
+    private let controller: AskTakeoverController
+    private var state: OrbitLiveSurfaceState?
+    private var canvas = OrbitLiveCanvas()
+    private var showsActualSize = false
+    private var isPinching = false
+    private var lastTap: (time: TimeInterval, place: CGPoint)?
+    private let drag = UIPanGestureRecognizer()
+    private var touchedAt = CGPoint.zero
 
     override var canBecomeFirstResponder: Bool { true }
     var hasText: Bool { true }
     var autocorrectionType: UITextAutocorrectionType = .no
     var autocapitalizationType: UITextAutocapitalizationType = .none
+    var smartQuotesType: UITextSmartQuotesType = .no
+    var smartDashesType: UITextSmartDashesType = .no
 
     // MARK: - Initializers
 
-    override init(frame: CGRect) {
-        super.init(frame: frame)
+    init(controller: AskTakeoverController) {
+        self.controller = controller
+        super.init(frame: .zero)
         isMultipleTouchEnabled = true
-        imageView.contentMode = .scaleAspectFit
-        imageView.clipsToBounds = true
-        addSubview(imageView)
+        clipsToBounds = true
+        layer.addSublayer(controller.picture.layer)
+        isAccessibilityElement = true
+        accessibilityTraits = [.image, .allowsDirectInteraction]
 
-        let singleTap = UITapGestureRecognizer(target: self, action: #selector(handleTap(_:)))
-        let doubleTap = UITapGestureRecognizer(target: self, action: #selector(handleDoubleTap(_:)))
-        doubleTap.numberOfTapsRequired = 2
-        singleTap.require(toFail: doubleTap)
-
-        let longPress = UILongPressGestureRecognizer(target: self, action: #selector(handleLongPress(_:)))
-        let oneFingerPan = UIPanGestureRecognizer(target: self, action: #selector(handleOneFingerDrag(_:)))
-        oneFingerPan.minimumNumberOfTouches = 1
-        oneFingerPan.maximumNumberOfTouches = 1
-
-        let twoFingerPan = UIPanGestureRecognizer(target: self, action: #selector(handleTwoFingerScroll(_:)))
-        twoFingerPan.minimumNumberOfTouches = 2
-        twoFingerPan.maximumNumberOfTouches = 2
-        twoFingerPan.delegate = self
-
-        let pinch = UIPinchGestureRecognizer(target: self, action: #selector(handlePinch(_:)))
-        pinch.delegate = self
-
-        addGestureRecognizer(singleTap)
-        addGestureRecognizer(doubleTap)
-        addGestureRecognizer(longPress)
-        addGestureRecognizer(oneFingerPan)
-        addGestureRecognizer(twoFingerPan)
-        addGestureRecognizer(pinch)
+        let tap = UITapGestureRecognizer(target: self, action: #selector(tapped))
+        let secondaryTap = UITapGestureRecognizer(target: self, action: #selector(pressedLong))
+        secondaryTap.buttonMaskRequired = .secondary
+        // The mask says nothing about a finger, whose every tap would count.
+        secondaryTap.allowedTouchTypes = [NSNumber(value: UITouch.TouchType.indirectPointer.rawValue)]
+        let longPress = UILongPressGestureRecognizer(target: self, action: #selector(pressedLong))
+        drag.addTarget(self, action: #selector(dragged))
+        drag.maximumNumberOfTouches = 1
+        let scroll = UIPanGestureRecognizer(target: self, action: #selector(scrolled))
+        (scroll.minimumNumberOfTouches, scroll.maximumNumberOfTouches) = (2, 2)
+        scroll.allowedScrollTypesMask = .all
+        let pinch = UIPinchGestureRecognizer(target: self, action: #selector(pinched))
+        for recognizer in [drag, scroll, pinch] { recognizer.delegate = self }
+        let hover = UIHoverGestureRecognizer(target: self, action: #selector(hovered))
+        for recognizer in [tap, secondaryTap, longPress, drag, scroll, pinch, hover] {
+            addGestureRecognizer(recognizer)
+        }
     }
 
+    @available(*, unavailable)
     required init?(coder: NSCoder) { nil }
+
+    // MARK: - Actions - Layout
+
+    func update(_ state: OrbitLiveSurfaceState, showsActualSize: Bool) {
+        self.state = state
+        accessibilityLabel = String(localized: "\(state.mac)’s screen")
+        canvas.picture = state.picture
+        if showsActualSize != self.showsActualSize {
+            self.showsActualSize = showsActualSize
+            let actual = state.remote.width / max(1, canvas.fitted.width)
+            canvas.show(
+                at: showsActualSize ? min(OrbitLiveCanvas.zooms.upperBound, max(1, actual)) : 1)
+        }
+        place()
+    }
 
     override func layoutSubviews() {
         super.layoutSubviews()
-        imageView.bounds = bounds
-        imageView.center = CGPoint(x: bounds.midX, y: bounds.midY)
+        place()
     }
 
-    // MARK: - Actions - Rendering
-
-    func update(image: CGImage, zoomScale: CGFloat) {
-        imageView.image = UIImage(cgImage: image)
-        if abs(zoomScale - currentZoom) > 0.01 {
-            currentZoom = max(1.0, min(3.5, zoomScale))
-            imageView.transform = CGAffineTransform(scaleX: currentZoom, y: currentZoom)
-        }
+    private func place() {
+        guard !bounds.isEmpty else { return }
+        canvas.view = bounds.size
+        canvas.settle()
+        controller.picture.place(in: canvas.rect)
+        guard !isPinching else { return }
+        let scale =
+            traitCollection.displayScale * (canvas.zoom >= Self.magnified ? OrbitLiveCanvas.zooms.upperBound : 1)
+        controller.setViewport(CGSize(width: bounds.width * scale, height: bounds.height * scale))
     }
 
-    // MARK: - Actions - UIKeyInput
+    // MARK: - Actions - Keyboard
 
     func insertText(_ text: String) {
         if text == "\n" {
-            onInput?(AskTakeoverInput(kind: .keyDown, keyCode: 36))
-            onInput?(AskTakeoverInput(kind: .keyUp, keyCode: 36))
+            press(Self.returnKeyCode)
         } else {
-            onInput?(AskTakeoverInput(kind: .text, text: text))
+            controller.sendInput(AskTakeoverInput(kind: .text, text: text))
         }
     }
 
-    func deleteBackward() {
-        onInput?(AskTakeoverInput(kind: .keyDown, keyCode: 51))
-        onInput?(AskTakeoverInput(kind: .keyUp, keyCode: 51))
-    }
+    func deleteBackward() { press(Self.deleteKeyCode) }
 
+    @discardableResult
     override func resignFirstResponder() -> Bool {
-        let ok = super.resignFirstResponder()
-        if ok { onKeyboardDismissed?() }
-        return ok
+        let resigned = super.resignFirstResponder()
+        if resigned { onKeyboardDismissed?() }
+        return resigned
     }
 
-    // MARK: - Actions - Gestures
-
-    @objc private func handleTap(_ gesture: UITapGestureRecognizer) {
-        guard let (u, v) = normalizedPoint(from: gesture.location(in: imageView)) else { return }
-        onInput?(AskTakeoverInput(kind: .pointerDown, u: u, v: v, button: 0, clickCount: 1))
-        onInput?(AskTakeoverInput(kind: .pointerUp, u: u, v: v, button: 0, clickCount: 1))
+    private func press(_ keyCode: UInt16) {
+        controller.sendInput(AskTakeoverInput(kind: .keyDown, keyCode: keyCode))
+        controller.sendInput(AskTakeoverInput(kind: .keyUp, keyCode: keyCode))
     }
 
-    @objc private func handleDoubleTap(_ gesture: UITapGestureRecognizer) {
-        guard let (u, v) = normalizedPoint(from: gesture.location(in: imageView)) else { return }
-        onInput?(AskTakeoverInput(kind: .pointerDown, u: u, v: v, button: 0, clickCount: 2))
-        onInput?(AskTakeoverInput(kind: .pointerUp, u: u, v: v, button: 0, clickCount: 2))
+    // MARK: - Actions - Pointer
+
+    /// Clicks at once. A second tap soon after is the second click of a double-click, as a mouse sends it.
+    @objc private func tapped(_ gesture: UITapGestureRecognizer) {
+        guard state?.isControlling == true else {
+            onTap?()
+            return
+        }
+        let (place, now) = (gesture.location(in: self), ProcessInfo.processInfo.systemUptime)
+        let isSecond =
+            lastTap.map {
+                now - $0.time < Self.doubleTapTime
+                    && hypot($0.place.x - place.x, $0.place.y - place.y) < Self.doubleTapDistance
+            } ?? false
+        lastTap = isSecond ? nil : (now, place)
+        click(at: place, button: 0, count: isSecond ? 2 : 1)
     }
 
-    @objc private func handleLongPress(_ gesture: UILongPressGestureRecognizer) {
-        guard gesture.state == .began,
-            let (u, v) = normalizedPoint(from: gesture.location(in: imageView))
-        else { return }
-        onInput?(AskTakeoverInput(kind: .pointerDown, u: u, v: v, button: 1, clickCount: 1))
-        onInput?(AskTakeoverInput(kind: .pointerUp, u: u, v: v, button: 1, clickCount: 1))
+    @objc private func pressedLong(_ gesture: UIGestureRecognizer) {
+        let begins = gesture is UITapGestureRecognizer ? gesture.state == .ended : gesture.state == .began
+        if begins { click(at: gesture.location(in: self), button: 1, count: 1) }
     }
 
-    @objc private func handleOneFingerDrag(_ gesture: UIPanGestureRecognizer) {
-        guard let (u, v) = normalizedPoint(from: gesture.location(in: imageView)) else { return }
+    @objc private func hovered(_ gesture: UIHoverGestureRecognizer) {
+        if gesture.state == .changed { send(.pointerMove, at: gesture.location(in: self)) }
+    }
+
+    /// Drags on the other Mac, or moves a magnified picture while only watching.
+    @objc private func dragged(_ gesture: UIPanGestureRecognizer) {
+        let (place, moved) = (gesture.location(in: self), gesture.translation(in: self))
+        guard state?.isControlling == true else {
+            if gesture.state == .changed { _ = move(by: moved) }
+            return gesture.setTranslation(.zero, in: self)
+        }
         switch gesture.state {
         case .began:
-            isDraggingPointer = true
-            onInput?(AskTakeoverInput(kind: .pointerDown, u: u, v: v, button: 0, clickCount: 1))
-        case .changed where isDraggingPointer:
-            onInput?(AskTakeoverInput(kind: .pointerMove, u: u, v: v, button: 0))
-        case .ended, .cancelled, .failed:
-            if isDraggingPointer {
-                isDraggingPointer = false
-                onInput?(AskTakeoverInput(kind: .pointerUp, u: u, v: v, button: 0, clickCount: 1))
-            }
-        default:
-            break
+            // It began where the finger came down, not where it was first known to drag.
+            send(.pointerDown, at: touchedAt, button: 0, count: 1)
+            send(.pointerMove, at: place, button: 0, clamps: true)
+        case .changed: send(.pointerMove, at: place, button: 0, clamps: true)
+        case .ended, .cancelled, .failed: send(.pointerUp, at: place, button: 0, count: 1, clamps: true)
+        default: break
         }
     }
 
-    @objc private func handleTwoFingerScroll(_ gesture: UIPanGestureRecognizer) {
-        let translation = gesture.translation(in: self)
+    private func click(at place: CGPoint, button: Int, count: Int) {
+        send(.pointerDown, at: place, button: button, count: count)
+        send(.pointerUp, at: place, button: button, count: count)
+    }
+
+    private func send(
+        _ kind: AskTakeoverInput.Kind, at place: CGPoint, button: Int? = nil, count: Int? = nil, clamps: Bool = false
+    ) {
+        guard let point = canvas.point(at: place, clamps: clamps) else { return }
+        controller.sendInput(
+            AskTakeoverInput(kind: kind, u: point.u, v: point.v, button: button, clickCount: count))
+    }
+
+    // MARK: - Actions - Scrolling & Zooming
+
+    /// Moves a magnified picture first, and scrolls on the other Mac with what is left at its edge.
+    @objc private func scrolled(_ gesture: UIPanGestureRecognizer) {
+        guard gesture.state == .changed else { return }
+        let left = move(by: gesture.translation(in: self))
+        gesture.setTranslation(.zero, in: self)
+        guard !isPinching, left != .zero, let point = canvas.point(at: gesture.location(in: self)) else { return }
+        controller.sendInput(
+            AskTakeoverInput(
+                kind: .scroll, u: point.u, v: point.v, deltaX: Double(left.width * Self.scrollSpeed),
+                deltaY: Double(left.height * Self.scrollSpeed)))
+    }
+
+    @objc private func pinched(_ gesture: UIPinchGestureRecognizer) {
         switch gesture.state {
         case .began:
-            lastPanTranslation = translation
+            isPinching = true
+            // A drag the first finger began isn't one any more.
+            drag.isEnabled = false
+            drag.isEnabled = true
         case .changed:
-            let dx = Double(translation.x - lastPanTranslation.x) * 1.5
-            let dy = Double(translation.y - lastPanTranslation.y) * 1.5
-            lastPanTranslation = translation
-            onInput?(AskTakeoverInput(kind: .scroll, deltaX: dx, deltaY: dy))
-        default:
-            lastPanTranslation = .zero
+            canvas.zoom(by: gesture.scale, around: gesture.location(in: self))
+            gesture.scale = 1
+            place()
+        case .ended, .cancelled, .failed:
+            isPinching = false
+            showsActualSize = false
+            onZoomed?()
+            place()
+        default: break
         }
     }
 
-    @objc private func handlePinch(_ gesture: UIPinchGestureRecognizer) {
-        if gesture.state == .changed {
-            let next = max(1.0, min(3.5, currentZoom * gesture.scale))
-            gesture.scale = 1.0
-            currentZoom = next
-            imageView.transform = CGAffineTransform(scaleX: next, y: next)
-        }
+    private func move(by distance: CGPoint) -> CGSize {
+        let left = canvas.move(by: CGSize(width: distance.x, height: distance.y))
+        controller.picture.place(in: canvas.rect)
+        return left
+    }
+
+    func gestureRecognizer(_ gestureRecognizer: UIGestureRecognizer, shouldReceive touch: UITouch) -> Bool {
+        if gestureRecognizer === drag { touchedAt = touch.location(in: self) }
+        return true
     }
 
     func gestureRecognizer(
         _ gestureRecognizer: UIGestureRecognizer,
-        shouldRecognizeSimultaneouslyWith otherGestureRecognizer: UIGestureRecognizer
+        shouldRecognizeSimultaneouslyWith other: UIGestureRecognizer
     ) -> Bool {
-        true
-    }
-
-    private func normalizedPoint(from pointInImageView: CGPoint) -> (Double, Double)? {
-        guard let image = imageView.image, image.size.width > 0, image.size.height > 0 else { return nil }
-        let viewSize = imageView.bounds.size
-        let scale = min(viewSize.width / image.size.width, viewSize.height / image.size.height)
-        let renderedW = image.size.width * scale
-        let renderedH = image.size.height * scale
-        let originX = (viewSize.width - renderedW) / 2
-        let originY = (viewSize.height - renderedH) / 2
-        let rect = CGRect(x: originX, y: originY, width: renderedW, height: renderedH)
-        guard rect.width > 0, rect.height > 0, rect.contains(pointInImageView) else { return nil }
-        return (
-            Double((pointInImageView.x - rect.minX) / rect.width),
-            Double((pointInImageView.y - rect.minY) / rect.height)
-        )
+        // Two fingers zoom and move the picture together. A drag of one finger goes on its own.
+        gestureRecognizer !== drag && other !== drag
     }
 }

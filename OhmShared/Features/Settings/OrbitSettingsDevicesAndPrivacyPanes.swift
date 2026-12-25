@@ -17,6 +17,10 @@ struct OrbitDevicesSettingsPane: View {
         }
     }
 
+    // MARK: - Static Variables
+
+    private static let deviceRowHeight: CGFloat = 48
+
     // MARK: - Variables
 
     let ohm: OhmIntelligenceHost?
@@ -110,7 +114,7 @@ struct OrbitDevicesSettingsPane: View {
                 : nil
             return VStack(alignment: .leading, spacing: OrbitSettingsMetrics.listSpacing) {
                 List(deviceLink.paired) { linkedRow($0, over: deviceLink) }
-                    .listStyle(.bordered).orbitSettingsList(empty: empty).frame(height: 150)
+                    .listStyle(.bordered).orbitSettingsList(empty: empty).frame(height: 208)
                 HStack {
                     Button("Connect to a Mac…", action: deviceLink.startLinking)
                     if deviceLink.canHost, deviceLink.isHosting {
@@ -133,29 +137,56 @@ struct OrbitDevicesSettingsPane: View {
         }
 
         private func linkedRow(_ device: BrowserLinkedDevice, over deviceLink: DeviceLinkSessionStore) -> some View {
-            HStack {
-                Label(device.name, systemImage: device.symbol)
-                presence(of: device).foregroundStyle(.secondary)
+            HStack(spacing: 10) {
+                deviceLabel(device, showsAccess: deviceLink.canHost)
                 Spacer()
                 syncButton
-                if deviceLink.canHost {
-                    Toggle(
-                        "Live Page",
-                        isOn: deviceBinding(
-                            device.access == .askAndTabs && device.allowsRemoteTakeover,
-                            current: device.allowsRemoteTakeover
-                        ) { await deviceLink.setRemoteTakeover($0, for: device.id) }
-                    )
-                    .toggleStyle(.checkbox).controlSize(.small).disabled(device.access != .askAndTabs)
-                    .help("Let \(device.name) view and interact with live pages and app windows during Ask handoff")
-                    Picker(
-                        "Access",
-                        selection: deviceBinding(device.access) { await deviceLink.setAccess($0, for: device.id) }
-                    ) { ForEach(BrowserDeviceLinkAccess.allCases) { Text($0.title).tag($0) } }
-                    .labelsHidden().fixedSize().help("What \(device.name) can do on this Mac")
+                if device.isMac, device.isReachable { OrbitViewScreenButton(macID: device.id, macName: device.name) }
+                Menu("More", systemImage: "ellipsis") {
+                    Group {
+                        if deviceLink.canHost { permissions(of: device, over: deviceLink) }
+                        Button("Remove…", systemImage: "trash", role: .destructive) { pendingRemoveDevice = device }
+                    }
+                    .labelStyle(.titleAndIcon)
                 }
-                Button("Remove…") { pendingRemoveDevice = device }
+                .labelStyle(.iconOnly).menuStyle(.button).buttonStyle(.borderless).menuIndicator(.hidden).fixedSize()
+                .accessibilityLabel("Options for \(device.name)")
             }
+            .labelStyle(.titleOnly)
+            .frame(height: Self.deviceRowHeight)
+        }
+
+        /// What `device` may do on this Mac.
+        @ViewBuilder
+        private func permissions(of device: BrowserLinkedDevice, over deviceLink: DeviceLinkSessionStore) -> some View {
+            let runsAsk = device.access == .askAndTabs
+            Picker(
+                "Access", selection: deviceBinding(device.access) { await deviceLink.setAccess($0, for: device.id) }
+            ) {
+                ForEach(BrowserDeviceLinkAccess.allCases) { Label($0.title, systemImage: $0.symbol).tag($0) }
+            }
+            .pickerStyle(.inline)
+            Divider()
+            Group {
+                Toggle(
+                    isOn: deviceBinding(runsAsk && device.allowsScreenSharing, current: device.allowsScreenSharing) {
+                        await deviceLink.setAllowsScreenSharing($0, for: device.id)
+                    }
+                ) {
+                    Label("Allow Screen Sharing", systemImage: "display")
+                    Text("Full Desktop shows this Mac’s screen as it is.")
+                }
+                Toggle(
+                    isOn: deviceBinding(runsAsk && device.allowsRemoteTakeover, current: device.allowsRemoteTakeover) {
+                        await deviceLink.setRemoteTakeover($0, for: device.id)
+                    }
+                ) {
+                    Label("Allow Live Page", systemImage: "macwindow.on.rectangle")
+                    Text("Ask can hand over the page or app it works in.")
+                }
+            }
+            .disabled(!runsAsk)
+            Divider()
         }
 
         private func deviceBinding<T: Equatable>(
@@ -188,17 +219,21 @@ struct OrbitDevicesSettingsPane: View {
                     Section {
                         ForEach(deviceLink.paired) { device in
                             HStack {
-                                Label {
-                                    VStack(alignment: .leading, spacing: 2) {
-                                        Text(verbatim: device.name)
-                                        presence(of: device).font(.caption).foregroundStyle(.secondary)
-                                    }
-                                } icon: {
-                                    Image(systemName: device.symbol)
-                                }
+                                deviceLabel(device, showsAccess: false)
                                 Spacer()
                                 syncButton.buttonStyle(.borderless)
+                                if device.isMac, device.isReachable {
+                                    OrbitViewScreenButton(macID: device.id, macName: device.name)
+                                        .labelStyle(.titleOnly).buttonStyle(.bordered).buttonBorderShape(.capsule)
+                                        .controlSize(.small)
+                                }
+                                Menu("More", systemImage: "ellipsis") {
+                                    removeDeviceButton(device, role: .destructive).labelStyle(.titleAndIcon)
+                                }
+                                .labelStyle(.iconOnly).buttonStyle(.borderless)
+                                .accessibilityLabel("Options for \(device.name)")
                             }
+                            .frame(minHeight: Self.deviceRowHeight)
                             .swipeActions(edge: .trailing, allowsFullSwipe: false) {
                                 removeDeviceButton(device).tint(.red)
                             }
@@ -241,6 +276,26 @@ struct OrbitDevicesSettingsPane: View {
         pendingRemoveDevice = nil
         guard let deviceLink else { return }
         Task { await deviceLink.revoke(device.id) }
+    }
+
+    /// The device's name over whether it is there and, on a Mac, what it may do here.
+    private func deviceLabel(_ device: BrowserLinkedDevice, showsAccess: Bool) -> some View {
+        HStack(spacing: 10) {
+            Image(systemName: device.symbol).font(.title3).foregroundStyle(.secondary).frame(width: 28)
+                .accessibilityHidden(true)
+            VStack(alignment: .leading, spacing: 2) {
+                Text(verbatim: device.name).lineLimit(1)
+                Group {
+                    if showsAccess {
+                        Text("\(presence(of: device)) · \(device.access.title)")
+                    } else {
+                        presence(of: device)
+                    }
+                }
+                .font(.caption).foregroundStyle(.secondary).lineLimit(1)
+            }
+        }
+        .accessibilityElement(children: .combine)
     }
 
     private func presence(of device: BrowserLinkedDevice) -> Text {

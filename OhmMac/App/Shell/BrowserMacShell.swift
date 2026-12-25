@@ -112,6 +112,7 @@ final class BrowserMacShell {
         menuBar.install()
         keyMonitor = NSEvent.addLocalMonitorForEvents(matching: .keyDown) { [weak self] event in
             let window = NSApp.keyWindow
+            if (window?.firstResponder as? TakeoverNSView)?.sendsKeysToRemote == true { return event }
             let stage: BrowserMacKeyStage =
                 BrowserWebHostView.isPageContent(window?.firstResponder) ? .beforePage : .beforeOhmView
             let handled = self?.handleShortcut(event, at: stage) == true

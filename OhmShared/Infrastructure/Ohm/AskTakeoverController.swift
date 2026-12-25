@@ -1,12 +1,12 @@
+import AVFoundation
 import CoreGraphics
 import CoreMedia
-import CoreVideo
 import Foundation
 import ImageIO
 import Observation
 import OhmCore
 import OhmDeviceLink
-import VideoToolbox
+import QuartzCore
 
 // MARK: - App-Level Remote Takeover & Surface Models
 
@@ -70,6 +70,168 @@ struct AskTakeoverRequest: Identifiable, Equatable, Sendable {
     }
 }
 
+/// Another Mac's screen the person asked to see, and the window they asked in when it is known.
+struct AskScreenRequest: Identifiable, Equatable, Sendable {
+    let id = UUID()
+    let hostDeviceID: UUID
+    let hostName: String
+    let windowID: UUID?
+}
+
+/// What the viewer shows: a page Ask handed over, or another Mac's screen.
+enum AskLiveSession: Identifiable, Equatable, Sendable {
+    case handoff(AskTakeoverRequest)
+    case screen(AskScreenRequest)
+
+    var id: UUID {
+        switch self {
+        case .handoff(let request): request.id
+        case .screen(let request): request.id
+        }
+    }
+    var hostName: String {
+        switch self {
+        case .handoff(let request): request.hostName
+        case .screen(let request): request.hostName
+        }
+    }
+    var windowID: UUID? { if case .screen(let request) = self { request.windowID } else { nil } }
+    var isHandoff: Bool { if case .handoff = self { true } else { false } }
+}
+
+/// A display, window or tab another Mac offers. Its target is good only for the catalog it came with.
+struct AskScreenSource: Identifiable, Hashable, Sendable {
+    enum Kind: Hashable, Sendable {
+        case display
+        case window
+        case tab
+    }
+
+    let kind: Kind
+    let name: String
+    let detail: String
+    fileprivate let target: ScreenShareTarget
+    var id: ScreenShareTarget { target }
+
+    fileprivate func isSame(as other: Self) -> Bool {
+        kind == other.kind && name == other.name && detail == other.detail
+    }
+
+    fileprivate static func all(in catalog: ScreenShareSourcesResponse) -> [Self] {
+        let displays = catalog.displays.filter(\.isMain) + catalog.displays.filter { !$0.isMain }
+        return displays.enumerated().map { index, display in
+            Self(
+                kind: .display, name: String(localized: "Display \(index + 1)"), detail: display.name,
+                target: .display(display.id))
+        }
+            + catalog.windows.map {
+                Self(
+                    kind: .window, name: $0.title.isEmpty ? $0.appName : $0.title, detail: $0.appName,
+                    target: .window($0.id))
+            }
+            + catalog.tabs.map {
+                Self(
+                    kind: .tab, name: $0.title.isEmpty ? $0.siteHost : $0.title,
+                    detail: [$0.siteHost, $0.spaceName].filter { !$0.isEmpty }.joined(separator: " · "),
+                    target: .tab($0.id))
+            }
+    }
+}
+
+/// Where a live session is. Input goes out only while it is `live`.
+enum AskLivePhase: Equatable, Sendable {
+    case idle
+    case connecting
+    case waitingForApproval
+    case live
+    /// Another source was chosen, and its first picture hasn't come.
+    case switching
+    case stopped(AskLiveProblem)
+}
+
+/// Why nothing shows, and what the person can do about it.
+struct AskLiveProblem: Error, Equatable, Sendable {
+    // MARK: - Variables
+
+    let title: String
+    var detail: String?
+    var symbol = "rectangle.on.rectangle.slash"
+
+    // MARK: - Initializers
+
+    init(_ title: String, detail: String? = nil, symbol: String = "rectangle.on.rectangle.slash") {
+        (self.title, self.detail, self.symbol) = (title, detail, symbol)
+    }
+
+    fileprivate init(_ reason: ScreenShareAvailability, mac: String) {
+        switch reason {
+        case .disabled, .unauthorized:
+            self.init(
+                String(localized: "Screen Sharing is off on \(mac)"),
+                detail: String(
+                    localized:
+                        "On that Mac, open Ohm Settings > Devices and turn on Allow Screen Sharing for this device."))
+        case .busy:
+            self.init(
+                String(localized: "\(mac) is busy"),
+                detail: String(localized: "It’s sharing its screen already, or has a question open."),
+                symbol: "hourglass")
+        case .locked:
+            self.init(
+                String(localized: "\(mac) is locked"), detail: String(localized: "Unlock it, then try again."),
+                symbol: "lock.fill")
+        case .screenRecordingRequired:
+            self.init(
+                String(localized: "Allow Screen Recording on \(mac)"),
+                detail: String(
+                    localized:
+                        "On that Mac, open System Settings > Privacy & Security and allow Ohm to record the screen."
+                ), symbol: "record.circle")
+        case .accessibilityRequired:
+            self.init(
+                String(localized: "Allow Accessibility on \(mac)"),
+                detail: String(
+                    localized: "On that Mac, open System Settings > Privacy & Security and allow Ohm to control it."),
+                symbol: "accessibility")
+        case .declined, .authenticationFailed:
+            self.init(String(localized: "\(mac) didn’t allow it"), symbol: "hand.raised.fill")
+        case .cancelled, .expired:
+            self.init(String(localized: "Nobody answered on \(mac)"), symbol: "clock")
+        case .available, .staleCatalog, .targetUnavailable:
+            self.init(String(localized: "That isn’t available on \(mac) any more"))
+        }
+    }
+
+    fileprivate init(unreachable mac: String, _ error: any Error) {
+        self.init(
+            String(localized: "Can’t connect to \(mac)"), detail: error.localizedDescription, symbol: "wifi.slash")
+    }
+
+    fileprivate init(_ reason: TakeoverEndReason, session: AskLiveSession) {
+        let mac = session.hostName
+        switch (reason, session.isHandoff) {
+        case (.permissionRevoked, false):
+            self.init(
+                String(localized: "\(mac) stopped sharing"),
+                detail: String(localized: "Screen Sharing was turned off there, or what you were viewing closed."))
+        case (.spaceLocked, false): self.init(.locked, mac: mac)
+        case (.timedOut, false): self.init(String(localized: "Screen Sharing timed out"), symbol: "clock")
+        case (.userDone, _): self.init(String(localized: "Done."), symbol: "checkmark.circle")
+        case (.userClosed, _): self.init(String(localized: "Closed."), symbol: "checkmark.circle")
+        case (.hostStopped, _): self.init(String(localized: "Stopped on \(mac)."))
+        case (.targetClosed, _): self.init(String(localized: "That page or window closed on \(mac)."))
+        case (.permissionRevoked, true):
+            self.init(String(localized: "Live Page permission was turned off on \(mac)."))
+        case (.spaceLocked, true):
+            self.init(String(localized: "That Space was locked on \(mac)."), symbol: "lock.fill")
+        case (.timedOut, true): self.init(String(localized: "Live Page timed out."), symbol: "clock")
+        case (.sessionReplaced, _): self.init(String(localized: "Opened on another device."))
+        case (.disconnected, _):
+            self.init(String(localized: "Lost connection to \(mac)."), symbol: "wifi.slash")
+        }
+    }
+}
+
 /// App-level input event produced by the Mac/iOS Live Page canvas.
 struct AskTakeoverInput: Sendable {
     enum Kind: Sendable {
@@ -93,6 +255,21 @@ struct AskTakeoverInput: Sendable {
     var modifiers: UInt64 = 0
     var text: String?
 
+    /// This event and the `earlier` one as one, when nothing is lost by it: only the last of several moves counts, and
+    /// scrolling adds up.
+    fileprivate func merged(after earlier: Self) -> Self? {
+        guard kind == earlier.kind, modifiers == earlier.modifiers, button == earlier.button else { return nil }
+        switch kind {
+        case .pointerMove: return self
+        case .scroll:
+            var sum = self
+            sum.deltaX = (deltaX ?? 0) + (earlier.deltaX ?? 0)
+            sum.deltaY = (deltaY ?? 0) + (earlier.deltaY ?? 0)
+            return sum
+        default: return nil
+        }
+    }
+
     fileprivate var wire: TakeoverInputEvent {
         let k: TakeoverInputEvent.Kind =
             switch kind {
@@ -110,132 +287,123 @@ struct AskTakeoverInput: Sendable {
     }
 }
 
-// MARK: - Hardware H.264 / JPEG Frame Decoder
+// MARK: - Live Picture
 
-/// Decodes incoming `TakeoverFrameEvent` payloads (hardware H.264 AVCC or JPEG) into `CGImage` frames.
-final class AskTakeoverDecoder: @unchecked Sendable {
-    // MARK: - Variables
-
-    private let lock = NSLock()
-    private var session: VTDecompressionSession?
-    private var formatDescription: CMVideoFormatDescription?
-    private var lastSPS: Data?
-    private var lastPPS: Data?
-    private var lastDecoded: CGImage?
-
-    // MARK: - Initializers
-
-    deinit { invalidate() }
-
-    // MARK: - Actions
-
-    func decode(_ frame: TakeoverFrameEvent) -> CGImage? {
-        switch frame.encoding {
-        case .jpeg: Self.decodeJPEG(frame.payload)
-        case .h264AVCC: decodeH264(frame)
-        }
-    }
-
-    func invalidate() {
-        let active = lock.withLock { () -> VTDecompressionSession? in
-            defer { (session, formatDescription, lastSPS, lastPPS, lastDecoded) = (nil, nil, nil, nil, nil) }
-            return session
-        }
-        if let active {
-            VTDecompressionSessionWaitForAsynchronousFrames(active)
-            VTDecompressionSessionInvalidate(active)
-        }
-    }
-
+/// Reads the stills the other Mac sends: a surface's preview, and a frame its encoder couldn't compress.
+enum AskTakeoverDecoder {
     static func decodeJPEG(_ data: Data) -> CGImage? {
         CGImageSourceCreateWithData(data as CFData, nil).flatMap { CGImageSourceCreateImageAtIndex($0, 0, nil) }
     }
+}
 
-    private func decodeH264(_ frame: TakeoverFrameEvent) -> CGImage? {
-        if frame.isKeyFrame, let sps = frame.sps, let pps = frame.pps { ensureSession(sps: sps, pps: pps) }
-        let (activeSession, activeFormat) = lock.withLock { (session, formatDescription) }
-        let count = frame.payload.count
-        guard let activeSession, let activeFormat, count > 0 else { return nil }
+/// Where incoming frames are drawn. Compressed H.264 goes to the display layer as it arrived, so the media engine
+/// decodes it and the window server composites it: no pixel is copied, converted or handed to SwiftUI.
+@MainActor
+final class AskLivePicture {
+    // MARK: - Variables
 
-        var blockBuffer: CMBlockBuffer?
-        let blockStatus = CMBlockBufferCreateWithMemoryBlock(
-            allocator: kCFAllocatorDefault, memoryBlock: nil, blockLength: count, blockAllocator: kCFAllocatorDefault,
-            customBlockSource: nil, offsetToData: 0, dataLength: count, flags: 0, blockBufferOut: &blockBuffer)
-        guard blockStatus == kCMBlockBufferNoErr, let blockBuffer,
-            frame.payload.withUnsafeBytes({ bytes in
-                bytes.baseAddress.map {
-                    CMBlockBufferReplaceDataBytes(
-                        with: $0, blockBuffer: blockBuffer, offsetIntoDestination: 0, dataLength: count)
-                } ?? -1
-            }) == kCMBlockBufferNoErr
-        else { return nil }
+    let layer = CALayer()
+    private let still = CALayer()
+    private let video = AVSampleBufferDisplayLayer()
+    private var format: CMVideoFormatDescription?
+    private var parameterSets: [Data] = []
+    private var lastSequence = 0
+    /// Whether what comes next can't be decoded without a key frame.
+    private var needsKeyFrame = true
 
-        var sampleBuffer: CMSampleBuffer?
-        var sampleSize = count
-        var timing = CMSampleTimingInfo(
-            duration: CMTime(value: 1, timescale: 30),
-            presentationTimeStamp: CMTime(value: Int64(frame.sequence), timescale: 30), decodeTimeStamp: .invalid)
-        guard
-            CMSampleBufferCreateReady(
-                allocator: kCFAllocatorDefault, dataBuffer: blockBuffer, formatDescription: activeFormat,
-                sampleCount: 1, sampleTimingEntryCount: 1, sampleTimingArray: &timing, sampleSizeEntryCount: 1,
-                sampleSizeArray: &sampleSize, sampleBufferOut: &sampleBuffer) == noErr, let sampleBuffer
-        else { return nil }
+    // MARK: - Initializers
 
-        lock.withLock { lastDecoded = nil }
-        var infoFlags = VTDecodeInfoFlags()
-        let status = VTDecompressionSessionDecodeFrame(
-            activeSession, sampleBuffer: sampleBuffer, flags: [], infoFlagsOut: &infoFlags
-        ) { [weak self] status, _, imageBuffer, _, _ in
-            guard let self, status == noErr, let imageBuffer else { return }
-            var image: CGImage?
-            VTCreateCGImageFromCVPixelBuffer(imageBuffer, options: nil, imageOut: &image)
-            if let image { self.lock.withLock { self.lastDecoded = image } }
-        }
-        guard status == noErr else { return nil }
-        VTDecompressionSessionWaitForAsynchronousFrames(activeSession)
-        return lock.withLock {
-            defer { lastDecoded = nil }
-            return lastDecoded
-        }
+    init() {
+        still.contentsGravity = .resize
+        video.videoGravity = .resize
+        // A still lies under the video, which covers it once its own first frame is decoded.
+        for sublayer in [still, video] { layer.addSublayer(sublayer) }
     }
 
-    private func ensureSession(sps: Data, pps: Data) {
-        let (matches, stale) = lock.withLock { () -> (Bool, VTDecompressionSession?) in
-            if session != nil, lastSPS == sps, lastPPS == pps { return (true, nil) }
-            defer { (session, formatDescription) = (nil, nil) }
-            return (false, session)
-        }
-        if matches { return }
-        if let stale { VTDecompressionSessionInvalidate(stale) }
+    // MARK: - Actions
 
-        var format: CMVideoFormatDescription?
-        let status: OSStatus = sps.withUnsafeBytes { spsRaw in
-            pps.withUnsafeBytes { ppsRaw in
-                guard let spsPtr = spsRaw.bindMemory(to: UInt8.self).baseAddress,
-                    let ppsPtr = ppsRaw.bindMemory(to: UInt8.self).baseAddress
-                else { return -1 }
-                return CMVideoFormatDescriptionCreateFromH264ParameterSets(
-                    allocator: kCFAllocatorDefault, parameterSetCount: 2, parameterSetPointers: [spsPtr, ppsPtr],
-                    parameterSetSizes: [sps.count, pps.count], nalUnitHeaderLength: 4, formatDescriptionOut: &format)
-            }
+    /// Lays the picture out at `rect` of its view, at once.
+    func place(in rect: CGRect) {
+        guard layer.frame != rect else { return }
+        CATransaction.begin()
+        CATransaction.setDisableActions(true)
+        layer.frame = rect
+        (still.frame, video.frame) = (layer.bounds, layer.bounds)
+        CATransaction.commit()
+    }
+
+    /// Queues a compressed frame, and answers false when it needs a key frame first.
+    func show(_ frame: TakeoverFrameEvent) -> Bool {
+        let renderer = video.sampleBufferRenderer
+        if renderer.status == .failed || renderer.requiresFlushToResumeDecoding {
+            renderer.flush()
+            needsKeyFrame = true
         }
-        guard status == noErr, let format else { return }
-        var created: VTDecompressionSession?
-        let attrs = [kCVPixelBufferPixelFormatTypeKey: kCVPixelFormatType_32BGRA] as CFDictionary
-        guard
-            VTDecompressionSessionCreate(
-                allocator: kCFAllocatorDefault, formatDescription: format, decoderSpecification: nil,
-                imageBufferAttributes: attrs, outputCallback: nil, decompressionSessionOut: &created) == noErr,
-            let created
-        else { return }
-        lock.withLock { (session, formatDescription, lastSPS, lastPPS) = (created, format, sps, pps) }
+        if frame.isKeyFrame {
+            if let sps = frame.sps, let pps = frame.pps, parameterSets != [sps, pps] {
+                guard let made = try? CMVideoFormatDescription(h264ParameterSets: [sps, pps], nalUnitHeaderLength: 4)
+                else { return false }
+                if format != nil { renderer.flush() }
+                (format, parameterSets) = (made, [sps, pps])
+            }
+            needsKeyFrame = false
+        } else if frame.sequence != lastSequence + 1 {
+            // A frame it builds on never came.
+            needsKeyFrame = true
+        }
+        lastSequence = frame.sequence
+        guard !needsKeyFrame, let format, let sample = Self.sample(of: frame, format: format) else { return false }
+        renderer.enqueue(sample)
+        return true
+    }
+
+    func show(_ image: CGImage, sequence: Int) {
+        lastSequence = sequence
+        CATransaction.begin()
+        CATransaction.setDisableActions(true)
+        still.contents = image
+        CATransaction.commit()
+        video.sampleBufferRenderer.flush(removingDisplayedImage: true, completionHandler: nil)
+        needsKeyFrame = true
+    }
+
+    /// Takes the picture off the screen, so nothing old stays there.
+    func clear() {
+        still.contents = nil
+        video.sampleBufferRenderer.flush(removingDisplayedImage: true, completionHandler: nil)
+        (format, parameterSets, lastSequence, needsKeyFrame) = (nil, [], 0, true)
+    }
+
+    /// Wraps the bytes that came over the link without copying them. CoreMedia lets go of them on a thread of its own.
+    nonisolated private static func sample(of frame: TakeoverFrameEvent, format: CMVideoFormatDescription)
+        -> CMSampleBuffer?
+    {
+        let bytes = frame.payload as NSData
+        guard bytes.length > 0,
+            let block = try? CMBlockBuffer(
+                buffer: UnsafeMutableRawBufferPointer(
+                    start: UnsafeMutableRawPointer(mutating: bytes.bytes), count: bytes.length),
+                deallocator: { _, _ in withExtendedLifetime(bytes) {} }),
+            let sample = try? CMSampleBuffer(
+                dataBuffer: block, formatDescription: format, numSamples: 1,
+                sampleTimings: [
+                    CMSampleTimingInfo(
+                        duration: .invalid, presentationTimeStamp: CMClockGetTime(CMClockGetHostTimeClock()),
+                        decodeTimeStamp: .invalid)
+                ], sampleSizes: [bytes.length])
+        else { return nil }
+        sample.sampleAttachments[0][.displayImmediately] = true
+        if !frame.isKeyFrame { sample.sampleAttachments[0][.notSync] = true }
+        return sample
     }
 }
 
-// MARK: - Client Takeover & Remote Surfaces Controller
+// MARK: - Live Session Controller
 
-/// Client coordinator driving remote Live Page sessions, 2FA handoff, and remote surface cards.
+/// Runs the one live session this device has, a page Ask handed over or another Mac's screen, and keeps the remote
+/// surfaces Ask's chats show.
+///
+/// Frames go straight to `picture`. What SwiftUI observes changes only when the session does, never with a frame.
 @Observable
 @MainActor
 final class AskTakeoverController {
@@ -247,31 +415,110 @@ final class AskTakeoverController {
         var surfaces: [AskRemoteSurface]
     }
 
+    private struct WireSize: Equatable {
+        let width: Int
+        let height: Int
+    }
+
+    private struct Owner: Equatable {
+        let sessionID: UUID
+        let windowID: UUID
+    }
+
+    /// Key and button presses the other Mac has and no release for yet.
+    private struct HeldInputs {
+        var keys: Set<UInt16> = []
+        var buttons: Set<Int> = []
+        var u: Double?
+        var v: Double?
+
+        /// Whether `input` may go out. A release without its press may not.
+        mutating func take(_ input: AskTakeoverInput) -> Bool {
+            if let u = input.u, let v = input.v { (self.u, self.v) = (u, v) }
+            switch input.kind {
+            case .keyDown: input.keyCode.map { _ = keys.insert($0) }
+            case .keyUp: return input.keyCode.map { keys.remove($0) != nil } ?? false
+            case .pointerDown: buttons.insert(input.button ?? 0)
+            case .pointerUp: return buttons.remove(input.button ?? 0) != nil
+            case .pointerMove, .scroll, .text: break
+            }
+            return true
+        }
+
+        var releases: [AskTakeoverInput] {
+            keys.map { AskTakeoverInput(kind: .keyUp, keyCode: $0) }
+                + buttons.map { AskTakeoverInput(kind: .pointerUp, u: u, v: v, button: $0, clickCount: 1) }
+        }
+    }
+
+    // MARK: - Static Variables
+
+    /// What the host takes in one update.
+    private static let batchEvents = 64
+    private static let batchText = 4_000
+    /// More than this would keep the other Mac typing for a long time.
+    private static let longestText = 20_000
+    /// The largest picture a host sends.
+    private static let largestPicture = CGSize(width: 2_560, height: 2_560)
+    private static var startsInControl: Bool {
+        #if os(macOS)
+            true
+        #else
+            false
+        #endif
+    }
+
     // MARK: - Variables
 
-    private(set) var currentImage: CGImage?
-    private(set) var contentSize: CGSize = CGSize(width: 1280, height: 800)
-    private(set) var siteHost = ""
-    private(set) var title = ""
-    private(set) var hostName = ""
+    /// The Mac whose screen the person asked for, until they are done with it.
+    private(set) var screenRequest: AskScreenRequest?
+    /// Counts the times the person asked again for the screen that is up already.
+    private(set) var returnRequests = 0
+    private(set) var phase = AskLivePhase.idle
+    private(set) var isControlling = false
     private(set) var isWaitingApproval = false
-    private(set) var isOpening = false
     private(set) var textInputFocused = false
-    private(set) var statusMessage: String?
-    private(set) var isEnded = false
+    private(set) var hasPicture = false
+    /// The picture's own size, in pixels.
+    private(set) var pictureSize = CGSize(width: 1280, height: 800)
+    /// The size what it shows has on the other Mac, in points.
+    private(set) var remoteSize = CGSize(width: 1280, height: 800)
+    private(set) var sources: [AskScreenSource] = []
+    private(set) var source: AskScreenSource?
+    /// Something to tell the person for a moment while the session goes on.
+    private(set) var notice: String?
+    private var owner: Owner?
     private var surfaceStateByThread: [UUID: ThreadSurfaceState] = [:]
 
+    @ObservationIgnored let picture = AskLivePicture()
     @ObservationIgnored private let bridge: OhmDeviceLinkBridge
-    @ObservationIgnored private let decoder = AskTakeoverDecoder()
     @ObservationIgnored private var refreshGenerationByThread: [UUID: UInt64] = [:]
-    @ObservationIgnored private var activeTakeoverID: UUID?
-    @ObservationIgnored private var activeHostDeviceID: UUID?
-    @ObservationIgnored private var geometryGeneration = 0
-    @ObservationIgnored private var lastAckedSequence = 0
-    @ObservationIgnored private var pendingInputs: [TakeoverInputEvent] = []
-    @ObservationIgnored private var streamTask: Task<Void, Never>?
-    @ObservationIgnored private var heartbeatTask: Task<Void, Never>?
-    @ObservationIgnored private var flushTask: Task<Void, Never>?
+    @ObservationIgnored private var session: AskLiveSession?
+    @ObservationIgnored private var takeoverID: UUID?
+    @ObservationIgnored private var grantID: UUID?
+    @ObservationIgnored private var catalogID: UUID?
+    @ObservationIgnored private var canControl = true
+    @ObservationIgnored private var hasControlGrant = false
+    @ObservationIgnored private var generation = 0
+    /// Frames before this one show the source the person left.
+    @ObservationIgnored private var firstGeneration = 0
+    /// The new source's generation, once the other Mac said it switched.
+    @ObservationIgnored private var awaitedGeneration: Int?
+    @ObservationIgnored private var shownGeneration = 0
+    @ObservationIgnored private var lastSequence = 0
+    /// Tells a still that was decoded too late from the newest frame.
+    @ObservationIgnored private var frameCount = 0
+    @ObservationIgnored private var viewport = CGSize(width: 1440, height: 900)
+    /// The size the other Mac was last asked for, and nil before a stream is open.
+    @ObservationIgnored private var sentSize: WireSize?
+    @ObservationIgnored private var held = HeldInputs()
+    @ObservationIgnored private var pending: [AskTakeoverInput] = []
+    @ObservationIgnored private var run: Task<Void, Never>?
+    @ObservationIgnored private var heartbeat: Task<Void, Never>?
+    @ObservationIgnored private var sending: Task<Void, Never>?
+    @ObservationIgnored private var switching: Task<Void, Never>?
+    @ObservationIgnored private var resizing: Task<Void, Never>?
+    @ObservationIgnored private var noticing: Task<Void, Never>?
 
     // MARK: - Initializers
 
@@ -352,162 +599,498 @@ final class AskTakeoverController {
         } catch { return (false, error.localizedDescription) }
     }
 
-    // MARK: - Actions - Live Page Session
+    // MARK: - Actions - Presentation
 
-    func start(_ request: AskTakeoverRequest, viewportSize: CGSize) {
-        teardownLocalState()
-        (isOpening, isEnded, statusMessage) = (true, false, nil)
-        (siteHost, title, hostName, activeHostDeviceID) = (
-            request.siteHost, request.title, request.hostName, request.hostDeviceID
-        )
+    /// Shows the screen of Mac `id` in window `windowID`, or in the one in front when that isn't known.
+    func viewScreen(of id: UUID, named name: String, in windowID: UUID?) {
+        if let screenRequest, screenRequest.hostDeviceID == id, owner?.sessionID == screenRequest.id {
+            if case .stopped = phase { retry() }
+            returnRequests &+= 1
+            return
+        }
+        let request = AskScreenRequest(hostDeviceID: id, hostName: name, windowID: windowID)
+        screenRequest = request
+        // With no window to take it, it must not come up in one opened much later.
+        Task { [weak self] in
+            try? await Task.sleep(for: .seconds(10))
+            guard let self, screenRequest?.id == request.id, owner?.sessionID != request.id else { return }
+            screenRequest = nil
+        }
+    }
 
-        let (width, height) = Self.clampedViewport(viewportSize)
-        let wireRequest = TakeoverOpenRequest(
-            target: request.wireTarget, viewportWidth: width, viewportHeight: height, prefersH264: true)
+    /// Gives `session` to window `windowID` unless another window has it or was asked for it.
+    func claim(_ session: AskLiveSession, for windowID: UUID, isInFront: Bool) {
+        guard owner?.sessionID != session.id, session.windowID.map({ $0 == windowID }) ?? isInFront else { return }
+        owner = Owner(sessionID: session.id, windowID: windowID)
+    }
 
-        streamTask = Task { [weak self] in
-            guard let self else { return }
+    func isShowing(_ session: AskLiveSession, in windowID: UUID) -> Bool {
+        owner == Owner(sessionID: session.id, windowID: windowID)
+    }
+
+    /// Ends screen sharing for good, wherever it shows.
+    func dismissScreen(_ sessionID: UUID) {
+        if screenRequest?.id == sessionID { screenRequest = nil }
+        if owner?.sessionID == sessionID { owner = nil }
+        if session?.id == sessionID { end() }
+    }
+
+    // MARK: - Actions - Session
+
+    func start(_ session: AskLiveSession) {
+        guard self.session?.id != session.id else { return }
+        begin(session, controls: session.isHandoff || Self.startsInControl)
+    }
+
+    func retry() {
+        guard let session else { return }
+        begin(session, controls: isControlling, resuming: source)
+    }
+
+    /// Ends session `id` if it is still the one that runs, and answers whether the other Mac heard.
+    @discardableResult
+    func stop(_ id: UUID, personDone: Bool = false) async -> Bool {
+        guard session?.id == id else { return false }
+        return await end(personDone: personDone).value
+    }
+
+    /// Takes the other Mac's pointer and keyboard, or only watches. Control nobody there allowed yet is asked for.
+    func setControlling(_ controls: Bool) {
+        guard let session, controls != isControlling else { return }
+        guard controls else {
+            releaseInputs()
+            isControlling = false
+            return
+        }
+        guard canControl else {
+            return tell(String(localized: "To control \(session.hostName), allow Accessibility for Ohm there."))
+        }
+        if session.isHandoff || hasControlGrant {
+            isControlling = true
+        } else {
+            begin(session, controls: true, resuming: source)
+        }
+    }
+
+    /// Asks for a picture fit for `size` pixels, once the view stops changing size.
+    func setViewport(_ size: CGSize) {
+        guard size.width >= 1, size.height >= 1, size != viewport else { return }
+        viewport = size
+        resizing?.cancel()
+        resizing = Task { [weak self] in
+            guard (try? await Task.sleep(for: .milliseconds(250))) != nil, let self else { return }
+            resizing = nil
+            await send()
+        }
+    }
+
+    /// Asks for a whole picture again, as after the app was away.
+    func refresh() { Task { await send(needsKeyFrame: true) } }
+
+    private func begin(_ session: AskLiveSession, controls: Bool, resuming: AskScreenSource? = nil) {
+        let closing = end()
+        self.session = session
+        (phase, isControlling, source) = (.connecting, controls, resuming)
+        run = Task { [weak self] in
+            // The other Mac shares with one at a time, so what ran before has to be over there first.
+            _ = await closing.value
+            guard let self, !Task.isCancelled else { return }
             do {
-                let (response, events) = try await self.bridge.openTakeover(wireRequest, on: request.hostDeviceID)
-                guard !Task.isCancelled else { return }
-                (self.activeTakeoverID, self.geometryGeneration) = (response.takeoverID, response.geometryGeneration)
-                self.contentSize = CGSize(width: max(1, response.contentWidth), height: max(1, response.contentHeight))
-                if !response.siteHost.isEmpty { self.siteHost = response.siteHost }
-                if !response.title.isEmpty { self.title = response.title }
-                if !response.hostName.isEmpty { self.hostName = response.hostName }
-                (self.isWaitingApproval, self.isOpening) = (response.isWaitingApproval, false)
-                self.startHeartbeat()
-
-                for await event in events {
-                    guard !Task.isCancelled, self.activeTakeoverID == response.takeoverID else { break }
-                    await self.handle(event)
-                }
-                if !Task.isCancelled, self.activeTakeoverID == response.takeoverID, !self.isEnded {
-                    self.isEnded = true
-                    self.statusMessage = String(localized: "Connection to \(self.hostName) ended.")
+                switch session {
+                case .handoff(let request): try await open(request)
+                case .screen(let request): try await open(request, in: session)
                 }
             } catch {
                 guard !Task.isCancelled else { return }
-                (self.isOpening, self.isEnded, self.statusMessage) = (false, true, error.localizedDescription)
+                fail(error, in: session)
             }
         }
     }
+
+    private func open(_ request: AskTakeoverRequest) async throws {
+        let size = wireSize(for: .handoff(request))
+        sentSize = size
+        let (response, events) = try await bridge.openTakeover(
+            TakeoverOpenRequest(
+                target: request.wireTarget, viewportWidth: size.width, viewportHeight: size.height,
+                prefersH264: true),
+            on: request.hostDeviceID)
+        guard !Task.isCancelled else {
+            try? await bridge.stopTakeover(
+                TakeoverStopRequest(takeoverID: response.takeoverID, personDone: false), on: request.hostDeviceID)
+            return
+        }
+        isWaitingApproval = response.isWaitingApproval
+        opened(
+            response.takeoverID, generation: response.geometryGeneration, width: response.contentWidth,
+            height: response.contentHeight)
+        for await event in events {
+            guard !Task.isCancelled, takeoverID == response.takeoverID else { return }
+            switch event {
+            case .frame(let frame): receive(frame)
+            case .ended(let ended): finish(ended.reason, of: ended.takeoverID)
+            }
+        }
+        if !Task.isCancelled { finish(.disconnected, of: response.takeoverID) }
+    }
+
+    private func open(_ request: AskScreenRequest, in session: AskLiveSession) async throws {
+        let (host, mac) = (request.hostDeviceID, request.hostName)
+        // A Mac that can't be reached or trusted is another matter than one whose Ohm doesn't know the question.
+        do { _ = try await bridge.link(with: host) } catch { throw AskLiveProblem(unreachable: mac, error) }
+        let status: ScreenShareStatusResponse
+        do { status = try await bridge.screenShareStatus(on: host) } catch
+            where OhmDeviceLinkBridge.wasRefused(error)
+        {
+            throw AskLiveProblem(
+                String(localized: "Update Ohm on \(mac)"),
+                detail: String(localized: "The Ohm on that Mac can’t share its screen yet."),
+                symbol: "arrow.down.circle")
+        }
+        guard status.availability == .available else { throw status.availability }
+        try Task.checkCancellation()
+        canControl = status.canControl
+        phase = .waitingForApproval
+        let answer = try await bridge.requestScreenShare(
+            on: host, mode: isControlling && canControl ? .control : .view)
+        try Task.checkCancellation()
+        guard answer.availability == .available, let grant = answer.grantID else { throw answer.availability }
+        (grantID, hasControlGrant) = (grant, answer.mode == .control)
+        isControlling = isControlling && hasControlGrant
+        phase = .connecting
+        try await loadSources(on: host, grantID: grant)
+        try Task.checkCancellation()
+        let wanted = source.flatMap { old in sources.first { $0.isSame(as: old) } }
+        guard let chosen = wanted ?? sources.first, let catalogID else {
+            throw AskLiveProblem(String(localized: "Nothing to show on \(mac)"))
+        }
+        let size = wireSize(for: session)
+        sentSize = size
+        let response = try await bridge.openScreenShare(
+            on: host,
+            request: ScreenShareOpenRequest(
+                grantID: grant, catalogID: catalogID, target: chosen.target, viewportWidth: size.width,
+                viewportHeight: size.height),
+            onFrame: { [weak self] in self?.receive($0) },
+            onEnded: { [weak self] in self?.finish($0.reason, of: $0.takeoverID) })
+        try Task.checkCancellation()
+        source = chosen
+        opened(
+            response.takeoverID, generation: response.geometryGeneration, width: response.contentWidth,
+            height: response.contentHeight)
+    }
+
+    private func opened(_ id: UUID, generation: Int, width: Int, height: Int) {
+        (takeoverID, self.generation) = (id, generation)
+        remoteSize = CGSize(width: max(1, width), height: max(1, height))
+        heartbeat = Task { [weak self] in
+            while (try? await Task.sleep(for: TakeoverWire.heartbeatInterval)) != nil {
+                guard let self, takeoverID == id else { return }
+                await send(needsKeyFrame: !hasPicture)
+            }
+        }
+    }
+
+    /// Forgets the session here at once, and closes it on the other Mac.
+    @discardableResult
+    private func end(personDone: Bool = false) -> Task<Bool, Never> {
+        let (closing, takeoverID, grantID) = (session, takeoverID, grantID)
+        forgetStream()
+        session = nil
+        (phase, isWaitingApproval, notice) = (.idle, false, nil)
+        (sources, source) = ([], nil)
+        return Task { [bridge] in
+            switch closing {
+            case .handoff(let request):
+                guard let takeoverID else { return false }
+                let stop = TakeoverStopRequest(takeoverID: takeoverID, personDone: personDone)
+                return (try? await bridge.stopTakeover(stop, on: request.hostDeviceID)) != nil
+            case .screen(let request):
+                if let takeoverID {
+                    await bridge.stopScreenShare(on: request.hostDeviceID, takeoverID: takeoverID)
+                } else {
+                    await bridge.cancelScreenShare(on: request.hostDeviceID, requestID: nil, grantID: grantID)
+                }
+                return true
+            case nil: return false
+            }
+        }
+    }
+
+    private func forgetStream() {
+        for task in [run, heartbeat, sending, switching, resizing] { task?.cancel() }
+        (run, heartbeat, sending, switching, resizing) = (nil, nil, nil, nil, nil)
+        (takeoverID, grantID, catalogID, hasControlGrant) = (nil, nil, nil, false)
+        (generation, firstGeneration, shownGeneration, lastSequence) = (0, 0, 0, 0)
+        (awaitedGeneration, sentSize) = (nil, nil)
+        (pending, held, textInputFocused, hasPicture) = ([], HeldInputs(), false, false)
+        frameCount &+= 1
+        picture.clear()
+    }
+
+    /// The other Mac ended stream `id`.
+    private func finish(_ reason: TakeoverEndReason, of id: UUID) {
+        guard let session, takeoverID == id else { return }
+        forgetStream()
+        phase = .stopped(AskLiveProblem(reason, session: session))
+    }
+
+    private func fail(_ error: any Error, in session: AskLiveSession) {
+        let mac = session.hostName
+        let problem =
+            switch error {
+            case let problem as AskLiveProblem: problem
+            case let reason as ScreenShareAvailability: AskLiveProblem(reason, mac: mac)
+            case _ where !session.isHandoff && OhmDeviceLinkBridge.wasRefused(error):
+                AskLiveProblem(ScreenShareAvailability.disabled, mac: mac)
+            default:
+                AskLiveProblem(unreachable: mac, error)
+            }
+        // Someone there said no to control, so trying again only asks to watch.
+        if let reason = error as? ScreenShareAvailability,
+            [.declined, .authenticationFailed, .accessibilityRequired].contains(reason)
+        {
+            isControlling = false
+        }
+        let unused = grantID
+        forgetStream()
+        if case .screen(let request) = session, let unused {
+            Task { await bridge.cancelScreenShare(on: request.hostDeviceID, requestID: nil, grantID: unused) }
+        }
+        phase = .stopped(problem)
+    }
+
+    private func tell(_ message: String) {
+        notice = message
+        noticing?.cancel()
+        noticing = Task { [weak self] in
+            if (try? await Task.sleep(for: .seconds(4))) != nil { self?.notice = nil }
+        }
+    }
+
+    private func wireSize(for session: AskLiveSession) -> WireSize {
+        let most = session.isHandoff ? CGSize(width: 1_440, height: 1_200) : Self.largestPicture
+        return WireSize(
+            width: Int(max(360, min(most.width, viewport.width)).rounded()),
+            height: Int(max(360, min(most.height, viewport.height)).rounded()))
+    }
+
+    // MARK: - Actions - Sources
+
+    func refreshSources() {
+        guard case .screen(let request) = session, let grantID else { return }
+        Task { [weak self] in try? await self?.loadSources(on: request.hostDeviceID, grantID: grantID) }
+    }
+
+    private func loadSources(on host: UUID, grantID: UUID) async throws {
+        let catalog = try await bridge.screenShareSources(on: host, grantID: grantID)
+        guard self.grantID == grantID else { throw CancellationError() }
+        (catalogID, sources) = (catalog.catalogID, AskScreenSource.all(in: catalog))
+        source = source.map { old in sources.first { $0.isSame(as: old) } ?? old }
+    }
+
+    /// Shows `next` instead. No input goes out until its first picture is up.
+    func show(_ next: AskScreenSource) {
+        guard phase == .live, case .screen(let request) = session, let grantID, next != source else { return }
+        releaseInputs()
+        phase = .switching
+        switching = Task { [weak self] in
+            guard let self else { return }
+            // What is left to release goes to the source it was pressed in.
+            await sending?.value
+            do {
+                do {
+                    try await change(to: next, on: request.hostDeviceID, grantID: grantID)
+                } catch ScreenShareAvailability.staleCatalog {
+                    try await loadSources(on: request.hostDeviceID, grantID: grantID)
+                    guard let found = sources.first(where: { $0.isSame(as: next) }) else {
+                        throw ScreenShareAvailability.targetUnavailable
+                    }
+                    try await change(to: found, on: request.hostDeviceID, grantID: grantID)
+                }
+            } catch {
+                guard !Task.isCancelled, phase == .switching else { return }
+                // The other Mac keeps the old source when it can't show the new one.
+                phase = .live
+                tell(String(localized: "“\(next.name)” isn’t available any more."))
+            }
+        }
+    }
+
+    private func change(to next: AskScreenSource, on host: UUID, grantID: UUID) async throws {
+        try Task.checkCancellation()
+        guard let session, let takeoverID, let catalogID else { throw CancellationError() }
+        let size = wireSize(for: session)
+        sentSize = size
+        let response = try await bridge.switchScreenShare(
+            on: host,
+            request: ScreenShareSwitchRequest(
+                takeoverID: takeoverID, geometryGeneration: generation, grantID: grantID, catalogID: catalogID,
+                target: next.target, viewportWidth: size.width, viewportHeight: size.height))
+        try Task.checkCancellation()
+        source = next
+        remoteSize = CGSize(width: max(1, response.contentWidth), height: max(1, response.contentHeight))
+        firstGeneration = response.geometryGeneration
+        generation = max(generation, response.geometryGeneration)
+        // Its first frame can come before this answer does.
+        if shownGeneration >= firstGeneration {
+            goLive()
+        } else {
+            awaitedGeneration = firstGeneration
+            lastSequence = 0
+            hasPicture = false
+            frameCount &+= 1
+            picture.clear()
+        }
+    }
+
+    // MARK: - Actions - Frames
+
+    private func receive(_ frame: TakeoverFrameEvent) {
+        guard frame.takeoverID == takeoverID, frame.geometryGeneration >= firstGeneration else { return }
+        generation = max(generation, frame.geometryGeneration)
+        frameCount &+= 1
+        switch frame.encoding {
+        case .h264AVCC:
+            if picture.show(frame) { shown(frame) } else { acknowledge(frame, needsKeyFrame: true) }
+        case .jpeg:
+            let count = frameCount
+            Task { [weak self] in
+                let image = await Task.detached(priority: .userInitiated) {
+                    AskTakeoverDecoder.decodeJPEG(frame.payload)
+                }.value
+                // A newer frame acknowledges this one too.
+                guard let self, frameCount == count, takeoverID == frame.takeoverID else { return }
+                guard let image else { return acknowledge(frame, needsKeyFrame: true) }
+                picture.show(image, sequence: frame.sequence)
+                shown(frame)
+            }
+        }
+        if textInputFocused != frame.textInputFocused { textInputFocused = frame.textInputFocused }
+    }
+
+    private func shown(_ frame: TakeoverFrameEvent) {
+        shownGeneration = frame.geometryGeneration
+        let size = CGSize(width: max(1, frame.width), height: max(1, frame.height))
+        if pictureSize != size { pictureSize = size }
+        if !hasPicture { hasPicture = true }
+        // While switching, only the new source's own picture gives input back.
+        if phase == .connecting || awaitedGeneration.map({ shownGeneration >= $0 }) == true { goLive() }
+        acknowledge(frame, needsKeyFrame: false)
+    }
+
+    private func goLive() {
+        awaitedGeneration = nil
+        phase = .live
+    }
+
+    private func acknowledge(_ frame: TakeoverFrameEvent, needsKeyFrame: Bool) {
+        lastSequence = frame.sequence
+        Task { [weak self] in await self?.send(needsKeyFrame: needsKeyFrame) }
+    }
+
+    // MARK: - Actions - Input
 
     func sendInput(_ input: AskTakeoverInput) {
-        guard activeTakeoverID != nil, !isEnded else { return }
-        pendingInputs.append(input.wire)
-        if flushTask == nil {
-            flushTask = Task { [weak self] in
-                try? await Task.sleep(for: .milliseconds(16))
-                await self?.flushInputs()
+        guard phase == .live, isControlling, held.take(input) else { return }
+        queue(input)
+    }
+
+    /// Types `text` on the other Mac, as the person asked with a click.
+    func sendText(_ text: String) {
+        guard phase == .live, isControlling, !text.isEmpty else { return }
+        guard text.utf16.count <= Self.longestText else {
+            return tell(String(localized: "That’s too much text to send at once."))
+        }
+        var part = ""
+        for character in text {
+            if part.utf16.count + String(character).utf16.count > Self.batchText {
+                queue(AskTakeoverInput(kind: .text, text: part))
+                part = ""
             }
+            part.append(character)
+        }
+        queue(AskTakeoverInput(kind: .text, text: part))
+    }
+
+    /// Lets go of every key and button, as when the view loses the keyboard.
+    func releaseInputs() {
+        let releases = held.releases
+        held = HeldInputs()
+        for release in releases { queue(release) }
+    }
+
+    /// Sends one batch at a time, in order. What happens meanwhile waits, so a slow link gets fewer, fuller batches.
+    private func queue(_ input: AskTakeoverInput) {
+        if let last = pending.last, let merged = input.merged(after: last) {
+            pending[pending.count - 1] = merged
+        } else {
+            pending.append(input)
+        }
+        guard sending == nil else { return }
+        sending = Task { [weak self] in
+            while let self, !Task.isCancelled, let batch = takeBatch() { await send(events: batch) }
+            if !Task.isCancelled { self?.sending = nil }
         }
     }
 
-    func updateViewport(size: CGSize) {
-        let (width, height) = Self.clampedViewport(size)
-        Task { [weak self] in await self?.sendUpdate(viewportWidth: width, viewportHeight: height) }
+    private func takeBatch() -> [TakeoverInputEvent]? {
+        var (count, text) = (0, 0)
+        for input in pending.prefix(Self.batchEvents) {
+            text += input.text?.utf16.count ?? 0
+            if count > 0, text > Self.batchText { break }
+            count += 1
+        }
+        guard count > 0 else { return nil }
+        defer { pending.removeFirst(count) }
+        return pending.prefix(count).map(\.wire)
     }
 
-    @discardableResult
-    func stop(personDone: Bool) async -> Bool {
-        let (takeoverID, hostID) = (activeTakeoverID, activeHostDeviceID)
-        teardownLocalState()
-        guard let takeoverID, let hostID else { return false }
+    // MARK: - Actions - Updates
+
+    private func send(events: [TakeoverInputEvent] = [], needsKeyFrame: Bool = false) async {
+        guard let session, let id = takeoverID else { return }
+        let wanted = wireSize(for: session)
+        let size = resizing == nil && wanted != sentSize ? wanted : nil
+        if let size { sentSize = size }
+        let request = TakeoverUpdateRequest(
+            takeoverID: id, geometryGeneration: generation, ackedFrameSequence: lastSequence > 0 ? lastSequence : nil,
+            viewportWidth: size?.width, viewportHeight: size?.height, events: events, requestKeyFrame: needsKeyFrame)
+        let response: TakeoverUpdateResponse
         do {
-            try await bridge.stopTakeover(
-                TakeoverStopRequest(takeoverID: takeoverID, personDone: personDone), on: hostID)
-            return true
-        } catch {
-            return false
-        }
-    }
-
-    // MARK: - Mutators
-
-    private func handle(_ event: TakeoverStreamEvent) async {
-        switch event {
-        case .frame(let frame):
-            geometryGeneration = frame.geometryGeneration
-            textInputFocused = frame.textInputFocused
-            if frame.width > 0, frame.height > 0 { contentSize = CGSize(width: frame.width, height: frame.height) }
-            let decoder = self.decoder
-            let decoded = await Task.detached(priority: .userInitiated) { decoder.decode(frame) }.value
-            guard activeTakeoverID == frame.takeoverID else { return }
-            if let decoded { currentImage = decoded }
-            lastAckedSequence = max(lastAckedSequence, frame.sequence)
-            Task { [weak self] in await self?.sendUpdate(acked: frame.sequence, requestKeyFrame: decoded == nil) }
-        case .ended(let ended):
-            isEnded = true
-            statusMessage = Self.message(for: ended.reason, hostName: hostName)
-            heartbeatTask?.cancel()
-            heartbeatTask = nil
-        }
-    }
-
-    private func startHeartbeat() {
-        heartbeatTask?.cancel()
-        heartbeatTask = Task { [weak self] in
-            while !Task.isCancelled {
-                do { try await Task.sleep(for: TakeoverWire.heartbeatInterval) } catch { return }
-                guard let self, self.activeTakeoverID != nil, self.activeHostDeviceID != nil, !self.isEnded else {
-                    return
+            response =
+                switch session {
+                case .handoff(let handoff): try await bridge.updateTakeover(request, on: handoff.hostDeviceID)
+                case .screen(let screen): try await bridge.updateScreenShare(on: screen.hostDeviceID, request: request)
                 }
-                await self.sendUpdate()
-            }
+        } catch ScreenShareAvailability.unauthorized {
+            return finish(.disconnected, of: id)
+        } catch { return }
+        guard takeoverID == id else { return }
+        if !session.isHandoff, !response.accepted, response.geometryGeneration == 0 {
+            // It is over there. Why comes as an event of its own, a moment later.
+            try? await Task.sleep(for: .milliseconds(500))
+            return finish(.disconnected, of: id)
         }
+        if textInputFocused != response.textInputFocused { textInputFocused = response.textInputFocused }
+        guard response.geometryGeneration > request.geometryGeneration else { return }
+        generation = max(generation, response.geometryGeneration)
+        guard response.rejectedStaleGeometry, phase == .live else { return }
+        // What it showed changed size, and it took nothing from this update. It waits for the acknowledgment, and a
+        // press must not go without its release.
+        await send(events: events.filter { $0.kind == .keyUp || $0.kind == .pointerUp }, needsKeyFrame: needsKeyFrame)
+    }
+}
+
+extension AskSessionStore {
+    /// The one live session there is to show. A page Ask hands over goes before a screen the person opened.
+    var liveSession: AskLiveSession? {
+        activeTakeover.map(AskLiveSession.handoff) ?? takeover.screenRequest.map(AskLiveSession.screen)
     }
 
-    private func flushInputs() async {
-        flushTask = nil
-        guard !pendingInputs.isEmpty else { return }
-        let batch = pendingInputs
-        pendingInputs.removeAll(keepingCapacity: true)
-        await sendUpdate(events: batch)
-    }
-
-    private func sendUpdate(
-        acked: Int? = nil, requestKeyFrame: Bool = false, viewportWidth: Int? = nil, viewportHeight: Int? = nil,
-        events: [TakeoverInputEvent] = []
-    ) async {
-        guard let takeoverID = activeTakeoverID, let hostID = activeHostDeviceID, !isEnded else { return }
-        let req = TakeoverUpdateRequest(
-            takeoverID: takeoverID, geometryGeneration: geometryGeneration,
-            ackedFrameSequence: acked ?? (lastAckedSequence > 0 ? lastAckedSequence : nil),
-            viewportWidth: viewportWidth, viewportHeight: viewportHeight, events: events,
-            requestKeyFrame: requestKeyFrame)
-        if let response = try? await bridge.updateTakeover(req, on: hostID) {
-            if response.geometryGeneration > 0 { geometryGeneration = response.geometryGeneration }
-            textInputFocused = response.textInputFocused
-        }
-    }
-
-    private func teardownLocalState() {
-        streamTask?.cancel()
-        heartbeatTask?.cancel()
-        flushTask?.cancel()
-        (streamTask, heartbeatTask, flushTask) = (nil, nil, nil)
-        pendingInputs.removeAll()
-        (activeTakeoverID, activeHostDeviceID, currentImage) = (nil, nil, nil)
-        (geometryGeneration, lastAckedSequence, textInputFocused) = (0, 0, false)
-        decoder.invalidate()
-    }
-
-    private static func clampedViewport(_ size: CGSize) -> (Int, Int) {
-        (max(360, min(1440, Int(size.width.rounded()))), max(360, min(1200, Int(size.height.rounded()))))
-    }
-
-    private static func message(for reason: TakeoverEndReason, hostName: String) -> String {
-        switch reason {
-        case .userDone: String(localized: "Done.")
-        case .userClosed: String(localized: "Closed.")
-        case .hostStopped: String(localized: "Stopped on \(hostName).")
-        case .targetClosed: String(localized: "That page or window closed on \(hostName).")
-        case .permissionRevoked: String(localized: "Live Page permission was turned off on \(hostName).")
-        case .spaceLocked: String(localized: "That Space was locked on \(hostName).")
-        case .timedOut: String(localized: "Live Page timed out.")
-        case .sessionReplaced: String(localized: "Opened on another device.")
-        case .disconnected: String(localized: "Lost connection to \(hostName).")
-        }
+    /// Puts `session` away unless another took its place already.
+    func dismiss(_ session: AskLiveSession) {
+        if activeTakeover?.id == session.id { dismissRemoteTakeover() }
+        takeover.dismissScreen(session.id)
     }
 }

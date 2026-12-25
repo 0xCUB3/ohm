@@ -350,44 +350,51 @@ struct OrbitMobilePromptOptions: View {
                 }
                 .disabled((lockedToHost || hasStarted) && selected.hostID != nil)
             } else {
+                let isUnavailable =
+                    host.id != selected.hostID
+                    && (lockedToHost || !host.isReachable || (hasStarted && selected.hostID == nil))
                 let used = recents.filter { $0.hostID == host.id }.prefix(8)
                 let isElsewhere = current.path == nil || current.hostID != host.id || used.contains(current)
                 let folders = isElsewhere ? Array(used) : [current] + used
                 Section {
-                    if host.id != current.hostID, current.path != nil, let chatID = model.shownChat?.id,
-                        movable.contains(host)
-                    {
-                        Button("Move “\(ask.name(of: current))” Here", systemImage: "arrow.left.arrow.right") {
-                            ask.move(chatID, to: host)
+                    Group {
+                        if host.id != current.hostID, current.path != nil, let chatID = model.shownChat?.id,
+                            movable.contains(host)
+                        {
+                            Button("Move “\(ask.name(of: current))” Here", systemImage: "arrow.left.arrow.right") {
+                                ask.move(chatID, to: host)
+                            }
                         }
-                    }
-                    ForEach(folders) { item in
+                        ForEach(folders) { item in
+                            Toggle(
+                                isOn: Binding(
+                                    get: { item == current },
+                                    set: { _ in model.chooseFolder(item) })
+                            ) {
+                                Text(verbatim: ask.name(of: item))
+                                if folders.count(where: { ask.name(of: $0) == ask.name(of: item) }) > 1 {
+                                    Text(verbatim: item.place)
+                                }
+                                OrbitAskFolderIcon(entry: ask.entry(of: item))
+                            }
+                        }
                         Toggle(
                             isOn: Binding(
-                                get: { item == current },
-                                set: { _ in model.chooseFolder(item) })
+                                get: { AskFolder(hostID: host.id) == current },
+                                set: { _ in model.chooseFolder(AskFolder(hostID: host.id)) })
                         ) {
-                            Text(verbatim: ask.name(of: item))
-                            if folders.count(where: { ask.name(of: $0) == ask.name(of: item) }) > 1 {
-                                Text(verbatim: item.place)
-                            }
-                            OrbitAskFolderIcon(entry: ask.entry(of: item))
+                            Label(ask.name(of: AskFolder(hostID: host.id)), systemImage: "circle.slash")
                         }
+                        Button("Choose Other…", systemImage: "folder.badge.plus") { browsedMac = host }
                     }
-                    Toggle(
-                        isOn: Binding(
-                            get: { AskFolder(hostID: host.id) == current },
-                            set: { _ in model.chooseFolder(AskFolder(hostID: host.id)) })
-                    ) {
-                        Label(ask.name(of: AskFolder(hostID: host.id)), systemImage: "circle.slash")
+                    .disabled(isUnavailable)
+                    // Seeing a Mac's screen has nothing to do with where this chat runs.
+                    if host.isReachable, let id = host.id {
+                        OrbitViewScreenButton(macID: id, macName: host.name)
                     }
-                    Button("Choose Other…", systemImage: "folder.badge.plus") { browsedMac = host }
                 } header: {
                     Text(verbatim: host.isReachable ? host.name : String(localized: "\(host.name) (Offline)"))
                 }
-                .disabled(
-                    host.id != selected.hostID
-                        && (lockedToHost || !host.isReachable || (hasStarted && selected.hostID == nil)))
             }
         }
     }

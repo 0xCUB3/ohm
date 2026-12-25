@@ -220,6 +220,14 @@ struct BrowserStartPage<Favorites: View>: View {
         !entry.reason.isExplicitDeletion && entry.tab.surface.showsPage
     }
 
+    /// The linked Mac that `device` is, while it can be reached. Sync and linking name devices each in their own way.
+    private func reachableMac(for device: SyncDevice) -> BrowserLinkedDevice? {
+        let macs = ohm?.intelligence?.deviceLink.pairedMacs.filter(\.isReachable) ?? []
+        if let mac = macs.first(where: { $0.id == device.id }) { return mac }
+        let named = macs.filter { $0.name == device.name }
+        return named.count == 1 ? named[0] : nil
+    }
+
     /// The tabs `device` used last in this Space, and the rest once asked for.
     private func deviceTabs(_ device: DeviceTabs, sync: BrowserSync, columns: Int) -> some View {
         let isExpanded = expandedDevices.contains(device.device.id)
@@ -227,6 +235,11 @@ struct BrowserStartPage<Favorites: View>: View {
         return VStack(spacing: 12) {
             HStack {
                 Text(device.heading).font(Self.headingFont)
+                if let mac = reachableMac(for: device.device) {
+                    OrbitViewScreenButton(macID: mac.id, macName: mac.name)
+                        .labelStyle(.iconOnly).buttonStyle(.borderless).foregroundStyle(.secondary)
+                        .help("View \(mac.name)’s Screen")
+                }
                 Spacer()
                 if device.tabs.count > few {
                     Button(isExpanded ? "Show Less" : "Show All") {

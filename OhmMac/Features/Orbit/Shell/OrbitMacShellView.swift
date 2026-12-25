@@ -149,6 +149,12 @@ struct OrbitMacShellView: View {
         model.pages.activePage?.isContentFullscreen == true
     }
 
+    /// Whether another Mac's page or screen lies over this window's page.
+    private var showsLiveSession: Bool {
+        guard let ask = ohm?.intelligence?.ask, let session = ask.liveSession else { return false }
+        return ask.takeover.isShowing(session, in: model.windowID)
+    }
+
     private var shellWithCoreModifiers: some View {
         shellWithDrawerModifiers
             // Shown from the shell, which stays when the button it came from goes.
@@ -231,6 +237,7 @@ struct OrbitMacShellView: View {
     private var shellWithDrawerModifiers: some View {
         rootShellStack
             .environment(model)
+            .environment(\.liveSessionWindowID, model.windowID)
             .modifier(minimumWidth)
             .background {
                 OrbitToolbarAccentTitlebar(model: model, enabled: usesToolbar && layout.inline)
@@ -458,7 +465,8 @@ struct OrbitMacShellView: View {
             // Held ⌃Tab recent-tab switcher (IME, sheets and modals keep their keys).
             OrbitShellKeyMonitor(
                 isPalettePresented: { paletteController.isPresented },
-                allowsTabSwitcher: !model.browser.isPrivateBrowsing && !model.selectedSpaceIsLocked,
+                allowsTabSwitcher: !model.browser.isPrivateBrowsing && !model.selectedSpaceIsLocked
+                    && !showsLiveSession,
                 switcher: quickSwitcher,
                 recentItems: { model.browser.recentTabItems() },
                 onCommitRecent: { item in
@@ -517,9 +525,12 @@ struct OrbitMacShellView: View {
             if canShowAskDrawer {
                 OrbitAgentBeadsButton(
                     ohm: ohm, controller: agentBeads, currentSpaceID: model.browser.shownSpace?.id)
-                navigationButton("Open Ask in Tab", symbol: "sparkles", action: openAskTab)
-                navigationButton("Ask", symbol: "sidebar.right", action: toggleAskDrawer)
+                navigationButton("Ask", symbol: "sparkles", action: toggleAskDrawer)
                     .help("Toggle Ask Sidebar (⌥⌘A)")
+                    .contextMenu {
+                        Button("Open in Tab", systemImage: "plus.square.on.square", action: openAskTab)
+                            .labelStyle(.titleAndIcon)
+                    }
             }
         }
         .padding(8)
@@ -536,7 +547,7 @@ struct OrbitMacShellView: View {
                 OrbitWebContentSurface(
                     model: model,
                     transientBrowsing: transientBrowsing,
-                    isOverlayActive: false,
+                    isOverlayActive: showsLiveSession,
                     isCommandPalettePresented: false,
                     onAskAboutSelection: canShowAskDrawer ? { askAboutSelection($0) } : nil,
                     onOpenCommandPalette: { model.chrome.openLocation() },
@@ -546,6 +557,7 @@ struct OrbitMacShellView: View {
                 .environment(\.browserPagePresentationWindowID, model.pages.windowID)
                 .environment(\.askHoldsWindowControls, askHoldsWindowControls)
                 .modifier(OrbitShellPane())
+                .overlay { OrbitLiveSessionHost(model: model) }
                 .overlay(alignment: .top) { OrbitNoticeToastHost(model: model) }
                 BrowserExtensionSidePanelColumn(host: model.extensionSidePanel)
                 OrbitDeviceDockHost(
@@ -1135,7 +1147,9 @@ private struct OrbitShellEventBridge: View {
     }
 
     private func canHandleOrderedEscape() -> Bool {
-        if isContentFullscreen || NSApp.keyWindow?.firstResponder is NSTextView {
+        let responder = NSApp.keyWindow?.firstResponder
+        // The live viewer closes with Escape itself, or sends it to the other Mac.
+        if isContentFullscreen || responder is NSTextView || responder is TakeoverNSView {
             return false
         }
         if paletteController.isPresented || activePeekRequest != nil {
@@ -1227,6 +1241,60 @@ private struct OrbitNoticeToastHost: View {
         .padding(.horizontal, Self.inset)
         .padding(.top, Self.inset + (showsFindBar ? Self.findBarHeight : 0))
         .animation(OhmMotion.resolved(OhmMotion.chrome, reduceMotion: reduceMotion), value: notices.shown)
+    }
+}
+
+/// Lays another Mac's page or screen over the browser page of the window that asked for it, and of no other.
+private struct OrbitLiveSessionHost: View {
+    // MARK: - Static Variables
+
+    private static let shape = RoundedRectangle(cornerRadius: 12, style: .continuous)
+    private static let margin: CGFloat = 12
+
+    // MARK: - Variables
+
+    let model: BrowserRootModel
+    @Environment(OhmIntelligenceHost.self) private var ohm: OhmIntelligenceHost?
+    @Environment(\.browserMacWindows) private var windows
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+
+    private var ask: AskSessionStore? { ohm?.intelligence?.ask }
+    private var shownSession: AskLiveSession? {
+        guard let ask, let session = ask.liveSession, ask.takeover.isShowing(session, in: model.windowID) else {
+            return nil
+        }
+        return session
+    }
+    private var isInFront: Bool {
+        guard let windows else { return model.isWindowFocused }
+        return NSApp.orderedWindows.lazy.compactMap(windows.browserWindowID).first == model.windowID
+    }
+
+    // MARK: - Body
+
+    var body: some View {
+        let shown = shownSession
+        ZStack {
+            if let ask, let shown {
+                OrbitAskTakeoverView(session: shown, controller: ask.takeover, ask: ask) { ask.dismiss(shown) }
+                    .id(shown.id)
+                    .clipShape(Self.shape)
+                    .orbitHairlineRim(in: Self.shape)
+                    .padding(Self.margin)
+                    .onDisappear { ask.dismiss(shown) }
+                    .transition(reduceMotion ? .opacity : OhmMotion.inPlaceTransition)
+            }
+        }
+        .animation(OhmMotion.resolved(OhmMotion.morph, reduceMotion: reduceMotion), value: shown?.id)
+        .onChange(of: ask?.liveSession?.id, initial: true) {
+            guard let ask, let session = ask.liveSession else { return }
+            ask.takeover.claim(session, for: model.windowID, isInFront: isInFront)
+        }
+        // Settings asks from a window of its own.
+        .onChange(of: shown?.id) { _, id in if id != nil { windows?.bringForward(model.windowID) } }
+        .onChange(of: ask?.takeover.returnRequests) {
+            if shown != nil { windows?.bringForward(model.windowID) }
+        }
     }
 }
 

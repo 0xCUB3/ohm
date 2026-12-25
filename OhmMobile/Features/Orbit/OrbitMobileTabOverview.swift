@@ -181,6 +181,9 @@ struct OrbitMobileTabOverview: View {
                 Button("Archive", systemImage: "archivebox") { model.send(.present(.archive)) }
                 Button("Downloads", systemImage: "arrow.down.circle", action: model.presentDownloads)
                 Divider()
+                ForEach(model.pairedMacs.filter(\.isReachable)) { mac in
+                    OrbitViewScreenButton(macID: mac.id, macName: mac.name, namesMac: true)
+                }
                 OrbitMobilePrivateBrowsingButton(
                     isPrivate: model.browser.isPrivateBrowsing, toggle: model.togglePrivateTabs)
                 Button("Settings", systemImage: "gearshape") { model.openSettings() }

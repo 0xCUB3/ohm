@@ -69,6 +69,7 @@ struct OrbitMobileShellView: View {
                 togglePrivateBrowsing: privateBrowsing.toggle, openInPrivateBrowsing: privateBrowsing.open)
         )
         .modifier(OrbitMobileShellSheets(model: model, dataDeleter: dataDeleter))
+        .environment(\.liveSessionWindowID, browser.windowID)
         .onChange(of: isCompact, initial: true) { _, isCompact in model.isWide = !isCompact }
         .modifier(
             MobileDownloadRiskConfirmationModifier(
@@ -176,12 +177,17 @@ private struct OrbitMobileShellStack: View {
 
 }
 
-/// The window's one sheet.
+/// The window's one sheet, and another Mac's page or screen over everything.
 private struct OrbitMobileShellSheets: ViewModifier {
     // MARK: - Variables
 
     let model: MobileBrowserRootModel
     let dataDeleter: any BrowserSpaceDataDeleting
+
+    @Environment(OhmIntelligenceHost.self) private var ohm: OhmIntelligenceHost?
+    @Environment(\.scenePhase) private var scenePhase
+    /// Whether a sheet is up or still on its way out. Nothing else can be presented until it is gone.
+    @State private var hasSheet = false
 
     private var browser: BrowserStore { model.browser }
     private var pages: MobileBrowserPageStore { model.pages }
@@ -200,7 +206,41 @@ private struct OrbitMobileShellSheets: ViewModifier {
     // MARK: - Body
 
     func body(content: Content) -> some View {
-        content.sheet(item: sheet) { sheetContent(for: $0) }
+        content
+            .sheet(item: sheet, onDismiss: { hasSheet = model.presentation.sheet != nil }) { sheetContent(for: $0) }
+            .fullScreenCover(item: liveSession) { session in
+                if let ask {
+                    OrbitAskTakeoverView(session: session, controller: ask.takeover, ask: ask) { ask.dismiss(session) }
+                        .statusBarHidden()
+                        .persistentSystemOverlays(.hidden)
+                }
+            }
+            .onChange(of: model.presentation.sheet != nil, initial: true) { _, isUp in if isUp { hasSheet = true } }
+            .onChange(of: ask?.liveSession?.id, initial: true) { claimLiveSession() }
+            .onChange(of: scenePhase) { _, phase in if phase == .active { claimLiveSession() } }
+    }
+
+    // MARK: - Actions - Live Session
+
+    private var ask: AskSessionStore? { ohm?.intelligence?.ask }
+
+    private var liveSession: Binding<AskLiveSession?> {
+        let shown = ask.flatMap { ask in
+            ask.liveSession.flatMap { ask.takeover.isShowing($0, in: browser.windowID) ? $0 : nil }
+        }
+        return Binding(
+            get: { hasSheet ? nil : shown },
+            set: { if $0 == nil, !hasSheet, let shown { ask?.dismiss(shown) } }
+        )
+    }
+
+    /// Takes the session this window asked for, and puts away the sheet it was asked for in.
+    private func claimLiveSession() {
+        guard let ask, let session = ask.liveSession else { return }
+        ask.takeover.claim(session, for: browser.windowID, isInFront: scenePhase == .active)
+        if ask.takeover.isShowing(session, in: browser.windowID), let sheet = model.presentation.sheet {
+            model.send(.dismissed(sheet))
+        }
     }
 
     // MARK: - Actions - Sheets

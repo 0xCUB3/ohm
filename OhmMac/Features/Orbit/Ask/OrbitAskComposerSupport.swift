@@ -306,6 +306,12 @@ struct OrbitAskHostMenu: View {
                 }
             }
             .labelStyle(.titleAndIcon)
+            ForEach(ask.hosts.filter { !$0.isLocal && $0.isReachable }) { mac in
+                if let id = mac.id {
+                    Section(mac.name) { OrbitViewScreenButton(macID: id, macName: mac.name) }
+                        .labelStyle(.titleAndIcon)
+                }
+            }
         } label: {
             Label(
                 selectedHost?.name ?? String(localized: "This Mac"),
