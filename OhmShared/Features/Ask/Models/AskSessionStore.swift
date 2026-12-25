@@ -2904,13 +2904,14 @@ final class AskSessionStore {
     }
 
     private func makeSaveBatch(forceAllDirty: Bool) -> SaveBatch? {
+        let wantsIndex = indexDirty && (forceAllDirty || queuedIndexVersion != indexEditVersion)
         var writes: [(id: UUID, url: URL, version: UInt64, turn: Int, thread: BrowserAskThread)] = []
         for id in dirtyThreadIDs {
             guard let index = threadIndex(id), !_threads[index].isCold, !failedHydrationThreadIDs.contains(id) else {
                 continue
             }
             let version = threadEditVersion[id, default: 0]
-            if !forceAllDirty, queuedThreadVersion[id] == version { continue }
+            if !forceAllDirty, !wantsIndex, queuedThreadVersion[id] == version { continue }
             let url = threadArchive(for: id).url
             writes.append(
                 (
@@ -2927,7 +2928,7 @@ final class AskSessionStore {
         }
         let allDirtyIncluded = dirtyThreadIDs.allSatisfy { id in writes.contains { $0.id == id } }
         let index: (url: URL, version: UInt64, turn: Int, snapshot: AskThreadIndex)?
-        if indexDirty, allDirtyIncluded, forceAllDirty || queuedIndexVersion != indexEditVersion {
+        if wantsIndex, allDirtyIncluded {
             index = (
                 url: indexArchive.url, version: indexEditVersion,
                 turn: OhmLocalArchiveQueue.nextTurn(for: indexArchive.url),
