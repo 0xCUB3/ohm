@@ -395,11 +395,11 @@ final class OhmOhmBrowserBridge: OhmBrowserBridge {
     // MARK: - Actions - Computer
 
     func computerAction(action: String, arguments: [String: JSONValue]) async throws -> String {
-        try await OhmMacComputer.shared.execute(action: action, arguments: arguments)
+        try await OhmMacComputer.shared.execute(action: action, arguments: arguments, agentID: agentID)
     }
 
     func computerTarget(action: BrowserComputerAction, arguments: [String: JSONValue]) async throws -> ComputerTarget? {
-        try await OhmMacComputer.shared.target(of: action, arguments: arguments)
+        try await OhmMacComputer.shared.target(of: action, arguments: arguments, agentID: agentID)
     }
 
     func showComputerUse(_ use: ComputerUse) async {

@@ -2,6 +2,13 @@ import OSLog
 import OhmAgentRuntime
 @preconcurrency import ScreenCaptureKit
 
+protocol WindowShareStream: AnyObject, Sendable {
+    func updateContentFilter(_ contentFilter: SCContentFilter) async throws
+    func stopCapture() async throws
+}
+
+extension SCStream: WindowShareStream {}
+
 /// Has macOS mark the window an agent works in as shared, as it does in a call: a purple button takes the place of the
 /// window's own, says that Ohm is there and stops it.
 ///
@@ -16,8 +23,8 @@ final class OhmWindowShare: NSObject, SCStreamDelegate, SCStreamOutput {
     // MARK: - Variables
 
     private nonisolated let sampleQueue = DispatchQueue(label: "app.ohm.window-share.samples", qos: .utility)
-    private var window: CGWindowID?
-    private var stream: SCStream?
+    private(set) var window: CGWindowID?
+    private(set) var stream: (any WindowShareStream)?
     /// The last change, which the next waits for.
     private var change: Task<Void, Never>?
     private let onStop: @MainActor () -> Void
@@ -50,10 +57,11 @@ final class OhmWindowShare: NSObject, SCStreamDelegate, SCStreamOutput {
                 } catch {
                     Self.logger.error(
                         "Failed to update share filter for window \(window.id): \(error.localizedDescription)")
-                    try? await stream.stopCapture()
                     share.stream = nil
+                    try? await stream.stopCapture()
                 }
             }
+            guard share.window == window.id else { return }
             let configuration = SCStreamConfiguration()
             (configuration.width, configuration.height) = (16, 16)
             configuration.minimumFrameInterval = CMTime(value: 1, timescale: 1)
@@ -62,6 +70,10 @@ final class OhmWindowShare: NSObject, SCStreamDelegate, SCStreamOutput {
             do {
                 try stream.addStreamOutput(share, type: .screen, sampleHandlerQueue: share.sampleQueue)
                 try await stream.startCapture()
+                guard share.window == window.id else {
+                    try? await stream.stopCapture()
+                    return
+                }
                 share.stream = stream
             } catch {
                 Self.logger.error("Failed to start share stream for window \(window.id): \(error.localizedDescription)")
@@ -83,6 +95,17 @@ final class OhmWindowShare: NSObject, SCStreamDelegate, SCStreamOutput {
         }
     }
 
+    func handleStreamStop(_ stoppedStream: any WindowShareStream, isUserStopped: Bool) {
+        guard self.stream === stoppedStream else { return }
+        (self.stream, window) = (nil, nil)
+        if isUserStopped { onStop() }
+    }
+
+    func installStream(_ stream: any WindowShareStream, for windowID: CGWindowID) {
+        self.window = windowID
+        self.stream = stream
+    }
+
     private func follow(_ next: @escaping @MainActor (OhmWindowShare) async -> Void) {
         change = Task { [change] in
             await change?.value
@@ -98,8 +121,7 @@ final class OhmWindowShare: NSObject, SCStreamDelegate, SCStreamOutput {
             Self.logger.error("Share stream stopped with error: \(error.localizedDescription)")
         }
         Task { @MainActor in
-            (self.stream, window) = (nil, nil)
-            if isPersons { onStop() }
+            self.handleStreamStop(stream, isUserStopped: isPersons)
         }
     }
 

@@ -15,6 +15,8 @@ struct OhmMacComputerScreen: ComputerScreen {
     }
 
     private final class Earlier {
+        let foregroundOwner = UUID()
+        var isCancelled: @Sendable () -> Bool = { false }
         var app: NSRunningApplication?
         var windows = 0
         var pointed: ContinuousClock.Instant?
@@ -74,9 +76,12 @@ struct OhmMacComputerScreen: ComputerScreen {
     // MARK: - Variables
 
     let app: NSRunningApplication
+    private let targetWindowID: CGWindowID?
+    private let agentID: UUID?
     private let root: AXUIElement
     private let earlier = Earlier()
     private var name: String { app.localizedName ?? "The app" }
+    var foregroundOwner: UUID { earlier.foregroundOwner }
     var isInFront: Bool { Self.frontApp?.processIdentifier == app.processIdentifier }
     var focused: Element? { Self.element(root, kAXFocusedUIElementAttribute) }
     var menuBar: Element? { Self.element(root, kAXMenuBarAttribute) }
@@ -100,7 +105,12 @@ struct OhmMacComputerScreen: ComputerScreen {
         }
     }
     var workingWindow: OhmMacComputerWindow? {
-        activeWindow.flatMap(listed) ?? OhmMacComputerWindow.windows(of: app.processIdentifier).first
+        if let targetWindowID,
+            let found = OhmMacComputerWindow.all(of: app.processIdentifier).first(where: { $0.id == targetWindowID })
+        {
+            return found
+        }
+        return activeWindow.flatMap(listed) ?? OhmMacComputerWindow.windows(of: app.processIdentifier).first
     }
     private var isBuiltOnChromium: Bool {
         let folder = app.bundleURL?.appending(path: "Contents/Frameworks").path ?? ""
@@ -110,9 +120,19 @@ struct OhmMacComputerScreen: ComputerScreen {
 
     // MARK: - Initializers
 
-    init(_ app: NSRunningApplication) {
+    init(_ app: NSRunningApplication, targetWindowID: CGWindowID? = nil, agentID: UUID? = nil) {
         self.app = app
+        self.targetWindowID = targetWindowID
+        self.agentID = agentID
         root = AXUIElementCreateApplication(app.processIdentifier)
+    }
+
+    func setCancellationCheck(_ check: @escaping @Sendable () -> Bool) {
+        earlier.isCancelled = check
+    }
+
+    func releaseForeground() {
+        ForegroundMutex.shared.releaseAll(owner: earlier.foregroundOwner)
     }
 
     // MARK: - Actions - Reading
@@ -538,15 +558,22 @@ struct OhmMacComputerScreen: ComputerScreen {
     func makeMain(_ window: Element) { _ = Self.set(window.native, kAXMainAttribute, kCFBooleanTrue) }
 
     func bringForward(for element: Element?) throws {
+        try ForegroundMutex.shared.acquireSync(owner: earlier.foregroundOwner, isCancelled: earlier.isCancelled)
         earlier.windows = windowCount
         if !isInFront {
-            try waitForPause()
+            do {
+                try waitForPause()
+            } catch {
+                ForegroundMutex.shared.release(owner: earlier.foregroundOwner)
+                throw error
+            }
             earlier.app = Self.frontApp
         }
         if let element, let window = Self.window(of: element) {
             AXUIElementPerformAction(window.native, kAXRaiseAction as CFString)
         }
         guard isInFront || activate(app) else {
+            ForegroundMutex.shared.release(owner: earlier.foregroundOwner)
             throw BrowserBridgeError.scriptError(
                 "\(name) did not come to the front, so nothing was done. Ask the user to.")
         }
@@ -559,6 +586,7 @@ struct OhmMacComputerScreen: ComputerScreen {
                     CGEventSource.secondsSinceLastEventType(.hidSystemState, eventType: $0)
                 }.min() ?? 1
             if quiet > Self.personPause { return }
+            if earlier.isCancelled() { throw CancellationError() }
             try Task.checkCancellation()
             pause(0.1)
         }
@@ -568,6 +596,7 @@ struct OhmMacComputerScreen: ComputerScreen {
     }
 
     func stepBack() {
+        defer { ForegroundMutex.shared.release(owner: earlier.foregroundOwner) }
         guard isInFront, let app = earlier.app, !app.isTerminated else { return }
         earlier.app = nil
         _ = activate(app)
@@ -630,64 +659,69 @@ struct OhmMacComputerScreen: ComputerScreen {
     private func withPointer(
         at start: CGPoint, flags: UInt64, work: (_ post: (CGEventType, CGPoint, Int) throws -> Void) throws -> Void
     ) throws {
-        let source = CGEventSource(stateID: .privateState)
-        let pointer = CGEvent(source: nil)?.location
-        var lastPosted: CGPoint?
-        var lastPostedAt: ContinuousClock.Instant?
-        var heldButton: (type: CGEventType, button: CGMouseButton, place: CGPoint)?
-        var userInterrupted = false
-        defer {
-            if let heldButton {
-                CGEvent(
-                    mouseEventSource: source, mouseType: heldButton.type, mouseCursorPosition: heldButton.place,
-                    mouseButton: heldButton.button)?.post(tap: .cghidEventTap)
-            }
-            let current = CGEvent(source: nil)?.location
-            if let pointer,
-                Self.shouldRestoreCursor(
-                    lastPosted: lastPosted, current: current, userInterrupted: userInterrupted)
-            {
-                CGWarpMouseCursorPosition(pointer)
-            }
-        }
-        func post(_ type: CGEventType, _ place: CGPoint, _ count: Int) throws {
-            if let previous = lastPosted, let postedAt = lastPostedAt {
-                let elapsed = (ContinuousClock.now - postedAt) / .seconds(1)
-                let quiet = CGEventSource.secondsSinceLastEventType(.hidSystemState, eventType: .mouseMoved)
+        try ForegroundMutex.shared.withSyncLock(
+            owner: earlier.foregroundOwner, isCancelled: earlier.isCancelled
+        ) {
+            let source = CGEventSource(stateID: .privateState)
+            let pointer = CGEvent(source: nil)?.location
+            var lastPosted: CGPoint?
+            var lastPostedAt: ContinuousClock.Instant?
+            var heldButton: (type: CGEventType, button: CGMouseButton, place: CGPoint)?
+            var userInterrupted = false
+            defer {
+                if let heldButton {
+                    CGEvent(
+                        mouseEventSource: source, mouseType: heldButton.type, mouseCursorPosition: heldButton.place,
+                        mouseButton: heldButton.button)?.post(tap: .cghidEventTap)
+                }
                 let current = CGEvent(source: nil)?.location
-                let distance = current.map { hypot($0.x - previous.x, $0.y - previous.y) } ?? 0
-                let hidMoved = elapsed > 0.015 && quiet < elapsed - 0.008
-                if distance > 8 || (hidMoved && distance > 2) {
-                    userInterrupted = true
-                    throw BrowserBridgeError.scriptError("The user moved the mouse, so the pointer action stopped.")
+                if let pointer,
+                    Self.shouldRestoreCursor(
+                        lastPosted: lastPosted, current: current, userInterrupted: userInterrupted)
+                {
+                    CGWarpMouseCursorPosition(pointer)
                 }
             }
-            let isRight = type == .rightMouseDown || type == .rightMouseUp
-            let button: CGMouseButton = isRight ? .right : .left
-            let event = CGEvent(
-                mouseEventSource: source, mouseType: type, mouseCursorPosition: place, mouseButton: button)
-            event?.flags = CGEventFlags(rawValue: flags)
-            if type != .mouseMoved { event?.setIntegerValueField(.mouseEventClickState, value: Int64(count)) }
-            event?.post(tap: .cghidEventTap)
-            lastPosted = place
-            lastPostedAt = .now
-            switch type {
-            case .leftMouseDown: heldButton = (.leftMouseUp, .left, place)
-            case .rightMouseDown: heldButton = (.rightMouseUp, .right, place)
-            case .leftMouseDragged, .rightMouseDragged:
-                if let current = heldButton { heldButton = (current.type, current.button, place) }
-            case .leftMouseUp, .rightMouseUp: heldButton = nil
-            default: break
+            func post(_ type: CGEventType, _ place: CGPoint, _ count: Int) throws {
+                if let previous = lastPosted, let postedAt = lastPostedAt {
+                    let elapsed = (ContinuousClock.now - postedAt) / .seconds(1)
+                    let quiet = CGEventSource.secondsSinceLastEventType(.hidSystemState, eventType: .mouseMoved)
+                    let current = CGEvent(source: nil)?.location
+                    let distance = current.map { hypot($0.x - previous.x, $0.y - previous.y) } ?? 0
+                    let hidMoved = elapsed > 0.015 && quiet < elapsed - 0.008
+                    if distance > 8 || (hidMoved && distance > 2) {
+                        userInterrupted = true
+                        throw BrowserBridgeError.scriptError("The user moved the mouse, so the pointer action stopped.")
+                    }
+                }
+                let isRight = type == .rightMouseDown || type == .rightMouseUp
+                let button: CGMouseButton = isRight ? .right : .left
+                let event = CGEvent(
+                    mouseEventSource: source, mouseType: type, mouseCursorPosition: place, mouseButton: button)
+                event?.flags = CGEventFlags(rawValue: flags)
+                if type != .mouseMoved { event?.setIntegerValueField(.mouseEventClickState, value: Int64(count)) }
+                event?.post(tap: .cghidEventTap)
+                lastPosted = place
+                lastPostedAt = .now
+                switch type {
+                case .leftMouseDown: heldButton = (.leftMouseUp, .left, place)
+                case .rightMouseDown: heldButton = (.rightMouseUp, .right, place)
+                case .leftMouseDragged, .rightMouseDragged:
+                    if let current = heldButton { heldButton = (current.type, current.button, place) }
+                case .leftMouseUp, .rightMouseUp: heldButton = nil
+                default: break
+                }
+                pause(0.02)
             }
-            pause(0.02)
+            try post(.mouseMoved, start, 0)
+            try work(post)
         }
-        try post(.mouseMoved, start, 0)
-        try work(post)
     }
 
     func show(_ gesture: ComputerGesture, at frame: CGRect) {
         let window = workingWindow
-        DispatchQueue.main.async { OhmUsedApps.shared.show(gesture, at: frame, in: window) }
+        let agentID = self.agentID
+        DispatchQueue.main.async { OhmUsedApps.shared.show(gesture, at: frame, in: window, by: agentID) }
         if window?.isOnScreen == true, earlier.pointed.map({ .now - $0 > .seconds(1) }) ?? true {
             pause(OhmAgentPointerView.lead / .seconds(1))
         }
@@ -830,7 +864,7 @@ struct OhmMacComputerWindow: Equatable {
     let title: String?
     let isOnScreen: Bool
     var boundsNow: CGRect { Self.listed(.optionIncludingWindow, id).first?.bounds ?? bounds }
-    var isPointer: Bool { Int(id) == OhmPointerPanel.number.withLock(\.self) }
+    var isPointer: Bool { OhmPointerPanel.numbers.withLock { $0.contains(Int(id)) } }
 
     // MARK: - Actions
 
@@ -861,6 +895,183 @@ struct OhmMacComputerWindow: Equatable {
                 id: id, pid: pid, layer: info[kCGWindowLayer as String] as? Int ?? 0, bounds: bounds,
                 title: info[kCGWindowName as String] as? String,
                 isOnScreen: info[kCGWindowIsOnscreen as String] as? Bool ?? false)
+        }
+    }
+}
+
+/// FIFO mutex protecting exclusive foreground activation and HID pointer injection.
+/// Background Accessibility and `postToPid` work bypasses this lock and runs concurrently per PID.
+final class ForegroundMutex: Sendable {
+    // MARK: - Types
+
+    private final class SyncWaiter: @unchecked Sendable {
+        let semaphore = DispatchSemaphore(value: 0)
+    }
+
+    private enum WaiterKind {
+        case async(CheckedContinuation<Void, any Error>)
+        case sync(SyncWaiter)
+    }
+
+    private struct Waiter {
+        let id: UUID
+        let owner: UUID
+        let kind: WaiterKind
+    }
+
+    private struct State {
+        var owner: UUID?
+        var depth = 0
+        var waiters: [Waiter] = []
+    }
+
+    // MARK: - Static Variables
+
+    static let shared = ForegroundMutex()
+
+    // MARK: - Variables
+
+    private let state = Mutex(State())
+
+    // MARK: - Actions
+
+    /// Runs async `operation` while holding the mutex in strict FIFO order.
+    func withLock<T>(owner: UUID = UUID(), operation: () async throws -> T) async throws -> T {
+        try await acquire(owner: owner)
+        defer { release(owner: owner) }
+        return try await operation()
+    }
+
+    /// Runs synchronous `operation` while holding the mutex in strict FIFO order.
+    func withSyncLock<T>(
+        owner: UUID = UUID(), isCancelled: () -> Bool = { false }, operation: () throws -> T
+    ) throws -> T {
+        try acquireSync(owner: owner, isCancelled: isCancelled)
+        defer { release(owner: owner) }
+        return try operation()
+    }
+
+    func acquire(owner: UUID) async throws {
+        if tryAcquireLocked(owner: owner) { return }
+        try Task.checkCancellation()
+        let waiterID = UUID()
+        let cancelFlag = Mutex(false)
+        try await withTaskCancellationHandler {
+            try await withCheckedThrowingContinuation { (continuation: CheckedContinuation<Void, any Error>) in
+                let decision = state.withLock { state -> Int in
+                    if cancelFlag.withLock({ $0 }) { return 2 }
+                    if state.owner == owner {
+                        state.depth += 1
+                        return 1
+                    }
+                    if state.owner == nil && state.waiters.isEmpty {
+                        state.owner = owner
+                        state.depth = 1
+                        return 1
+                    }
+                    state.waiters.append(Waiter(id: waiterID, owner: owner, kind: .async(continuation)))
+                    return 0
+                }
+                if decision == 1 {
+                    continuation.resume()
+                } else if decision == 2 {
+                    continuation.resume(throwing: CancellationError())
+                }
+            }
+        } onCancel: {
+            cancelFlag.withLock { $0 = true }
+            let cancelled: CheckedContinuation<Void, any Error>? = state.withLock { state in
+                guard let index = state.waiters.firstIndex(where: { $0.id == waiterID }) else { return nil }
+                let waiter = state.waiters.remove(at: index)
+                if case .async(let continuation) = waiter.kind { return continuation }
+                return nil
+            }
+            cancelled?.resume(throwing: CancellationError())
+        }
+    }
+
+    func acquireSync(owner: UUID, isCancelled: () -> Bool = { false }) throws {
+        if tryAcquireLocked(owner: owner) { return }
+        if isCancelled() { throw CancellationError() }
+        let waiterID = UUID()
+        let syncWaiter = SyncWaiter()
+        let acquiredImmediately = state.withLock { state -> Bool in
+            if state.owner == owner {
+                state.depth += 1
+                return true
+            }
+            if state.owner == nil && state.waiters.isEmpty {
+                state.owner = owner
+                state.depth = 1
+                return true
+            }
+            state.waiters.append(Waiter(id: waiterID, owner: owner, kind: .sync(syncWaiter)))
+            return false
+        }
+        if acquiredImmediately { return }
+        while syncWaiter.semaphore.wait(timeout: .now() + .milliseconds(25)) == .timedOut {
+            if isCancelled() {
+                let removed = state.withLock { state -> Bool in
+                    guard let index = state.waiters.firstIndex(where: { $0.id == waiterID }) else { return false }
+                    state.waiters.remove(at: index)
+                    return true
+                }
+                if !removed { release(owner: owner) }
+                throw CancellationError()
+            }
+        }
+    }
+
+    func release(owner: UUID) {
+        let nextToWake = state.withLock { state -> Waiter? in
+            guard state.owner == owner else { return nil }
+            state.depth -= 1
+            if state.depth > 0 { return nil }
+            return advanceLocked(&state)
+        }
+        wake(nextToWake)
+    }
+
+    func releaseAll(owner: UUID) {
+        let nextToWake = state.withLock { state -> Waiter? in
+            guard state.owner == owner else { return nil }
+            state.depth = 0
+            return advanceLocked(&state)
+        }
+        wake(nextToWake)
+    }
+
+    private func tryAcquireLocked(owner: UUID) -> Bool {
+        state.withLock { state in
+            if state.owner == owner {
+                state.depth += 1
+                return true
+            }
+            if state.owner == nil && state.waiters.isEmpty {
+                state.owner = owner
+                state.depth = 1
+                return true
+            }
+            return false
+        }
+    }
+
+    private func advanceLocked(_ state: inout State) -> Waiter? {
+        guard !state.waiters.isEmpty else {
+            state.owner = nil
+            return nil
+        }
+        let next = state.waiters.removeFirst()
+        state.owner = next.owner
+        state.depth = 1
+        return next
+    }
+
+    private func wake(_ waiter: Waiter?) {
+        guard let waiter else { return }
+        switch waiter.kind {
+        case .async(let continuation): continuation.resume()
+        case .sync(let syncWaiter): syncWaiter.semaphore.signal()
         }
     }
 }

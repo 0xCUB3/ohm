@@ -1,3 +1,7 @@
+import AppKit
+import OhmAgentRuntime
+import ScreenCaptureKit
+import Synchronization
 import WebKit
 import XCTest
 
@@ -224,6 +228,177 @@ final class WebKitAgentStageTests: XCTestCase {
                 lastPosted: CGPoint(x: 100, y: 100), current: CGPoint(x: 100, y: 100), userInterrupted: true))
     }
 
+    func testPerPIDQueuesRunDistinctAppsConcurrently() async throws {
+        let computer = OhmMacComputer.shared
+        let pidA: pid_t = 900_001
+        let pidB: pid_t = 900_002
+        defer {
+            computer.removeResources(for: pidA)
+            computer.removeResources(for: pidB)
+        }
+        let enteredA = DispatchSemaphore(value: 0)
+        let enteredB = DispatchSemaphore(value: 0)
+        let release = DispatchSemaphore(value: 0)
+        let overlap = Mutex(0)
+        let maxOverlap = Mutex(0)
+
+        func runWork(pid: pid_t, entered: DispatchSemaphore, other: DispatchSemaphore) async throws -> Bool {
+            try await computer.run(on: pid) { _ in
+                let screen = MinimalFakeScreen()
+                let hand = ComputerHand(screen: screen, name: "App\(pid)", pid: pid) { "r1" }
+                _ = try hand.click(1)
+                let now = overlap.withLock { value -> Int in
+                    value += 1
+                    return value
+                }
+                maxOverlap.withLock { $0 = max($0, now) }
+                entered.signal()
+                let bothEntered = other.wait(timeout: .now() + .seconds(2)) == .success
+                release.signal()
+                _ = release.wait(timeout: .now() + .seconds(2))
+                overlap.withLock { $0 -= 1 }
+                return bothEntered
+            }
+        }
+
+        async let first = runWork(pid: pidA, entered: enteredA, other: enteredB)
+        async let second = runWork(pid: pidB, entered: enteredB, other: enteredA)
+        let results = try await (first, second)
+        XCTAssertTrue(results.0 && results.1, "Distinct PID queues must overlap in parallel")
+        XCTAssertEqual(maxOverlap.withLock { $0 }, 2)
+    }
+
+    func testForegroundMutexSerializesInFIFOOrderAndAllowsReentrancy() async throws {
+        let mutex = ForegroundMutex()
+        let activeCount = Mutex(0)
+        let maxActive = Mutex(0)
+        let order = Mutex<[Int]>([])
+        let firstEntered = AsyncStream<Void>.makeStream()
+        let releaseFirst = AsyncStream<Void>.makeStream()
+
+        let task1 = Task.detached {
+            let owner = UUID()
+            try await mutex.withLock(owner: owner) {
+                let current = activeCount.withLock {
+                    $0 += 1
+                    return $0
+                }
+                maxActive.withLock { $0 = max($0, current) }
+                order.withLock { $0.append(1) }
+                // Re-entrant acquisition by the same owner must not deadlock.
+                try mutex.withSyncLock(owner: owner) {
+                    XCTAssertEqual(activeCount.withLock { $0 }, 1)
+                }
+                firstEntered.continuation.yield()
+                for await _ in releaseFirst.stream { break }
+                activeCount.withLock { $0 -= 1 }
+            }
+        }
+
+        for await _ in firstEntered.stream { break }
+
+        let task2 = Task.detached {
+            try await mutex.withLock {
+                let current = activeCount.withLock {
+                    $0 += 1
+                    return $0
+                }
+                maxActive.withLock { $0 = max($0, current) }
+                order.withLock { $0.append(2) }
+                try await Task.sleep(for: .milliseconds(25))
+                activeCount.withLock { $0 -= 1 }
+            }
+        }
+        try await Task.sleep(for: .milliseconds(20))
+
+        let task3 = Task.detached {
+            try await mutex.withLock {
+                let current = activeCount.withLock {
+                    $0 += 1
+                    return $0
+                }
+                maxActive.withLock { $0 = max($0, current) }
+                order.withLock { $0.append(3) }
+                activeCount.withLock { $0 -= 1 }
+            }
+        }
+        try await Task.sleep(for: .milliseconds(20))
+
+        releaseFirst.continuation.yield()
+        releaseFirst.continuation.finish()
+
+        try await task1.value
+        try await task2.value
+        try await task3.value
+
+        XCTAssertEqual(maxActive.withLock { $0 }, 1)
+        XCTAssertEqual(order.withLock { $0 }, [1, 2, 3])
+    }
+
+    func testWindowLeasesIsolateWindowsAndKeepMultipleAppsActive() {
+        let usedApps = OhmUsedApps.shared
+        let agentA = UUID()
+        let agentB = UUID()
+        let appOne = ComputerApp(name: "TestNotes", bundleID: "test.ohm.notes")
+        let appTwo = ComputerApp(name: "TestMail", bundleID: "test.ohm.mail")
+        let window1: CGWindowID = 9_900_001
+        let window2: CGWindowID = 9_900_002
+        defer {
+            usedApps.rest(agentA)
+            usedApps.rest(agentB)
+            for used in usedApps.apps(of: agentA) { usedApps.remove(used) }
+            for used in usedApps.apps(of: agentB) { usedApps.remove(used) }
+        }
+
+        // Same window rejected across two agents.
+        XCTAssertTrue(usedApps.claim(windowID: window1, by: agentA, bundleID: appOne.bundleID, pid: 101))
+        XCTAssertFalse(usedApps.claim(windowID: window1, by: agentB, bundleID: appOne.bundleID, pid: 101))
+        XCTAssertTrue(usedApps.inUse(window1, excluding: agentB))
+        XCTAssertFalse(usedApps.inUse(window1, excluding: agentA))
+
+        // Distinct window (same bundleID/PID) succeeds concurrently.
+        XCTAssertTrue(usedApps.claim(windowID: window2, by: agentB, bundleID: appOne.bundleID, pid: 101))
+        usedApps.release(by: agentA, windowID: window1)
+        XCTAssertFalse(usedApps.inUse(window1))
+        XCTAssertTrue(usedApps.inUse(window2, excluding: agentA))
+
+        // Multiple apps used by one agent stay `.working` together (no `other.rest()`).
+        usedApps.use(appOne, by: agentA) {}
+        usedApps.use(appTwo, by: agentA) {}
+        let phases = usedApps.apps(of: agentA).map(\.phase)
+        XCTAssertEqual(phases.count, 2)
+        XCTAssertTrue(phases.allSatisfy { $0 == .working })
+    }
+
+    func testWindowShareIgnoresStaleStreamStopAndEmptyReadNeverTouchesClipboard() throws {
+        var stops = 0
+        let share = OhmWindowShare { stops += 1 }
+        let streamA = FakeShareStream()
+        let streamB = FakeShareStream()
+        share.installStream(streamA, for: 1)
+        share.installStream(streamB, for: 2)
+
+        // Stopping stale stream A must not clear active stream B or trigger onStop.
+        share.handleStreamStop(streamA, isUserStopped: true)
+        XCTAssertEqual(stops, 0)
+        XCTAssertTrue(share.stream === streamB)
+        XCTAssertEqual(share.window, 2)
+
+        // User stopping active stream B clears it and calls onStop once.
+        share.handleStreamStop(streamB, isUserStopped: true)
+        XCTAssertEqual(stops, 1)
+        XCTAssertNil(share.stream)
+        XCTAssertNil(share.window)
+
+        // Empty AX selection throws without invoking copy shortcut or touching pasteboard.
+        let screen = MinimalFakeScreen()
+        let hand = ComputerHand(screen: screen, name: "EmptyApp", pid: 42) { "e1" }
+        let beforeCount = NSPasteboard.general.changeCount
+        XCTAssertThrowsError(try OhmMacComputer.readText(from: nil, using: hand))
+        XCTAssertEqual(screen.menuCopyCount, 0)
+        XCTAssertEqual(NSPasteboard.general.changeCount, beforeCount)
+    }
+
     func testResponderRestorationProtectsVisibleSiblingInputAndSkipsHiddenStage() {
         let visible = NSWindow(
             contentRect: CGRect(x: 120, y: 140, width: 500, height: 400), styleMask: .titled, backing: .buffered,
@@ -272,4 +447,63 @@ private final class NavigationWait: NSObject, WKNavigationDelegate {
         continuation?.resume()
         continuation = nil
     }
+}
+
+private final class FakeShareStream: WindowShareStream, @unchecked Sendable {
+    func updateContentFilter(_ contentFilter: SCContentFilter) async throws {}
+    func stopCapture() async throws {}
+}
+
+private final class MinimalFakeScreen: ComputerScreen {
+    var isInFront = false
+    var isInSight = true
+    var focused: Int? = 1
+    var defaultButton: Int?
+    var menuBar: Int?
+    var hasOpenedSomething = false
+    var menuCopyCount = 0
+    private var presses = 0
+
+    func roots() -> [Int] { [1] }
+    func read(_ element: Int) -> ComputerReading<Int>? {
+        guard element == 1 else { return nil }
+        var reading = ComputerReading<Int>(role: "AXButton", name: "Action")
+        reading.frame = CGRect(x: 0, y: 0, width: 40 + presses, height: 20)
+        return reading
+    }
+    func describeFully() -> Bool { false }
+    func press(_ element: Int) -> Bool {
+        presses += 1
+        return true
+    }
+    func select(_ element: Int) -> Bool { false }
+    func isSelected(_ element: Int) -> Bool { false }
+    func perform(_ action: ComputerControlAction, on element: Int) -> Bool { false }
+    func reveal(_ element: Int) -> Bool { false }
+    func scroll(_ element: Int, _ direction: ComputerDirection) -> Bool { false }
+    func set(_ element: Int, to value: String) -> Bool { false }
+    func selectText(_ text: String?, in element: Int) -> Bool { false }
+    func selectedText(in element: Int) -> String? { nil }
+    func selectedRange(in element: Int) -> NSRange? { nil }
+    func parent(of element: Int) -> Int? { nil }
+    func focus(_ element: Int) -> Bool { false }
+    func value(of element: Int) -> String? { nil }
+    func isSecure(_ element: Int) -> Bool { false }
+    func insert(_ text: String, into element: Int) -> Bool { false }
+    func pressMenuItem(for stroke: ComputerStroke) -> Bool {
+        if stroke == .copy { menuCopyCount += 1 }
+        return false
+    }
+    func send(_ text: String) throws {}
+    func send(_ stroke: ComputerStroke) throws {}
+    func wake() {}
+    func rest() {}
+    func post(_ click: ComputerClick, at point: CGPoint, on element: Int?) throws -> Bool { false }
+    func bringForward(for element: Int?) throws {}
+    func stepBack() {}
+    func click(at point: CGPoint, _ click: ComputerClick) throws {}
+    func drag(from start: CGPoint, to end: CGPoint, flags: UInt64) throws {}
+    func show(_ gesture: ComputerGesture, at frame: CGRect) {}
+    func element(at point: CGPoint) -> Int? { 1 }
+    func pause(_ seconds: Double) {}
 }

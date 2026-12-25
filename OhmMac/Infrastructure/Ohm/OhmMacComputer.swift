@@ -2,11 +2,13 @@ import AppKit
 import ApplicationServices
 import Carbon.HIToolbox
 import OhmAgentRuntime
+import Synchronization
 
-/// Runs the `computer` tool on this Mac's other apps via public Accessibility and capture APIs on a dedicated serial
-/// queue. Refuses Ohm itself, password managers, and security prompts; verifies `pid`/`windowId` ownership and
+/// Runs the `computer` tool on this Mac's other apps via public Accessibility and capture APIs on per-PID serial
+/// queues so distinct apps execute concurrently. Foreground-only actions coordinate via `ForegroundMutex`.
+/// Refuses Ohm itself, password managers, and security prompts; verifies `pid`/`windowId` ownership and
 /// always-ask naming before acting.
-actor OhmMacComputer {
+final class OhmMacComputer: Sendable {
     // MARK: - Types
 
     private struct App: Encodable {
@@ -48,41 +50,33 @@ actor OhmMacComputer {
         let pixelsPerPoint: Double
     }
 
-    private struct Kept {
-        let hand: ComputerHand<OhmMacComputerScreen>
-        var lastUse: ContinuousClock.Instant
+    private struct HandKey: Hashable, Sendable {
+        let agentID: UUID?
+        let pid: pid_t
+        let windowID: CGWindowID?
     }
 
-    /// Saves and restores the pasteboard around an implicit copy, refusing concealed clipboard data.
-    private struct HeldClipboard: Sendable {
-        private let items: [[NSPasteboard.PasteboardType: Data]]
-        private let count: Int
+    private final class Kept: @unchecked Sendable {
+        let hand: ComputerHand<OhmMacComputerScreen>
+        var lastUse: ContinuousClock.Instant
 
-        @MainActor
-        init() {
-            let clipboard = NSPasteboard.general
-            count = clipboard.changeCount
-            items = (clipboard.pasteboardItems ?? []).map { item in
-                item.types.reduce(into: [:]) { $0[$1] = item.data(forType: $1) }
-            }
+        init(hand: ComputerHand<OhmMacComputerScreen>, lastUse: ContinuousClock.Instant) {
+            self.hand = hand
+            self.lastUse = lastUse
         }
+    }
 
-        @MainActor
-        func takeCopied() async -> String? {
-            let clipboard = NSPasteboard.general
-            for _ in 0..<20 where clipboard.changeCount == count { try? await Task.sleep(for: .milliseconds(25)) }
-            guard clipboard.changeCount != count else { return nil }
-            let isSecret = clipboard.types?.contains(.init("org.nspasteboard.ConcealedType")) == true
-            let text = isSecret ? nil : clipboard.string(forType: .string)
-            clipboard.clearContents()
-            clipboard.writeObjects(
-                items.map { held in
-                    let item = NSPasteboardItem()
-                    for (type, data) in held { item.setData(data, forType: type) }
-                    return item
-                })
-            return text
-        }
+    private struct State {
+        var queues: [pid_t: DispatchQueue] = [:]
+        var hands: [HandKey: Kept] = [:]
+        var lastRef = 0
+        var tidying: Task<Void, Never>?
+    }
+
+    private final class CancellationFlag: Sendable {
+        private let flag = Mutex(false)
+        var isCancelled: Bool { flag.withLock { $0 } }
+        func cancel() { flag.withLock { $0 = true } }
     }
 
     private typealias Arguments = [String: JSONValue]
@@ -120,11 +114,7 @@ actor OhmMacComputer {
 
     // MARK: - Variables
 
-    private let queue = DispatchSerialQueue(label: "app.ohm.computer-use", qos: .userInitiated)
-    nonisolated var unownedExecutor: UnownedSerialExecutor { queue.asUnownedSerialExecutor() }
-    private var hands: [pid_t: Kept] = [:]
-    private var lastRef = 0
-    private var tidying: Task<Void, Never>?
+    private let state = Mutex(State())
 
     // MARK: - Initializers
 
@@ -132,82 +122,232 @@ actor OhmMacComputer {
 
     // MARK: - Actions
 
-    func execute(action name: String, arguments: [String: JSONValue]) async throws -> String {
+    func execute(action name: String, arguments: [String: JSONValue], agentID: UUID? = nil) async throws -> String {
         guard let action = BrowserComputerAction(rawValue: name) else {
             throw BrowserBridgeError.unsupportedAction("computer(\(name))")
         }
-        try await openIfNeeded(for: action, arguments)
+        try await openIfNeeded(for: action, arguments, agentID: agentID)
         switch action {
         case .apps: return try Self.json(NSWorkspace.shared.runningApplications.filter(Self.isForPeople).map(App.init))
         case .open: return try await open(arguments)
         case .windows: return try listWindows(arguments)
-        case .tree: return try readTree(arguments)
-        case .click: return try click(arguments)
-        case .type: return try type(arguments)
-        case .key: return try press(try await Self.stroke(arguments), arguments)
-        case .scroll: return try scroll(arguments)
-        case .drag: return try drag(arguments)
-        case .set:
-            let hand = try acting(arguments)
-            let ref = arguments["ref"]?.stringValue ?? ""
-            return try Self.json(hand.set(hand.element(ref), to: arguments["text"]?.stringValue ?? ""))
-        case .select:
-            let (hand, element) = try keyboard(arguments)
-            return try Self.json(hand.select(arguments["text"]?.stringValue, in: element))
-        case .menu:
-            let (outcome, items) = try acting(arguments).choose(Self.path(arguments))
-            return try items.isEmpty ? Self.json(outcome) : Self.json(TextReport(items: items))
-        case .read: return try await read(arguments)
-        case .screenshot: return try await screenshot(arguments)
+        case .screenshot: return try await screenshot(arguments, agentID: agentID)
         case .steps, .wait: throw BrowserBridgeError.unsupportedAction("computer(\(name))")
+        case .tree, .click, .type, .key, .scroll, .drag, .set, .select, .menu, .read:
+            return try await executeControlAction(action, arguments: arguments, agentID: agentID)
         }
     }
 
-    private func hand(for app: NSRunningApplication) -> ComputerHand<OhmMacComputerScreen> {
+    private func executeControlAction(
+        _ action: BrowserComputerAction, arguments: Arguments, agentID: UUID?
+    ) async throws -> String {
+        try Self.requireAccessibility()
+        let changes = action != .tree && action != .read
+        let app = try resolve(arguments, changes: changes)
         let pid = app.processIdentifier
-        let hand =
-            hands[pid]?.hand
-            ?? ComputerHand(screen: OhmMacComputerScreen(app), name: app.localizedName ?? "", pid: pid) {
-                [unowned self] in assumeIsolated { $0.newRef() }
+        let resolvedStroke = action == .key ? try await Self.stroke(arguments) : nil
+        let targetWindow = try window(arguments, of: app) ?? OhmMacComputerScreen(app).workingWindow
+        try await claimWindow(targetWindow, app: app, agentID: agentID)
+        attend(to: targetWindow, by: agentID)
+
+        let key = HandKey(agentID: agentID, pid: pid, windowID: targetWindow?.id)
+        let foregroundOwner = foregroundOwner(for: key, pid: pid)
+
+        let perform: @Sendable (Bool, @escaping @Sendable () -> Bool) throws -> String = {
+            holdsOuterFront, isCancelled in
+            let hand = self.hand(for: key, app: app)
+            hand.screen.setCancellationCheck(isCancelled)
+            defer {
+                hand.screen.setCancellationCheck { false }
+                if !holdsOuterFront { hand.screen.releaseForeground() }
             }
-        hands[pid] = Kept(hand: hand, lastUse: .now)
-        tidyLater()
+            if changes, arguments["front"]?.boolValue == true { hand.worksOnlyInFront() }
+            return try self.dispatch(action, arguments: arguments, hand: hand, stroke: resolvedStroke)
+        }
+
+        if changes, arguments["front"]?.boolValue == true {
+            return try await ForegroundMutex.shared.withLock(owner: foregroundOwner) {
+                try await run(on: pid) { isCancelled in try perform(true, isCancelled) }
+            }
+        }
+        return try await run(on: pid) { isCancelled in try perform(false, isCancelled) }
+    }
+
+    private func dispatch(
+        _ action: BrowserComputerAction, arguments: Arguments, hand: ComputerHand<OhmMacComputerScreen>,
+        stroke: ComputerStroke?
+    ) throws -> String {
+        switch action {
+        case .tree: return try readTree(arguments, hand: hand)
+        case .click: return try click(arguments, hand: hand)
+        case .type: return try type(arguments, hand: hand)
+        case .key:
+            guard let stroke else { throw BrowserBridgeError.scriptError("Missing resolved keystroke.") }
+            return try press(stroke, arguments, hand: hand)
+        case .scroll: return try scroll(arguments, hand: hand)
+        case .drag: return try drag(arguments, hand: hand)
+        case .set:
+            let ref = arguments["ref"]?.stringValue ?? ""
+            return try Self.json(hand.set(hand.element(ref), to: arguments["text"]?.stringValue ?? ""))
+        case .select:
+            let element = try keyboardTarget(arguments, hand: hand)
+            return try Self.json(hand.select(arguments["text"]?.stringValue, in: element))
+        case .menu:
+            let (outcome, items) = try hand.choose(Self.path(arguments))
+            return try items.isEmpty ? Self.json(outcome) : Self.json(TextReport(items: items))
+        case .read: return try read(arguments, hand: hand)
+        case .apps, .open, .windows, .screenshot, .steps, .wait:
+            throw BrowserBridgeError.unsupportedAction("computer(\(action.rawValue))")
+        }
+    }
+
+    func queue(for pid: pid_t) -> DispatchQueue {
+        state.withLock { state in
+            if let existing = state.queues[pid] { return existing }
+            let created = DispatchQueue(label: "app.ohm.computer-use.\(pid)", qos: .userInitiated)
+            state.queues[pid] = created
+            return created
+        }
+    }
+
+    func run<T: Sendable>(
+        on pid: pid_t, operation: @Sendable @escaping (@escaping @Sendable () -> Bool) throws -> T
+    ) async throws -> T {
+        let queue = queue(for: pid)
+        let cancelFlag = CancellationFlag()
+        return try await withTaskCancellationHandler {
+            try await withCheckedThrowingContinuation { continuation in
+                queue.async {
+                    do {
+                        continuation.resume(returning: try operation { cancelFlag.isCancelled })
+                    } catch {
+                        continuation.resume(throwing: error)
+                    }
+                }
+            }
+        } onCancel: {
+            cancelFlag.cancel()
+        }
+    }
+
+    func removeResources(for pid: pid_t) {
+        let removedHands = state.withLock { state -> [Kept] in
+            state.queues.removeValue(forKey: pid)
+            var removed: [Kept] = []
+            for (key, kept) in state.hands where key.pid == pid {
+                removed.append(kept)
+                state.hands.removeValue(forKey: key)
+            }
+            return removed
+        }
+        for kept in removedHands { kept.hand.screen.describeBriefly() }
+    }
+
+    private func foregroundOwner(for key: HandKey, pid: pid_t) -> UUID {
+        state.withLock { state in
+            if let existing = state.hands[key] { return existing.hand.screen.foregroundOwner }
+            guard let app = NSRunningApplication(processIdentifier: pid) else { return UUID() }
+            let screen = OhmMacComputerScreen(app, targetWindowID: key.windowID, agentID: key.agentID)
+            let owner = screen.foregroundOwner
+            let hand = ComputerHand(screen: screen, name: app.localizedName ?? "", pid: pid) { [weak self] in
+                self?.newRef() ?? "c0"
+            }
+            state.hands[key] = Kept(hand: hand, lastUse: .now)
+            return owner
+        }
+    }
+
+    private func hand(for key: HandKey, app: NSRunningApplication) -> ComputerHand<OhmMacComputerScreen> {
+        let (hand, shouldSchedule) = state.withLock { state -> (ComputerHand<OhmMacComputerScreen>, Bool) in
+            if let existing = state.hands[key] {
+                existing.lastUse = .now
+                return (existing.hand, state.tidying == nil)
+            }
+            let screen = OhmMacComputerScreen(app, targetWindowID: key.windowID, agentID: key.agentID)
+            let created = ComputerHand(screen: screen, name: app.localizedName ?? "", pid: key.pid) { [weak self] in
+                self?.newRef() ?? "c0"
+            }
+            state.hands[key] = Kept(hand: created, lastUse: .now)
+            return (created, true)
+        }
+        if shouldSchedule { tidyLater() }
         return hand
     }
 
     private func newRef() -> String {
-        lastRef += 1
-        return "c\(lastRef)"
+        state.withLock { state in
+            state.lastRef += 1
+            return "c\(state.lastRef)"
+        }
     }
 
     private func tidyLater() {
-        tidying?.cancel()
-        tidying = Task { [weak self] in
+        let next = Task { [weak self] in
             guard (try? await Task.sleep(for: Self.refLifetime)) != nil else { return }
-            await self?.tidy()
+            self?.tidy()
         }
+        let previous = state.withLock { state -> Task<Void, Never>? in
+            let old = state.tidying
+            state.tidying = next
+            return old
+        }
+        previous?.cancel()
     }
 
     private func tidy() {
-        for (pid, kept) in hands where kept.lastUse + Self.refLifetime <= .now {
-            kept.hand.screen.describeBriefly()
-            hands[pid] = nil
+        let (expired, hasRemaining) = state.withLock { state -> ([Kept], Bool) in
+            var expired: [Kept] = []
+            for (key, kept) in state.hands where kept.lastUse + Self.refLifetime <= .now {
+                expired.append(kept)
+                state.hands.removeValue(forKey: key)
+            }
+            state.tidying = nil
+            return (expired, !state.hands.isEmpty)
         }
-        if !hands.isEmpty { tidyLater() }
+        for kept in expired { kept.hand.screen.describeBriefly() }
+        if hasRemaining { tidyLater() }
+    }
+
+    private static func windowConflictError(_ window: OhmMacComputerWindow, app: NSRunningApplication)
+        -> BrowserBridgeError
+    {
+        .scriptError(
+            "Window \(window.id) of \(app.localizedName ?? "the app") is currently in use by another agent.")
+    }
+
+    private func claimWindow(_ window: OhmMacComputerWindow?, app: NSRunningApplication, agentID: UUID?) async throws {
+        guard let window, let agentID else { return }
+        let bundleID = app.bundleIdentifier
+        let pid = app.processIdentifier
+        let claimed = await MainActor.run {
+            OhmUsedApps.shared.claim(windowID: window.id, by: agentID, bundleID: bundleID, pid: pid)
+        }
+        guard claimed else { throw Self.windowConflictError(window, app: app) }
     }
 
     // MARK: - Actions - Target
 
-    func target(of action: BrowserComputerAction, arguments: [String: JSONValue]) throws -> ComputerTarget {
+    func target(of action: BrowserComputerAction, arguments: [String: JSONValue], agentID: UUID? = nil) async throws
+        -> ComputerTarget
+    {
         if action == .open { return try installed(arguments).target }
         if running(arguments).isEmpty, let target = try? installed(arguments).target { return target }
         let app = try resolve(arguments)
         let target = Self.target(bundleID: app.bundleIdentifier, names: Self.names(of: app))
         guard action != .windows else { return target }
+        let targetWindow = try window(arguments, of: app) ?? OhmMacComputerScreen(app).workingWindow
+        if let targetWindow, let agentID {
+            let blocked = await MainActor.run { OhmUsedApps.shared.inUse(targetWindow.id, excluding: agentID) }
+            if blocked { throw Self.windowConflictError(targetWindow, app: app) }
+        }
         let missing: ComputerPermission? =
             action == .screenshot
             ? CGPreflightScreenCaptureAccess() ? nil : .screenRecording : AXIsProcessTrusted() ? nil : .accessibility
-        let (presses, pays) = missing == nil ? weigh(action, arguments, in: app) : ([], false)
+        let key = HandKey(agentID: agentID, pid: app.processIdentifier, windowID: targetWindow?.id)
+        let (presses, pays): ([String], Bool) =
+            missing == nil
+            ? try await run(on: app.processIdentifier) { _ in self.weigh(action, arguments, key: key, app: app) }
+            : ([], false)
         return ComputerTarget(
             app: target.app, protection: target.protection, missing: missing, presses: presses, pays: pays)
     }
@@ -224,9 +364,9 @@ actor OhmMacComputer {
     }
 
     private func weigh(
-        _ action: BrowserComputerAction, _ arguments: Arguments, in app: NSRunningApplication
+        _ action: BrowserComputerAction, _ arguments: Arguments, key: HandKey, app: NSRunningApplication
     ) -> (names: [String], pays: Bool) {
-        let hand = hand(for: app)
+        let hand = hand(for: key, app: app)
         switch action {
         case .click, .set, .drag:
             if let ref = arguments["ref"]?.stringValue {
@@ -327,16 +467,18 @@ actor OhmMacComputer {
         }
     }
 
-    private func openIfNeeded(for action: BrowserComputerAction, _ arguments: Arguments) async throws {
+    private func openIfNeeded(for action: BrowserComputerAction, _ arguments: Arguments, agentID: UUID?) async throws {
         guard ![.apps, .open].contains(action), arguments["app"] != nil || arguments["bundleId"] != nil,
             running(arguments).isEmpty, (try? installed(arguments)) != nil
         else { return }
         _ = try await open(arguments)
         for _ in 0..<50 {
-            if let app = running(arguments).first,
-                (try? hand(for: app).read(refsExpireInSeconds: 0))?.hasWindow == true
-            {
-                return
+            if let app = running(arguments).first {
+                let key = HandKey(agentID: agentID, pid: app.processIdentifier, windowID: nil)
+                let hasWindow = try? await run(on: app.processIdentifier) { _ in
+                    (try? self.hand(for: key, app: app).read(refsExpireInSeconds: 0))?.hasWindow == true
+                }
+                if hasWindow == true { return }
             }
             try await Task.sleep(for: .milliseconds(80))
         }
@@ -406,38 +548,20 @@ actor OhmMacComputer {
 
     // MARK: - Actions - Controls
 
-    private func accessibleHand(_ arguments: Arguments, changes: Bool = false) throws
-        -> ComputerHand<OhmMacComputerScreen>
-    {
-        try Self.requireAccessibility()
-        let hand = hand(for: try resolve(arguments, changes: changes))
-        let targetWindow = try window(arguments, of: hand.screen.app) ?? hand.screen.workingWindow
-        attend(to: targetWindow)
-        return hand
-    }
-
-    private func attend(to window: OhmMacComputerWindow?) {
+    private func attend(to window: OhmMacComputerWindow?, by agentID: UUID?) {
         guard let window else { return }
-        DispatchQueue.main.async { OhmUsedApps.shared.attend(to: window) }
+        DispatchQueue.main.async { OhmUsedApps.shared.attend(to: window, by: agentID) }
     }
 
-    private func acting(_ arguments: Arguments) throws -> ComputerHand<OhmMacComputerScreen> {
-        let hand = try accessibleHand(arguments, changes: true)
-        if arguments["front"]?.boolValue == true { hand.worksOnlyInFront() }
-        return hand
-    }
-
-    private func readTree(_ arguments: Arguments) throws -> String {
-        let hand = try accessibleHand(arguments)
-        return try Self.json(
+    private func readTree(_ arguments: Arguments, hand: ComputerHand<OhmMacComputerScreen>) throws -> String {
+        try Self.json(
             hand.read(
                 window: try window(arguments, of: hand.screen.app).map { try element(of: $0, in: hand) },
                 maxDepth: arguments["depth"]?.intValue ?? 40, maxNodes: arguments["maxNodes"]?.intValue ?? 800,
                 refsExpireInSeconds: Int(Self.refLifetime.components.seconds)))
     }
 
-    private func click(_ arguments: Arguments) throws -> String {
-        let hand = try acting(arguments)
+    private func click(_ arguments: Arguments, hand: ComputerHand<OhmMacComputerScreen>) throws -> String {
         let ref = arguments["ref"]?.stringValue
         let click = ComputerClick(
             isRight: arguments["button"]?.stringValue == "right", count: arguments["count"]?.intValue ?? 1,
@@ -447,18 +571,16 @@ actor OhmMacComputer {
                 ?? hand.click(at: place(arguments, "ref", "x", "y", in: hand), click))
     }
 
-    private func scroll(_ arguments: Arguments) throws -> String {
-        let hand = try acting(arguments)
-        return try Self.json(
+    private func scroll(_ arguments: Arguments, hand: ComputerHand<OhmMacComputerScreen>) throws -> String {
+        try Self.json(
             hand.scroll(
                 arguments["ref"]?.stringValue.map(hand.element) ?? Self.point(arguments).flatMap(hand.screen.element),
                 arguments["direction"]?.stringValue.flatMap(ComputerDirection.init),
                 pages: arguments["pages"]?.intValue ?? 1))
     }
 
-    private func drag(_ arguments: Arguments) throws -> String {
-        let hand = try acting(arguments)
-        return try Self.json(
+    private func drag(_ arguments: Arguments, hand: ComputerHand<OhmMacComputerScreen>) throws -> String {
+        try Self.json(
             hand.drag(
                 from: place(arguments, "ref", "x", "y", in: hand),
                 to: place(arguments, "toRef", "toX", "toY", in: hand),
@@ -493,41 +615,46 @@ actor OhmMacComputer {
         return point
     }
 
-    private func read(_ arguments: Arguments) async throws -> String {
-        let hand = try accessibleHand(arguments)
-        let element = try arguments["ref"]?.stringValue.map(hand.element)
-        var text = try hand.text(of: element)
-        if element == nil, text?.isEmpty != false {
-            let clipboard = await HeldClipboard()
-            if hand.screen.pressMenuItem(for: .copy) { text = await clipboard.takeCopied() }
-        }
+    /// Reads text from `element` or the focused selection using Accessibility only, never touching the pasteboard.
+    static func readText<Screen: ComputerScreen>(
+        from element: Screen.Element?, using hand: ComputerHand<Screen>
+    ) throws -> String {
+        let text = try hand.text(of: element)
         guard let text, !text.isEmpty else {
             throw BrowserBridgeError.scriptError(
-                element == nil ? "Nothing is selected, or the app doesn't say what." : "That control holds no text.")
+                element == nil
+                    ? "Selection text is unavailable via Accessibility, or nothing is selected."
+                    : "That control holds no text.")
         }
-        return try Self.json(TextReport(text: text))
+        return text
     }
 
-    private func type(_ arguments: Arguments) throws -> String {
-        let (hand, element) = try keyboard(arguments)
+    private func read(_ arguments: Arguments, hand: ComputerHand<OhmMacComputerScreen>) throws -> String {
+        let element = try arguments["ref"]?.stringValue.map(hand.element)
+        return try Self.json(TextReport(text: try Self.readText(from: element, using: hand)))
+    }
+
+    private func type(_ arguments: Arguments, hand: ComputerHand<OhmMacComputerScreen>) throws -> String {
+        let element = try keyboardTarget(arguments, hand: hand)
         let replaces = arguments["replace"]?.boolValue ?? false
         return try Self.json(hand.type(arguments["text"]?.stringValue ?? "", into: element, replaces: replaces))
     }
 
-    private func press(_ stroke: ComputerStroke, _ arguments: Arguments) throws -> String {
-        let (hand, element) = try keyboard(arguments)
+    private func press(
+        _ stroke: ComputerStroke, _ arguments: Arguments, hand: ComputerHand<OhmMacComputerScreen>
+    ) throws -> String {
+        let element = try keyboardTarget(arguments, hand: hand)
         return try Self.json(hand.press(stroke, on: element))
     }
 
-    private func keyboard(
-        _ arguments: Arguments
-    ) throws -> (ComputerHand<OhmMacComputerScreen>, OhmMacComputerScreen.Element?) {
-        let hand = try acting(arguments)
-        if let ref = arguments["ref"]?.stringValue { return (hand, try hand.element(ref)) }
+    private func keyboardTarget(
+        _ arguments: Arguments, hand: ComputerHand<OhmMacComputerScreen>
+    ) throws -> OhmMacComputerScreen.Element? {
+        if let ref = arguments["ref"]?.stringValue { return try hand.element(ref) }
         if let window = try window(arguments, of: hand.screen.app) {
             hand.screen.makeMain(try element(of: window, in: hand))
         }
-        return (hand, nil)
+        return nil
     }
 
     private func element(
@@ -588,7 +715,7 @@ actor OhmMacComputer {
 
     // MARK: - Actions - Screenshot
 
-    private func screenshot(_ arguments: Arguments) async throws -> String {
+    private func screenshot(_ arguments: Arguments, agentID: UUID?) async throws -> String {
         guard CGPreflightScreenCaptureAccess() else {
             throw BrowserBridgeError.scriptError(
                 "Ohm needs Screen Recording access for screenshots. Ask the user to allow Ohm in "
@@ -598,8 +725,12 @@ actor OhmMacComputer {
         guard let window = try window(arguments, of: app) ?? OhmMacComputerScreen(app).workingWindow else {
             throw BrowserBridgeError.scriptError("\(app.localizedName ?? "The app") shows no window to capture.")
         }
-        attend(to: window)
-        if AXIsProcessTrusted() { hand(for: app).refresh() }
+        try await claimWindow(window, app: app, agentID: agentID)
+        attend(to: window, by: agentID)
+        if AXIsProcessTrusted() {
+            let key = HandKey(agentID: agentID, pid: app.processIdentifier, windowID: window.id)
+            try await run(on: app.processIdentifier) { _ in self.hand(for: key, app: app).refresh() }
+        }
         let sides = arguments["region"]?.arrayValue?.compactMap(\.doubleValue)
         let region = sides.map { CGRect(x: $0[0], y: $0[1], width: $0[2], height: $0[3]) }?.intersection(window.bounds)
         do {

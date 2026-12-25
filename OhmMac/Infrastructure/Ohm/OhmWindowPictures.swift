@@ -1,6 +1,7 @@
 import AppKit
 import OhmAgentRuntime
 @preconcurrency import ScreenCaptureKit
+import Synchronization
 
 /// Pictures of one window of another app, never of anything over it, with every password and card number covered.
 ///
@@ -10,7 +11,20 @@ struct OhmWindowPictures {
 
     /// Enough for a card on any display, and little to draw.
     private static let cardSide: CGFloat = 420
-    private static let queue = DispatchQueue(label: "app.ohm.window-pictures", qos: .utility)
+    private static let queues = Mutex<[pid_t: DispatchQueue]>([:])
+
+    static func queue(for pid: pid_t) -> DispatchQueue {
+        queues.withLock { map in
+            if let existing = map[pid] { return existing }
+            let created = DispatchQueue(label: "app.ohm.window-pictures.\(pid)", qos: .utility)
+            map[pid] = created
+            return created
+        }
+    }
+
+    static func removeQueue(for pid: pid_t) {
+        queues.withLock { _ = $0.removeValue(forKey: pid) }
+    }
 
     // MARK: - Variables
 
@@ -71,7 +85,7 @@ struct OhmWindowPictures {
     /// on a queue.
     private func secrets() async -> [CGRect]? {
         await withCheckedContinuation { continuation in
-            Self.queue.async {
+            Self.queue(for: window.pid).async {
                 guard AXIsProcessTrusted(), let app = NSRunningApplication(processIdentifier: window.pid) else {
                     return continuation.resume(returning: nil)
                 }

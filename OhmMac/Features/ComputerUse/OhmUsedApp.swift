@@ -21,6 +21,8 @@ final class OhmUsedApp: Identifiable {
     let app: ComputerApp
     /// The chat, or the connection, whose agent uses it.
     let agentID: UUID
+    /// Fixed at creation for sibling windows of the same app so `id` stays stable.
+    let windowID: CGWindowID?
     fileprivate(set) var phase = Phase.working
     /// When the agent came to it, for the newest card to lead.
     fileprivate(set) var since = Date.now
@@ -36,7 +38,10 @@ final class OhmUsedApp: Identifiable {
     }
     @ObservationIgnored private var lastAct = ContinuousClock.now
 
-    nonisolated var id: String { app.bundleID + agentID.uuidString }
+    nonisolated var id: String {
+        if let windowID { return "\(app.bundleID):\(agentID.uuidString):\(windowID)" }
+        return app.bundleID + agentID.uuidString
+    }
 
     var icon: NSImage? {
         NSWorkspace.shared.urlForApplication(withBundleIdentifier: app.bundleID).map {
@@ -46,9 +51,10 @@ final class OhmUsedApp: Identifiable {
 
     // MARK: - Initializers
 
-    fileprivate init(app: ComputerApp, agentID: UUID) {
+    fileprivate init(app: ComputerApp, agentID: UUID, windowID: CGWindowID? = nil) {
         self.app = app
         self.agentID = agentID
+        self.windowID = windowID
     }
 
     // MARK: - Actions
@@ -116,6 +122,7 @@ final class OhmUsedApps {
 
     private struct WindowLease {
         let agentID: UUID
+        let pid: pid_t?
         let bundleID: String?
     }
 
@@ -127,7 +134,7 @@ final class OhmUsedApps {
 
     private var apps: [OhmUsedApp] = []
     private var windowLeases: [CGWindowID: WindowLease] = [:]
-    @ObservationIgnored private let pointer = OhmPointerPanel()
+    @ObservationIgnored private var pointers: [CGWindowID: OhmPointerPanel] = [:]
 
     // MARK: - Initializers
 
@@ -137,12 +144,11 @@ final class OhmUsedApps {
             forName: NSWorkspace.didTerminateApplicationNotification, object: nil, queue: .main
         ) { [weak self] note in
             let app = note.userInfo?[NSWorkspace.applicationUserInfoKey] as? NSRunningApplication
+            let pid = app?.processIdentifier
             let bundleID = app?.bundleIdentifier
             MainActor.assumeIsolated {
-                self?.apps.removeAll { $0.app.bundleID == bundleID }
-                if let bundleID {
-                    self?.windowLeases = self?.windowLeases.filter { $0.value.bundleID != bundleID } ?? [:]
-                }
+                guard let self, let pid else { return }
+                self.handleTerminated(pid: pid, bundleID: bundleID)
             }
         }
     }
@@ -155,50 +161,114 @@ final class OhmUsedApps {
     }
 
     /// The person allowed `app`, and the agent is about to act on it.
+    /// Keeps sibling apps and windows active so multiple sharing pills stay live concurrently.
     func use(_ app: ComputerApp, by agentID: UUID, stop: @escaping @MainActor () -> Void) {
-        let used = apps.first { $0.app == app && $0.agentID == agentID } ?? OhmUsedApp(app: app, agentID: agentID)
-        if !apps.contains(where: { $0 === used }) { apps.append(used) }
-        for other in apps where other.agentID == agentID && other !== used { other.rest() }
-        if used.phase == .resting { (used.phase, used.since) = (.working, .now) }
+        let matching = apps.filter { $0.app == app && $0.agentID == agentID }
+        if !matching.isEmpty {
+            for used in matching {
+                if used.phase == .resting { (used.phase, used.since) = (.working, .now) }
+                used.stop = stop
+                used.act()
+            }
+            return
+        }
+        let used = OhmUsedApp(app: app, agentID: agentID)
+        apps.append(used)
         used.stop = stop
         used.act()
     }
 
-    /// The app of `window` works in it now.
-    func attend(to window: OhmMacComputerWindow?) {
-        for used in used(in: window) { used.act(in: window) }
+    /// The app of `window` works in it now, spawning a per-window owner when a sibling window is already bound.
+    func attend(to window: OhmMacComputerWindow?, by agentID: UUID? = nil) {
+        guard let window else { return }
+        let matched = used(in: window, by: agentID)
+        if !matched.isEmpty {
+            for used in matched { used.act(in: window) }
+            return
+        }
+        let bundleID = NSRunningApplication(processIdentifier: window.pid)?.bundleIdentifier
+        guard let bundleID,
+            let sibling = apps.first(where: {
+                $0.phase == .working && $0.app.bundleID == bundleID && (agentID == nil || $0.agentID == agentID)
+            })
+        else { return }
+        let owner = OhmUsedApp(app: sibling.app, agentID: sibling.agentID, windowID: window.id)
+        owner.stop = sibling.stop
+        apps.append(owner)
+        owner.act(in: window)
     }
 
     /// The hand works at `frame`, a place on screen, in `window`.
-    func show(_ gesture: ComputerGesture, at frame: CGRect, in window: OhmMacComputerWindow?) {
-        attend(to: window)
+    func show(_ gesture: ComputerGesture, at frame: CGRect, in window: OhmMacComputerWindow?, by agentID: UUID? = nil) {
+        attend(to: window, by: agentID)
         guard let window,
             let mark = OhmAgentMark(
                 gesture, at: frame.offsetBy(dx: -window.bounds.minX, dy: -window.bounds.minY), in: window.bounds.size)
         else { return }
-        for used in used(in: window) { used.mark = mark }
-        pointer.show(mark, over: window)
+        for used in used(in: window, by: agentID) { used.mark = mark }
+        let panel = pointers[window.id] ?? OhmPointerPanel()
+        pointers[window.id] = panel
+        panel.show(mark, over: window)
     }
 
-    private func used(in window: OhmMacComputerWindow?) -> [OhmUsedApp] {
-        let bundleID = window.flatMap { NSRunningApplication(processIdentifier: $0.pid)?.bundleIdentifier }
-        return apps.filter { $0.phase == .working && $0.app.bundleID == bundleID }
+    private func used(in window: OhmMacComputerWindow?, by agentID: UUID? = nil) -> [OhmUsedApp] {
+        guard let window else { return [] }
+        let working = apps.filter { $0.phase == .working && (agentID == nil || $0.agentID == agentID) }
+        let byWindow = working.filter { $0.window?.id == window.id }
+        if !byWindow.isEmpty { return byWindow }
+        let bundleID = NSRunningApplication(processIdentifier: window.pid)?.bundleIdentifier
+        return working.filter { $0.window == nil && $0.app.bundleID == bundleID }
     }
 
     /// The chat's task ended, or went on in a page.
     func rest(_ agentID: UUID) {
         release(by: agentID)
-        for used in apps where used.agentID == agentID { used.rest() }
+        for used in apps where used.agentID == agentID {
+            if let windowID = used.window?.id { pointers.removeValue(forKey: windowID)?.close() }
+            used.rest()
+        }
     }
 
     /// Takes the card away, and the app from the agent that is using it.
     func remove(_ used: OhmUsedApp) {
         if let windowID = used.window?.id {
             release(by: used.agentID, windowID: windowID)
+            pointers.removeValue(forKey: windowID)?.close()
         }
         used.stop?()
         used.rest()
         apps.removeAll { $0 === used }
+    }
+
+    private func handleTerminated(pid: pid_t, bundleID: String?) {
+        let hasLiveSibling =
+            bundleID.map { id in
+                NSWorkspace.shared.runningApplications.contains {
+                    $0.bundleIdentifier == id && $0.processIdentifier != pid && !$0.isTerminated
+                }
+            } ?? false
+        let removedApps = apps.filter { used in
+            if let windowPID = used.window?.pid { return windowPID == pid }
+            return !hasLiveSibling && bundleID != nil && used.app.bundleID == bundleID
+        }
+        for used in removedApps {
+            if let windowID = used.window?.id { pointers.removeValue(forKey: windowID)?.close() }
+            used.rest()
+        }
+        let removedIDs = Set(removedApps.map(\.id))
+        apps.removeAll { removedIDs.contains($0.id) }
+        windowLeases = windowLeases.filter { windowID, lease in
+            let matchesPID = lease.pid == pid
+            let matchesUnboundBundle =
+                lease.pid == nil && !hasLiveSibling && bundleID != nil && lease.bundleID == bundleID
+            if matchesPID || matchesUnboundBundle {
+                pointers.removeValue(forKey: windowID)?.close()
+                return false
+            }
+            return true
+        }
+        OhmWindowPictures.removeQueue(for: pid)
+        OhmMacComputer.shared.removeResources(for: pid)
     }
 
     // MARK: - Actions - Window Leases
@@ -211,14 +281,17 @@ final class OhmUsedApps {
 
     /// Claims exclusive control of `windowID` for `agentID`, failing if another agent holds it.
     @discardableResult
-    func claim(windowID: CGWindowID, by agentID: UUID, bundleID: String? = nil) -> Bool {
+    func claim(windowID: CGWindowID, by agentID: UUID, bundleID: String? = nil, pid: pid_t? = nil) -> Bool {
         if let existing = windowLeases[windowID], existing.agentID != agentID {
             return false
         }
         let resolvedBundleID =
             bundleID ?? windowLeases[windowID]?.bundleID
             ?? apps.first { $0.agentID == agentID && $0.window?.id == windowID }?.app.bundleID
-        windowLeases[windowID] = WindowLease(agentID: agentID, bundleID: resolvedBundleID)
+        let resolvedPID =
+            pid ?? windowLeases[windowID]?.pid
+            ?? apps.first { $0.agentID == agentID && $0.window?.id == windowID }?.window?.pid
+        windowLeases[windowID] = WindowLease(agentID: agentID, pid: resolvedPID, bundleID: resolvedBundleID)
         return true
     }
 
@@ -240,14 +313,15 @@ final class OhmUsedApps {
 final class OhmPointerPanel {
     // MARK: - Static Variables
 
-    /// The window it is drawn in now, for whoever asks what covers a place.
-    nonisolated static let number = Mutex<Int?>(nil)
+    /// The windows pointers are drawn in now, for whoever asks what covers a place.
+    nonisolated static let numbers = Mutex<Set<Int>>([])
 
     // MARK: - Variables
 
     private var panel: NSPanel?
     private var content: NSHostingView<OhmAgentPointerView>?
     private var leaving: Task<Void, Never>?
+    private var activeWindowNumber: Int?
 
     // MARK: - Actions
 
@@ -266,7 +340,11 @@ final class OhmPointerPanel {
             height: window.bounds.height)
         if panel.frame != frame { panel.setFrame(frame, display: false) }
         panel.order(.above, relativeTo: Int(window.id))
-        Self.number.withLock { $0 = panel.windowNumber }
+        if let previous = activeWindowNumber, previous != panel.windowNumber {
+            Self.numbers.withLock { _ = $0.remove(previous) }
+        }
+        activeWindowNumber = panel.windowNumber
+        Self.numbers.withLock { _ = $0.insert(panel.windowNumber) }
         leaving?.cancel()
         leaving = Task { [weak self] in
             guard (try? await Task.sleep(for: OhmAgentPointerView.patience + .seconds(0.4))) != nil else { return }
@@ -292,10 +370,12 @@ final class OhmPointerPanel {
         return panel
     }
 
-    private func close() {
+    func close() {
         leaving?.cancel()
         panel?.close()
-        (panel, content, leaving) = (nil, nil, nil)
-        Self.number.withLock { $0 = nil }
+        if let number = activeWindowNumber {
+            Self.numbers.withLock { _ = $0.remove(number) }
+        }
+        (panel, content, leaving, activeWindowNumber) = (nil, nil, nil, nil)
     }
 }
