@@ -123,8 +123,8 @@ struct OrbitGeneralSettingsPane: View {
     static func migrateWorkingShelfPreference(in defaults: UserDefaults = .standard) -> Bool {
         if defaults.object(forKey: workingShelfKey) != nil { return defaults.bool(forKey: workingShelfKey) }
         guard let data = defaults.data(forKey: legacyRowLayoutKey),
-            let legacy = try? JSONDecoder().decode(LegacyRowLayoutPreference.self, from: data),
-            let legacyValue = legacy.workingShelfEnabled
+            let legacyValue = (try? JSONDecoder().decode(LegacyRowLayoutPreference.self, from: data))?
+                .workingShelfEnabled
         else { return true }
         defaults.set(legacyValue, forKey: workingShelfKey)
         return legacyValue
@@ -144,8 +144,7 @@ struct OrbitGeneralSettingsPane: View {
                 }
                 .padding(.leading, 6)
             }
-            .frame(width: 70, height: 48, alignment: .top)
-            .background(Color(nsColor: .textBackgroundColor))
+            .frame(width: 70, height: 48, alignment: .top).background(Color(nsColor: .textBackgroundColor))
             .environment(\.colorScheme, scheme)
         }
 
@@ -204,8 +203,7 @@ struct OrbitGeneralSettingsPane: View {
                     title,
                     selection: Binding(
                         get: { provider?.name ?? choices.first?.name ?? "" },
-                        set: { name in
-                            if let chosen = choices.first(where: { $0.name == name }) { try? choose(chosen) }
+                        set: { name in if let chosen = choices.first(where: { $0.name == name }) { try? choose(chosen) }
                         })
                 ) { ForEach(choices, id: \.name) { Text($0.title).tag($0.name) } }
             }
@@ -256,9 +254,7 @@ struct OrbitSpacesSettingsPane: View {
 
         private var content: some View {
             OrbitSettingsListDetail {
-                List(
-                    selection: Binding(get: { selectedSpace?.id }, set: { selectedSpaceID = $0 ?? selectedSpaceID })
-                ) {
+                List(selection: Binding(get: { selectedSpace?.id }, set: { selectedSpaceID = $0 ?? selectedSpaceID })) {
                     ForEach(browser.spaceModels) { space in
                         HStack {
                             Label(space.settings.name, systemImage: space.settings.symbol)
@@ -370,9 +366,7 @@ struct OrbitSpacesSettingsPane: View {
             do {
                 try await browser.deleteSpace(space.id, dataDeleter: dataDeleter)
                 errorMessage = nil
-            } catch {
-                errorMessage = error.localizedDescription
-            }
+            } catch { errorMessage = error.localizedDescription }
         }
     }
 
@@ -400,10 +394,9 @@ struct OrbitSpacesSettingsPane: View {
 extension SiteOrigin {
     init?(domainInput raw: String) {
         let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !trimmed.isEmpty else { return nil }
-        let candidate = trimmed.contains("://") ? trimmed : "https://\(trimmed)"
-        guard let url = URL(string: candidate), url.webScheme != nil, let origin = SiteOrigin(url: url),
-            origin.host.contains(".") || origin.host == "localhost"
+        guard !trimmed.isEmpty,
+            let url = URL(string: trimmed.contains("://") ? trimmed : "https://\(trimmed)"), url.webScheme != nil,
+            let origin = SiteOrigin(url: url), origin.host.contains(".") || origin.host == "localhost"
         else { return nil }
         self = origin
     }
