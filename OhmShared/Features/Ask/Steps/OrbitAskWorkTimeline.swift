@@ -1,16 +1,13 @@
 import OhmCore
 import SwiftUI
 
-/// What a turn did, on the Mac and on iPhone and iPad. A finished one is a line that opens to its messages and, between
-/// them, what the agent thought and did, each opening in place. While it works, its latest steps show below.
+/// Collapsible timeline of what an Ask turn thought, ran, and said across Mac, iPhone, and iPad.
 struct OrbitAskWorkTimelineView: View, Equatable {
     // MARK: - Types
 
-    /// One thing that happened between two messages.
     private enum Entry: Identifiable {
         case thought(id: String, text: String)
         case step(BrowserAskStep)
-
         var id: String {
             switch self {
             case .thought(let id, _): id
@@ -19,13 +16,10 @@ struct OrbitAskWorkTimelineView: View, Equatable {
         }
         var step: BrowserAskStep? { if case .step(let step) = self { step } else { nil } }
     }
-
     private enum Section: Identifiable {
         case message(id: String, text: String)
         case work([Entry])
-        /// Chats the agent handed work to, which are never folded away.
         case chats([BrowserAskStep])
-
         var id: String {
             switch self {
             case .message(let id, _): id
@@ -46,30 +40,25 @@ struct OrbitAskWorkTimelineView: View, Equatable {
     // MARK: - Variables
 
     let turn: BrowserAskTurn
-    /// Whether the reply shows yet.
     let hasReply: Bool
     let bodyFontSize: CGFloat
     let actions: OrbitAskStepActions
-
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @Environment(\.orbitAskHoldPlace) private var holdPlace
     @Environment(\.orbitAskQuoting) private var quoting
+    @Environment(\.orbitAskPlaces) private var places
     #if os(iOS)
         @Environment(\.horizontalSizeClass) private var horizontalSizeClass
         private var isNarrow: Bool { horizontalSizeClass == .compact }
     #else
         private let isNarrow = false
     #endif
-    @Environment(\.orbitAskPlaces) private var places
-
-    /// The turn without a reply still being written, of which the timeline says nothing.
     nonisolated private var log: BrowserAskTurn {
         var turn = turn
         if turn.state.isRunning { turn.reply = "" }
         return turn
     }
     private var isExpanded: Bool { places?.isOpen("work", of: turn.id) == true }
-
     private var showsThinkingIndicator: Bool {
         turn.state.isRunning && !turn.isReconnecting && turn.pendingApprovals.isEmpty
             && !turn.steps.contains { $0.isActive && $0.delegated == nil } && !hasReply
@@ -85,13 +74,11 @@ struct OrbitAskWorkTimelineView: View, Equatable {
     // MARK: - Body
 
     var body: some View {
-        Group {
-            if turn.state.isRunning || turn.hasWorkLog { content }
-        }
-        .environment(\.orbitAskSource, OrbitAskSource(.work, of: turn))
-        .onChange(of: quoting?.goal, initial: true) {
-            if let quote = $1?.quote, quote.turnID == turn.id { open(to: quote) }
-        }
+        Group { if turn.state.isRunning || turn.hasWorkLog { content } }
+            .environment(\.orbitAskSource, OrbitAskSource(.work, of: turn))
+            .onChange(of: quoting?.goal, initial: true) {
+                if let quote = $1?.quote, quote.turnID == turn.id { open(to: quote) }
+            }
     }
 
     // MARK: - Actions - Labels
@@ -99,11 +86,9 @@ struct OrbitAskWorkTimelineView: View, Equatable {
     private static func durationLabel(_ duration: TimeInterval) -> String {
         let total = max(1, Int(duration.rounded()))
         if total < 60 { return "\(total)s" }
-        let mins = total / 60
-        let secs = total % 60
+        let (mins, secs) = total.quotientAndRemainder(dividingBy: 60)
         return secs == 0 ? "\(mins)m" : "\(mins)m \(secs)s"
     }
-
     private static func headerLabel(for turn: BrowserAskTurn, now: Date = .now) -> String {
         if turn.state.isRunning {
             let elapsed = durationLabel(turn.worked(until: now))
@@ -126,7 +111,6 @@ struct OrbitAskWorkTimelineView: View, Equatable {
 
     // MARK: - Actions - Order
 
-    /// The turn's messages, thoughts and steps in the order they came.
     private static func sections(of turn: BrowserAskTurn) -> [Section] {
         var sections: [Section] = []
         func add(_ entry: Entry) {
@@ -137,24 +121,14 @@ struct OrbitAskWorkTimelineView: View, Equatable {
             }
         }
         func think(_ text: Substring, at offset: Int) {
-            // A thought starts at its title, and the paragraphs below belong to it.
-            var thoughts: [String] = []
-            for block in OrbitAskWorkSummary.thoughtBlocks(from: String(text)) {
-                if thoughts.isEmpty || block.hasPrefix("**") {
-                    thoughts.append(block)
-                } else {
-                    thoughts[thoughts.count - 1] += "\n\n" + block
-                }
+            let thoughts = OrbitAskWorkSummary.thoughtBlocks(from: String(text)).reduce(into: [String]()) {
+                if $0.isEmpty || $1.hasPrefix("**") { $0.append($1) } else { $0[$0.count - 1] += "\n\n" + $1 }
             }
-            for (index, thought) in thoughts.enumerated() {
-                add(.thought(id: "thought-\(offset)-\(index)", text: thought))
-            }
+            for (i, thought) in thoughts.enumerated() { add(.thought(id: "thought-\(offset)-\(i)", text: thought)) }
         }
-
         let reasoning = turn.reasoning
         var offset = 0
         var cursor = reasoning.startIndex
-        /// Moves on to `target`, counted in characters, and hands over what it passed.
         func advance(to target: Int) -> Substring {
             guard target > offset else { return "" }
             let next =
@@ -162,10 +136,9 @@ struct OrbitAskWorkTimelineView: View, Equatable {
             defer { (cursor, offset) = (next, target) }
             return reasoning[cursor..<next]
         }
-        // Turns saved before a step kept its place had all their thoughts first.
+        // Turns saved before steps recorded offsets placed all thoughts first.
         let hasPlaces = turn.steps.contains { $0.reasoningOffset != nil }
         if !hasPlaces { think(reasoning[...], at: 0) }
-        // The call that gave a task away goes without saying beside the task.
         let hasTasks = turn.steps.contains { $0.delegated != nil }
         for step in turn.steps {
             if hasPlaces, let end = step.reasoningOffset, end > offset {
@@ -190,119 +163,88 @@ struct OrbitAskWorkTimelineView: View, Equatable {
         if hasPlaces { think(reasoning[cursor...], at: offset) }
         return sections
     }
-
-    /// Deduplicated images read by completed non-failed steps, in first-seen order.
     private static func viewedImages(in steps: [BrowserAskStep], folder: String?) -> [OrbitAskViewedImage] {
         var order: [String] = []
         var byPath: [String: OrbitAskViewedImage] = [:]
         for step in steps {
             guard let path = step.picture(in: folder) else { continue }
             let size = step.pictureSize.map { CGSize(width: $0.width, height: $0.height) }
-            if let existing = byPath[path] {
-                byPath[path] = OrbitAskViewedImage(
-                    path: path, size: size ?? existing.size, finishedAt: step.finishedAt ?? existing.finishedAt)
-            } else {
-                order.append(path)
-                byPath[path] = OrbitAskViewedImage(path: path, size: size, finishedAt: step.finishedAt)
-            }
+            let existing = byPath[path]
+            if existing == nil { order.append(path) }
+            byPath[path] = OrbitAskViewedImage(
+                path: path, size: size ?? existing?.size, finishedAt: step.finishedAt ?? existing?.finishedAt)
         }
         return order.compactMap { byPath[$0] }
     }
 
     // MARK: - Actions - Subviews
 
-    private func headerText(now: Date) -> some View {
-        Text(verbatim: Self.headerLabel(for: turn, now: now))
-            .font(OrbitAskStepMetrics.font)
-            .foregroundStyle(OrbitAskStepMetrics.quiet)
-            .monospacedDigit()
-            .lineLimit(1)
-    }
-
-    /// The line over the work, which says how long it has taken and later opens it.
     private var header: some View {
         let isRunning = turn.state.isRunning
+        func label(_ now: Date) -> some View {
+            Text(verbatim: Self.headerLabel(for: turn, now: now)).font(OrbitAskStepMetrics.font)
+                .foregroundStyle(OrbitAskStepMetrics.quiet).monospacedDigit().lineLimit(1)
+        }
         return Button {
             toggle { places?.toggle("work", of: turn.id) }
         } label: {
             HStack(spacing: 6) {
                 if isRunning {
-                    TimelineView(.periodic(from: .now, by: 1)) { context in
-                        headerText(now: context.date)
-                    }
+                    TimelineView(.periodic(from: .now, by: 1)) { label($0.date) }
                 } else {
-                    headerText(now: .now)
+                    label(.now)
+                    OrbitAskChevron(isOpen: isExpanded).transition(.opacity)
                 }
-                if !isRunning { OrbitAskChevron(isOpen: isExpanded).transition(.opacity) }
                 Spacer(minLength: 8)
             }
-            .frame(minHeight: OrbitAskStepMetrics.rowHeight)
-            .padding(.vertical, 6)
-            .contentShape(Rectangle())
+            .frame(minHeight: OrbitAskStepMetrics.rowHeight).padding(.vertical, 6).contentShape(Rectangle())
         }
-        .buttonStyle(.plain)
-        .allowsHitTesting(!isRunning)
+        .buttonStyle(.plain).allowsHitTesting(!isRunning)
         .accessibilityValue(isRunning ? Text(verbatim: "") : Text(isExpanded ? "Expanded" : "Collapsed"))
     }
-
     private var content: some View {
         let isRunning = turn.state.isRunning
-        let sections = isRunning || isExpanded ? Self.sections(of: turn) : []
+        let showBody = isRunning || isExpanded
+        let sections = showBody ? Self.sections(of: turn) : []
         let tasks = turn.steps.filter { $0.delegated != nil }
-        var collapsedImages =
-            isRunning || isExpanded ? [] : Self.viewedImages(in: turn.steps, folder: actions.folder)
-        if !collapsedImages.isEmpty {
-            let shownInReply = Set(OrbitAskMarkdown.files(in: turn.reply))
-            collapsedImages.removeAll { shownInReply.contains($0.path) }
-        }
+        let shownInReply = showBody ? Set<String>() : Set(OrbitAskMarkdown.files(in: turn.reply))
+        let collapsedImages =
+            showBody
+            ? []
+            : Self.viewedImages(in: turn.steps, folder: actions.folder).filter { !shownInReply.contains($0.path) }
         return VStack(alignment: .leading, spacing: 0) {
             header
-            if isRunning || isExpanded {
+            if showBody {
                 VStack(alignment: .leading, spacing: 8) {
                     ForEach(sections) { section in
-                        // A turn that only thought and acted has nothing else to open.
                         view(
                             of: section, isLatest: isRunning && (section.id == sections.last?.id || section.isActive),
                             isAlone: !isRunning && sections.count { !$0.isChats } == 1
-                        )
-                        .transition(.opacity)
+                        ).transition(.opacity)
                     }
                     if showsThinkingIndicator {
                         OrbitActivityShimmer(reduceMotion: reduceMotion) {
                             Text("Thinking").font(OrbitAskStepMetrics.font).lineLimit(1)
                         }
-                        .frame(minHeight: OrbitAskStepMetrics.rowHeight, alignment: .leading)
-                        .transition(.opacity)
+                        .frame(minHeight: OrbitAskStepMetrics.rowHeight, alignment: .leading).transition(.opacity)
                     }
                 }
-                .padding(.bottom, isRunning ? 0 : 10)
-                .transition(.opacity)
+                .padding(.bottom, isRunning ? 0 : 10).transition(.opacity)
             } else if !collapsedImages.isEmpty || !tasks.isEmpty {
                 VStack(alignment: .leading, spacing: 8) {
-                    if !collapsedImages.isEmpty {
-                        OrbitAskViewedImagesView(images: collapsedImages)
-                    }
-                    if !tasks.isEmpty {
-                        // They can go on after the turn, and nothing else leads to their chats.
-                        rows(of: tasks)
-                    }
+                    if !collapsedImages.isEmpty { OrbitAskViewedImagesView(images: collapsedImages) }
+                    if !tasks.isEmpty { rows(of: tasks) }
                 }
-                .padding(.bottom, 10)
-                .transition(.opacity)
+                .padding(.bottom, 10).transition(.opacity)
             }
             if !isRunning { Divider().transition(.opacity) }
         }
-        // The highlight of a chat's row reaches a little past the words.
-        .padding(.horizontal, OrbitAskChatRow.margin)
-        .clipped()
-        .padding(.horizontal, -OrbitAskChatRow.margin)
+        .padding(.horizontal, OrbitAskChatRow.margin).clipped().padding(.horizontal, -OrbitAskChatRow.margin)
     }
-
     @ViewBuilder
     private func view(of section: Section, isLatest: Bool, isAlone: Bool) -> some View {
         switch section {
-        case .message(_, let text):
-            OrbitAskMarkdownView(text: text, fontSize: bodyFontSize).padding(.vertical, 4)
+        case .message(_, let text): OrbitAskMarkdownView(text: text, fontSize: bodyFontSize).padding(.vertical, 4)
         case .work(let entries):
             if isAlone || entries.count == 1 {
                 let images = Self.viewedImages(in: entries.compactMap(\.step), folder: actions.folder)
@@ -310,9 +252,7 @@ struct OrbitAskWorkTimelineView: View, Equatable {
                     entries.count == 1 && entries[0].step.map { places?.isOpen($0.id, of: turn.id) == true } == true
                 VStack(alignment: .leading, spacing: OrbitAskStepMetrics.rowSpacing) {
                     rows(of: entries)
-                    if !images.isEmpty, !hidesSingleOpen {
-                        OrbitAskViewedImagesView(images: images)
-                    }
+                    if !images.isEmpty, !hidesSingleOpen { OrbitAskViewedImagesView(images: images) }
                 }
             } else {
                 group(section.id, entries, isLatest: isLatest)
@@ -320,46 +260,35 @@ struct OrbitAskWorkTimelineView: View, Equatable {
         case .chats(let steps): rows(of: steps)
         }
     }
-
-    /// Several things told as one, such as "Ran 2 commands". The latest group of a turn that works shows below its line
-    /// what the agent thinks and does right now.
     private func group(_ id: String, _ entries: [Entry], isLatest: Bool) -> some View {
         let isOpen = places?.isOpen(id, of: turn.id) == true
         let steps = entries.compactMap(\.step)
         let active = steps.filter(\.isActive)
-        let told = isLatest ? steps.filter { !$0.isActive } : steps
-        let summary = OrbitAskWorkSummary.describe(steps: told)
+        let summary = OrbitAskWorkSummary.describe(steps: isLatest ? steps.filter { !$0.isActive } : steps)
         let images = Self.viewedImages(in: steps, folder: actions.folder)
         return VStack(alignment: .leading, spacing: OrbitAskStepMetrics.rowSpacing) {
             if summary != nil || !isLatest {
                 OrbitAskStepRow(
                     symbol: summary?.symbol ?? "brain", label: summary?.text ?? String(localized: "Thought"),
                     lines: summary?.lines, time: steps.first?.startedAt, isOpen: isOpen
-                ) {
-                    toggle { places?.toggle(id, of: turn.id) }
-                }
+                ) { toggle { places?.toggle(id, of: turn.id) } }
             }
             if isOpen {
                 VStack(alignment: .leading, spacing: OrbitAskStepMetrics.rowSpacing) { rows(of: entries) }
-                    .padding(.leading, OrbitAskStepMetrics.indent)
-                    .environment(\.orbitAskStepsAreNarrow, isNarrow)
+                    .padding(.leading, OrbitAskStepMetrics.indent).environment(\.orbitAskStepsAreNarrow, isNarrow)
                     .transition(.opacity)
             } else if isLatest {
                 if case .thought(_, let text)? = entries.last { rows(of: [.thought(id: "latest", text: text)]) }
                 ForEach(active) { OrbitAskStepView(step: $0, turn: turn, actions: actions, toggle: toggle) }
             }
-            if !images.isEmpty {
-                OrbitAskViewedImagesView(images: images)
-            }
+            if !images.isEmpty { OrbitAskViewedImagesView(images: images) }
         }
     }
-
     private func rows(of chats: [BrowserAskStep]) -> some View {
         VStack(alignment: .leading, spacing: 0) {
             ForEach(chats) { OrbitAskStepView(step: $0, turn: turn, actions: actions, toggle: toggle) }
         }
     }
-
     private func rows(of entries: [Entry]) -> some View {
         ForEach(entries) { entry in
             switch entry {
@@ -371,12 +300,11 @@ struct OrbitAskWorkTimelineView: View, Equatable {
 
     // MARK: - Actions
 
-    /// Opens what `quote` is in. Its step or thought opens itself.
     private func open(to quote: ChatQuote) {
         for section in Self.sections(of: turn) {
             guard case .work(let entries) = section else { continue }
-            let isIn = entries.contains { entry in
-                switch entry {
+            let isIn = entries.contains {
+                switch $0 {
                 case .step(let step): quote.place == .step(step.id)
                 case .thought(_, let text): quote.place == .work && OrbitAskThoughtView.has(quote, in: text)
                 }
@@ -385,8 +313,6 @@ struct OrbitAskWorkTimelineView: View, Equatable {
         }
         if quote.place != .prompt, quote.place != .reply { places?.setOpen("work", of: turn.id) }
     }
-
-    /// Opens or closes something in place: what the person pressed stays under the pointer.
     private func toggle(_ change: () -> Void) {
         holdPlace()
         withAnimation(reduceMotion ? nil : Self.motion, change)
