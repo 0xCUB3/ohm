@@ -414,9 +414,13 @@ final class AskTakeoverController {
         let (takeoverID, hostID) = (activeTakeoverID, activeHostDeviceID)
         teardownLocalState()
         guard let takeoverID, let hostID else { return false }
-        return
-            (try? await bridge.stopTakeover(
-                TakeoverStopRequest(takeoverID: takeoverID, personDone: personDone), on: hostID)) == true
+        do {
+            try await bridge.stopTakeover(
+                TakeoverStopRequest(takeoverID: takeoverID, personDone: personDone), on: hostID)
+            return true
+        } catch {
+            return false
+        }
     }
 
     // MARK: - Mutators
