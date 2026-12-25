@@ -10,7 +10,7 @@ internal sealed record InstalledImportLocation(Environment.SpecialFolder Root, s
 #endregion
 
 /// The folders this host lets setup look for. No folder is examined until setup asks.
-internal sealed class InstalledImportFolders(string? local, string? roaming, string? isolationBoundary = null) {
+internal sealed class InstalledImportFolders(string? local, string? roaming, string? isolationBoundary = null, string? home = null) {
     #region Actions - Composition
 
     /// An isolated native process can only import from fixtures under its Ohm storage directory.
@@ -19,8 +19,14 @@ internal sealed class InstalledImportFolders(string? local, string? roaming, str
         if (Environment.GetEnvironmentVariable("OHM_ISOLATED_SESSION") == "1") {
             if (configuration.StorageDirectory is not { } storage) return new(null, null);
             var fixtures = Path.Combine(storage, "ImportFixtures");
-            return new(Path.Combine(fixtures, "Local"), Path.Combine(fixtures, "Roaming"), storage);
+            return configuration.Platform == DevicePlatform.Desktop
+                ? new(null, null, storage, Path.Combine(fixtures, "Home"))
+                : new(Path.Combine(fixtures, "Local"), Path.Combine(fixtures, "Roaming"), storage);
         }
+        if (OperatingSystem.IsMacOS())
+            return configuration.Platform == DevicePlatform.Desktop
+                ? new(null, null, home: Environment.GetFolderPath(Environment.SpecialFolder.UserProfile, Environment.SpecialFolderOption.DoNotVerify))
+                : new(null, null);
         if (!OperatingSystem.IsWindows()) return new(null, null);
         return new(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData, Environment.SpecialFolderOption.DoNotVerify),
             Environment.GetFolderPath(Environment.SpecialFolder.ApplicationData, Environment.SpecialFolderOption.DoNotVerify));
@@ -54,6 +60,13 @@ internal sealed class InstalledImportFolders(string? local, string? roaming, str
                 var folder = parent.Child(location.Path);
                 if (folder.Exists) yield return ($"{index}:{parent.Name}", folder, boundary);
             }
+        }
+        if (string.IsNullOrEmpty(home)) yield break;
+        var homeBoundary = isolationBoundary ?? home;
+        var homeRoot = new ImportFolder(home, homeBoundary);
+        for (int index = 0; index < browser.MacLocations.Count; index++) {
+            var folder = homeRoot.Child(browser.MacLocations[index].Path);
+            if (folder.Exists) yield return ($"mac:{index}:{homeRoot.Name}", folder, homeBoundary);
         }
     }
 
