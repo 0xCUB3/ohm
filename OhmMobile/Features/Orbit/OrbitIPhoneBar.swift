@@ -7,7 +7,6 @@ struct OrbitIPhoneBar: View {
     fileprivate static let spacing: CGFloat = 8
     fileprivate static let tuckedLabelScale: CGFloat = 0.78
     fileprivate static let tuckedMaximumWidth: CGFloat = 240
-    private static let labelInset: CGFloat = 46
     fileprivate static let nameWidth: CGFloat = 90
     fileprivate static let placeholderWidth: CGFloat = 170
 
@@ -24,6 +23,8 @@ struct OrbitIPhoneBar: View {
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @State private var width = OrbitMobileTokens.iphoneBarWidth
     @State private var labelWidths: [UUID: CGFloat] = [:]
+    @State private var leadingControlWidth: CGFloat = 0
+    @State private var trailingControlWidth: CGFloat = 0
     @GestureState private var isDragging = false
 
     private var browser: BrowserStore { model.browser }
@@ -177,10 +178,16 @@ struct OrbitIPhoneBar: View {
         ) {
             if isShown {
                 HStack(spacing: 2) {
-                    OrbitIPhonePageMenuButton(model: model, canAsk: effectiveCanAsk, height: barHeight)
+                    HStack(spacing: 0) {
+                        OrbitIPhonePageMenuButton(model: model, canAsk: effectiveCanAsk, height: barHeight)
+                    }
+                    .onGeometryChange(for: CGFloat.self, of: \.size.width) { leadingControlWidth = $0 }
                     Spacer(minLength: 0)
-                    if effectiveCanAsk { OrbitMobileAgentBeadsPill(model: model) }
-                    OrbitIPhoneReloadButton(model: model, canAsk: effectiveCanAsk && !isOnTop, height: barHeight)
+                    HStack(spacing: 2) {
+                        if effectiveCanAsk { OrbitMobileAgentBeadsPill(model: model) }
+                        OrbitIPhoneReloadButton(model: model, canAsk: effectiveCanAsk && !isOnTop, height: barHeight)
+                    }
+                    .onGeometryChange(for: CGFloat.self, of: \.size.width) { trailingControlWidth = $0 }
                 }
                 .padding(.horizontal, 2)
             }
@@ -218,7 +225,15 @@ struct OrbitIPhoneBar: View {
 
     private func slotLabel(_ slot: OrbitMobilePageDrag.Slot, baseWidth: CGFloat, away: CGFloat) -> some View {
         let isPlaceholder = isSpaceLocked || (slot.tab.map(OrbitMobileTokens.isStartSurface) ?? true)
-        let inset = isPlaceholder ? 28 + barHeight : 24 + (2 * Self.labelInset - 24) * (1 - min(1, away * 8))
+        let activeWeight = (1 - min(1, away * 8)) * (1 - currentTuck)
+        let pillWidth = away == 0 ? fullWidth : baseWidth
+        let leadingSafe = leadingControlWidth > 1 ? leadingControlWidth + 8 : 16
+        let trailingSafe = trailingControlWidth > 1 ? trailingControlWidth + 8 : 16
+        let leadingInset = isPlaceholder ? 14 : 12 + (leadingSafe - 12) * activeWeight
+        let trailingInset = isPlaceholder ? 14 + barHeight : 12 + (trailingSafe - 12) * activeWeight
+        let availableWidth = max(40, pillWidth - leadingInset - trailingInset)
+        let horizontalOffset =
+            isPlaceholder && !isSpaceLocked ? -barHeight / 2 : (leadingInset - trailingInset) / 2
         return OrbitIPhoneAddressLabel(
             model: model, tab: slot.tab, isShown: slot.side == 0, isPlaceholder: isPlaceholder
         )
@@ -226,10 +241,10 @@ struct OrbitIPhoneBar: View {
             if away == 0 { labelWidths[slot.id] = newWidth }
         }
         .frame(
-            width: max(40, (away == 0 ? fullWidth : baseWidth) - inset),
+            width: availableWidth,
             alignment: isPlaceholder && !isSpaceLocked ? .leading : .center
         )
-        .offset(x: isPlaceholder && !isSpaceLocked ? -barHeight / 2 : 0)
+        .offset(x: horizontalOffset)
     }
 
     // MARK: - Actions - Gestures
@@ -661,7 +676,7 @@ private struct OrbitIPhoneReloadButton: View {
                 button(
                     page.live.isLoading ? "Stop" : "Reload",
                     symbol: page.live.isLoading ? "xmark" : "arrow.clockwise", action: page.reloadOrStop)
-            } else if canAsk {
+            } else if canAsk, model.browser.shownTab?.nativeView != .ask {
                 button("Ask Ohm", symbol: "sparkles") {
                     hapticCount += 1
                     model.startAsking()

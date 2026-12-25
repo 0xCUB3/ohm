@@ -209,7 +209,9 @@ struct OrbitMobileAddressView: View {
                         .transition(OhmMotion.inPlaceTransition)
                     }
                     OrbitMobileAskTabs(model: model).padding(.horizontal, 8)
-                    if !model.pairedMacs.isEmpty || model.canAskLocally { OrbitMobilePromptOptions(model: model) }
+                    if !model.pairedMacs.isEmpty || model.canAskLocally {
+                        OrbitMobilePromptOptions(model: model, edgeInset: 8)
+                    }
                 }
                 .opacity(isOpen ? 1 : 0)
                 .transition(.opacity.combined(with: .move(edge: .bottom)))

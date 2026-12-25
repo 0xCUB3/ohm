@@ -95,7 +95,7 @@ struct OrbitMobileAskView: View {
             } else if horizontalSizeClass == .regular {
                 card
             } else {
-                OrbitMobilePromptOptions(model: model)
+                OrbitMobilePromptOptions(model: model, edgeInset: 16)
                 HStack(alignment: .bottom, spacing: 8) {
                     OrbitMobilePromptField(model: model, followsPresentation: false)
                         .padding(.vertical, 13)

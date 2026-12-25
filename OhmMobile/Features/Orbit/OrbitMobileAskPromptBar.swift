@@ -234,7 +234,10 @@ struct OrbitMobilePromptOptions: View {
     let model: MobileBrowserRootModel
     /// Whether they lie in the prompt's own card, which is their ground.
     var isInCard = false
+    /// Horizontal outer margin to bleed through so pills scroll cleanly edge-to-edge on compact screens.
+    var edgeInset: CGFloat = 0
 
+    @Environment(\.horizontalSizeClass) private var horizontalSizeClass
     @Environment(\.scenePhase) private var scenePhase
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @AppStorage(OptionOrder.storageKey) private var optionOrder = OptionOrder.standard
@@ -295,7 +298,10 @@ struct OrbitMobilePromptOptions: View {
                 .buttonStyle(OrbitMobilePromptOptionStyle(isPlain: isInCard))
                 .menuStyle(.button)
             }
-            .scrollClipDisabled(true)
+            .contentMargins(.horizontal, edgeInset, for: .scrollContent)
+            .contentMargins(.vertical, 2, for: .scrollContent)
+            .padding(.horizontal, -edgeInset)
+            .padding(.vertical, -2)
             .sensoryFeedback(.selection, trigger: optionOrder.kinds) { old, new in old != new }
             .onDrop(
                 of: [.utf8PlainText],
@@ -394,10 +400,19 @@ struct OrbitMobilePromptOptions: View {
         let hostName = mac?.name ?? localHost?.name ?? String(localized: "This Device")
         let hostSymbol = mac?.isReachable == false ? "wifi.slash" : mac?.symbol ?? localHost?.symbol ?? "iphone"
         let hasPath = folder.path != nil
+        let isCompact = horizontalSizeClass != .regular
         return Label {
             HStack(spacing: 6) {
-                if hasPath { Text(verbatim: ask.name(of: folder)) }
+                if hasPath {
+                    Text(verbatim: ask.name(of: folder))
+                        .lineLimit(1)
+                        .truncationMode(.tail)
+                        .frame(maxWidth: isCompact ? 110 : nil, alignment: .leading)
+                }
                 Text(verbatim: hostName)
+                    .lineLimit(1)
+                    .truncationMode(.tail)
+                    .frame(maxWidth: isCompact && hasPath ? 110 : nil, alignment: .leading)
                     .foregroundStyle(hasPath ? .secondary : .primary)
             }
         } icon: {
