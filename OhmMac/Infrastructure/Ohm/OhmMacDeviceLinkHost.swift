@@ -87,8 +87,8 @@ final class OhmMacDeviceLinkHost: BrowserDeviceLinkHosting {
         accessApprovals.dismissAll()
         pendingAccessRequests.removeAll()
         await takeover.stopAll(reason: .hostStopped)
-        stopEventBroadcaster()
-        stopChatsAnnouncer()
+        stopStream(&eventContinuation, &eventBroadcastTask)
+        stopStream(&chatsContinuation, &chatsTask)
         await server?.stopHosting()
     }
 
@@ -113,7 +113,7 @@ final class OhmMacDeviceLinkHost: BrowserDeviceLinkHosting {
     }
 
     private func startEventBroadcaster(for server: DeviceLinkHostServer) {
-        stopEventBroadcaster()
+        stopStream(&eventContinuation, &eventBroadcastTask)
         let (stream, continuation) = AsyncStream<(threadID: UUID, event: LinkStreamEvent)>.makeStream(
             bufferingPolicy: .bufferingNewest(256))
         eventContinuation = continuation
@@ -140,7 +140,7 @@ final class OhmMacDeviceLinkHost: BrowserDeviceLinkHosting {
 
     /// Tells connected devices whenever what they would list changed, coalescing bursts.
     private func announceChats(on server: DeviceLinkHostServer) {
-        stopChatsAnnouncer()
+        stopStream(&chatsContinuation, &chatsTask)
         let (changes, continuation) = AsyncStream<Void>.makeStream(bufferingPolicy: .bufferingNewest(1))
         chatsContinuation = continuation
         if !connected.isEmpty { continuation.yield() }
@@ -153,12 +153,12 @@ final class OhmMacDeviceLinkHost: BrowserDeviceLinkHosting {
                     told = nil
                     continue
                 }
-                let chats = withObservationTracking {
+                let normalized = withObservationTracking {
                     self.chats()
                 } onChange: {
                     continuation.yield()
                 }
-                let normalized = chats.normalizedForChangeBroadcast()
+                .normalizedForChangeBroadcast()
                 guard normalized != told else { continue }
                 told = normalized
                 await server.broadcastChatsChanged()
@@ -166,18 +166,11 @@ final class OhmMacDeviceLinkHost: BrowserDeviceLinkHosting {
         }
     }
 
-    private func stopEventBroadcaster() {
-        eventContinuation?.finish()
-        eventContinuation = nil
-        eventBroadcastTask?.cancel()
-        eventBroadcastTask = nil
-    }
-
-    private func stopChatsAnnouncer() {
-        chatsContinuation?.finish()
-        chatsContinuation = nil
-        chatsTask?.cancel()
-        chatsTask = nil
+    private func stopStream<T>(_ continuation: inout AsyncStream<T>.Continuation?, _ task: inout Task<Void, Never>?) {
+        continuation?.finish()
+        continuation = nil
+        task?.cancel()
+        task = nil
     }
 
     private func makeServer() async -> DeviceLinkHostServer {
@@ -222,12 +215,10 @@ final class OhmMacDeviceLinkHost: BrowserDeviceLinkHosting {
                 onSendChatMessage: { [weak self] req, _ in await self?.send(req) },
                 onStopChatSession: { [weak self] id, turnID, _ in await self?.stop(id, turnID: turnID) ?? false },
                 onRevokeLease: { [weak self] id, _ in
-                    guard let (ask, _) = await self?.shareableThread(id) else { return false }
-                    return await ask.revokeLeaseFromRemote(id)
+                    await self?.shareableThread(id)?.ask.revokeLeaseFromRemote(id) ?? false
                 },
                 onRestoreLease: { [weak self] id, _ in
-                    guard let (ask, _) = await self?.shareableThread(id) else { return false }
-                    return await ask.restoreLeaseFromRemote(id)
+                    await self?.shareableThread(id)?.ask.restoreLeaseFromRemote(id) ?? false
                 },
                 onChangeChat: { [weak self] id, change in
                     guard let (ask, _) = await self?.shareableThread(id) else { return false }
@@ -279,9 +270,9 @@ final class OhmMacDeviceLinkHost: BrowserDeviceLinkHosting {
     ) async -> RemoteProviderSettingsSnapshot? {
         let localOnlyFields = patch.localOnlyRemoteFields
         guard localOnlyFields.isEmpty else {
-            let fields = localOnlyFields.joined(separator: ", ")
             Self.logger.warning(
-                "Rejected remote provider settings patch with host-local fields: \(fields, privacy: .public)")
+                "Rejected remote provider settings patch with host-local fields: \(localOnlyFields.joined(separator: ", "), privacy: .public)"
+            )
             return nil
         }
         guard applyPermissions(in: patch) else { return nil }
@@ -321,23 +312,33 @@ final class OhmMacDeviceLinkHost: BrowserDeviceLinkHosting {
 
     // MARK: - Actions - Tabs
 
+    private static func forEachShareableSpace(
+        in core: OhmKernel, spaceAccess: BrowserSpaceAccessController, _ body: (SpaceModel) -> Void
+    ) {
+        for ws in core.state.workspaces.values where ws.kind.keepsAppPreferences && !ws.kind.isPrivate {
+            for space in ws.spaces.models where !spaceAccess.isLocked(space) { body(space) }
+        }
+    }
+
+    private static func webLink(for tab: TabStateModel, in core: OhmKernel) -> URL? {
+        guard let url = tab.url.flatMap(URL.init(string:)), url.webScheme != nil else { return nil }
+        return core.linkToCopy(url, title: tab.displayTitle).url
+    }
+
     static func shareableTabs(
         in browser: BrowserStore, spaceAccess: BrowserSpaceAccessController
     ) -> [OhmCore.ShareableTab] {
         let shown = browser.shownSpace.flatMap { browser.selectedTabID(in: $0.id) }
         var tabs: [OhmCore.ShareableTab] = []
-        for ws in browser.core.state.workspaces.values where ws.kind.keepsAppPreferences && !ws.kind.isPrivate {
-            for space in ws.spaces.models where !spaceAccess.isLocked(space) {
-                for tab in space.tabs.models where tab.nativeView == nil && tab.placement.isPersons {
-                    guard let address = tab.url, let rawURL = URL(string: address), rawURL.webScheme != nil,
-                        let copiedURL = browser.core.linkToCopy(rawURL, title: tab.displayTitle).url,
-                        let item = OhmCore.ShareableTab.validated(
-                            id: tab.id, spaceName: space.settings.name, title: tab.displayTitle,
-                            urlString: copiedURL.absoluteString, isPrivateSpace: false,
-                            isActive: tab.id == shown, lastActiveAt: tab.lastActivatedAt)
-                    else { continue }
-                    tabs.append(item)
-                }
+        forEachShareableSpace(in: browser.core, spaceAccess: spaceAccess) { space in
+            for tab in space.tabs.models where tab.nativeView == nil && tab.placement.isPersons {
+                guard let copiedURL = webLink(for: tab, in: browser.core),
+                    let item = OhmCore.ShareableTab.validated(
+                        id: tab.id, spaceName: space.settings.name, title: tab.displayTitle,
+                        urlString: copiedURL.absoluteString, isPrivateSpace: false,
+                        isActive: tab.id == shown, lastActiveAt: tab.lastActivatedAt)
+                else { continue }
+                tabs.append(item)
             }
         }
         return tabs
@@ -467,10 +468,9 @@ final class OhmMacDeviceLinkHost: BrowserDeviceLinkHosting {
     }
 
     private func chats() -> RemoteChatList {
-        let core = application.browser.core
         var spaceIDs: [UUID] = []
-        for ws in core.state.workspaces.values where ws.kind.keepsAppPreferences && !ws.kind.isPrivate {
-            for space in ws.spaces.models where !application.spaceAccess.isLocked(space) { spaceIDs.append(space.id) }
+        Self.forEachShareableSpace(in: application.browser.core, spaceAccess: application.spaceAccess) {
+            spaceIDs.append($0.id)
         }
         let store = ask()
         var folderPaths = Set<String>()
@@ -559,16 +559,20 @@ final class OhmMacDeviceLinkHost: BrowserDeviceLinkHosting {
 
     private func detail(_ id: UUID) -> RemoteChatSessionDetail? { shareableThread(id).map { detail($0.thread) } }
 
+    private func hasPendingSecret(_ thread: BrowserAskThread, in ask: AskSessionStore?) -> Bool {
+        thread.hasPendingSecretPrompt || ask?.pendingSecretPrompts[thread.id] != nil
+    }
+
     func send(_ request: RemoteChatSendRequest) -> RemoteChatSessionDetail? {
         let core = application.browser.core
-        if let spaceID = request.spaceID {
-            guard Self.isShareableSpace(spaceID, in: core, spaceAccess: application.spaceAccess) else {
-                return refusal(of: request)
-            }
+        if let spaceID = request.spaceID,
+            !Self.isShareableSpace(spaceID, in: core, spaceAccess: application.spaceAccess)
+        {
+            return refusal(of: request)
         }
         if let existingID = request.sessionID, let existing = ask()?.thread(existingID) {
             guard isShareableThread(existing) else { return nil }
-            if existing.hasPendingSecretPrompt || ask()?.pendingSecretPrompts[existingID] != nil {
+            if hasPendingSecret(existing, in: ask()) {
                 Self.logger.warning(
                     "Rejected remote send for chat \(existingID.uuidString, privacy: .public) while waiting for a private secret"
                 )
@@ -588,15 +592,16 @@ final class OhmMacDeviceLinkHost: BrowserDeviceLinkHosting {
             page = page ?? BrowserAskPageContext(link: nil, title: "")
             page?.quotes = quotes
         }
-        let out = Set(request.takenOutPages ?? [])
-        let open = out.isEmpty && page == nil ? [] : Self.openPages(in: core)
+        let out = request.takenOutPages.flatMap { $0.isEmpty ? nil : Set($0) }
         var takenOutTabs = Set<UUID>()
         var putBackTabs = Set<UUID>()
-        for entry in open {
-            if !out.isEmpty, out.contains(BrowserAskPageContext.fingerprint(of: entry.address)) {
-                takenOutTabs.insert(entry.id)
+        if out != nil || page != nil {
+            for entry in Self.openPages(in: core) {
+                if let out, out.contains(BrowserAskPageContext.fingerprint(of: entry.address)) {
+                    takenOutTabs.insert(entry.id)
+                }
+                if entry.address == page?.address { putBackTabs.insert(entry.id) }
             }
-            if entry.address == page?.address { putBackTabs.insert(entry.id) }
         }
         guard let attachments = Self.writeAttachments(request.attachments ?? []) else {
             Self.logger.warning("Rejected remote prompt with invalid attachment payload")
@@ -625,12 +630,12 @@ final class OhmMacDeviceLinkHost: BrowserDeviceLinkHosting {
         var createdFolders: [URL] = []
         createdFolders.reserveCapacity(incoming.count)
         for attachment in incoming {
-            let folder = fm.temporaryDirectory
-                .appending(path: "Ohm Ask Attachments/\(UUID().uuidString)", directoryHint: .isDirectory)
-            let file = folder.appending(path: attachment.sanitizedFilename)
+            let folder = fm.temporaryDirectory.appending(
+                path: "Ohm Ask Attachments/\(UUID().uuidString)", directoryHint: .isDirectory)
             do {
                 try fm.createDirectory(at: folder, withIntermediateDirectories: true)
                 createdFolders.append(folder)
+                let file = folder.appending(path: attachment.sanitizedFilename)
                 try attachment.data.write(to: file, options: .atomic)
                 written.append(BrowserAskAttachment(id: attachment.id, fileURL: file))
             } catch {
@@ -653,8 +658,8 @@ final class OhmMacDeviceLinkHost: BrowserDeviceLinkHosting {
             message
                 ?? String(
                     localized:
-                        "Your Mac can’t use this Space. Unlock it there, or sync Spaces with your Mac, then try again."
-                ))
+                        "Your Mac can’t use this Space. Unlock it there, or sync Spaces with your Mac, then try again.")
+        )
         chat.turns = [turn]
         return detail(chat, includeLiveSecretPrompts: false)
     }
@@ -664,10 +669,7 @@ final class OhmMacDeviceLinkHost: BrowserDeviceLinkHosting {
         for ws in core.state.workspaces.values where !ws.kind.isPrivate {
             for space in ws.spaces.models {
                 for tab in space.tabs.models {
-                    guard let url = tab.url.flatMap(URL.init(string:)), url.webScheme != nil,
-                        let address = core.linkToCopy(url, title: tab.displayTitle).url?.absoluteString
-                    else { continue }
-                    pages.append((tab.id, address))
+                    if let address = webLink(for: tab, in: core)?.absoluteString { pages.append((tab.id, address)) }
                 }
             }
         }
@@ -676,10 +678,9 @@ final class OhmMacDeviceLinkHost: BrowserDeviceLinkHosting {
 
     private func stop(_ id: UUID, turnID: String?) -> Bool {
         guard let (ask, thread) = shareableThread(id) else { return false }
-        guard !thread.hasPendingSecretPrompt && ask.pendingSecretPrompts[id] == nil else {
+        guard !hasPendingSecret(thread, in: ask) else {
             Self.logger.warning(
-                "Rejected remote stop for chat \(id.uuidString, privacy: .public) while waiting for a private secret"
-            )
+                "Rejected remote stop for chat \(id.uuidString, privacy: .public) while waiting for a private secret")
             return false
         }
         if let turnID {
@@ -832,14 +833,13 @@ final class OhmMacDeviceLinkHost: BrowserDeviceLinkHosting {
         }
         guard pendingAccessRequests.insert(existing.publicKeyFingerprint).inserted else {
             return deny(
-                existing.grantedScope,
-                String(localized: "The host Mac is still asking. Answer there, then try again."))
+                existing.grantedScope, String(localized: "The host Mac is still asking. Answer there, then try again."))
         }
         defer { pendingAccessRequests.remove(existing.publicKeyFingerprint) }
 
         let allowed = await ownerAllows(
-            String(localized: "Allow “\(existing.name)” to run Ask and approve actions on this Mac"),
-            for: existing.name)
+            String(localized: "Allow “\(existing.name)” to run Ask and approve actions on this Mac"), for: existing.name
+        )
         guard allowed, let current = bridge.device(fingerprint: existing.publicKeyFingerprint) else {
             return deny(
                 existing.grantedScope,
@@ -859,7 +859,6 @@ final class OhmMacDeviceLinkHost: BrowserDeviceLinkHosting {
 
     private func ownerAllows(_ summary: String, for name: String) async -> Bool {
         final class RequestToken: Sendable {}
-
         NSApp.requestUserAttention(.informationalRequest)
         let action = BrowserAgentAction(
             agentName: name, summary: summary, site: String(localized: "Linked Devices"), isUndoable: true)
@@ -878,8 +877,7 @@ final class OhmMacDeviceLinkHost: BrowserDeviceLinkHosting {
                 $0.hostDeviceID == nil && $0.hasTurns && isShareableThread($0) && $0.isRunning
             }) ?? 0)
         return DeviceHostLoad.sample(
-            activeTurns: running,
-            maxConcurrentTurns: Self.maxConcurrentTurns,
+            activeTurns: running, maxConcurrentTurns: Self.maxConcurrentTurns,
             memoryPressure: application.memoryPressure?.currentMemoryPressure() ?? .normal)
     }
 

@@ -74,16 +74,13 @@ final class BrowserPagePool:
     // MARK: - Initializers
 
     init(
-        browser: BrowserStore,
-        runtimeStore: BrowserPageRuntimeStore? = nil,
-        serverTrustOverrides: BrowserServerTrustOverrideStore? = nil,
-        workspaceKind: WorkspaceKind = .persistent,
+        browser: BrowserStore, runtimeStore: BrowserPageRuntimeStore? = nil,
+        serverTrustOverrides: BrowserServerTrustOverrideStore? = nil, workspaceKind: WorkspaceKind = .persistent,
         usesEphemeralWebsiteDataStores: Bool = BrowserLaunchEnvironment.current.usesEphemeralProfileStorage,
         pageZoomPreferences: BrowserDefaultPageZoomStore = .shared,
         permissionCenter: BrowserSitePermissionCenter = BrowserSitePermissionCenter(),
         hostedNotificationCenter: (any BrowserHostedWebNotificationCentering)? = nil,
-        mediaSessionStore: BrowserMediaSessionStore? = nil,
-        downloadCenter: BrowserDownloadCenter? = nil,
+        mediaSessionStore: BrowserMediaSessionStore? = nil, downloadCenter: BrowserDownloadCenter? = nil,
         loadHTTPAuthenticationCredential: @escaping HTTPAuthenticationCredentialLoader = { _, _ in nil },
         saveHTTPAuthenticationCredential: @escaping HTTPAuthenticationCredentialSaver = { _, _ in },
         tabStateArchive: (any BrowserTabStateArchiving)? = nil,
@@ -187,25 +184,21 @@ final class BrowserPagePool:
             source.runtimeStore.removePresentation(of: tab.id)
             return true
         }
-        guard let runtime = source.tabRuntimes[tab.id] else {
-            if let url = tab.url {
-                let history = source.host.tabState.history(for: assignment, expecting: url)
-                let state = source.host.archivedInteractionState(for: assignment, expecting: url)
-                host.tabState.prepareCopy(state, url: url, history: history, for: assignment)
-            }
-            source.host.discardArchivedTabState(matching: assignment)
-            source.runtimeStore.removePresentation(of: tab.id)
-            return true
+        if let runtime = source.tabRuntimes[tab.id] {
+            guard browser.adoptPage(runtime.page.corePage, in: space.id, as: tab.id) else { return false }
+            source.tabRuntimes.removeValue(forKey: tab.id)
+            source.residencyRevision &+= 1
+            runtime.presentationWindowID = nil
+            runtimeStore.install(runtime, for: tab.id, from: self)
+            for page in runtime.allPages { page.updateNavigationContext(tab: tab) }
+            residencyRevision &+= 1
+        } else if let url = tab.url {
+            let history = source.host.tabState.history(for: assignment, expecting: url)
+            let state = source.host.archivedInteractionState(for: assignment, expecting: url)
+            host.tabState.prepareCopy(state, url: url, history: history, for: assignment)
         }
-        guard browser.adoptPage(runtime.page.corePage, in: space.id, as: tab.id) else { return false }
-        source.tabRuntimes.removeValue(forKey: tab.id)
         source.host.discardArchivedTabState(matching: assignment)
         source.runtimeStore.removePresentation(of: tab.id)
-        source.residencyRevision &+= 1
-        runtime.presentationWindowID = nil
-        runtimeStore.install(runtime, for: tab.id, from: self)
-        for page in runtime.allPages { page.updateNavigationContext(tab: tab) }
-        residencyRevision &+= 1
         return true
     }
 
@@ -326,12 +319,11 @@ final class BrowserPagePool:
         // Ask the departing engine for PiP while its view is still attached.
         requestAutomaticPictureInPicture(forDeparturesBefore: memberIDs)
         for member in members { nativeTabs.load(tab: member, space: space, at: time) }
-        let webMembers = members.filter { $0.nativeContent == nil }
         var memberPages: [(tab: BrowserPageTab, page: BrowserPage)] = []
-        if !webMembers.isEmpty {
+        if members.contains(where: { $0.nativeContent == nil }) {
             let images = browser.core.state.favicons
-            memberPages.reserveCapacity(webMembers.count)
-            for member in webMembers {
+            memberPages.reserveCapacity(members.count)
+            for member in members where member.nativeContent == nil {
                 let pageTab = BrowserPageTab(member, images: images)
                 if let page = page(for: pageTab, space: space) { memberPages.append((tab: pageTab, page: page)) }
             }
@@ -413,9 +405,8 @@ final class BrowserPagePool:
     func reconcile(validTabIDs: Set<UUID>) {
         host.reconcile(validTabIDs: validTabIDs)
         if let activeTabID, !validTabIDs.contains(activeTabID) { self.activeTabID = nil }
-        if presentedTabIDs.contains(where: { !validTabIDs.contains($0) }) {
-            presentedTabIDs = presentedTabIDs.filter { validTabIDs.contains($0) }
-        }
+        let filtered = presentedTabIDs.filter(validTabIDs.contains)
+        if filtered.count != presentedTabIDs.count { presentedTabIDs = filtered }
     }
 
     func archiveResidentTabStates() {
@@ -438,10 +429,16 @@ final class BrowserPagePool:
     func visitedLinkStylingTabIDs(in space: SpaceModel) -> [UUID] {
         _ = residencyRevision
         var seen: Set<UUID> = []
-        return (presentedTabIDs + [activeTabID].compactMap { $0 }).filter { tabID in
-            guard seen.insert(tabID).inserted, let page = tabRuntimes[tabID]?.page else { return false }
-            return host.serves(page, tabID: tabID, spaceID: space.id, profileID: space.profileID)
+        var tabIDs: [UUID] = []
+        func appendIfServed(_ tabID: UUID) {
+            guard seen.insert(tabID).inserted, let page = tabRuntimes[tabID]?.page,
+                host.serves(page, tabID: tabID, spaceID: space.id, profileID: space.profileID)
+            else { return }
+            tabIDs.append(tabID)
         }
+        for tabID in presentedTabIDs { appendIfServed(tabID) }
+        if let activeTabID { appendIfServed(activeTabID) }
+        return tabIDs
     }
 
     func styleVisitedLinks(in space: SpaceModel) async {
@@ -481,9 +478,7 @@ final class BrowserPagePool:
             contentBlockingPolicy: browser.core.state.contentBlockingPolicy,
             balancedContentRuleLists: contentBlocking.balancedRuleLists ?? [], onUserActivity: onUserActivity,
             onDownloadOnlyNavigation: onDownloadOnlyNavigation, paletteFallbackInput: paletteFallbackInput
-        ) { [weak self] in
-            self?.makePage(space: space, presentation: presentation, opener: opener)
-        }
+        ) { [weak self] in self?.makePage(space: space, presentation: presentation, opener: opener) }
     }
 
     @discardableResult
@@ -718,8 +713,9 @@ final class BrowserPagePool:
         guard tabID != activeTabID || presentedTabIDs != self.presentedTabIDs else { return }
         DiagnosticLog.pages.notice(
             "Window \(windowID) presents \(presentedTabIDs.map(\.uuidString)), focusing \(tabID?.uuidString ?? "none")")
-        tabID.flatMap { tabRuntimes[$0]?.page }?.awaitInputSincePresented()
-        prepareFocusTransition(to: tabID.flatMap { tabRuntimes[$0]?.page }, destinationTabID: tabID)
+        let destination = tabID.flatMap { tabRuntimes[$0]?.page }
+        destination?.awaitInputSincePresented()
+        prepareFocusTransition(to: destination, destinationTabID: tabID)
         if checksDepartures { requestAutomaticPictureInPicture(forDeparturesBefore: presentedTabIDs) }
         for arrivingTabID in presentedTabIDs where !self.presentedTabIDs.contains(arrivingTabID) {
             if let page = tabRuntimes[arrivingTabID]?.page {
@@ -732,16 +728,16 @@ final class BrowserPagePool:
 
     private func requestAutomaticPictureInPicture(forDeparturesBefore arriving: [UUID]) {
         guard !presentedTabIDs.isEmpty else { return }
-        let departed = Set(presentedTabIDs).subtracting(arriving)
-        guard !departed.isEmpty else { return }
-        let departures = ([activeTabID].compactMap { $0 } + presentedTabIDs).filter { departed.contains($0) }
+        let arrivingSet = Set(arriving)
         var requested: Set<UUID> = []
-        for tabID in departures where requested.insert(tabID).inserted {
-            guard let page = tabRuntimes[tabID]?.page, let pictureInPicture = page.pictureInPicture else { continue }
+        func request(_ tabID: UUID) {
+            guard !arrivingSet.contains(tabID), requested.insert(tabID).inserted,
+                let page = tabRuntimes[tabID]?.page, let pictureInPicture = page.pictureInPicture
+            else { return }
             if page.isContentFullscreen, let shown = browser.shownSpace,
                 !host.serves(page, tabID: tabID, spaceID: shown.id, profileID: shown.profileID)
             {
-                continue
+                return
             }
             DiagnosticLog.pages.notice(
                 "Tab \(tabID) leaves window \(windowID); its video may float in Picture in Picture")
@@ -750,6 +746,8 @@ final class BrowserPagePool:
                 return allowsAutomaticPictureInPicture(page, tabID: tabID)
             }
         }
+        if let activeTabID, presentedTabIDs.contains(activeTabID) { request(activeTabID) }
+        for tabID in presentedTabIDs { request(tabID) }
     }
 
     func requestAutomaticPictureInPicture(

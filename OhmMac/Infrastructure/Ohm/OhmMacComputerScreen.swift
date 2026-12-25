@@ -99,8 +99,7 @@ struct OhmMacComputerScreen: ComputerScreen {
         let windows = OhmMacComputerWindow.onScreen()
         return Self.sightSamples.contains { x in
             Self.sightSamples.contains { y in
-                window.isInSight(
-                    at: CGPoint(x: box.minX + box.width * x, y: box.minY + box.height * y), among: windows)
+                window.isInSight(at: CGPoint(x: box.minX + box.width * x, y: box.minY + box.height * y), among: windows)
             }
         }
     }
@@ -114,8 +113,9 @@ struct OhmMacComputerScreen: ComputerScreen {
     }
     private var isBuiltOnChromium: Bool {
         let folder = app.bundleURL?.appending(path: "Contents/Frameworks").path ?? ""
-        return (try? FileManager.default.contentsOfDirectory(atPath: folder))?
-            .contains { $0.hasSuffix(" Framework.framework") } == true
+        return (try? FileManager.default.contentsOfDirectory(atPath: folder))?.contains {
+            $0.hasSuffix(" Framework.framework")
+        } == true
     }
 
     // MARK: - Initializers
@@ -127,27 +127,28 @@ struct OhmMacComputerScreen: ComputerScreen {
         root = AXUIElementCreateApplication(app.processIdentifier)
     }
 
-    func setCancellationCheck(_ check: @escaping @Sendable () -> Bool) {
-        earlier.isCancelled = check
-    }
-
-    func releaseForeground() {
-        ForegroundMutex.shared.releaseAll(owner: earlier.foregroundOwner)
-    }
+    func setCancellationCheck(_ check: @escaping @Sendable () -> Bool) { earlier.isCancelled = check }
+    func releaseForeground() { ForegroundMutex.shared.releaseAll(owner: earlier.foregroundOwner) }
 
     // MARK: - Actions - Reading
 
     func roots() -> [Element] {
-        let children = Self.elements(root, kAXChildrenAttribute)
-        let isMenuBar = children.map { Self.string($0.native, kAXRoleAttribute) == kAXMenuBarRole }
-        let elsewhere = isMenuBar.contains(false) ? nil : Self.element(root, kAXMainWindowAttribute)
+        var windows: [Element] = []
+        var menuBars: [Element] = []
+        for child in Self.elements(root, kAXChildrenAttribute) {
+            if Self.string(child.native, kAXRoleAttribute) == kAXMenuBarRole {
+                menuBars.append(child)
+            } else {
+                windows.append(child)
+            }
+        }
+        if windows.isEmpty, let main = Self.element(root, kAXMainWindowAttribute) { windows.append(main) }
         let extras = Self.element(root, kAXExtrasMenuBarAttribute).map {
             Self.elements($0.native, kAXChildrenAttribute)
         }
-        let windows = zip(children, isMenuBar).filter { !$1 }.map(\.0)
         let first = Self.element(root, kAXFocusedWindowAttribute).flatMap(windows.firstIndex) ?? 0
-        return windows.dropFirst(first).prefix(1) + windows.prefix(first) + windows.dropFirst(first + 1)
-            + [elsewhere].compactMap(\.self) + zip(children, isMenuBar).filter { $1 }.map(\.0) + (extras ?? [])
+        let ordered = windows.dropFirst(first).prefix(1) + windows.prefix(first) + windows.dropFirst(first + 1)
+        return ordered + menuBars + (extras ?? [])
     }
 
     func window(filling bounds: CGRect, title: String?) -> Element? {
@@ -184,10 +185,11 @@ struct OhmMacComputerScreen: ComputerScreen {
     private func keepRowsInView(_ reading: inout ComputerReading<Element>, of element: Element, _ attribute: String) {
         let visible = Self.elements(element.native, attribute)
         guard !visible.isEmpty else { return }
-        let rows = Set(Self.elements(element.native, kAXRowsAttribute))
-        let columns = Set(Self.elements(element.native, kAXColumnsAttribute))
-        reading.children = reading.children.filter { !rows.contains($0) && !columns.contains($0) } + visible
-        reading.hiddenRows = max(0, rows.count - visible.count)
+        var excluded = Set(Self.elements(element.native, kAXRowsAttribute))
+        let rowCount = excluded.count
+        excluded.formUnion(Self.elements(element.native, kAXColumnsAttribute))
+        reading.children = reading.children.filter { !excluded.contains($0) } + visible
+        reading.hiddenRows = max(0, rowCount - visible.count)
     }
 
     func value(of element: Element) -> String? {
@@ -255,22 +257,24 @@ struct OhmMacComputerScreen: ComputerScreen {
     }
 
     func scroll(_ element: Element, _ direction: ComputerDirection) -> Bool {
-        let bar = Self.element(
-            element.native,
-            direction == .left || direction == .right ? kAXHorizontalScrollBarAttribute : kAXVerticalScrollBarAttribute)
+        let axis =
+            direction == .left || direction == .right ? kAXHorizontalScrollBarAttribute : kAXVerticalScrollBarAttribute
+        let bar = Self.element(element.native, axis)
         let before = bar.flatMap { Self.double($0.native, kAXValueAttribute) }
         func moved() -> Bool { bar.flatMap { Self.double($0.native, kAXValueAttribute) } != before }
+        let didAct: Bool
         if let action = Self.pageActions[direction] {
-            if AXUIElementPerformAction(element.native, action as CFString) == .success {
-                if before == nil || wait(attempts: 15, until: moved) { return true }
+            if AXUIElementPerformAction(element.native, action as CFString) == .success,
+                before == nil || wait(attempts: 15, until: moved)
+            {
+                return true
             }
-            guard postScroll(direction, on: element) else { return false }
-            return before == nil || wait(attempts: 15, until: moved)
+            didAct = postScroll(direction, on: element)
+        } else {
+            didAct =
+                bar.map { Self.set($0.native, kAXValueAttribute, (direction == .top ? 0 : 1) as NSNumber) } ?? false
         }
-        guard let bar, Self.set(bar.native, kAXValueAttribute, (direction == .top ? 0 : 1) as NSNumber) else {
-            return false
-        }
-        return before == nil || wait(attempts: 15, until: moved)
+        return didAct && (before == nil || wait(attempts: 15, until: moved))
     }
 
     private func postScroll(_ direction: ComputerDirection, on element: Element) -> Bool {
@@ -479,10 +483,11 @@ struct OhmMacComputerScreen: ComputerScreen {
 
     func post(_ click: ComputerClick, at point: CGPoint, on element: Element?) throws -> Bool {
         try Task.checkCancellation()
-        let windows =
-            element.flatMap(Self.window(of:)).map { [listed($0)] }
-            ?? OhmMacComputerWindow.onScreen().filter { $0.pid == app.processIdentifier } + [workingWindow]
-        guard let window = windows.compactMap(\.self).first(where: { $0.bounds.contains(point) }) else { return false }
+        guard
+            let window = element.flatMap(Self.window(of:)).flatMap(listed).flatMap({
+                $0.bounds.contains(point) ? $0 : nil
+            }) ?? targetWindow(where: { $0.bounds.contains(point) })
+        else { return false }
         post(click, at: CGPoint(x: point.x - window.bounds.minX, y: point.y - window.bounds.minY), in: window)
         return true
     }
@@ -496,39 +501,46 @@ struct OhmMacComputerScreen: ComputerScreen {
         return hypot(current.x - lastPosted.x, current.y - lastPosted.y) <= 8
     }
 
+    private func targetWindow(where matches: (OhmMacComputerWindow) -> Bool) -> OhmMacComputerWindow? {
+        if let hit = OhmMacComputerWindow.onScreen().first(where: { $0.pid == app.processIdentifier && matches($0) }) {
+            return hit
+        }
+        return workingWindow.flatMap { matches($0) ? $0 : nil }
+    }
+
+    private func mouseEvent(
+        _ type: NSEvent.EventType, at place: CGPoint, in window: OhmMacComputerWindow,
+        flags: NSEvent.ModifierFlags, count: Int = 1, pressure: Float
+    ) -> CGEvent? {
+        NSEvent.mouseEvent(
+            with: type, location: Self.windowLocalLocation(for: place, windowHeight: window.bounds.height),
+            modifierFlags: flags, timestamp: ProcessInfo.processInfo.systemUptime, windowNumber: Int(window.id),
+            context: nil, eventNumber: earlier.takeEventNumber(), clickCount: count, pressure: pressure)?.cgEvent
+    }
+
     private func post(_ click: ComputerClick, at place: CGPoint, in window: OhmMacComputerWindow) {
-        let location = Self.windowLocalLocation(for: place, windowHeight: window.bounds.height)
+        let flags = NSEvent.ModifierFlags(rawValue: UInt(click.flags))
         let types: [NSEvent.EventType] =
             click.isRight ? [.rightMouseDown, .rightMouseUp] : [.leftMouseDown, .leftMouseUp]
         for count in 1...click.count {
             for type in types {
-                NSEvent.mouseEvent(
-                    with: type, location: location, modifierFlags: .init(rawValue: UInt(click.flags)),
-                    timestamp: ProcessInfo.processInfo.systemUptime, windowNumber: Int(window.id), context: nil,
-                    eventNumber: earlier.takeEventNumber(), clickCount: count,
-                    pressure: type == .leftMouseDown
-                        || type == .rightMouseDown ? 1 : 0)?.cgEvent?.postToPid(app.processIdentifier)
+                let pressure: Float = type == .leftMouseDown || type == .rightMouseDown ? 1 : 0
+                mouseEvent(type, at: place, in: window, flags: flags, count: count, pressure: pressure)?
+                    .postToPid(app.processIdentifier)
                 pause(0.02)
             }
         }
     }
 
     private func postDrag(from start: CGPoint, to end: CGPoint, flags: UInt64) throws -> Bool {
-        let windows = OhmMacComputerWindow.onScreen().filter { $0.pid == app.processIdentifier } + [workingWindow]
-        guard
-            let window = windows.compactMap(\.self).first(where: {
-                $0.bounds.contains(start) && $0.bounds.contains(end)
-            })
-        else { return false }
+        guard let window = targetWindow(where: { $0.bounds.contains(start) && $0.bounds.contains(end) }) else {
+            return false
+        }
         let modifiers = NSEvent.ModifierFlags(rawValue: UInt(flags))
         func makeEvent(_ type: NSEvent.EventType, at screenPoint: CGPoint, pressure: Float) -> CGEvent? {
-            let local = Self.windowLocalLocation(
-                for: CGPoint(x: screenPoint.x - window.bounds.minX, y: screenPoint.y - window.bounds.minY),
-                windowHeight: window.bounds.height)
-            return NSEvent.mouseEvent(
-                with: type, location: local, modifierFlags: modifiers,
-                timestamp: ProcessInfo.processInfo.systemUptime, windowNumber: Int(window.id), context: nil,
-                eventNumber: earlier.takeEventNumber(), clickCount: 1, pressure: pressure)?.cgEvent
+            mouseEvent(
+                type, at: CGPoint(x: screenPoint.x - window.bounds.minX, y: screenPoint.y - window.bounds.minY),
+                in: window, flags: modifiers, pressure: pressure)
         }
         guard let down = makeEvent(.leftMouseDown, at: start, pressure: 1),
             let up = makeEvent(.leftMouseUp, at: end, pressure: 0)
@@ -560,31 +572,30 @@ struct OhmMacComputerScreen: ComputerScreen {
     func bringForward(for element: Element?) throws {
         try ForegroundMutex.shared.acquireSync(owner: earlier.foregroundOwner, isCancelled: earlier.isCancelled)
         earlier.windows = windowCount
-        if !isInFront {
-            do {
+        do {
+            if !isInFront {
                 try waitForPause()
-            } catch {
-                ForegroundMutex.shared.release(owner: earlier.foregroundOwner)
-                throw error
+                earlier.app = Self.frontApp
             }
-            earlier.app = Self.frontApp
-        }
-        if let element, let window = Self.window(of: element) {
-            AXUIElementPerformAction(window.native, kAXRaiseAction as CFString)
-        }
-        guard isInFront || activate(app) else {
+            if let element, let window = Self.window(of: element) {
+                AXUIElementPerformAction(window.native, kAXRaiseAction as CFString)
+            }
+            guard isInFront || activate(app) else {
+                throw BrowserBridgeError.scriptError(
+                    "\(name) did not come to the front, so nothing was done. Ask the user to.")
+            }
+        } catch {
             ForegroundMutex.shared.release(owner: earlier.foregroundOwner)
-            throw BrowserBridgeError.scriptError(
-                "\(name) did not come to the front, so nothing was done. Ask the user to.")
+            throw error
         }
     }
 
     private func waitForPause() throws {
         for _ in 0..<100 {
-            let quiet =
-                Self.activityEvents.map {
-                    CGEventSource.secondsSinceLastEventType(.hidSystemState, eventType: $0)
-                }.min() ?? 1
+            var quiet = Double.greatestFiniteMagnitude
+            for event in Self.activityEvents {
+                quiet = min(quiet, CGEventSource.secondsSinceLastEventType(.hidSystemState, eventType: event))
+            }
             if quiet > Self.personPause { return }
             if earlier.isCancelled() { throw CancellationError() }
             try Task.checkCancellation()
@@ -878,10 +889,13 @@ struct OhmMacComputerWindow: Equatable {
         all(of: pid).filter { $0.isOnScreen || $0.title?.isEmpty == false }
     }
     static func all(of pid: pid_t) -> [OhmMacComputerWindow] {
-        let all = listed([.optionAll, .excludeDesktopElements], kCGNullWindowID).filter {
-            $0.pid == pid && $0.layer == 0 && $0.bounds.width > 40 && $0.bounds.height > 40
+        var onScreen: [OhmMacComputerWindow] = []
+        var offScreen: [OhmMacComputerWindow] = []
+        for window in listed([.optionAll, .excludeDesktopElements], kCGNullWindowID)
+        where window.pid == pid && window.layer == 0 && window.bounds.width > 40 && window.bounds.height > 40 {
+            if window.isOnScreen { onScreen.append(window) } else { offScreen.append(window) }
         }
-        return all.filter(\.isOnScreen) + all.filter { !$0.isOnScreen }
+        return onScreen + offScreen
     }
     private static func listed(_ option: CGWindowListOption, _ window: CGWindowID) -> [OhmMacComputerWindow] {
         (CGWindowListCopyWindowInfo(option, window) as? [[String: Any]] ?? []).compactMap { info in
@@ -904,21 +918,16 @@ struct OhmMacComputerWindow: Equatable {
 final class ForegroundMutex: Sendable {
     // MARK: - Types
 
-    private final class SyncWaiter: @unchecked Sendable {
-        let semaphore = DispatchSemaphore(value: 0)
-    }
-
+    private final class SyncWaiter: @unchecked Sendable { let semaphore = DispatchSemaphore(value: 0) }
     private enum WaiterKind {
         case async(CheckedContinuation<Void, any Error>)
         case sync(SyncWaiter)
     }
-
     private struct Waiter {
         let id: UUID
         let owner: UUID
         let kind: WaiterKind
     }
-
     private struct State {
         var owner: UUID?
         var depth = 0
@@ -952,126 +961,88 @@ final class ForegroundMutex: Sendable {
     }
 
     func acquire(owner: UUID) async throws {
-        if tryAcquireLocked(owner: owner) { return }
+        if state.withLock({ acquireLocked(&$0, owner: owner) }) { return }
         try Task.checkCancellation()
         let waiterID = UUID()
         let cancelFlag = Mutex(false)
         try await withTaskCancellationHandler {
             try await withCheckedThrowingContinuation { (continuation: CheckedContinuation<Void, any Error>) in
-                let decision = state.withLock { state -> Int in
-                    if cancelFlag.withLock({ $0 }) { return 2 }
-                    if state.owner == owner {
-                        state.depth += 1
-                        return 1
-                    }
-                    if state.owner == nil && state.waiters.isEmpty {
-                        state.owner = owner
-                        state.depth = 1
-                        return 1
-                    }
+                let result: Result<Bool, CancellationError> = state.withLock { state in
+                    if cancelFlag.withLock({ $0 }) { return .failure(CancellationError()) }
+                    if acquireLocked(&state, owner: owner) { return .success(true) }
                     state.waiters.append(Waiter(id: waiterID, owner: owner, kind: .async(continuation)))
-                    return 0
+                    return .success(false)
                 }
-                if decision == 1 {
-                    continuation.resume()
-                } else if decision == 2 {
-                    continuation.resume(throwing: CancellationError())
+                switch result {
+                case .success(true): continuation.resume()
+                case .success(false): break
+                case .failure(let error): continuation.resume(throwing: error)
                 }
             }
         } onCancel: {
             cancelFlag.withLock { $0 = true }
-            let cancelled: CheckedContinuation<Void, any Error>? = state.withLock { state in
-                guard let index = state.waiters.firstIndex(where: { $0.id == waiterID }) else { return nil }
-                let waiter = state.waiters.remove(at: index)
-                if case .async(let continuation) = waiter.kind { return continuation }
-                return nil
+            if case .async(let continuation)? = state.withLock({ removeWaiter(id: waiterID, from: &$0)?.kind }) {
+                continuation.resume(throwing: CancellationError())
             }
-            cancelled?.resume(throwing: CancellationError())
         }
     }
 
     func acquireSync(owner: UUID, isCancelled: () -> Bool = { false }) throws {
-        if tryAcquireLocked(owner: owner) { return }
+        if state.withLock({ acquireLocked(&$0, owner: owner) }) { return }
         if isCancelled() { throw CancellationError() }
         let waiterID = UUID()
         let syncWaiter = SyncWaiter()
-        let acquiredImmediately = state.withLock { state -> Bool in
-            if state.owner == owner {
-                state.depth += 1
-                return true
-            }
-            if state.owner == nil && state.waiters.isEmpty {
-                state.owner = owner
-                state.depth = 1
-                return true
-            }
+        let acquired = state.withLock { state -> Bool in
+            if acquireLocked(&state, owner: owner) { return true }
             state.waiters.append(Waiter(id: waiterID, owner: owner, kind: .sync(syncWaiter)))
             return false
         }
-        if acquiredImmediately { return }
+        if acquired { return }
         while syncWaiter.semaphore.wait(timeout: .now() + .milliseconds(25)) == .timedOut {
-            if isCancelled() {
-                let removed = state.withLock { state -> Bool in
-                    guard let index = state.waiters.firstIndex(where: { $0.id == waiterID }) else { return false }
-                    state.waiters.remove(at: index)
-                    return true
-                }
-                if !removed { release(owner: owner) }
-                throw CancellationError()
-            }
+            guard isCancelled() else { continue }
+            if state.withLock({ removeWaiter(id: waiterID, from: &$0) }) == nil { release(owner: owner) }
+            throw CancellationError()
         }
     }
 
-    func release(owner: UUID) {
-        let nextToWake = state.withLock { state -> Waiter? in
+    func release(owner: UUID) { release(owner: owner, all: false) }
+    func releaseAll(owner: UUID) { release(owner: owner, all: true) }
+
+    private func release(owner: UUID, all: Bool) {
+        let next = state.withLock { state -> Waiter? in
             guard state.owner == owner else { return nil }
-            state.depth -= 1
-            if state.depth > 0 { return nil }
-            return advanceLocked(&state)
-        }
-        wake(nextToWake)
-    }
-
-    func releaseAll(owner: UUID) {
-        let nextToWake = state.withLock { state -> Waiter? in
-            guard state.owner == owner else { return nil }
-            state.depth = 0
-            return advanceLocked(&state)
-        }
-        wake(nextToWake)
-    }
-
-    private func tryAcquireLocked(owner: UUID) -> Bool {
-        state.withLock { state in
-            if state.owner == owner {
-                state.depth += 1
-                return true
+            state.depth = all ? 0 : state.depth - 1
+            guard state.depth == 0, !state.waiters.isEmpty else {
+                if state.depth == 0 { state.owner = nil }
+                return nil
             }
-            if state.owner == nil && state.waiters.isEmpty {
-                state.owner = owner
-                state.depth = 1
-                return true
-            }
-            return false
+            let waiter = state.waiters.removeFirst()
+            state.owner = waiter.owner
+            state.depth = 1
+            return waiter
         }
-    }
-
-    private func advanceLocked(_ state: inout State) -> Waiter? {
-        guard !state.waiters.isEmpty else {
-            state.owner = nil
-            return nil
-        }
-        let next = state.waiters.removeFirst()
-        state.owner = next.owner
-        state.depth = 1
-        return next
-    }
-
-    private func wake(_ waiter: Waiter?) {
-        guard let waiter else { return }
-        switch waiter.kind {
+        guard let next else { return }
+        switch next.kind {
         case .async(let continuation): continuation.resume()
         case .sync(let syncWaiter): syncWaiter.semaphore.signal()
         }
+    }
+
+    private func acquireLocked(_ state: inout State, owner: UUID) -> Bool {
+        if state.owner == owner {
+            state.depth += 1
+            return true
+        }
+        if state.owner == nil && state.waiters.isEmpty {
+            state.owner = owner
+            state.depth = 1
+            return true
+        }
+        return false
+    }
+
+    private func removeWaiter(id: UUID, from state: inout State) -> Waiter? {
+        guard let index = state.waiters.firstIndex(where: { $0.id == id }) else { return nil }
+        return state.waiters.remove(at: index)
     }
 }

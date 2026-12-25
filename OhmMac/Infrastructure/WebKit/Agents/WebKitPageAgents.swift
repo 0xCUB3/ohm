@@ -45,40 +45,35 @@ final class WebKitPageAgents {
     private static let removeUserScriptSelector = NSSelectorFromString("_removeUserScript:")
     private static let framesSelector = NSSelectorFromString("_frames:")
     private static let maxPerKeystrokeTypeLength = 32
+    private static func randomDelay(_ range: ClosedRange<Int>) -> Duration { .milliseconds(Int.random(in: range)) }
     private static func clickApproachSteps() -> Int { Int.random(in: 2...4) }
-    private static func clickApproachStepDelay() -> Duration { .milliseconds(Int.random(in: 6...14)) }
-    private static func clickHoldDelay() -> Duration { .milliseconds(Int.random(in: 35...75)) }
-    private static func multiClickGapDelay() -> Duration { .milliseconds(Int.random(in: 50...95)) }
-    private static func keyHoldDelay() -> Duration { .milliseconds(Int.random(in: 14...32)) }
-    private static func typeKeystrokeGapDelay() -> Duration { .milliseconds(Int.random(in: 12...38)) }
+    private static func clickApproachStepDelay() -> Duration { randomDelay(6...14) }
+    private static func clickHoldDelay() -> Duration { randomDelay(35...75) }
+    private static func multiClickGapDelay() -> Duration { randomDelay(50...95) }
+    private static func keyHoldDelay() -> Duration { randomDelay(14...32) }
+    private static func typeKeystrokeGapDelay() -> Duration { randomDelay(12...38) }
 
     private static let namedKeys: [String: VirtualKey] = {
         func fnKey(_ code: Int, _ scalar: Int, modifiers: NSEvent.ModifierFlags = .function) -> VirtualKey {
             VirtualKey(code, String(UnicodeScalar(scalar)!), modifiers: modifiers)
         }
         let arrows: NSEvent.ModifierFlags = [.numericPad, .function]
-        return [
-            "Enter": VirtualKey(kVK_Return, "\r"),
-            "Tab": VirtualKey(kVK_Tab, "\t"),
-            "Escape": VirtualKey(kVK_Escape, "\u{1b}"),
-            "Backspace": VirtualKey(kVK_Delete, "\u{7f}"),
-            "Delete": fnKey(kVK_ForwardDelete, NSDeleteFunctionKey),
-            " ": VirtualKey(kVK_Space, " "),
+        var map: [String: VirtualKey] = [
+            "Enter": VirtualKey(kVK_Return, "\r"), "Tab": VirtualKey(kVK_Tab, "\t"),
+            "Escape": VirtualKey(kVK_Escape, "\u{1b}"), "Backspace": VirtualKey(kVK_Delete, "\u{7f}"),
+            "Delete": fnKey(kVK_ForwardDelete, NSDeleteFunctionKey), " ": VirtualKey(kVK_Space, " "),
             "ArrowUp": fnKey(kVK_UpArrow, NSUpArrowFunctionKey, modifiers: arrows),
             "ArrowDown": fnKey(kVK_DownArrow, NSDownArrowFunctionKey, modifiers: arrows),
             "ArrowLeft": fnKey(kVK_LeftArrow, NSLeftArrowFunctionKey, modifiers: arrows),
             "ArrowRight": fnKey(kVK_RightArrow, NSRightArrowFunctionKey, modifiers: arrows),
-            "Home": fnKey(kVK_Home, NSHomeFunctionKey),
-            "End": fnKey(kVK_End, NSEndFunctionKey),
-            "PageUp": fnKey(kVK_PageUp, NSPageUpFunctionKey),
-            "PageDown": fnKey(kVK_PageDown, NSPageDownFunctionKey),
-            "F1": fnKey(kVK_F1, NSF1FunctionKey), "F2": fnKey(kVK_F2, NSF2FunctionKey),
-            "F3": fnKey(kVK_F3, NSF3FunctionKey), "F4": fnKey(kVK_F4, NSF4FunctionKey),
-            "F5": fnKey(kVK_F5, NSF5FunctionKey), "F6": fnKey(kVK_F6, NSF6FunctionKey),
-            "F7": fnKey(kVK_F7, NSF7FunctionKey), "F8": fnKey(kVK_F8, NSF8FunctionKey),
-            "F9": fnKey(kVK_F9, NSF9FunctionKey), "F10": fnKey(kVK_F10, NSF10FunctionKey),
-            "F11": fnKey(kVK_F11, NSF11FunctionKey), "F12": fnKey(kVK_F12, NSF12FunctionKey),
+            "Home": fnKey(kVK_Home, NSHomeFunctionKey), "End": fnKey(kVK_End, NSEndFunctionKey),
+            "PageUp": fnKey(kVK_PageUp, NSPageUpFunctionKey), "PageDown": fnKey(kVK_PageDown, NSPageDownFunctionKey),
         ]
+        let fKeys = [
+            kVK_F1, kVK_F2, kVK_F3, kVK_F4, kVK_F5, kVK_F6, kVK_F7, kVK_F8, kVK_F9, kVK_F10, kVK_F11, kVK_F12,
+        ]
+        for (offset, code) in fKeys.enumerated() { map["F\(offset + 1)"] = fnKey(code, NSF1FunctionKey + offset) }
+        return map
     }()
 
     private static let characterKeys: [Character: VirtualKey] = {
@@ -434,21 +429,20 @@ final class WebKitPageAgents {
             case .middle: (.otherMouseDown, .otherMouseUp)
             }
         let count = max(1, request.count)
+        func send(_ type: NSEvent.EventType, pressure: Float, click: Int, eventNumber: Int) -> Bool {
+            guard let activeWindow = webView.window,
+                let event = Self.mouseEvent(
+                    type: type, location: windowPoint, in: activeWindow, modifierFlags: modifiers,
+                    clickCount: click, pressure: pressure, eventNumber: eventNumber)
+            else { return false }
+            Self.deliverMouse(event, to: webView, button: request.button)
+            return true
+        }
         for click in 1...count {
             let eventNumber = takeEventNumber()
-            guard let activeWindow = webView.window,
-                let down = Self.mouseEvent(
-                    type: downType, location: windowPoint, in: activeWindow, modifierFlags: modifiers,
-                    clickCount: click, pressure: 1, eventNumber: eventNumber)
-            else { return false }
-            Self.deliverMouse(down, to: webView, button: request.button)
+            guard send(downType, pressure: 1, click: click, eventNumber: eventNumber) else { return false }
             try? await Task.sleep(for: Self.clickHoldDelay())
-            guard let upWindow = webView.window,
-                let up = Self.mouseEvent(
-                    type: upType, location: windowPoint, in: upWindow, modifierFlags: modifiers,
-                    clickCount: click, pressure: 0, eventNumber: eventNumber)
-            else { return false }
-            Self.deliverMouse(up, to: webView, button: request.button)
+            guard send(upType, pressure: 0, click: click, eventNumber: eventNumber) else { return false }
             if click < count { try? await Task.sleep(for: Self.multiClickGapDelay()) }
         }
         return true
