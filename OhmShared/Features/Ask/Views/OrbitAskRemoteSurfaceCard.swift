@@ -190,15 +190,31 @@ struct OrbitAskRemoteSurfaceInlineCard: View {
         surface.kind == .app ? "macwindow" : "globe"
     }
 
+    private var isLiveExpanded: Bool {
+        thread.isRunning || surface.isWorking
+    }
+
     // MARK: - Body
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 10) {
-            headerRow
-            previewViewport
-            primaryButton
+        Group {
+            if isLiveExpanded {
+                VStack(alignment: .leading, spacing: 10) {
+                    headerRow
+                    previewViewport
+                    primaryButton
+                }
+            } else {
+                HStack(spacing: 10) {
+                    headerRow
+                    Button(openTitle, action: openSurface)
+                        .buttonStyle(.bordered)
+                        .controlSize(.small)
+                        .fixedSize()
+                }
+            }
         }
-        .padding(12)
+        .padding(isLiveExpanded ? 12 : 10)
         .background(.regularMaterial, in: cardShape)
         .overlay {
             cardShape.strokeBorder(.primary.opacity(0.10), lineWidth: 0.5)

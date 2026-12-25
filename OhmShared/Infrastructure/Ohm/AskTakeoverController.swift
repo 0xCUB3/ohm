@@ -409,11 +409,14 @@ final class AskTakeoverController {
         Task { [weak self] in await self?.sendUpdate(viewportWidth: width, viewportHeight: height) }
     }
 
-    func stop(personDone: Bool) async {
+    @discardableResult
+    func stop(personDone: Bool) async -> Bool {
         let (takeoverID, hostID) = (activeTakeoverID, activeHostDeviceID)
         teardownLocalState()
-        guard let takeoverID, let hostID else { return }
-        try? await bridge.stopTakeover(TakeoverStopRequest(takeoverID: takeoverID, personDone: personDone), on: hostID)
+        guard let takeoverID, let hostID else { return false }
+        return
+            (try? await bridge.stopTakeover(
+                TakeoverStopRequest(takeoverID: takeoverID, personDone: personDone), on: hostID)) == true
     }
 
     // MARK: - Mutators

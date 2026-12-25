@@ -387,11 +387,16 @@ final class OhmTakeoverHost {
     private func stop(_ request: TakeoverStopRequest, peer: PeerContext) async -> Bool {
         guard let session = ownedSession(request.takeoverID, peer: peer) else { return false }
         let store = ask()
-        let sameTurn = session.turnID != nil && session.turnID == store?.thread(session.chatID)?.turns.last?.id
+        let liveThread = store?.thread(session.chatID)
+        let sameTurn = session.turnID != nil && session.turnID == liveThread?.turns.last?.id
+        let pendingApprovalID =
+            session.approvalID
+            ?? liveThread?.turns.last?.pendingApprovals.first(where: \.asksToSignIn)?.id
+        let hasWaitingApproval = session.isWaitingApproval || pendingApprovalID != nil
         let shouldResume =
-            session.isWaitingApproval && session.gate.complete(personDone: request.personDone, sameTurn: sameTurn)
+            hasWaitingApproval && session.gate.complete(personDone: request.personDone, sameTurn: sameTurn)
         await endSession(reason: request.personDone ? .userDone : .userClosed, notifyPeer: false)
-        if shouldResume, let approvalID = session.approvalID, let store {
+        if shouldResume, let approvalID = pendingApprovalID, let store {
             resumeApproval(
                 approvalID, in: session.chatID,
                 summary: String(localized: "Completed handoff on \(session.peer.peerName)"),
@@ -531,6 +536,11 @@ final class OhmTakeoverHost {
             return OhmUsedApps.shared.apps(of: thread.id).first.flatMap(appTarget).map { ($0, approval, false, nil) }
         }
         let defaultTab = thread.boundTabID ?? store.previewTabIDs[thread.id]?.first
+        func matchingSignInApproval(for tabID: UUID?) -> BrowserAskApproval? {
+            thread.turns.last?.pendingApprovals.first {
+                $0.asksToSignIn && ($0.tabID == nil || tabID == nil || $0.tabID == tabID)
+            }
+        }
         switch ref {
         case .approval(_, let approvalID):
             guard let approval = thread.turns.last?.pendingApprovals.first(where: { $0.id == approvalID }) else {
@@ -542,12 +552,15 @@ final class OhmTakeoverHost {
         case .surface(_, let surfaceID):
             let worked = Set(store.previewTabIDs[thread.id] ?? [])
             if let resolved = resolveTab(surfaceID, ownedBy: thread.id, worked: worked) {
-                return (resolved, nil, false, nil)
+                let pending = matchingSignInApproval(for: surfaceID)
+                return (resolved, pending?.id, pending != nil, pending?.signInNeed)
             }
             let app = OhmUsedApps.shared.apps(of: thread.id).first { tokenForApp($0) == surfaceID }
             return app.flatMap(appTarget).map { ($0, nil, false, nil) }
         case .chat:
-            return firstTarget(tabID: defaultTab, approval: nil, waits: false, need: nil)
+            let pending = matchingSignInApproval(for: defaultTab)
+            return firstTarget(
+                tabID: defaultTab, approval: pending?.id, waits: pending != nil, need: pending?.signInNeed)
         }
     }
 

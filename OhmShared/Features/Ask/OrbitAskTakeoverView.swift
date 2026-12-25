@@ -93,10 +93,19 @@ struct OrbitAskTakeoverView: View {
                 .accessibilityLabel(wantsKeyboard ? "Hide Keyboard" : "Show Keyboard")
             #endif
 
-            if controller.isWaitingApproval {
+            let pendingSignIn = ask.thread(request.chatID)?.pendingApproval.flatMap {
+                $0.asksToSignIn ? $0 : nil
+            }
+            if controller.isWaitingApproval || pendingSignIn != nil {
                 Button("Done") {
+                    let fallbackApprovalID = pendingSignIn?.id
                     Task {
-                        await controller.stop(personDone: true)
+                        let stoppedOnHost = await controller.stop(personDone: true)
+                        if !stoppedOnHost, let fallbackApprovalID,
+                            ask.thread(request.chatID)?.pendingApproval?.id == fallbackApprovalID
+                        {
+                            ask.answer(fallbackApprovalID, allowed: true)
+                        }
                         onDismiss()
                     }
                 }
@@ -107,7 +116,7 @@ struct OrbitAskTakeoverView: View {
             } else if showsResume {
                 Button("Resume") {
                     Task {
-                        await controller.stop(personDone: false)
+                        _ = await controller.stop(personDone: false)
                         ask.handBack(request.chatID)
                         onDismiss()
                     }
