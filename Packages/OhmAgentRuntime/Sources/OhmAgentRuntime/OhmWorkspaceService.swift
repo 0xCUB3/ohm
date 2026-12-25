@@ -77,8 +77,14 @@ public struct FileFingerprint: Sendable, Equatable, Codable {
 
     init(_ info: stat, bytes: Data) {
         version = Version(info)
-        sha256 = SHA256.hash(data: bytes.prefix(OhmWorkspaceService.maxReadBytes))
-            .map { String(format: "%02x", $0) }.joined()
+        let digest = SHA256.hash(data: bytes.prefix(OhmWorkspaceService.maxReadBytes))
+        var hex = [UInt8]()
+        hex.reserveCapacity(64)
+        for byte in digest {
+            hex.append(OhmWorkspaceService.hexDigits[Int(byte >> 4)])
+            hex.append(OhmWorkspaceService.hexDigits[Int(byte & 0x0F)])
+        }
+        sha256 = String(decoding: hex, as: UTF8.self)
         truncated = bytes.count > OhmWorkspaceService.maxReadBytes
     }
 }
@@ -263,11 +269,13 @@ public actor OhmWorkspaceService {
     static let sharedRoots: Set<String> = [
         "/private", "/private/var", "/private/tmp", "/private/var/folders", "/tmp", "/var", "/Volumes", "/Users",
     ]
+    private static let runtimeTempRoots = ["/tmp", "/private/tmp", "/var/folders", "/private/var/folders"]
     private static let gitRemoteSchemes: Set<String> = [
         "http", "https", "ssh", "git", "git+http", "git+https", "git+ssh",
     ]
     private static let aiCoAuthorRx = try! NSRegularExpression(
         pattern: #"\b(?:claude|codex|copilot)\b"#, options: .caseInsensitive)
+    fileprivate static let hexDigits = Array("0123456789abcdef".utf8)
 
     // MARK: - Variables
 
@@ -384,12 +392,8 @@ public actor OhmWorkspaceService {
                 try bind(canonical)
                 await context.onWorkspaceBound?(WorkspaceBindingEvent(path: canonical, created: false))
             }
-            let info = gitInfo(at: canonical)
             return locateResult([
-                WorkspaceCandidate(
-                    path: canonical, name: (canonical as NSString).lastPathComponent, hasGit: info.hasGit,
-                    branch: info.branch, remote: info.remote, isPreviouslyApproved: isApproved,
-                    requiresWriteConfirmation: !isApproved && !isAuthorizedRoot(canonical), score: 1000)
+                makeCandidate(path: canonical, git: gitInfo(at: canonical), isApproved: isApproved, score: 1000)
             ])
         }
         let matcher = CandidateMatcher(
@@ -441,10 +445,7 @@ public actor OhmWorkspaceService {
                 if (try? validateAllowedPath(canonicalPath: path, raw: path)) != nil,
                     let score = matcher.score(path: path, git: info, isApproved: isApproved)
                 {
-                    let candidate = WorkspaceCandidate(
-                        path: path, name: (path as NSString).lastPathComponent, hasGit: info.hasGit,
-                        branch: info.branch, remote: info.remote, isPreviouslyApproved: isApproved,
-                        requiresWriteConfirmation: !isApproved && !isAuthorizedRoot(path), score: score)
+                    let candidate = makeCandidate(path: path, git: info, isApproved: isApproved, score: score)
                     scored.append((candidate, Self.modificationDate(path) ?? .distantPast))
                 }
                 guard depth < Self.maxScanDepth, !info.hasGit else { continue }
@@ -453,6 +454,13 @@ public actor OhmWorkspaceService {
         }
         return scored.sorted { ($0.candidate.score, $0.modified) > ($1.candidate.score, $1.modified) }
             .prefix(Self.maxCandidates).map(\.candidate)
+    }
+
+    private func makeCandidate(path: String, git: GitInfo, isApproved: Bool, score: Int) -> WorkspaceCandidate {
+        WorkspaceCandidate(
+            path: path, name: (path as NSString).lastPathComponent, hasGit: git.hasGit, branch: git.branch,
+            remote: git.remote, isPreviouslyApproved: isApproved,
+            requiresWriteConfirmation: !isApproved && !isAuthorizedRoot(path), score: score)
     }
 
     // MARK: - List
@@ -678,13 +686,11 @@ public actor OhmWorkspaceService {
         } else {
             isManagedWorktree = false
         }
-        let segments = canonical.split(separator: "/").map(String.init)
+        let segments = canonical.split(separator: "/")
         let isHidden = !isManagedWorktree && segments.contains { $0.hasPrefix(".") }
         let isSystem = systemRoots.contains { isInside(canonical, root: $0) }
         let isOhmRuntimeTemp =
-            ["/tmp", "/private/tmp", "/var/folders", "/private/var/folders"].contains {
-                isInside(canonical, root: $0)
-            }
+            runtimeTempRoots.contains { isInside(canonical, root: $0) }
             && segments.contains { seg in
                 let lower = seg.lowercased()
                 return lower.hasPrefix("ohm-claude-mcp-") || lower.hasPrefix("ohm-codex-")
@@ -857,6 +863,12 @@ public actor OhmWorkspaceService {
         return data
     }
 
+    private static func directoryEntryName(_ entry: UnsafeMutablePointer<dirent>) -> String? {
+        let length = Int(entry.pointee.d_namlen)
+        let name = withUnsafeBytes(of: entry.pointee.d_name) { String(decoding: $0.prefix(length), as: UTF8.self) }
+        return name == "." || name == ".." ? nil : name
+    }
+
     static func entryNames(of directory: OpenDescriptor) throws -> [String] {
         let copy = dup(directory.fd)
         guard copy >= 0, let stream = fdopendir(copy) else {
@@ -867,9 +879,7 @@ public actor OhmWorkspaceService {
         rewinddir(stream)
         var names: [String] = []
         while let entry = readdir(stream) {
-            let length = Int(entry.pointee.d_namlen)
-            let name = withUnsafeBytes(of: entry.pointee.d_name) { String(decoding: $0.prefix(length), as: UTF8.self) }
-            if name != ".", name != ".." { names.append(name) }
+            if let name = directoryEntryName(entry) { names.append(name) }
         }
         return names
     }
@@ -945,12 +955,13 @@ public actor OhmWorkspaceService {
 
     static func childDirectories(of path: String) -> [String] {
         let keys: [URLResourceKey] = [.isDirectoryKey, .isSymbolicLinkKey]
+        let keySet = Set(keys)
         let children =
             (try? FileManager.default.contentsOfDirectory(
                 at: URL(fileURLWithPath: path, isDirectory: true),
                 includingPropertiesForKeys: keys, options: [.skipsHiddenFiles])) ?? []
         return children.compactMap { child in
-            let values = try? child.resourceValues(forKeys: Set(keys))
+            let values = try? child.resourceValues(forKeys: keySet)
             guard values?.isDirectory == true, values?.isSymbolicLink != true,
                 !skippedDirectoryNames.contains(child.lastPathComponent)
             else { return nil }
@@ -1009,11 +1020,9 @@ public actor OhmWorkspaceService {
             if errno == ENOENT { return }
             throw WorkspaceError.io("Could not open \(path): \(errorText())")
         }
-        var entries: [(name: String, isDir: Bool, isSymlink: Bool)] = []
+        var entries: [(name: String, isDir: Bool, priority: Int)] = []
         while let entry = readdir(dir) {
-            let length = Int(entry.pointee.d_namlen)
-            let name = withUnsafeBytes(of: entry.pointee.d_name) { String(decoding: $0.prefix(length), as: UTF8.self) }
-            guard name != ".", name != ".." else { continue }
+            guard let name = directoryEntryName(entry) else { continue }
             var st = stat()
             guard lstat(path + "/" + name, &st) == 0 else {
                 if errno == ENOENT { continue }
@@ -1021,16 +1030,13 @@ public actor OhmWorkspaceService {
                 throw WorkspaceError.io("Could not stat \(path)/\(name): \(errorText())")
             }
             let mode = st.st_mode & S_IFMT
-            entries.append((name, mode == S_IFDIR, mode == S_IFLNK))
+            let isDir = mode == S_IFDIR
+            let priority = sortGitLast && name == ".git" ? 3 : mode == S_IFLNK ? 0 : isDir ? 2 : 1
+            entries.append((name, isDir, priority))
         }
         closedir(dir)
 
-        func priority(_ entry: (name: String, isDir: Bool, isSymlink: Bool)) -> Int {
-            if sortGitLast && entry.name == ".git" { return 3 }
-            if entry.isSymlink { return 0 }
-            return entry.isDir ? 2 : 1
-        }
-        for entry in entries.sorted(by: { priority($0) < priority($1) }) {
+        for entry in entries.sorted(by: { $0.priority < $1.priority }) {
             let child = path + "/" + entry.name
             if sortGitLast && entry.name == ".git" { onRemovingGit() }
             if entry.isDir {
@@ -1055,19 +1061,18 @@ public actor OhmWorkspaceService {
     /// Strips `Co-authored-by: Claude/Codex/Copilot` trailers outside fenced code blocks when preparing merge messages.
     public static func stripAICoAuthoredTrailers(from message: String) -> String {
         let hadTrailingNewline = message.hasSuffix("\n")
-        let lines = message.split(separator: "\n", omittingEmptySubsequences: false).map(String.init)
-        var kept: [String] = []
+        var kept: [Substring] = []
         var strippedAny = false
         var fenceChar: Character?
         var fenceLength = 0
 
-        for line in lines {
+        for line in message.split(separator: "\n", omittingEmptySubsequences: false) {
             let leadingSpaces = line.prefix(while: { $0 == " " }).count
             let candidate = leadingSpaces <= 3 ? line.dropFirst(leadingSpaces) : line[...]
             if let active = fenceChar {
                 let run = candidate.prefix(while: { $0 == active }).count
-                let rest = candidate.dropFirst(run)
-                if run >= fenceLength && rest.allSatisfy({ $0 == " " || $0 == "\t" || $0 == "\r" }) {
+                if run >= fenceLength && candidate.dropFirst(run).allSatisfy({ $0 == " " || $0 == "\t" || $0 == "\r" })
+                {
                     fenceChar = nil
                     fenceLength = 0
                 }
@@ -1076,8 +1081,7 @@ public actor OhmWorkspaceService {
             }
             if let first = candidate.first, first == "`" || first == "~" {
                 let run = candidate.prefix(while: { $0 == first }).count
-                let rest = candidate.dropFirst(run)
-                if run >= 3 && (first != "`" || !rest.contains("`")) {
+                if run >= 3 && (first != "`" || !candidate.dropFirst(run).contains("`")) {
                     fenceChar = first
                     fenceLength = run
                     kept.append(line)
@@ -1086,11 +1090,8 @@ public actor OhmWorkspaceService {
             }
             let trimmed = line.trimmingCharacters(in: .whitespacesAndNewlines)
             if trimmed.lowercased().hasPrefix("co-authored-by:") {
-                let author = trimmed.dropFirst("co-authored-by:".count)
-                let authorStr = String(author)
-                if aiCoAuthorRx.firstMatch(in: authorStr, range: NSRange(location: 0, length: authorStr.utf16.count))
-                    != nil
-                {
+                let author = String(trimmed.dropFirst("co-authored-by:".count))
+                if aiCoAuthorRx.firstMatch(in: author, range: NSRange(location: 0, length: author.utf16.count)) != nil {
                     strippedAny = true
                     continue
                 }
@@ -1098,9 +1099,7 @@ public actor OhmWorkspaceService {
             kept.append(line)
         }
         guard strippedAny else { return message }
-        while let last = kept.last, last.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
-            kept.removeLast()
-        }
+        while let last = kept.last, last.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty { kept.removeLast() }
         return kept.isEmpty ? "" : kept.joined(separator: "\n") + (hadTrailingNewline ? "\n" : "")
     }
 
@@ -1232,87 +1231,18 @@ public actor OhmWorkspaceService {
         let scratch = canonicalPath(scratchURL.path) ?? scratchURL.path
         let profile = try seatbeltProfile(workspace: directory, temporary: scratch, home: home)
         guard !Task.isCancelled else { throw WorkspaceError.cancelled }
-        let spawned = SubprocessLifecycle.spawnChild(
-            arguments: [sandboxExecutable, "-p", profile, "/bin/sh", "-c", command],
+        let res = await SubprocessLifecycle.runCaptured(
+            executable: sandboxExecutable,
+            arguments: ["-p", profile, "/bin/sh", "-c", command],
+            cwd: URL(fileURLWithPath: directory, isDirectory: true),
             environment: sandboxEnvironment(workspace: directory, temporary: scratch),
-            workingDirectory: URL(fileURLWithPath: directory, isDirectory: true),
-            separateStderr: true)
-        guard case .success(let child) = spawned, let stderrFD = child.stderr else {
-            throw WorkspaceError.io("Could not start the command")
-        }
-        let reaped = ReapFlag()
-        let result = await withTaskCancellationHandler {
-            await waitForExit(
-                child, stderrFD: stderrFD, timeout: timeout, outputCap: outputCap, reaped: reaped, directory: directory)
-        } onCancel: {
-            reaped.state.withLock { isReaped in if !isReaped { _ = kill(-child.pid, SIGKILL) } }
-        }
-        guard !Task.isCancelled else { throw WorkspaceError.cancelled }
-        return result
-    }
-
-    final class ReapFlag: Sendable { let state = Mutex(false) }
-
-    private static let waitQueue = DispatchQueue(
-        label: "app.ohm.workspace.wait", qos: .userInitiated, attributes: .concurrent)
-
-    private static func waitForExit(
-        _ child: SubprocessLifecycle.SpawnedChild, stderrFD: Int32, timeout: Double, outputCap: Int,
-        reaped: ReapFlag, directory: String
-    ) async -> WorkspaceRunResult {
-        await withCheckedContinuation { continuation in
-            let readers = DispatchGroup()
-            let stdout = CappedOutput(fd: child.stdout, cap: outputCap, group: readers)
-            let stderr = CappedOutput(fd: stderrFD, cap: outputCap, group: readers)
-            let settled = Mutex(false)
-            let source = DispatchSource.makeProcessSource(identifier: child.pid, eventMask: .exit, queue: waitQueue)
-            let timer = DispatchSource.makeTimerSource(queue: waitQueue)
-
-            func finish(timedOut: Bool) {
-                guard
-                    settled.withLock({
-                        if $0 { return false }
-                        $0 = true
-                        return true
-                    })
-                else { return }
-                source.cancel()
-                timer.cancel()
-                var status: Int32 = 0
-                var exited = false
-                if !timedOut {
-                    var waited: pid_t
-                    repeat {
-                        waited = reaped.state.withLock { isReaped in
-                            let r = waitpid(child.pid, &status, 0)
-                            if r == child.pid { isReaped = true }
-                            return r
-                        }
-                    } while waited < 0 && errno == EINTR
-                    exited = waited == child.pid
-                }
-                reaped.state.withLock { $0 = true }
-                SubprocessLifecycle.terminateProcessGroup(pid: child.pid)
-                SubprocessLifecycle.unregisterTrackedPID(child.pid)
-                stdout.stopReading()
-                stderr.stopReading()
-                _ = readers.wait(timeout: .now() + 2)
-                let signal = status & 0x7f
-                let exitCode: Int32 = !exited ? -1 : signal == 0 ? (status >> 8) & 0xff : 128 + signal
-                continuation.resume(
-                    returning: WorkspaceRunResult(
-                        exitCode: exitCode, stdout: stdout.text, stderr: stderr.text, timedOut: timedOut && !exited,
-                        outputTruncated: stdout.truncated || stderr.truncated, workingDirectory: directory))
-            }
-
-            source.setEventHandler { finish(timedOut: false) }
-            timer.schedule(deadline: .now() + timeout)
-            timer.setEventHandler { finish(timedOut: true) }
-            source.resume()
-            timer.resume()
-            var probeStatus: Int32 = 0
-            if waitpid(child.pid, &probeStatus, WNOHANG | WNOWAIT) == child.pid { finish(timedOut: false) }
-        }
+            timeoutSeconds: timeout,
+            maxOutputBytes: outputCap)
+        guard res.spawnError == nil else { throw WorkspaceError.io("Could not start the command") }
+        guard !res.cancelled, !Task.isCancelled else { throw WorkspaceError.cancelled }
+        return WorkspaceRunResult(
+            exitCode: res.exitCode, stdout: res.stdoutText, stderr: res.stderrText, timedOut: res.timedOut,
+            outputTruncated: res.stdoutTruncated || res.stderrTruncated, workingDirectory: directory)
     }
 
     static func sandboxEnvironment(workspace: String, temporary: String) -> [String: String] {
@@ -1322,20 +1252,27 @@ public actor OhmWorkspaceService {
         ]
     }
 
+    private static let readableSeatbeltRules = [
+        "(literal \"/\")", "(subpath \"/usr\")", "(subpath \"/bin\")", "(subpath \"/sbin\")",
+        "(subpath \"/System\")", "(subpath \"/Library/Developer\")", "(subpath \"/Library/Apple\")",
+        "(literal \"/Library/Preferences/com.apple.dt.Xcode.plist\")",
+        #"(regex #"^/Applications/Xcode[^/]*\.app/")"#,
+        "(subpath \"/opt/homebrew\")", "(subpath \"/usr/local\")", "(literal \"/dev/null\")",
+        "(literal \"/dev/urandom\")", "(literal \"/dev/random\")", "(literal \"/dev/zero\")",
+        "(subpath \"/dev/fd\")", "(subpath \"/private/var/db\")", "(subpath \"/private/etc\")",
+        "(literal \"/private/var/select/sh\")",
+    ].joined(separator: " ")
+
     static func seatbeltProfile(workspace: String, temporary: String, home: String) throws -> String {
-        let readable = [
-            "(literal \"/\")", "(subpath \"/usr\")", "(subpath \"/bin\")", "(subpath \"/sbin\")",
-            "(subpath \"/System\")", "(subpath \"/Library/Developer\")", "(subpath \"/Library/Apple\")",
-            "(literal \"/Library/Preferences/com.apple.dt.Xcode.plist\")",
-            #"(regex #"^/Applications/Xcode[^/]*\.app/")"#,
-            "(subpath \"/opt/homebrew\")", "(subpath \"/usr/local\")", "(literal \"/dev/null\")",
-            "(literal \"/dev/urandom\")", "(literal \"/dev/random\")", "(literal \"/dev/zero\")",
-            "(subpath \"/dev/fd\")", "(subpath \"/private/var/db\")", "(subpath \"/private/etc\")",
-            "(literal \"/private/var/select/sh\")",
-        ]
         let secrets = try
             (secretNames.sorted() + ["Library", ".config", ".gitconfig", ".git-credentials", ".zsh_history"])
-            .map { "(subpath \(try seatbeltString(home + "/" + $0)))" }
+            .map { "(subpath \(try seatbeltString(home + "/" + $0)))" }.joined(separator: " ")
+        let denyWrite = try [
+            ("literal", "/.git"), ("subpath", "/.git/hooks"), ("literal", "/.git/config"),
+            ("literal", "/.git/commondir"), ("literal", "/.git/config.worktree"), ("subpath", "/.git/modules"),
+            ("subpath", "/.git/worktrees"), ("literal", "/.ohm/hooks.json"), ("literal", "/.claude/settings.json"),
+            ("literal", "/.claude/settings.local.json"),
+        ].map { "(\($0.0) \(try seatbeltString(workspace + $0.1)))" }.joined(separator: " ")
         return """
             (version 1)
             (deny default)
@@ -1346,22 +1283,13 @@ public actor OhmWorkspaceService {
             (global-name "com.apple.system.notification_center") (global-name "com.apple.system.logger"))
             (allow ipc-posix-shm-read-data (ipc-posix-name "apple.shm.notification_center"))
             (allow file-read-metadata)
-            (allow file-read* \(readable.joined(separator: " ")))
+            (allow file-read* \(readableSeatbeltRules))
             (allow file-write-data (literal "/dev/null") (literal "/dev/zero") (subpath "/dev/fd"))
             (allow file-ioctl (literal "/dev/null") (subpath "/dev/fd"))
             (allow file-read* file-write* (subpath \(try seatbeltString(workspace))) \
             (subpath \(try seatbeltString(temporary))))
-            (deny file-write* (literal \(try seatbeltString(workspace + "/.git"))) \
-            (subpath \(try seatbeltString(workspace + "/.git/hooks"))) \
-            (literal \(try seatbeltString(workspace + "/.git/config"))) \
-            (literal \(try seatbeltString(workspace + "/.git/commondir"))) \
-            (literal \(try seatbeltString(workspace + "/.git/config.worktree"))) \
-            (subpath \(try seatbeltString(workspace + "/.git/modules"))) \
-            (subpath \(try seatbeltString(workspace + "/.git/worktrees"))) \
-            (literal \(try seatbeltString(workspace + "/.ohm/hooks.json"))) \
-            (literal \(try seatbeltString(workspace + "/.claude/settings.json"))) \
-            (literal \(try seatbeltString(workspace + "/.claude/settings.local.json"))))
-            (deny file-read* file-write* \(secrets.joined(separator: " ")))
+            (deny file-write* \(denyWrite))
+            (deny file-read* file-write* \(secrets))
             """
     }
 

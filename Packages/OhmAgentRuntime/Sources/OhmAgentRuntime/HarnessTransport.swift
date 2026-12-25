@@ -233,9 +233,13 @@ public enum SubprocessLifecycle {
                 posix_spawn(&pid, executable, &fileActions, &attr, argv, envp)
             }
         }
-        for fd in [out.write, input?.read, err?.write].compactMap({ $0 }) { close(fd) }
+        close(out.write)
+        if let fd = input?.read { close(fd) }
+        if let fd = err?.write { close(fd) }
         guard status == 0, pid > 0 else {
-            for fd in [out.read, input?.write, err?.read].compactMap({ $0 }) { close(fd) }
+            close(out.read)
+            if let fd = input?.write { close(fd) }
+            if let fd = err?.read { close(fd) }
             return .failure(SpawnError(status: status))
         }
         registerTrackedPID(pid)
@@ -549,6 +553,12 @@ public enum SubprocessLifecycle {
 
         var stdoutText: String { String(decoding: stdout, as: UTF8.self) }
         var stderrText: String { String(decoding: stderr, as: UTF8.self) }
+
+        static func failure(cancelled: Bool = false, spawnError: String? = nil) -> CapturedResult {
+            CapturedResult(
+                exitCode: -1, stdout: Data(), stderr: Data(), stdoutTruncated: false, stderrTruncated: false,
+                timedOut: false, cancelled: cancelled, spawnError: spawnError)
+        }
     }
 
     /// Runs a subprocess in its own process group, draining stdout/stderr and writing stdin concurrently
@@ -562,11 +572,7 @@ public enum SubprocessLifecycle {
         timeoutSeconds: TimeInterval,
         maxOutputBytes: Int = 64 * 1024
     ) async -> CapturedResult {
-        if Task.isCancelled {
-            return CapturedResult(
-                exitCode: -1, stdout: Data(), stderr: Data(), stdoutTruncated: false, stderrTruncated: false,
-                timedOut: false, cancelled: true, spawnError: nil)
-        }
+        if Task.isCancelled { return .failure(cancelled: true) }
         let pidBox = LivePIDBox()
         let cancelledFlag = Mutex(false)
         let deadline = deadline(after: max(0.01, timeoutSeconds))
@@ -574,10 +580,7 @@ public enum SubprocessLifecycle {
             await withCheckedContinuation { continuation in
                 DispatchQueue.global(qos: .userInitiated).async {
                     if cancelledFlag.withLock({ $0 }) {
-                        continuation.resume(
-                            returning: CapturedResult(
-                                exitCode: -1, stdout: Data(), stderr: Data(), stdoutTruncated: false,
-                                stderrTruncated: false, timedOut: false, cancelled: true, spawnError: nil))
+                        continuation.resume(returning: .failure(cancelled: true))
                         return
                     }
                     let spawned = spawnChild(
@@ -588,10 +591,7 @@ public enum SubprocessLifecycle {
                         separateStderr: true)
                     guard case .success(let child) = spawned, let stderrFD = child.stderr else {
                         let reason = if case .failure(let err) = spawned { err.reason } else { "spawn failed" }
-                        continuation.resume(
-                            returning: CapturedResult(
-                                exitCode: -1, stdout: Data(), stderr: Data(), stdoutTruncated: false,
-                                stderrTruncated: false, timedOut: false, cancelled: false, spawnError: reason))
+                        continuation.resume(returning: .failure(spawnError: reason))
                         return
                     }
                     pidBox.set(child.pid)
@@ -1404,11 +1404,12 @@ public struct HarnessRequest: Sendable {
         isToolCallBusy: (@Sendable () -> Bool)? = nil,
         isWaitingForPerson: (@Sendable () -> Bool)? = nil
     ) {
+        let isPrivate = policyContext.isPrivateSpace
         self.sessionID = sessionID
         self.prompt = prompt
-        self.resumeFallbackPrompt = policyContext.isPrivateSpace ? nil : resumeFallbackPrompt
+        self.resumeFallbackPrompt = isPrivate ? nil : resumeFallbackPrompt
         self.systemPrompt = systemPrompt
-        self.dynamicContextPrompt = policyContext.isPrivateSpace ? nil : dynamicContextPrompt
+        self.dynamicContextPrompt = isPrivate ? nil : dynamicContextPrompt
         self.model = model
         self.reasoningEffort = reasoningEffort
         self.fastMode = fastMode
@@ -1419,8 +1420,8 @@ public struct HarnessRequest: Sendable {
         self.permissionMode = permissionMode
         self.mcpSocketPath = mcpSocketPath
         self.mcpNonce = mcpNonce
-        self.resumeSessionID = policyContext.isPrivateSpace ? nil : resumeSessionID
-        self.persistSession = policyContext.isPrivateSpace ? false : persistSession
+        self.resumeSessionID = isPrivate ? nil : resumeSessionID
+        self.persistSession = isPrivate ? false : persistSession
         self.command = command
         self.showsSuggestions = showsSuggestions
         self.forbidsTools = forbidsTools
