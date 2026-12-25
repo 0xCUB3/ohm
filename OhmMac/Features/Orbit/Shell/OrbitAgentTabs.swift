@@ -75,6 +75,7 @@ struct OrbitAgentTabRow: View {
     let isSelected: Bool
     var onShow: () -> Void = {}
 
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @State private var isHovered = false
 
     // MARK: - Body
@@ -112,7 +113,11 @@ struct OrbitAgentTabRow: View {
                 .padding(.trailing, OrbitSidebarMetrics.rowInset)
             }
         }
-        .onHover { hovering in withAnimation(OrbitTokens.hoverFade) { isHovered = hovering } }
+        .onHover { hovering in
+            withAnimation(OhmMotion.resolved(OhmMotion.hoverFade, reduceMotion: reduceMotion)) {
+                isHovered = hovering
+            }
+        }
         .contextMenu { OrbitAgentTabMenu(tab: tab, space: space, model: model) }
         .accessibilityElement(children: .combine)
         .accessibilityAddTraits(isSelected ? .isSelected : [])
@@ -224,6 +229,7 @@ struct OrbitAgentTabsSection: View {
     let space: SpaceModel
     let model: BrowserRootModel
 
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @AppStorage(OrbitAgentTabsSection.expandedKey) private var isExpanded = true
 
     // MARK: - Body
@@ -232,7 +238,7 @@ struct OrbitAgentTabsSection: View {
         let count = groups.reduce(0) { $0 + $1.tabs.count }
         VStack(spacing: OrbitSidebarMetrics.rowSpacing) {
             Button {
-                withAnimation(OrbitTokens.tabMotion) { isExpanded.toggle() }
+                withAnimation(OhmMotion.resolved(OhmMotion.tabs, reduceMotion: reduceMotion)) { isExpanded.toggle() }
             } label: {
                 HStack(spacing: OrbitSidebarMetrics.iconSpacing) {
                     Image(systemName: TabPlacement.agent.symbol)

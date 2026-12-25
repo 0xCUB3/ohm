@@ -205,14 +205,35 @@ struct BrowserToolbarActivity: View {
 
 struct BrowserToolbarLocation: View {
     let state: BrowserToolbarState
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @Environment(OhmIntelligenceHost.self) private var ohm: OhmIntelligenceHost?
+
     var body: some View {
         let editor = (state.paletteController?.isPresented ?? state.isEditing) ? state.actions?.editor() : nil
-        if state.layout.inline, OrbitTopbarView.supportsInlineEditing(in: state.model) {
+        let supportsInline = OrbitTopbarView.supportsInlineEditing(in: state.model)
+        if state.layout.inline, supportsInline {
             OrbitTopbarView(model: state.model, compact: true, editor: editor, page: state.page)
         } else {
-            ZStack { if let editor { editor } else { BrowserLocationButton(model: state.model) } }
-                .frame(maxWidth: .infinity).frame(height: 36).animation(nil, value: editor != nil)
-                .modifier(OrbitTabStripSurface(isShown: true))
+            let showsSeparateStrip =
+                state.layout.hasSeparateStrip(supportsInlineEditing: supportsInline)
+                && OrbitTopbarView.needsStrip(in: state.model)
+            let space = state.model.browser.shownSpace
+            let agents =
+                (!showsSeparateStrip && !state.layout.showsSidebar)
+                ? space.map { state.model.agentTabGroups(in: $0, ask: ohm?.intelligence?.ask) } ?? []
+                : []
+            let motion = OhmMotion.resolved(OhmMotion.tabs, reduceMotion: reduceMotion)
+            HStack(spacing: 0) {
+                ZStack { if let editor { editor } else { BrowserLocationButton(model: state.model) } }
+                    .frame(maxWidth: .infinity).frame(height: 36).animation(nil, value: editor != nil)
+                if let space, !agents.isEmpty {
+                    OrbitAgentTabsButton(groups: agents, space: space, model: state.model)
+                        .transition(.opacity)
+                }
+            }
+            .animation(motion, value: agents.isEmpty)
+            .frame(maxWidth: .infinity).frame(height: 36).clipShape(Capsule())
+            .modifier(OrbitTabStripSurface(isShown: true))
         }
     }
 }

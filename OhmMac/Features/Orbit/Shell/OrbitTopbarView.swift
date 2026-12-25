@@ -54,7 +54,7 @@ struct OrbitTopbarView: View {
 
     static func needsStrip(in model: BrowserRootModel) -> Bool {
         guard let space = model.browser.shownSpace, !model.spaceAccess.isLocked(space) else { return false }
-        if !space.shownPins.isEmpty || space.tabs.models.contains(where: { $0.placement == .agent }) { return true }
+        if !space.shownPins.isEmpty { return true }
         let rows = space.sidebar.section(.current).rows
         if rows.count > 1 || rows.first?.kind == .split { return true }
         var seen: Set<UUID> = []
@@ -62,13 +62,14 @@ struct OrbitTopbarView: View {
             if row.kind == .folder {
                 let inside = space.sidebar.inside(row.id).rows
                 if inside.contains(where: { seen.insert($0.id).inserted && seen.count > 1 }) { return true }
-            } else if space.shownTab(row.id) != nil {
-                seen.insert(row.id)
+            } else if let tab = space.shownTab(row.id), tab.placement != .agent {
+                seen.insert(tab.id)
             }
         }
-        return model.browser.shownCards.contains {
-            $0.placement != .pinned && seen.insert($0.id).inserted && seen.count > 1
+        for card in model.browser.shownCards where card.placement != .pinned && card.placement != .agent {
+            if seen.insert(card.id).inserted && seen.count > 1 { return true }
         }
+        return !seen.isEmpty && !model.agentTabGroups(in: space, ask: nil).isEmpty
     }
 
     private func horizontalEntries(
@@ -145,7 +146,11 @@ struct OrbitTopbarView: View {
                 }
                 .animation(motion, value: entryIDs).animation(motion, value: pinIDs)
                 .animation(motion, value: agents.isEmpty)
-                .animation(motion, value: compact && entries.count > 1 ? selectedID : nil)
+                .animation(
+                    motion,
+                    value: compact && (entries.count + (pins.isEmpty ? 0 : 1) + (agents.isEmpty ? 0 : 1) > 1)
+                        ? selectedID : nil
+                )
                 .animation(motion, value: heldCount)
             }
             .frame(height: stripHeight).padding(.horizontal, compact ? 0 : 8).padding(.bottom, compact ? 0 : 6)
@@ -156,7 +161,8 @@ struct OrbitTopbarView: View {
 
     private func span(of count: Int, pins: Int, hasAgents: Bool, in room: ClosedRange<CGFloat>) -> ClosedRange<CGFloat>
     {
-        let count = CGFloat(max(1, count, heldCount ?? 0) + (pins == 0 && !hasAgents ? 0 : 1))
+        let opensBeside = (pins > 0 || hasAgents) && count > 0
+        let count = CGFloat(max(1, count, heldCount ?? 0) + (opensBeside ? 1 : 0))
         let beside = CGFloat(pins) * 37 + (hasAgents ? OrbitAgentTabsButton.width : 0)
         return BrowserToolbarState.stripSpan(
             in: room, around: (page.lowerBound + page.upperBound) / 2,
@@ -177,16 +183,19 @@ struct OrbitTopbarView: View {
             - (agents.isEmpty ? 0 : OrbitAgentTabsButton.width)
         let isAgentOpen = compact && isAgentTabSelected && !agents.isEmpty
         let opensInPlace = open != nil || isAgentOpen
+        let hidesEmptyTabs = entries.isEmpty && opensInPlace
         let count = CGFloat(max(1, entries.count + (opensInPlace ? 1 : 0), heldCount ?? 0))
         let extra: CGFloat = compact && room / count < 260 ? 80 : 0
-        let width = max(compact ? 78 : 108, (room - 3 - extra) / count)
+        let width = max(compact ? 78 : 108, (room - (hidesEmptyTabs ? 0 : 3) - extra) / count)
         let address = opensInPlace ? width + extra : 0
         return HStack(spacing: 0) {
             ForEach(visible) { pinnedTab($0, in: space, selectedID: selectedID, address: address).transition(.opacity) }
             if hasMenu { overflowMenu(of: pins.dropFirst(visibleCount), in: space, selectedID: selectedID) }
-            tabs(
-                entries, in: space, selectedID: selectedID, available: room - address, total: total, width: width,
-                extra: extra)
+            if !hidesEmptyTabs {
+                tabs(
+                    entries, in: space, selectedID: selectedID, available: room - address, total: total, width: width,
+                    extra: extra)
+            }
             if !agents.isEmpty {
                 agentTabs(agents, in: space, isAgentTabSelected: isAgentTabSelected, address: isAgentOpen ? address : 0)
                     .transition(.opacity)
@@ -246,7 +255,7 @@ struct OrbitTopbarView: View {
     ) -> some View {
         ZStack(alignment: .trailing) {
             if address > 0, let tab = model.browser.shownTab {
-                Self.openPill
+                Self.openPill.padding(.horizontal, 2)
                 selectedTab(tab, in: space).frame(width: address)
                     .padding(.trailing, OrbitAgentTabsButton.width).transition(Self.swap)
             }
@@ -344,6 +353,7 @@ private struct OrbitCompactAddressPill: View {
     let tab: TabStateModel
     let space: SpaceModel
     let model: BrowserRootModel
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @State private var isHovered = false
 
     var body: some View {
@@ -358,7 +368,11 @@ private struct OrbitCompactAddressPill: View {
                 BrowserTabCloseButton(tab: tab, space: space, model: model, isShown: true).transition(.opacity)
             }
         }
-        .onHover { hovering in withAnimation(OhmMotion.hoverFade) { isHovered = hovering } }
+        .onHover { hovering in
+            withAnimation(OhmMotion.resolved(OhmMotion.hoverFade, reduceMotion: reduceMotion)) {
+                isHovered = hovering
+            }
+        }
         .contextMenu {
             OrbitTabContextMenuContent(tab: tab, space: space, model: model, isInStrip: true)
             Divider()
