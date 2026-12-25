@@ -509,7 +509,9 @@ public struct DiscoveredHarness: Sendable, Codable, Equatable, Identifiable {
             return PiHarness(
                 executablePath: executablePath, ohmBinaryPath: ohmBinaryPath, ohmMCPBaseArgs: ohmMCPBaseArgs,
                 extraEnvironment: extraEnvironment)
-        case .acp, .foundationModels, .swiftLite:
+        case .foundationModels:
+            return FoundationModelsHarness()
+        case .acp, .swiftLite:
             var (args, resolvedAuth, env, stripped) =
                 (acpArguments, authMethod, extraEnvironment, strippedEnvironmentKeys)
             if isAntigravity {
@@ -680,7 +682,8 @@ public enum HarnessDiscovery {
                 loginShell: shell, discoveryPATH: pathEntries,
                 harnesses: discoverHarnesses(
                     in: pathEntries, homeDirectory: home, customBinaryPaths: customBinaryPaths,
-                    checkAuth: checkAuth, useCache: useCache, allowsDiskCache: allowsDiskCache))
+                    checkAuth: checkAuth, useCache: useCache, allowsDiskCache: allowsDiskCache,
+                    includeOnDevice: pathEntriesOverride == nil))
         }
         if let pathEntriesOverride { return discover(in: pathEntriesOverride) }
 
@@ -724,7 +727,8 @@ public enum HarnessDiscovery {
             pathCache.withLock { $0[pathKey]?.entries }
             ?? disk.paths[pathKey].flatMap { $0.rcStamp == stamp ? $0.entries : nil }
             ?? assumedPATH(homeDirectory: home)
-        let harnesses = locate(in: pathEntries, homeDirectory: home, customBinaryPaths: customBinaryPaths).map { item in
+        var harnesses = locate(in: pathEntries, homeDirectory: home, customBinaryPaths: customBinaryPaths).map {
+            item in
             let key = knownKey(item)
             if let known = lastKnown.withLock({ $0[key] }) { return known }
             if let cached = disk.entries[key], BinaryStamp(path: item.path)?.matches(cached) == true {
@@ -733,6 +737,11 @@ public enum HarnessDiscovery {
             }
             return DiscoveredHarness(
                 name: item.binary, executablePath: item.path, authStatus: .unknown, providerID: item.descriptor.id)
+        }
+        if FoundationModelsHarness.isAvailable,
+            !harnesses.contains(where: { $0.providerID == FoundationModelsHarness.providerID })
+        {
+            harnesses.append(FoundationModelsHarness.discoveredHarness())
         }
         return (HarnessDiscoveryReport(loginShell: shell, discoveryPATH: pathEntries, harnesses: harnesses), false)
     }
@@ -1034,14 +1043,22 @@ public enum HarnessDiscovery {
 
     private static func discoverHarnesses(
         in pathEntries: [String], homeDirectory: URL, customBinaryPaths: [String: String], checkAuth: Bool,
-        useCache: Bool, allowsDiskCache: Bool
+        useCache: Bool, allowsDiskCache: Bool, includeOnDevice: Bool
     ) -> [DiscoveredHarness] {
         let found = locate(in: pathEntries, homeDirectory: homeDirectory, customBinaryPaths: customBinaryPaths)
+        func appendOnDevice(to harnesses: [DiscoveredHarness]) -> [DiscoveredHarness] {
+            guard includeOnDevice, FoundationModelsHarness.isAvailable,
+                !harnesses.contains(where: { $0.providerID == FoundationModelsHarness.providerID })
+            else { return harnesses }
+            return harnesses + [FoundationModelsHarness.discoveredHarness()]
+        }
         guard checkAuth, !found.isEmpty else {
-            return found.map {
-                DiscoveredHarness(
-                    name: $0.binary, executablePath: $0.path, authStatus: .unknown, providerID: $0.descriptor.id)
-            }
+            return appendOnDevice(
+                to: found.map {
+                    DiscoveredHarness(
+                        name: $0.binary, executablePath: $0.path, authStatus: .unknown,
+                        providerID: $0.descriptor.id)
+                })
         }
         if allowsDiskCache { loadDiskCacheIfNeeded() }
         let now = Date()
@@ -1104,7 +1121,7 @@ public enum HarnessDiscovery {
         group.wait()
         let updates = diskUpdates.withLock { $0 }
         if !updates.isEmpty { updateDiskCache { $0.entries.merge(updates) { $1 } } }
-        return results.withLock { map in map.keys.sorted().compactMap { map[$0] } }
+        return appendOnDevice(to: results.withLock { map in map.keys.sorted().compactMap { map[$0] } })
     }
 
     private static func locateExecutable(_ name: String, in pathEntries: [String], homeDirectory: URL) -> String? {
@@ -1548,6 +1565,12 @@ public final class LocalProviderSettingsService: @unchecked Sendable {
                 || userConfig?.customBinaryPath?.isEmpty == false
             if shown, seen.insert(id).inserted { ids.append(id) }
         }
+        let onDeviceID = FoundationModelsHarness.providerID
+        if discoveredByID[onDeviceID] != nil || config.providers[onDeviceID]?.isAdded == true,
+            seen.insert(onDeviceID).inserted
+        {
+            ids.append(onDeviceID)
+        }
         for id in config.addedOrder where config.providers[id] != nil && seen.insert(id).inserted { ids.append(id) }
         for id in config.providers.keys.sorted() where config.providers[id]?.isAdded == true && seen.insert(id).inserted
         {
@@ -1583,6 +1606,17 @@ public final class LocalProviderSettingsService: @unchecked Sendable {
         discoveryPATH: [String] = [], asksAgents: Bool = true
     ) -> DiscoveredHarness? {
         let baseKindID = userConfig.baseKindID ?? id
+        if baseKindID == FoundationModelsHarness.providerID {
+            guard
+                let base = discoveredByID[id] ?? discoveredByID[baseKindID]
+                    ?? (FoundationModelsHarness.isAvailable ? FoundationModelsHarness.discoveredHarness() : nil)
+            else { return nil }
+            return DiscoveredHarness(
+                name: base.name, executablePath: FoundationModelsHarness.builtinExecutablePath,
+                authStatus: base.authStatus, providerID: id, baseKindID: baseKindID, version: base.version,
+                authDetail: base.authDetail,
+                displayNameOverride: userConfig.displayNameOverride ?? base.displayNameOverride)
+        }
         let validCustomPath = HarnessDiscovery.expandTildePath(
             userConfig.customBinaryPath, homeDirectory: userHomeDirectory
         ).flatMap { FileManager.default.isExecutableFile(atPath: $0) ? $0 : nil }
@@ -1682,7 +1716,9 @@ public final class LocalProviderSettingsService: @unchecked Sendable {
                     }
                 } ?? []
             let baseTitle = Self.displayTitle(for: baseKindID, fallback: descriptor?.displayName ?? "Custom ACP")
-            let isBuiltInInstalled = Self.catalogProviderIDSet.contains(id) && byID[id] != nil
+            let isBuiltInInstalled =
+                (Self.catalogProviderIDSet.contains(id) || id == FoundationModelsHarness.providerID)
+                && byID[id] != nil
             let status = RemoteProviderStatus(
                 id: id, baseKindID: baseKindID,
                 title: trimmedNonEmpty(userConfig.displayNameOverride) ?? baseTitle,

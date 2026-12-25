@@ -210,7 +210,7 @@ final class OhmMacAskBackend: BrowserAskBackend {
                 let userConfig = config.providers[harness.providerID]
                 let baseKindID = userConfig?.baseKindID ?? harness.providerID
                 let descriptor = HarnessProviderDescriptor.builtIn.first { $0.id == baseKindID }
-                if let descriptor, !HarnessKind.agents.contains(descriptor.harnessKind) { return nil }
+                if let descriptor, !HarnessKind.builtInAskKinds.contains(descriptor.harnessKind) { return nil }
                 let models: [BrowserAskModel] =
                     descriptor.map { descriptor in
                         catalog.models(
@@ -457,6 +457,10 @@ final class OhmMacAskBackend: BrowserAskBackend {
             guard let harness = harnesses[$0.id] else { return false }
             return HarnessKind.agents.contains($0.harnessKind) && harness.authStatus.isReady
         }?.id
+            ?? HarnessProviderDescriptor.builtIn.first {
+                guard let harness = harnesses[$0.id] else { return false }
+                return HarnessKind.builtInAskKinds.contains($0.harnessKind) && harness.authStatus.isReady
+            }?.id
             ?? HarnessProviderDescriptor.builtIn.first { harnesses[$0.id] != nil }?.id
             ?? harnesses.keys.sorted().first
     }

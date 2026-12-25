@@ -23,7 +23,8 @@ extension MobileBrowserRootModel {
         else { return nil }
         return thread
     }
-    var canChat: Bool { presentation.conversation != nil && !pairedMacs.isEmpty }
+    var canAskLocally: Bool { askStore?.runsLocally == true }
+    var canChat: Bool { presentation.conversation != nil && (!pairedMacs.isEmpty || canAskLocally) }
     var openedChatID: UUID? { shownChat.flatMap { $0.turns.isEmpty && $0.remoteSessionID == nil ? nil : $0.id } }
     var askMac: BrowserLinkedDevice? {
         if let chat = shownChat { return pairedMacs.first { $0.id == chat.hostDeviceID } }
@@ -38,7 +39,13 @@ extension MobileBrowserRootModel {
     var askIsReadyForScratchpad: Bool { askIsReady }
     private var trimmedDraft: String { presentation.draft.trimmingCharacters(in: .whitespacesAndNewlines) }
     private var askIsReady: Bool {
-        guard let askStore, askMac?.isReachable == true else { return false }
+        guard let askStore else { return false }
+        let usesLocal = shownChat.map { $0.hostDeviceID == nil } ?? (askMac == nil)
+        if usesLocal {
+            guard canAskLocally else { return false }
+            return shownChat.map { askStore.sendBlocker(in: $0) == nil } ?? true
+        }
+        guard askMac?.isReachable == true else { return false }
         return shownChat.map { askStore.sendBlocker(in: $0) == nil } ?? true
     }
 
@@ -138,6 +145,7 @@ extension MobileBrowserRootModel {
     }
 
     func startNewChat() {
+        ensureLocalProvidersLoaded()
         askStore?.requestedChatID = nil
         send(.newThread)
         askStore?.showNew(in: browser.shownSpace?.id)
@@ -149,6 +157,7 @@ extension MobileBrowserRootModel {
     }
     func openAskTab() {
         guard OhmAIFeatures.shared.isEnabled, !browser.isPrivateBrowsing, !selectedSpaceIsLocked else { return }
+        ensureLocalProvidersLoaded()
         let originTabID = browser.shownTab?.surface == .webPage ? browser.shownTab?.id : nil
         let originSpaceID = browser.shownSpace?.id
         let originChatID = presentation.threadID
@@ -374,10 +383,18 @@ extension MobileBrowserRootModel {
         send(.send(id: UUID(), isReady: askIsReady, steers: steers, hasQuotes: !quotes.isEmpty))
     }
     func ask(_ prompt: BrowserPresentation.Prompt) {
-        guard let askStore, prompt.spaceID == browser.shownSpace?.id, let mac = askMac else {
+        guard let askStore, prompt.spaceID == browser.shownSpace?.id else {
             return send(.refused(prompt.id))
         }
-        let thread = shownChat ?? startChat(in: askStore, on: mac.id)
+        let hostID: UUID?
+        if let mac = askMac {
+            hostID = mac.id
+        } else if canAskLocally {
+            hostID = nil
+        } else {
+            return send(.refused(prompt.id))
+        }
+        let thread = shownChat ?? startChat(in: askStore, on: hostID)
         let page = askPageContext
         if let page, askStore.omitsPage(for: thread.id) == prompt.attachesPage {
             askStore.setOmitsPage(!prompt.attachesPage, address: page.address, for: thread.id)
@@ -391,11 +408,19 @@ extension MobileBrowserRootModel {
 
     /// Sends a rendered iPad scratch pad drawing as the next prompt, keeping any typed draft as its text.
     func sendScratchpad(_ imageURL: URL, key: OrbitAskScratchpadStore.Key) {
-        guard UIDevice.current.userInterfaceIdiom == .pad, ohm?.activate() != nil, let askStore, let mac = askMac,
-            askIsReady
-        else { return }
+        guard UIDevice.current.userInterfaceIdiom == .pad, ohm?.activate() != nil, let askStore, askIsReady else {
+            return
+        }
+        let hostID: UUID?
+        if let mac = askMac {
+            hostID = mac.id
+        } else if canAskLocally {
+            hostID = nil
+        } else {
+            return
+        }
         let draft = trimmedDraft
-        let thread = shownChat ?? startChat(in: askStore, on: mac.id)
+        let thread = shownChat ?? startChat(in: askStore, on: hostID)
         let page = presentation.conversation?.attachesPage == true ? askPageContext : nil
         _ = submitAsk(
             draft.isEmpty ? String(localized: "Here is my work.") : draft, page: page,
@@ -433,10 +458,17 @@ extension MobileBrowserRootModel {
         withChatID(in: askStore, on: mac) { askStore.setFolder(folder, for: $0) }
     }
     func chooseModel(providerID: String, modelID: String, effortID: String?) {
-        guard let askStore, let mac = askMac, mac.isReachable,
-            askStore.provider(providerID, for: mac.id)?.isReady == true, shownChat?.isRunning != true
-        else { return }
-        withChatID(in: askStore, on: mac.id) {
+        guard let askStore, shownChat?.isRunning != true else { return }
+        let hostID: UUID?
+        if let mac = askMac {
+            guard mac.isReachable, askStore.provider(providerID, for: mac.id)?.isReady == true else { return }
+            hostID = mac.id
+        } else if canAskLocally, askStore.provider(providerID, for: nil)?.isReady == true {
+            hostID = nil
+        } else {
+            return
+        }
+        withChatID(in: askStore, on: hostID) {
             askStore.setModel(providerID: providerID, modelID: modelID, effortID: effortID, for: $0)
         }
     }
@@ -473,13 +505,17 @@ extension MobileBrowserRootModel {
         return true
     }
 
-    private func withChatID(in askStore: AskSessionStore, on macID: UUID, _ update: (UUID) -> Void) {
+    private func ensureLocalProvidersLoaded() {
+        guard let askStore, canAskLocally, !askStore.hasFoundProviders, !askStore.isRefreshingProviders else { return }
+        Task { await askStore.refreshProviders() }
+    }
+    private func withChatID(in askStore: AskSessionStore, on macID: UUID?, _ update: (UUID) -> Void) {
         let chat = shownChat
         let id = chat?.id ?? startChat(in: askStore, on: macID).id
         update(id)
         if chat == nil { send(.started(threadID: id)) }
     }
-    private func startChat(in askStore: AskSessionStore, on macID: UUID) -> BrowserAskThread {
+    private func startChat(in askStore: AskSessionStore, on macID: UUID?) -> BrowserAskThread {
         askStore.startThread(in: browser.shownSpace?.id, on: macID, select: false, adoptsUnsavedComposer: true)
     }
     private func pageContext(for page: MobileBrowserPage, in space: SpaceModel) -> BrowserAskPageContext? {

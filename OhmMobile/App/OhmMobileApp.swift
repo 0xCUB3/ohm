@@ -87,7 +87,16 @@ private final class BrowserMobileApplication {
         let core = try BrowserStore.launchCore(for: launchEnvironment)
         let spaceAccess = BrowserSpaceAccessController(core: core)
         let ohm = OhmIntelligenceHost { [weak core, weak spaceAccess] in
-            let intelligence = OhmIntelligence(local: { _, _ in nil }, hosting: { _, _ in nil })
+            let intelligence = OhmIntelligence(
+                local: { _, _ in
+                    OhmFoundationModelsAskBackend { [weak core] spaceID in
+                        guard let core, let spaceID else { return false }
+                        return core.state.workspaces.values.contains {
+                            $0.kind.isPrivate && $0.spaces.model(spaceID) != nil
+                        }
+                    }
+                },
+                hosting: { _, _ in nil })
             intelligence.ask.isSpaceLocked = { [weak core, weak spaceAccess] spaceID in
                 guard let core, let spaceAccess else { return true }
                 // A Space that is gone locks nothing, so its chats go on.

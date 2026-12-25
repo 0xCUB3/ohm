@@ -78,6 +78,9 @@ public enum HarnessKind: String, Codable, Sendable, Hashable, CaseIterable {
 
     /// The kinds that run a CLI agent, in the order one is picked.
     public static let agents: [HarnessKind] = [.claudeCode, .codex, .acp, .pi]
+
+    /// The built-in kinds Ask can run locally, keeping CLI coding agents ahead of on-device models.
+    public static let builtInAskKinds: [HarnessKind] = agents + [.foundationModels]
 }
 
 /// Static descriptor for every built-in CLI provider Ohm supports (matching T3 Code's full provider lineup).
@@ -256,6 +259,19 @@ public struct HarnessProviderDescriptor: Sendable, Hashable, Identifiable {
             signInHint: "gemini",
             symbolName: "sparkles",
             accentHex: 0x3B82F6
+        ),
+        HarnessProviderDescriptor(
+            id: "apple-intelligence",
+            displayName: "Apple Intelligence",
+            subtitle: "On-device Apple Foundation Models",
+            harnessKind: .foundationModels,
+            binaryCandidates: [],
+            defaultArguments: [],
+            installHint: "Turn on Apple Intelligence in System Settings",
+            signInHint: nil,
+            symbolName: "apple.intelligence",
+            accentHex: 0xAF52DE,
+            supportsCustomArguments: false
         ),
     ]
 

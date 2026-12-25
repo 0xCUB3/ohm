@@ -617,7 +617,8 @@ struct OrbitAIMemorySettingsPane: View {
 
     #if os(iOS)
         private func mobileAskSection(_ deviceLink: DeviceLinkSessionStore) -> some View {
-            Section {
+            let runsOnDevice = deviceLink.pairedMacs.isEmpty && ohm?.intelligence?.ask.runsLocally == true
+            return Section {
                 Toggle("Attach Current Page by Default", isOn: $attachesPageByDefault)
                 Toggle(isOn: $workingShelfEnabled) {
                     Text("Working section")
@@ -625,12 +626,18 @@ struct OrbitAIMemorySettingsPane: View {
                 }
                 if deviceLink.pairedMacs.isEmpty { Button("Open Devices Settings", action: onOpenDevices) }
             } header: {
-                Text("Ask on Your Mac")
+                Text(runsOnDevice ? "Ask on This Device" : "Ask on Your Mac")
             } footer: {
-                Text(
-                    deviceLink.pairedMacs.isEmpty
-                        ? "Ask runs on your Mac. Connect to one in Settings > Devices."
-                        : "Ask runs on your Mac and follows the permissions you set there.")
+                if runsOnDevice {
+                    Text(
+                        "On-device Apple Intelligence is ready. Pair a Mac in Settings > Devices to add coding agents and remote tools."
+                    )
+                } else {
+                    Text(
+                        deviceLink.pairedMacs.isEmpty
+                            ? "Ask runs on your Mac. Connect to one in Settings > Devices."
+                            : "Ask runs on your Mac and follows the permissions you set there.")
+                }
             }
         }
 

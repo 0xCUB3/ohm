@@ -5,8 +5,16 @@ import OhmCore
 #if os(macOS)
     import OhmAgentRuntime
 #endif
+#if canImport(UIKit)
+    import UIKit
+#endif
 
 // MARK: - Types
+
+/// Allows a local Ask backend to report on-demand availability without eagerly touching system models.
+protocol LocalAskAvailabilityChecking: AnyObject {
+    @MainActor var isAvailableLocally: Bool { get }
+}
 
 /// What a paired Mac last offered, the model last chosen there, and what it still has to hear.
 struct AskMacModels: Codable, Sendable {
@@ -179,7 +187,12 @@ final class AskSessionStore {
         didSet { UserDefaults.standard.set(shownFolder, forKey: "ohm.ask.shownFolder") }
     }
     @ObservationIgnored var trustDialChanged: ((_ isHere: Bool) -> Void)?
-    var runsLocally: Bool { local != nil }
+    var runsLocally: Bool {
+        if let checking = local as? any LocalAskAvailabilityChecking {
+            return checking.isAvailableLocally
+        }
+        return local != nil
+    }
     var localHostDisplayName: String { Self.hostName() }
     #if os(macOS)
         var scheduledTaskStore: OhmScheduledTaskStore? { local?.liveScheduledTaskStore }
@@ -195,8 +208,9 @@ final class AskSessionStore {
             let localName = Self.listedHostName
             let localSymbol = localName.localizedCaseInsensitiveContains("book") ? "laptopcomputer" : "desktopcomputer"
         #else
-            let localName = String(localized: "This Mac")
-            let localSymbol = "desktopcomputer"
+            let isPad = UIDevice.current.userInterfaceIdiom == .pad
+            let localName = isPad ? String(localized: "This iPad") : String(localized: "This iPhone")
+            let localSymbol = isPad ? "ipad" : "iphone"
         #endif
         let localHosts =
             runsLocally

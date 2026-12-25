@@ -32,12 +32,24 @@ public struct HarnessModelCatalog: Sendable, Equatable {
         for engine: HarnessKind, agentName: String? = nil, listed: [HarnessListedModel] = []
     ) -> [HarnessModel] {
         let pack = AskPack.current.models
-        let known =
+        let known: [HarnessModel] =
             switch engine {
             case .claudeCode: pack.claude
             case .codex: pack.codex
             case .acp, .pi: agentName.flatMap { pack.acp[HarnessProviderDescriptor.canonicalID(for: $0)] } ?? []
-            case .foundationModels, .swiftLite: [HarnessModel]()
+            case .foundationModels:
+                [
+                    HarnessModel(
+                        id: FoundationModelsHarness.defaultModelID,
+                        name: "On-Device",
+                        efforts: [.off],
+                        defaultEffort: .off,
+                        supportsFast: false,
+                        isDefault: true
+                    )
+                ]
+            case .swiftLite:
+                []
             }
         guard let first = listed.first else { return known }
         let defaultID =
@@ -103,7 +115,7 @@ public struct HarnessModelCatalog: Sendable, Equatable {
         if let hit = allKnown.first(where: { $0.id == modelID }) {
             return hit.name
         }
-        if modelID == "apple-intelligence" {
+        if modelID == "apple-intelligence" || modelID == FoundationModelsHarness.defaultModelID {
             return "Apple Intelligence"
         }
         return
