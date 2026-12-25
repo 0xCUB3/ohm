@@ -81,7 +81,7 @@ struct OrbitAskWorkSummary: Equatable, Sendable {
             (["thread_send"], .init(.agent, "Messaged chat", "Messaging chat")),
             (["agent_wait"], .init(.agent, "Heard from an agent", "Waiting for an agent")),
             (["image_generation"], .init(.other, "Made a picture", "Making a picture")),
-            (["compact"], .init(.other, "Compacted the chat", "Compacting the chat")),
+            (["compact"], .init(.other, "Chat compacted", "Compacting chat")),
             (["todowrite", "todo_write"], .init(.reasoning, "Updated plan", "Updating plan")),
         ]
         return Dictionary(uniqueKeysWithValues: groups.flatMap { names, meta in names.map { ($0, meta) } })
@@ -186,6 +186,10 @@ struct OrbitAskWorkSummary: Equatable, Sendable {
             return String(trimmed.dropFirst(prefix.count))
         }
         return trimmed
+    }
+    /// Whether `step` made the chat shorter, which is something that happened to the chat rather than work on the task.
+    static func isCompaction(_ step: BrowserAskStep) -> Bool {
+        normalizedToolName(step.toolName) == "compact" && !step.isError && step.wasInterrupted != true
     }
     static func category(for toolName: String, kind: BrowserAskStepKind? = nil) -> Category {
         resolveMeta(for: toolName, kind: kind).category

@@ -727,16 +727,14 @@ final class AskOrchestrationTests: XCTestCase {
         XCTAssertGreaterThan(statusSummary.count, 2_000)
         XCTAssertTrue(statusSummary.contains("signature"))
 
-        // Flush coalesced wake and verify full prompt, sibling note, and clean plain divider summary.
+        // Flush coalesced wake and verify full prompt, sibling note, and status-only divider summary.
         store.flushPendingWakes(in: parent.id)
         let wokenTurn = try XCTUnwrap(store.thread(parent.id)?.turns.last)
         let wake = try XCTUnwrap(wokenTurn.wakeNotification)
-        XCTAssertFalse(wake.summary.contains("##"))
-        XCTAssertFalse(wake.summary.contains("**"))
-        XCTAssertFalse(wake.summary.contains("`"))
-        XCTAssertTrue(wake.summary.contains("Astra finished"))
-        XCTAssertTrue(wake.summary.contains("YouTube mobile base.js"))
+        XCTAssertEqual(wake.summary, "Astra finished")
 
+        // The agent still reads the whole reply, as it was written.
+        XCTAssertTrue(wokenTurn.prompt.contains("YouTube mobile `base.js` updated **signature** logic."))
         XCTAssertGreaterThan(wokenTurn.prompt.count, 2_000)
         XCTAssertTrue(wokenTurn.prompt.contains("Still running: 1 sibling subagent"))
         XCTAssertTrue(wokenTurn.prompt.contains("\"Opus\""))

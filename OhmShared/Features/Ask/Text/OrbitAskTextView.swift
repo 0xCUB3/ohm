@@ -137,12 +137,22 @@ final class OrbitAskTextView: OrbitAskPlatformTextView {
             height = layout.usedRect(for: container).maxY
         }
         let size = CGSize(
-            width: shape == .hug ? layout.usedRect(for: container).width.rounded(.up) : width,
+            width: shape == .hug ? longestLine.rounded(.up) : width,
             height: height.rounded(.up))
         sizes[width] = size
         isMeasuring = false
         fitContainer()
         return size
+    }
+
+    /// How wide the longest line is as laid out. In a text view that lays out out of order, the layout's own used
+    /// rectangle is as wide as its container, whatever the lines take.
+    private var longestLine: CGFloat {
+        var longest: CGFloat = 0
+        layout.enumerateLineFragments(forGlyphRange: layout.glyphRange(for: container)) { _, used, _, _, _ in
+            longest = max(longest, used.width)
+        }
+        return longest
     }
 
     /// How wide the longest line is, for text whose lines don't wrap.

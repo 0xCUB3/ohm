@@ -1,6 +1,7 @@
 import SwiftUI
 
-/// What sits above a chat another one gave its task: the way back to that one, and who answers here and where.
+/// What sits above a chat another one gave its task: the way back to that one, and where it works. The message
+/// field says who answers.
 struct OrbitAskParentBar: View {
     // MARK: - Variables
 
@@ -10,12 +11,6 @@ struct OrbitAskParentBar: View {
     let back: () -> Void
 
     @State private var isHovered = false
-
-    private var model: String? {
-        let (providerID, modelID, _) = ask.selection(of: chat)
-        let provider = ask.provider(providerID, for: chat.hostDeviceID)
-        return provider?.models.first { $0.id == modelID }?.title ?? provider?.title ?? chat.turns.last?.modelTitle
-    }
 
     // MARK: - Body
 
@@ -63,10 +58,6 @@ struct OrbitAskParentBar: View {
             }
             if let host = ask.host(of: chat), !host.isLocal {
                 detail(host.name, symbol: host.isReachable ? host.symbol : "wifi.slash")
-            }
-            HStack(spacing: 4) {
-                OrbitProviderIcon(providerID: chat.providerID, size: 13, muted: true)
-                if let model { Text(verbatim: model) }
             }
         }
         .foregroundStyle(.secondary)

@@ -20,14 +20,22 @@ struct OrbitAskWorkTimelineView: View, Equatable {
         case message(id: String, text: String)
         case work([Entry])
         case chats([BrowserAskStep])
+        case compaction(BrowserAskStep)
         var id: String {
             switch self {
             case .message(let id, _): id
             case .work(let entries): "work-\(entries.first?.id ?? "")"
             case .chats(let steps): "chats-\(steps.first?.id ?? "")"
+            case .compaction(let step): "compaction-\(step.id)"
             }
         }
-        var isChats: Bool { if case .chats = self { true } else { false } }
+        /// Whether it is the turn's own work or words, which one of alone needs no group around it.
+        var isWork: Bool {
+            switch self {
+            case .message, .work: true
+            case .chats, .compaction: false
+            }
+        }
         var isActive: Bool {
             if case .work(let entries) = self { entries.contains { $0.step?.isActive == true } } else { false }
         }
@@ -36,6 +44,8 @@ struct OrbitAskWorkTimelineView: View, Equatable {
     // MARK: - Static Variables
 
     static let motion = OhmMotion.chrome
+    /// How many of the pictures it looked at a folded turn shows.
+    private static let maximumFoldedImages = 4
 
     /// Crisp, clipped top-anchored reveal for expanding and collapsing tool cards.
     static func reveal(reduceMotion: Bool) -> AnyTransition {
@@ -46,12 +56,16 @@ struct OrbitAskWorkTimelineView: View, Equatable {
                 removal: .opacity)
     }
 
+    /// For rows that take one another's place: the old one is gone at once, so the two never lie over each other.
+    private static let replacing = AnyTransition.asymmetric(insertion: .opacity, removal: .identity)
+
     // MARK: - Variables
 
     let turn: BrowserAskTurn
     let hasReply: Bool
     let bodyFontSize: CGFloat
     let actions: OrbitAskStepActions
+    /// Whether a folded turn lists the chats still at work for it, which the panel below the last turn may do instead.
     var showsCollapsedDelegatedRows = true
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @Environment(\.orbitAskHoldPlace) private var holdPlace
@@ -64,7 +78,12 @@ struct OrbitAskWorkTimelineView: View, Equatable {
         private let isNarrow = false
     #endif
     private var isExpanded: Bool { places?.isOpen("work", of: turn.id) == true }
-    private var showsThinkingIndicator: Bool {
+    /// Whether there is more to unfold than what a folded turn shows anyway.
+    private var canExpand: Bool {
+        !turn.reasoning.isEmpty || turn.steps.contains { !OrbitAskWorkSummary.isCompaction($0) }
+    }
+    /// Whether the turn is at work with no step of its own to say so.
+    private var isThinking: Bool {
         turn.state.isRunning && !turn.isReconnecting && turn.pendingApprovals.isEmpty
             && !turn.steps.contains { $0.isActive && $0.delegated == nil } && !hasReply
     }
@@ -164,7 +183,9 @@ struct OrbitAskWorkTimelineView: View, Equatable {
             let isTaskCall =
                 step.delegated == nil && OrbitAskWorkSummary.normalizedToolName(step.toolName) == "delegate_task"
             if isTaskCall, hasTasks, !step.isError { continue }
-            if step.delegated != nil || step.chatID != nil {
+            if OrbitAskWorkSummary.isCompaction(step) {
+                sections.append(.compaction(step))
+            } else if step.delegated != nil || step.chatID != nil {
                 if case .chats(let steps)? = sections.last {
                     sections[sections.count - 1] = .chats(steps + [step])
                 } else {
@@ -197,30 +218,37 @@ struct OrbitAskWorkTimelineView: View, Equatable {
         let isRunning = turn.state.isRunning
         func label(_ now: Date) -> some View {
             Text(verbatim: Self.headerLabel(for: turn, now: now)).font(OrbitAskStepMetrics.font)
-                .foregroundStyle(OrbitAskStepMetrics.quiet).monospacedDigit().lineLimit(1)
+                .monospacedDigit().lineLimit(1)
         }
         return Button {
             toggle { places?.toggle("work", of: turn.id) }
         } label: {
             HStack(spacing: 6) {
                 if isRunning {
-                    TimelineView(.periodic(from: .now, by: 1)) { label($0.date) }
+                    TimelineView(.periodic(from: .now, by: 1)) { context in
+                        if isThinking {
+                            OrbitActivityShimmer(reduceMotion: reduceMotion) { label(context.date) }
+                        } else {
+                            label(context.date).foregroundStyle(OrbitAskStepMetrics.quiet)
+                        }
+                    }
                 } else {
-                    label(.now)
-                    OrbitAskChevron(isOpen: isExpanded).transition(.opacity)
+                    label(.now).foregroundStyle(OrbitAskStepMetrics.quiet)
+                    if canExpand { OrbitAskChevron(isOpen: isExpanded).transition(.opacity) }
                 }
                 Spacer(minLength: 8)
             }
             .frame(minHeight: OrbitAskStepMetrics.rowHeight).padding(.vertical, 6).contentShape(Rectangle())
         }
-        .buttonStyle(.plain).allowsHitTesting(!isRunning)
-        .accessibilityValue(isRunning ? Text(verbatim: "") : Text(isExpanded ? "Expanded" : "Collapsed"))
+        .buttonStyle(.plain).allowsHitTesting(!isRunning && canExpand)
+        .accessibilityValue(isRunning || !canExpand ? Text(verbatim: "") : Text(isExpanded ? "Expanded" : "Collapsed"))
     }
     private var content: some View {
         let isRunning = turn.state.isRunning
         let showBody = isRunning || isExpanded
         let sections = showBody ? Self.sections(of: turn) : []
-        let tasks = showsCollapsedDelegatedRows ? turn.steps.filter { $0.delegated != nil } : []
+        let tasks = showBody ? [] : turn.steps.filter(showsFolded)
+        let compaction = showBody ? nil : turn.steps.last(where: OrbitAskWorkSummary.isCompaction)
         let shownInReply = showBody ? Set<String>() : Set(OrbitAskMarkdown.files(in: turn.reply))
         let collapsedImages =
             showBody
@@ -233,29 +261,39 @@ struct OrbitAskWorkTimelineView: View, Equatable {
                     ForEach(sections) { section in
                         view(
                             of: section, isLatest: isRunning && (section.id == sections.last?.id || section.isActive),
-                            isAlone: !isRunning && sections.count { !$0.isChats } == 1
+                            isAlone: !isRunning && sections.count(where: \.isWork) == 1
                         ).transition(.opacity)
-                    }
-                    if showsThinkingIndicator {
-                        OrbitActivityShimmer(reduceMotion: reduceMotion) {
-                            Text("Thinking").font(OrbitAskStepMetrics.font).lineLimit(1)
-                        }
-                        .frame(minHeight: OrbitAskStepMetrics.rowHeight, alignment: .leading).transition(.opacity)
                     }
                 }
                 .padding(.bottom, isRunning ? 0 : 10)
                 .clipped()
                 .transition(Self.reveal(reduceMotion: reduceMotion))
-            } else if !collapsedImages.isEmpty || !tasks.isEmpty {
+            } else if !collapsedImages.isEmpty || !tasks.isEmpty || compaction != nil {
                 VStack(alignment: .leading, spacing: 8) {
-                    if !collapsedImages.isEmpty { OrbitAskViewedImagesView(images: collapsedImages) }
+                    if !collapsedImages.isEmpty { folded(collapsedImages) }
                     if !tasks.isEmpty { rows(of: tasks) }
+                    if let compaction { divider(of: compaction) }
                 }
                 .padding(.bottom, 10).transition(.opacity)
             }
-            if !isRunning { Divider().transition(.opacity) }
         }
         .padding(.horizontal, OrbitAskChatRow.margin).clipped().padding(.horizontal, -OrbitAskChatRow.margin)
+    }
+    private func folded(_ images: [OrbitAskViewedImage]) -> some View {
+        VStack(alignment: .leading, spacing: 4) {
+            OrbitAskViewedImagesView(images: Array(images.prefix(Self.maximumFoldedImages)))
+            if images.count > Self.maximumFoldedImages {
+                Button("Show All \(images.count)") { toggle { places?.setOpen("work", of: turn.id) } }
+                    .buttonStyle(.plain).font(.orbitAsk(12, iOS: .caption)).foregroundStyle(.secondary)
+                    .contentShape(Rectangle().inset(by: OrbitAskStepMetrics.touchInset))
+            }
+        }
+    }
+    private func divider(of compaction: BrowserAskStep) -> some View {
+        OrbitAskEventDivider(
+            label: OrbitAskWorkSummary.label(of: compaction, isNamed: false), isActive: compaction.isActive
+        )
+        .frame(minHeight: OrbitAskStepMetrics.rowHeight)
     }
     @ViewBuilder
     private func view(of section: Section, isLatest: Bool, isAlone: Bool) -> some View {
@@ -270,10 +308,12 @@ struct OrbitAskWorkTimelineView: View, Equatable {
                     rows(of: entries)
                     if !images.isEmpty, !hidesSingleOpen { OrbitAskViewedImagesView(images: images) }
                 }
+                .transition(Self.replacing)
             } else {
-                group(section.id, entries, isLatest: isLatest)
+                group(section.id, entries, isLatest: isLatest).transition(Self.replacing)
             }
         case .chats(let steps): rows(of: steps)
+        case .compaction(let step): divider(of: step)
         }
     }
     private func group(_ id: String, _ entries: [Entry], isLatest: Bool) -> some View {
@@ -295,8 +335,12 @@ struct OrbitAskWorkTimelineView: View, Equatable {
                     .clipped()
                     .transition(Self.reveal(reduceMotion: reduceMotion))
             } else if isLatest {
-                if case .thought(_, let text)? = entries.last { rows(of: [.thought(id: "latest", text: text)]) }
-                ForEach(active) { OrbitAskStepView(step: $0, turn: turn, actions: actions, toggle: toggle) }
+                if case .thought(_, let text)? = entries.last {
+                    rows(of: [.thought(id: "latest", text: text)]).transition(Self.replacing)
+                }
+                ForEach(active) {
+                    OrbitAskStepView(step: $0, turn: turn, actions: actions, toggle: toggle).transition(Self.replacing)
+                }
             }
             if !images.isEmpty { OrbitAskViewedImagesView(images: images) }
         }
@@ -317,6 +361,11 @@ struct OrbitAskWorkTimelineView: View, Equatable {
 
     // MARK: - Actions
 
+    /// Whether `step` gave a task away that a folded turn lists.
+    private func showsFolded(_ step: BrowserAskStep) -> Bool {
+        guard let task = step.delegated else { return false }
+        return showsCollapsedDelegatedRows || (actions.ask?.latest(task) ?? task).state.hasEnded
+    }
     private func open(to quote: ChatQuote) {
         for section in Self.sections(of: turn) {
             guard case .work(let entries) = section else { continue }

@@ -35,6 +35,8 @@ struct OrbitAskCodeBlockView: View {
 
     @Environment(\.orbitAskFound) private var found
     @AppStorage("ohm.ask.wrapsCode") private var wraps = false
+    @State private var isHovered = false
+    @State private var isCopied = false
 
     private var title: String {
         let named = fence?.firstMatch(of: /(?:title|file|filename)\s*=\s*"?([^"\s]+)"?/).map { String($0.1) }
@@ -58,10 +60,13 @@ struct OrbitAskCodeBlockView: View {
                     .lineLimit(1)
                     .truncationMode(.middle)
                 Spacer(minLength: 8)
-                Toggle("Wrap Lines", systemImage: "arrow.turn.down.left", isOn: $wraps)
-                    .toggleStyle(OrbitAskTextCardToggleStyle())
-                    .help(wraps ? "Don’t Wrap Lines" : "Wrap Lines")
-                OrbitCopyButton(text: code)
+                Group {
+                    Toggle("Wrap Lines", systemImage: "arrow.turn.down.left", isOn: $wraps)
+                        .toggleStyle(OrbitAskTextCardToggleStyle())
+                        .help(wraps ? "Don’t Wrap Lines" : "Wrap Lines")
+                    OrbitCopyButton(text: code) { isCopied = $0 }
+                }
+                .orbitAskShownOnHover(isHovered || isCopied)
             }
             .padding(.leading, 12)
             .padding(.trailing, 6)
@@ -75,6 +80,7 @@ struct OrbitAskCodeBlockView: View {
             .padding(.horizontal, 12)
             .padding(.vertical, 9)
         }
+        .onHover { isHovered = $0 }
     }
 }
 

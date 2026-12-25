@@ -180,16 +180,44 @@ struct OrbitAskHandoffRow: View {
     }
 }
 
-// MARK: - Steer Eyebrow
+// MARK: - Event Divider
 
-/// Quiet right-aligned indicator shown above user bubbles that steered an active turn.
-struct OrbitAskSteerEyebrow: View {
+/// Something that happened to the chat itself, such as a compaction or a wake, between two full-width hairlines.
+struct OrbitAskEventDivider: View {
+    // MARK: - Variables
+
+    let label: String
+    var symbol: String?
+    var isActive = false
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+
+    // MARK: - Body
+
     var body: some View {
-        HStack(spacing: 4) {
-            Image(systemName: "arrow.turn.down.right").font(.orbitAsk(10, weight: .medium, iOS: .caption2))
-            Text("Steer").font(.orbitAsk(11, weight: .medium, iOS: .caption2))
+        HStack(spacing: 8) {
+            line
+            HStack(spacing: 5) {
+                if let symbol { Image(systemName: symbol).imageScale(.small) }
+                if isActive {
+                    OrbitActivityShimmer(reduceMotion: reduceMotion) { Text(verbatim: label) }
+                } else {
+                    Text(verbatim: label)
+                }
+            }
+            .font(.orbitAsk(11, weight: .medium, iOS: .caption2))
+            .foregroundStyle(.secondary)
+            .lineLimit(1)
+            .layoutPriority(1)
+            line
         }
-        .foregroundStyle(.secondary)
+        .frame(maxWidth: .infinity)
+        .accessibilityElement(children: .combine)
+    }
+
+    // MARK: - Actions - Subviews
+
+    private var line: some View {
+        VStack { Divider() }.frame(minWidth: 16).accessibilityHidden(true)
     }
 }
 
@@ -478,6 +506,7 @@ private struct QueuedFollowUpRow: View {
     let moveUp: (() -> Void)?
     let moveDown: (() -> Void)?
     @State private var edit: String?
+    @State private var isHovered = false
     @FocusState private var isEditing: Bool
 
     // MARK: - Body
@@ -485,12 +514,6 @@ private struct QueuedFollowUpRow: View {
     var body: some View {
         OrbitAskUserBubbleWidthLayout {
             VStack(alignment: .leading, spacing: 6) {
-                HStack(spacing: 2) {
-                    Label("Queued", systemImage: "arrow.turn.down.right")
-                        .font(.orbitAsk(11, weight: .medium, iOS: .caption2)).foregroundStyle(.tertiary).fixedSize()
-                    Spacer(minLength: 12)
-                    if edit == nil { actions }
-                }
                 ForEach(item.page?.names ?? [], id: \.self) { contextLabel($0, symbol: "doc.text") }
                 ForEach(item.page?.quotes ?? []) { contextLabel($0.label, symbol: "text.quote") }
                 ForEach(item.attachments) { contextLabel($0.filename, symbol: $0.symbolName) }
@@ -513,13 +536,18 @@ private struct QueuedFollowUpRow: View {
                     Text(verbatim: item.prompt).font(.orbitAsk(14, iOS: .subheadline))
                         .foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
                 }
+                if edit == nil { HStack(spacing: 2) { actions } }
             }
             .padding(12)
             .background(.fill.quaternary, in: RoundedRectangle(cornerRadius: 16, style: .continuous))
             .contentShape(Rectangle())
+            .onHover { isHovered = $0 }
             .contextMenu {
                 if edit == nil {
                     Group {
+                        Button("Edit", systemImage: "pencil", action: startEditing)
+                        Button("Remove", systemImage: "xmark", action: remove)
+                        if moveUp != nil || moveDown != nil { Divider() }
                         if let moveUp { Button("Move Up", systemImage: "arrow.up", action: moveUp) }
                         if let moveDown { Button("Move Down", systemImage: "arrow.down", action: moveDown) }
                     }
@@ -531,6 +559,10 @@ private struct QueuedFollowUpRow: View {
     }
 
     // MARK: - Actions
+
+    private func startEditing() { if canInteract() { edit = item.prompt } }
+
+    private func remove() { if canInteract() { ask.removeQueuedFollowUp(item.id, in: threadID) } }
 
     private func save() {
         if let edit, canInteract(), ask.editQueuedFollowUp(item.id, in: threadID, prompt: edit) { self.edit = nil }
@@ -566,8 +598,11 @@ private struct QueuedFollowUpRow: View {
             isFirst
                 ? (isRunning ? "Send now and redirect the reply (⌃↩ or ⌘⇧↩)" : "Send now (⌃↩ or ⌘⇧↩)")
                 : (isRunning ? "Send now and redirect the reply" : "Send now"))
-        iconButton("Edit", symbol: "pencil") { edit = item.prompt }
-        iconButton("Remove", symbol: "xmark") { ask.removeQueuedFollowUp(item.id, in: threadID) }
+        Group {
+            iconButton("Edit", symbol: "pencil", action: startEditing)
+            iconButton("Remove", symbol: "xmark", action: remove)
+        }
+        .orbitAskShownOnHover(isHovered)
     }
 
     private func iconButton(_ title: LocalizedStringKey, symbol: String, action: @escaping () -> Void) -> some View {
@@ -576,9 +611,7 @@ private struct QueuedFollowUpRow: View {
         #else
             let size: CGFloat = 24
         #endif
-        return Button {
-            if canInteract() { action() }
-        } label: {
+        return Button(action: action) {
             Label(title, systemImage: symbol).labelStyle(.iconOnly).frame(width: size, height: size)
                 .contentShape(Rectangle())
         }
@@ -593,6 +626,20 @@ private struct QueuedFollowUpRow: View {
         }
         .font(.orbitAsk(11.5, iOS: .caption)).foregroundStyle(.secondary)
         .padding(.horizontal, 8).padding(.vertical, 3).background(.quaternary, in: Capsule())
+    }
+}
+
+// MARK: - Hover
+
+extension View {
+    /// Shows a message's or card's buttons on the Mac only while the pointer is over it, keeping their place.
+    /// VoiceOver finds them either way, and touch always shows them.
+    func orbitAskShownOnHover(_ isHovered: Bool) -> some View {
+        #if os(macOS)
+            opacity(isHovered ? 1 : 0.001).animation(OhmMotion.hoverFade, value: isHovered)
+        #else
+            self
+        #endif
     }
 }
 

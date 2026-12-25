@@ -387,7 +387,6 @@ private struct OrbitAskTabContent: View, Equatable {
             .onChange(of: inlineHistory) { _, _ in header.showsThreadList = false }
         }
         .environment(\.orbitAskVisualTabs, visualTabs).environment(\.orbitAskFileOpener, fileOpener)
-        .overlay(alignment: .bottom) { OrbitAskFileProgressBar(opener: fileOpener) }
         .overlay {
             if let takeoverRequest = ask.activeTakeover {
                 let shape = RoundedRectangle(cornerRadius: 14, style: .continuous)
@@ -424,11 +423,10 @@ private struct OrbitAskTabContent: View, Equatable {
             }
             fileOpener.present = { [model] url, link in
                 if link.isCodeOrText {
-                    let active = current
+                    let mac = ask.host(of: current).flatMap { $0.isLocal ? nil : $0 }
                     previewedFile = OrbitAskPreviewedFile(
-                        url: url, link: link,
-                        hostName: active.flatMap { $0.hostDeviceID != nil ? ask.host(of: $0)?.name : nil },
-                        isRemote: active?.hostDeviceID != nil)
+                        url: url, link: link, hostName: mac?.name, hostSymbol: mac?.symbol ?? "desktopcomputer",
+                        isRemote: current?.hostDeviceID != nil)
                 } else {
                     Self.openLocalFile(url, fragment: link.page.map { "page=\($0)" }, in: model)
                 }
@@ -750,6 +748,7 @@ private struct OrbitAskTabContent: View, Equatable {
                         }
                         transcriptArea(contentWidth: width, showsInlineRemoteDeck: showsInlineRemoteDeck)
                             .frame(maxWidth: .infinity, maxHeight: .infinity).clipped()
+                            .overlay(alignment: .bottom) { OrbitAskFileProgressBar(opener: fileOpener) }
                         Group {
                             if let working, let model, let thread, thread.pendingApproval == nil {
                                 dockCard(
@@ -1119,7 +1118,6 @@ private struct OrbitAskTabContent: View, Equatable {
                 if showsInlineRemoteDeck {
                     OrbitAskInlineRemoteDeckSlot(thread: thread, ask: ask)
                 }
-                OrbitAskHandoffRow.pendingTransition(for: thread, ask: ask)
                 OrbitAskWaitingForBackgroundRow(thread: thread, ask: ask, onOpenChat: selectThread)
             }
             .frame(width: max(0, contentWidth - 2 * OrbitTokens.inset), alignment: .leading)

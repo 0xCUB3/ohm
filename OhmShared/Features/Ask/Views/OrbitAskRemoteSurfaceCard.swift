@@ -14,7 +14,6 @@ struct OrbitAskRemoteSurfaceDeck: View {
     let ask: AskSessionStore
     let hostName: String
     let hostSymbol: String
-    var suppressesPreviewForApproval: Bool = false
 
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @State private var selectedID: UUID?
@@ -37,24 +36,9 @@ struct OrbitAskRemoteSurfaceDeck: View {
         orderedSurfaces.map(\.id)
     }
 
-    /// Mirrors `OrbitApprovalCard.showsRemotePreview` on iOS so the deck yields when the approval card
-    /// already shows the live remote page preview and Open Page action for the same turn.
-    private var approvalShowsRemotePreview: Bool {
-        #if os(iOS)
-            guard let approval = thread.turns.last?.approval else { return false }
-            let isHumanCheck = approval.kind == .action && approval.signInNeed == .check && !approval.asksToSignIn
-            let waitsForPerson = approval.asksToSignIn || isHumanCheck
-            let isRemoteCodePrompt = approval.asksToSignIn && approval.signInNeed == .code
-            let canOpenRemotePage =
-                thread.hostDeviceID != nil && (approval.canTakeover || waitsForPerson) && approval.kind == .action
-            return canOpenRemotePage && !isRemoteCodePrompt && !approval.isPayment
-        #else
-            return false
-        #endif
-    }
-
+    /// The deck makes way for a waiting approval that shows or opens the page itself.
     private var shouldShowDeck: Bool {
-        !suppressesPreviewForApproval && !approvalShowsRemotePreview && selectedSurface != nil
+        thread.pendingApproval?.opensRemotePage(in: thread) != true && selectedSurface != nil
     }
 
     // MARK: - Body
@@ -152,9 +136,8 @@ struct OrbitAskRemoteSurfaceDeck: View {
 struct OrbitAskRemoteSurfaceInlineCard: View {
     // MARK: - Static Variables
 
-    private static let cardCornerRadius: CGFloat = 14
-    private static let previewCornerRadius: CGFloat = 10
-    private static let badgeSize: CGFloat = 32
+    private static let cardShape = RoundedRectangle(cornerRadius: 12, style: .continuous)
+    private static let previewShape = RoundedRectangle(cornerRadius: 8, style: .continuous)
 
     // MARK: - Variables
 
@@ -166,20 +149,12 @@ struct OrbitAskRemoteSurfaceInlineCard: View {
 
     @State private var isPreviewHovered = false
 
-    private var cardShape: RoundedRectangle {
-        RoundedRectangle(cornerRadius: Self.cardCornerRadius, style: .continuous)
-    }
-
-    private var previewShape: RoundedRectangle {
-        RoundedRectangle(cornerRadius: Self.previewCornerRadius, style: .continuous)
-    }
-
     private var canClose: Bool {
         surface.isAgentTab || surface.kind == .app
     }
 
     private var openTitle: LocalizedStringKey {
-        surface.kind == .app ? "Open window" : "Open browser"
+        surface.kind == .app ? "Open Window" : "Open Page"
     }
 
     private var closeTitle: LocalizedStringKey {
@@ -202,7 +177,6 @@ struct OrbitAskRemoteSurfaceInlineCard: View {
                 VStack(alignment: .leading, spacing: 10) {
                     headerRow
                     previewViewport
-                    primaryButton
                 }
             } else {
                 HStack(spacing: 10) {
@@ -214,17 +188,11 @@ struct OrbitAskRemoteSurfaceInlineCard: View {
                 }
             }
         }
-        .padding(isLiveExpanded ? 12 : 10)
-        .background(.regularMaterial, in: cardShape)
-        .overlay {
-            cardShape.strokeBorder(.primary.opacity(0.10), lineWidth: 0.5)
-        }
+        .padding(12)
+        .background(.fill.quaternary, in: Self.cardShape)
         .contextMenu {
             Group {
                 Button(openTitle, systemImage: "macwindow") { openSurface() }
-                if thread.isRunning {
-                    Button("Stop", systemImage: "stop.fill") { ask.stop(thread.id) }
-                }
                 if canClose {
                     Divider()
                     Button(closeTitle, systemImage: "xmark") { closeSurface() }
@@ -239,15 +207,11 @@ struct OrbitAskRemoteSurfaceInlineCard: View {
 
     private var headerRow: some View {
         HStack(spacing: 10) {
-            ZStack {
-                Circle()
-                    .fill(.fill.tertiary)
-                    .frame(width: Self.badgeSize, height: Self.badgeSize)
-                Image(systemName: surfaceSymbol)
-                    .font(.system(size: 14, weight: .medium))
-                    .foregroundStyle(.secondary)
-            }
-            .accessibilityHidden(true)
+            Image(systemName: surfaceSymbol)
+                .font(.orbitAsk(14, weight: .medium, iOS: .subheadline))
+                .foregroundStyle(.secondary)
+                .frame(width: OrbitAskStepMetrics.iconWidth)
+                .accessibilityHidden(true)
 
             VStack(alignment: .leading, spacing: 2) {
                 Text(verbatim: surface.title)
@@ -278,20 +242,7 @@ struct OrbitAskRemoteSurfaceInlineCard: View {
 
             Spacer(minLength: 4)
 
-            if thread.isRunning {
-                Button {
-                    ask.stop(thread.id)
-                } label: {
-                    Image(systemName: "stop.fill")
-                        .font(.system(size: 10, weight: .semibold))
-                        .frame(width: 16, height: 16)
-                }
-                .buttonStyle(.bordered)
-                .buttonBorderShape(.circle)
-                .controlSize(.small)
-                .accessibilityLabel("Stop")
-                .help("Stop")
-            } else if canClose {
+            if !thread.isRunning, canClose {
                 Button {
                     closeSurface()
                 } label: {
@@ -316,11 +267,11 @@ struct OrbitAskRemoteSurfaceInlineCard: View {
                 .frame(maxWidth: .infinity)
                 .aspectRatio(16 / 10, contentMode: .fit)
                 .background(.background)
-                .clipShape(previewShape)
+                .clipShape(Self.previewShape)
                 .overlay {
-                    previewShape.strokeBorder(.primary.opacity(isPreviewHovered ? 0.18 : 0.10), lineWidth: 0.5)
+                    Self.previewShape.strokeBorder(.primary.opacity(isPreviewHovered ? 0.18 : 0.10), lineWidth: 0.5)
                 }
-                .contentShape(previewShape)
+                .contentShape(Self.previewShape)
         }
         .buttonStyle(OrbitFavoriteTileButtonStyle(pressedScale: 0.985))
         #if os(macOS)
@@ -329,18 +280,8 @@ struct OrbitAskRemoteSurfaceInlineCard: View {
             }
         #endif
         .accessibilityLabel(openTitle)
-        .help(openTitle)
-    }
-
-    private var primaryButton: some View {
-        Button(action: openSurface) {
-            Text(openTitle)
-                .font(.subheadline.weight(.medium))
-                .frame(maxWidth: .infinity)
-        }
-        .buttonStyle(.bordered)
-        .controlSize(.large)
         .accessibilityIdentifier("orbit-ask-remote-surface-open")
+        .help(openTitle)
     }
 
     // MARK: - Actions - Commands

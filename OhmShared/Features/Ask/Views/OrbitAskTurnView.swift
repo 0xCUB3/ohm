@@ -42,11 +42,11 @@ struct OrbitAskTurnView: View, Equatable {
         guard turn.host?.isOffloaded == true, let deviceID = turn.host?.deviceID else { return nil }
         return ask.hostName(for: deviceID)
     }
-    private var offloadedMacSymbol: String {
-        guard let deviceID = turn.host?.deviceID else { return "desktopcomputer" }
-        return ask.hosts.first { $0.id == deviceID }?.symbol ?? "desktopcomputer"
-    }
     nonisolated private var isLast: Bool { latest.id == thread.turns.last?.id }
+    /// Whether the panel below the last turn already lists the chats still at work for this one.
+    private var panelListsSubagents: Bool {
+        isLast && turn.steps.contains { $0.delegated != nil } && ask.subagentSummary(for: thread.id).showsPanel
+    }
 
     private func isRemoteAccessPermissionError(_ message: String) -> Bool {
         guard isRemoteHost else { return false }
@@ -89,7 +89,7 @@ struct OrbitAskTurnView: View, Equatable {
             if showsTimeline {
                 OrbitAskWorkTimelineView(
                     turn: turn, hasReply: hasReply, bodyFontSize: bodyFontSize, actions: stepActions,
-                    showsCollapsedDelegatedRows: !isLast)
+                    showsCollapsedDelegatedRows: !panelListsSubagents)
             }
 
             if !turn.actionReceipts.isEmpty {
@@ -137,18 +137,10 @@ struct OrbitAskTurnView: View, Equatable {
                 }
             #endif
 
-            if let offloadedMacName {
-                HStack(spacing: 5) {
-                    Image(systemName: offloadedMacSymbol)
-                        .font(.system(size: 10))
-                    Text("Running on \(offloadedMacName) (offloaded)")
-                        .font(.system(size: 11))
-                }
-                .foregroundStyle(.secondary)
-                .padding(.horizontal, 8)
-                .padding(.vertical, 3)
-                .background(.quaternary, in: Capsule())
-                .accessibilityElement(children: .combine)
+            if turn.state.isRunning, let offloadedMacName {
+                Text("On \(offloadedMacName)")
+                    .font(.orbitAsk(11.5, iOS: .caption))
+                    .foregroundStyle(.secondary)
             }
 
             statusAndFootnotes(showsTimeline: showsTimeline)
@@ -231,51 +223,61 @@ struct OrbitAskTurnView: View, Equatable {
     private var replyActionRow: some View {
         HStack(spacing: 8) {
             OrbitCopyButton(text: turn.reply) { isActionCopied = $0 }
-            #if os(macOS)
-                if !isRemoteTurn, !isCompact {
-                    Button {
-                        ask.branch(thread.id, after: turn.id)
-                    } label: {
-                        actionSymbol("arrow.triangle.branch")
-                    }
-                    .buttonStyle(.plain)
-                    .help("New Chat from Here")
-                    .accessibilityLabel("New Chat from Here")
-                }
+            #if os(iOS)
+                // Touch has no pointer to bring the rest out over an older reply, which stays quiet.
+                if isLast { moreReplyActions }
             #else
-                ShareLink(item: turn.reply) { actionSymbol("square.and.arrow.up") }
-                    .buttonStyle(.plain)
-                    .accessibilityLabel("Share")
+                moreReplyActions
             #endif
-            let speaker = OrbitAskSpeaker.shared
-            Button {
-                speaker.toggle(turn.id, reading: turn.reply)
-            } label: {
-                actionSymbol(speaker.turnID == turn.id ? "stop.fill" : "speaker.wave.2")
-            }
-            .buttonStyle(.plain)
-            .help(speaker.turnID == turn.id ? "Stop Reading" : "Read Aloud")
-            .accessibilityLabel(speaker.turnID == turn.id ? "Stop Reading" : "Read Aloud")
-            let end = turn.finishedAt ?? turn.startedAt
-            Text(verbatim: end.formatted(date: .omitted, time: .shortened))
-                .font(.system(size: 11.5))
-                .foregroundStyle(.tertiary)
-                .monospacedDigit()
-                .help(
-                    [turn.modelTitle, end.formatted(date: .abbreviated, time: .standard)].compactMap(\.self)
-                        .joined(separator: " · "))
             Spacer(minLength: 0)
         }
         .padding(.top, 2)
     }
 
+    @ViewBuilder
+    private var moreReplyActions: some View {
+        #if os(macOS)
+            if !isRemoteTurn, !isCompact {
+                Button {
+                    ask.branch(thread.id, after: turn.id)
+                } label: {
+                    actionSymbol("arrow.triangle.branch")
+                }
+                .buttonStyle(.plain)
+                .help("New Chat from Here")
+                .accessibilityLabel("New Chat from Here")
+            }
+        #else
+            ShareLink(item: turn.reply) { actionSymbol("square.and.arrow.up") }
+                .buttonStyle(.plain)
+                .accessibilityLabel("Share")
+        #endif
+        let speaker = OrbitAskSpeaker.shared
+        Button {
+            speaker.toggle(turn.id, reading: turn.reply)
+        } label: {
+            actionSymbol(speaker.turnID == turn.id ? "stop.fill" : "speaker.wave.2")
+        }
+        .buttonStyle(.plain)
+        .help(speaker.turnID == turn.id ? "Stop Reading" : "Read Aloud")
+        .accessibilityLabel(speaker.turnID == turn.id ? "Stop Reading" : "Read Aloud")
+        let end = turn.finishedAt ?? turn.startedAt
+        Text(verbatim: end.formatted(date: .omitted, time: .shortened))
+            .font(.orbitAsk(11.5, iOS: .caption))
+            .foregroundStyle(.tertiary)
+            .monospacedDigit()
+            .help(
+                [turn.modelTitle, end.formatted(date: .abbreviated, time: .standard)].compactMap(\.self)
+                    .joined(separator: " · "))
+    }
+
     private func actionSymbol(_ name: String) -> some View {
         Image(systemName: name)
-            .font(.system(size: 11, weight: .medium))
+            .font(.orbitAsk(11, weight: .medium, iOS: .caption2))
             .foregroundStyle(.secondary)
             .padding(.horizontal, 4)
             .frame(minHeight: 22)
-            .contentShape(Rectangle())
+            .contentShape(Rectangle().inset(by: OrbitAskStepMetrics.touchInset))
     }
 
     @ViewBuilder
@@ -287,7 +289,7 @@ struct OrbitAskTurnView: View, Equatable {
                     OrbitQuietProgressRing(size: 11)
                     Text("Reconnecting…")
                 }
-                .font(.system(size: 12))
+                .font(.orbitAsk(12, iOS: .caption))
                 .foregroundStyle(.secondary)
                 .accessibilityElement(children: .combine)
             }
@@ -302,10 +304,10 @@ struct OrbitAskTurnView: View, Equatable {
             VStack(alignment: .leading, spacing: 6) {
                 HStack(spacing: 6) {
                     Image(systemName: "exclamationmark.triangle")
-                        .font(.system(size: 11.5))
+                        .font(.orbitAsk(11.5, iOS: .caption))
                         .foregroundStyle(OhmStatusTone.danger.color)
                     Text(verbatim: isRemoteAccessError ? message : failure.sentence(naming: agentName))
-                        .font(.system(size: 12))
+                        .font(.orbitAsk(12, iOS: .caption))
                         .foregroundStyle(.secondary)
                         .lineLimit(3)
                         .textSelection(.enabled)
@@ -327,7 +329,7 @@ struct OrbitAskTurnView: View, Equatable {
                 HStack(spacing: 8) {
                     if !showsTimeline {
                         Text(turn.endedByQuit ? "Interrupted when Ohm quit" : "You stopped")
-                            .font(.system(size: 11.5))
+                            .font(.orbitAsk(11.5, iOS: .caption))
                             .foregroundStyle(.tertiary)
                     }
                     if isLast {
@@ -342,7 +344,7 @@ struct OrbitAskTurnView: View, Equatable {
         case .redirected:
             if !showsTimeline {
                 Text(verbatim: turn.state.title)
-                    .font(.system(size: 11.5))
+                    .font(.orbitAsk(11.5, iOS: .caption))
                     .foregroundStyle(.tertiary)
             }
         }
@@ -366,16 +368,6 @@ private struct OrbitAskSystemWakeRow: View, Equatable {
     let wake: AskWakeNotification
     let startedAt: Date
 
-    private var symbol: String {
-        switch wake.source {
-        case .delegatedTask: "arrow.triangle.branch"
-        case .backgroundTask: "terminal"
-        case .monitor: "eye"
-        case .scheduledTask: "clock"
-        case .system: "arrow.triangle.2.circlepath"
-        }
-    }
-
     private var label: String {
         let fallback: String =
             switch wake.source {
@@ -398,34 +390,9 @@ private struct OrbitAskSystemWakeRow: View, Equatable {
 
     var body: some View {
         let timestamp = startedAt.formatted(date: .omitted, time: .shortened)
-        HStack(alignment: .center, spacing: 8) {
-            Rectangle()
-                .fill(Color.secondary.opacity(0.24))
-                .frame(height: 1)
-                .frame(minWidth: 16)
-                .accessibilityHidden(true)
-            HStack(alignment: .center, spacing: 5) {
-                Image(systemName: symbol)
-                    .font(.orbitAsk(11, weight: .medium, iOS: .caption2))
-                    .imageScale(.small)
-                Text(verbatim: label)
-                    .font(.orbitAsk(11, weight: .medium, iOS: .caption2))
-                    .lineLimit(1)
-                    .truncationMode(.tail)
-            }
-            .foregroundStyle(.secondary)
-            .layoutPriority(1)
+        OrbitAskEventDivider(label: label, symbol: wake.source.symbol)
             .help("\(label) · \(timestamp)")
-            Rectangle()
-                .fill(Color.secondary.opacity(0.24))
-                .frame(height: 1)
-                .frame(minWidth: 16)
-                .accessibilityHidden(true)
-        }
-        .padding(.vertical, 1)
-        .frame(maxWidth: .infinity)
-        .accessibilityElement(children: .combine)
-        .accessibilityLabel(Text(verbatim: "\(label), \(timestamp)"))
+            .accessibilityLabel(Text(verbatim: "\(label), \(timestamp)"))
     }
 }
 
@@ -462,7 +429,7 @@ private struct OrbitAskPromptView: View, Equatable {
         one.turn.id == other.turn.id && one.turn.prompt == other.turn.prompt
             && one.turn.startedAt == other.turn.startedAt && one.turn.quotes == other.turn.quotes
             && one.turn.attachedPage == other.turn.attachedPage && one.turn.attachments == other.turn.attachments
-            && one.turn.isSteered == other.turn.isSteered && one.isRemote == other.isRemote && one.found == other.found
+            && one.isRemote == other.isRemote && one.found == other.found
             && one.isCompact == other.isCompact && one.fontSize == other.fontSize
     }
 
@@ -481,9 +448,6 @@ private struct OrbitAskPromptView: View, Equatable {
 
     var body: some View {
         OrbitAskHoverActions(alignment: .trailing, spacing: 5, height: 18, isKept: isCopied) {
-            if turn.isSteered {
-                OrbitAskSteerEyebrow()
-            }
             if let page = turn.attachedPage {
                 contextPill(page)
             }
@@ -500,7 +464,7 @@ private struct OrbitAskPromptView: View, Equatable {
             }
             if !files.isEmpty {
                 Label(files.map(\.filename).joined(separator: ", "), systemImage: "paperclip")
-                    .font(.system(size: 11.5))
+                    .font(.orbitAsk(11.5, iOS: .caption))
                     .foregroundStyle(.secondary)
                     .lineLimit(1)
                     .truncationMode(.middle)
@@ -534,22 +498,30 @@ private struct OrbitAskPromptView: View, Equatable {
                             withAnimation(.smooth(duration: 0.22)) { places?.toggle("prompt", of: turn.id) }
                         }
                         .buttonStyle(.plain)
-                        .font(.system(size: 12, weight: .medium))
+                        .font(.orbitAsk(12, weight: .medium, iOS: .caption))
                         .foregroundStyle(.secondary)
                     }
                 }
                 .padding(12)
                 .background(.fill.tertiary, in: RoundedRectangle(cornerRadius: 16, style: .continuous))
                 .contextMenu {
-                    Button("Copy", systemImage: "doc.on.doc") { OrbitAskMarkdownView.copyString(turn.promptMarkdown) }
-                    Button(resend.title, systemImage: resend.symbol, action: resend.perform)
+                    Group {
+                        Button("Copy", systemImage: "doc.on.doc") {
+                            OrbitAskMarkdownView.copyString(turn.promptMarkdown)
+                        }
+                        Button(resend.title, systemImage: resend.symbol, action: resend.perform)
+                    }
+                    .labelStyle(.titleAndIcon)
                 }
                 .onChange(of: quoting?.leads(to: OrbitAskSource(.prompt, of: turn)) == true, initial: true) {
                     if $1 { places?.setOpen("prompt", of: turn.id) }
                 }
             }
         } actions: {
-            actionRow
+            // Touch copies a prompt from its menu.
+            #if os(macOS)
+                actionRow
+            #endif
         }
         .frame(maxWidth: .infinity, alignment: .trailing)
     }
@@ -563,16 +535,18 @@ private struct OrbitAskPromptView: View, Equatable {
             title: String(localized: "Edit & Resend"), symbol: "arrow.uturn.backward", perform: onResend)
     }
 
-    private var actionRow: some View {
-        HStack(spacing: 8) {
-            Spacer(minLength: 0)
-            Text(verbatim: turn.startedAt.formatted(date: .omitted, time: .shortened))
-                .font(.system(size: 11.5))
-                .foregroundStyle(.tertiary)
-                .monospacedDigit()
-            OrbitCopyButton(text: turn.promptMarkdown) { isCopied = $0 }
+    #if os(macOS)
+        private var actionRow: some View {
+            HStack(spacing: 8) {
+                Spacer(minLength: 0)
+                Text(verbatim: turn.startedAt.formatted(date: .omitted, time: .shortened))
+                    .font(.orbitAsk(11.5, iOS: .caption))
+                    .foregroundStyle(.tertiary)
+                    .monospacedDigit()
+                OrbitCopyButton(text: turn.promptMarkdown) { isCopied = $0 }
+            }
         }
-    }
+    #endif
 
     @ViewBuilder
     private func contextPill(_ page: BrowserAskPageContext) -> some View {
@@ -603,9 +577,9 @@ private struct OrbitAskPromptView: View, Equatable {
     private func pagePill(_ title: String) -> some View {
         HStack(spacing: 4) {
             Image(systemName: "globe")
-                .font(.system(size: 10))
+                .font(.orbitAsk(10, iOS: .caption2))
             Text(verbatim: title)
-                .font(.system(size: 11.5))
+                .font(.orbitAsk(11.5, iOS: .caption))
                 .lineLimit(1)
                 .truncationMode(.tail)
         }
@@ -765,7 +739,7 @@ extension OrbitAskTurnView {
         let isRequesting = ask.requestingAccessHostIDs.contains(hostID)
         if let accessRequestNote, !accessRequestNote.isEmpty {
             Text(verbatim: accessRequestNote)
-                .font(.system(size: 11.5))
+                .font(.orbitAsk(11.5, iOS: .caption))
                 .foregroundStyle(.secondary)
                 .textSelection(.enabled)
         }
@@ -832,27 +806,27 @@ struct OrbitAskReceiptRow: View {
     var body: some View {
         HStack(spacing: 6) {
             Image(systemName: symbol)
-                .font(.system(size: 9.5, weight: .medium))
+                .font(.orbitAsk(9.5, weight: .medium, iOS: .caption2))
                 .foregroundStyle(.tertiary)
             Text(verbatim: receipt.summary)
-                .font(.system(size: 11.5))
+                .font(.orbitAsk(11.5, iOS: .caption))
                 .foregroundStyle(.secondary)
                 .lineLimit(1)
                 .truncationMode(.middle)
             if let detail = receipt.detail, !detail.isEmpty {
                 Text(verbatim: "· \(detail)")
-                    .font(.system(size: 11))
+                    .font(.orbitAsk(11, iOS: .caption2))
                     .foregroundStyle(.tertiary)
                     .lineLimit(1)
                     .truncationMode(.middle)
             }
             Spacer(minLength: 6)
             if let onRevealPath, let folderPath = receipt.folderPath {
-                Button("Finder") {
+                Button("Show in Finder") {
                     onRevealPath(folderPath)
                 }
                 .buttonStyle(.plain)
-                .font(.system(size: 11, weight: .medium))
+                .font(.orbitAsk(11, weight: .medium, iOS: .caption2))
                 .foregroundStyle(.secondary)
             }
         }
@@ -876,23 +850,23 @@ struct OrbitAskMemoryRow: View {
     // MARK: - Body
 
     var body: some View {
-        DisclosureGroup("Saved to memory", isExpanded: $isExpanded) {
+        DisclosureGroup("Used memory", isExpanded: $isExpanded) {
             VStack(alignment: .leading, spacing: 8) {
                 ForEach(turn.memoryReceipts) { receipt in
                     VStack(alignment: .leading, spacing: 3) {
                         Text(verbatim: receipt.title)
-                            .font(.system(size: 12, weight: .medium))
+                            .font(.orbitAsk(12, weight: .medium, iOS: .caption))
                             .foregroundStyle(.primary)
                         Text(
                             verbatim: receipt.scopeLabel.isEmpty
                                 ? receipt.matchReason : "\(receipt.scopeLabel) · \(receipt.matchReason)"
                         )
-                        .font(.system(size: 11))
+                        .font(.orbitAsk(11, iOS: .caption2))
                         .foregroundStyle(.secondary)
 
                         if let excerpt = receipt.excerpt, !excerpt.isEmpty {
                             Text(verbatim: excerpt)
-                                .font(.system(size: 11.5))
+                                .font(.orbitAsk(11.5, iOS: .caption))
                                 .foregroundStyle(.secondary)
                                 .lineLimit(4)
                                 .textSelection(.enabled)
@@ -904,7 +878,7 @@ struct OrbitAskMemoryRow: View {
                                             onRevealPath(receipt.filePath)
                                         }
                                         .buttonStyle(.plain)
-                                        .font(.system(size: 11, weight: .medium))
+                                        .font(.orbitAsk(11, weight: .medium, iOS: .caption2))
                                         .foregroundStyle(.secondary)
                                     }
                                     if turn.remoteMessageID == nil, onForgetMemory != nil {
@@ -912,7 +886,7 @@ struct OrbitAskMemoryRow: View {
                                             onForgetMemory?(receipt.id)
                                         }
                                         .buttonStyle(.plain)
-                                        .font(.system(size: 11, weight: .medium))
+                                        .font(.orbitAsk(11, weight: .medium, iOS: .caption2))
                                         .foregroundStyle(OhmStatusTone.danger.color)
                                     }
                                 }
@@ -920,7 +894,7 @@ struct OrbitAskMemoryRow: View {
                             }
                         } else {
                             Text(receipt.excerpt == nil ? "Stored on your Mac" : "Forgotten")
-                                .font(.system(size: 11))
+                                .font(.orbitAsk(11, iOS: .caption2))
                                 .foregroundStyle(.tertiary)
                         }
                     }
@@ -931,7 +905,7 @@ struct OrbitAskMemoryRow: View {
             }
             .padding(.top, 6)
         }
-        .font(.system(size: 11.5))
+        .font(.orbitAsk(11.5, iOS: .caption))
         .foregroundStyle(.secondary)
     }
 }

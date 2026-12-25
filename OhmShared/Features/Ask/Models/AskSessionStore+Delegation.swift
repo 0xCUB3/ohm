@@ -47,13 +47,14 @@ extension AskSessionStore {
 
         var displayTitle: String {
             let trimmedTitle = title.trimmingCharacters(in: .whitespacesAndNewlines)
-            let label = (modelTitle ?? role)?.trimmingCharacters(in: .whitespacesAndNewlines)
-            if let label, !label.isEmpty,
-                !trimmedTitle.localizedCaseInsensitiveContains(label)
-            {
-                return "\(label): \(trimmedTitle)"
-            }
             return trimmedTitle.isEmpty ? String(localized: "Subagent") : trimmedTitle
+        }
+
+        /// The same child as a step of its parent's turn tells of it, so both show one row.
+        var delegated: BrowserAskStep.DelegatedSummary {
+            BrowserAskStep.DelegatedSummary(
+                taskID: taskID ?? childThreadID, childThreadID: childThreadID, providerID: providerID,
+                title: displayTitle, summary: summary, status: state.id, macName: macName)
         }
     }
 
@@ -64,6 +65,8 @@ extension AskSessionStore {
         var hasChildPendingApproval: Bool = false
         var waitingSince: Date? = nil
         var isWaitingForBackground: Bool { waitingSince != nil }
+        /// Whether the panel below the last turn has something its timeline doesn't already show.
+        var showsPanel: Bool { isWaitingForBackground || hasChildPendingApproval }
     }
 
     struct PendingWake: Sendable {
@@ -664,7 +667,10 @@ extension AskSessionStore {
         for item in items {
             for id in item.notification.taskIDs where !taskIDs.contains(id) { taskIDs.append(id) }
         }
-        let summary = items.map(\.notification.summary).joined(separator: " | ")
+        let summary =
+            source == .delegatedTask
+            ? String(localized: "\(items.count) subagents finished")
+            : items.map(\.notification.summary).joined(separator: " | ")
         let prompt = items.flatMap(\.prompts).joined(separator: "\n")
         return (
             AskWakeNotification(source: source, outcome: outcome, summary: summary, taskIDs: taskIDs),
@@ -725,14 +731,8 @@ extension AskSessionStore {
             case "cancelled": "\(record.title) cancelled"
             default: "\(record.title) \(status.replacingOccurrences(of: "_", with: " "))"
             }
-        let cleanedForWake = Self.cleanPlainSummary(from: projected.summary, fallback: statusLabel)
-        let genericFinished = String(localized: "Finished.")
-        let wakeSummary: String
-        if cleanedForWake == statusLabel || cleanedForWake == genericFinished || cleanedForWake.isEmpty {
-            wakeSummary = Self.clipText(statusLabel, maxLength: 140)
-        } else {
-            wakeSummary = Self.clipText("\(statusLabel) · \(cleanedForWake)", maxLength: 140)
-        }
+        // The divider says only this much; the agent reads the whole summary in its prompt.
+        let wakeSummary = Self.clipText(statusLabel, maxLength: 140)
         let notification = AskWakeNotification(
             source: .delegatedTask,
             outcome: status,
@@ -766,7 +766,8 @@ extension AskSessionStore {
         guard let child = visibleThread(summary.childThreadID), !child.turns.isEmpty else { return summary }
         var latest = summary
         let projected = Self.delegatedProjection(for: child, wasCancelled: false)
-        latest.status = projected.status
+        let needsInput = child.hasPendingSecretPrompt || child.remoteHasChildPendingApproval
+        latest.status = needsInput ? BrowserAskStep.DelegatedSummary.State.needsInput.id : projected.status
         latest.summary = Self.cleanPlainSummary(from: projected.summary, fallback: "\(summary.title) finished")
         return latest
     }
@@ -977,5 +978,18 @@ extension AskSessionStore {
             return String(prefix[..<spaceIndex]).trimmingCharacters(in: .whitespacesAndNewlines) + "…"
         }
         return prefix.trimmingCharacters(in: .whitespacesAndNewlines) + "…"
+    }
+}
+
+extension AskWakeSource {
+    /// What stands for the source in the Waiting bar and on a wake's divider.
+    var symbol: String {
+        switch self {
+        case .delegatedTask: "person.2"
+        case .backgroundTask: "terminal"
+        case .monitor: "eye"
+        case .scheduledTask: "clock"
+        case .system: "arrow.triangle.2.circlepath"
+        }
     }
 }

@@ -1,8 +1,12 @@
 import SwiftUI
 
-/// Simple, T3-Code-style collapsible inline panel showing delegated subagents and
-/// awaited background jobs for the parent chat. Shared across Mac, iPhone, and iPad.
+/// What an idle chat waits for, or which of its subagents asks for something, below its last turn on Mac, iPhone and
+/// iPad. The turn's own timeline tells of the rest.
 struct OrbitAskSubagentsPanel: View {
+    // MARK: - Static Variables
+
+    private static let shape = RoundedRectangle(cornerRadius: 12, style: .continuous)
+
     // MARK: - Variables
 
     let thread: BrowserAskThread
@@ -12,408 +16,180 @@ struct OrbitAskSubagentsPanel: View {
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @State private var isExpandedOverride: Bool?
 
-    private var subagents: [AskSessionStore.AskSubagentItem] {
-        ask.subagents(of: thread.id)
-    }
-
-    private var backgroundTasks: [AskPendingBackgroundTask] {
-        ask.awaitedBackgroundTasks(for: thread.id)
-    }
-
-    private var summary: AskSessionStore.AskSubagentSummary {
-        ask.subagentSummary(for: thread.id)
-    }
-
-    private var hasActiveWork: Bool {
-        summary.activeCount > 0 || !backgroundTasks.isEmpty || summary.isWaitingForBackground
-    }
-
-    private var isExpanded: Bool {
-        isExpandedOverride ?? (needsApprovalCount > 0)
-    }
-
-    private var earliestActiveStart: Date? {
-        if let waitingSince = summary.waitingSince { return waitingSince }
-        let starts =
-            subagents.filter(\.isActive).compactMap(\.startedAt)
-            + backgroundTasks.map(\.startedAt)
-        return starts.min()
-    }
-
-    private var needsApprovalCount: Int {
-        subagents.count(where: \.needsApproval)
-    }
-
-    private var failedCount: Int {
-        subagents.count { $0.status == "failed" }
-    }
-
     // MARK: - Body
 
     var body: some View {
-        let items = subagents
-        let jobs = backgroundTasks
-        if !items.isEmpty || !jobs.isEmpty || summary.isWaitingForBackground {
+        let summary = ask.subagentSummary(for: thread.id)
+        if summary.showsPanel {
+            // While the chat itself works, its timeline shows the subagents that need nothing.
+            let items = ask.subagents(of: thread.id).filter { thread.isRunning ? $0.needsApproval : $0.isActive }
+            let jobs = thread.isRunning ? [] : ask.awaitedBackgroundTasks(for: thread.id)
+            let canExpand = !items.isEmpty || !jobs.isEmpty
+            let isExpanded = canExpand && (isExpandedOverride ?? summary.hasChildPendingApproval)
             VStack(alignment: .leading, spacing: 0) {
-                header(items: items, jobs: jobs)
+                header(summary: summary, items: items, jobs: jobs, isExpanded: canExpand ? isExpanded : nil)
                 if isExpanded {
-                    Divider()
-                    VStack(spacing: 0) {
-                        ForEach(items) { item in
-                            subagentRow(item)
-                            if item.id != items.last?.id || !jobs.isEmpty {
-                                Divider().padding(.leading, 30)
-                            }
-                        }
-                        ForEach(jobs) { job in
-                            backgroundJobRow(job)
-                            if job.id != jobs.last?.id {
-                                Divider().padding(.leading, 30)
-                            }
-                        }
+                    VStack(alignment: .leading, spacing: 0) {
+                        ForEach(items) { subagentRow($0) }
+                        ForEach(jobs) { backgroundJobRow($0) }
                     }
-                    .transition(
-                        reduceMotion
-                            ? .opacity
-                            : .asymmetric(
-                                insertion: .opacity.combined(
-                                    with: .scale(scale: OhmMotion.entranceScale, anchor: .top)),
-                                removal: .opacity))
+                    .padding(.bottom, 6)
+                    .transition(OrbitAskWorkTimelineView.reveal(reduceMotion: reduceMotion))
                 }
             }
-            .background(
-                .fill.quaternary.opacity(0.65),
-                in: RoundedRectangle(cornerRadius: 10, style: .continuous)
-            )
-            .overlay {
-                RoundedRectangle(cornerRadius: 10, style: .continuous)
-                    .strokeBorder(.separator.opacity(0.6), lineWidth: 0.5)
-            }
-            .clipShape(RoundedRectangle(cornerRadius: 10, style: .continuous))
-            .onChange(of: hasActiveWork) { wasActive, isNowActive in
-                if wasActive && !isNowActive {
-                    withAnimation(OhmMotion.resolved(OhmMotion.chrome, reduceMotion: reduceMotion)) {
-                        isExpandedOverride = false
-                    }
-                } else if !wasActive && isNowActive, needsApprovalCount > 0 {
-                    withAnimation(OhmMotion.resolved(OhmMotion.chrome, reduceMotion: reduceMotion)) {
-                        isExpandedOverride = true
-                    }
+            .padding(.horizontal, 12)
+            .background(.fill.quaternary, in: Self.shape)
+            .clipShape(Self.shape)
+            .onChange(of: summary.hasChildPendingApproval) { _, needsApproval in
+                guard needsApproval else { return }
+                withAnimation(OhmMotion.resolved(OhmMotion.chrome, reduceMotion: reduceMotion)) {
+                    isExpandedOverride = nil
                 }
             }
+            .accessibilityElement(children: .contain)
             .accessibilityIdentifier("orbit-ask-subagents-panel")
         }
     }
 
     // MARK: - Actions - Header
 
+    /// `Waiting · <title>  <clock>  Stop  ›`, where all but Stop opens and closes the list.
     private func header(
-        items: [AskSessionStore.AskSubagentItem],
-        jobs: [AskPendingBackgroundTask]
+        summary: AskSessionStore.AskSubagentSummary, items: [AskSessionStore.AskSubagentItem],
+        jobs: [AskPendingBackgroundTask], isExpanded: Bool?
     ) -> some View {
-        let isWaitingOrActive = hasActiveWork
-        let status = headerStatusText(items: items, jobs: jobs)
+        let toggle = {
+            guard let isExpanded else { return }
+            withAnimation(OhmMotion.resolved(OhmMotion.chrome, reduceMotion: reduceMotion)) {
+                isExpandedOverride = !isExpanded
+            }
+        }
         return HStack(spacing: 8) {
-            Button {
-                withAnimation(OhmMotion.resolved(OhmMotion.chrome, reduceMotion: reduceMotion)) {
-                    isExpandedOverride = !isExpanded
-                }
-            } label: {
+            Button(action: toggle) {
                 HStack(spacing: 6) {
-                    headerStatusMark(items: items, jobs: jobs)
-                    HStack(spacing: 4) {
-                        Text(verbatim: status.lead)
-                            .fontWeight(.medium)
-                            .foregroundStyle(needsApprovalCount > 0 ? Color.primary : Color.primary)
-                        if let detail = status.detail, !detail.isEmpty {
-                            Text(verbatim: "· \(detail)")
-                                .foregroundStyle(.secondary)
-                                .lineLimit(1)
-                                .truncationMode(.tail)
-                        }
+                    headerMark(summary: summary, items: items, jobs: jobs)
+                        .frame(width: OrbitAskStepMetrics.iconWidth)
+                    Text(verbatim: headerTitle(summary: summary, items: items)).fontWeight(.medium).fixedSize()
+                    if !summary.hasChildPendingApproval {
+                        Text(verbatim: "· \(waitedFor(items: items, jobs: jobs))").foregroundStyle(.secondary)
                     }
                     Spacer(minLength: 4)
                 }
-                .font(.orbitAsk(12, weight: .regular, iOS: .subheadline))
+                .font(OrbitAskStepMetrics.font)
                 .lineLimit(1)
+                .frame(minHeight: 36)
                 .contentShape(Rectangle())
             }
             .buttonStyle(.plain)
-            .accessibilityValue(Text(isExpanded ? "Expanded" : "Collapsed"))
+            .accessibilityValue(isExpanded.map { Text($0 ? "Expanded" : "Collapsed") } ?? Text(verbatim: ""))
 
-            if isWaitingOrActive, let start = earliestActiveStart {
-                TimelineView(.periodic(from: .now, by: 1)) { context in
-                    Text(verbatim: AskSessionStore.elapsedClock(since: start, relativeTo: context.date))
-                        .font(.orbitAsk(11.5, weight: .regular, iOS: .caption))
-                        .foregroundStyle(.secondary)
-                        .monospacedDigit()
-                        .fixedSize()
-                }
+            if let start = summary.waitingSince {
+                clock(since: start)
             }
-
-            Button {
-                withAnimation(OhmMotion.resolved(OhmMotion.chrome, reduceMotion: reduceMotion)) {
-                    isExpandedOverride = !isExpanded
-                }
-            } label: {
-                Text(isExpanded ? "Hide" : "Details")
-                    .font(.orbitAsk(11.5, weight: .medium, iOS: .caption))
+            if summary.isWaitingForBackground, ask.canCancelPendingWork(in: thread) {
+                Button("Stop") { ask.cancelAllPendingWork(in: thread.id) }
+                    .buttonStyle(.bordered)
+                    .controlSize(.small)
+                    .help("Stop waiting subagents and background work")
+                    .accessibilityIdentifier("orbit-ask-cancel-background")
             }
-            .buttonStyle(.bordered)
-            .controlSize(.small)
-            .accessibilityIdentifier("orbit-ask-subagents-details")
-
-            if isWaitingOrActive && ask.canCancelPendingWork(in: thread) {
-                Button {
-                    ask.cancelAllPendingWork(in: thread.id)
-                } label: {
-                    Text("Stop")
-                        .font(.orbitAsk(11.5, weight: .medium, iOS: .caption))
-                }
-                .buttonStyle(.bordered)
-                .controlSize(.small)
-                .help("Stop waiting subagents and background work")
-                .accessibilityIdentifier("orbit-ask-cancel-background")
-            }
-        }
-        .padding(.horizontal, 10)
-        .padding(.vertical, 6)
-    }
-
-    @ViewBuilder
-    private func headerStatusMark(
-        items: [AskSessionStore.AskSubagentItem],
-        jobs: [AskPendingBackgroundTask]
-    ) -> some View {
-        if needsApprovalCount > 0 {
-            Image(systemName: "exclamationmark.circle.fill")
-                .font(.orbitAsk(12, iOS: .caption))
-                .foregroundStyle(BrowserAskLifecycleState.Tone.warning.color)
-        } else if hasActiveWork {
-            let activeSubagents = items.count(where: \.isActive)
-            if activeSubagents > 0 {
-                Image(systemName: "arrow.triangle.branch")
-                    .font(.orbitAsk(11.5, weight: .medium, iOS: .caption))
-                    .foregroundStyle(.secondary)
-            } else if let firstJob = jobs.first {
-                Image(systemName: sourceSymbol(for: firstJob.source))
-                    .font(.orbitAsk(11.5, weight: .medium, iOS: .caption))
-                    .foregroundStyle(.secondary)
-            } else {
-                Image(systemName: "terminal")
-                    .font(.orbitAsk(11.5, weight: .medium, iOS: .caption))
-                    .foregroundStyle(.secondary)
-            }
-        } else if failedCount > 0 {
-            Image(systemName: "exclamationmark.triangle.fill")
-                .font(.orbitAsk(11.5, iOS: .caption))
-                .foregroundStyle(BrowserAskLifecycleState.Tone.danger.color)
-        } else {
-            Image(systemName: "checkmark.circle.fill")
-                .font(.orbitAsk(11.5, iOS: .caption))
-                .foregroundStyle(.secondary)
-        }
-    }
-
-    private func sourceSymbol(for source: AskWakeSource) -> String {
-        switch source {
-        case .delegatedTask: "arrow.triangle.branch"
-        case .backgroundTask: "terminal"
-        case .monitor: "eye"
-        case .scheduledTask: "clock"
-        case .system: "arrow.triangle.2.circlepath"
-        }
-    }
-
-    private func headerStatusText(
-        items: [AskSessionStore.AskSubagentItem],
-        jobs: [AskPendingBackgroundTask]
-    ) -> (lead: String, detail: String?) {
-        if needsApprovalCount > 0 {
-            let label =
-                needsApprovalCount == 1
-                ? String(localized: "Subagent needs approval")
-                : String(localized: "\(needsApprovalCount) subagents need approval")
-            return (label, nil)
-        }
-        let activeItems = items.filter(\.isActive)
-        if !thread.isRunning, summary.isWaitingForBackground {
-            if activeItems.count == 1, let only = activeItems.first {
-                return (String(localized: "Waiting"), only.displayTitle)
-            }
-            if activeItems.count > 1 {
-                return (String(localized: "Waiting"), String(localized: "\(activeItems.count) subagents"))
-            }
-            if let first = jobs.first {
-                let extra = jobs.count - 1
-                let detail = extra > 0 ? "\(first.title) +\(extra)" : first.title
-                return (String(localized: "Waiting"), detail)
-            }
-            return (String(localized: "Waiting"), String(localized: "background work"))
-        }
-        if !activeItems.isEmpty {
-            if activeItems.count == 1, let only = activeItems.first {
-                return (String(localized: "Working"), only.displayTitle)
-            }
-            let detail =
-                activeItems.count < items.count
-                ? String(localized: "\(activeItems.count) of \(items.count) subagents")
-                : String(localized: "\(activeItems.count) subagents")
-            return (String(localized: "Working"), detail)
-        }
-        if !items.isEmpty {
-            if failedCount > 0 {
-                let lead =
-                    items.count == 1
-                    ? String(localized: "1 subagent")
-                    : String(localized: "\(items.count) subagents")
-                return (lead, String(localized: "\(failedCount) failed"))
-            }
-            let lead =
-                items.count == 1
-                ? String(localized: "1 subagent finished")
-                : String(localized: "\(items.count) subagents finished")
-            return (lead, nil)
-        }
-        if let first = jobs.first {
-            let extra = jobs.count - 1
-            let detail = extra > 0 ? "\(first.title) +\(extra)" : first.title
-            return (String(localized: "Waiting"), detail)
-        }
-        return (String(localized: "Subagents"), nil)
-    }
-
-    // MARK: - Actions - Subagent Row
-
-    private func subagentRow(_ item: AskSessionStore.AskSubagentItem) -> some View {
-        let canOpen = item.isLiveThread && onOpenChat != nil
-        return HStack(spacing: 8) {
-            Button {
-                if canOpen { onOpenChat?(item.childThreadID) }
-            } label: {
-                HStack(spacing: 8) {
-                    OrbitProviderIcon(
-                        providerID: item.providerID, fallbackSymbol: "person.2", size: 15,
-                        muted: !item.isActive)
-                    Text(verbatim: item.displayTitle)
-                        .font(.orbitAsk(12.5, iOS: .subheadline))
-                        .foregroundStyle(item.isActive ? .primary : .secondary)
-                        .lineLimit(1)
-                        .truncationMode(.tail)
-                    Spacer(minLength: 6)
-                    subagentStatusBadge(item)
-                    if canOpen {
-                        Image(systemName: "chevron.right")
-                            .font(.orbitAsk(10, weight: .semibold, iOS: .caption2))
-                            .foregroundStyle(.tertiary)
-                    }
-                }
-                .contentShape(Rectangle())
-            }
-            .buttonStyle(.plain)
-            .disabled(!canOpen)
-            .accessibilityElement(children: .combine)
-
-            if item.isActive && (thread.hostDeviceID == nil || item.isLiveThread) {
-                Button {
-                    ask.cancelSubagent(childThreadID: item.childThreadID)
-                } label: {
-                    Image(systemName: "stop.fill")
-                        .font(.orbitAsk(9, weight: .bold, iOS: .caption2))
-                        .foregroundStyle(.secondary)
-                        .frame(width: 22, height: 22)
-                        .background(.fill.tertiary, in: Circle())
+            if let isExpanded {
+                Button(action: toggle) {
+                    OrbitAskChevron(isOpen: isExpanded)
+                        .frame(width: 12, height: 24)
+                        .contentShape(Rectangle().inset(by: OrbitAskStepMetrics.touchInset))
                 }
                 .buttonStyle(.plain)
-                .help("Stop Subagent")
-                .accessibilityLabel("Stop Subagent")
+                .accessibilityHidden(true)
             }
         }
-        .padding(.horizontal, 10)
-        .padding(.vertical, 6)
     }
 
-    private func subagentStatusBadge(_ item: AskSessionStore.AskSubagentItem) -> some View {
-        let tone: BrowserAskLifecycleState.Tone =
-            item.needsApproval
-            ? .warning
-            : (item.status == "failed" ? .danger : (item.isActive ? .working : .neutral))
-        return HStack(spacing: 4) {
-            if item.isActive && !item.needsApproval {
-                OrbitQuietProgressRing(size: 9)
-            }
-            if item.isActive, !item.needsApproval, let start = item.startedAt {
-                TimelineView(.periodic(from: .now, by: 1)) { context in
-                    Text(
-                        verbatim: AskSessionStore.elapsedClock(since: start, relativeTo: context.date)
-                    )
-                    .monospacedDigit()
-                }
-            } else {
-                Text(verbatim: statusText(for: item))
+    private func headerMark(
+        summary: AskSessionStore.AskSubagentSummary, items: [AskSessionStore.AskSubagentItem],
+        jobs: [AskPendingBackgroundTask]
+    ) -> some View {
+        let source = items.isEmpty ? jobs.first?.source ?? .backgroundTask : .delegatedTask
+        let needsApproval = summary.hasChildPendingApproval
+        return Image(systemName: needsApproval ? "exclamationmark.circle.fill" : source.symbol)
+            .foregroundStyle(
+                needsApproval
+                    ? AnyShapeStyle(BrowserAskLifecycleState.Tone.warning.color)
+                    : AnyShapeStyle(OrbitAskStepMetrics.quiet))
+    }
+
+    private func headerTitle(
+        summary: AskSessionStore.AskSubagentSummary, items: [AskSessionStore.AskSubagentItem]
+    ) -> String {
+        guard summary.hasChildPendingApproval else { return String(localized: "Waiting") }
+        let count = items.count(where: \.needsApproval)
+        return count > 1
+            ? String(localized: "\(count) subagents need approval") : String(localized: "Subagent needs approval")
+    }
+
+    private func waitedFor(items: [AskSessionStore.AskSubagentItem], jobs: [AskPendingBackgroundTask]) -> String {
+        if items.count > 1 { return String(localized: "\(items.count) subagents") }
+        if let only = items.first { return only.displayTitle }
+        guard let first = jobs.first else { return String(localized: "background work") }
+        return jobs.count > 1 ? "\(first.title) +\(jobs.count - 1)" : first.title
+    }
+
+    // MARK: - Actions - Rows
+
+    private func subagentRow(_ item: AskSessionStore.AskSubagentItem) -> some View {
+        HStack(spacing: 8) {
+            OrbitAskChatRow(item, actions: OrbitAskStepActions(ask: ask, openChat: onOpenChat))
+            if thread.hostDeviceID == nil || item.isLiveThread {
+                stopButton("Stop Subagent") { ask.cancelSubagent(childThreadID: item.childThreadID) }
             }
         }
-        .font(.orbitAsk(11, weight: .medium, iOS: .caption))
-        .foregroundStyle(tone == .neutral ? AnyShapeStyle(.tertiary) : AnyShapeStyle(tone.color))
+    }
+
+    private func backgroundJobRow(_ job: AskPendingBackgroundTask) -> some View {
+        HStack(spacing: 8) {
+            HStack(spacing: 6) {
+                Image(systemName: job.source.symbol)
+                    .foregroundStyle(OrbitAskStepMetrics.quiet)
+                    .frame(width: OrbitAskStepMetrics.iconWidth)
+                Text(verbatim: job.title)
+                Spacer(minLength: 6)
+            }
+            .font(OrbitAskStepMetrics.font)
+            .lineLimit(1)
+            .frame(minHeight: OrbitAskStepMetrics.rowHeight)
+            clock(since: job.startedAt)
+            if thread.hostDeviceID == nil {
+                stopButton("Stop \(job.title)") { ask.cancelBackgroundTask(id: job.id, in: thread.id) }
+            }
+        }
+    }
+
+    private func clock(since start: Date) -> some View {
+        TimelineView(.periodic(from: .now, by: 1)) { context in
+            Text(verbatim: AskSessionStore.elapsedClock(since: start, relativeTo: context.date))
+                .monospacedDigit()
+        }
+        .font(.orbitAsk(11.5, iOS: .caption))
+        .foregroundStyle(.secondary)
         .fixedSize()
     }
 
-    private func statusText(for item: AskSessionStore.AskSubagentItem) -> String {
-        if item.needsApproval { return String(localized: "Needs approval") }
-        return switch item.status {
-        case "running": String(localized: "Working")
-        case "waiting_for_approval": String(localized: "Needs approval")
-        case "done": String(localized: "Done")
-        case "failed": String(localized: "Failed")
-        case "cancelled": String(localized: "Stopped")
-        default: item.state.title
-        }
-    }
-
-    // MARK: - Actions - Background Job Row
-
-    private func backgroundJobRow(_ job: AskPendingBackgroundTask) -> some View {
-        let symbol = sourceSymbol(for: job.source)
-        return HStack(spacing: 8) {
-            Image(systemName: symbol)
-                .font(.orbitAsk(11.5, iOS: .caption))
+    private func stopButton(_ title: LocalizedStringKey, action: @escaping () -> Void) -> some View {
+        Button(action: action) {
+            Image(systemName: "stop.fill")
+                .font(.orbitAsk(9, weight: .bold, iOS: .caption2))
                 .foregroundStyle(.secondary)
-                .frame(width: 15)
-            Text(verbatim: job.title)
-                .font(.orbitAsk(12.5, iOS: .subheadline))
-                .foregroundStyle(.primary)
-                .lineLimit(1)
-                .truncationMode(.tail)
-            Spacer(minLength: 6)
-            TimelineView(.periodic(from: .now, by: 1)) { context in
-                Text(verbatim: AskSessionStore.elapsedClock(since: job.startedAt, relativeTo: context.date))
-                    .font(.orbitAsk(11, weight: .medium, iOS: .caption))
-                    .foregroundStyle(.secondary)
-                    .monospacedDigit()
-                    .fixedSize()
-            }
-            if thread.hostDeviceID == nil {
-                Button {
-                    ask.cancelBackgroundTask(id: job.id, in: thread.id)
-                } label: {
-                    Image(systemName: "stop.fill")
-                        .font(.orbitAsk(9, weight: .bold, iOS: .caption2))
-                        .foregroundStyle(.secondary)
-                        .frame(width: 22, height: 22)
-                        .background(.fill.tertiary, in: Circle())
-                }
-                .buttonStyle(.plain)
-                .help("Stop")
-                .accessibilityLabel("Stop \(job.title)")
-            }
+                .frame(width: 22, height: 22)
+                .background(.fill.tertiary, in: Circle())
+                .contentShape(Rectangle().inset(by: OrbitAskStepMetrics.touchInset))
         }
-        .padding(.horizontal, 10)
-        .padding(.vertical, 6)
+        .buttonStyle(.plain)
+        .help(title)
+        .accessibilityLabel(title)
     }
 }
 
-/// Unified footer slot rendered below the last turn on Mac, iPhone, and iPad.
-/// Delegates directly to `OrbitAskSubagentsPanel` so there is never a duplicate waiting banner.
+/// The footer below the last turn on Mac, iPhone and iPad, so there is never a second waiting banner.
 struct OrbitAskWaitingForBackgroundRow: View {
     // MARK: - Variables
 

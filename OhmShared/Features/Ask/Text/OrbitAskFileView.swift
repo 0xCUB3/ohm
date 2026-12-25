@@ -11,17 +11,21 @@ struct OrbitAskPreviewedFile: Identifiable, Equatable {
     let url: URL
     let link: ChatFileLink
     let hostName: String?
+    /// The paired Mac it is on, as its own kind of Mac.
+    let hostSymbol: String
     let isRemote: Bool
 
     // MARK: - Initializers
 
     init(
-        id: UUID = UUID(), url: URL, link: ChatFileLink, hostName: String? = nil, isRemote: Bool = false
+        id: UUID = UUID(), url: URL, link: ChatFileLink, hostName: String? = nil,
+        hostSymbol: String = "desktopcomputer", isRemote: Bool = false
     ) {
         self.id = id
         self.url = url
         self.link = link
         self.hostName = hostName
+        self.hostSymbol = hostSymbol
         self.isRemote = isRemote
     }
 }
@@ -115,6 +119,10 @@ extension EnvironmentValues {
 
 /// Compact native row for a standalone file link in a reply (icon, name, size, progress, cancel).
 struct OrbitAskFileRow: View {
+    // MARK: - Static Variables
+
+    private static let shape = RoundedRectangle(cornerRadius: 12, style: .continuous)
+
     // MARK: - Variables
 
     let title: String
@@ -158,6 +166,31 @@ struct OrbitAskFileRow: View {
 
     var body: some View {
         let isLoading = loadingProgress != nil
+        Button(action: open) { label(isLoading: isLoading) }
+            .buttonStyle(OrbitFavoriteTileButtonStyle(pressedScale: 0.985))
+            .overlay(alignment: .trailing) {
+                if isLoading {
+                    Button("Cancel", systemImage: "xmark.circle.fill") { opener?.cancel() }
+                        .labelStyle(.iconOnly)
+                        .buttonStyle(.plain)
+                        .foregroundStyle(.secondary)
+                        .frame(width: 30, height: 30)
+                        .contentShape(Circle())
+                        .padding(.trailing, 12)
+                }
+            }
+            .task(id: hostFiles) {
+                guard let kept = await hostFiles?.kept(link.path, pixels: nil) else { return }
+                let size =
+                    (try? FileManager.default.attributesOfItem(atPath: kept.path(percentEncoded: false))[.size])
+                    as? Int64
+                cachedSize = size
+            }
+    }
+
+    // MARK: - Actions - Subviews
+
+    private func label(isLoading: Bool) -> some View {
         HStack(spacing: 10) {
             Image(systemName: symbol)
                 .font(.title3)
@@ -186,14 +219,8 @@ struct OrbitAskFileRow: View {
             .frame(maxWidth: .infinity, alignment: .leading)
 
             if isLoading {
-                Button("Cancel", systemImage: "xmark.circle.fill") {
-                    opener?.cancel()
-                }
-                .labelStyle(.iconOnly)
-                .buttonStyle(.plain)
-                .foregroundStyle(.secondary)
-                .frame(width: 30, height: 30)
-                .contentShape(Circle())
+                // Cancel lies over this place, since a button can't hold another.
+                Color.clear.frame(width: 30, height: 30)
             } else {
                 Image(systemName: "chevron.right")
                     .font(.caption.weight(.semibold))
@@ -203,24 +230,16 @@ struct OrbitAskFileRow: View {
         }
         .padding(.horizontal, 12)
         .padding(.vertical, 9)
-        .background(.fill.tertiary, in: RoundedRectangle(cornerRadius: 12, style: .continuous))
-        .contentShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
-        .onTapGesture {
-            guard !isLoading, let opener, let hostFiles else { return }
-            opener.open(link, from: hostFiles, fromRow: true)
-        }
-        .accessibilityElement(children: .combine)
-        .accessibilityAddTraits(.isButton)
-        .task(id: hostFiles) {
-            guard let kept = await hostFiles?.kept(link.path, pixels: nil) else { return }
-            let size =
-                (try? FileManager.default.attributesOfItem(atPath: kept.path(percentEncoded: false))[.size])
-                as? Int64
-            cachedSize = size
-        }
+        .background(.fill.quaternary, in: Self.shape)
+        .contentShape(Self.shape)
     }
 
     // MARK: - Actions
+
+    private func open() {
+        guard loadingProgress == nil, let opener, let hostFiles else { return }
+        opener.open(link, from: hostFiles, fromRow: true)
+    }
 
     static func symbol(for link: ChatFileLink) -> String {
         let ext = (link.filename as NSString).pathExtension.lowercased()
@@ -264,9 +283,20 @@ struct OrbitAskFileProgressBar: View {
 
     let opener: OrbitAskFileOpener
 
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+
     // MARK: - Body
 
     var body: some View {
+        Group { bar }
+            .animation(
+                OhmMotion.resolved(OhmMotion.chrome, reduceMotion: reduceMotion), value: opener.state.isInlineLoading)
+    }
+
+    // MARK: - Actions - Subviews
+
+    @ViewBuilder
+    private var bar: some View {
         if case .loading(let link, let received, let total, _, let fromRow) = opener.state, !fromRow {
             HStack(spacing: 10) {
                 Image(systemName: OrbitAskFileRow.symbol(for: link))
@@ -371,9 +401,14 @@ struct OrbitAskFilePreviewSheet: View {
     @State private var matchingLines: [Int] = []
     @State private var activeMatchIndex = 0
     @State private var didCopyContents = false
-    @State private var didCopyPath = false
     @State private var didInitialScroll = false
     @State private var scrollTarget: Int?
+    /// Whether the find bar shows. ⌘F brings it out on the Mac, and touch always has it.
+    #if os(macOS)
+        @State private var showsFind = false
+    #else
+        @State private var showsFind = true
+    #endif
 
     private var activeMatchLine: Int? {
         guard !matchingLines.isEmpty, matchingLines.indices.contains(activeMatchIndex) else { return nil }
@@ -414,8 +449,13 @@ struct OrbitAskFilePreviewSheet: View {
             headerBar
             Divider()
             if case .loaded(let loaded) = loadState {
-                findBar
-                Divider()
+                if showsFind {
+                    VStack(spacing: 0) {
+                        findBar
+                        Divider()
+                    }
+                    .transition(reduceMotion ? .opacity : .move(edge: .top).combined(with: .opacity))
+                }
                 codeBody(loaded)
                 if loaded.isTruncated {
                     Divider()
@@ -448,8 +488,13 @@ struct OrbitAskFilePreviewSheet: View {
             }
         }
         .onKeyPress(keys: [.escape]) { _ in
-            dismiss()
+            if canCloseFind { closeFind() } else { dismiss() }
             return .handled
+        }
+        .background {
+            Button("Find", action: find)
+                .keyboardShortcut("f", modifiers: .command)
+                .hidden()
         }
     }
 
@@ -469,7 +514,7 @@ struct OrbitAskFilePreviewSheet: View {
                         .truncationMode(.middle)
 
                     if let hostBadgeTitle {
-                        Label(hostBadgeTitle, systemImage: "laptopcomputer")
+                        Label(hostBadgeTitle, systemImage: file.hostSymbol)
                             .font(.caption2.weight(.medium))
                             .foregroundStyle(.secondary)
                             .padding(.horizontal, 7)
@@ -544,7 +589,7 @@ struct OrbitAskFilePreviewSheet: View {
         HStack(spacing: 6) {
             if case .loaded(let loaded) = loadState {
                 Button {
-                    copyText(loaded.fullText ?? loaded.displayText, markContents: true)
+                    copyContents(loaded.fullText ?? loaded.displayText)
                 } label: {
                     Label(
                         didCopyContents ? String(localized: "Copied") : String(localized: "Copy"),
@@ -556,71 +601,36 @@ struct OrbitAskFilePreviewSheet: View {
                 #endif
             }
 
-            #if os(macOS)
-                Button {
-                    copyText(file.link.path, markContents: false)
-                } label: {
-                    Label(
-                        didCopyPath ? String(localized: "Path Copied") : String(localized: "Copy Path"),
-                        systemImage: didCopyPath ? "checkmark" : "link")
-                }
-                .controlSize(.small)
-                .help(String(localized: "Copy file path"))
-
-                if canReveal {
-                    Button {
-                        revealFile()
-                    } label: {
-                        Label("Reveal", systemImage: "folder")
-                    }
-                    .controlSize(.small)
-                    .help(String(localized: "Reveal in Finder"))
-                }
-
-                if canOpenExternal {
-                    Button {
-                        openExternal()
-                    } label: {
-                        Label("Open", systemImage: "arrow.up.forward.square")
-                    }
-                    .controlSize(.small)
-                    .help(String(localized: "Open in default app"))
-                }
-            #else
-                Menu {
-                    Group {
-                        Button {
-                            copyText(file.link.path, markContents: false)
-                        } label: {
-                            Label("Copy Path", systemImage: "link")
+            Menu {
+                Group {
+                    #if os(macOS)
+                        if case .loaded = loadState {
+                            Button("Find…", systemImage: "magnifyingglass", action: find)
                         }
-                        if canReveal {
-                            Button {
-                                revealFile()
-                            } label: {
-                                Label("Reveal", systemImage: "folder")
-                            }
-                        }
-                        if canOpenExternal {
-                            Button {
-                                openExternal()
-                            } label: {
-                                Label("Open", systemImage: "arrow.up.forward.square")
-                            }
-                        }
+                    #endif
+                    Button("Copy Path", systemImage: "link") { copyText(file.link.path) }
+                    if canReveal {
+                        Button("Show in Finder", systemImage: "folder", action: revealFile)
                     }
-                    .labelStyle(.titleAndIcon)
-                } label: {
-                    Label("More", systemImage: "ellipsis.circle")
-                        .labelStyle(.iconOnly)
+                    if canOpenExternal {
+                        Button("Open", systemImage: "arrow.up.forward.square", action: openExternal)
+                    }
                 }
-                .controlSize(.small)
-            #endif
+                .labelStyle(.titleAndIcon)
+            } label: {
+                Label("More", systemImage: "ellipsis.circle")
+                    .labelStyle(.iconOnly)
+            }
+            .menuIndicator(.hidden)
+            .controlSize(.small)
+            .fixedSize()
+            .help("More")
 
             Button("Done") {
                 dismiss()
             }
-            .keyboardShortcut(.cancelAction)
+            // Escape closes the find bar first.
+            .keyboardShortcut(canCloseFind ? nil : .cancelAction)
             .controlSize(.small)
         }
         .buttonStyle(.bordered)
@@ -665,6 +675,14 @@ struct OrbitAskFilePreviewSheet: View {
                 .buttonStyle(.plain)
                 .disabled(matchingLines.isEmpty)
 
+            }
+            if canCloseFind {
+                Button("Close Find", systemImage: "xmark.circle.fill", action: closeFind)
+                    .labelStyle(.iconOnly)
+                    .buttonStyle(.plain)
+                    .foregroundStyle(.secondary)
+                    .keyboardShortcut(.cancelAction)
+            } else if !searchQuery.isEmpty {
                 Button("Clear search", systemImage: "xmark.circle.fill") {
                     searchQuery = ""
                 }
@@ -676,11 +694,9 @@ struct OrbitAskFilePreviewSheet: View {
         .padding(.horizontal, 14)
         .padding(.vertical, 7)
         .background(.fill.quaternary)
-        .background {
-            Button("") { isSearchFocused = true }
-                .keyboardShortcut("f", modifiers: .command)
-                .hidden()
-        }
+        #if os(macOS)
+            .onAppear { isSearchFocused = true }
+        #endif
     }
 
     private var matchSummary: String {
@@ -708,7 +724,7 @@ struct OrbitAskFilePreviewSheet: View {
                 } actions: {
                     HStack(spacing: 10) {
                         if canReveal {
-                            Button("Reveal", systemImage: "folder") {
+                            Button("Show in Finder", systemImage: "folder") {
                                 revealFile()
                             }
                             .buttonStyle(.bordered)
@@ -841,7 +857,7 @@ struct OrbitAskFilePreviewSheet: View {
             if loaded.fullText != nil {
                 Button("Copy Full File") {
                     if let fullText = loaded.fullText {
-                        copyText(fullText, markContents: true)
+                        copyContents(fullText)
                     }
                 }
                 .controlSize(.small)
@@ -924,26 +940,37 @@ struct OrbitAskFilePreviewSheet: View {
         scrollTarget = matchingLines[activeMatchIndex]
     }
 
-    private func copyText(_ text: String, markContents: Bool) {
-        if let onCopyText {
-            onCopyText(text)
-        } else {
-            OrbitAskMarkdownView.copyString(text)
-        }
+    private var canCloseFind: Bool {
+        #if os(macOS)
+            showsFind
+        #else
+            false
+        #endif
+    }
+
+    private func find() {
+        guard case .loaded = loadState else { return }
+        withAnimation(OhmMotion.resolved(OhmMotion.chrome, reduceMotion: reduceMotion)) { showsFind = true }
+        isSearchFocused = true
+    }
+
+    private func closeFind() {
+        searchQuery = ""
+        withAnimation(OhmMotion.resolved(OhmMotion.chrome, reduceMotion: reduceMotion)) { showsFind = false }
+    }
+
+    private func copyContents(_ text: String) {
+        copyText(text)
         let animation = OhmMotion.resolved(OhmMotion.micro, reduceMotion: reduceMotion)
-        if markContents {
-            withAnimation(animation) { didCopyContents = true }
-            Task { @MainActor in
-                try? await Task.sleep(for: .seconds(1.5))
-                withAnimation(animation) { didCopyContents = false }
-            }
-        } else {
-            withAnimation(animation) { didCopyPath = true }
-            Task { @MainActor in
-                try? await Task.sleep(for: .seconds(1.5))
-                withAnimation(animation) { didCopyPath = false }
-            }
+        withAnimation(animation) { didCopyContents = true }
+        Task { @MainActor in
+            try? await Task.sleep(for: .seconds(1.5))
+            withAnimation(animation) { didCopyContents = false }
         }
+    }
+
+    private func copyText(_ text: String) {
+        if let onCopyText { onCopyText(text) } else { OrbitAskMarkdownView.copyString(text) }
     }
 
     private func revealFile() {
