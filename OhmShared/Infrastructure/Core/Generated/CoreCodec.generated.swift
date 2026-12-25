@@ -12077,6 +12077,33 @@ extension ImportSpaces {
     }
 }
 
+extension ImportedSpaces {
+    init(from reader: inout WireReader) throws(WireError) {
+        let spacesCount = try reader.readCount()
+        var spaces: [SpaceState] = []
+        spaces.reserveCapacity(spacesCount)
+        for _ in 0..<spacesCount {
+            let spacesElement = try SpaceState(from: &reader)
+            spaces.append(spacesElement)
+        }
+        let extensionsCount = try reader.readCount()
+        var extensions: [ImportSpaceExtensions] = []
+        extensions.reserveCapacity(extensionsCount)
+        for _ in 0..<extensionsCount {
+            let extensionsElement = try ImportSpaceExtensions(from: &reader)
+            extensions.append(extensionsElement)
+        }
+        let leftOutCount = try reader.readCount()
+        var leftOut: [ImportLeftOut] = []
+        leftOut.reserveCapacity(leftOutCount)
+        for _ in 0..<leftOutCount {
+            let leftOutElement = try ImportLeftOut(from: &reader)
+            leftOut.append(leftOutElement)
+        }
+        self.init(spaces: spaces, extensions: extensions, leftOut: leftOut)
+    }
+}
+
 extension ImportedTab {
     init(from reader: inout WireReader) throws(WireError) {
         let tabID = try reader.readUUID()
@@ -12374,6 +12401,57 @@ extension InstalledExtensionsChanged {
             extensions.append(extensionsElement)
         }
         self.init(profileID: profileID, extensions: extensions)
+    }
+}
+
+extension InstalledImportProfile {
+    init(from reader: inout WireReader) throws(WireError) {
+        let id = try reader.readString()
+        let name = try reader.readString()
+        self.init(id: id, name: name)
+    }
+}
+
+extension InstalledImportProfiles {
+    func encode(into writer: inout WireWriter) {
+        source.encode(into: &writer)
+    }
+
+    func encodeQuery(into writer: inout WireWriter) {
+        writer.writeTag(93)
+        encode(into: &writer)
+    }
+
+    static func decodeAnswer(from reader: inout WireReader) throws(WireError) -> [InstalledImportProfile] {
+        let answerCount = try reader.readCount()
+        var answer: [InstalledImportProfile] = []
+        answer.reserveCapacity(answerCount)
+        for _ in 0..<answerCount {
+            let answerElement = try InstalledImportProfile(from: &reader)
+            answer.append(answerElement)
+        }
+        return answer
+    }
+}
+
+extension InstalledImportSources {
+    func encode(into writer: inout WireWriter) {
+    }
+
+    func encodeQuery(into writer: inout WireWriter) {
+        writer.writeTag(94)
+        encode(into: &writer)
+    }
+
+    static func decodeAnswer(from reader: inout WireReader) throws(WireError) -> [ImportSource] {
+        let answerCount = try reader.readCount()
+        var answer: [ImportSource] = []
+        answer.reserveCapacity(answerCount)
+        for _ in 0..<answerCount {
+            let answerElement = try ImportSource(from: &reader)
+            answer.append(answerElement)
+        }
+        return answer
     }
 }
 
@@ -18952,6 +19030,23 @@ extension RadialDrawnFill {
             element0.encode(into: &writer)
         }
         straight.encode(into: &writer)
+    }
+}
+
+extension ReadInstalledImport {
+    func encode(into writer: inout WireWriter) {
+        source.encode(into: &writer)
+        writer.writeString(profileID)
+    }
+
+    func encodeQuery(into writer: inout WireWriter) {
+        writer.writeTag(144)
+        encode(into: &writer)
+    }
+
+    static func decodeAnswer(from reader: inout WireReader) throws(WireError) -> ImportedSpaces {
+        let answer = try ImportedSpaces(from: &reader)
+        return answer
     }
 }
 

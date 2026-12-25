@@ -74,7 +74,7 @@ public sealed class DevicePlatform {
             showsOverWindow: false,
             showcaseOpensStartPage: false,
             supportsManualEntry: true,
-            usesInstalledImportFolders: false),
+            usesInstalledImportFolders: true),
         prompts: new PromptRules(
             refusesStrandedPagePrompts: false,
             answersOnlyThroughWindows: false,
@@ -304,8 +304,7 @@ public sealed class DevicePlatform {
     /// A Windows PC runs Ohm's Chromium as the Mac does, so it gives back
     /// pages under pressure as the Mac does and its windows share one set of
     /// pages. First-run setup opens before any browser window, as on the Mac.
-    /// Setup doesn't offer to import other browsers yet, since reading their
-    /// profiles is the Mac's alone so far, and no agent uses it.
+    /// Setup imports from the browsers installed on it, and no agent uses it.
     public static readonly DevicePlatform Windows = new(name: "windows", warningReleaseLimit: _ => 1,
         criticalReleaseLimit: eligible => Math.Max(1, (eligible + 1) / 2), keepsSetupDraft: false,
         importsBrowsers: true,

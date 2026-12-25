@@ -77,10 +77,24 @@ struct BrowserSetupView: View {
     @State private var syncsWithICloud = true
     @State private var syncsPasswords = true
     @State private var previouslyPairedIDs: Set<UUID> = []
+    #if os(macOS)
+        @State private var showsBrowserImport = false
+    #endif
 
     // MARK: - Body
 
     var body: some View {
+        #if os(macOS)
+            setupContent
+                .sheet(isPresented: $showsBrowserImport) {
+                    OrbitBrowserImportSheet(browser: browser)
+                }
+        #else
+            setupContent
+        #endif
+    }
+
+    private var setupContent: some View {
         ZStack {
             BrowserSetupPaper()
             Group {
@@ -182,6 +196,12 @@ struct BrowserSetupView: View {
                     .controlSize(.large)
                     .frame(maxWidth: .infinity)
             }
+            #if os(macOS)
+                Button("Import from Browser…") { showsBrowserImport = true }
+                    .buttonStyle(.bordered)
+                    .controlSize(.large)
+                    .frame(maxWidth: .infinity)
+            #endif
             VStack(spacing: 14) {
                 Toggle("iCloud Sync", isOn: $syncsWithICloud)
                 Toggle("Passwords", isOn: $syncsPasswords)

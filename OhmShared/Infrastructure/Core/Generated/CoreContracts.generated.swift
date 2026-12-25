@@ -6390,6 +6390,12 @@ struct ImportSpaces: Intent, ImportWorkspace, SessionIntent, Equatable, Sendable
     let spaces: [SpaceState.Seed]
 }
 
+struct ImportedSpaces: Equatable, Sendable {
+    let spaces: [SpaceState]
+    let extensions: [ImportSpaceExtensions]
+    let leftOut: [ImportLeftOut]
+}
+
 struct ImportedTab: Equatable, Sendable {
     let tabID: UUID
     let source: Int
@@ -6485,6 +6491,22 @@ struct InstalledExtension: Equatable, Sendable, Identifiable {
 struct InstalledExtensionsChanged: CoreChange, Equatable, Sendable {
     let profileID: UUID
     let extensions: [InstalledExtension]
+}
+
+struct InstalledImportProfile: Equatable, Sendable, Identifiable {
+    let id: String
+    let name: String
+}
+
+struct InstalledImportProfiles: Query, Equatable, Sendable {
+    typealias Answer = [InstalledImportProfile]
+
+    let source: ImportSource
+}
+
+struct InstalledImportSources: Query, Equatable, Sendable {
+    typealias Answer = [ImportSource]
+
 }
 
 struct InteractionState: Equatable, Sendable {
@@ -8943,6 +8965,13 @@ struct RadialDrawnFill: Equatable, Sendable {
     let label: FillLabel
     let stops: [DrawnStop]
     let straight: ColorFill
+}
+
+struct ReadInstalledImport: Query, Equatable, Sendable {
+    typealias Answer = ImportedSpaces
+
+    let source: ImportSource
+    let profileID: String
 }
 
 struct ReadPageConsole: PageRequest, Equatable, Sendable {
@@ -47663,11 +47692,7 @@ final class TabStateModel: ObservedModel, Identifiable {
 @available(*, unavailable, message: "Run Scripts/control-plane/generate-contracts.sh.") enum ImportPreview {}
 @available(*, unavailable, message: "Run Scripts/control-plane/generate-contracts.sh.") enum ImportProfile {}
 @available(*, unavailable, message: "Run Scripts/control-plane/generate-contracts.sh.") enum ImportedCredential {}
-@available(*, unavailable, message: "Run Scripts/control-plane/generate-contracts.sh.") enum ImportedSpaces {}
 @available(*, unavailable, message: "Run Scripts/control-plane/generate-contracts.sh.") enum ImportedWorkspace {}
-@available(*, unavailable, message: "Run Scripts/control-plane/generate-contracts.sh.") enum InstalledImportProfile {}
-@available(*, unavailable, message: "Run Scripts/control-plane/generate-contracts.sh.") enum InstalledImportProfiles {}
-@available(*, unavailable, message: "Run Scripts/control-plane/generate-contracts.sh.") enum InstalledImportSources {}
 @available(*, unavailable, message: "Run Scripts/control-plane/generate-contracts.sh.") enum InternalLinkFollowed {}
 @available(*, unavailable, message: "Run Scripts/control-plane/generate-contracts.sh.") enum LaunchSetup {}
 @available(*, unavailable, message: "Run Scripts/control-plane/generate-contracts.sh.") enum LaunchSetupGate {}
@@ -47718,7 +47743,6 @@ final class TabStateModel: ObservedModel, Identifiable {
 @available(*, unavailable, message: "Run Scripts/control-plane/generate-contracts.sh.") enum ProtectedMediaUnavailable {}
 @available(*, unavailable, message: "Run Scripts/control-plane/generate-contracts.sh.") enum ReadArchive {}
 @available(*, unavailable, message: "Run Scripts/control-plane/generate-contracts.sh.") enum ReadImport {}
-@available(*, unavailable, message: "Run Scripts/control-plane/generate-contracts.sh.") enum ReadInstalledImport {}
 @available(*, unavailable, message: "Run Scripts/control-plane/generate-contracts.sh.") enum ReaderModeBridge {}
 @available(*, unavailable, message: "Run Scripts/control-plane/generate-contracts.sh.") enum ReaderModeState {}
 @available(*, unavailable, message: "Run Scripts/control-plane/generate-contracts.sh.") enum ReaderModeStep {}

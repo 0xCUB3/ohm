@@ -10,6 +10,7 @@ struct OrbitAdvancedSettingsPane: View {
 
     @AppStorage(OrbitSettingsView.SectionID.showsFeatureFlagsKey) private var showsFeatureFlags = false
     @State private var showsSiteRules = false
+    @State private var showsBrowserImport = false
     @State private var engineFailure: String?
     @State private var newRuleDomain = ""
     @State private var newRuleEngine: EngineKind?
@@ -71,10 +72,16 @@ struct OrbitAdvancedSettingsPane: View {
 
             OrbitCommandLineSettings(failure: commandLineFailure)
 
+            OrbitSettingsRow("Data portability") {
+                Button("Import from Browser…") { showsBrowserImport = true }
+            }
+            .orbitSettingsGroup()
+
             Toggle("Show WebKit feature flags", isOn: $showsFeatureFlags)
                 .orbitSettingsGroup()
         }
         .sheet(isPresented: $showsSiteRules) { siteRulesSheet }
+        .sheet(isPresented: $showsBrowserImport) { OrbitBrowserImportSheet(browser: browser) }
     }
 
     private func enginePicker(_ selection: Binding<EngineKind>) -> some View {
