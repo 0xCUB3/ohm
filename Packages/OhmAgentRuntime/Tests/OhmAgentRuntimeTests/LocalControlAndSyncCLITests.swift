@@ -17,6 +17,28 @@ struct LocalControlAndSyncCLITests {
         )
     }
 
+    @Test("OhmCLIArgParser extracts --device <name-or-id> from anywhere and flags missing values")
+    func extractsDeviceLiveTarget() {
+        let (before, restBefore) = OhmCLIArgParser.extractLiveTarget(["--device", "m4mbp", "tabs", "--json"])
+        #expect(before == OhmLiveTarget(device: "m4mbp"))
+        #expect(!before.isSpecified)
+        #expect(restBefore == ["tabs", "--json"])
+
+        let deviceID = UUID().uuidString
+        let (after, restAfter) = OhmCLIArgParser.extractLiveTarget([
+            "snapshot", "--tab", "1234", "--device", deviceID,
+        ])
+        #expect(after == OhmLiveTarget(device: deviceID))
+        #expect(restAfter == ["snapshot", "--tab", "1234"])
+
+        let (dangling, danglingRest) = OhmCLIArgParser.extractLiveTarget(["--device", "--json", "tabs"])
+        #expect(dangling == OhmLiveTarget())
+        #expect(OhmCLIArgParser.routeTopLevel(danglingRest) == .missingValue("--device"))
+        #expect(
+            OhmCLIArgParser.routeTopLevel(OhmCLIArgParser.extractLiveTarget(["tabs", "--device"]).rest)
+                == .missingValue("--device"))
+    }
+
     @Test("LocalUnixJSONControlServer enforces requiredNonce and serves OhmServiceManager.callAppControl")
     func controlServerEnforcesNonceAndRoundTrips() throws {
         let tempHome = URL(fileURLWithPath: "/tmp/ohm-ctl-\(UUID().uuidString.prefix(8))", isDirectory: true)

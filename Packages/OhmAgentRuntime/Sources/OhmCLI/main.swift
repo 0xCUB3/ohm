@@ -52,6 +52,7 @@ struct OhmCLI {
         ohm — Ohm Browser Universal CLI
 
         USAGE:
+          ohm [--device <name|id>] <tabs|open|navigate|snapshot|act|read|screenshot|console|network|inspect> ...
           ohm tabs [--agent] [--json]
           ohm open <url> [--background|--show|--foreground] [--json]   (default: background; prints tab ID)
           ohm close <tabID> [--json]
@@ -117,6 +118,8 @@ struct OhmCLI {
           Auto-discovers your running Ohm socket and local 0600 key file with zero setup.
           Private Space tabs are structurally excluded. Optional overrides: --socket / --nonce
           or OHM_MCP_SOCKET / OHM_MCP_NONCE.
+          Pass --device <name|id> to run tabs, open, navigate, snapshot, act, read, screenshot,
+          console, network, or inspect on a paired Mac whose Ohm app is open.
         """
 
     // MARK: - Actions
@@ -302,23 +305,34 @@ struct OhmCLI {
 
     /// With a session key, opens through the live socket (which supports background tabs); otherwise asks
     /// Launch Services to hand the URL to Ohm, which also launches Ohm when it is closed.
+    private static func printOpenReply(_ reply: String, url: URL, background: Bool, asJSON: Bool) {
+        if asJSON { return print(reply) }
+        let obj = OhmJSON.parseObject(reply)
+        let tabID = (obj?["id"] as? String) ?? (obj?["tabID"] as? String)
+        let label =
+            if let tabID, !tabID.isEmpty {
+                background ? " (background tab \(tabID))" : " (tab \(tabID))"
+            } else {
+                background ? " (background tab)" : ""
+            }
+        print("Opened \(url.absoluteString) in Ohm\(label).")
+    }
+
     private static func handleOpen(url: URL, background: Bool, asJSON: Bool = false, target: OhmLiveTarget) {
+        if target.device != nil {
+            let reply = callTool(
+                "browser_open", command: "open",
+                arguments: ["url": url.absoluteString, "background": background, "returnSnapshot": false],
+                target: target)
+            return printOpenReply(reply, url: url, background: background, asJSON: asJSON)
+        }
         let client = OhmSocketClient(target: target)
         if client.isTargeted {
             do {
                 let reply = try client.callTool(
                     "browser_open",
                     arguments: ["url": url.absoluteString, "background": background, "returnSnapshot": false])
-                if asJSON { return print(reply) }
-                let obj = OhmJSON.parseObject(reply)
-                let tabID = (obj?["id"] as? String) ?? (obj?["tabID"] as? String)
-                let label =
-                    if let tabID, !tabID.isEmpty {
-                        background ? " (background tab \(tabID))" : " (tab \(tabID))"
-                    } else {
-                        background ? " (background tab)" : ""
-                    }
-                return print("Opened \(url.absoluteString) in Ohm\(label).")
+                return printOpenReply(reply, url: url, background: background, asJSON: asJSON)
             } catch OhmSocketClientError.notRunning where !client.socketIsExplicit {
             } catch { fail("ohm open: \(error)") }
         }
@@ -801,12 +815,16 @@ struct OhmCLI {
                 return print(
                     "No linked devices. Pair a Mac or iPhone in Ohm Settings -> Devices (or run `ohm devices pair`).")
             }
+            print("ID\tNAME\tKIND\tACCESS\tROUTE")
             for device in devices {
                 let scope = device.grantedScope >= .approve ? "ask+tabs" : "tabs-only"
                 print(
                     "\(device.id.uuidString)\t\(device.name)\t\(device.kind.rawValue)\t\(scope)\t\(device.routes.first?.endpoint ?? "bonjour")"
                 )
             }
+            print(
+                "\nPass any device name or ID to --device, e.g. `ohm --device \"<name|id>\" tabs`."
+            )
             return
         }
         func control(_ payload: [String: Any], allowDaemon: Bool = false) throws -> [String: Any] {
@@ -1919,6 +1937,23 @@ struct OhmCLI {
     private static func callTool(
         _ name: String, command: String, arguments: [String: Any] = [:], target: OhmLiveTarget
     ) -> String {
+        if let device = target.device {
+            do {
+                let reply = try appControl(
+                    ["action": "tool", "device": device, "tool": name, "arguments": arguments],
+                    command: command, action: "device:\(device)", target: target, timeoutSeconds: 70)
+                let content = (reply["contentJSON"] as? String) ?? ""
+                if reply["isError"] as? Bool == true {
+                    let message =
+                        (OhmJSON.parseObject(content)?["error"] as? String)
+                        ?? (content.isEmpty ? "\(name) failed on \(device)." : content)
+                    fail("ohm \(command): \(message)")
+                }
+                return content
+            } catch {
+                fail("ohm \(command): \(error)")
+            }
+        }
         do { return try OhmSocketClient(target: target).callTool(name, arguments: arguments) } catch {
             fail("ohm \(command): \(error)")
         }

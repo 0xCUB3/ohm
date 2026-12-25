@@ -34,6 +34,111 @@ public final class TabsLinkCapability: LinkCapability, @unchecked Sendable {
     }
 }
 
+/// Typed request sent over the `"browser"` Device Link capability.
+public struct BrowserToolRequest: Codable, Sendable, Equatable {
+    // MARK: - Variables
+
+    public let tool: String
+    public let arguments: [String: JSONValue]
+
+    public var argumentsJSON: String {
+        guard let data = try? JSONEncoder().encode(arguments), let text = String(data: data, encoding: .utf8) else {
+            return "{}"
+        }
+        return text
+    }
+
+    // MARK: - Initializers
+
+    public init(tool: String, arguments: [String: JSONValue] = [:]) {
+        (self.tool, self.arguments) = (tool, arguments)
+    }
+}
+
+/// Typed reply returned by the `"browser"` Device Link capability.
+public struct BrowserToolReply: Codable, Sendable, Equatable {
+    // MARK: - Variables
+
+    public let isError: Bool
+    public let contentJSON: String
+
+    // MARK: - Initializers
+
+    public init(isError: Bool, contentJSON: String) {
+        (self.isError, self.contentJSON) = (isError, contentJSON)
+    }
+}
+
+/// Remote CLI browser tool capability registered only in the interactive Mac app (never `ohmd`).
+/// Allowlists only the 10 CLI browser tools, gates mutations behind `.approve`, and refuses Private or locked Spaces.
+public final class BrowserToolsLinkCapability: LinkCapability {
+    // MARK: - Static Variables
+
+    public static let capabilityID = "browser"
+    public static let restrictedSpaceMessage = "Private and locked Spaces can’t be driven remotely."
+    public static let readOnlyTools: Set<String> = [
+        "browser_tabs", "browser_snapshot", "browser_read", "browser_screenshot",
+        "browser_console", "browser_network", "browser_inspect",
+    ]
+    public static let mutatingTools: Set<String> = [
+        "browser_open", "browser_navigate", "browser_act",
+    ]
+    public static let allowedTools: Set<String> = readOnlyTools.union(mutatingTools)
+
+    public static func minimumScope(for method: String) -> DeviceLinkScope {
+        mutatingTools.contains(method) ? .approve : .tabsOnly
+    }
+
+    // MARK: - Variables
+
+    public let id = BrowserToolsLinkCapability.capabilityID
+    private let isTargetRestricted: @Sendable (BrowserToolRequest) async -> Bool
+    private let onInvoke: @Sendable (BrowserToolRequest, PeerContext) async throws -> BrowserToolReply
+
+    // MARK: - Initializers
+
+    public init(
+        isTargetRestricted: @escaping @Sendable (BrowserToolRequest) async -> Bool = { _ in false },
+        onInvoke: @escaping @Sendable (BrowserToolRequest, PeerContext) async throws -> BrowserToolReply
+    ) {
+        self.isTargetRestricted = isTargetRestricted
+        self.onInvoke = onInvoke
+    }
+
+    // MARK: - Actions
+
+    public func minimumScope(for method: String) -> DeviceLinkScope { Self.minimumScope(for: method) }
+
+    public func serve(_ call: LinkCall, peer: PeerContext) async throws -> LinkReply {
+        guard Self.allowedTools.contains(call.method) else {
+            return .failure(
+                callID: call.callID, message: "Tool '\(call.method)' is not allowed over Device Link.")
+        }
+        let required = Self.minimumScope(for: call.method)
+        guard peer.effectiveScope >= required else {
+            return .failure(
+                callID: call.callID,
+                message: DeviceLinkError.unauthorizedScope(required: required, granted: peer.effectiveScope)
+                    .localizedDescription)
+        }
+        let request: BrowserToolRequest
+        if call.payload.isEmpty {
+            request = BrowserToolRequest(tool: call.method)
+        } else {
+            request = try DeviceLinkCodec.decode(BrowserToolRequest.self, from: call)
+        }
+        guard request.tool == call.method else {
+            return .failure(
+                callID: call.callID,
+                message: "Tool mismatch between method '\(call.method)' and request '\(request.tool)'.")
+        }
+        guard !(await isTargetRestricted(request)) else {
+            return .failure(callID: call.callID, message: Self.restrictedSpaceMessage)
+        }
+        return try DeviceLinkCodec.reply(call, await onInvoke(request, peer))
+    }
+}
+
 /// Agent Relay capability routing remote Ask chats into the Mac's native Ask/Harness execution path.
 /// Listing and reading chats needs `.tabsOnly`; chatting, steering, stopping and Ask's settings need `.approve`
 /// (the Mac's permission mode holds what its agents then do, whoever asked); one-shot `run` keeps requiring `.fullControl`.

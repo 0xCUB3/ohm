@@ -2,6 +2,7 @@ import Foundation
 import OhmAgentRuntime
 import OhmCore
 import OhmDeviceLink
+import OhmDeviceLinkHost
 import OhmMemory
 
 /// Lets the `ohm` CLI reach the running Ohm over a user-only Unix socket with a persistent key.
@@ -796,7 +797,7 @@ final class OhmMacExternalAgentHost {
                 "ok": true, "url": invite.url.absoluteString,
                 "expiresAt": Self.isoFormatter.string(from: invite.expiresAt), "access": access.rawValue,
             ])
-        case "access", "revoke", "tabs", "open", "send", "steer", "stop": break
+        case "access", "revoke", "tabs", "open", "send", "steer", "stop", "tool": break
         default: return fail("Unknown device control action '\(action)'.")
         }
 
@@ -852,6 +853,55 @@ final class OhmMacExternalAgentHost {
                 try await deviceLink.bridge.sendTab(address: urlString, title: nil, to: peer.id)
                 return ["ok": true]
             } catch { return fail(error.localizedDescription) }
+        case "tool":
+            guard let tool = (params["tool"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines),
+                !tool.isEmpty
+            else { return fail("Missing tool name.") }
+            guard BrowserToolsLinkCapability.allowedTools.contains(tool) else {
+                return fail("Tool '\(tool)' can’t be run on a linked device.")
+            }
+            let rawArgs = params["arguments"] as? [String: Any] ?? [:]
+            let decodedArgs: [String: JSONValue]
+            if rawArgs.isEmpty {
+                decodedArgs = [:]
+            } else {
+                do {
+                    let data = try JSONSerialization.data(withJSONObject: rawArgs)
+                    decodedArgs = try JSONDecoder().decode([String: JSONValue].self, from: data)
+                } catch {
+                    return fail("Invalid arguments for '\(tool)': \(error.localizedDescription)")
+                }
+            }
+            let request = BrowserToolRequest(tool: tool, arguments: decodedArgs)
+            let unsupported = "Unsupported device capability: \(BrowserToolsLinkCapability.capabilityID)"
+            do {
+                let session = try await deviceLink.bridge.link(with: peer.id)
+                let payload = try DeviceLinkCodec.encode(request)
+                let reply = try await session.invoke(
+                    capability: BrowserToolsLinkCapability.capabilityID, method: tool,
+                    payload: payload, timeoutSeconds: 60.0)
+                guard reply.ok else {
+                    let message = reply.errorMessage ?? "\(tool) failed on \(peer.name)."
+                    if message.localizedCaseInsensitiveContains(unsupported) {
+                        return fail("Open Ohm on \(peer.name) to drive its tabs.")
+                    }
+                    return fail(message)
+                }
+                let toolReply = try DeviceLinkCodec.decode(BrowserToolReply.self, from: reply.payload)
+                if toolReply.isError {
+                    let message =
+                        (OhmJSON.parseObject(toolReply.contentJSON)?["error"] as? String)
+                        ?? (toolReply.contentJSON.isEmpty
+                            ? "\(tool) failed on \(peer.name)." : toolReply.contentJSON)
+                    return ["ok": false, "isError": true, "contentJSON": toolReply.contentJSON, "error": message]
+                }
+                return ["ok": true, "isError": false, "contentJSON": toolReply.contentJSON]
+            } catch {
+                if error.localizedDescription.localizedCaseInsensitiveContains(unsupported) {
+                    return fail("Open Ohm on \(peer.name) to drive its tabs.")
+                }
+                return fail(error.localizedDescription)
+            }
         case "stop":
             do {
                 guard let raw = params["sessionID"] as? String, let sessionID = UUID(uuidString: raw) else {

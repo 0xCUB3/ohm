@@ -323,9 +323,15 @@ public struct OhmLiveTarget: Sendable, Equatable {
     public var nonce: String?
     public var chatID: UUID?
     public var spaceID: UUID?
+    public var device: String?
 
-    public init(socketPath: String? = nil, nonce: String? = nil, chatID: UUID? = nil, spaceID: UUID? = nil) {
-        (self.socketPath, self.nonce, self.chatID, self.spaceID) = (socketPath, nonce, chatID, spaceID)
+    public init(
+        socketPath: String? = nil, nonce: String? = nil, chatID: UUID? = nil, spaceID: UUID? = nil,
+        device: String? = nil
+    ) {
+        (self.socketPath, self.nonce, self.chatID, self.spaceID, self.device) = (
+            socketPath, nonce, chatID, spaceID, device
+        )
     }
 
     public var isSpecified: Bool { socketPath != nil || nonce != nil }
@@ -409,7 +415,7 @@ public enum OhmCLIArgParser {
         "--model", "--harness", "--effort", "--speed", "--timeout", "--permission", "--cwd", "--folder", "--space",
     ]
     private static let execSwitchFlags: Set<String> = ["--json", "--incognito"]
-    private static let liveTargetFlags: Set<String> = ["--socket", "--nonce", "--chat", "--home-space"]
+    private static let liveTargetFlags: Set<String> = ["--socket", "--nonce", "--chat", "--home-space", "--device"]
     private static let computerStringFlags: [String: String] = [
         "--app": "app", "--bundle-id": "bundleId", "--ref": "ref", "--text": "text", "--key": "key",
         "--to-ref": "toRef", "--button": "button", "--direction": "direction", "--path": "path",
@@ -443,6 +449,7 @@ public enum OhmCLIArgParser {
                 case "--socket": target.socketPath = args[i + 1]
                 case "--chat": target.chatID = UUID(uuidString: args[i + 1])
                 case "--home-space": target.spaceID = UUID(uuidString: args[i + 1])
+                case "--device": target.device = args[i + 1]
                 default: target.nonce = args[i + 1]
                 }
                 i += 2

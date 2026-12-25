@@ -30,6 +30,7 @@ final class OhmMacDeviceLinkHost: BrowserDeviceLinkHosting {
     private var reports: [UUID: (peer: PeerContext, state: DevicePresenceReport, received: Date)] = [:]
     private var receipts: [UUID: (session: UUID, result: AsyncStream<Bool>.Continuation)] = [:]
     private var server: DeviceLinkHostServer?
+    private var remoteBrowserClients: [UUID: (bridge: OhmOhmBrowserBridge, dispatcher: AgentToolDispatcher)] = [:]
     private var streamSequenceByThread: [UUID: (turnID: UUID, sequence: Int)] = [:]
     private var eventContinuation: AsyncStream<(threadID: UUID, event: LinkStreamEvent)>.Continuation?
     private var eventBroadcastTask: Task<Void, Never>?
@@ -97,6 +98,8 @@ final class OhmMacDeviceLinkHost: BrowserDeviceLinkHosting {
         pendingAccessRequests.removeAll()
         screenShare.end(.hostStopped)
         await takeover.stopAll(reason: .hostStopped)
+        for client in remoteBrowserClients.values { client.bridge.release() }
+        remoteBrowserClients.removeAll()
         stopStream(&eventContinuation, &eventBroadcastTask)
         stopStream(&chatsContinuation, &chatsTask)
         for report in reports.values { ended(report.peer.sessionID, on: report.peer.peerID) }
@@ -116,6 +119,7 @@ final class OhmMacDeviceLinkHost: BrowserDeviceLinkHosting {
 
     func broadcastSyncChanged() async { await server?.broadcastSyncChanged() }
     func revoke(_ id: UUID) async {
+        releaseRemoteBrowserClient(for: id)
         if let session = reports[id]?.peer.sessionID { ended(session, on: id) }
         ask()?.setViewedThreads([], onDevice: id)
         await server?.revokePeer(id: id)
@@ -205,6 +209,7 @@ final class OhmMacDeviceLinkHost: BrowserDeviceLinkHosting {
             },
             onSessionEnded: { [weak self] fp, sid, pid in
                 await self?.ended(sid, on: pid)
+                await self?.releaseRemoteBrowserClient(for: pid)
                 await self?.screenShare.handleSessionEnded(fingerprint: fp, sessionID: sid, peerID: pid)
                 await self?.takeover.handleSessionEnded(fingerprint: fp, sessionID: sid, peerID: pid)
             },
@@ -218,6 +223,18 @@ final class OhmMacDeviceLinkHost: BrowserDeviceLinkHosting {
                         in: self.application.browser, spaceAccess: self.application.spaceAccess)
                 },
                 onReceiveSharedTab: { [weak self] req, _ in await self?.open(req.urlString) ?? false }))
+        await server.register(
+            BrowserToolsLinkCapability(
+                isTargetRestricted: { [weak self] request in
+                    await self?.isRemoteBrowserTargetRestricted(request) ?? true
+                },
+                onInvoke: { [weak self] request, peer in
+                    guard let self else {
+                        return BrowserToolReply(
+                            isError: true, contentJSON: OhmJSON.string(["error": "Ohm is unavailable on this Mac."]))
+                    }
+                    return await self.invokeRemoteBrowserTool(request, peer: peer)
+                }))
         let providerSettings = LocalProviderSettingsService()
         let titles = ChatTitleWriter(settings: providerSettings)
         await server.register(
@@ -395,6 +412,98 @@ final class OhmMacDeviceLinkHost: BrowserDeviceLinkHosting {
         }
         NSApp.activate()
         return true
+    }
+
+    // MARK: - Actions - Remote Browser Tools
+
+    private func remoteBrowserClient(
+        for peer: PeerContext
+    ) -> (bridge: OhmOhmBrowserBridge, dispatcher: AgentToolDispatcher) {
+        if let existing = remoteBrowserClients[peer.peerID] { return existing }
+        let bridge = OhmOhmBrowserBridge(
+            application: application,
+            agentName: peer.peerName,
+            agentClient: "ohm-device-link",
+            agentID: peer.peerID,
+            opensForPerson: true,
+            keepsBackgroundAgentTabs: true)
+        let dispatcher = AgentToolDispatcher(
+            bridge: bridge,
+            allowedToolNames: BrowserToolsLinkCapability.allowedTools)
+        let client = (bridge: bridge, dispatcher: dispatcher)
+        remoteBrowserClients[peer.peerID] = client
+        return client
+    }
+
+    private func releaseRemoteBrowserClient(for peerID: UUID) {
+        guard let client = remoteBrowserClients.removeValue(forKey: peerID) else { return }
+        client.bridge.release()
+    }
+
+    private func isRemoteBrowserTargetRestricted(_ request: BrowserToolRequest) -> Bool {
+        let core = application.browser.core
+        if let rawTabID = request.arguments["tabID"]?.stringValue, let tabID = UUID(uuidString: rawTabID) {
+            for ws in core.state.workspaces.values {
+                for space in ws.spaces.models where space.tabs.model(tabID) != nil {
+                    return !ws.kind.keepsAppPreferences || ws.kind.isPrivate || application.spaceAccess.isLocked(space)
+                }
+            }
+            return false
+        }
+        if request.tool == "browser_tabs" { return false }
+        guard application.stackedWindowIDs.first != application.privatePages.windowID else { return true }
+        let browser =
+            application.normalWindowModels().first?.browser
+            ?? (application.browser.isPrivateBrowsing ? nil : application.browser)
+        guard let browser, !browser.isPrivateBrowsing, !browser.workspaceKind.isPrivate else { return true }
+        if let shown = browser.shownSpace, application.spaceAccess.isLocked(shown) { return true }
+        return false
+    }
+
+    private func invokeRemoteBrowserTool(
+        _ request: BrowserToolRequest, peer: PeerContext
+    ) async -> BrowserToolReply {
+        guard BrowserToolsLinkCapability.allowedTools.contains(request.tool) else {
+            return BrowserToolReply(
+                isError: true,
+                contentJSON: OhmJSON.string(["error": "Tool '\(request.tool)' is not allowed over Device Link."]))
+        }
+        let required = BrowserToolsLinkCapability.minimumScope(for: request.tool)
+        guard peer.effectiveScope >= required else {
+            return BrowserToolReply(
+                isError: true,
+                contentJSON: OhmJSON.string([
+                    "error": DeviceLinkError.unauthorizedScope(required: required, granted: peer.effectiveScope)
+                        .localizedDescription
+                ]))
+        }
+        guard !isRemoteBrowserTargetRestricted(request) else {
+            return BrowserToolReply(
+                isError: true,
+                contentJSON: OhmJSON.string(["error": BrowserToolsLinkCapability.restrictedSpaceMessage]))
+        }
+        let client = remoteBrowserClient(for: peer)
+        let hostDial = OhmAskTrust.saved.dial
+        let effectiveDial: TrustDialMode = peer.effectiveScope >= .approve ? hostDial : .look
+        let policy = AgentPolicyContext(
+            isPrivateSpace: false,
+            trustDialMode: effectiveDial,
+            approvalHandler: { [weak self] approval in
+                guard let self else { return false }
+                return await self.ownerAllows(
+                    [approval.actionSummary, approval.reason].compactMap(\.self).joined(separator: "\n\n"),
+                    for: peer.peerName)
+            },
+            permissions: {
+                let mode: TrustDialMode = await MainActor.run {
+                    peer.effectiveScope >= .approve ? OhmAskTrust.saved.dial : .look
+                }
+                return AgentPermissions(mode: mode)
+            })
+        let result = await client.dispatcher.dispatch(
+            AgentToolCall(name: request.tool, argumentsJSON: request.argumentsJSON),
+            context: policy)
+        return BrowserToolReply(isError: result.isError, contentJSON: result.contentJSON)
     }
 
     // MARK: - Actions - Ask
