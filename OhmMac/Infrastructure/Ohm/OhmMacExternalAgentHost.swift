@@ -626,9 +626,28 @@ final class OhmMacExternalAgentHost {
             let spaceID = bridge.activeBrowser?.shownSpace.flatMap {
                 visibleSpaces.contains($0.id) ? $0.id : nil
             }
-            let workspacePath = (params["folder"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines)
-            let thread = ask.startThread(
-                in: spaceID, workspacePath: (workspacePath?.isEmpty == false) ? workspacePath : nil, select: false)
+            let rawFolder = (params["folder"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines)
+            var workspacePath: String?
+            if let rawFolder, !rawFolder.isEmpty {
+                guard let canonical = OhmWorkspaceService.validatedWorkspaceDirectory(rawFolder) else {
+                    return fail("Folder '\(rawFolder)' is not an allowed directory on this Mac.")
+                }
+                let starting = ask.startingFolder(in: spaceID).flatMap {
+                    OhmWorkspaceService.validatedWorkspaceDirectory($0)
+                }
+                if starting != canonical {
+                    let folderName = URL(filePath: canonical).lastPathComponent
+                    let ok = await confirmDeviceControl(
+                        summary: String(localized: "Start a chat in folder “\(folderName)”"),
+                        site: canonical, isUndoable: true, opensMac: true)
+                    guard ok else { return fail("Cancelled in Ohm.") }
+                }
+                workspacePath = canonical
+            }
+            let thread = ask.startThread(in: spaceID, workspacePath: workspacePath, select: false)
+            if workspacePath != nil {
+                ask.update(thread.id, touch: false, content: false) { $0.isFolderAgents = true }
+            }
             ask.send(message, in: thread.id, clearsPendingAttachments: false)
             return [
                 "ok": true, "threadId": thread.id.uuidString, "title": thread.title, "status": "running",

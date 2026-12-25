@@ -101,6 +101,14 @@ public actor ACPHarness: WarmSessionHarness {
 
     /// The permission kinds Guard allows: only ones that can't change the workspace or run anything.
     static let guardAllowedPermissionKinds: Set<String> = ["read", "search", "list", "fetch", "think", "inspect"]
+    /// File edit kinds that Auto allows without prompting when every target path is strictly inside the attached folder.
+    static let autoEditPermissionKinds: Set<String> = ["edit", "write", "delete", "move"]
+    private static let editPathKeys: Set<String> = [
+        "path", "file_path", "filepath", "target", "target_file", "targetfile", "absolutepath",
+        "destination", "destination_path", "destinationpath", "new_path", "newpath", "from", "to", "source",
+        "source_path", "sourcepath", "uri",
+    ]
+    private static let blockedEditCommandKeys: Set<String> = ["command", "cmd", "script"]
     private static let authErrorNeedles = [
         "no browser is available", "authentication required", "not authenticated", "unauthenticated",
     ]
@@ -408,11 +416,15 @@ public actor ACPHarness: WarmSessionHarness {
                 await forgetSession(request.sessionID)
             }
         }
+        let sessionPermissionMode: HarnessPermissionMode =
+            if request.effectivePermissionMode == .fullAccess {
+                request.policyContext.trustDialMode == .handsFree ? .fullAccess : .askInFolder
+            } else {
+                .guardMode
+            }
         let sessionParams: [String: Any] = [
             "cwd": cwd, "mcpServers": mcpServers,
-            "permissionMode":
-                (request.effectivePermissionMode == .fullAccess ? HarnessPermissionMode.fullAccess : .guardMode)
-                .rawValue,
+            "permissionMode": sessionPermissionMode.rawValue,
         ]
         let reply: [String: Any]
         do throws(CallError) {
@@ -939,7 +951,82 @@ public actor ACPHarness: WarmSessionHarness {
         return !provenance.isEmpty && (top + meta + input).allSatisfy { $0 == "ohm" }
     }
 
-    /// Answers a request the agent sends Ohm. Guard asks the person about a permission it doesn't give by itself.
+    private static func canonicalizeWithAncestors(_ url: URL) -> URL {
+        var tail: [String] = []
+        var probe = url.standardizedFileURL
+        let fm = FileManager.default
+        while !fm.fileExists(atPath: probe.path) {
+            let parent = probe.deletingLastPathComponent()
+            if parent.path == probe.path { break }
+            tail.append(probe.lastPathComponent)
+            probe = parent
+        }
+        var resolved = probe.resolvingSymlinksInPath().standardizedFileURL
+        for part in tail.reversed() { resolved = resolved.appendingPathComponent(part, isDirectory: false) }
+        return resolved.standardizedFileURL
+    }
+
+    private static func isToolCallInsideFolder(_ toolCall: [String: Any]?, folder: URL?) -> Bool {
+        guard let toolCall, let folder, !folder.path.isEmpty else { return false }
+        var candidates: [String] = []
+        if let rawLocations = toolCall["locations"] {
+            guard let locations = rawLocations as? [[String: Any]] else { return false }
+            for location in locations {
+                for key in ["path", "uri"] {
+                    if let raw = location[key] {
+                        guard let path = raw as? String else { return false }
+                        candidates.append(path)
+                    }
+                }
+            }
+        }
+        for key in ["rawInput", "args", "arguments"] {
+            guard let rawContainer = toolCall[key] else { continue }
+            guard let container = rawContainer as? [String: Any] else { return false }
+            for (field, value) in container {
+                let lowered = field.lowercased()
+                if blockedEditCommandKeys.contains(lowered) { return false }
+                guard editPathKeys.contains(lowered) else { continue }
+                if let path = value as? String {
+                    candidates.append(path)
+                } else if let paths = value as? [String] {
+                    candidates.append(contentsOf: paths)
+                } else {
+                    return false
+                }
+            }
+        }
+        guard !candidates.isEmpty else { return false }
+        let canonicalRoot = canonicalizeWithAncestors(folder)
+        let home = FileManager.default.homeDirectoryForCurrentUser.path
+        for raw in candidates {
+            let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+            guard !trimmed.isEmpty, !trimmed.contains("\0") else { return false }
+            let pathText: String
+            if let schemeEnd = trimmed.range(of: "://") {
+                let scheme = trimmed[..<schemeEnd.lowerBound].lowercased()
+                guard scheme == "file", let url = URL(string: trimmed),
+                    url.host == nil || url.host == "" || url.host == "localhost", !url.path.isEmpty
+                else { return false }
+                pathText = url.path
+            } else {
+                pathText = SubprocessLifecycle.expandingTilde(trimmed, home: home)
+            }
+            if pathText.split(separator: "/", omittingEmptySubsequences: false).contains("..") { return false }
+            let targetURL =
+                pathText.hasPrefix("/")
+                ? URL(fileURLWithPath: pathText).standardizedFileURL
+                : canonicalRoot.appendingPathComponent(pathText).standardizedFileURL
+            let resolved = canonicalizeWithAncestors(targetURL)
+            guard resolved.path != canonicalRoot.path,
+                OhmWorkspaceService.isInside(resolved.path, root: canonicalRoot.path)
+            else { return false }
+        }
+        return true
+    }
+
+    /// Answers a request the agent sends Ohm. Only Full Access (`handsFree`) auto-allows unrestricted requests;
+    /// Auto with an attached folder auto-allows read-only kinds, verified Ohm MCP calls, and edits inside that folder.
     static func reply(
         toAgentRequest method: String, id: Any, params: Any?,
         for request: HarnessRequest, clock: ActivityClock = ActivityClock()
@@ -951,16 +1038,22 @@ public actor ACPHarness: WarmSessionHarness {
         let options = (params?["options"] as? [[String: Any]]) ?? []
         let toolCall = params?["toolCall"] as? [String: Any]
         let kind = (toolCall?["kind"] as? String)?.lowercased() ?? ""
+        let isUnrestricted =
+            request.effectivePermissionMode == .fullAccess && request.policyContext.trustDialMode == .handsFree
+        let isAutoFolderEdit =
+            request.effectivePermissionMode == .fullAccess && !isUnrestricted
+            && autoEditPermissionKinds.contains(kind)
+            && isToolCallInsideFolder(toolCall, folder: request.workingDirectory)
         var allow =
-            request.effectivePermissionMode == .fullAccess || guardAllowedPermissionKinds.contains(kind)
-            || isOhmMCPToolCall(toolCall, hasOhmMCP: request.hasOhmMCP)
+            isUnrestricted || guardAllowedPermissionKinds.contains(kind)
+            || isOhmMCPToolCall(toolCall, hasOhmMCP: request.hasOhmMCP) || isAutoFolderEdit
         let wasPrompted = !allow
         if wasPrompted {
             allow = await request.allows(makeApprovalRequest(toolCall: toolCall, kind: kind), clock: clock)
         }
         let answer = allow ? "allow" : "reject"
-        // The person answered this one call, so nothing they said lasts.
-        let preferred = wasPrompted ? ["\(answer)_once"] : ["\(answer)_once", "\(answer)_always"]
+        // Keep prompted calls and folder-scoped auto edits single-use so future out-of-folder edits still ask.
+        let preferred = (wasPrompted || isAutoFolderEdit) ? ["\(answer)_once"] : ["\(answer)_once", "\(answer)_always"]
         let optionID = preferred.lazy.compactMap { wanted in
             options.first { ($0["kind"] as? String) == wanted }?["optionId"] as? String
         }.first

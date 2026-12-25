@@ -9,6 +9,7 @@ public actor PiHarness: WarmSessionHarness {
     struct WarmKey: WarmSessionKey {
         let sessionID: UUID?
         let permissionMode: HarnessPermissionMode
+        let isHandsFree: Bool
         let workingDirPath: String
         let mcpSocketPath: String?
         let mcpNonce: String?
@@ -17,6 +18,7 @@ public actor PiHarness: WarmSessionHarness {
         init(request: HarnessRequest) {
             sessionID = request.persistSession ? request.sessionID : nil
             permissionMode = request.effectivePermissionMode
+            isHandsFree = request.policyContext.trustDialMode == .handsFree
             (workingDirPath, mcpSocketPath, mcpNonce) = (
                 request.spawnDirectory.path, request.mcpSocketPath, request.mcpNonce
             )
@@ -203,7 +205,9 @@ public actor PiHarness: WarmSessionHarness {
             let isStale = session.expectsHistory && session.state?.messageCount == 0
             session.expectsHistory = false
             var message = (isStale ? request.withPrompt(request.fallbackPrompt) : request).userMessageForPersistentTurn
-            if message.hasPrefix("/"), request.effectivePermissionMode != .fullAccess { message = "\n" + message }
+            let isUnrestricted =
+                request.effectivePermissionMode == .fullAccess && request.policyContext.trustDialMode == .handsFree
+            if message.hasPrefix("/"), !isUnrestricted { message = "\n" + message }
             if let command = request.commandParts {
                 let context = command.words.hasPrefix("/skill:") ? command.context : nil
                 message = context.map { "\(command.words) \n\n\($0)" } ?? command.words
@@ -272,8 +276,9 @@ public actor PiHarness: WarmSessionHarness {
         }
         if request.policyContext.isPrivateSpace { args += ["--no-extensions", "--extension", "builtin:mcp"] }
         let mode = request.effectivePermissionMode
+        let isHandsFree = mode == .fullAccess && request.policyContext.trustDialMode == .handsFree
         let isGuard = mode == .guardMode
-        if !isGuard, mode != .fullAccess { args.append("--no-approve") }
+        if !isGuard, !isHandsFree { args.append("--no-approve") }
         if mode == .readFolder { args += ["--tools", "read,grep,find,ls,\(toolPrefix)*"] }
         if isGuard {
             args += request.hasOhmMCP ? ["--tools", "\(toolPrefix)*"] : ["--no-tools"]
@@ -305,7 +310,15 @@ public actor PiHarness: WarmSessionHarness {
     ) -> [String: String] {
         var environment = SubprocessLifecycle.loginEnvironment(base: base, nonce: request.mcpNonce)
         environment.merge(extraEnvironment) { $1 }
-        environment["OHM_PI_ACCESS"] = request.effectivePermissionMode.rawValue
+        let isHandsFree =
+            request.effectivePermissionMode == .fullAccess && request.policyContext.trustDialMode == .handsFree
+        let piAccess: HarnessPermissionMode =
+            if request.effectivePermissionMode == .fullAccess {
+                isHandsFree ? .fullAccess : .askInFolder
+            } else {
+                request.effectivePermissionMode
+            }
+        environment["OHM_PI_ACCESS"] = piAccess.rawValue
         environment["OHM_PI_MCP"] = MCPSpec(
             command: ohmBinaryPath, baseArgs: ohmMCPBaseArgs, socketPath: request.mcpSocketPath, nonce: nil
         ).flatMap { spec in
@@ -357,7 +370,7 @@ public actor PiHarness: WarmSessionHarness {
     }
 
     private nonisolated func askForCommands(on session: WarmSession) {
-        guard session.key.permissionMode == .fullAccess else { return }
+        guard session.key.permissionMode == .fullAccess, session.key.isHandsFree else { return }
         _ = SubprocessLifecycle.writeJSONLine(["id": "offers", "type": "get_commands"], to: session.child.inWriteFD)
     }
 

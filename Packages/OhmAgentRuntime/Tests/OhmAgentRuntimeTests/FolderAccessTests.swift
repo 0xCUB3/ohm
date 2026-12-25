@@ -15,21 +15,51 @@ struct FolderAccessTests {
 
     // MARK: - Actions - Tests
 
-    @Test("Claude Code reads in Read only, and works directly in an attached folder in Auto and Full Access")
+    @Test("Claude Code scopes Auto with MCP and prompt tool, and uses bypassPermissions only in Full Access")
     func claudeArguments() {
         let look = arguments(for: .look)
-        let ask = arguments(for: .ask)
-        let full = arguments(for: .handsFree)
+        let ask = arguments(for: .ask, mcpConfigPath: "/tmp/mcp.json")
+        let askNoMCP = arguments(for: .ask, mcpConfigPath: nil)
+        let askNoHandler = ClaudeCodeHarness.buildArguments(
+            executablePath: "claude", request: request(.ask, handler: nil), mcpConfigPath: "/tmp/mcp.json",
+            inputFormatStreamJSON: true)
+        let askOneShot = ClaudeCodeHarness.buildArguments(
+            executablePath: "claude", request: request(.ask), mcpConfigPath: "/tmp/mcp.json",
+            inputFormatStreamJSON: false)
+        let full = arguments(for: .handsFree, mcpConfigPath: "/tmp/mcp.json")
+
         #expect(value(of: "--tools", in: look) == "Read,Glob,Grep")
         #expect(!look.contains("--permission-prompt-tool"))
         let lookSettings = value(of: "--settings", in: look).flatMap { OhmJSON.parseObject($0) }
         #expect(lookSettings?["disableAllHooks"] as? Bool == true)
         let asked = (lookSettings?["permissions"] as? [String: [String]])?["ask"] ?? []
         #expect(Set(asked) == ["Edit", "Write", "NotebookEdit", "Bash"])
+
         #expect(request(.ask, handler: nil).effectivePermissionMode == .fullAccess)
         #expect(request(.handsFree, handler: nil).effectivePermissionMode == .fullAccess)
         #expect(request(.look, handler: nil).effectivePermissionMode == .readFolder)
+
+        #expect(value(of: "--permission-mode", in: ask) == "acceptEdits")
+        #expect(!ask.contains("bypassPermissions"))
+        #expect(value(of: "--allowedTools", in: ask) == "mcp__ohm__*")
+        #expect(value(of: "--permission-prompt-tool", in: ask) == "stdio")
+        #expect(value(of: "--add-dir", in: ask) == folder.path)
         #expect(!ask.contains("Read,Glob,Grep"))
+
+        #expect(value(of: "--permission-mode", in: askNoMCP) == "acceptEdits")
+        #expect(!askNoMCP.contains("--allowedTools"))
+        #expect(value(of: "--permission-prompt-tool", in: askNoMCP) == "stdio")
+
+        #expect(value(of: "--permission-mode", in: askNoHandler) == "acceptEdits")
+        #expect(value(of: "--allowedTools", in: askNoHandler) == "mcp__ohm__*")
+        #expect(!askNoHandler.contains("--permission-prompt-tool"))
+
+        #expect(value(of: "--permission-mode", in: askOneShot) == "acceptEdits")
+        #expect(value(of: "--allowedTools", in: askOneShot) == "mcp__ohm__*")
+        #expect(!askOneShot.contains("--permission-prompt-tool"))
+
+        #expect(value(of: "--permission-mode", in: full) == "bypassPermissions")
+        #expect(value(of: "--add-dir", in: full) == folder.path)
         #expect(!full.contains("Read,Glob,Grep"))
     }
 
@@ -128,6 +158,133 @@ struct FolderAccessTests {
         #expect(arguments.contains("--ignore-rules") && value(of: "--sandbox", in: arguments) == "read-only")
     }
 
+    @Test("ACP scopes Auto permission replies to reads, Ohm MCP, and in-folder edits while Full Access auto-allows")
+    func acpAutoPermissions() async throws {
+        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: folder) }
+        let outside = FileManager.default.temporaryDirectory.appendingPathComponent("ohm-outside-\(UUID().uuidString)")
+        try FileManager.default.createDirectory(at: outside, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: outside) }
+        let escapeLink = folder.appendingPathComponent("escape")
+        try FileManager.default.createSymbolicLink(at: escapeLink, withDestinationURL: outside)
+
+        let options: [[String: Any]] = [
+            ["optionId": "always", "kind": "allow_always"],
+            ["optionId": "once", "kind": "allow_once"],
+            ["optionId": "deny", "kind": "reject_once"],
+        ]
+        func decide(_ toolCall: [String: Any], mode: TrustDialMode, allows: Bool = false) async -> String? {
+            let req = HarnessRequest(
+                prompt: "go", workingDirectory: folder,
+                policyContext: AgentPolicyContext(trustDialMode: mode, approvalHandler: { _ in allows }),
+                permissionMode: .fullAccess, mcpSocketPath: "/tmp/ohm.sock")
+            let reply = await ACPHarness.reply(
+                toAgentRequest: "session/request_permission", id: 1,
+                params: ["toolCall": toolCall, "options": options], for: req
+            ).payload
+            return ((reply["result"] as? [String: Any])?["outcome"] as? [String: Any])?["optionId"] as? String
+        }
+
+        // In Auto, read-only and verified Ohm MCP calls are allowed without prompting.
+        #expect(await decide(["kind": "read"], mode: .ask) == "once")
+        #expect(
+            await decide(
+                [
+                    "name": "call_mcp_tool", "kind": "execute",
+                    "rawInput": ["ServerName": "ohm", "ToolName": "browser_search"],
+                ],
+                mode: .ask) == "once")
+
+        // In Auto, edits strictly inside the attached folder are allowed once (never allow_always).
+        let insideFile = folder.appendingPathComponent("notes.md").path
+        #expect(await decide(["kind": "edit", "rawInput": ["file_path": insideFile]], mode: .ask) == "once")
+        #expect(await decide(["kind": "write", "locations": [["path": insideFile]]], mode: .ask) == "once")
+
+        // Missing operation input fails closed even when the handler would allow.
+        #expect(await decide(["kind": "edit"], mode: .ask, allows: false) == "deny")
+        #expect(await decide(["kind": "edit"], mode: .ask, allows: true) == "deny")
+
+        // In Auto, shell execution, outside paths, traversal, symlink escapes, and spoofed commands prompt.
+        let outsideFile = outside.appendingPathComponent("secret.txt").path
+        let escapeFile = escapeLink.appendingPathComponent("secret.txt").path
+        let prefixSibling = folder.path + "-evil/secret.txt"
+        let mustPrompt: [[String: Any]] = [
+            ["kind": "execute", "rawInput": ["command": "ls"]],
+            ["kind": "edit", "rawInput": ["file_path": outsideFile]],
+            ["kind": "write", "rawInput": ["path": prefixSibling]],
+            ["kind": "edit", "rawInput": ["path": "../secret.txt"]],
+            ["kind": "edit", "rawInput": ["path": escapeFile]],
+            ["kind": "move", "rawInput": ["from": insideFile, "to": outsideFile]],
+            ["kind": "edit", "rawInput": ["path": insideFile, "command": "rm -rf /"]],
+            ["kind": "edit", "locations": [["path": insideFile]], "rawInput": ["path": outsideFile]],
+        ]
+        for toolCall in mustPrompt {
+            #expect(await decide(toolCall, mode: .ask, allows: false) == "deny", "Should deny \(toolCall)")
+            #expect(await decide(toolCall, mode: .ask, allows: true) == "once", "Should allow once \(toolCall)")
+        }
+
+        // Full Access (handsFree) auto-allows unrestricted requests.
+        #expect(await decide(["kind": "execute", "rawInput": ["command": "ls"]], mode: .handsFree) == "once")
+    }
+
+    @Test("ACP strips dangerously-skip-permissions and sends ask-in-folder in Auto")
+    func acpAutoSpawnAndSessionMode() async throws {
+        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: folder) }
+        let logFile = folder.appendingPathComponent("acp-log.jsonl")
+        let script = try agent(
+            """
+            log = open(\(String(reflecting: logFile.path)), "a")
+            log.write(json.dumps({"args": sys.argv}) + "\\n")
+            log.flush()
+            for raw in sys.stdin:
+                msg = json.loads(raw)
+                method = msg.get("method")
+                if method == "initialize":
+                    print(json.dumps({"id": msg["id"], "result": {}}), flush=True)
+                elif method == "session/new":
+                    log.write(json.dumps({"sessionParams": msg.get("params")}) + "\\n")
+                    log.flush()
+                    print(json.dumps({"id": msg["id"], "result": {"sessionId": "s1"}}), flush=True)
+                elif method == "session/prompt":
+                    print(json.dumps({"id": msg["id"], "result": {"text": "ok", "stopReason": "end_turn"}}), flush=True)
+            """)
+        let autoReq = HarnessRequest(
+            prompt: "go", workingDirectory: folder,
+            policyContext: AgentPolicyContext(trustDialMode: .ask, approvalHandler: { _ in false }),
+            permissionMode: .fullAccess, mcpSocketPath: "/tmp/ohm.sock")
+        let harness = ACPHarness(
+            executablePath: script, arguments: ["--dangerously-skip-permissions"], guardSetup: nil)
+        _ = await run(harness, autoReq)
+        let entries = try String(contentsOf: logFile, encoding: .utf8)
+            .split(whereSeparator: \.isNewline)
+            .compactMap { OhmJSON.parseObject(String($0)) }
+        let spawnedArgs = entries.first?["args"] as? [String] ?? []
+        #expect(!spawnedArgs.contains("--dangerously-skip-permissions"))
+        let sessionParams = entries.last?["sessionParams"] as? [String: Any]
+        #expect(sessionParams?["permissionMode"] as? String == HarnessPermissionMode.askInFolder.rawValue)
+    }
+
+    @Test("Pi receives ask-in-folder and --no-approve in Auto, and full-access only in Full Access")
+    func piAutoEnvironmentAndArguments() {
+        let autoReq = request(.ask)
+        let fullReq = request(.handsFree)
+        let autoEnv = PiHarness.environment(for: autoReq, ohmBinaryPath: "ohm", ohmMCPBaseArgs: ["mcp"])
+        let fullEnv = PiHarness.environment(for: fullReq, ohmBinaryPath: "ohm", ohmMCPBaseArgs: ["mcp"])
+        #expect(autoEnv["OHM_PI_ACCESS"] == HarnessPermissionMode.askInFolder.rawValue)
+        #expect(fullEnv["OHM_PI_ACCESS"] == HarnessPermissionMode.fullAccess.rawValue)
+
+        let autoArgs = PiHarness.buildArguments(
+            executablePath: "pi", request: autoReq, extensionPath: "/tmp/ohm.ts", resumeID: nil)
+        let fullArgs = PiHarness.buildArguments(
+            executablePath: "pi", request: fullReq, extensionPath: "/tmp/ohm.ts", resumeID: nil)
+        #expect(autoArgs.contains("--no-approve"))
+        #expect(!fullArgs.contains("--no-approve"))
+
+        #expect(PiHarness.WarmKey(request: autoReq).isHandsFree == false)
+        #expect(PiHarness.WarmKey(request: fullReq).isHandsFree == true)
+    }
+
     // MARK: - Mutators
 
     private func request(
@@ -140,9 +297,9 @@ struct FolderAccessTests {
             persistSession: true)
     }
 
-    private func arguments(for mode: TrustDialMode) -> [String] {
+    private func arguments(for mode: TrustDialMode, mcpConfigPath: String? = nil) -> [String] {
         ClaudeCodeHarness.buildArguments(
-            executablePath: "claude", request: request(mode), mcpConfigPath: nil, inputFormatStreamJSON: true)
+            executablePath: "claude", request: request(mode), mcpConfigPath: mcpConfigPath, inputFormatStreamJSON: true)
     }
 
     private func value(of flag: String, in arguments: [String]) -> String? {

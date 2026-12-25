@@ -594,8 +594,14 @@ public actor ClaudeCodeHarness: WarmSessionHarness {
         }
         let mode = request.effectivePermissionMode
         if mode == .fullAccess {
-            let permissionMode = request.policyContext.trustDialMode == .handsFree ? "bypassPermissions" : "acceptEdits"
-            args += ["--permission-mode", permissionMode]
+            let isHandsFree = request.policyContext.trustDialMode == .handsFree
+            args += ["--permission-mode", isHandsFree ? "bypassPermissions" : "acceptEdits"]
+            if !isHandsFree {
+                if hasMCP { args += ["--allowedTools", "mcp__ohm__*"] }
+                if inputFormatStreamJSON && request.policyContext.approvalHandler != nil {
+                    args += ["--permission-prompt-tool", "stdio"]
+                }
+            }
             if let cwd = request.workingDirectory, !cwd.path.isEmpty { args += ["--add-dir", cwd.path] }
         } else {
             let asks = mode == .askInFolder && inputFormatStreamJSON
