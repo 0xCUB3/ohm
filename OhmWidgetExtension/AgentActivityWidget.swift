@@ -33,6 +33,7 @@ struct AgentActivityWidget: Widget {
                             Text("^[\(steps) step](inflect: true)")
                                 .font(.caption2.weight(.medium))
                                 .monospacedDigit()
+                                .contentTransition(.numericText())
                                 .foregroundStyle(.secondary)
                                 .lineLimit(1)
                         }
@@ -60,8 +61,9 @@ struct AgentActivityWidget: Widget {
             } compactTrailing: {
                 AgentActivityCompactTrailing(state: state)
             } minimal: {
-                AgentActivityMark(state: state.lead.state)
+                AgentActivityMinimal(state: state)
             }
+            .keylineTint(AgentActivityMark.tint(for: state.lead.state))
             .widgetURL(state.link)
         }
     }
@@ -73,8 +75,15 @@ private struct AgentActivityBanner: View {
     let state: AgentActivity.ContentState
     let isStale: Bool
 
+    private var showsOpenButton: Bool {
+        !(state.lead.state == .needsYou && state.lead.question?.takesYesOrNo == true)
+            && state.lead.state != .running
+    }
+
     private var showsMetadataRow: Bool {
-        !AgentActivityMetadata.parts(for: state, isStale: isStale).isEmpty || state.lead.state == .running
+        !AgentActivityMetadata.parts(for: state, isStale: isStale).isEmpty
+            || state.lead.state == .running
+            || showsOpenButton
     }
 
     // MARK: - Body
@@ -96,7 +105,11 @@ private struct AgentActivityBanner: View {
                 HStack(spacing: 8) {
                     AgentActivityMetadata(state: state, isStale: isStale)
                         .frame(maxWidth: .infinity, alignment: .leading)
-                    if state.lead.state == .running { AgentActivityStopButton(run: state.lead) }
+                    if state.lead.state == .running {
+                        AgentActivityStopButton(run: state.lead)
+                    } else if showsOpenButton {
+                        AgentActivityOpenButton(run: state.lead)
+                    }
                 }
             }
             AgentActivityAnswers(run: state.lead)
@@ -113,21 +126,97 @@ private struct AgentActivityCompactTrailing: View {
     let state: AgentActivity.ContentState
 
     var body: some View {
-        if state.others > 0 {
+        if state.lead.state == .needsYou {
+            if state.others > 0 {
+                HStack(spacing: 2) {
+                    Image(systemName: "exclamationmark.circle.fill")
+                        .font(.caption2)
+                        .accessibilityLabel("Needs input")
+                    Text("+\(state.others)")
+                        .font(.caption.weight(.semibold))
+                        .monospacedDigit()
+                        .contentTransition(.numericText())
+                }
+                .foregroundStyle(.orange)
+                .lineLimit(1)
+            } else {
+                Text("Input")
+                    .font(.caption2.weight(.semibold))
+                    .foregroundStyle(.orange)
+                    .lineLimit(1)
+            }
+        } else if state.others > 0 {
             Text("+\(state.others)")
                 .font(.caption.weight(.semibold))
                 .monospacedDigit()
-                .foregroundStyle(Color("AccentColor"))
-        } else if state.lead.state == .needsYou {
-            Text("Input")
-                .font(.caption2.weight(.semibold))
-                .foregroundStyle(.orange)
-        } else if state.lead.state == .finished {
-            Text("Done")
-                .font(.caption2.weight(.semibold))
-                .foregroundStyle(.green)
+                .contentTransition(.numericText())
+                .foregroundStyle(AgentActivityMark.tint(for: state.lead.state))
+                .lineLimit(1)
         } else {
-            AgentActivityTime(run: state.lead).frame(maxWidth: 48)
+            switch state.lead.state {
+            case .finished:
+                Text("Done")
+                    .font(.caption2.weight(.semibold))
+                    .foregroundStyle(.green)
+                    .lineLimit(1)
+            case .failed:
+                Text("Failed")
+                    .font(.caption2.weight(.semibold))
+                    .foregroundStyle(.red)
+                    .lineLimit(1)
+            case .unreachable:
+                Text("Offline")
+                    .font(.caption2.weight(.semibold))
+                    .foregroundStyle(.secondary)
+                    .lineLimit(1)
+            case .running:
+                let elapsed = max(0, state.updatedAt.timeIntervalSince(state.lead.startedAt))
+                if elapsed >= 3600 {
+                    Text("\(Int(elapsed / 3600))h")
+                        .font(.caption.weight(.semibold))
+                        .monospacedDigit()
+                        .foregroundStyle(.secondary)
+                        .lineLimit(1)
+                } else {
+                    Text(timerInterval: state.lead.startedAt...Date.distantFuture, countsDown: false)
+                        .font(.caption.weight(.medium))
+                        .monospacedDigit()
+                        .foregroundStyle(.secondary)
+                        .lineLimit(1)
+                        .minimumScaleFactor(0.8)
+                        .frame(minWidth: 32, maxWidth: 56, alignment: .trailing)
+                }
+            case .needsYou:
+                EmptyView()
+            }
+        }
+    }
+}
+
+private struct AgentActivityMinimal: View {
+    let state: AgentActivity.ContentState
+
+    var body: some View {
+        ZStack(alignment: .topTrailing) {
+            AgentActivityMark(state: state.lead.state)
+            if state.others > 0 {
+                Text(state.others < 10 ? "+\(state.others)" : "•")
+                    .font(.system(size: 8, weight: .bold))
+                    .monospacedDigit()
+                    .contentTransition(.numericText())
+                    .foregroundStyle(.white)
+                    .padding(.horizontal, 2.5)
+                    .padding(.vertical, 0.5)
+                    .background(AgentActivityMark.tint(for: state.lead.state), in: Capsule())
+                    .overlay(Capsule().stroke(.black, lineWidth: 1))
+                    .offset(x: 5, y: -3)
+            } else if state.lead.state == .needsYou {
+                Circle()
+                    .fill(.orange)
+                    .frame(width: 6, height: 6)
+                    .overlay(Circle().stroke(.black, lineWidth: 1))
+                    .offset(x: 3, y: -2)
+            }
         }
     }
 }
@@ -136,16 +225,38 @@ private struct AgentActivityCompactTrailing: View {
 private struct AgentActivityMark: View {
     let state: AgentRun.State
 
+    static func tint(for state: AgentRun.State) -> Color {
+        switch state {
+        case .running: Color("AccentColor")
+        case .needsYou: .orange
+        case .finished: .green
+        case .failed: .red
+        case .unreachable: .secondary
+        }
+    }
+
     var body: some View {
         switch state {
-        case .running: Image(systemName: "sparkles").foregroundStyle(Color("AccentColor")).accessibilityLabel("Working")
+        case .running:
+            Image(systemName: "sparkles")
+                .foregroundStyle(Self.tint(for: state))
+                .accessibilityLabel("Working")
         case .needsYou:
-            Image(systemName: "exclamationmark.circle.fill").foregroundStyle(.orange).accessibilityLabel("Needs input")
+            Image(systemName: "exclamationmark.circle.fill")
+                .foregroundStyle(Self.tint(for: state))
+                .accessibilityLabel("Needs input")
         case .finished:
-            Image(systemName: "checkmark.circle.fill").foregroundStyle(.green).accessibilityLabel("Done")
+            Image(systemName: "checkmark.circle.fill")
+                .foregroundStyle(Self.tint(for: state))
+                .accessibilityLabel("Done")
         case .failed:
-            Image(systemName: "exclamationmark.triangle.fill").foregroundStyle(.red).accessibilityLabel("Failed")
-        case .unreachable: Image(systemName: "wifi.slash").foregroundStyle(.secondary).accessibilityLabel("Offline")
+            Image(systemName: "exclamationmark.triangle.fill")
+                .foregroundStyle(Self.tint(for: state))
+                .accessibilityLabel("Failed")
+        case .unreachable:
+            Image(systemName: "wifi.slash")
+                .foregroundStyle(Self.tint(for: state))
+                .accessibilityLabel("Offline")
         }
     }
 }
@@ -172,27 +283,37 @@ private struct AgentActivityTitle: View {
     }
 }
 
-/// How long the run has been at it, which counts on by itself, or how long it took.
+/// How long the run has been at it, which counts on by itself while running, or its current static state.
 private struct AgentActivityTime: View {
     let run: AgentRun
 
     var body: some View {
         Group {
             switch run.state {
-            case .running, .needsYou, .unreachable:
+            case .running:
                 Text(timerInterval: run.startedAt...Date.distantFuture, countsDown: false)
+                    .foregroundStyle(.secondary)
+            case .needsYou:
+                Text("Waiting")
+                    .fontWeight(.medium)
+                    .foregroundStyle(.orange)
+            case .unreachable:
+                Text("Offline")
+                    .foregroundStyle(.secondary)
             case .finished, .failed:
                 let elapsed = max(0, run.changedAt.timeIntervalSince(run.startedAt))
                 Text(
                     Duration.seconds(elapsed),
-                    format: .time(pattern: elapsed >= 3600 ? .hourMinuteSecond : .minuteSecond))
+                    format: .time(pattern: elapsed >= 3600 ? .hourMinuteSecond : .minuteSecond)
+                )
+                .foregroundStyle(.secondary)
             }
         }
         .monospacedDigit()
         .multilineTextAlignment(.trailing)
+        .minimumScaleFactor(0.85)
         // A running time would otherwise take all the room an hours-long one could need.
         .frame(maxWidth: 72, alignment: .trailing)
-        .foregroundStyle(.secondary)
         .lineLimit(1)
     }
 }
@@ -256,6 +377,7 @@ private struct AgentActivityMetadata: View {
                 .font(.caption)
                 .foregroundStyle(.tertiary)
                 .monospacedDigit()
+                .contentTransition(.numericText())
                 .lineLimit(1)
         }
     }
@@ -277,24 +399,39 @@ private struct AgentActivitySecondaryRow: View {
     }
 
     var body: some View {
-        HStack(spacing: 6) {
-            AgentActivityMark(state: secondary.state).font(.caption2)
-            HStack(spacing: 0) {
-                Text(verbatim: secondary.title.isEmpty ? String(localized: "Ask") : secondary.title)
-                    .fontWeight(.medium)
-                Text(verbatim: " · \(summary)").foregroundStyle(.secondary)
-            }
-            .font(.caption)
-            .lineLimit(1)
-            .frame(maxWidth: .infinity, alignment: .leading)
-            if moreCount > 0 {
-                Text("+\(moreCount) more")
-                    .font(.caption2.weight(.medium))
-                    .foregroundStyle(.tertiary)
-                    .monospacedDigit()
-                    .lineLimit(1)
+        Link(destination: secondary.link) {
+            HStack(spacing: 6) {
+                AgentActivityMark(state: secondary.state).font(.caption2)
+                HStack(spacing: 0) {
+                    Text(verbatim: secondary.title.isEmpty ? String(localized: "Ask") : secondary.title)
+                        .fontWeight(.medium)
+                    if let workspace = secondary.workspaceName, !workspace.isEmpty {
+                        Text(verbatim: " · \(workspace)").foregroundStyle(.tertiary)
+                    }
+                    Text(verbatim: " · \(summary)").foregroundStyle(.secondary)
+                }
+                .font(.caption)
+                .lineLimit(1)
+                .frame(maxWidth: .infinity, alignment: .leading)
+                if moreCount > 0 {
+                    Text("+\(moreCount) more")
+                        .font(.caption2.weight(.medium))
+                        .foregroundStyle(.tertiary)
+                        .monospacedDigit()
+                        .contentTransition(.numericText())
+                        .lineLimit(1)
+                } else if secondary.state == .running, let startedAt = secondary.startedAt {
+                    Text(timerInterval: startedAt...Date.distantFuture, countsDown: false)
+                        .font(.caption2)
+                        .foregroundStyle(.tertiary)
+                        .monospacedDigit()
+                        .multilineTextAlignment(.trailing)
+                        .frame(maxWidth: 48, alignment: .trailing)
+                        .lineLimit(1)
+                }
             }
         }
+        .buttonStyle(.plain)
     }
 }
 
@@ -309,7 +446,27 @@ private struct AgentActivityActions: View {
                 Spacer(minLength: 0)
                 AgentActivityStopButton(run: run)
             }
+        } else {
+            HStack {
+                Spacer(minLength: 0)
+                AgentActivityOpenButton(run: run)
+            }
         }
+    }
+}
+
+private struct AgentActivityOpenButton: View {
+    let run: AgentRun
+
+    var body: some View {
+        Link(destination: run.link) {
+            Label("Open", systemImage: "arrow.up.right")
+                .font(.caption.weight(.semibold))
+        }
+        .buttonStyle(.bordered)
+        .buttonBorderShape(.capsule)
+        .controlSize(.small)
+        .tint(run.state == .needsYou ? .orange : Color("AccentColor"))
     }
 }
 

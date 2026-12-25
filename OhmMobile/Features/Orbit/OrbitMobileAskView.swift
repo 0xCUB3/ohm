@@ -85,6 +85,8 @@ struct OrbitMobileAskView: View {
                 HStack(alignment: .bottom, spacing: 8) {
                     OrbitMobilePromptField(model: model, followsPresentation: false)
                         .padding(.vertical, 13)
+                        .contentShape(.rect)
+                        .simultaneousGesture(TapGesture().onEnded { onComposerFocus?() })
                     if isIPad { padButton.padding(.bottom, 9) }
                     OrbitMobilePromptButton(model: model)
                         .padding(.bottom, 9)
@@ -93,7 +95,6 @@ struct OrbitMobileAskView: View {
                 .padding(.trailing, 9)
                 .frame(minHeight: OrbitMobileTokens.iphoneCapsuleHeight)
                 .glassEffect(.regular.interactive(), in: .rect(cornerRadius: OrbitMobileTokens.iphoneCapsuleHeight / 2))
-                .simultaneousGesture(TapGesture().onEnded { onComposerFocus?() })
             }
         }
         .frame(maxWidth: OrbitMobileAskConversation.readingWidth)
@@ -142,6 +143,8 @@ struct OrbitMobileAskView: View {
             OrbitMobilePromptField(model: model, followsPresentation: false)
                 .padding(.horizontal, 18)
                 .padding(.top, 16)
+                .contentShape(.rect)
+                .simultaneousGesture(TapGesture().onEnded { onComposerFocus?() })
             HStack(spacing: 8) {
                 OrbitMobilePromptOptions(model: model, isInCard: true)
                 if isIPad { padButton }
@@ -153,7 +156,6 @@ struct OrbitMobileAskView: View {
         }
         .clipShape(.rect(cornerRadius: 24))
         .glassEffect(.regular, in: .rect(cornerRadius: 24))
-        .simultaneousGesture(TapGesture().onEnded { onComposerFocus?() })
     }
 }
 
