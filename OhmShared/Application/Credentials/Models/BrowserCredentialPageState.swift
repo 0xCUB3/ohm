@@ -3,12 +3,9 @@ import Observation
 
 // MARK: - Types
 
-/// A login the person chose on a step that asked only for the username, which
-/// the site's password step after it fills.
+/// Login chosen on a username-only step, reused by the following password step.
 struct BrowserCredentialChosenAccount: Equatable, Sendable {
-    /// How long after the choice the password step may take it.
     static let lifetime: TimeInterval = 5 * 60
-
     let credentialID: UUID
     let origin: CredentialOrigin
     let chosenAt: Date
@@ -21,8 +18,7 @@ struct BrowserCredentialUsernameHint: Equatable, Sendable {
     let capturedAt: Date
 }
 
-/// One form message the core decided on, with where it came from, what a
-/// fill would write into, and when the page saw it.
+/// Core-decided form message with its origin, fill target, and timestamp.
 struct BrowserCredentialObservation<FillTarget> {
     let message: BrowserCredentialFormMessage
     let frameOrigin: CredentialOrigin
@@ -32,52 +28,41 @@ struct BrowserCredentialObservation<FillTarget> {
     let now: Date
 }
 
-/// Owns the short-lived credential state for one retained browser page.
-///
-/// The generic fill target is intentionally opaque here. WebKit pages use a
-/// `WKFrameInfo`, while tests can use a harmless value. The immutable Space ID
-/// prevents a prompt from following the app's currently selected Space.
+/// Short-lived credential state for one retained browser page, pinned to its immutable Space ID.
+/// `FillTarget` is opaque (`WKFrameInfo` on WebKit, a test value elsewhere).
 @Observable
 @MainActor
 final class BrowserCredentialPageState<FillTarget> {
-    let spaceID: UUID
-    @ObservationIgnored private let core: OhmKernel
-
-    /// The request on show, with the form and the frame its field belongs to.
-    /// A later report has to name the same form before it may move the prompt:
-    /// the form's ID is the only name both sides of the bridge agree on.
     private struct Prompt {
         var request: BrowserCredentialFillRequest
         let formID: String
         let target: FillTarget
     }
 
-    /// A password the page sent: held until the page shows it signed in, and
-    /// then offered to be saved.
     private enum Submission {
         case held(BrowserCredentialSaveCandidate)
         case offered(BrowserCredentialSaveCandidate)
     }
 
+    let spaceID: UUID
+    @ObservationIgnored private let core: OhmKernel
     private var prompt: Prompt?
     private var submission: Submission?
+    @ObservationIgnored private var chosenAccount: BrowserCredentialChosenAccount?
+    private(set) var keyPress: BrowserCredentialKeyPress?
+    @ObservationIgnored private var pendingUsernameHint: BrowserCredentialUsernameHint?
+    @ObservationIgnored private var usernameExpirationTask: Task<Void, Never>?
+    @ObservationIgnored private var candidateExpirationTask: Task<Void, Never>?
 
     var fillRequest: BrowserCredentialFillRequest? { prompt?.request }
-
     var saveCandidate: BrowserCredentialSaveCandidate? {
         if case .offered(let candidate) = submission { candidate } else { nil }
     }
-
     private var heldCandidate: BrowserCredentialSaveCandidate? {
         if case .held(let candidate) = submission { candidate } else { nil }
     }
 
-    /// The login chosen on the username step, for the password step after it,
-    /// once and only shortly after.
-    @ObservationIgnored private var chosenAccount: BrowserCredentialChosenAccount?
-
-    /// Whether an extension handles passwords in the page's profile, so the
-    /// page offers and saves no passwords or codes.
+    /// True when an extension handles passwords for the page's profile.
     @ObservationIgnored var passwordsHandledElsewhere = false {
         didSet {
             guard passwordsHandledElsewhere else { return }
@@ -86,27 +71,15 @@ final class BrowserCredentialPageState<FillTarget> {
         }
     }
 
-    /// The latest key the page held back for the fill popup on show.
-    private(set) var keyPress: BrowserCredentialKeyPress?
-
-    @ObservationIgnored private var pendingUsernameHint: BrowserCredentialUsernameHint?
-    @ObservationIgnored private var usernameExpirationTask: Task<Void, Never>?
-    @ObservationIgnored private var candidateExpirationTask: Task<Void, Never>?
-
     init(spaceID: UUID, core: OhmKernel) {
         self.spaceID = spaceID
         self.core = core
     }
 
-    /// Applies one validated form message. The portable core decides what
-    /// the message means from its redacted facts; the username and password
-    /// values stay here. Without a core answer nothing is captured or offered.
+    /// Applies one validated form message; credentials stay on this side of the core boundary.
     func receive(
-        _ message: BrowserCredentialFormMessage,
-        frameOrigin: CredentialOrigin,
-        topLevelOrigin: CredentialOrigin,
-        isMainFrame: Bool,
-        fillTarget: FillTarget?
+        _ message: BrowserCredentialFormMessage, frameOrigin: CredentialOrigin, topLevelOrigin: CredentialOrigin,
+        isMainFrame: Bool, fillTarget: FillTarget?
     ) {
         guard let event = message.event.captureEvent else {
             if let key = message.key {
@@ -123,12 +96,9 @@ final class BrowserCredentialPageState<FillTarget> {
             submission: message.submission, filledUsername: false,
             hasVisiblePasswordField: message.hasVisiblePasswordField, hasFillTarget: fillTarget != nil,
             fieldRectInTopViewport: message.fieldRectInTopViewport)
-        guard
-            let decision = captureDecision(
-                facts, usernameHint: pendingUsernameHint,
-                pendingCandidate: message.event.weighsPendingCandidate ? heldCandidate : nil, now: now)
-        else {
-            // Fail safe: close any fill prompt this page shows and capture nothing.
+        let pending = message.event.weighsPendingCandidate ? heldCandidate : nil
+        let hint = pendingUsernameHint
+        guard let decision = captureDecision(facts, usernameHint: hint, pendingCandidate: pending, now: now) else {
             if message.event.closesFillWhenRefused { dismissFillRequest() }
             return
         }
@@ -140,78 +110,52 @@ final class BrowserCredentialPageState<FillTarget> {
             on: self)
     }
 
-    /// A held key answers only the popup on show for the same form and frame.
     private func press(
-        _ key: BrowserCredentialPopupKey,
-        from message: BrowserCredentialFormMessage,
-        frameOrigin: CredentialOrigin
+        _ key: BrowserCredentialPopupKey, from message: BrowserCredentialFormMessage, frameOrigin: CredentialOrigin
     ) {
         guard let prompt, prompt.request.origin == frameOrigin, message.formID == prompt.formID else { return }
         keyPress = BrowserCredentialKeyPress(id: UUID(), key: key)
     }
 
-    /// The form and frame the live request's fields belong to, for releasing
-    /// or holding its keys.
-    func fillTarget(for requestID: UUID) -> FillTarget? {
-        prompt?.request.id == requestID ? prompt?.target : nil
-    }
+    func fillTarget(for requestID: UUID) -> FillTarget? { prompt?.request.id == requestID ? prompt?.target : nil }
 
-    /// A geometry report only moves the prompt already on show, and only for
-    /// the same form's field, measured in the top page's viewport.
-    private func followField(
-        _ message: BrowserCredentialFormMessage,
-        frameOrigin: CredentialOrigin,
-        isMainFrame: Bool
-    ) {
+    private func followField(_ message: BrowserCredentialFormMessage, frameOrigin: CredentialOrigin, isMainFrame: Bool)
+    {
         guard isMainFrame || message.fieldRectInTopViewport,
-            let prompt,
-            prompt.request.fieldRect != nil,
-            message.formID == prompt.formID,
-            prompt.request.origin == frameOrigin,
-            let fieldRect = message.fieldRect,
-            fieldRect != prompt.request.fieldRect
-        else {
-            return
-        }
-        self.prompt?.request = prompt.request.following(fieldRect)
+            let prompt, prompt.request.fieldRect != nil, message.formID == prompt.formID,
+            prompt.request.origin == frameOrigin, let rect = message.fieldRect, rect != prompt.request.fieldRect
+        else { return }
+        self.prompt?.request = prompt.request.following(rect)
     }
 
-    /// The live request and its form, for a login its page may take: one
-    /// saved for the site that asked, as the vault matches sites.
     func fillContext(
-        for requestID: UUID,
-        credential: BrowserCredential
+        for requestID: UUID, credential: BrowserCredential
     ) throws -> (request: BrowserCredentialFillRequest, target: FillTarget) {
         let descriptor = credential.descriptor
-        guard let request = fillRequest,
-            request.id == requestID,
-            fillAllowed(from: .saved, into: request.passwordKind),
-            descriptor.scope == .webForm,
-            (try? core.fills(request.origin, from: descriptor.origins))?.contains(true) == true,
-            let target = fillTarget(for: requestID)
-        else {
-            throw BrowserCredentialFillError.staleOrMismatchedRequest
+        return try validatedFillContext(for: requestID, source: .saved) {
+            descriptor.scope == .webForm
+                && (try? core.fills($0.origin, from: descriptor.origins))?.contains(true) == true
         }
-        return (request, target)
     }
 
     func generatedPasswordFillContext(
         for requestID: UUID
     ) throws -> (request: BrowserCredentialFillRequest, target: FillTarget) {
-        guard let request = fillRequest,
-            request.id == requestID,
-            fillAllowed(from: .generated, into: request.passwordKind),
+        try validatedFillContext(for: requestID, source: .generated)
+    }
+    private func validatedFillContext(
+        for requestID: UUID, source: CredentialFillSource,
+        allows: (BrowserCredentialFillRequest) -> Bool = { _ in true }
+    ) throws -> (request: BrowserCredentialFillRequest, target: FillTarget) {
+        guard let request = fillRequest, request.id == requestID,
+            fillAllowed(from: source, into: request.passwordKind), allows(request),
             let target = fillTarget(for: requestID)
-        else {
-            throw BrowserCredentialFillError.staleOrMismatchedRequest
-        }
+        else { throw BrowserCredentialFillError.staleOrMismatchedRequest }
         return (request, target)
     }
 
     func completeFill(username: String, requestID: UUID, credentialID: UUID? = nil) {
         guard let request = fillRequest, request.id == requestID else { return }
-        // A login chosen where only the username went in fills the password
-        // step that follows; one whose password went in is done.
         chosenAccount = credentialID.flatMap { id in
             request.fields.password == nil && request.fields.username != nil
                 ? BrowserCredentialChosenAccount(credentialID: id, origin: request.origin, chosenAt: .now) : nil
@@ -221,62 +165,40 @@ final class BrowserCredentialPageState<FillTarget> {
             isMainFrame: request.fieldRect != nil, hasFormID: true, fields: [], focusedField: nil,
             submission: nil, filledUsername: true, hasVisiblePasswordField: nil, hasFillTarget: true,
             fieldRectInTopViewport: request.fieldRect != nil)
-        if let decision = captureDecision(facts, usernameHint: nil, pendingCandidate: nil, now: .now),
-            decision.action == .rememberUsername
+        if let d = captureDecision(facts, usernameHint: nil, pendingCandidate: nil, now: .now),
+            d.action == .rememberUsername
         {
             rememberUsername(
                 username, origin: request.origin, topLevelOrigin: request.topLevelOrigin,
-                lifetime: decision.usernameHintLifetime)
+                lifetime: d.usernameHintLifetime)
         }
         dismissFillRequest()
     }
 
-    func completeGeneratedPasswordFill(requestID: UUID) {
-        guard fillRequest?.id == requestID else { return }
-        dismissFillRequest()
-    }
+    func completeGeneratedPasswordFill(requestID: UUID) { if fillRequest?.id == requestID { dismissFillRequest() } }
+    func forgetChosenAccount() { chosenAccount = nil }
+    func didStartNavigation() { dismissFillRequest() }
+    func webContentProcessDidTerminate() { reset() }
 
-    /// Whether a login chosen on a username step waits for `origin`'s
-    /// password step.
     func awaitsPasswordStep(at origin: CredentialOrigin, now: Date) -> Bool {
         guard let chosenAccount, chosenAccount.origin == origin else { return false }
         return now.timeIntervalSince(chosenAccount.chosenAt) < BrowserCredentialChosenAccount.lifetime
     }
-
-    /// Lets go of the login chosen on a username step, so no password step
-    /// after it fills by itself.
-    func forgetChosenAccount() {
-        chosenAccount = nil
-    }
-
     func dismissFillRequest() {
         keyPress = nil
         prompt = nil
     }
-
     func dismissSaveCandidate() {
         candidateExpirationTask?.cancel()
         candidateExpirationTask = nil
         submission = nil
     }
-
     func didChangeTopLevelURL(to url: URL?) {
-        let currentOrigin = url.flatMap(CredentialOrigin.init(url:))
-        guard let hint = pendingUsernameHint,
-            let currentOrigin,
-            currentOrigin != hint.topLevelOrigin
+        guard let hint = pendingUsernameHint, let current = url.flatMap(CredentialOrigin.init(url:)),
+            current != hint.topLevelOrigin
         else { return }
         clearUsernameHint()
     }
-
-    func didStartNavigation() {
-        dismissFillRequest()
-    }
-
-    func webContentProcessDidTerminate() {
-        reset()
-    }
-
     func reset() {
         dismissFillRequest()
         dismissSaveCandidate()
@@ -285,69 +207,52 @@ final class BrowserCredentialPageState<FillTarget> {
     }
 
     private func rememberUsername(
-        _ username: String,
-        origin: CredentialOrigin,
-        topLevelOrigin: CredentialOrigin,
-        lifetime: TimeInterval
+        _ username: String, origin: CredentialOrigin, topLevelOrigin: CredentialOrigin, lifetime: TimeInterval
     ) {
         let hint = BrowserCredentialUsernameHint(
-            origin: origin,
-            topLevelOrigin: topLevelOrigin,
-            username: username,
-            capturedAt: .now
-        )
+            origin: origin, topLevelOrigin: topLevelOrigin, username: username, capturedAt: .now)
         pendingUsernameHint = hint
         usernameExpirationTask?.cancel()
-        usernameExpirationTask = Task { @MainActor [weak self] in
-            try? await Task.sleep(for: .seconds(lifetime))
-            guard !Task.isCancelled,
-                self?.pendingUsernameHint?.capturedAt == hint.capturedAt
-            else { return }
-            self?.pendingUsernameHint = nil
-            self?.usernameExpirationTask = nil
+        usernameExpirationTask = expire(after: lifetime) { state in
+            if state.pendingUsernameHint?.capturedAt == hint.capturedAt { state.clearUsernameHint() }
         }
     }
 
-    /// What one form observation does to the page's credential state. Nil
-    /// when the core refuses the facts; the caller then captures and offers
-    /// nothing. Only the facts cross: the username and password stay here.
+    private func expire(
+        after lifetime: TimeInterval, _ action: @escaping @MainActor (BrowserCredentialPageState) -> Void
+    ) -> Task<Void, Never> {
+        Task { @MainActor [weak self] in
+            try? await Task.sleep(for: .seconds(lifetime))
+            if !Task.isCancelled, let self { action(self) }
+        }
+    }
+
     private func captureDecision(
-        _ facts: CredentialFormFacts,
-        usernameHint: BrowserCredentialUsernameHint?,
-        pendingCandidate: BrowserCredentialSaveCandidate?,
-        now: Date
+        _ facts: CredentialFormFacts, usernameHint: BrowserCredentialUsernameHint?,
+        pendingCandidate: BrowserCredentialSaveCandidate?, now: Date
     ) -> CredentialCaptureDecision? {
         let capture = CredentialCapture(
             facts: facts,
             hint: usernameHint.map {
-                CredentialUsernameHint(
+                .init(
                     origin: $0.origin, topLevelOrigin: $0.topLevelOrigin,
                     capturedAt: $0.capturedAt.timeIntervalSince1970)
             },
             pending: pendingCandidate.map {
-                CredentialPendingCandidate(origin: $0.origin, submittedAt: $0.submittedAt.timeIntervalSince1970)
+                .init(origin: $0.origin, submittedAt: $0.submittedAt.timeIntervalSince1970)
             },
             now: now.timeIntervalSince1970)
-        guard let decision = try? core.query(capture), decision.candidateLifetime > 0, decision.usernameHintLifetime > 0
-        else { return nil }
-        return decision
+        guard let d = try? core.query(capture), d.candidateLifetime > 0, d.usernameHintLifetime > 0 else { return nil }
+        return d
     }
 
-    /// Whether a fill may take a saved credential or a generated password into
-    /// a field of this kind. A core that refuses fills nothing.
     private func fillAllowed(from source: CredentialFillSource, into passwordKind: CredentialPasswordKind) -> Bool {
         (try? core.query(CredentialFill(source: source, passwordKind: passwordKind)))?.isAllowed ?? false
     }
 
-    /// The username the core chose: the form's own, or the remembered one.
-    /// A change of password that named no account has none yet; the saved
-    /// login holding its current password names it when the save is planned.
-    private func username(
-        from source: CredentialUsernameSource,
-        explicitUsername: String?
-    ) -> String? {
-        switch source {
-        case .explicit: explicitUsername
+    private func username(for observation: BrowserCredentialObservation<FillTarget>) -> String? {
+        switch observation.decision.usernameSource {
+        case .explicit: observation.message.value(at: observation.decision.form.username)
         case .hint: pendingUsernameHint?.username
         case .currentPassword: ""
         case .none: nil
@@ -365,112 +270,69 @@ final class BrowserCredentialPageState<FillTarget> {
 
 extension BrowserCredentialPageState: CredentialCapturePerformer {
     func ignore(_ observation: BrowserCredentialObservation<FillTarget>) {}
+    func dismissFill(_ observation: BrowserCredentialObservation<FillTarget>) { dismissFillRequest() }
+    func offerSave(_ observation: BrowserCredentialObservation<FillTarget>) {
+        if let heldCandidate { submission = .offered(heldCandidate) }
+    }
+    func keepPending(_ observation: BrowserCredentialObservation<FillTarget>) {}
+    func discardPending(_ observation: BrowserCredentialObservation<FillTarget>) { submission = nil }
 
     func rememberUsername(_ observation: BrowserCredentialObservation<FillTarget>) {
-        guard let username = observation.message.value(at: observation.decision.form.username) else { return }
+        guard let name = observation.message.value(at: observation.decision.form.username) else { return }
         rememberUsername(
-            username, origin: observation.frameOrigin, topLevelOrigin: observation.topLevelOrigin,
+            name, origin: observation.frameOrigin, topLevelOrigin: observation.topLevelOrigin,
             lifetime: observation.decision.usernameHintLifetime)
     }
 
-    func dismissFill(_ observation: BrowserCredentialObservation<FillTarget>) {
-        dismissFillRequest()
-    }
-
     func offerFill(_ observation: BrowserCredentialObservation<FillTarget>) {
-        let message = observation.message
-        let decision = observation.decision
-        let form = decision.form
-        // Ohm fills no address or card, so a field for one only ends the offer
-        // before it.
-        guard decision.autofill == nil else { return dismissFillRequest() }
-        // An extension that handles passwords keeps them and codes to itself.
-        guard decision.passwordKind != nil || decision.codeFields != nil, !passwordsHandledElsewhere,
-            let formID = message.formID,
-            let fillTarget = observation.fillTarget
+        let (msg, dec) = (observation.message, observation.decision)
+        let form = dec.form
+        guard dec.autofill == nil else { return dismissFillRequest() }
+        guard dec.passwordKind != nil || dec.codeFields != nil, !passwordsHandledElsewhere,
+            let formID = msg.formID, let target = observation.fillTarget
         else { return }
-        // A code request names no password; its kind only stands in.
-        let passwordKind = decision.passwordKind ?? .current
-        // The password step after a username step where the person chose a
-        // login takes that login, on the same site and shortly after; a
-        // second focus in the same form keeps it.
-        let takesPassword =
-            decision.passwordKind == .current && decision.codeFields == nil && form.currentPassword != nil
+        let kind = dec.passwordKind ?? .current
+        let takesPassword = dec.passwordKind == .current && dec.codeFields == nil && form.currentPassword != nil
         let waiting = takesPassword && awaitsPasswordStep(at: observation.frameOrigin, now: observation.now)
         let chosen =
             waiting
             ? chosenAccount?.credentialID
             : takesPassword && prompt?.formID == formID ? fillRequest?.chosenCredentialID : nil
         if waiting { chosenAccount = nil }
-        // A hidden username field is the page's own record; a fill leaves it be.
-        let usernameField = message.field(at: form.username)?.isVisible == true ? form.username : nil
-        let request = BrowserCredentialFillRequest(
-            id: UUID(),
-            origin: observation.frameOrigin,
-            topLevelOrigin: observation.topLevelOrigin,
-            usernameHint: username(
-                from: decision.usernameSource, explicitUsername: message.value(at: form.username)),
-            passwordKind: passwordKind,
-            isCrossOriginFrame: decision.isCrossOriginFrame,
-            requestedAt: observation.now,
-            fieldRect: decision.anchorsToField ? message.fieldRect : nil,
-            fields: BrowserCredentialFillFields(
-                username: usernameField, password: form.currentPassword, newPasswords: form.newPasswords),
-            // A new password follows the rules of the field it goes into,
-            // even when the username field beside it asked for it.
-            requirements: message.field(at: passwordKind == .new ? form.newPasswords.first : message.focusedField).map {
+        // Leave hidden username fields untouched.
+        let userField = msg.field(at: form.username)?.isVisible == true ? form.username : nil
+        let ruleField = msg.field(at: kind == .new ? form.newPasswords.first : msg.focusedField)
+        let reqs =
+            ruleField.map {
                 PasswordRequirements(minLength: $0.minLength, maxLength: $0.maxLength, rules: $0.passwordRules)
-            } ?? .none,
-            codeFields: decision.codeFields,
-            chosenCredentialID: chosen
-        )
-        prompt = Prompt(request: request, formID: formID, target: fillTarget)
+            } ?? .none
+        let fields = BrowserCredentialFillFields(
+            username: userField, password: form.currentPassword, newPasswords: form.newPasswords)
+        let request = BrowserCredentialFillRequest(
+            id: UUID(), origin: observation.frameOrigin, topLevelOrigin: observation.topLevelOrigin,
+            usernameHint: username(for: observation), passwordKind: kind, isCrossOriginFrame: dec.isCrossOriginFrame,
+            requestedAt: observation.now, fieldRect: dec.anchorsToField ? msg.fieldRect : nil,
+            fields: fields, requirements: reqs, codeFields: dec.codeFields, chosenCredentialID: chosen)
+        prompt = Prompt(request: request, formID: formID, target: target)
     }
 
-    /// Keeps the password the form sent as a candidate, once every new
-    /// password field agrees with it.
     func captureCandidate(_ observation: BrowserCredentialObservation<FillTarget>) {
         guard !passwordsHandledElsewhere else { return }
-        let message = observation.message
-        let decision = observation.decision
-        let form = decision.form
-        guard
-            let username = username(
-                from: decision.usernameSource, explicitUsername: message.value(at: form.username)),
-            let password = message.value(at: form.keptPassword),
-            let passwordKind = decision.passwordKind,
-            form.newPasswords.allSatisfy({ message.value(at: $0) == password })
+        let (msg, dec) = (observation.message, observation.decision)
+        let form = dec.form
+        guard let name = username(for: observation), let password = msg.value(at: form.keptPassword),
+            let kind = dec.passwordKind, form.newPasswords.allSatisfy({ msg.value(at: $0) == password })
         else { return }
         dismissSaveCandidate()
+        let current = dec.usernameSource == .currentPassword ? msg.value(at: form.currentPassword) : nil
         let candidate = BrowserCredentialSaveCandidate(
-            id: UUID(),
-            origin: observation.frameOrigin,
-            topLevelOrigin: observation.topLevelOrigin,
-            username: username,
-            password: password,
-            passwordKind: passwordKind,
-            isCrossOriginFrame: decision.isCrossOriginFrame,
-            submittedAt: observation.now,
-            currentPassword: decision.usernameSource == .currentPassword ? message.value(at: form.currentPassword) : nil
-        )
+            id: UUID(), origin: observation.frameOrigin, topLevelOrigin: observation.topLevelOrigin,
+            username: name, password: password, passwordKind: kind, isCrossOriginFrame: dec.isCrossOriginFrame,
+            submittedAt: observation.now, currentPassword: current)
         dismissFillRequest()
         clearUsernameHint()
         submission = .held(candidate)
-        let lifetime = decision.candidateLifetime
-        candidateExpirationTask = Task { @MainActor [weak self] in
-            try? await Task.sleep(for: .seconds(lifetime))
-            if !Task.isCancelled { self?.dismissSaveCandidate() }
-        }
-    }
-
-    func offerSave(_ observation: BrowserCredentialObservation<FillTarget>) {
-        if let heldCandidate { submission = .offered(heldCandidate) }
-    }
-
-    func keepPending(_ observation: BrowserCredentialObservation<FillTarget>) {}
-
-    func discardPending(_ observation: BrowserCredentialObservation<FillTarget>) {
-        submission = nil
+        candidateExpirationTask = expire(after: dec.candidateLifetime) { $0.dismissSaveCandidate() }
     }
 }
 
