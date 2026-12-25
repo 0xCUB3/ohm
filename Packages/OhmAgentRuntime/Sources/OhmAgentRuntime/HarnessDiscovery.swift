@@ -17,15 +17,6 @@ private func isMissingFileError(_ error: Error) -> Bool {
     return (ns.userInfo[NSUnderlyingErrorKey] as? NSError).map(isMissingFileError) ?? false
 }
 
-private func posixLockError(_ code: Int32, path: String, label: String, action: String) -> NSError {
-    NSError(
-        domain: NSPOSIXErrorDomain, code: Int(code),
-        userInfo: [
-            NSFilePathErrorKey: path,
-            NSLocalizedDescriptionKey: "Failed to \(action) \(label) lock: \(String(cString: strerror(code)))",
-        ])
-}
-
 @discardableResult
 private func withFileLock<T>(
     at lockURL: URL, createDirectory: Bool = true, label: String = "file",
@@ -39,15 +30,23 @@ private func withFileLock<T>(
     } else if !FileManager.default.fileExists(atPath: dir.path) {
         return try body()
     }
+    func lockError(_ code: Int32, _ action: String) -> NSError {
+        NSError(
+            domain: NSPOSIXErrorDomain, code: Int(code),
+            userInfo: [
+                NSFilePathErrorKey: lockURL.path,
+                NSLocalizedDescriptionKey: "Failed to \(action) \(label) lock: \(String(cString: strerror(code)))",
+            ])
+    }
     let fd = open(lockURL.path, O_CREAT | O_RDWR | O_CLOEXEC, 0o600)
-    guard fd >= 0 else { throw posixLockError(errno, path: lockURL.path, label: label, action: "open") }
+    guard fd >= 0 else { throw lockError(errno, "open") }
     defer {
         flock(fd, LOCK_UN)
         close(fd)
     }
     while flock(fd, LOCK_EX) != 0 {
         if errno == EINTR { continue }
-        throw posixLockError(errno, path: lockURL.path, label: label, action: "acquire")
+        throw lockError(errno, "acquire")
     }
     return try body()
 }
@@ -62,7 +61,10 @@ public enum AntigravityProfileSupport {
     private static let logger = Logger(subsystem: "app.ohm.browser", category: "AntigravityProfile")
     private static let profileLock = NSLock()
     private static var dirAttrs: [FileAttributeKey: Any] { [.posixPermissions: 0o700] }
-    private static var fileAttrs: [FileAttributeKey: Any] { [.posixPermissions: 0o600] }
+    private static let sharedGeminiEntries = ["GEMINI.md", "skills", "config/skills"]
+    private static let requestedPermissions = [
+        "command", "unsandboxed", "write_file", "read_url", "execute_url", "mcp",
+    ].map { "\($0)(*)" }
 
     public static let strippedEnvironmentKeys: Set<String> = [
         "GEMINI_API_KEY", "GOOGLE_API_KEY", "GOOGLE_APPLICATION_CREDENTIALS", "GOOGLE_CLOUD_PROJECT",
@@ -84,12 +86,19 @@ public enum AntigravityProfileSupport {
 
     public static func sanitizedInstanceSegment(_ instanceID: String) -> String {
         guard let trimmed = trimmedNonEmpty(instanceID) else { return "antigravity" }
-        let safe = trimmed.unicodeScalars.map { scalar -> Character in
-            let ch = Character(scalar)
-            return ch.isASCII && (ch.isLetter || ch.isNumber || ch == "-" || ch == "_" || ch == ".") ? ch : "-"
+        var buffer = ""
+        buffer.reserveCapacity(trimmed.utf8.count)
+        for scalar in trimmed.unicodeScalars {
+            let v = scalar.value
+            let allowed =
+                (v >= 0x30 && v <= 0x39) || (v >= 0x41 && v <= 0x5A) || (v >= 0x61 && v <= 0x7A)
+                || v == 0x2D || v == 0x5F || v == 0x2E
+            buffer.unicodeScalars.append(allowed ? scalar : "-")
         }
-        let result = String(safe).trimmingCharacters(in: CharacterSet(charactersIn: "."))
-        return result.isEmpty ? "antigravity" : result
+        var slice = buffer[...]
+        while slice.first == "." { slice = slice.dropFirst() }
+        while slice.last == "." { slice = slice.dropLast() }
+        return slice.isEmpty ? "antigravity" : String(slice)
     }
 
     public static func profileDirectory(for instanceID: String, baseDirectory: URL? = nil) -> URL {
@@ -108,22 +117,18 @@ public enum AntigravityProfileSupport {
     public static func signedOutMarkerURL(for profileDir: URL) -> URL {
         acpDirectory(for: profileDir).appendingPathComponent(".signed-out")
     }
-    public static func lockFileURL(for profileDir: URL) -> URL {
-        profileDir.appendingPathComponent(".profile.lock")
-    }
+    public static func lockFileURL(for profileDir: URL) -> URL { profileDir.appendingPathComponent(".profile.lock") }
     public static func globalTokenFileURL(
         userHomeDirectory: URL = FileManager.default.homeDirectoryForCurrentUser
-    ) -> URL {
-        userHomeDirectory.appendingPathComponent(".gemini/antigravity-acp/antigravity-oauth-token")
-    }
+    ) -> URL { userHomeDirectory.appendingPathComponent(".gemini/antigravity-acp/antigravity-oauth-token") }
 
     public static func settingsJSONData(
         authMethod: String, gcpProject: String? = nil, gcpLocation: String? = nil
     ) -> Data? {
         // Ohm answers what the agent asks, in Full Access too. Asking outranks any rule that would allow without it.
-        let asked = ["command", "unsandboxed", "write_file", "read_url", "execute_url", "mcp"].map { "\($0)(*)" }
         var root: [String: Any] = [
-            "auth": ["type": authMethod], "permissions": ["ask": asked], "toolPermission": "request-review",
+            "auth": ["type": authMethod], "permissions": ["ask": requestedPermissions],
+            "toolPermission": "request-review",
         ]
         var gcp: [String: String] = [:]
         if let project = trimmedNonEmpty(gcpProject) { gcp["project"] = project }
@@ -154,10 +159,9 @@ public enum AntigravityProfileSupport {
             try withProfileLock(profileDir) {
                 let fm = FileManager.default
                 for dir in [profileDir, acpDirectory(for: profileDir)] {
-                    do {
-                        try fm.createDirectory(at: dir, withIntermediateDirectories: true, attributes: dirAttrs)
-                        try fm.setAttributes(dirAttrs, ofItemAtPath: dir.path)
-                    } catch { logError("prepare Antigravity directory \(dir.path)", error) }
+                    do { try ensurePrivateDirectory(dir, manager: fm) } catch {
+                        logError("prepare Antigravity directory \(dir.path)", error)
+                    }
                 }
                 if let data = settingsJSONData(
                     authMethod: normalizedAuthMethod(authMethod), gcpProject: gcpProject, gcpLocation: gcpLocation)
@@ -168,18 +172,16 @@ public enum AntigravityProfileSupport {
                 let globalTokenURL = globalTokenFileURL(userHomeDirectory: userHomeDirectory)
                 if !fm.fileExists(atPath: tokenURL.path),
                     !fm.fileExists(atPath: signedOutMarkerURL(for: profileDir).path),
-                    fm.fileExists(atPath: globalTokenURL.path), let data = try? Data(contentsOf: globalTokenURL)
+                    let data = try? Data(contentsOf: globalTokenURL)
                 {
                     writePrivate(data, to: tokenURL, label: "global token")
                 }
-                // Share the person's global Gemini instructions and skills with the isolated profile
-                // so Antigravity sees `~/.gemini/GEMINI.md` and installed skills while keeping auth isolated.
+                // Share global Gemini instructions and skills while keeping auth isolated.
                 let globalGeminiDir = userHomeDirectory.appendingPathComponent(".gemini", isDirectory: true)
-                for relative in ["GEMINI.md", "skills", "config/skills"] {
+                for relative in sharedGeminiEntries {
                     let source = globalGeminiDir.appendingPathComponent(relative)
                     let dest = profileDir.appendingPathComponent(relative)
-                    var isDir: ObjCBool = false
-                    guard fm.fileExists(atPath: source.path, isDirectory: &isDir),
+                    guard fm.fileExists(atPath: source.path),
                         (try? fm.attributesOfItem(atPath: dest.path)) == nil
                     else { continue }
                     let parent = dest.deletingLastPathComponent()
@@ -195,14 +197,11 @@ public enum AntigravityProfileSupport {
 
     public static func markSignedOut(profileDir: URL) throws {
         try withProfileLock(profileDir) {
-            let fm = FileManager.default
-            try fm.createDirectory(
+            try FileManager.default.createDirectory(
                 at: acpDirectory(for: profileDir), withIntermediateDirectories: true, attributes: dirAttrs)
             // Write the signed-out marker before removing the token so readers always treat
             // the profile as signed out even if token removal fails.
-            let markerURL = signedOutMarkerURL(for: profileDir)
-            try Data().write(to: markerURL, options: .atomic)
-            try fm.setAttributes(fileAttrs, ofItemAtPath: markerURL.path)
+            try PrivateFile.replace(signedOutMarkerURL(for: profileDir), with: Data())
             try removeIfPresent(tokenFileURL(for: profileDir))
         }
     }
@@ -227,19 +226,20 @@ public enum AntigravityProfileSupport {
         profileDir: URL, authMethod: String? = nil, apiKey: String? = nil,
         baseEnvironment: [String: String] = ProcessInfo.processInfo.environment
     ) -> [String: String] {
-        let method = normalizedAuthMethod(authMethod)
+        let method = AntigravityAuthMethod(rawValue: normalizedAuthMethod(authMethod)) ?? .oauthPersonal
         var env = [
             "GEMINI_HOME": profileDir.path, "AGY_ACP_FORCE_FILE_STORAGE": "1",
             "AGY_CLI_DISABLE_AUTO_UPDATE": "true", "PYTHONUNBUFFERED": "1",
         ]
-        if method == AntigravityAuthMethod.oauthPersonal.rawValue {
+        switch method {
+        case .oauthPersonal:
             env["SSH_CONNECTION"] = trimmedNonEmpty(baseEnvironment["SSH_CONNECTION"]) ?? "127.0.0.1 0 127.0.0.1 0"
             env["AGY_CLI_FORCE_FILE_TOKEN_STORAGE"] = "1"
-        }
-        if method == AntigravityAuthMethod.geminiAPIKey.rawValue, let key = trimmedNonEmpty(apiKey) {
-            env["GEMINI_API_KEY"] = key
-        } else if method == AntigravityAuthMethod.agentPlatform.rawValue, let key = trimmedNonEmpty(apiKey) {
-            env["GOOGLE_API_KEY"] = key
+        case .geminiAPIKey:
+            if let key = trimmedNonEmpty(apiKey) { env["GEMINI_API_KEY"] = key }
+        case .agentPlatform:
+            if let key = trimmedNonEmpty(apiKey) { env["GOOGLE_API_KEY"] = key }
+        case .oauthBusiness: break
         }
         return env
     }
@@ -252,14 +252,12 @@ public enum AntigravityProfileSupport {
         let method = AntigravityAuthMethod(rawValue: normalizedAuthMethod(authMethod)) ?? .oauthPersonal
         let checkToken = {
             // Signed-out marker is authoritative even if a stale profile token file remains.
-            guard !fm.fileExists(atPath: signedOutMarkerURL(for: profileDir).path) else { return false }
-            return fm.fileExists(atPath: tokenFileURL(for: profileDir).path)
-                || fm.fileExists(atPath: globalTokenFileURL(userHomeDirectory: userHomeDirectory).path)
+            !fm.fileExists(atPath: signedOutMarkerURL(for: profileDir).path)
+                && (fm.fileExists(atPath: tokenFileURL(for: profileDir).path)
+                    || fm.fileExists(atPath: globalTokenFileURL(userHomeDirectory: userHomeDirectory).path))
         }
         let hasToken: Bool
-        do {
-            hasToken = try withProfileLock(profileDir, createDirectory: false, checkToken)
-        } catch {
+        do { hasToken = try withProfileLock(profileDir, createDirectory: false, checkToken) } catch {
             logError("lock Antigravity profile for auth probe", error)
             hasToken = checkToken()
         }
@@ -282,6 +280,11 @@ public enum AntigravityProfileSupport {
         logger.error("Failed to \(message, privacy: .public): \(error.localizedDescription, privacy: .public)")
     }
 
+    private static func ensurePrivateDirectory(_ dir: URL, manager: FileManager) throws {
+        try manager.createDirectory(at: dir, withIntermediateDirectories: true, attributes: dirAttrs)
+        try manager.setAttributes(dirAttrs, ofItemAtPath: dir.path)
+    }
+
     private static func withProfileLock<T>(
         _ profileDir: URL, createDirectory: Bool = true, _ body: () throws -> T
     ) throws -> T {
@@ -294,10 +297,7 @@ public enum AntigravityProfileSupport {
     }
 
     private static func writePrivate(_ data: Data, to url: URL, label: String) {
-        do {
-            try data.write(to: url, options: .atomic)
-            try FileManager.default.setAttributes(fileAttrs, ofItemAtPath: url.path)
-        } catch { logError("write Antigravity \(label)", error) }
+        do { try PrivateFile.replace(url, with: data) } catch { logError("write Antigravity \(label)", error) }
     }
 }
 
@@ -350,10 +350,7 @@ public final class KeychainProviderSecretStore: ProviderSecretStore {
     }
 
     public func write(_ secret: String?, for providerID: String) throws {
-        guard let trimmed = trimmedNonEmpty(secret) else {
-            try delete(for: providerID)
-            return
-        }
+        guard let trimmed = trimmedNonEmpty(secret) else { return try delete(for: providerID) }
         let data = Data(trimmed.utf8)
         let query = baseQuery(for: providerID)
         var attributes = query
@@ -362,9 +359,9 @@ public final class KeychainProviderSecretStore: ProviderSecretStore {
         let addStatus = SecItemAdd(attributes as CFDictionary, nil)
         if addStatus == errSecSuccess { return }
         if addStatus == errSecDuplicateItem {
-            let updateStatus = SecItemUpdate(query as CFDictionary, [kSecValueData as String: data] as CFDictionary)
-            guard updateStatus == errSecSuccess else {
-                throw ProviderSecretStoreError.keychainFailure(operation: "update", status: updateStatus)
+            let status = SecItemUpdate(query as CFDictionary, [kSecValueData as String: data] as CFDictionary)
+            guard status == errSecSuccess else {
+                throw ProviderSecretStoreError.keychainFailure(operation: "update", status: status)
             }
             return
         }
@@ -473,17 +470,16 @@ public struct DiscoveredHarness: Sendable, Codable, Equatable, Identifiable {
     /// whether a cached transport can safely be reused across turns.
     public func runtimeFingerprint(credentialEpoch: Int = 0) -> HarnessRuntimeFingerprint {
         var hasher = SHA256()
-        func feed(_ text: String, separator: UInt8) {
+        func feed(_ text: String, _ separator: UInt8) {
             var copy = text
             copy.withUTF8 { hasher.update(bufferPointer: UnsafeRawBufferPointer($0)) }
-            var byte = separator
-            withUnsafeBytes(of: &byte) { hasher.update(bufferPointer: $0) }
+            withUnsafeBytes(of: separator) { hasher.update(bufferPointer: $0) }
         }
         for key in extraEnvironment.keys.sorted() {
-            feed(key, separator: 0)
-            feed(extraEnvironment[key] ?? "", separator: 0xFF)
+            feed(key, 0)
+            feed(extraEnvironment[key] ?? "", 0xFF)
         }
-        for key in strippedEnvironmentKeys.sorted() { feed(key, separator: 0xFE) }
+        for key in strippedEnvironmentKeys.sorted() { feed(key, 0xFE) }
         return HarnessRuntimeFingerprint(
             providerID: providerID, credentialEpoch: credentialEpoch, executablePath: executablePath,
             authMethod: authMethod, homePath: homePath, customArguments: customArguments, gcpProject: gcpProject,
@@ -514,13 +510,11 @@ public struct DiscoveredHarness: Sendable, Codable, Equatable, Identifiable {
                 executablePath: executablePath, ohmBinaryPath: ohmBinaryPath, ohmMCPBaseArgs: ohmMCPBaseArgs,
                 extraEnvironment: extraEnvironment)
         case .acp, .foundationModels, .swiftLite:
-            var args = acpArguments
-            var resolvedAuthMethod = authMethod
-            var resolvedExtraEnv = extraEnvironment
-            var resolvedStrippedEnv = strippedEnvironmentKeys
+            var (args, resolvedAuth, env, stripped) =
+                (acpArguments, authMethod, extraEnvironment, strippedEnvironmentKeys)
             if isAntigravity {
                 let profileDir =
-                    profileDirectoryPath.flatMap { $0.isEmpty ? nil : $0 }.map {
+                    trimmedNonEmpty(profileDirectoryPath).map {
                         AntigravityProfileSupport.prepareProfileDirectory(
                             URL(fileURLWithPath: $0, isDirectory: true), authMethod: authMethod,
                             gcpProject: gcpProject, gcpLocation: gcpLocation)
@@ -529,21 +523,19 @@ public struct DiscoveredHarness: Sendable, Codable, Equatable, Identifiable {
                         instanceID: providerID, authMethod: authMethod, gcpProject: gcpProject, gcpLocation: gcpLocation
                     )
                 let method = AntigravityProfileSupport.normalizedAuthMethod(authMethod)
-                resolvedAuthMethod = method
+                resolvedAuth = method
                 args = AntigravityProfileSupport.arguments(profileDir: profileDir, baseArguments: args)
-                if resolvedExtraEnv.isEmpty {
-                    resolvedExtraEnv = AntigravityProfileSupport.environment(profileDir: profileDir, authMethod: method)
+                if env.isEmpty {
+                    env = AntigravityProfileSupport.environment(profileDir: profileDir, authMethod: method)
                 }
-                if resolvedStrippedEnv.isEmpty {
-                    resolvedStrippedEnv = AntigravityProfileSupport.strippedEnvironmentKeys
-                }
+                if stripped.isEmpty { stripped = AntigravityProfileSupport.strippedEnvironmentKeys }
             }
             // fx only runs in Full Access. Set in the session instead, the mode would be saved as the person's own.
-            if effectiveBaseKindID == "fx" { resolvedExtraEnv["FX_PERMISSION_MODE"] = "full-access" }
+            if effectiveBaseKindID == "fx" { env["FX_PERMISSION_MODE"] = "full-access" }
             return ACPHarness(
                 executablePath: executablePath, arguments: args, displayName: displayName,
-                ohmExecutablePath: ohmBinaryPath, ohmMCPBaseArgs: ohmMCPBaseArgs, authMethodID: resolvedAuthMethod,
-                extraEnvironment: resolvedExtraEnv, strippedEnvironmentKeys: resolvedStrippedEnv,
+                ohmExecutablePath: ohmBinaryPath, ohmMCPBaseArgs: ohmMCPBaseArgs, authMethodID: resolvedAuth,
+                extraEnvironment: env, strippedEnvironmentKeys: stripped,
                 guardSetup: ACPGuard.byAgent[effectiveBaseKindID])
         }
     }
@@ -590,9 +582,9 @@ public enum HarnessDiscovery {
         init?(path: String) {
             var st = stat()
             guard stat(path, &st) == 0 else { return nil }
-            mtimeSec = Int64(st.st_mtimespec.tv_sec)
-            mtimeNsec = Int64(st.st_mtimespec.tv_nsec)
-            size = Int64(st.st_size)
+            (mtimeSec, mtimeNsec, size) = (
+                Int64(st.st_mtimespec.tv_sec), Int64(st.st_mtimespec.tv_nsec), Int64(st.st_size)
+            )
         }
 
         func matches(_ entry: DiskCache.Entry) -> Bool {
@@ -617,10 +609,8 @@ public enum HarnessDiscovery {
         var paths: [String: PathEntry] = [:]
 
         mutating func prune(now: Date) {
-            entries = entries.filter {
-                now.timeIntervalSince($0.value.lastUsedAt) <= HarnessDiscovery.diskCacheMaxIdleAge
-            }
-            paths = paths.filter { now.timeIntervalSince($0.value.lastUsedAt) <= HarnessDiscovery.diskCacheMaxIdleAge }
+            entries = entries.filter { now.timeIntervalSince($0.value.lastUsedAt) <= diskCacheMaxIdleAge }
+            paths = paths.filter { now.timeIntervalSince($0.value.lastUsedAt) <= diskCacheMaxIdleAge }
         }
     }
 
@@ -728,16 +718,16 @@ public enum HarnessDiscovery {
         let pathKey = "\(shell)|\(home.path)"
         let allowsDiskCache = isRealHome(home)
         if allowsDiskCache { loadDiskCacheIfNeeded() }
-        let diskEntries = allowsDiskCache ? diskCacheState.withLock { $0.cache } : DiskCache()
+        let disk = allowsDiskCache ? diskCacheState.withLock { $0.cache } : DiskCache()
         let stamp = allowsDiskCache ? shellRCStamp(homeDirectory: home) : ""
         let pathEntries =
             pathCache.withLock { $0[pathKey]?.entries }
-            ?? diskEntries.paths[pathKey].flatMap { $0.rcStamp == stamp ? $0.entries : nil }
+            ?? disk.paths[pathKey].flatMap { $0.rcStamp == stamp ? $0.entries : nil }
             ?? assumedPATH(homeDirectory: home)
         let harnesses = locate(in: pathEntries, homeDirectory: home, customBinaryPaths: customBinaryPaths).map { item in
             let key = knownKey(item)
             if let known = lastKnown.withLock({ $0[key] }) { return known }
-            if let cached = diskEntries.entries[key], BinaryStamp(path: item.path)?.matches(cached) == true {
+            if let cached = disk.entries[key], BinaryStamp(path: item.path)?.matches(cached) == true {
                 lastKnown.withLock { $0[key] = cached.harness }
                 return cached.harness
             }
@@ -751,17 +741,15 @@ public enum HarnessDiscovery {
     public static func resolveLoginShell() -> String {
         var pwd = passwd()
         var result: UnsafeMutablePointer<passwd>?
-        var bufSize = sysconf(_SC_GETPW_R_SIZE_MAX)
-        if bufSize <= 0 { bufSize = 4096 }
-        var buffer = [CChar](repeating: 0, count: Int(bufSize))
-        let status = buffer.withUnsafeMutableBufferPointer {
-            getpwuid_r(getuid(), &pwd, $0.baseAddress, $0.count, &result)
+        let bufSize = max(Int(sysconf(_SC_GETPW_R_SIZE_MAX)), 4096)
+        return withUnsafeTemporaryAllocation(of: CChar.self, capacity: bufSize) { buffer in
+            let status = getpwuid_r(getuid(), &pwd, buffer.baseAddress, buffer.count, &result)
+            if status == 0, let cShell = result?.pointee.pw_shell {
+                let shell = String(cString: cShell)
+                if !shell.isEmpty { return shell }
+            }
+            return "/bin/zsh"
         }
-        if status == 0, let cShell = result?.pointee.pw_shell {
-            let shell = String(cString: cShell)
-            if !shell.isEmpty { return shell }
-        }
-        return "/bin/zsh"
     }
 
     public static func shellRCStamp(homeDirectory: URL = FileManager.default.homeDirectoryForCurrentUser) -> String {
@@ -814,36 +802,28 @@ public enum HarnessDiscovery {
     public static func probeAuth(
         providerID: String, executablePath: String, pathEntries: [String], homePath: String? = nil
     ) -> (status: HarnessAuthStatus, detail: String?) {
-        var env = environment(pathEntries: pathEntries)
-        let expandedHome = expandTildePath(homePath)
-        let args: [String]
+        let spec: (args: [String], envKey: String)
         switch providerID {
-        case "claude":
-            args = ["auth", "status"]
-            if let expandedHome { env["CLAUDE_CONFIG_DIR"] = expandedHome }
-        case "codex":
-            args = ["login", "status"]
-            if let expandedHome { env["CODEX_HOME"] = expandedHome }
+        case "claude": spec = (["auth", "status"], "CLAUDE_CONFIG_DIR")
+        case "codex": spec = (["login", "status"], "CODEX_HOME")
         case "antigravity":
             return AntigravityProfileSupport.probeAuth(
                 profileDir: AntigravityProfileSupport.profileDirectory(for: providerID))
         default: return (.unknown, nil)
         }
+        var env = environment(pathEntries: pathEntries)
+        if let expandedHome = expandTildePath(homePath) { env[spec.envKey] = expandedHome }
         do throws(ProbeFailure) {
             let result = try probe(
-                executable: executablePath, arguments: args, environment: env, timeoutSeconds: answerTimeout)
+                executable: executablePath, arguments: spec.args, environment: env, timeoutSeconds: answerTimeout)
             guard result.exitCode == 0 else { return (.unauthenticated, nil) }
             return (.authenticated, parseAuthDetail(providerID: providerID, output: result.output))
-        } catch {
-            return answer(for: error)
-        }
+        } catch { return answer(for: error) }
     }
 
     public static func expandTildePath(
         _ raw: String?, homeDirectory: URL = FileManager.default.homeDirectoryForCurrentUser
-    ) -> String? {
-        trimmedNonEmpty(raw).map { SubprocessLifecycle.expandingTilde($0, home: homeDirectory.path) }
-    }
+    ) -> String? { trimmedNonEmpty(raw).map { SubprocessLifecycle.expandingTilde($0, home: homeDirectory.path) } }
 
     public static func parseAuthDetail(providerID: String, output: String) -> String? {
         guard let trimmed = trimmedNonEmpty(output) else { return nil }
@@ -905,29 +885,27 @@ public enum HarnessDiscovery {
         let deadline = SubprocessLifecycle.deadline(after: timeoutSeconds)
         let status: Int32 = try withUnsafeTemporaryAllocation(of: UInt8.self, capacity: 8192) {
             (readBuf) throws(ProbeFailure) in
-            func drain(until limit: ContinuousClock.Instant) {
-                while stdoutOpen {
-                    let n = Darwin.read(outFD, readBuf.baseAddress, readBuf.count)
-                    if n > 0 {
-                        let remaining = maxOutputBytes - output.count
-                        if remaining > 0 { output.append(contentsOf: readBuf[..<min(n, remaining)]) }
-                        if clock.now >= limit { break }
-                    } else if n < 0, errno == EINTR {
-                        continue
-                    } else if n < 0, errno == EAGAIN || errno == EWOULDBLOCK {
-                        break
-                    } else {
-                        stdoutOpen = false
-                    }
-                }
-            }
-            func pollOnce(until limit: ContinuousClock.Instant, cap: Int64) -> Int32 {
-                var pfd = pollfd(fd: outFD, events: Int16(POLLIN), revents: 0)
-                return Darwin.poll(&pfd, 1, SubprocessLifecycle.remainingMilliseconds(until: limit, cap: cap))
-            }
             func pollAndDrain(until limit: ContinuousClock.Instant, cap: Int64) -> Int32 {
-                let ready = pollOnce(until: limit, cap: cap)
-                if ready > 0 { drain(until: limit) } else if ready < 0, errno != EINTR { stdoutOpen = false }
+                var pfd = pollfd(fd: outFD, events: Int16(POLLIN), revents: 0)
+                let ready = Darwin.poll(&pfd, 1, SubprocessLifecycle.remainingMilliseconds(until: limit, cap: cap))
+                if ready > 0 {
+                    while stdoutOpen {
+                        let n = Darwin.read(outFD, readBuf.baseAddress, readBuf.count)
+                        if n > 0 {
+                            let remaining = maxOutputBytes - output.count
+                            if remaining > 0 { output.append(contentsOf: readBuf[..<min(n, remaining)]) }
+                            if clock.now >= limit { break }
+                        } else if n < 0, errno == EINTR {
+                            continue
+                        } else if n < 0, errno == EAGAIN || errno == EWOULDBLOCK {
+                            break
+                        } else {
+                            stdoutOpen = false
+                        }
+                    }
+                } else if ready < 0, errno != EINTR {
+                    stdoutOpen = false
+                }
                 return ready
             }
 
@@ -952,8 +930,6 @@ public enum HarnessDiscovery {
             // Child exited before EOF (or with buffered output remaining): drain briefly without hanging on descendants.
             let drainDeadline = clock.now.advanced(by: .milliseconds(20))
             while stdoutOpen, clock.now < drainDeadline {
-                drain(until: drainDeadline)
-                if !stdoutOpen || clock.now >= drainDeadline { break }
                 if pollAndDrain(until: drainDeadline, cap: 20) == 0 { break }
             }
             return reapedStatus
@@ -1004,12 +980,12 @@ public enum HarnessDiscovery {
     /// one first. Startup files can print too, so the answer is what stands between two marks.
     private static func shellPATH(_ shell: String) -> String? {
         let mark = "__OHM_PATH__"
+        let env = ProcessInfo.processInfo.environment.merging(["TERM": "dumb"]) { $1 }
         for candidate in deduplicated([shell, "/bin/zsh"]) {
             for (flags, timeout) in [("-ilc", 5.0), ("-lc", 2.0)] {
                 let answer = try? probe(
                     executable: candidate, arguments: [flags, "echo \(mark); /usr/bin/printenv PATH; echo \(mark)"],
-                    environment: ProcessInfo.processInfo.environment.merging(["TERM": "dumb"]) { $1 },
-                    timeoutSeconds: timeout)
+                    environment: env, timeoutSeconds: timeout)
                 let parts = answer?.output.components(separatedBy: mark) ?? []
                 if parts.count > 2, let path = trimmedNonEmpty(parts[parts.count - 2]) { return path }
             }
@@ -1030,7 +1006,8 @@ public enum HarnessDiscovery {
     }
 
     private static func deduplicated(_ entries: [String]) -> [String] {
-        var seen: Set<String> = []
+        var seen = Set<String>()
+        seen.reserveCapacity(entries.count)
         return entries.filter { !$0.isEmpty && seen.insert($0).inserted }
     }
 
@@ -1091,9 +1068,9 @@ public enum HarnessDiscovery {
                     return
                 }
                 let known = lastKnown.withLock { $0[key] }
-                var version = known?.version
-                var auth: Answer = (.unknown, nil)
-                var models: [HarnessListedModel]?
+                var (version, auth, models): (String?, Answer, [HarnessListedModel]?) = (
+                    known?.version, (.unknown, nil), nil
+                )
                 switch probeLaunch(item, pathEntries: pathEntries) {
                 case .broken(let reason): auth = (.broken, reason)
                 case .timedOut: auth = (.timedOut, nil)
@@ -1126,11 +1103,7 @@ public enum HarnessDiscovery {
         }
         group.wait()
         let updates = diskUpdates.withLock { $0 }
-        if !updates.isEmpty {
-            updateDiskCache { cache in
-                for (key, entry) in updates { cache.entries[key] = entry }
-            }
-        }
+        if !updates.isEmpty { updateDiskCache { $0.entries.merge(updates) { $1 } } }
         return results.withLock { map in map.keys.sorted().compactMap { map[$0] } }
     }
 
@@ -1165,18 +1138,16 @@ public enum HarnessDiscovery {
                 return ((.broken, reason(exitCode: result.exitCode, output: result.output)), nil)
             }
             return ((listed.models.isEmpty ? .unauthenticated : .authenticated, listed.provider), listed.models)
-        } catch {
-            return (answer(for: error), nil)
-        }
+        } catch { return (answer(for: error), nil) }
     }
 
     private static func ask(
         _ item: Located, _ commands: AgentCommands, pathEntries: [String]
     ) -> (auth: Answer, models: [HarnessListedModel]?) {
+        let env = environment(pathEntries: pathEntries)
         func answer<Value>(to question: AgentCommands.Question<Value>) throws(ProbeFailure) -> Value {
             let result = try probe(
-                executable: item.path, arguments: question.arguments,
-                environment: environment(pathEntries: pathEntries), timeoutSeconds: answerTimeout)
+                executable: item.path, arguments: question.arguments, environment: env, timeoutSeconds: answerTimeout)
             return question.read(result.exitCode, result.output)
         }
         do throws(ProbeFailure) {
@@ -1187,9 +1158,7 @@ public enum HarnessDiscovery {
             // An agent that only lists the models it can run is signed in when it has any.
             if commands.signIn == nil, !models.isEmpty { auth.status = .authenticated }
             return (auth, models.isEmpty ? nil : models)
-        } catch {
-            return (self.answer(for: error), nil)
-        }
+        } catch { return (self.answer(for: error), nil) }
     }
 
     /// The models `item`'s own catalog lists now, or nil when it didn't say.
@@ -1279,6 +1248,12 @@ public final class LocalProviderSettingsService: @unchecked Sendable {
 
     private static let logger = Logger(subsystem: "app.ohm.browser", category: "ProviderSettings")
     private static let titleOverrides = ["claude": "Claude", "grok": "Grok Build", "custom": "Custom ACP"]
+    private static let configDecoder = JSONDecoder()
+    private static let configEncoder: JSONEncoder = {
+        let encoder = JSONEncoder()
+        encoder.outputFormatting = [.prettyPrinted, .sortedKeys]
+        return encoder
+    }()
 
     /// Built-in catalog order.
     public static let catalogProviderIDs: [String] = [
@@ -1310,12 +1285,6 @@ public final class LocalProviderSettingsService: @unchecked Sendable {
     private let catalog = HarnessModelCatalog()
     private let scanOverride: (@Sendable ([String: String], Bool) -> HarnessDiscoveryReport)?
     private let lock = Mutex<Void>(())
-    private let configDecoder = JSONDecoder()
-    private let configEncoder: JSONEncoder = {
-        let encoder = JSONEncoder()
-        encoder.outputFormatting = [.prettyPrinted, .sortedKeys]
-        return encoder
-    }()
     private var _lastPersistenceError: String?
     private var unmigratedPlaintextProviderIDs: Set<String> = []
     private let isRefreshingBehind = Mutex(false)
@@ -1405,9 +1374,7 @@ public final class LocalProviderSettingsService: @unchecked Sendable {
                             write.providerID, previous, unmigratedPlaintextProviderIDs.remove(write.providerID) != nil
                         )
                     }
-                    do {
-                        try writeConfigUnlocked(config)
-                    } catch {
+                    do { try writeConfigUnlocked(config) } catch {
                         if let writtenSecret {
                             restoreSecret(writtenSecret.previous, for: writtenSecret.providerID)
                             if writtenSecret.wasUnmigrated {
@@ -1453,7 +1420,7 @@ public final class LocalProviderSettingsService: @unchecked Sendable {
         let config = loadConfig()
         let report = runScan(config: config, forceRefresh: forceRefresh)
         let byID = Dictionary(report.harnesses.map { ($0.providerID, $0) }, uniquingKeysWith: { first, _ in first })
-        var seen: Set<String> = []
+        var seen = Set<String>()
         return orderedVisibleIDs(config: config, discoveredByID: byID).compactMap { id in
             let userConfig = config.providers[id] ?? ProviderUserConfig()
             guard userConfig.isEnabled,
@@ -1571,7 +1538,9 @@ public final class LocalProviderSettingsService: @unchecked Sendable {
         config: MacProviderSettingsData, discoveredByID: [String: DiscoveredHarness]
     ) -> [String] {
         var ids: [String] = []
-        var seen: Set<String> = []
+        var seen = Set<String>()
+        ids.reserveCapacity(Self.catalogProviderIDs.count + config.addedOrder.count)
+        seen.reserveCapacity(Self.catalogProviderIDs.count + config.addedOrder.count)
         for id in Self.catalogProviderIDs {
             let userConfig = config.providers[id]
             let shown =
@@ -1794,7 +1763,7 @@ public final class LocalProviderSettingsService: @unchecked Sendable {
     {
         var decoded: MacProviderSettingsData
         do {
-            decoded = try configDecoder.decode(MacProviderSettingsData.self, from: Data(contentsOf: storageURL))
+            decoded = try Self.configDecoder.decode(MacProviderSettingsData.self, from: Data(contentsOf: storageURL))
         } catch  where isMissingFileError(error) {
             return MacProviderSettingsData()
         } catch {
@@ -1803,11 +1772,11 @@ public final class LocalProviderSettingsService: @unchecked Sendable {
             return MacProviderSettingsData()
         }
 
-        // Migrate and scrub any legacy plaintext API keys from providers.json into `secretStore`.
-        if allowMigration {
-            var needsRewrite = false
-            var allMigrated = true
-            for id in Array(decoded.providers.keys) {
+        // Single pass: migrate/scrub legacy plaintext API keys into `secretStore`, then hydrate stored secrets.
+        var needsRewrite = false
+        var allMigrated = true
+        for id in Array(decoded.providers.keys) {
+            if allowMigration {
                 if let legacyKey = decoded.providers[id]?.apiKey {
                     let result = migrateLegacyKey(id: id, rawKey: legacyKey)
                     decoded.providers[id]?.apiKey = result.scrubbedKey
@@ -1816,15 +1785,14 @@ public final class LocalProviderSettingsService: @unchecked Sendable {
                     unmigratedPlaintextProviderIDs.remove(id)
                 }
             }
-            if needsRewrite, allMigrated {
-                do { try writeConfigUnlocked(decoded) } catch {
-                    recordPersistenceError(error, context: "rewrite scrubbed provider settings")
-                }
-            }
-        }
-        for id in Array(decoded.providers.keys) where !unmigratedPlaintextProviderIDs.contains(id) {
+            guard !unmigratedPlaintextProviderIDs.contains(id) else { continue }
             if !allowMigration, trimmedNonEmpty(decoded.providers[id]?.apiKey) != nil { continue }
             if let stored = secretStore.read(for: id), !stored.isEmpty { decoded.providers[id]?.apiKey = stored }
+        }
+        if allowMigration, needsRewrite, allMigrated {
+            do { try writeConfigUnlocked(decoded) } catch {
+                recordPersistenceError(error, context: "rewrite scrubbed provider settings")
+            }
         }
         return decoded
     }
@@ -1856,6 +1824,6 @@ public final class LocalProviderSettingsService: @unchecked Sendable {
                 scrubbed.providers[id]?.apiKey = nil
             }
         }
-        try PrivateFile.replace(storageURL, with: configEncoder.encode(scrubbed))
+        try PrivateFile.replace(storageURL, with: Self.configEncoder.encode(scrubbed))
     }
 }

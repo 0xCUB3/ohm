@@ -79,13 +79,17 @@ public struct FileFingerprint: Sendable, Equatable, Codable {
     init(_ info: stat, bytes: Data, isComplete: Bool = true) {
         version = Version(info)
         let digest = SHA256.hash(data: bytes.prefix(OhmWorkspaceService.maxReadBytes))
-        var hex = [UInt8]()
-        hex.reserveCapacity(64)
-        for byte in digest {
-            hex.append(OhmWorkspaceService.hexDigits[Int(byte >> 4)])
-            hex.append(OhmWorkspaceService.hexDigits[Int(byte & 0x0F)])
+        sha256 = String(unsafeUninitializedCapacity: 64) { buffer in
+            var index = 0
+            for byte in digest {
+                let hi = byte >> 4
+                let lo = byte & 0x0F
+                buffer[index] = hi < 10 ? 0x30 + hi : 0x57 + hi
+                buffer[index + 1] = lo < 10 ? 0x30 + lo : 0x57 + lo
+                index += 2
+            }
+            return index
         }
-        sha256 = String(decoding: hex, as: UTF8.self)
         truncated = bytes.count > OhmWorkspaceService.maxReadBytes
         self.isComplete = isComplete && !truncated
     }
@@ -299,9 +303,8 @@ public actor OhmWorkspaceService {
     private static let gitRemoteSchemes: Set<String> = [
         "http", "https", "ssh", "git", "git+http", "git+https", "git+ssh",
     ]
-    private static let aiCoAuthorRx = try! NSRegularExpression(
-        pattern: #"\b(?:claude|codex|copilot)\b"#, options: .caseInsensitive)
-    fileprivate static let hexDigits = Array("0123456789abcdef".utf8)
+    private static let childDirectoryKeys: [URLResourceKey] = [.isDirectoryKey, .isSymbolicLinkKey]
+    private static let childDirectoryKeySet = Set(childDirectoryKeys)
 
     // MARK: - Variables
 
@@ -475,7 +478,7 @@ public actor OhmWorkspaceService {
                     scored.append((candidate, Self.modificationDate(path) ?? .distantPast))
                 }
                 guard depth < Self.maxScanDepth, !info.hasGit else { continue }
-                queue += Self.childDirectories(of: path).map { ($0, depth + 1) }
+                for child in Self.childDirectories(of: path) { queue.append((child, depth + 1)) }
             }
         }
         return scored.sorted { ($0.candidate.score, $0.modified) > ($1.candidate.score, $1.modified) }
@@ -826,11 +829,11 @@ public actor OhmWorkspaceService {
     }
 
     static func holdsSecrets(_ path: String) -> Bool {
-        let names = path.lowercased().split(separator: "/").map(String.init)
-        return !secretNames.isDisjoint(with: names) || names.last.map(isSensitiveSecretFile) == true
+        let names = path.lowercased().split(separator: "/")
+        return names.contains { secretNames.contains(String($0)) } || names.last.map(isSensitiveSecretFile) == true
     }
 
-    private static func isSensitiveSecretFile(_ loweredName: String) -> Bool {
+    private static func isSensitiveSecretFile(_ loweredName: some StringProtocol) -> Bool {
         loweredName == ".env" || loweredName.hasPrefix(".env.") || loweredName == "id_rsa"
             || loweredName == "id_ed25519" || loweredName == "id_ecdsa" || loweredName.hasSuffix(".pem")
             || loweredName.hasSuffix(".key") || loweredName.hasSuffix(".p12")
@@ -924,15 +927,16 @@ public actor OhmWorkspaceService {
 
     static func readPrefix(_ file: OpenDescriptor, limit: Int, raw: String) throws -> Data {
         var data = Data()
-        var buffer = [UInt8](repeating: 0, count: 64 * 1024)
-        while data.count < limit {
-            let count = Darwin.read(file.fd, &buffer, min(buffer.count, limit - data.count))
-            if count < 0, errno == EINTR { continue }
-            guard count >= 0 else { throw WorkspaceError.io("Could not read \(raw): \(errorText())") }
-            if count == 0 { break }
-            data.append(contentsOf: buffer[0..<count])
+        return try withUnsafeTemporaryAllocation(of: UInt8.self, capacity: min(limit, 64 * 1024)) { buffer in
+            while data.count < limit {
+                let count = Darwin.read(file.fd, buffer.baseAddress, min(buffer.count, limit - data.count))
+                if count < 0, errno == EINTR { continue }
+                guard count >= 0 else { throw WorkspaceError.io("Could not read \(raw): \(errorText())") }
+                if count == 0 { break }
+                data.append(contentsOf: buffer[0..<count])
+            }
+            return data
         }
-        return data
     }
 
     private static func directoryEntryName(_ entry: UnsafeMutablePointer<dirent>) -> String? {
@@ -1026,14 +1030,12 @@ public actor OhmWorkspaceService {
     }
 
     static func childDirectories(of path: String) -> [String] {
-        let keys: [URLResourceKey] = [.isDirectoryKey, .isSymbolicLinkKey]
-        let keySet = Set(keys)
         let children =
             (try? FileManager.default.contentsOfDirectory(
                 at: URL(fileURLWithPath: path, isDirectory: true),
-                includingPropertiesForKeys: keys, options: [.skipsHiddenFiles])) ?? []
+                includingPropertiesForKeys: childDirectoryKeys, options: [.skipsHiddenFiles])) ?? []
         return children.compactMap { child in
-            let values = try? child.resourceValues(forKeys: keySet)
+            let values = try? child.resourceValues(forKeys: childDirectoryKeySet)
             guard values?.isDirectory == true, values?.isSymbolicLink != true,
                 !skippedDirectoryNames.contains(child.lastPathComponent)
             else { return nil }
@@ -1161,17 +1163,16 @@ public actor OhmWorkspaceService {
                 }
             }
             let trimmed = line.trimmingCharacters(in: .whitespacesAndNewlines)
-            if trimmed.lowercased().hasPrefix("co-authored-by:") {
-                let author = String(trimmed.dropFirst("co-authored-by:".count))
-                if aiCoAuthorRx.firstMatch(in: author, range: NSRange(location: 0, length: author.utf16.count)) != nil {
-                    strippedAny = true
-                    continue
-                }
+            if trimmed.lowercased().hasPrefix("co-authored-by:"),
+                trimmed.dropFirst("co-authored-by:".count).contains(/\b(?:claude|codex|copilot)\b/.ignoresCase())
+            {
+                strippedAny = true
+                continue
             }
             kept.append(line)
         }
         guard strippedAny else { return message }
-        while let last = kept.last, last.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty { kept.removeLast() }
+        while let last = kept.last, last.allSatisfy(\.isWhitespace) { kept.removeLast() }
         return kept.isEmpty ? "" : kept.joined(separator: "\n") + (hadTrailingNewline ? "\n" : "")
     }
 

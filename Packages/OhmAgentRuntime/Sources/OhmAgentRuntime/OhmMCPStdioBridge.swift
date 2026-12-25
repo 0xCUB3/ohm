@@ -100,6 +100,8 @@ public struct OhmSocketClient: Sendable {
         return plainMessage(message)
     }
 
+    private static let plainMessageDecoder = JSONDecoder()
+
     public static func plainMessage(_ raw: String) -> String {
         func payload(_ text: Substring) -> Substring? {
             guard let open = text.firstIndex(of: "("), text.hasSuffix(")"),
@@ -107,10 +109,9 @@ public struct OhmSocketClient: Sendable {
             else { return nil }
             return text[text.index(after: open)..<text.index(before: text.endIndex)]
         }
-        let decoder = JSONDecoder()
         var text = raw[...]
         while let inner = payload(text) {
-            if let message = try? decoder.decode(String.self, from: Data(inner.utf8)) { return message }
+            if let message = try? plainMessageDecoder.decode(String.self, from: Data(inner.utf8)) { return message }
             guard payload(inner) != nil else { break }
             text = inner
         }
@@ -236,41 +237,40 @@ public enum OhmMCPStdioBridge {
 
     public static func readLineFromFD(_ fd: Int32, maxBytes: Int = 4 * 1024 * 1024) -> String? {
         var data = Data()
-        var chunk = [UInt8](repeating: 0, count: 4_096)
-        while data.count < maxBytes {
-            let peeked = chunk.withUnsafeMutableBytes { Darwin.recv(fd, $0.baseAddress, $0.count, MSG_PEEK) }
-            if peeked < 0 {
-                if errno == EINTR { continue }
-                if errno == ENOTSOCK {
-                    var byte: UInt8 = 0
-                    while data.count < maxBytes, Darwin.read(fd, &byte, 1) == 1 {
-                        if byte == 0x0A { return String(data: data, encoding: .utf8) }
-                        data.append(byte)
+        return withUnsafeTemporaryAllocation(of: UInt8.self, capacity: 4_096) { chunk in
+            while data.count < maxBytes {
+                let peeked = Darwin.recv(fd, chunk.baseAddress, chunk.count, MSG_PEEK)
+                if peeked < 0 {
+                    if errno == EINTR { continue }
+                    if errno == ENOTSOCK {
+                        var byte: UInt8 = 0
+                        while data.count < maxBytes, Darwin.read(fd, &byte, 1) == 1 {
+                            if byte == 0x0A { return String(data: data, encoding: .utf8) }
+                            data.append(byte)
+                        }
+                        return data.count >= maxBytes ? nil : String(data: data, encoding: .utf8)
                     }
-                    return data.count >= maxBytes ? nil : String(data: data, encoding: .utf8)
+                    return nil
                 }
-                return nil
-            }
-            if peeked == 0 { break }
-            let newline = chunk[..<peeked].firstIndex(of: 0x0A)
-            let take = newline.map { $0 + 1 } ?? peeked
-            if data.count + (newline ?? peeked) > maxBytes { return nil }
-            var drained = 0
-            while drained < take {
-                let n = chunk.withUnsafeMutableBytes {
-                    Darwin.recv(fd, $0.baseAddress!.advanced(by: drained), take - drained, 0)
+                if peeked == 0 { break }
+                let newline = chunk[..<peeked].firstIndex(of: 0x0A)
+                let take = newline.map { $0 + 1 } ?? peeked
+                if data.count + (newline ?? peeked) > maxBytes { return nil }
+                var drained = 0
+                while drained < take {
+                    let n = Darwin.recv(fd, chunk.baseAddress!.advanced(by: drained), take - drained, 0)
+                    if n < 0 && errno == EINTR { continue }
+                    guard n > 0 else { return nil }
+                    drained += n
                 }
-                if n < 0 && errno == EINTR { continue }
-                guard n > 0 else { return nil }
-                drained += n
+                if let newline {
+                    data.append(contentsOf: chunk[..<newline])
+                    return String(data: data, encoding: .utf8)
+                }
+                data.append(contentsOf: chunk[..<take])
             }
-            if let newline {
-                data.append(contentsOf: chunk[..<newline])
-                return String(data: data, encoding: .utf8)
-            }
-            data.append(contentsOf: chunk[..<take])
+            return data.count >= maxBytes ? nil : String(data: data, encoding: .utf8)
         }
-        return data.count >= maxBytes ? nil : String(data: data, encoding: .utf8)
     }
 
     fileprivate static func setReceiveTimeout(fd: Int32, seconds: Int) {
@@ -283,16 +283,17 @@ public enum OhmMCPStdioBridge {
         onParseError: (inout Data) -> Bool
     ) {
         var buffer = Data()
-        var chunk = [UInt8](repeating: 0, count: chunkSize)
-        while true {
-            let n = Darwin.read(fd, &chunk, chunk.count)
-            if n < 0, errno == EINTR { continue }
-            if n <= 0 { break }
-            buffer.append(contentsOf: chunk[0..<n])
-            do {
-                while let frame = try MCPJSONRPCFraming.extractNextFrameChecked(from: &buffer) { onFrame(frame) }
-            } catch {
-                if !onParseError(&buffer) { break }
+        withUnsafeTemporaryAllocation(of: UInt8.self, capacity: chunkSize) { chunk in
+            while true {
+                let n = Darwin.read(fd, chunk.baseAddress, chunk.count)
+                if n < 0, errno == EINTR { continue }
+                if n <= 0 { break }
+                buffer.append(contentsOf: chunk[0..<n])
+                do {
+                    while let frame = try MCPJSONRPCFraming.extractNextFrameChecked(from: &buffer) { onFrame(frame) }
+                } catch {
+                    if !onParseError(&buffer) { break }
+                }
             }
         }
     }
