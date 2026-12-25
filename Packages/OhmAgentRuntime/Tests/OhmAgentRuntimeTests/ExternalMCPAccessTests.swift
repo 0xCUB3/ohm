@@ -302,6 +302,18 @@ struct SmartStdioBridgeTests {
         #expect(await bridge.finish() == 0)
     }
 
+    @Test("Default-socket bridge serves the compact external catalog while Ohm is closed")
+    func defaultSocketOfflineCompactToolsList() async throws {
+        let missing = "/tmp/ohm-absent-default-\(UUID().uuidString.prefix(8)).sock"
+        let bridge = StdioHarness(options: .init(socketPath: missing, socketIsExplicit: false))
+        let tools = try #require(
+            (try await bridge.request(1, "tools/list")["result"] as? [String: Any])?["tools"] as? [[String: Any]])
+        let names = Set(tools.compactMap { $0["name"] as? String })
+        #expect(names == AgentToolCatalog.coreToolNames.intersection(AgentToolCatalog.mcpToolNames))
+        #expect(!names.contains("delegate_task") && !names.contains("browser_console"))
+        #expect(await bridge.finish() == 0)
+    }
+
     @Test("Default socket with access off: launches Ohm once, then returns the one-sentence Settings hint")
     func accessOffMessage() async throws {
         try await withTempDir("off") { dir in
@@ -391,8 +403,11 @@ struct ExternalClientAccessTests {
         #expect(targeted.keyFileURL == URL(fileURLWithPath: "/tmp/mcp.key"))
         #expect(OhmSocketClient(target: OhmLiveTarget(nonce: "abc"), environment: [:]).resolvedNonce() == "abc")
         let options = OhmMCPStdioBridge.Options(client: plain)
-        #expect(!options.socketIsExplicit && options.launchApp != nil && options.nonce == nil)
-        #expect(OhmMCPStdioBridge.Options(client: targeted).launchApp == nil)
+        #expect(
+            !options.socketIsExplicit && options.launchApp != nil && options.nonce == nil
+                && options.useCompactToolCatalog)
+        let targetedOptions = OhmMCPStdioBridge.Options(client: targeted)
+        #expect(targetedOptions.launchApp == nil && !targetedOptions.useCompactToolCatalog)
     }
 
     @Test(
@@ -826,6 +841,29 @@ struct NewMCPToolTests {
             let matches = try #require(searchJSON["matches"] as? [[String: Any]])
             let deviceAct = try #require(matches.first { $0["name"] as? String == "device_act" })
             #expect(deviceAct["summary"] as? String == AskPack.current.description(ofTool: "device_act"))
+            #expect(searchJSON["visualGuide"] == nil)
+
+            let visualReply = try await rawRPC(
+                fd,
+                [
+                    "jsonrpc": "2.0", "id": 4, "method": "tools/call",
+                    "params": ["name": "tool_search", "arguments": ["query": "ohm-visual"]],
+                ])
+            let visualJSON = try #require(OhmJSON.parseObject(toolText(visualReply)))
+            #expect((visualJSON["matches"] as? [[String: Any]])?.isEmpty == true)
+            #expect(visualJSON["available"] == nil)
+            let visualGuide = try #require(visualJSON["visualGuide"] as? String)
+            #expect(visualGuide == AskPack.current[.visualsGuide])
+            #expect(visualGuide.contains("text/ohm") && visualGuide.contains("text/glsl"))
+
+            let glslReply = try await rawRPC(
+                fd,
+                [
+                    "jsonrpc": "2.0", "id": 5, "method": "tools/call",
+                    "params": ["name": "tool_search", "arguments": ["query": "glsl shader"]],
+                ])
+            let glslJSON = try #require(OhmJSON.parseObject(toolText(glslReply)))
+            #expect(glslJSON["visualGuide"] as? String == AskPack.current[.visualsGuide])
 
             let callReply = try await rawRPC(
                 fd,

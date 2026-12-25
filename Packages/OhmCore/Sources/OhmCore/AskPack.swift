@@ -34,6 +34,7 @@ public struct AskPack: Sendable {
         case math
         case mcp
         case visuals
+        case visualsGuide = "visuals-guide"
         case web
     }
 

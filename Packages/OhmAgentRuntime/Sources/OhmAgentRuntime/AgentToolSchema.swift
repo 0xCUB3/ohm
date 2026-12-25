@@ -1740,6 +1740,10 @@ public actor AgentToolDispatcher {
         (["caption", "captions", "video", "audio", "subtitle", "subtitles", "youtube"], ["browser_transcript"]),
         (["space", "spaces", "pin", "pinned"], ["browser_spaces"]),
     ]
+    private static let visualGuideKeywords: Set<String> = [
+        "visual", "visuals", "ohm-visual", "glsl", "shader", "shaders", "webgl",
+        "raytrace", "raytracing", "raymarch", "raymarching", "stepper", "offscreencanvas",
+    ]
 
     private func executeDeviceTool(name: String, args: [String: Any], context: AgentPolicyContext) async throws
         -> String
@@ -1894,7 +1898,14 @@ public actor AgentToolDispatcher {
             }
             return Self.json(["tools": items, "total": items.count])
         }
+        if lowerQuery == "ohm-visual" {
+            return Self.json(["matches": [] as [[String: Any]], "total": 0, "visualGuide": pack[.visualsGuide]])
+        }
         let terms = lowerQuery.split { !$0.isLetter && !$0.isNumber }.map(String.init).filter { !$0.isEmpty }
+        let wantsVisualGuide =
+            Self.visualGuideKeywords.contains(lowerQuery)
+            || !Self.visualGuideKeywords.isDisjoint(with: terms)
+            || lowerQuery.contains("ray trac") || lowerQuery.contains("ray march")
         var expanded: Set<String> = []
         for term in terms {
             for group in Self.toolSearchAliases where group.keywords.contains(term) {
@@ -1926,7 +1937,11 @@ public actor AgentToolDispatcher {
             return item
         }
         var payload: [String: Any] = ["matches": top, "total": scored.count]
-        if top.isEmpty { payload["available"] = candidates.map(\.name).sorted() }
+        if wantsVisualGuide {
+            payload["visualGuide"] = pack[.visualsGuide]
+        } else if top.isEmpty {
+            payload["available"] = candidates.map(\.name).sorted()
+        }
         return Self.json(payload)
     }
     private static func oneLineSummary(_ text: String) -> String {
