@@ -497,8 +497,7 @@ private struct OrbitSidebarFolderRow: View {
             } else {
                 Button(action: toggleExpanded) {
                     HStack(spacing: OrbitSidebarMetrics.iconSpacing) {
-                        Image(systemName: folder.isCollapsed ? "folder.fill" : "folder").foregroundStyle(.secondary)
-                            .frame(width: OrbitSidebarMetrics.iconSize, height: OrbitSidebarMetrics.iconSize)
+                        folderIcon
                         HStack(spacing: 5) {
                             Text(verbatim: folder.title).lineLimit(1).truncationMode(.tail)
                             Image(systemName: "chevron.right").font(.system(size: 10, weight: .semibold))
@@ -521,17 +520,21 @@ private struct OrbitSidebarFolderRow: View {
 
     // MARK: - Actions - Subviews & Menus
 
+    private var folderIcon: some View {
+        Image(systemName: folder.isCollapsed ? "folder.fill" : "folder").foregroundStyle(.secondary)
+            .frame(width: OrbitSidebarMetrics.iconSize, height: OrbitSidebarMetrics.iconSize)
+    }
+
     private var renameFieldRow: some View {
         HStack(spacing: OrbitSidebarMetrics.iconSpacing) {
-            Image(systemName: folder.isCollapsed ? "folder" : "folder.fill")
-                .font(.system(size: 13, weight: .semibold)).foregroundStyle(.secondary)
-                .frame(width: OrbitSidebarMetrics.iconSize, height: OrbitSidebarMetrics.iconSize)
+            folderIcon
             TextField("Folder Name", text: $renameDraft)
-                .textFieldStyle(.roundedBorder).controlSize(.small).font(.system(size: 13, weight: .semibold))
+                .textFieldStyle(.roundedBorder).controlSize(.small)
                 .focused($isRenameFocused).defaultFocus($isRenameFocused, true).onAppear { isRenameFocused = true }
                 .onSubmit(commitRename).onExitCommand(perform: cancelRename)
                 .onChange(of: isRenameFocused) { _, focused in if !focused && isRenaming { commitRename() } }
         }
+        .font(OrbitSidebarMetrics.titleFont)
         .padding(.horizontal, OrbitSidebarMetrics.rowInset).frame(height: OrbitSidebarMetrics.rowHeight)
     }
 

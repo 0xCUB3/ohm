@@ -58,7 +58,6 @@ struct OrbitSpacePickerView: View {
     private var triggerLabel: some View {
         let rawName = activeSpace?.settings.name.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
         let name = rawName.isEmpty ? String(localized: "Personal") : rawName
-        let shape = RoundedRectangle(cornerRadius: OrbitTokens.controlCornerRadius, style: .continuous)
 
         switch style {
         case .topbarPill:
@@ -81,9 +80,9 @@ struct OrbitSpacePickerView: View {
             .frame(height: OrbitTokens.controlHeight)
             .frame(maxWidth: 160)
             .background {
-                if isHovered { shape.fill(.quaternary) }
+                if isHovered { Capsule().fill(.quaternary) }
             }
-            .contentShape(shape)
+            .contentShape(Capsule())
 
         case .sidebarHeader:
             HStack(spacing: OrbitSidebarMetrics.iconSpacing) {

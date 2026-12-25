@@ -409,6 +409,11 @@ private struct OrbitPaneCardContent: View, Equatable {
 // MARK: - Split Pane Card (Mouse-Down Focus + Accessibility Actions)
 
 private struct OrbitSplitPaneCard<Content: View>: View {
+    // MARK: - Static Variables
+
+    /// What the page's card beside a vertical sidebar has, so the ring follows its corners.
+    private static var splitCornerRadius: CGFloat { 10 }
+
     // MARK: - Variables
 
     let tab: TabStateModel
@@ -427,7 +432,9 @@ private struct OrbitSplitPaneCard<Content: View>: View {
     // MARK: - Body
 
     var body: some View {
+        let shape = RoundedRectangle(cornerRadius: isSplit ? Self.splitCornerRadius : 0, style: .continuous)
         content
+            .clipShape(shape)
             .simultaneousGesture(
                 TapGesture().onEnded { if acceptsFocusClick && usesSwiftUIFocusTap { model.focusSplitCard(tab.id) } }
             )
@@ -437,7 +444,11 @@ private struct OrbitSplitPaneCard<Content: View>: View {
                         .allowsHitTesting(false).accessibilityHidden(true)
                 }
             }
-            .overlay { if isSplit && isFocused { Rectangle().strokeBorder(.tint).allowsHitTesting(false) } }
+            .overlay {
+                if isSplit && isFocused {
+                    shape.strokeBorder(Color.accentColor.opacity(0.42), lineWidth: 1.5).allowsHitTesting(false)
+                }
+            }
             .accessibilityActions {
                 if isSplit {
                     if model.browser.canMoveSplitMember(tab.id, by: -1, matching: assignment) {

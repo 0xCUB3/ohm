@@ -24,7 +24,6 @@ struct OrbitMacShellView: View {
     @Environment(\.browserMacWindows) private var windows
     @Environment(\.controlActiveState) private var controlActiveState
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
-    @Environment(\.accessibilityReduceTransparency) private var reduceTransparency
     @Environment(\.layoutDirection) private var layoutDirection
     @Environment(OhmIntelligenceHost.self) private var ohm: OhmIntelligenceHost?
 
@@ -46,7 +45,8 @@ struct OrbitMacShellView: View {
     /// closing jump open.
     @State private var reopensSidebar = false
     @State private var paletteController = OrbitCommandPaletteController()
-    /// Counts the passages handed to Ask Side, each of which focuses its field.
+    /// Counts the times the person opened Ask's sidebar, each of which focuses its field. One that comes with an
+    /// agent's tab leaves the keyboard where it is.
     @State private var askFocusRequest = 0
     @State private var agentBeads = OrbitAgentBeadsController()
     @State private var askHeader = OrbitAskHeader()
@@ -141,6 +141,9 @@ struct OrbitMacShellView: View {
             $0.nativeView != .ask && !$0.isStartPage && $0.placement.isPersons
         } == true
     }
+
+    /// Whether the full Ask tab shows and can move beside a page.
+    private var canDockAsk: Bool { model.isShowingAskSurface && hasDockableTab }
 
     private var isContentFullscreen: Bool {
         model.pages.activePage?.isContentFullscreen == true
@@ -246,7 +249,7 @@ struct OrbitMacShellView: View {
             .onChange(of: pendingChat, initial: true) { openNotification() }
             .onChange(of: model.chrome.askDrawerRequest, initial: true) { _, request in
                 model.chrome.askDrawerRequest = nil
-                if case .show(let threadID) = request { openAskInDrawer(threadID) }
+                if case .show(let threadID) = request { openAskInDrawer(threadID, focuses: true) }
                 guard request == .toggle, !paletteController.isPresented else { return }
                 if isReaderFocusMode {
                     // Leaving focus brings back a drawer it tucked away; only a closed one opens.
@@ -284,7 +287,7 @@ struct OrbitMacShellView: View {
                         openAskInDrawer(owner)
                     }
                 }
-                agentBeads.onOpenInDrawer = { openAskInDrawer($0) }
+                agentBeads.onOpenInDrawer = { openAskInDrawer($0, focuses: true) }
                 agentBeads.onOpenInTab = openAskInTab
             }
             // An agent's tab comes with the chat that works in it, which stays until the person closes it.
@@ -330,10 +333,6 @@ struct OrbitMacShellView: View {
             }
 
             if !isContentFullscreen {
-                // Quiet transient toast notice tucked in top-trailing of the web canvas.
-                OrbitNoticeToastHost(notices: model.chrome.notices)
-                    .zIndex(50)
-
                 // Compact live Device Simulator preview anchored bottom-right of Ask (or window when Ask is closed).
                 OrbitDevicePreviewOverlayHost(
                     model: model,
@@ -389,8 +388,11 @@ struct OrbitMacShellView: View {
         state.set(\.style, usesToolbar ? .items : (sidebarTitlebar ? .titleBar : .none))
         state.set(\.layout, layout)
         state.set(\.showsSidebar, showsSidebar)
-        state.set(\.hasAsk, aiEnabled && !model.browser.isPrivateBrowsing && ohm != nil)
+        state.set(
+            \.hasAsk,
+            aiEnabled && !model.browser.isPrivateBrowsing && ohm != nil && (!model.isShowingAskSurface || canDockAsk))
         state.set(\.canShowAsk, canShowAskDrawer)
+        state.set(\.canDockAsk, canDockAsk)
         state.set(\.activeDrawerThreadID, activeDrawerThreadID)
     }
 
@@ -399,7 +401,7 @@ struct OrbitMacShellView: View {
             model: model,
             controller: paletteController,
             onOpenInTab: openAskInTab,
-            onOpenInDrawer: { openAskInDrawer($0) },
+            onOpenInDrawer: { openAskInDrawer($0, focuses: true) },
             onRunInBackground: {
                 model.chrome.showNotice(
                     BrowserNotice(
@@ -512,8 +514,7 @@ struct OrbitMacShellView: View {
             SidebarSpaceIndicators(model: model).frame(maxWidth: .infinity)
             if canShowAskDrawer {
                 OrbitAgentBeadsButton(
-                    ohm: ohm, controller: agentBeads, activeDrawerThreadID: activeDrawerThreadID,
-                    currentSpaceID: model.browser.shownSpace?.id)
+                    ohm: ohm, controller: agentBeads, currentSpaceID: model.browser.shownSpace?.id)
                 navigationButton("Open Ask in Tab", symbol: "sparkles", action: openAskTab)
                 navigationButton("Ask", symbol: "sidebar.right", action: toggleAskDrawer)
                     .help("Toggle Ask Sidebar (⌥⌘A)")
@@ -524,7 +525,7 @@ struct OrbitMacShellView: View {
 
     private var browserDetail: some View {
         let shellSpace = shellSpace
-        let offersDock = model.isShowingAskSurface && hasDockableTab
+        let offersDock = canDockAsk
         return VStack(spacing: 0) {
             if !isReaderFocusMode && !layout.showsSidebar {
                 OrbitSeparateStripHost(model: model, layout: layout)
@@ -543,6 +544,7 @@ struct OrbitMacShellView: View {
                 .environment(\.browserPagePresentationWindowID, model.pages.windowID)
                 .environment(\.askHoldsWindowControls, askHoldsWindowControls)
                 .modifier(OrbitShellPane())
+                .overlay(alignment: .top) { OrbitNoticeToastHost(model: model) }
                 BrowserExtensionSidePanelColumn(host: model.extensionSidePanel)
                 OrbitDeviceDockHost(
                     model: model, state: deviceDock, onSendScreenshotToAsk: attachDeviceScreenshotToAsk)
@@ -554,15 +556,7 @@ struct OrbitMacShellView: View {
                 OrbitElementPickerBarHost(model: model)
             }
         }
-        .modifier(
-            OrbitPaletteBackdropModifier(
-                model: model,
-                controller: paletteController,
-                blursContent: layout.showsSidebar,
-                usesToolbar: usesToolbar,
-                reduceTransparency: reduceTransparency
-            )
-        )
+        .modifier(OrbitPaletteHitTestingModifier(controller: paletteController, usesToolbar: usesToolbar))
         .ignoresSafeArea(.container, edges: layout.showsSidebar ? .top : [])
         .onGeometryChange(for: CGRect.self) {
             $0.frame(in: .named(shellSpace))
@@ -722,12 +716,14 @@ struct OrbitMacShellView: View {
     }
 
     private func toggleAskDrawer() {
+        if canDockAsk { return dockAskTabToSidebar(currentChatID) }
         guard canShowAskDrawer else { return }
         if isAskDrawerVisible {
             closeAskDrawer()
         } else {
             ohm?.activate().ask.showChat(besideTab: model.browser.shownTab?.id, in: model.browser.shownSpace?.id)
             moveAskDrawer(toShown: true)
+            askFocusRequest &+= 1
             agentBeads.close()
         }
     }
@@ -769,13 +765,14 @@ struct OrbitMacShellView: View {
             model.pages.select()
         }
         // The notification chose the chat, even if this tab belongs to another agent.
-        openAskInDrawer(chat.id)
+        openAskInDrawer(chat.id, focuses: true)
         // The visible Ask surface consumes the destination once it shows this chat.
     }
 
     /// Shows chat `threadID` in its Space, where the full Ask tab has it if that is what shows and the sidebar has it
-    /// otherwise, sliding in unless it comes with a page of its own.
-    private func openAskInDrawer(_ threadID: UUID, slides: Bool = true) {
+    /// otherwise, sliding in unless it comes with a page of its own. Its field takes the keyboard only when the person
+    /// asked for it.
+    private func openAskInDrawer(_ threadID: UUID, slides: Bool = true, focuses: Bool = false) {
         guard goToChat(threadID) else { return }
         guard !model.isShowingAskSurface else { return }
         if isReaderFocusMode { setReaderFocusMode(false) }
@@ -784,7 +781,7 @@ struct OrbitMacShellView: View {
         } else {
             withTransaction(\.disablesAnimations, true) { showsAskDrawer = true }
         }
-        askFocusRequest &+= 1
+        if focuses { askFocusRequest &+= 1 }
     }
 
     /// Makes chat `threadID` the one its Space shows and goes to that Space, on the chat's own page when it wasn't the
@@ -864,7 +861,8 @@ struct OrbitMacShellView: View {
         model.pages.select()
     }
 
-    private func dockAskTabToSidebar(_ threadID: UUID) {
+    /// Goes back to the page the person used last, with Ask beside it on chat `threadID`, or on a new one without.
+    private func dockAskTabToSidebar(_ threadID: UUID?) {
         guard !model.browser.isPrivateBrowsing, !model.selectedSpaceIsLocked,
             let webTab = model.browser.shownSpace?.tabs.models
                 .filter({ $0.nativeView != .ask && !$0.isStartPage && $0.placement.isPersons })
@@ -872,7 +870,11 @@ struct OrbitMacShellView: View {
         else { return }
         model.browser.selectTab(webTab.id)
         model.pages.select()
-        openAskInDrawer(threadID)
+        if let threadID {
+            openAskInDrawer(threadID, focuses: true)
+        } else if !isAskDrawerVisible {
+            toggleAskDrawer()
+        }
     }
 
     /// Opens chat `threadID` in its Space's full Ask tab.
@@ -1011,8 +1013,6 @@ private struct OrbitShellEventBridge: View {
                     let sameTab = editingTabID == model.browser.shownTab?.id
                     editingTabID = model.browser.shownTab?.id
                     switch mode {
-                    case .history:
-                        paletteController.open(mode: .search, canUseAsk: canUseAsk)
                     case .newTab:
                         paletteController.open(canUseAsk: canUseAsk, opensInNewTab: true)
                     case .commandBar:
@@ -1126,22 +1126,13 @@ private struct OrbitShellEventBridge: View {
     }
 }
 
-private struct OrbitPaletteBackdropModifier: ViewModifier {
-    let model: BrowserRootModel
+/// Keeps clicks from the page while the command palette floats over it.
+private struct OrbitPaletteHitTestingModifier: ViewModifier {
     let controller: OrbitCommandPaletteController
-    let blursContent: Bool
     let usesToolbar: Bool
-    let reduceTransparency: Bool
 
     func body(content: Content) -> some View {
-        let isPresented = controller.isPresented
-        let searching = blursContent && isPresented && !model.selectedSpaceIsLocked
-        content
-            .blur(radius: searching && !reduceTransparency ? 12 : 0)
-            .overlay {
-                if searching && reduceTransparency { Color.black.opacity(0.22) }
-            }
-            .allowsHitTesting(!isPresented || usesToolbar)
+        content.allowsHitTesting(!controller.isPresented || usesToolbar)
     }
 }
 
@@ -1156,18 +1147,38 @@ private struct OrbitReaderFocusExitPillHost: View {
     }
 }
 
+/// The window's notice, at the top of the page in the middle. It keeps below a find bar, which it would reach in a
+/// narrow page.
 private struct OrbitNoticeToastHost: View {
-    let notices: BrowserNotices
+    // MARK: - Static Variables
+
+    private static let inset: CGFloat = 10
+    /// What the find bar takes from the top of a page.
+    private static let findBarHeight: CGFloat = 40
+
+    // MARK: - Variables
+
+    let model: BrowserRootModel
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
+    private var showsFindBar: Bool {
+        model.pages.activePage?.isFindPresented == true || model.pages.commandPage?.isFindPresented == true
+    }
+
+    // MARK: - Body
+
     var body: some View {
-        if let notice = notices.shown {
-            OrbitNoticeToastView(notice: notice) { notices.dismiss(notice) }
-                .padding(10)
-                .allowsHitTesting(notice.action != nil)
-                .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topTrailing)
-                .transition(reduceMotion ? .opacity : .orbitFluidPop(anchor: .topTrailing))
+        let notices = model.chrome.notices
+        ZStack {
+            if let notice = notices.shown {
+                OrbitNoticeToastView(notice: notice) { notices.dismiss(notice) }
+                    .allowsHitTesting(notice.action != nil)
+                    .transition(reduceMotion ? .opacity : .orbitFluidPop(anchor: .top))
+            }
         }
+        .padding(.horizontal, Self.inset)
+        .padding(.top, Self.inset + (showsFindBar ? Self.findBarHeight : 0))
+        .animation(OhmMotion.resolved(OhmMotion.chrome, reduceMotion: reduceMotion), value: notices.shown)
     }
 }
 
@@ -1743,6 +1754,7 @@ private struct CollapsedSidebarControls: View {
     let show: () -> Void
     @State private var revealed = false
     @Environment(\.accessibilityVoiceOverEnabled) private var voiceOver
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
     var body: some View {
         let visible = isPinned || revealed || voiceOver
@@ -1756,14 +1768,16 @@ private struct CollapsedSidebarControls: View {
                 if !isPinned { UnevenRoundedRectangle(bottomTrailingRadius: 10).fill(.regularMaterial) }
             }
             .opacity(visible ? 1 : 0)
+            .animation(OhmMotion.resolved(OhmMotion.hoverFade, reduceMotion: reduceMotion), value: visible)
             .allowsHitTesting(visible)
             .background {
-                CornerTrackingArea(visible: visible, revealed: $revealed)
+                CornerTrackingArea(visible: visible, fades: !reduceMotion, revealed: $revealed)
             }
     }
 
     private struct CornerTrackingArea: NSViewRepresentable {
         let visible: Bool
+        let fades: Bool
         @Binding var revealed: Bool
 
         func makeNSView(context: Context) -> TrackingView {
@@ -1772,6 +1786,7 @@ private struct CollapsedSidebarControls: View {
 
         func updateNSView(_ view: TrackingView, context: Context) {
             view.revealed = $revealed
+            view.fades = fades
             view.hidesButtons = !visible
         }
 
@@ -1780,7 +1795,11 @@ private struct CollapsedSidebarControls: View {
         }
 
         final class TrackingView: NSView {
+            /// How long the window's buttons fade, as `OhmMotion.hoverFade` does.
+            private static let fadeDuration: TimeInterval = 0.14
+
             var revealed: Binding<Bool>?
+            var fades = false
             var hidesButtons = false { didSet { updateButtons() } }
             override var isFlipped: Bool { true }
             override func hitTest(_ point: NSPoint) -> NSView? { nil }
@@ -1815,23 +1834,50 @@ private struct CollapsedSidebarControls: View {
             override func mouseExited(with event: NSEvent) { revealed?.wrappedValue = false }
 
             private var hiddenButtons: [NSButton] = []
+            private var isFading = false
 
             private func updateButtons() {
                 guard hidesButtons, let window, !window.styleMask.contains(.fullScreen) else {
-                    restoreButtons()
+                    restoreButtons(fading: !hidesButtons && window != nil)
                     return
                 }
-                for type in [NSWindow.ButtonType.closeButton, .miniaturizeButton, .zoomButton] {
-                    if let button = window.standardWindowButton(type), !button.isHidden {
-                        hiddenButtons.append(button)
-                        button.isHidden = true
-                    }
+                let shown = [NSWindow.ButtonType.closeButton, .miniaturizeButton, .zoomButton]
+                    .compactMap(window.standardWindowButton)
+                    .filter { !$0.isHidden && !hiddenButtons.contains($0) }
+                hiddenButtons += shown
+                guard !shown.isEmpty else {
+                    // One that AppKit brought back goes again at once.
+                    if !isFading { for button in hiddenButtons { button.isHidden = true } }
+                    return
+                }
+                isFading = true
+                fade(shown, to: 0) { [weak self] in
+                    guard let self else { return }
+                    isFading = false
+                    if hidesButtons { for button in hiddenButtons { button.isHidden = true } }
                 }
             }
 
-            private func restoreButtons() {
-                for button in hiddenButtons { button.isHidden = false }
+            private func restoreButtons(fading: Bool = false) {
+                let buttons = hiddenButtons
                 hiddenButtons.removeAll()
+                for button in buttons { button.isHidden = false }
+                guard !fading else { return fade(buttons, to: 1) }
+                for button in buttons { button.alphaValue = 1 }
+            }
+
+            private func fade(_ buttons: [NSButton], to alpha: CGFloat, then: (@MainActor () -> Void)? = nil) {
+                guard fades else {
+                    for button in buttons { button.alphaValue = alpha }
+                    then?()
+                    return
+                }
+                NSAnimationContext.runAnimationGroup { context in
+                    context.duration = Self.fadeDuration
+                    for button in buttons { button.animator().alphaValue = alpha }
+                } completionHandler: {
+                    MainActor.assumeIsolated { then?() }
+                }
             }
         }
     }

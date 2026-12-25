@@ -282,9 +282,7 @@ struct OrbitAskRowDetails: View {
                         .layoutPriority(1)
                     if !context.isEmpty { Text(verbatim: " · \(context)") }
                 }
-            } else if context.isEmpty {
-                Text("No page").foregroundStyle(.tertiary)
-            } else {
+            } else if !context.isEmpty {
                 if summary == nil { contextIcon }
                 Text(verbatim: context)
             }

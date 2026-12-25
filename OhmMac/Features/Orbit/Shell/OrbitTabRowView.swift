@@ -106,15 +106,6 @@ final class OrbitTabDragTracker {
     }
 }
 
-// MARK: - Topbar <-> Sidebar Tab Morph
-
-extension View {
-    @ViewBuilder
-    fileprivate func orbitOptionalHelp(_ text: String?) -> some View {
-        if let text { help(text) } else { self }
-    }
-}
-
 // MARK: - Tab Audio Speaker
 
 private struct OrbitTabAudioButton: View {
@@ -231,7 +222,7 @@ private struct OrbitTabCellView: View {
         }
         .buttonStyle(.plain)
         .accessibilityLabel(OrbitTabActions.accessibilityLabel(title: title, engineBadge: badge))
-        .orbitOptionalHelp(OrbitTabActions.engineHelp(title: title, engineBadge: badge))
+        .help(OrbitTabActions.tooltip(title: title, engineBadge: badge))
         .accessibilityAddTraits(isActive ? .isSelected : [])
         .accessibilityActions {
             if let audio {
@@ -308,6 +299,7 @@ struct OrbitTabRowView: View {
         case sidebar
 
         var axis: Axis { self == .topbar ? .horizontal : .vertical }
+        var shape: AnyShape { self == .topbar ? AnyShape(Capsule()) : AnyShape(OrbitSidebarMetrics.rowShape) }
 
         func dropEdge(for location: CGPoint, in size: CGSize) -> OrbitTabDropEdge {
             let extent = axis == .horizontal ? size.width : size.height
@@ -348,8 +340,8 @@ struct OrbitTabRowView: View {
                 // It shows and goes at once. Fading, it would stay behind as its row moves on.
                 OrbitSelectedTabGround(layoutMode: layoutMode)
                     .transition(.asymmetric(insertion: .identity, removal: .opacity.animation(.linear(duration: 0.01))))
-            } else if layoutMode == .sidebar && isHovered {
-                OrbitSidebarMetrics.rowShape.fill(.primary.opacity(0.07))
+            } else if isHovered {
+                layoutMode.shape.fill(.primary.opacity(0.07))
             }
         }
         .onHover { hovering in withAnimation(OrbitTokens.hoverFade) { isHovered = hovering } }
@@ -514,20 +506,24 @@ struct OrbitPinnedTab: View {
 
     var body: some View {
         let title = tab.shownTitle(in: model.browser.core.state)
+        let assignment = BrowserTabRuntimeAssignment(tabID: tab.id, spaceID: space.id, profileID: space.profileID)
         let dragItem = BrowserTabDragItem(tabID: tab.id, spaceID: space.id, profileID: space.profileID)
         Button {
             OrbitTabActions.select(tab: tab, model: model)
         } label: {
-            OrbitTabFaviconView(tab: tab, favicons: model.browser.core.state.favicons, size: 16, cornerRadius: 4)
-                .frame(width: 34, height: 30)
-                .background {
-                    if selected && isInTrack {
-                        OrbitSelectedTabPill()
-                    } else {
-                        Capsule().fill(.primary.opacity(selected ? 0.13 : hovered ? 0.07 : 0))
-                    }
+            OrbitTabFaviconView(
+                tab: tab, favicons: model.browser.core.state.favicons, size: 16, cornerRadius: 4,
+                isLoading: model.pages.residentPage(matching: assignment)?.showsLoading == true
+            )
+            .frame(width: 34, height: 30)
+            .background {
+                if selected && isInTrack {
+                    OrbitSelectedTabPill()
+                } else {
+                    Capsule().fill(.primary.opacity(selected ? 0.13 : hovered ? 0.07 : 0))
                 }
-                .contentShape(Rectangle())
+            }
+            .contentShape(Rectangle())
         }
         .frame(width: 37).buttonStyle(.plain).onHover { hovered = $0 }
         .help(title).accessibilityLabel(title).accessibilityAddTraits(selected ? .isSelected : [])
@@ -884,8 +880,9 @@ enum OrbitTabActions {
         engineBadge.map { String(localized: "\(title), \(String(localized: $0.title))") } ?? title
     }
 
-    static func engineHelp(title: String, engineBadge: EngineKind?) -> String? {
-        engineBadge.map { String(localized: "\(title) (\(String(localized: $0.title)))") }
+    /// The whole title, which a narrow tab cuts short, with the engine where it isn't the usual one.
+    static func tooltip(title: String, engineBadge: EngineKind?) -> String {
+        engineBadge.map { String(localized: "\(title) (\(String(localized: $0.title)))") } ?? title
     }
 
     /// The Space's open tabs in the order the strip and the sidebar list them, folders taken apart. A Start Page

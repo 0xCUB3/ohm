@@ -41,7 +41,6 @@ private struct DropdownRow: Identifiable {
     let id: String
     let title: String
     var subtitle: String? = nil
-    var trailingText: String? = nil
     let symbol: String
     var faviconData: Data? = nil
     var shortcut: String? = nil
@@ -93,7 +92,6 @@ struct OrbitCommandPaletteOverlay: View {
     }
 
     private var floating: Bool { verticalPage != nil }
-    private var showingHistory: Bool { model.chrome.commandPaletteMode == .history && activeMode == .search }
     private var canUseAsk: Bool {
         OhmAIFeatures.shared.isEnabled && !model.browser.isPrivateBrowsing && !model.selectedSpaceIsLocked && ohm != nil
     }
@@ -144,7 +142,7 @@ struct OrbitCommandPaletteOverlay: View {
 
     private func resolveInlineCompletion(in space: SpaceModel?) -> AddressCompletion? {
         let query = controller.query
-        guard activeMode == .search, controller.allowsInlineCompletion, !showingHistory, !isCommandQuery,
+        guard activeMode == .search, controller.allowsInlineCompletion, !isCommandQuery,
             !query.isEmpty, !model.selectedSpaceIsLocked
         else { return nil }
         if let completion = controller.searchEngine.inlineCompletion, !completion.suffix.isEmpty,
@@ -279,15 +277,10 @@ struct OrbitCommandPaletteOverlay: View {
             showsIndicators: true, headingHeight: headingH
         ) { _, row in
             let isSelected = selected == row.id
-            Button {
-                selectDisplayedRow(row.id)
-            } label: {
-                floatingRowLabel(row, showsReturn: isSelected)
-                    .frame(height: rowH).padding(.horizontal, 10).contentShape(Rectangle())
-            }
-            .buttonStyle(.plain)
-            .background(.primary.opacity(isSelected ? 0.1 : 0), in: RoundedRectangle(cornerRadius: 12))
-            .accessibilityAddTraits(isSelected ? .isSelected : []).id(row.id)
+            OrbitPaletteDropdownRow(
+                isSelected: isSelected, colorScheme: colorScheme, height: rowH, inset: 10, cornerRadius: 12,
+                selectedFill: .primary.opacity(0.1), onSelect: { selectDisplayedRow(row.id) }
+            ) { floatingRowLabel(row, showsReturn: isSelected) }.id(row.id)
         }
         .padding([.horizontal, .bottom], 10)
     }
@@ -352,14 +345,12 @@ struct OrbitCommandPaletteOverlay: View {
                     set: {
                         setFlag(
                             \.revealsMatches,
-                            activeMode == .ask || showingHistory
-                                || !$0.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+                            activeMode == .ask || !$0.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
                         if controller.selectedID != nil { controller.selectedID = nil }
                         if controller.query != $0 { controller.query = $0 }
                     }),
                 placeholder: isAsk
-                    ? String(localized: "Ask anything…")
-                    : String(localized: showingHistory ? "Search History" : "Search or enter website name"),
+                    ? String(localized: "Ask anything…") : String(localized: "Search or enter website name"),
                 inlineSuffix: completion?.suffix ?? "", focusRevision: controller.focusRevision,
                 selectAllOnFocus: controller.selectAllOnFocus,
                 onMoveUp: { moveSelection(by: -1) }, onMoveDown: { moveSelection(by: 1) },
@@ -506,11 +497,6 @@ struct OrbitCommandPaletteOverlay: View {
                 }
             }
             Spacer(minLength: 8)
-            if showingHistory, let trailingText = row.trailingText, !trailingText.isEmpty {
-                Text(verbatim: trailingText).font(.system(size: 11.5)).monospacedDigit()
-                    .foregroundStyle(isSelected ? Color.white.opacity(0.78) : Color(nsColor: .tertiaryLabelColor))
-                    .lineLimit(1).fixedSize(horizontal: true, vertical: false)
-            }
             rowTrailingMarks(
                 row, color: isSelected ? .white.opacity(0.8) : .secondary, monospaced: true, showsReturn: false)
         }
@@ -584,8 +570,7 @@ struct OrbitCommandPaletteOverlay: View {
     private func syncOnOpen(flatReset: Bool) {
         if activeMode == .ask { ohm?.activate().ask.refreshHosts() }
         resetInputFlags(
-            revealsMatches: activeMode == .ask || showingHistory
-                || (!controller.selectAllOnFocus && !trimmedQuery.isEmpty),
+            revealsMatches: activeMode == .ask || (!controller.selectAllOnFocus && !trimmedQuery.isEmpty),
             clearModifiers: flatReset)
         controller.lastObservedQuery = controller.query
         scheduleSearchRefresh(for: controller.query)
@@ -661,7 +646,7 @@ struct OrbitCommandPaletteOverlay: View {
         let openInNewTab = shouldOpenSearchInNewTab || modifiers.contains(.command)
         if let id = resolvedSelectedID(in: rows), let row = rows.first(where: { $0.id == id }) {
             execute(row, openInNewTab: openInNewTab)
-        } else if !showingHistory, !isCommandQuery, !trimmedQuery.isEmpty,
+        } else if !isCommandQuery, !trimmedQuery.isEmpty,
             OrbitPaletteNavigationAction.openAddress(trimmedQuery).execute(in: model, openInNewTab: openInNewTab)
         {
             controller.dismiss(restoreFocus: false)
@@ -722,7 +707,7 @@ struct OrbitCommandPaletteOverlay: View {
 
     private func scheduleSearchRefresh(for text: String) {
         let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard activeMode == .search, !showingHistory, !trimmed.hasPrefix(">"), let space = unlockedSpace else {
+        guard activeMode == .search, !trimmed.hasPrefix(">"), let space = unlockedSpace else {
             return controller.searchEngine.clear()
         }
         controller.searchEngine.queryLocation(
@@ -767,7 +752,7 @@ struct OrbitCommandPaletteOverlay: View {
         let now = Date()
         if activeMode == .ask { return askSections(now: now) }
         let raw = trimmedQuery
-        if !showingHistory && isCommandQuery {
+        if isCommandQuery {
             let rows = matchedCommands(String(raw.dropFirst()), allowAll: true).map(commandRow)
             return rows.isEmpty ? [] : [DropdownSection(id: "actions", title: String(localized: "Actions"), rows: rows)]
         }
@@ -780,9 +765,7 @@ struct OrbitCommandPaletteOverlay: View {
         let favByHost = controller.hostFavicons(in: model)
 
         let ranked: [PaletteRankedRow]
-        if showingHistory {
-            ranked = []
-        } else if forDisplay, let space {
+        if forDisplay, let space {
             let origin = PaletteOrigin(
                 windowID: model.browser.windowID, spaceID: space.id,
                 tabID: model.browser.shownTab?.id, pageID: activeWebPage?.corePage.id, surface: .location)
@@ -841,34 +824,21 @@ struct OrbitCommandPaletteOverlay: View {
         var history = groupedHistory.map { entry in
             historyRow(
                 id: entry.id, title: entry.title.isEmpty ? (entry.host ?? entry.key) : entry.title,
-                host: entry.host, date: entry.lastVisitedAt, now: now, favicon: entry.faviconData, action: entry.action)
+                host: entry.host, favicon: entry.faviconData, action: entry.action)
         }
         var seenHistory = excludedHistoryKeys.union(groupedHistory.map(\.key))
 
-        if raw.isEmpty || showingHistory, let space {
+        if raw.isEmpty, let space {
             for entry in historyEntries {
-                if history.count == (showingHistory ? 100 : 6) { break }
-                if !raw.isEmpty && !entry.title.localizedCaseInsensitiveContains(raw)
-                    && !entry.url.localizedCaseInsensitiveContains(raw)
-                {
-                    continue
-                }
+                if history.count == 6 { break }
                 guard let url = URL(string: entry.url), url.webScheme != nil else { continue }
                 let key = OrbitPaletteCompletionHelper.historyDedupKey(for: entry.url)
                 guard !key.isEmpty, seenHistory.insert(key).inserted else { continue }
                 let host = OrbitPaletteCompletionHelper.normalizedHost(for: entry.url)
-                let meta = historyMeta[key]
                 history.append(
                     historyRow(
-                        id: "hist-url-\(key)", title: meta?.title ?? host ?? entry.url, host: host,
-                        date: meta?.lastVisitedAt ?? entry.lastVisitedAt, now: now,
+                        id: "hist-url-\(key)", title: historyMeta[key]?.title ?? host ?? entry.url, host: host,
                         favicon: host.flatMap { favByHost[$0] }, action: .openAddress(entry.url)))
-            }
-            if showingHistory {
-                return [
-                    DropdownSection(
-                        id: "hist", title: String(localized: history.isEmpty ? "No History" : "History"), rows: history)
-                ]
             }
             for entry in space.archive.entries.sorted(by: { $0.archivedAt > $1.archivedAt }) where closed.count < 3 {
                 guard seenClosed.insert(entry.tab.id).inserted else { continue }
@@ -904,12 +874,10 @@ struct OrbitCommandPaletteOverlay: View {
     }
 
     private func historyRow(
-        id: String, title: String, host: String?, date: Date?, now: Date, favicon: Data?,
-        action: OrbitPaletteNavigationAction
+        id: String, title: String, host: String?, favicon: Data?, action: OrbitPaletteNavigationAction
     ) -> DropdownRow {
         DropdownRow(
-            id: id, title: title, subtitle: host, trailingText: showingHistory ? historyDateLabel(date, now: now) : nil,
-            symbol: "clock", faviconData: favicon, action: .navigation(action))
+            id: id, title: title, subtitle: host, symbol: "clock", faviconData: favicon, action: .navigation(action))
     }
 
     private func askSections(now: Date) -> [DropdownSection] {
@@ -1114,20 +1082,24 @@ private struct ToolbarFieldAnchor: NSViewRepresentable {
 private struct OrbitPaletteDropdownRow<Label: View>: View {
     let isSelected: Bool
     let colorScheme: ColorScheme
+    var height: CGFloat = 40
+    var inset: CGFloat = 6
+    var cornerRadius: CGFloat = 11
+    var selectedFill = Color.accentColor
     let onSelect: () -> Void
     @ViewBuilder let label: () -> Label
     @State private var isHovered = false
 
     var body: some View {
-        let shape = RoundedRectangle(cornerRadius: 11, style: .continuous)
+        let shape = RoundedRectangle(cornerRadius: cornerRadius, style: .continuous)
         Button(action: onSelect) {
-            label().padding(.horizontal, 6).frame(maxWidth: .infinity, alignment: .leading).frame(height: 40)
+            label().padding(.horizontal, inset).frame(maxWidth: .infinity, alignment: .leading).frame(height: height)
                 .contentShape(shape)
         }
         .buttonStyle(.plain)
         .background {
             if isSelected {
-                shape.fill(Color.accentColor)
+                shape.fill(selectedFill)
             } else if isHovered {
                 shape.fill(Color.primary.opacity(colorScheme == .dark ? 0.08 : 0.05))
             }

@@ -33,8 +33,11 @@ final class BrowserToolbarState {
     var layout = BrowserTabLayout.standard
     var showsSidebar = false
     var isEditing = false
+    /// Whether the window has an Ask sidebar to open, or a full Ask tab to move into one.
     var hasAsk = false
     var canShowAsk = false
+    /// Whether the full Ask tab shows and can move beside a page.
+    var canDockAsk = false
     var activeDrawerThreadID: UUID?
     var page: ClosedRange<CGFloat> = 0...BrowserMacWindowKind.browserContentSize.width {
         didSet { pageWidth = page.upperBound - page.lowerBound }
@@ -49,9 +52,7 @@ final class BrowserToolbarState {
             layoutDirection: NSApp.userInterfaceLayoutDirection == .rightToLeft ? .rightToLeft : .leftToRight)
     }
     var activityButton: OrbitAgentBeadsButton {
-        OrbitAgentBeadsButton(
-            ohm: ohm, controller: agentBeads, activeDrawerThreadID: activeDrawerThreadID,
-            currentSpaceID: model.browser.shownSpace?.id)
+        OrbitAgentBeadsButton(ohm: ohm, controller: agentBeads, currentSpaceID: model.browser.shownSpace?.id)
     }
     var locationWidths: ClosedRange<CGFloat> {
         let field = Self.fieldWidth(besidePageOf: pageWidth, besideSidebar: showsSidebar)
@@ -404,7 +405,8 @@ struct BrowserLocationButton: View {
             }
             return isPrivate ? String(localized: "Private Browsing") : String(localized: "Search or enter website name")
         }
-        if inSidebar, location.hasPrefix("data:") { return "data:" }
+        // Its address is the page itself, and its title is the page's own word for where it is.
+        if location.hasPrefix("data:") { return String(localized: "Local Page") }
         return BrowserAddressPresentation.publishedHost(page?.live.displayAddress, spelling: page?.live.address)
             ?? BrowserAddressPresentation(location).domain
     }

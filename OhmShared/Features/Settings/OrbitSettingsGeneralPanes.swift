@@ -67,7 +67,7 @@ struct OrbitGeneralSettingsPane: View {
                         .orbitSettingsGroup()
                     }
                     VStack(alignment: .leading, spacing: 2) {
-                        Toggle("AI Features", isOn: aiFeaturesBinding)
+                        Toggle("AI features", isOn: aiFeaturesBinding)
                         OrbitSettingsCaption(Text("Ask, agents, and memory"), underCheckbox: true)
                     }
                     .orbitSettingsGroup()
@@ -112,12 +112,12 @@ struct OrbitGeneralSettingsPane: View {
                     isDefaultBrowser = Self.checkMobileDefaultBrowser()
                 }
                 Section("Search") {
-                    engine("Search Engine", searchCatalog.defaultProvider, choose: searchCatalog.setDefault)
+                    engine("Search engine", searchCatalog.defaultProvider, choose: searchCatalog.setDefault)
                     engine(
                         "Private window search engine", searchCatalog.privateDefaultProvider,
                         choose: searchCatalog.setPrivateDefault)
                     Toggle(
-                        "Search Suggestions",
+                        "Search suggestions",
                         isOn: Binding(
                             get: { searchCatalog.suggestionsEnabled },
                             set: { searchCatalog.setSuggestionsEnabled($0) }))
@@ -125,7 +125,7 @@ struct OrbitGeneralSettingsPane: View {
                 Section {
                     Toggle(isOn: aiFeaturesBinding) {
                         VStack(alignment: .leading, spacing: 2) {
-                            Text("AI Features")
+                            Text("AI features")
                             Text("Ask, agents, and memory").font(.footnote).foregroundStyle(.secondary)
                         }
                     }

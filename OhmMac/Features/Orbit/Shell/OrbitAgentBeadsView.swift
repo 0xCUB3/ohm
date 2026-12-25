@@ -12,7 +12,6 @@ final class OrbitAgentBeadsController {
     // MARK: - Variables
 
     var isPresented = false
-    var lastAutoPoppedApprovalID: UUID?
     @ObservationIgnored var onOpenInDrawer: ((UUID) -> Void)?
     @ObservationIgnored var onOpenInTab: ((UUID) -> Void)?
 
@@ -39,13 +38,13 @@ final class OrbitAgentBeadsController {
 }
 
 /// Toolbar and sidebar button for Ask's live chats, present only while one works, waits, failed or
-/// finished unseen, as Safari's Downloads button is. Its symbol says which, most urgent first.
+/// finished unseen, as Safari's Downloads button is. Its symbol says which, most urgent first, and its popover opens
+/// only when the person presses it.
 struct OrbitAgentBeadsButton: View {
     // MARK: - Variables
 
     let ohm: OhmIntelligenceHost?
     let controller: OrbitAgentBeadsController
-    let activeDrawerThreadID: UUID?
     let currentSpaceID: UUID?
 
     private var ask: AskSessionStore? {
@@ -72,8 +71,6 @@ struct OrbitAgentBeadsButton: View {
 
     var body: some View {
         let summaries = statusSummaries
-        let pending = summaries.first { $0.pendingApprovalID != nil }
-            .flatMap { summary in summary.pendingApprovalID.map { (threadID: summary.id, approvalID: $0) } }
         Group {
             if !summaries.isEmpty || controller.isPresented {
                 let top = summaries.first?.lifecycleState ?? .unreadDone
@@ -95,14 +92,6 @@ struct OrbitAgentBeadsButton: View {
                 .accessibilityIdentifier("orbit-agent-beads")
                 .accessibilityLabel(label)
             }
-        }
-        // The toolbar has the button only while it shows, which an approval can be the reason for.
-        .onChange(of: pending?.approvalID, initial: true) { _, approvalID in
-            guard let approvalID, approvalID != controller.lastAutoPoppedApprovalID,
-                let threadID = pending?.threadID, activeDrawerThreadID != threadID
-            else { return }
-            controller.lastAutoPoppedApprovalID = approvalID
-            controller.isPresented = true
         }
     }
 

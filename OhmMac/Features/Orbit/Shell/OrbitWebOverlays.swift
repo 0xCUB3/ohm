@@ -196,57 +196,39 @@ struct OrbitPeekOverlayView: View {
                     .onTapGesture { dismissPeek() }
                     .accessibilityHidden(true)
 
-                HStack(alignment: .top, spacing: 10) {
-                    // Centered 72% × 78% floating Peek card (`floatCornerRadius`, continuous).
-                    ZStack {
-                        if let page = peekModel.page {
-                            OrbitLiveWebPane(
-                                page: page,
-                                isPageActive: true,
-                                focusRestorationGate: BrowserWebFocusRestorationGate(
-                                    browserChromeOwnsFocus: model.chromeOwnsFocus,
-                                    pageChromeOwnsFocus: page.isFindPresented || page.showsFailure
-                                ),
-                                report: model.chrome.showNotice
-                            )
-                        } else {
-                            Color(nsColor: .windowBackgroundColor)
-                                .overlay {
-                                    OrbitQuietProgressRing(size: 20)
-                                }
-                        }
-                    }
-                    .frame(width: cardWidth, height: cardHeight)
-                    .clipShape(peekCard)
-                    .overlay {
-                        peekCard
-                            .strokeBorder(Color(nsColor: .separatorColor).opacity(0.6), lineWidth: 0.5)
-                    }
-                    .background {
-                        peekCard.fill(Color(nsColor: .windowBackgroundColor))
-                            .shadow(color: .black.opacity(colorScheme == .dark ? 0.52 : 0.22), radius: 54, y: 20)
-                            .shadow(color: .black.opacity(colorScheme == .dark ? 0.40 : 0.14), radius: 16, y: 6)
-                    }
-
-                    // 3 floating circular glass buttons flanking outside top-right: ×, ⤢, ▯
-                    VStack(spacing: 8) {
-                        OrbitCircularGlassButton(
-                            systemImage: "xmark",
-                            accessibilityLabel: "Close Peek",
-                            action: dismissPeek
+                // Centered 72% × 78% floating Peek card (`floatCornerRadius`, continuous).
+                ZStack {
+                    if let page = peekModel.page {
+                        OrbitLiveWebPane(
+                            page: page,
+                            isPageActive: true,
+                            focusRestorationGate: BrowserWebFocusRestorationGate(
+                                browserChromeOwnsFocus: model.chromeOwnsFocus,
+                                pageChromeOwnsFocus: page.isFindPresented || page.showsFailure
+                            ),
+                            report: model.chrome.showNotice
                         )
-                        OrbitCircularGlassButton(
-                            systemImage: "arrow.up.left.and.arrow.down.right",
-                            accessibilityLabel: "Expand to Tab",
-                            action: expandToTab
-                        )
-                        OrbitCircularGlassButton(
-                            systemImage: "rectangle.split.2x1",
-                            accessibilityLabel: "Open in Split",
-                            action: openInSplit
-                        )
+                    } else {
+                        Color(nsColor: .windowBackgroundColor)
+                            .overlay {
+                                OrbitQuietProgressRing(size: 20)
+                            }
                     }
-                    .padding(.top, 2)
+                }
+                .frame(width: cardWidth, height: cardHeight)
+                .clipShape(peekCard)
+                .overlay {
+                    peekCard
+                        .strokeBorder(Color(nsColor: .separatorColor).opacity(0.6), lineWidth: 0.5)
+                }
+                .background {
+                    peekCard.fill(Color(nsColor: .windowBackgroundColor))
+                        .shadow(color: .black.opacity(colorScheme == .dark ? 0.52 : 0.22), radius: 54, y: 20)
+                        .shadow(color: .black.opacity(colorScheme == .dark ? 0.40 : 0.14), radius: 16, y: 6)
+                }
+                // Beside the card, so it stays in the middle of the page.
+                .overlay(alignment: .topTrailing) {
+                    peekButtons.padding(.top, 2).alignmentGuide(.trailing) { _ in -10 }
                 }
             }
             .frame(maxWidth: .infinity, maxHeight: .infinity)
@@ -263,6 +245,27 @@ struct OrbitPeekOverlayView: View {
         }
         .onDisappear {
             peekModel.releaseForDisappearance()
+        }
+    }
+
+    /// 3 floating circular glass buttons flanking the card's top trailing corner: ×, ⤢, ▯
+    private var peekButtons: some View {
+        VStack(spacing: 8) {
+            OrbitCircularGlassButton(
+                systemImage: "xmark",
+                accessibilityLabel: "Close Peek",
+                action: dismissPeek
+            )
+            OrbitCircularGlassButton(
+                systemImage: "arrow.up.left.and.arrow.down.right",
+                accessibilityLabel: "Expand to Tab",
+                action: expandToTab
+            )
+            OrbitCircularGlassButton(
+                systemImage: "rectangle.split.2x1",
+                accessibilityLabel: "Open in Split",
+                action: openInSplit
+            )
         }
     }
 

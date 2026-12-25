@@ -313,11 +313,7 @@ struct OrbitTopbarView: View {
                 .transition(.opacity)
             }
         }
-        .overlay(alignment: .leading) {
-            if pins.isEmpty {
-                OrbitTabTrailingDropZone(axis: .horizontal, placement: .pinned, space: space, model: model, length: 12)
-            }
-        }
+        .overlay(alignment: .leading) { if pins.isEmpty { OrbitFirstPinDropZone(space: space, model: model) } }
     }
 
     private func overflowMenu(
@@ -467,6 +463,19 @@ struct OrbitTopbarView: View {
     private func selectedTab(_ tab: TabStateModel, in space: SpaceModel) -> some View {
         ZStack { if let editor { editor } else { OrbitCompactAddressPill(tab: tab, space: space, model: model) } }
             .frame(height: 32).animation(nil, value: editor != nil)
+    }
+}
+
+/// Where a dragged tab becomes the first pin. It is there only during a drag, as the first tab's close button lies
+/// under it.
+private struct OrbitFirstPinDropZone: View {
+    let space: SpaceModel
+    let model: BrowserRootModel
+
+    var body: some View {
+        if OrbitTabDragTracker.shared.isDragging {
+            OrbitTabTrailingDropZone(axis: .horizontal, placement: .pinned, space: space, model: model, length: 12)
+        }
     }
 }
 

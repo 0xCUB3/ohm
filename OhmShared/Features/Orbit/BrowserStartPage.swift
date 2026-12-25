@@ -53,8 +53,12 @@ struct BrowserStartPage<Favorites: View>: View {
 
     private var closed: [ArchivedTabState] {
         guard showsClosed, !access.isLocked(space) else { return [] }
-        return space.archive.entries.filter { !$0.reason.isExplicitDeletion && $0.tab.surface.showsPage }
-            .sorted { $0.archivedAt > $1.archivedAt }
+        return space.archive.entries.filter(Self.canReopen).sorted { $0.archivedAt > $1.archivedAt }
+    }
+
+    /// Whether the Space has nothing yet to show here, rather than sections the person turned off.
+    private var isNew: Bool {
+        !access.isLocked(space) && space.shownPins.isEmpty && !space.archive.entries.contains(where: Self.canReopen)
     }
 
     private var chats: [BrowserAskThread] {
@@ -72,8 +76,10 @@ struct BrowserStartPage<Favorites: View>: View {
             let columns = min(3, max(1, Int(size.size.width / 320)))
             let tabs = closed
             let threads = chats
+            let devices = devices
             ScrollView {
                 VStack(alignment: .leading, spacing: 32) {
+                    if isNew, devices.isEmpty, threads.isEmpty { welcome.frame(maxWidth: .infinity) }
                     if showsFavorites && !space.shownPins.isEmpty { favorites().frame(maxWidth: .infinity) }
                     if let sync {
                         ForEach(devices, id: \.device.id) { deviceTabs($0, sync: sync, columns: columns) }
@@ -95,8 +101,7 @@ struct BrowserStartPage<Favorites: View>: View {
                                     } action: {
                                         guard
                                             space.archive.entries.contains(where: {
-                                                $0.tab.id == entry.tab.id && !$0.reason.isExplicitDeletion
-                                                    && $0.tab.surface.showsPage
+                                                $0.tab.id == entry.tab.id && Self.canReopen($0)
                                             })
                                         else { return }
                                         reopen(entry.tab.id)
@@ -133,10 +138,9 @@ struct BrowserStartPage<Favorites: View>: View {
                 .frame(maxWidth: columns == 1 ? 492 : 1096)
                 .padding(24)
                 #if os(macOS)
-                    .frame(maxWidth: .infinity, minHeight: size.size.height)
-                #else
-                    .frame(maxWidth: .infinity, alignment: .top)
+                    .padding(.top, Self.topRoom(in: size.size.height))
                 #endif
+                .frame(maxWidth: .infinity, alignment: .top)
             }
             #if os(macOS)
                 .background(Color(nsColor: .underPageBackgroundColor))
@@ -150,6 +154,20 @@ struct BrowserStartPage<Favorites: View>: View {
         .animation(OhmMotion.resolved(OhmMotion.chrome, reduceMotion: reduceMotion), value: sync?.state)
         .task(id: OhmAIFeatures.shared.isEnabled && showsChats) {
             if OhmAIFeatures.shared.isEnabled && showsChats && !access.isLocked(space) { _ = ohm?.activate() }
+        }
+    }
+
+    /// What to do first in a Space without pins or closed tabs.
+    private var welcome: some View {
+        ContentUnavailableView {
+            Label("Welcome to Ohm", systemImage: "globe")
+        } description: {
+            Text("Search or enter a website in the address field. Your pinned and recently closed tabs appear here.")
+        } actions: {
+            if OhmAIFeatures.shared.isEnabled, ohm != nil {
+                Button("Ask", systemImage: "sparkles", action: openAsk)
+                    .buttonStyle(.bordered).buttonBorderShape(.capsule)
+            }
         }
     }
 
@@ -191,7 +209,18 @@ struct BrowserStartPage<Favorites: View>: View {
         #endif
     }
 
+    // MARK: - Actions - Layout
+
+    #if os(macOS)
+        /// The room above the first section, which stays put as the others load.
+        private static func topRoom(in height: CGFloat) -> CGFloat { min(112, max(40, height * 0.12)) }
+    #endif
+
     // MARK: - Actions - Shortcuts
+
+    private static func canReopen(_ entry: ArchivedTabState) -> Bool {
+        !entry.reason.isExplicitDeletion && entry.tab.surface.showsPage
+    }
 
     /// The tabs `device` used last in this Space, and the rest once asked for.
     private func deviceTabs(_ device: DeviceTabs, sync: BrowserSync, columns: Int) -> some View {
@@ -230,14 +259,24 @@ struct BrowserStartPage<Favorites: View>: View {
     }
 
     private func row(@ViewBuilder content: () -> some View, action: @escaping () -> Void) -> some View {
-        Button(action: action) { content().modifier(BrowserStartPageCard()) }.buttonStyle(.plain)
+        Button(action: action, label: content).buttonStyle(BrowserStartPageCardStyle())
+    }
+}
+
+/// Lays a button on a start page's card, which darkens while it is pressed.
+private struct BrowserStartPageCardStyle: ButtonStyle {
+    func makeBody(configuration: Configuration) -> some View {
+        configuration.label.modifier(BrowserStartPageCard(isPressed: configuration.isPressed))
     }
 }
 
 /// What everything to click on a start page lies on.
 struct BrowserStartPageCard: ViewModifier {
     static let gridColumns = (1...3).map { Array(repeating: GridItem(.flexible()), count: $0) }
+    var isPressed = false
     @Environment(\.colorScheme) private var colorScheme
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @State private var isHovered = false
 
     func body(content: Content) -> some View {
         // Half a one-line row, so that one is a capsule and a taller one keeps its corners.
@@ -245,6 +284,7 @@ struct BrowserStartPageCard: ViewModifier {
         content
             .padding(.horizontal, 16)
             .frame(maxWidth: .infinity, minHeight: 40, alignment: .leading)
+            .background(.primary.opacity(isPressed ? 0.1 : isHovered ? 0.05 : 0), in: shape)
             #if os(macOS)
                 .background(
                     Color(nsColor: colorScheme == .dark ? .quaternaryLabelColor : .controlBackgroundColor),
@@ -253,5 +293,10 @@ struct BrowserStartPageCard: ViewModifier {
                 .background(Color(uiColor: .secondarySystemGroupedBackground), in: shape)
             #endif
             .contentShape(shape)
+            .onHover { hovering in
+                withAnimation(OhmMotion.resolved(OhmMotion.hoverFade, reduceMotion: reduceMotion)) {
+                    isHovered = hovering
+                }
+            }
     }
 }

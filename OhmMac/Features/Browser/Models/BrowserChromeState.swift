@@ -5,7 +5,6 @@ import SwiftUI
 enum BrowserCommandPaletteMode: Equatable, Sendable {
     case newTab
     case commandBar
-    case history
     case editLocation(String)
     case ask(attachingPage: Bool)
 }
