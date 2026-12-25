@@ -130,6 +130,9 @@ struct BrowserNavigationDecision: Equatable, Sendable {
     private static let multiPartCountrySecondLevelLabels: Set<Substring> = [
         "co", "com", "org", "net", "gov", "edu", "ac",
     ]
+    private static let redirectOnlyMultiTenantSuffixes: Set<String> = [
+        "tumblr.com", "squarespace.com",
+    ]
 
     private static func registrableDomain(of url: URL) -> String? {
         guard
@@ -144,6 +147,11 @@ struct BrowserNavigationDecision: Equatable, Sendable {
             || (labels.count >= 4 && labels[labels.count - 3] == "blogspot")
         {
             return host
+        }
+        if labels.count >= 3,
+            redirectOnlyMultiTenantSuffixes.contains(labels.suffix(2).joined(separator: "."))
+        {
+            return labels.suffix(3).joined(separator: ".")
         }
         let etld = PublicSuffix.etldPlusOne(for: host)
         if labels.count >= 3,
