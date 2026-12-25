@@ -410,7 +410,15 @@ actor OhmMacComputer {
         -> ComputerHand<OhmMacComputerScreen>
     {
         try Self.requireAccessibility()
-        return hand(for: try resolve(arguments, changes: changes))
+        let hand = hand(for: try resolve(arguments, changes: changes))
+        let targetWindow = try window(arguments, of: hand.screen.app) ?? hand.screen.workingWindow
+        attend(to: targetWindow)
+        return hand
+    }
+
+    private func attend(to window: OhmMacComputerWindow?) {
+        guard let window else { return }
+        DispatchQueue.main.async { OhmUsedApps.shared.attend(to: window) }
     }
 
     private func acting(_ arguments: Arguments) throws -> ComputerHand<OhmMacComputerScreen> {
@@ -421,8 +429,6 @@ actor OhmMacComputer {
 
     private func readTree(_ arguments: Arguments) throws -> String {
         let hand = try accessibleHand(arguments)
-        let working = hand.screen.workingWindow
-        DispatchQueue.main.async { OhmUsedApps.shared.attend(to: working) }
         return try Self.json(
             hand.read(
                 window: try window(arguments, of: hand.screen.app).map { try element(of: $0, in: hand) },
@@ -592,6 +598,7 @@ actor OhmMacComputer {
         guard let window = try window(arguments, of: app) ?? OhmMacComputerScreen(app).workingWindow else {
             throw BrowserBridgeError.scriptError("\(app.localizedName ?? "The app") shows no window to capture.")
         }
+        attend(to: window)
         if AXIsProcessTrusted() { hand(for: app).refresh() }
         let sides = arguments["region"]?.arrayValue?.compactMap(\.doubleValue)
         let region = sides.map { CGRect(x: $0[0], y: $0[1], width: $0[2], height: $0[3]) }?.intersection(window.bounds)

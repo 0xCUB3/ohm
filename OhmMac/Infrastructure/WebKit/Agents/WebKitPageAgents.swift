@@ -45,12 +45,12 @@ final class WebKitPageAgents {
     private static let removeUserScriptSelector = NSSelectorFromString("_removeUserScript:")
     private static let framesSelector = NSSelectorFromString("_frames:")
     private static let maxPerKeystrokeTypeLength = 32
-    private static let clickApproachSteps = 2
-    private static let clickApproachStepDelay: Duration = .milliseconds(3)
-    private static let clickHoldDelay: Duration = .milliseconds(10)
-    private static let multiClickGapDelay: Duration = .milliseconds(12)
-    private static let keyHoldDelay: Duration = .milliseconds(3)
-    private static let typeKeystrokeGapDelay: Duration = .milliseconds(1)
+    private static func clickApproachSteps() -> Int { Int.random(in: 2...4) }
+    private static func clickApproachStepDelay() -> Duration { .milliseconds(Int.random(in: 6...14)) }
+    private static func clickHoldDelay() -> Duration { .milliseconds(Int.random(in: 35...75)) }
+    private static func multiClickGapDelay() -> Duration { .milliseconds(Int.random(in: 50...95)) }
+    private static func keyHoldDelay() -> Duration { .milliseconds(Int.random(in: 14...32)) }
+    private static func typeKeystrokeGapDelay() -> Duration { .milliseconds(Int.random(in: 12...38)) }
 
     private static let namedKeys: [String: VirtualKey] = {
         func fnKey(_ code: Int, _ scalar: Int, modifiers: NSEvent.ModifierFlags = .function) -> VirtualKey {
@@ -128,6 +128,12 @@ final class WebKitPageAgents {
     private var stages: [UUID: WebKitAgentStage] = [:]
     private var acting: [UUID: Int] = [:]
     private var lastPointerPoints: [UUID: PagePoint] = [:]
+    private var nextEventNumber = 1
+
+    private func takeEventNumber() -> Int {
+        defer { nextEventNumber += 1 }
+        return nextEventNumber
+    }
 
     // MARK: - Initializers
 
@@ -200,9 +206,9 @@ final class WebKitPageAgents {
                 units: .pixel, wheelCount: 2,
                 wheel1: Int32(clampedDY.rounded()), wheel2: Int32(clampedDX.rounded()), wheel3: 0)
         else { return nil }
-        // Flip against primary screen height so AppKit recovers `windowPoint` on any display.
+        let screenPoint = window.convertPoint(toScreen: windowPoint)
         let mainScreenHeight = NSScreen.screens.first?.frame.height ?? CGDisplayBounds(CGMainDisplayID()).height
-        cgEvent.location = CGPoint(x: windowPoint.x, y: mainScreenHeight - windowPoint.y)
+        cgEvent.location = CGPoint(x: screenPoint.x, y: mainScreenHeight - screenPoint.y)
         cgEvent.setIntegerValueField(.scrollWheelEventIsContinuous, value: 1)
         cgEvent.setIntegerValueField(.scrollWheelEventPointDeltaAxis1, value: Int64(clampedDY.rounded()))
         cgEvent.setIntegerValueField(.scrollWheelEventPointDeltaAxis2, value: Int64(clampedDX.rounded()))
@@ -335,13 +341,24 @@ final class WebKitPageAgents {
         ) { await $0.performNativePress(request) }
     }
 
+    private func ensureStagedWindow(for page: WebKitEnginePage) -> NSWindow? {
+        stages[page.id]?.ensureStaged()
+        if let window = page.webView.window { return window }
+        let size = page.webView.bounds.size
+        let stageSize =
+            size.width >= 320 && size.height >= 240 ? size : CGSize(width: 1280, height: 800)
+        let stage = WebKitAgentStage(for: page.webView, size: stageSize)
+        stages[page.id] = stage
+        stage.ensureStaged()
+        return page.webView.window
+    }
+
     private func deliverSync(
         _ pageID: UUID, _ inputID: UUID, fallback: [String: Any],
         action: (WebKitEnginePage, NSWindow) -> Bool
     ) -> Bool {
         guard let page = pages.page(pageID) else { return false }
-        stages[pageID]?.ensureStaged()
-        guard let window = page.webView.window else { return synthesize(pageID, inputID, fallback) }
+        guard let window = ensureStagedWindow(for: page) else { return synthesize(pageID, inputID, fallback) }
         beginActing(in: pageID)
         defer { endActing(in: pageID) }
         let delivered = action(page, window)
@@ -354,8 +371,7 @@ final class WebKitPageAgents {
         action: @escaping @MainActor (WebKitPageAgents) async -> Bool
     ) -> Bool {
         guard let page = pages.page(pageID) else { return false }
-        stages[pageID]?.ensureStaged()
-        guard page.webView.window != nil else { return synthesize(pageID, inputID, fallback) }
+        guard ensureStagedWindow(for: page) != nil else { return synthesize(pageID, inputID, fallback) }
         beginActing(in: pageID)
         Task { @MainActor [weak self] in
             defer { self?.endActing(in: pageID) }
@@ -371,6 +387,12 @@ final class WebKitPageAgents {
         present(.pageInputDelivered(result))
     }
 
+    static func shouldRestoreResponder(_ responder: NSResponder?, for webView: NSView, in window: NSWindow) -> Bool {
+        guard window.isVisible, let responder, responder !== webView else { return false }
+        guard let view = responder as? NSView else { return responder === window }
+        return view.window === window && !view.isDescendant(of: webView)
+    }
+
     private func performNativeClick(_ request: ClickPage) async -> Bool {
         guard let page = pages.page(request.pageID), let initialWindow = page.webView.window else { return false }
         let webView = page.webView
@@ -380,18 +402,29 @@ final class WebKitPageAgents {
             ?? PagePoint(
                 x: max(0, min(bounds.width, request.point.x - 12)),
                 y: max(0, min(bounds.height, request.point.y - 8)))
-        for step in 1...Self.clickApproachSteps {
+        let approachSteps = Self.clickApproachSteps()
+        for step in 1...approachSteps {
             guard let window = webView.window else { return false }
-            let fraction = Double(step) / Double(Self.clickApproachSteps)
+            let fraction = Double(step) / Double(approachSteps)
             let point = PagePoint(
                 x: start.x + (request.point.x - start.x) * fraction,
                 y: start.y + (request.point.y - start.y) * fraction)
             _ = dispatchMouseMove(to: point, in: webView, window: window)
-            if step < Self.clickApproachSteps { try? await Task.sleep(for: Self.clickApproachStepDelay) }
+            if step < approachSteps { try? await Task.sleep(for: Self.clickApproachStepDelay()) }
         }
         lastPointerPoints[request.pageID] = request.point
         guard let window = webView.window ?? (initialWindow.isVisible ? initialWindow : nil) else { return false }
+        let previousResponder = window.firstResponder
+        let restoresResponder = Self.shouldRestoreResponder(previousResponder, for: webView, in: window)
         if window.firstResponder !== webView { window.makeFirstResponder(webView) }
+        defer {
+            if restoresResponder, let previousResponder,
+                window.firstResponder === webView
+                    || ((window.firstResponder as? NSView)?.isDescendant(of: webView) ?? false)
+            {
+                window.makeFirstResponder(previousResponder)
+            }
+        }
         let windowPoint = webView.convert(Self.viewPoint(fromCSS: request.point, in: webView), to: nil)
         let modifiers = Self.nsModifiers(from: request.modifiers)
         let (downType, upType): (NSEvent.EventType, NSEvent.EventType) =
@@ -402,20 +435,21 @@ final class WebKitPageAgents {
             }
         let count = max(1, request.count)
         for click in 1...count {
+            let eventNumber = takeEventNumber()
             guard let activeWindow = webView.window,
                 let down = Self.mouseEvent(
                     type: downType, location: windowPoint, in: activeWindow, modifierFlags: modifiers,
-                    clickCount: click, pressure: 1)
+                    clickCount: click, pressure: 1, eventNumber: eventNumber)
             else { return false }
             Self.deliverMouse(down, to: webView, button: request.button)
-            try? await Task.sleep(for: Self.clickHoldDelay)
+            try? await Task.sleep(for: Self.clickHoldDelay())
             guard let upWindow = webView.window,
                 let up = Self.mouseEvent(
                     type: upType, location: windowPoint, in: upWindow, modifierFlags: modifiers,
-                    clickCount: click, pressure: 0)
+                    clickCount: click, pressure: 0, eventNumber: eventNumber)
             else { return false }
             Self.deliverMouse(up, to: webView, button: request.button)
-            if click < count { try? await Task.sleep(for: Self.multiClickGapDelay) }
+            if click < count { try? await Task.sleep(for: Self.multiClickGapDelay()) }
         }
         return true
     }
@@ -432,7 +466,7 @@ final class WebKitPageAgents {
                 guard let activeWindow = webView.window, let key = Self.characterKeys[character],
                     await dispatchVirtualKey(key, modifiers: key.extraModifiers, in: webView, window: activeWindow)
                 else { return false }
-                if index + 1 < request.text.count { try? await Task.sleep(for: Self.typeKeystrokeGapDelay) }
+                if index + 1 < request.text.count { try? await Task.sleep(for: Self.typeKeystrokeGapDelay()) }
             }
             return true
         }
@@ -461,7 +495,7 @@ final class WebKitPageAgents {
         if !modifiers.contains(.command) || !webView.performKeyEquivalent(with: down) {
             webView.keyDown(with: down)
         }
-        try? await Task.sleep(for: Self.keyHoldDelay)
+        try? await Task.sleep(for: Self.keyHoldDelay())
         guard let upWindow = webView.window else { return false }
         if let up = Self.keyEvent(
             type: .keyUp, in: upWindow, keyCode: key.keyCode, characters: key.characters,
@@ -474,7 +508,10 @@ final class WebKitPageAgents {
 
     private func dispatchMouseMove(to point: PagePoint, in webView: WKWebView, window: NSWindow) -> Bool {
         let windowPoint = webView.convert(Self.viewPoint(fromCSS: point, in: webView), to: nil)
-        guard let event = Self.mouseEvent(type: .mouseMoved, location: windowPoint, in: window) else { return false }
+        guard
+            let event = Self.mouseEvent(
+                type: .mouseMoved, location: windowPoint, in: window, eventNumber: takeEventNumber())
+        else { return false }
         webView.mouseMoved(with: event)
         return true
     }

@@ -102,9 +102,15 @@ final class OhmTakeoverInput {
     func submitCode(_ code: String, into page: BrowserPage) async -> Bool {
         let trimmed = code.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !trimmed.isEmpty, trimmed.count <= 32 else { return false }
-        let evaluated = try? await page.credentialMainFrameEvaluator?(Self.submitCodeScript, ["codeValue": trimmed])
-        let entered = (evaluated as? Bool) == true
-        if !entered, await page.enginePage.deliver(.type(trimmed), timeout: Self.inputTimeout) == nil { return false }
+        var entered = false
+        if await isTextInputFocused(on: .browserPage(page)) {
+            entered = await page.enginePage.deliver(.type(trimmed), timeout: Self.inputTimeout)?.delivered == true
+        }
+        if !entered {
+            let evaluated = try? await page.credentialMainFrameEvaluator?(Self.submitCodeScript, ["codeValue": trimmed])
+            entered = (evaluated as? Bool) == true
+        }
+        guard entered else { return false }
         _ = await page.enginePage.deliver(.press(BrowserAgentKey.enter.pageKey), timeout: Self.inputTimeout)
         return true
     }
@@ -282,7 +288,8 @@ final class OhmTakeoverInput {
             lastPointerPoint = local
             guard !heldMouseButtons.isEmpty else { return }
             let type: NSEvent.EventType = heldMouseButtons.contains(1) ? .rightMouseDragged : .leftMouseDragged
-            postAppMouse(type, at: local, window: window, modifiers: mods, pressure: 1)
+            postAppMouse(
+                type, at: local, window: window, windowHeight: bounds.height, modifiers: mods, pressure: 1)
 
         case .pointerDown:
             guard let local = Self.clampedPoint(u: event.u, v: event.v, size: bounds.size) else { return }
@@ -291,7 +298,7 @@ final class OhmTakeoverInput {
             lastPointerPoint = local
             postAppMouse(
                 button == 1 ? .rightMouseDown : .leftMouseDown, at: local, window: window,
-                modifiers: mods, clickCount: max(1, event.clickCount ?? 1), pressure: 1)
+                windowHeight: bounds.height, modifiers: mods, clickCount: max(1, event.clickCount ?? 1), pressure: 1)
 
         case .pointerUp:
             let button = event.button ?? 0
@@ -300,7 +307,7 @@ final class OhmTakeoverInput {
             lastPointerPoint = local
             postAppMouse(
                 button == 1 ? .rightMouseUp : .leftMouseUp, at: local, window: window,
-                modifiers: mods, clickCount: max(1, event.clickCount ?? 1))
+                windowHeight: bounds.height, modifiers: mods, clickCount: max(1, event.clickCount ?? 1))
 
         case .scroll:
             guard let (dx, dy) = Self.clampedScroll(event) else { return }
@@ -336,9 +343,10 @@ final class OhmTakeoverInput {
 
     private func postAppMouse(
         _ type: NSEvent.EventType, at local: CGPoint, window: OhmMacComputerWindow,
-        modifiers: NSEvent.ModifierFlags = [], clickCount: Int = 1, pressure: Float = 0
+        windowHeight: CGFloat? = nil, modifiers: NSEvent.ModifierFlags = [], clickCount: Int = 1, pressure: Float = 0
     ) {
-        let location = CGPoint(x: local.x, y: CGDisplayBounds(CGMainDisplayID()).height - local.y)
+        let location = OhmMacComputerScreen.windowLocalLocation(
+            for: local, windowHeight: windowHeight ?? window.bounds.height)
         NSEvent.mouseEvent(
             with: type, location: location, modifierFlags: modifiers,
             timestamp: ProcessInfo.processInfo.systemUptime, windowNumber: Int(window.id),

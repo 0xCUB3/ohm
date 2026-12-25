@@ -3,6 +3,7 @@ import CoreMedia
 import CoreVideo
 import CryptoKit
 import Foundation
+import OSLog
 import OhmAgentRuntime
 import OhmDeviceLink
 @preconcurrency import ScreenCaptureKit
@@ -231,8 +232,27 @@ final class OhmTakeoverCapture {
         case appWindow(OhmUsedApp, OhmMacComputerWindow)
     }
 
+    private final class StreamDelegate: NSObject, SCStreamDelegate, SCStreamOutput {
+        private let onStop: @Sendable (Bool) -> Void
+
+        init(onStop: @escaping @Sendable (Bool) -> Void) { self.onStop = onStop }
+
+        func stream(_ stream: SCStream, didStopWithError error: any Error) {
+            let isPersons = (error as? SCStreamError)?.code == .userStopped
+            if !isPersons {
+                OhmTakeoverCapture.logger.error("Takeover keep-alive stream stopped: \(error.localizedDescription)")
+            }
+            onStop(isPersons)
+        }
+
+        func stream(
+            _ stream: SCStream, didOutputSampleBuffer sampleBuffer: CMSampleBuffer, of type: SCStreamOutputType
+        ) {}
+    }
+
     // MARK: - Static Variables
 
+    private nonisolated static let logger = Logger(subsystem: "app.ohm.browser", category: "TakeoverCapture")
     private static let activeInterval: Duration = .milliseconds(160)
     private static let idleInterval: Duration = .milliseconds(650)
     private static let fallbackViewport = CGSize(width: 1280, height: 800)
@@ -241,10 +261,14 @@ final class OhmTakeoverCapture {
 
     private let source: Source
     private let encoder = OhmTakeoverEncoder()
+    private let sampleQueue = DispatchQueue(label: "app.ohm.takeover-capture.stream", qos: .utility)
     private var maxWidth: CGFloat
     private var prefersH264: Bool
     private var didHoldRendering = false
     private var windowPictures: OhmWindowPictures?
+    private var keepAliveStream: SCStream?
+    private var streamDelegate: StreamDelegate?
+    private var streamTask: Task<Void, Never>?
     private var captureTask: Task<Void, Never>?
     private var sleepTask: Task<Void, Never>?
     private var lastFrameDigest: Data?
@@ -269,10 +293,41 @@ final class OhmTakeoverCapture {
                 page.viewportSize.width >= 320 && page.viewportSize.height >= 240
                 ? page.viewportSize : Self.fallbackViewport
             if Self.shouldHold(page) { didHoldRendering = page.enginePage.holdRendering(true, size: size) }
-        case .appWindow(let usedApp, _):
-            usedApp.setRemoteStreamActive(true)
+        case .appWindow(let usedApp, let window):
+            startKeepAliveStream(for: window, usedApp: usedApp)
         }
         captureTask = Task { [weak self] in await self?.runLoop(onFrame: onFrame) }
+    }
+
+    private func startKeepAliveStream(for window: OhmMacComputerWindow, usedApp: OhmUsedApp) {
+        guard CGPreflightScreenCaptureAccess() else { return }
+        streamTask = Task { [weak self] in
+            guard let self else { return }
+            do {
+                let filter = try await OhmWindowPictures.filter(of: window)
+                guard !Task.isCancelled, !self.isStopped else { return }
+                let configuration = SCStreamConfiguration()
+                (configuration.width, configuration.height) = (16, 16)
+                configuration.minimumFrameInterval = CMTime(value: 1, timescale: 1)
+                configuration.showsCursor = false
+                let delegate = StreamDelegate { [weak self] isPersons in
+                    Task { @MainActor in self?.stop(stoppedByUser: isPersons) }
+                }
+                let stream = SCStream(filter: filter, configuration: configuration, delegate: delegate)
+                try stream.addStreamOutput(delegate, type: .screen, sampleHandlerQueue: self.sampleQueue)
+                try await stream.startCapture()
+                guard !Task.isCancelled, !self.isStopped else {
+                    try? await stream.stopCapture()
+                    return
+                }
+                self.streamDelegate = delegate
+                self.keepAliveStream = stream
+                usedApp.setRemoteStreamActive(true)
+            } catch {
+                Self.logger.error(
+                    "Failed to start takeover keep-alive stream for window \(window.id): \(error.localizedDescription)")
+            }
+        }
     }
 
     func updateViewport(width: CGFloat) {
@@ -290,14 +345,30 @@ final class OhmTakeoverCapture {
         nudge()
     }
 
-    func stop() {
+    func stop() { stop(stoppedByUser: false) }
+
+    private func stop(stoppedByUser: Bool) {
         guard !isStopped else { return }
         isStopped = true
+        streamTask?.cancel()
+        streamTask = nil
         sleepTask?.cancel()
         sleepTask = nil
         captureTask?.cancel()
         captureTask = nil
         encoder.invalidate()
+        let activeStream = keepAliveStream
+        keepAliveStream = nil
+        streamDelegate = nil
+        if let activeStream {
+            Task {
+                do {
+                    try await activeStream.stopCapture()
+                } catch {
+                    Self.logger.error("Failed to stop takeover keep-alive stream: \(error.localizedDescription)")
+                }
+            }
+        }
         switch source {
         case .browserPage(let page):
             if didHoldRendering {
@@ -305,7 +376,11 @@ final class OhmTakeoverCapture {
                 didHoldRendering = false
             }
         case .appWindow(let usedApp, _):
-            usedApp.setRemoteStreamActive(false)
+            if stoppedByUser {
+                OhmUsedApps.shared.remove(usedApp)
+            } else {
+                usedApp.setRemoteStreamActive(false)
+            }
         }
         windowPictures = nil
     }

@@ -18,6 +18,12 @@ struct OhmMacComputerScreen: ComputerScreen {
         var app: NSRunningApplication?
         var windows = 0
         var pointed: ContinuousClock.Instant?
+        var eventNumber = 1
+
+        func takeEventNumber() -> Int {
+            defer { eventNumber += 1 }
+            return eventNumber
+        }
     }
 
     // MARK: - Static Variables
@@ -233,15 +239,50 @@ struct OhmMacComputerScreen: ComputerScreen {
             element.native,
             direction == .left || direction == .right ? kAXHorizontalScrollBarAttribute : kAXVerticalScrollBarAttribute)
         let before = bar.flatMap { Self.double($0.native, kAXValueAttribute) }
+        func moved() -> Bool { bar.flatMap { Self.double($0.native, kAXValueAttribute) } != before }
         if let action = Self.pageActions[direction] {
-            guard AXUIElementPerformAction(element.native, action as CFString) == .success else { return false }
-        } else {
-            guard let bar, Self.set(bar.native, kAXValueAttribute, (direction == .top ? 0 : 1) as NSNumber) else {
-                return false
+            if AXUIElementPerformAction(element.native, action as CFString) == .success {
+                if before == nil || wait(attempts: 15, until: moved) { return true }
+            }
+            guard postScroll(direction, on: element) else { return false }
+            return before == nil || wait(attempts: 15, until: moved)
+        }
+        guard let bar, Self.set(bar.native, kAXValueAttribute, (direction == .top ? 0 : 1) as NSNumber) else {
+            return false
+        }
+        return before == nil || wait(attempts: 15, until: moved)
+    }
+
+    private func postScroll(_ direction: ComputerDirection, on element: Element) -> Bool {
+        let frame = Self.frame(element.native)
+        let vertical = Int32(min(max(((frame?.height ?? 300) * 0.8).rounded(), 120), 600))
+        let horizontal = Int32(min(max(((frame?.width ?? 300) * 0.8).rounded(), 120), 600))
+        let delta: (dx: Int32, dy: Int32) =
+            switch direction {
+            case .up: (0, vertical)
+            case .down: (0, -vertical)
+            case .left: (horizontal, 0)
+            case .right: (-horizontal, 0)
+            case .top, .bottom: (0, 0)
+            }
+        guard delta.dx != 0 || delta.dy != 0,
+            let event = CGEvent(
+                scrollWheelEvent2Source: CGEventSource(stateID: .privateState), units: .pixel, wheelCount: 2,
+                wheel1: delta.dy, wheel2: delta.dx, wheel3: 0)
+        else { return false }
+        if let frame {
+            event.location = CGPoint(x: frame.midX, y: frame.midY)
+            if let window = Self.window(of: element).flatMap(listed) {
+                event.setIntegerValueField(.mouseEventWindowUnderMousePointer, value: Int64(window.id))
+                event.setIntegerValueField(
+                    .mouseEventWindowUnderMousePointerThatCanHandleThisEvent, value: Int64(window.id))
             }
         }
-        func moved() -> Bool { bar.flatMap { Self.double($0.native, kAXValueAttribute) } != before }
-        return before == nil || wait(attempts: 15, until: moved)
+        event.setIntegerValueField(.scrollWheelEventIsContinuous, value: 1)
+        event.setIntegerValueField(.scrollWheelEventPointDeltaAxis1, value: Int64(delta.dy))
+        event.setIntegerValueField(.scrollWheelEventPointDeltaAxis2, value: Int64(delta.dx))
+        event.postToPid(app.processIdentifier)
+        return true
     }
 
     func set(_ element: Element, to value: String) -> Bool {
@@ -426,8 +467,17 @@ struct OhmMacComputerScreen: ComputerScreen {
         return true
     }
 
+    static func windowLocalLocation(for topLeft: CGPoint, windowHeight: CGFloat) -> CGPoint {
+        CGPoint(x: topLeft.x, y: windowHeight - topLeft.y)
+    }
+
+    static func shouldRestoreCursor(lastPosted: CGPoint?, current: CGPoint?, userInterrupted: Bool) -> Bool {
+        guard !userInterrupted, let lastPosted, let current else { return false }
+        return hypot(current.x - lastPosted.x, current.y - lastPosted.y) <= 8
+    }
+
     private func post(_ click: ComputerClick, at place: CGPoint, in window: OhmMacComputerWindow) {
-        let location = CGPoint(x: place.x, y: CGDisplayBounds(CGMainDisplayID()).height - place.y)
+        let location = Self.windowLocalLocation(for: place, windowHeight: window.bounds.height)
         let types: [NSEvent.EventType] =
             click.isRight ? [.rightMouseDown, .rightMouseUp] : [.leftMouseDown, .leftMouseUp]
         for count in 1...click.count {
@@ -435,10 +485,46 @@ struct OhmMacComputerScreen: ComputerScreen {
                 NSEvent.mouseEvent(
                     with: type, location: location, modifierFlags: .init(rawValue: UInt(click.flags)),
                     timestamp: ProcessInfo.processInfo.systemUptime, windowNumber: Int(window.id), context: nil,
-                    eventNumber: 0, clickCount: count, pressure: 1)?.cgEvent?.postToPid(app.processIdentifier)
+                    eventNumber: earlier.takeEventNumber(), clickCount: count,
+                    pressure: type == .leftMouseDown
+                        || type == .rightMouseDown ? 1 : 0)?.cgEvent?.postToPid(app.processIdentifier)
                 pause(0.02)
             }
         }
+    }
+
+    private func postDrag(from start: CGPoint, to end: CGPoint, flags: UInt64) throws -> Bool {
+        let windows = OhmMacComputerWindow.onScreen().filter { $0.pid == app.processIdentifier } + [workingWindow]
+        guard
+            let window = windows.compactMap(\.self).first(where: {
+                $0.bounds.contains(start) && $0.bounds.contains(end)
+            })
+        else { return false }
+        let modifiers = NSEvent.ModifierFlags(rawValue: UInt(flags))
+        func makeEvent(_ type: NSEvent.EventType, at screenPoint: CGPoint, pressure: Float) -> CGEvent? {
+            let local = Self.windowLocalLocation(
+                for: CGPoint(x: screenPoint.x - window.bounds.minX, y: screenPoint.y - window.bounds.minY),
+                windowHeight: window.bounds.height)
+            return NSEvent.mouseEvent(
+                with: type, location: local, modifierFlags: modifiers,
+                timestamp: ProcessInfo.processInfo.systemUptime, windowNumber: Int(window.id), context: nil,
+                eventNumber: earlier.takeEventNumber(), clickCount: 1, pressure: pressure)?.cgEvent
+        }
+        guard let down = makeEvent(.leftMouseDown, at: start, pressure: 1),
+            let up = makeEvent(.leftMouseUp, at: end, pressure: 0)
+        else { return false }
+        down.postToPid(app.processIdentifier)
+        pause(0.05)
+        for step in 1...16 {
+            try Task.checkCancellation()
+            let p = CGFloat(step) / 16
+            let point = CGPoint(x: start.x + (end.x - start.x) * p, y: start.y + (end.y - start.y) * p)
+            makeEvent(.leftMouseDragged, at: point, pressure: 1)?.postToPid(app.processIdentifier)
+            pause(0.015)
+        }
+        pause(0.05)
+        up.postToPid(app.processIdentifier)
+        return true
     }
 
     // MARK: - Actions - Coming Forward
@@ -508,24 +594,26 @@ struct OhmMacComputerScreen: ComputerScreen {
         try checkReach(point)
         let types: [CGEventType] = click.isRight ? [.rightMouseDown, .rightMouseUp] : [.leftMouseDown, .leftMouseUp]
         try withPointer(at: point, flags: click.flags) { post in
-            for count in 1...click.count { for type in types { post(type, point, count) } }
+            for count in 1...click.count { for type in types { try post(type, point, count) } }
         }
     }
 
     func drag(from start: CGPoint, to end: CGPoint, flags: UInt64) throws {
+        try Task.checkCancellation()
+        if try postDrag(from: start, to: end, flags: flags) { return }
         try checkReach(start)
         try checkReach(end)
         try withPointer(at: start, flags: flags) { post in
-            post(.leftMouseDown, start, 1)
+            try post(.leftMouseDown, start, 1)
             pause(0.1)
             for step in 1...20 {
                 let p = CGFloat(step) / 20
-                post(
-                    .leftMouseDragged, CGPoint(x: start.x + (end.x - start.x) * p, y: start.y + (end.y - start.y) * p),
-                    1)
+                try post(
+                    .leftMouseDragged,
+                    CGPoint(x: start.x + (end.x - start.x) * p, y: start.y + (end.y - start.y) * p), 1)
             }
             pause(0.15)
-            post(.leftMouseUp, end, 1)
+            try post(.leftMouseUp, end, 1)
         }
     }
 
@@ -540,23 +628,61 @@ struct OhmMacComputerScreen: ComputerScreen {
     }
 
     private func withPointer(
-        at start: CGPoint, flags: UInt64, work: (_ post: (CGEventType, CGPoint, Int) -> Void) -> Void
+        at start: CGPoint, flags: UInt64, work: (_ post: (CGEventType, CGPoint, Int) throws -> Void) throws -> Void
     ) throws {
         let source = CGEventSource(stateID: .privateState)
         let pointer = CGEvent(source: nil)?.location
-        func post(_ type: CGEventType, _ place: CGPoint, _ count: Int) {
+        var lastPosted: CGPoint?
+        var lastPostedAt: ContinuousClock.Instant?
+        var heldButton: (type: CGEventType, button: CGMouseButton, place: CGPoint)?
+        var userInterrupted = false
+        defer {
+            if let heldButton {
+                CGEvent(
+                    mouseEventSource: source, mouseType: heldButton.type, mouseCursorPosition: heldButton.place,
+                    mouseButton: heldButton.button)?.post(tap: .cghidEventTap)
+            }
+            let current = CGEvent(source: nil)?.location
+            if let pointer,
+                Self.shouldRestoreCursor(
+                    lastPosted: lastPosted, current: current, userInterrupted: userInterrupted)
+            {
+                CGWarpMouseCursorPosition(pointer)
+            }
+        }
+        func post(_ type: CGEventType, _ place: CGPoint, _ count: Int) throws {
+            if let previous = lastPosted, let postedAt = lastPostedAt {
+                let elapsed = (ContinuousClock.now - postedAt) / .seconds(1)
+                let quiet = CGEventSource.secondsSinceLastEventType(.hidSystemState, eventType: .mouseMoved)
+                let current = CGEvent(source: nil)?.location
+                let distance = current.map { hypot($0.x - previous.x, $0.y - previous.y) } ?? 0
+                let hidMoved = elapsed > 0.015 && quiet < elapsed - 0.008
+                if distance > 8 || (hidMoved && distance > 2) {
+                    userInterrupted = true
+                    throw BrowserBridgeError.scriptError("The user moved the mouse, so the pointer action stopped.")
+                }
+            }
             let isRight = type == .rightMouseDown || type == .rightMouseUp
+            let button: CGMouseButton = isRight ? .right : .left
             let event = CGEvent(
-                mouseEventSource: source, mouseType: type, mouseCursorPosition: place,
-                mouseButton: isRight ? .right : .left)
+                mouseEventSource: source, mouseType: type, mouseCursorPosition: place, mouseButton: button)
             event?.flags = CGEventFlags(rawValue: flags)
             if type != .mouseMoved { event?.setIntegerValueField(.mouseEventClickState, value: Int64(count)) }
             event?.post(tap: .cghidEventTap)
+            lastPosted = place
+            lastPostedAt = .now
+            switch type {
+            case .leftMouseDown: heldButton = (.leftMouseUp, .left, place)
+            case .rightMouseDown: heldButton = (.rightMouseUp, .right, place)
+            case .leftMouseDragged, .rightMouseDragged:
+                if let current = heldButton { heldButton = (current.type, current.button, place) }
+            case .leftMouseUp, .rightMouseUp: heldButton = nil
+            default: break
+            }
             pause(0.02)
         }
-        post(.mouseMoved, start, 0)
-        work(post)
-        if let pointer { CGWarpMouseCursorPosition(pointer) }
+        try post(.mouseMoved, start, 0)
+        try work(post)
     }
 
     func show(_ gesture: ComputerGesture, at frame: CGRect) {

@@ -10,6 +10,8 @@ final class OhmPersonActivity {
 
     private struct Use {
         weak var view: NSView?
+        weak var window: NSWindow?
+        var isAskPane: Bool
         var at: ContinuousClock.Instant
     }
 
@@ -42,9 +44,14 @@ final class OhmPersonActivity {
         uses.removeAll()
     }
 
-    /// When the person last used `page`, or nil when they haven't since listening began.
+    /// When the person last used `page` (or typed in the Ask pane beside it), or nil when they haven't.
     func lastUse(of page: BrowserPage) -> ContinuousClock.Instant? {
-        uses.last { $0.view?.isDescendant(of: page.nativeView) == true }?.at
+        let pageWindow = page.nativeView.window
+        return uses.last { use in
+            guard let view = use.view else { return false }
+            return view.isDescendant(of: page.nativeView)
+                || (use.isAskPane && pageWindow != nil && use.window === pageWindow)
+        }?.at
     }
 
     // MARK: - Mutators
@@ -58,8 +65,9 @@ final class OhmPersonActivity {
                 $0.hitTest($0.superview?.convert(event.locationInWindow, from: nil) ?? .zero)
             }
         guard let view else { return }
+        let isAskPane = event.type == .keyDown && view is OrbitAskComposerNSTextView
         uses.removeAll { $0.view == nil || $0.view === view }
-        uses.append(Use(view: view, at: .now))
+        uses.append(Use(view: view, window: window, isAskPane: isAskPane, at: .now))
         if uses.count > 16 { uses.removeFirst() }
     }
 }

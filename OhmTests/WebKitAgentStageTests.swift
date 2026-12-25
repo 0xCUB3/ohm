@@ -208,6 +208,49 @@ final class WebKitAgentStageTests: XCTestCase {
         XCTAssertEqual(consoleUnpatched, true)
     }
 
+    func testWindowLocalYFlipAndCursorRestoreGuard() {
+        let local = OhmMacComputerScreen.windowLocalLocation(for: CGPoint(x: 42, y: 120), windowHeight: 600)
+        XCTAssertEqual(local.x, 42)
+        XCTAssertEqual(local.y, 480)
+
+        XCTAssertTrue(
+            OhmMacComputerScreen.shouldRestoreCursor(
+                lastPosted: CGPoint(x: 100, y: 100), current: CGPoint(x: 103, y: 104), userInterrupted: false))
+        XCTAssertFalse(
+            OhmMacComputerScreen.shouldRestoreCursor(
+                lastPosted: CGPoint(x: 100, y: 100), current: CGPoint(x: 130, y: 100), userInterrupted: false))
+        XCTAssertFalse(
+            OhmMacComputerScreen.shouldRestoreCursor(
+                lastPosted: CGPoint(x: 100, y: 100), current: CGPoint(x: 100, y: 100), userInterrupted: true))
+    }
+
+    func testResponderRestorationProtectsVisibleSiblingInputAndSkipsHiddenStage() {
+        let visible = NSWindow(
+            contentRect: CGRect(x: 120, y: 140, width: 500, height: 400), styleMask: .titled, backing: .buffered,
+            defer: false)
+        visible.isReleasedWhenClosed = false
+        defer { visible.close() }
+        let webView = BrowserDesktopWebView(frame: CGRect(x: 0, y: 0, width: 300, height: 400))
+        let composer = NSTextField(frame: CGRect(x: 310, y: 20, width: 170, height: 24))
+        visible.contentView?.addSubview(webView)
+        visible.contentView?.addSubview(composer)
+        visible.orderFront(nil)
+        visible.makeFirstResponder(composer)
+
+        XCTAssertTrue(WebKitPageAgents.shouldRestoreResponder(composer, for: webView, in: visible))
+        XCTAssertFalse(WebKitPageAgents.shouldRestoreResponder(webView, for: webView, in: visible))
+
+        let hidden = NSWindow(
+            contentRect: CGRect(x: 0, y: 0, width: 300, height: 200), styleMask: .titled, backing: .buffered,
+            defer: false)
+        hidden.isReleasedWhenClosed = false
+        defer { hidden.close() }
+        let hiddenComposer = NSTextField(frame: CGRect(x: 0, y: 0, width: 100, height: 24))
+        hidden.contentView?.addSubview(hiddenComposer)
+        hidden.makeFirstResponder(hiddenComposer)
+        XCTAssertFalse(WebKitPageAgents.shouldRestoreResponder(hiddenComposer, for: webView, in: hidden))
+    }
+
     private func answer(_ webView: WKWebView) async throws -> [Any] {
         let answer = try await webView.callAsyncJavaScript(Self.probe, contentWorld: .page)
         return try XCTUnwrap(answer as? [Any])
