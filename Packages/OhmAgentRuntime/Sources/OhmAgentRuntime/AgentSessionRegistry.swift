@@ -2,6 +2,8 @@ import Darwin
 import Foundation
 import OhmCore
 
+// MARK: - Types
+
 public enum ArtifactJailError: Error, Sendable, Equatable {
     case invalidPath(String)
     case pathEscapesJail(String)
@@ -20,22 +22,15 @@ public struct ArtifactJail: Sendable {
         self.rootDirectory = base.standardizedFileURL
     }
 
-    public var canonicalRootPath: String {
-        Self.canonicalizeWithAncestors(rootDirectory).path
-    }
+    public var canonicalRootPath: String { Self.canonicalizeWithAncestors(rootDirectory).path }
 
     public func resolveURL(for rawPath: String, createRootIfNeeded: Bool) throws -> URL {
-        guard !rawPath.isEmpty,
-            !rawPath.contains("\0"),
-            !rawPath.hasPrefix("~")
-        else {
+        guard !rawPath.isEmpty, !rawPath.contains("\0"), !rawPath.hasPrefix("~") else {
             throw ArtifactJailError.invalidPath(rawPath)
         }
-        let segments = rawPath.split(separator: "/", omittingEmptySubsequences: false)
-        if segments.contains("..") {
+        if rawPath.split(separator: "/", omittingEmptySubsequences: false).contains("..") {
             throw ArtifactJailError.pathEscapesJail(rawPath)
         }
-
         if createRootIfNeeded {
             try FileManager.default.createDirectory(at: rootDirectory, withIntermediateDirectories: true)
         }
@@ -46,27 +41,18 @@ public struct ArtifactJail: Sendable {
             candidate = URL(fileURLWithPath: rawPath).standardizedFileURL
         } else {
             var rel = rawPath
-            while rel.hasPrefix("./") {
-                rel.removeFirst(2)
-            }
-            if rel.isEmpty || rel == "." || rel == "artifacts" {
-                candidate = canonicalRoot
-            } else if rel.hasPrefix("artifacts/") {
-                let tail = String(rel.dropFirst("artifacts/".count))
-                candidate =
-                    tail.isEmpty ? canonicalRoot : canonicalRoot.appendingPathComponent(tail).standardizedFileURL
-            } else {
-                candidate = canonicalRoot.appendingPathComponent(rel).standardizedFileURL
-            }
+            while rel.hasPrefix("./") { rel.removeFirst(2) }
+            if rel.hasPrefix("artifacts/") { rel.removeFirst("artifacts/".count) }
+            candidate =
+                (rel.isEmpty || rel == "." || rel == "artifacts")
+                ? canonicalRoot : canonicalRoot.appendingPathComponent(rel).standardizedFileURL
         }
 
-        // Canonicalize any existing prefix of candidate and verify containment.
         let resolvedCandidate = Self.canonicalizeWithAncestors(candidate)
         let rootPath = canonicalRoot.path
         guard resolvedCandidate.path == rootPath || resolvedCandidate.path.hasPrefix(rootPath + "/") else {
             throw ArtifactJailError.pathEscapesJail(rawPath)
         }
-
         // Reject any symlink inside the jail itself (even if pointing inside or dangling).
         if resolvedCandidate.path != rootPath {
             let suffix = String(resolvedCandidate.path.dropFirst(rootPath.count + 1))
@@ -79,26 +65,20 @@ public struct ArtifactJail: Sendable {
                 }
             }
         }
-
         return resolvedCandidate
     }
 
     public func relativePath(for resolvedURL: URL) -> String {
         let rootPath = canonicalRootPath
         let full = resolvedURL.path
-        if full == rootPath {
-            return "artifacts"
-        }
-        if full.hasPrefix(rootPath + "/") {
-            return "artifacts/" + String(full.dropFirst(rootPath.count + 1))
-        }
+        if full == rootPath { return "artifacts" }
+        if full.hasPrefix(rootPath + "/") { return "artifacts/" + String(full.dropFirst(rootPath.count + 1)) }
         return resolvedURL.lastPathComponent
     }
 
     private static func canonicalizeWithAncestors(_ url: URL) -> URL {
-        let standardized = url.standardizedFileURL
         var tail: [String] = []
-        var probe = standardized
+        var probe = url.standardizedFileURL
         let fm = FileManager.default
         while !fm.fileExists(atPath: probe.path) {
             let parent = probe.deletingLastPathComponent()
@@ -107,19 +87,13 @@ public struct ArtifactJail: Sendable {
             probe = parent
         }
         var resolved = probe.resolvingSymlinksInPath().standardizedFileURL
-        for part in tail.reversed() {
-            resolved = resolved.appendingPathComponent(part, isDirectory: false)
-        }
+        for part in tail.reversed() { resolved = resolved.appendingPathComponent(part, isDirectory: false) }
         return resolved.standardizedFileURL
     }
 }
 
 public enum AgentSessionStatus: String, Sendable, Codable, Hashable, CaseIterable {
-    case running
-    case paused
-    case completed
-    case stopped
-    case archived
+    case running, paused, completed, stopped, archived
 }
 
 public struct AgentSessionRecord: Sendable, Codable, Identifiable, Hashable {
@@ -135,27 +109,14 @@ public struct AgentSessionRecord: Sendable, Codable, Identifiable, Hashable {
     public var lastSummary: String?
 
     public init(
-        id: UUID = UUID(),
-        title: String,
-        harnessName: String,
-        status: AgentSessionStatus = .running,
-        createdAt: Date = Date(),
-        updatedAt: Date = Date(),
-        steeringInstructions: [String] = [],
-        queuedPrompts: [String] = [],
-        backgroundTabIDs: [UUID] = [],
-        lastSummary: String? = nil
+        id: UUID = UUID(), title: String, harnessName: String, status: AgentSessionStatus = .running,
+        createdAt: Date = Date(), updatedAt: Date = Date(), steeringInstructions: [String] = [],
+        queuedPrompts: [String] = [], backgroundTabIDs: [UUID] = [], lastSummary: String? = nil
     ) {
-        self.id = id
-        self.title = title
-        self.harnessName = harnessName
-        self.status = status
-        self.createdAt = createdAt
-        self.updatedAt = updatedAt
-        self.steeringInstructions = steeringInstructions
-        self.queuedPrompts = queuedPrompts
-        self.backgroundTabIDs = backgroundTabIDs
-        self.lastSummary = lastSummary
+        (self.id, self.title, self.harnessName, self.status) = (id, title, harnessName, status)
+        (self.createdAt, self.updatedAt) = (createdAt, updatedAt)
+        (self.steeringInstructions, self.queuedPrompts) = (steeringInstructions, queuedPrompts)
+        (self.backgroundTabIDs, self.lastSummary) = (backgroundTabIDs, lastSummary)
     }
 }
 
@@ -171,62 +132,61 @@ public enum AgentSessionRegistryError: Error, Sendable, Equatable, CustomStringC
     }
 }
 
+// MARK: - Session Registry
+
 /// Manages live and persisted agent sessions with lazy zero-I/O initialization
 /// and strict Private Space zero-disk-I/O isolation.
 public actor AgentSessionRegistry {
-    public nonisolated let directoryURL: URL
-    public nonisolated let isPrivateSpace: Bool
+    // MARK: - Static Variables
 
-    private var records: [UUID: AgentSessionRecord] = [:]
-    private var loadedFromDisk = false
+    private static let isoDecoder: JSONDecoder = {
+        let decoder = JSONDecoder()
+        decoder.dateDecodingStrategy = .iso8601
+        return decoder
+    }()
+
+    private static let isoEncoder: JSONEncoder = {
+        let encoder = JSONEncoder()
+        encoder.outputFormatting = [.prettyPrinted, .sortedKeys]
+        encoder.dateEncodingStrategy = .iso8601
+        return encoder
+    }()
 
     public static var defaultDirectoryURL: URL {
         let base =
             FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask).first
             ?? URL(fileURLWithPath: NSHomeDirectory()).appendingPathComponent(
                 "Library/Application Support", isDirectory: true)
-        return
-            base
-            .appendingPathComponent("Ohm", isDirectory: true)
-            .appendingPathComponent("run", isDirectory: true)
-            .appendingPathComponent("sessions", isDirectory: true)
+        return base.appendingPathComponent("Ohm/run/sessions", isDirectory: true)
     }
 
-    public init(
-        directoryURL: URL = AgentSessionRegistry.defaultDirectoryURL,
-        isPrivateSpace: Bool = false
-    ) {
+    // MARK: - Variables
+
+    public nonisolated let directoryURL: URL
+    public nonisolated let isPrivateSpace: Bool
+    private var records: [UUID: AgentSessionRecord] = [:]
+    private var loadedFromDisk = false
+    private var storeFileURL: URL { directoryURL.appendingPathComponent("sessions.json", isDirectory: false) }
+
+    // MARK: - Initializers
+
+    public init(directoryURL: URL = AgentSessionRegistry.defaultDirectoryURL, isPrivateSpace: Bool = false) {
         self.directoryURL = directoryURL.standardizedFileURL
         self.isPrivateSpace = isPrivateSpace
     }
 
-    private var storeFileURL: URL {
-        directoryURL.appendingPathComponent("sessions.json", isDirectory: false)
-    }
+    // MARK: - Actions
 
     @discardableResult
     public func createSession(
-        id: UUID = UUID(),
-        title: String,
-        harnessName: String,
-        status: AgentSessionStatus = .running,
-        backgroundTabIDs: [UUID] = [],
-        lastSummary: String? = nil
+        id: UUID = UUID(), title: String, harnessName: String, status: AgentSessionStatus = .running,
+        backgroundTabIDs: [UUID] = [], lastSummary: String? = nil
     ) throws -> AgentSessionRecord {
         loadIfNeeded()
         let now = Date()
         let record = AgentSessionRecord(
-            id: id,
-            title: title,
-            harnessName: harnessName,
-            status: status,
-            createdAt: now,
-            updatedAt: now,
-            steeringInstructions: [],
-            queuedPrompts: [],
-            backgroundTabIDs: backgroundTabIDs,
-            lastSummary: lastSummary
-        )
+            id: id, title: title, harnessName: harnessName, status: status, createdAt: now, updatedAt: now,
+            backgroundTabIDs: backgroundTabIDs, lastSummary: lastSummary)
         records[record.id] = record
         try persistIfAllowed()
         return record
@@ -245,24 +205,12 @@ public actor AgentSessionRegistry {
     }
 
     public func resolveSessionID(_ raw: String) -> UUID? {
-        if let exact = UUID(uuidString: raw) {
-            return exact
-        }
+        if let exact = UUID(uuidString: raw) { return exact }
         loadIfNeeded()
         let lowered = raw.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
         guard !lowered.isEmpty else { return nil }
         let matches = records.keys.filter { $0.uuidString.lowercased().hasPrefix(lowered) }
         return matches.count == 1 ? matches.first : nil
-    }
-
-    private func update(id: UUID, _ mutate: (inout AgentSessionRecord) -> Void) throws -> AgentSessionRecord {
-        loadIfNeeded()
-        guard var record = records[id] else { throw AgentSessionRegistryError.sessionNotFound(id) }
-        mutate(&record)
-        record.updatedAt = Date()
-        records[id] = record
-        try persistIfAllowed()
-        return record
     }
 
     @discardableResult
@@ -277,72 +225,72 @@ public actor AgentSessionRegistry {
 
     @discardableResult
     public func steer(id: UUID, instruction: String) throws -> AgentSessionRecord {
-        let trimmed = instruction.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !trimmed.isEmpty else {
-            throw AgentSessionRegistryError.invalidInput("Steering instruction cannot be empty")
-        }
+        let trimmed = try nonEmpty(instruction, message: "Steering instruction cannot be empty")
         return try update(id: id) { $0.steeringInstructions.append(trimmed) }
     }
 
     @discardableResult
     public func queue(id: UUID, prompt: String) throws -> AgentSessionRecord {
-        let trimmed = prompt.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !trimmed.isEmpty else {
-            throw AgentSessionRegistryError.invalidInput("Queued prompt cannot be empty")
-        }
+        let trimmed = try nonEmpty(prompt, message: "Queued prompt cannot be empty")
         return try update(id: id) { $0.queuedPrompts.append(trimmed) }
     }
 
     @discardableResult
     public func stop(id: UUID, summary: String? = nil) throws -> AgentSessionRecord {
-        try update(id: id) { record in
-            record.status = .stopped
-            if let summary { record.lastSummary = summary }
-        }
+        try setStatus(id, .stopped, summary: summary)
     }
 
     @discardableResult
     public func complete(id: UUID, summary: String? = nil) throws -> AgentSessionRecord {
-        try update(id: id) { record in
-            record.status = .completed
-            if let summary { record.lastSummary = summary }
-        }
+        try setStatus(id, .completed, summary: summary)
     }
 
     @discardableResult
-    public func archive(id: UUID) throws -> AgentSessionRecord {
-        try update(id: id) { $0.status = .archived }
-    }
+    public func archive(id: UUID) throws -> AgentSessionRecord { try setStatus(id, .archived) }
 
     @discardableResult
     public func delete(id: UUID) throws -> Bool {
         loadIfNeeded()
-        guard records.removeValue(forKey: id) != nil else {
-            return false
-        }
+        guard records.removeValue(forKey: id) != nil else { return false }
         try persistIfAllowed()
         return true
     }
 
     // MARK: - Persistence
 
+    private func setStatus(
+        _ id: UUID, _ status: AgentSessionStatus, summary: String? = nil
+    ) throws -> AgentSessionRecord {
+        try update(id: id) { record in
+            record.status = status
+            if let summary { record.lastSummary = summary }
+        }
+    }
+
+    private func update(id: UUID, _ mutate: (inout AgentSessionRecord) -> Void) throws -> AgentSessionRecord {
+        loadIfNeeded()
+        guard var record = records[id] else { throw AgentSessionRegistryError.sessionNotFound(id) }
+        mutate(&record)
+        record.updatedAt = Date()
+        records[id] = record
+        try persistIfAllowed()
+        return record
+    }
+
+    private func nonEmpty(_ raw: String, message: String) throws -> String {
+        let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else { throw AgentSessionRegistryError.invalidInput(message) }
+        return trimmed
+    }
+
     private func loadIfNeeded() {
         guard !loadedFromDisk else { return }
         loadedFromDisk = true
-        guard !isPrivateSpace else { return }
-        let fileURL = storeFileURL
-        guard FileManager.default.fileExists(atPath: fileURL.path),
-            let data = try? Data(contentsOf: fileURL)
-        else {
-            return
-        }
-        let decoder = JSONDecoder()
-        decoder.dateDecodingStrategy = .iso8601
-        if let list = try? decoder.decode([AgentSessionRecord].self, from: data) {
-            for item in list {
-                records[item.id] = item
-            }
-        }
+        guard !isPrivateSpace, FileManager.default.fileExists(atPath: storeFileURL.path),
+            let data = try? Data(contentsOf: storeFileURL),
+            let list = try? Self.isoDecoder.decode([AgentSessionRecord].self, from: data)
+        else { return }
+        for item in list { records[item.id] = item }
     }
 
     private func persistIfAllowed() throws {
@@ -353,43 +301,31 @@ public actor AgentSessionRegistry {
             _ = chmod(directoryURL.path, 0o700)
         }
         let sorted = records.values.sorted { $0.createdAt < $1.createdAt }
-        let encoder = JSONEncoder()
-        encoder.outputFormatting = [.prettyPrinted, .sortedKeys]
-        encoder.dateEncodingStrategy = .iso8601
-        let data = try encoder.encode(sorted)
-        try data.write(to: storeFileURL, options: .atomic)
+        try Self.isoEncoder.encode(sorted).write(to: storeFileURL, options: .atomic)
         _ = chmod(storeFileURL.path, 0o600)
     }
 }
 
+// MARK: - CLI Types
+
 public enum OhmCLITopRoute: Sendable, Equatable {
     case usage
-    /// `--help`/`-h` anywhere, or `ohm help [command]`; carries the command to describe when it is a known one.
     case help(String?)
-    /// A leading flag that is neither a known command nor an `ohm exec` option (`ohm --version`).
     case unknownOption(String)
-    /// `--socket` or `--nonce` left without its value by `extractLiveTarget`.
     case missingValue(String)
     case subcommand(String, [String])
     case openURL(URL)
     case execPrompt([String])
 }
 
-/// Where to reach the running Ohm app: `--socket <path>` and `--nonce <key>` (as copied by Connect Terminal Tools).
 public struct OhmLiveTarget: Sendable, Equatable {
     public var socketPath: String?
     public var nonce: String?
-    /// The chat an `ohm mcp` works for, when `ohmd` runs it for one.
     public var chatID: UUID?
-
-    /// The Space new tabs open in, or nil for the one on screen.
     public var spaceID: UUID?
 
     public init(socketPath: String? = nil, nonce: String? = nil, chatID: UUID? = nil, spaceID: UUID? = nil) {
-        self.socketPath = socketPath
-        self.nonce = nonce
-        self.chatID = chatID
-        self.spaceID = spaceID
+        (self.socketPath, self.nonce, self.chatID, self.spaceID) = (socketPath, nonce, chatID, spaceID)
     }
 
     public var isSpecified: Bool { socketPath != nil || nonce != nil }
@@ -397,7 +333,6 @@ public struct OhmLiveTarget: Sendable, Equatable {
 
 public struct OhmCLIExecOptions: Sendable, Equatable {
     public var model: String?
-    /// Harness named by `--harness`; nil means `auto`.
     public var harness: HarnessKind?
     public var modelTier: ModelTier = .auto
     public var effortLabel: String = "medium"
@@ -420,7 +355,6 @@ public enum OhmCLISkillsCommand: Sendable, Equatable {
     case status(asJSON: Bool)
 }
 
-/// `ohm browse script`: JavaScript for the running Ohm app's `browser_repl`.
 public struct OhmCLIBrowseScript: Sendable, Equatable {
     public enum Source: Sendable, Equatable {
         case code(String)
@@ -429,52 +363,45 @@ public struct OhmCLIBrowseScript: Sendable, Equatable {
     }
 
     public var source: Source
-    /// Close every tab the script opens once it ends, however it ends.
     public var closesTabs: Bool
 
     public init(source: Source, closesTabs: Bool = false) {
-        self.source = source
-        self.closesTabs = closesTabs
+        (self.source, self.closesTabs) = (source, closesTabs)
     }
 
-    /// What `browser_repl` runs. The prefix shares the first line, so error line numbers match the script's.
-    public func wrapped(_ code: String) -> String {
-        closesTabs ? "closeTabsOnExit(); " + code : code
-    }
+    public func wrapped(_ code: String) -> String { closesTabs ? "closeTabsOnExit(); " + code : code }
 
-    /// Splits a `browser_repl` reply into the script's console output and its result, the last line.
     public static func splitReply(_ reply: String) -> (logs: String?, valueJSON: String) {
         guard let end = reply.lastIndex(of: "\n") else { return (nil, reply) }
         return (String(reply[..<end]), String(reply[reply.index(after: end)...]))
     }
 }
 
-/// `ohm computer <action>`: one `computer` tool call, with its arguments already checked.
 public struct OhmCLIComputerCommand: Sendable, Equatable {
     public let action: BrowserComputerAction
     public let arguments: [String: JSONValue]
 
     public init(action: BrowserComputerAction, arguments: [String: JSONValue] = [:]) {
-        self.action = action
-        self.arguments = arguments
+        (self.action, self.arguments) = (action, arguments)
     }
 
     public var toolArguments: [String: Any] {
         var out = (OhmJSON.object(arguments) as? [String: Any]) ?? [:]
         out["action"] = action.rawValue
-        // A command line reads nodes, and its person asked for the picture by name.
         if action == .tree { out["nodes"] = true }
         if action == .screenshot { out["picture"] = true }
         return out
     }
 }
 
+// MARK: - CLI Argument Parser
+
 public enum OhmCLIArgParser {
+    private static let jsonDecoder = JSONDecoder()
     public static let knownSubcommands: Set<String> = [
-        "guide", "skills", "memory", "activity", "doctor", "session", "repl", "mcp", "connect", "exec",
-        "status", "tabs", "open", "browse", "snapshot", "act", "screenshot", "devices", "sync",
-        "adblock",
-        "service", "computer", "sign-in", "space", "device", "schedule",
+        "guide", "skills", "memory", "activity", "doctor", "session", "repl", "mcp", "connect", "exec", "status",
+        "tabs", "open", "browse", "snapshot", "act", "screenshot", "devices", "sync", "adblock", "service", "computer",
+        "sign-in", "space", "device", "schedule",
     ]
     private static let execValueFlags: Set<String> = [
         "--model", "--harness", "--effort", "--speed", "--timeout", "--permission", "--cwd", "--folder", "--space",
@@ -493,10 +420,17 @@ public enum OhmCLIArgParser {
     private static let computerSwitchFlags: [String: String] = [
         "--front": "front", "--replace": "replace", "--gone": "gone", "--picture": "picture", "--full": "full",
     ]
+    private static let effortMap: [String: (HarnessReasoningEffort, ModelTier)] = [
+        "off": (.off, .fast), "none": (.off, .fast), "minimal": (.minimal, .fast), "low": (.low, .fast),
+        "medium": (.medium, .auto), "high": (.high, .smart), "xhigh": (.xhigh, .best),
+        "max": (.max, .best), "ultrabrowse": (.max, .best),
+    ]
+    private static let permissionMap: [String: (TrustDialMode, Bool)] = [
+        "ask": (.ask, false), "guard": (.look, false), "look": (.look, false),
+        "full-access": (.handsFree, true), "hands-free": (.handsFree, false), "handsfree": (.handsFree, false),
+    ]
+    private static let pageKindMap = ["--pin": "pinned", "--save": "saved", "--open": "open"]
 
-    /// Removes every `--socket <path>` / `--nonce <key>` pair so a pasted Connect Terminal Tools command works
-    /// in front of any subcommand and the session key can never leak into an agent prompt. A flag missing its
-    /// value (`--socket --nonce <key>`) stays in `rest` so the caller reports it instead of eating the next flag.
     public static func extractLiveTarget(_ args: [String]) -> (target: OhmLiveTarget, rest: [String]) {
         var target = OhmLiveTarget()
         var rest: [String] = []
@@ -518,39 +452,27 @@ public enum OhmCLIArgParser {
         return (target, rest)
     }
 
-    /// Routes the arguments left after `extractLiveTarget`. A bare `ohm --socket … --nonce …` checks the connection
-    /// when typed in a terminal and serves MCP over stdio when an MCP client launches it.
     public static func routeTopLevel(
-        _ args: [String],
-        liveTargetGiven: Bool = false,
-        stdinIsTTY: Bool = true
+        _ args: [String], liveTargetGiven: Bool = false, stdinIsTTY: Bool = true
     ) -> OhmCLITopRoute {
         guard let first = args.first else {
             return liveTargetGiven ? .subcommand(stdinIsTTY ? "status" : "mcp", []) : .usage
         }
-        if let dangling = args.first(where: liveTargetFlags.contains) {
-            return .missingValue(dangling)
-        }
+        if let dangling = args.first(where: liveTargetFlags.contains) { return .missingValue(dangling) }
         if first == "help" || args.contains("--help") || args.contains("-h") {
             let named = (first == "help" ? args.dropFirst().first : first).flatMap {
                 knownSubcommands.contains($0) ? $0 : nil
             }
             return .help(named)
         }
-        if knownSubcommands.contains(first) {
-            return .subcommand(first, Array(args.dropFirst()))
-        }
+        if knownSubcommands.contains(first) { return .subcommand(first, Array(args.dropFirst())) }
         if first.hasPrefix("-"), !execValueFlags.contains(first), !execSwitchFlags.contains(first) {
             return .unknownOption(first)
         }
-        if first.contains("://"), let url = normalizedOpenURL(first) {
-            return .openURL(url)
-        }
+        if first.contains("://"), let url = normalizedOpenURL(first) { return .openURL(url) }
         return .execPrompt(args)
     }
 
-    /// An http(s) URL for `ohm open`; a bare host such as `example.com/docs` gets `https://`, except loopback
-    /// dev servers (`localhost:3000`, `127.0.0.1:8000`), which rarely speak TLS and get `http://`.
     public static func normalizedOpenURL(_ raw: String) -> URL? {
         var candidate = raw
         if !raw.contains("://") {
@@ -571,28 +493,22 @@ public enum OhmCLIArgParser {
         case ("install", []), ("install", ["--auto"]): return .installAuto
         case ("status", []): return .status(asJSON: false)
         case ("status", ["--json"]): return .status(asJSON: true)
-        default:
-            throw AgentSessionRegistryError.invalidInput(
-                "Usage: ohm skills install [--auto] | status [--json]")
+        default: throw invalid("Usage: ohm skills install [--auto] | status [--json]")
         }
     }
 
-    /// The `browser_spaces` arguments of `ohm space`: none to list, else one setup. Files and folders may be relative to
-    /// `directory`, where the command runs.
     public static func parseSpace(
         _ args: [String], in directory: String = FileManager.default.currentDirectoryPath
     ) throws -> [String: Any] {
         let args = args.filter { $0 != "--json" }
         guard let space = args.first else { return [:] }
-        let usage = AgentSessionRegistryError.invalidInput("Run `ohm space --help` for usage.")
+        let usage = invalid("Run `ohm space --help` for usage.")
         guard !space.hasPrefix("--") else { throw usage }
         func path(_ raw: String) -> String {
             URL(
                 filePath: (raw as NSString).expandingTildeInPath,
                 relativeTo: URL(filePath: directory, directoryHint: .isDirectory)
-            )
-            .standardizedFileURL
-            .path
+            ).standardizedFileURL.path
         }
         var setup: [String: Any] = ["space": space]
         var pages: [[String: Any]] = []
@@ -615,15 +531,14 @@ public enum OhmCLIArgParser {
             let value = args[i + 1]
             i += 2
             switch flag {
-            case "--name", "--symbol", "--color", "--note":
-                setup[String(flag.dropFirst(2))] = value
+            case "--name", "--symbol", "--color", "--note": setup[String(flag.dropFirst(2))] = value
             case "--folder": folder = value
             case "--pin", "--save", "--open":
+                guard let kind = pageKindMap[flag] else { throw usage }
                 let isFile =
                     !value.contains("://")
                     && ("./~".contains(value.first ?? " ") || FileManager.default.fileExists(atPath: path(value)))
-                var page: [String: Any] = ["url": isFile ? path(value) : value]
-                page["as"] = ["--pin": "pinned", "--save": "saved", "--open": "open"][flag]
+                var page: [String: Any] = ["url": isFile ? path(value) : value, "as": kind]
                 if flag == "--save" { page["folder"] = folder }
                 pages.append(page)
             case "--cwd": chat = (chat ?? [:]).merging(["folder": path(value)]) { $1 }
@@ -637,7 +552,7 @@ public enum OhmCLIArgParser {
     }
 
     public static func parseBrowse(_ args: [String]) throws -> OhmCLIBrowseScript {
-        let usage = AgentSessionRegistryError.invalidInput(
+        let usage = invalid(
             "Usage: ohm browse script [-e <code> | --file <path>] [--close] (reads the script from stdin otherwise)")
         guard args.first == "script" else { throw usage }
         var script = OhmCLIBrowseScript(source: .stdin)
@@ -653,8 +568,7 @@ public enum OhmCLIArgParser {
             case "--close":
                 script.closesTabs = true
                 i += 1
-            default:
-                throw usage
+            default: throw usage
             }
         }
         return script
@@ -662,21 +576,20 @@ public enum OhmCLIArgParser {
 
     public static func parseComputer(_ args: [String]) throws -> OhmCLIComputerCommand {
         guard let action = args.first.flatMap(BrowserComputerAction.init(rawValue:)) else {
-            let known = BrowserComputerAction.allCases.map(\.rawValue).joined(separator: "|")
-            throw AgentSessionRegistryError.invalidInput("Usage: ohm computer <\(known)> [flags]")
+            let actions = BrowserComputerAction.allCases.map(\.rawValue).joined(separator: "|")
+            throw invalid("Usage: ohm computer <\(actions)> [flags]")
         }
         var arguments: [String: JSONValue] = [:]
         var i = 1
         while i < args.count {
             let flag = args[i]
-            guard i + 1 < args.count else { throw AgentSessionRegistryError.invalidInput("Missing value for \(flag)") }
-            // Values may start with `-`: a display left of the main one has negative coordinates.
+            guard i + 1 < args.count else { throw invalid("Missing value for \(flag)") }
             let value = args[i + 1]
             if let name = computerStringFlags[flag] {
                 arguments[name] = .string(value)
             } else if let name = computerNumberFlags[flag] {
                 guard let number = Double(value) else {
-                    throw AgentSessionRegistryError.invalidInput("Invalid \(flag) '\(value)' (expected a number)")
+                    throw invalid("Invalid \(flag) '\(value)' (expected a number)")
                 }
                 arguments[name] = .number(number)
             } else if flag == "--modifiers" {
@@ -685,12 +598,12 @@ public enum OhmCLIArgParser {
             } else if let name = computerSwitchFlags[flag] {
                 arguments[name] = .bool(value == "true")
             } else if flag == "--steps" {
-                guard let steps = try? JSONDecoder().decode(JSONValue.self, from: Data(value.utf8)) else {
-                    throw AgentSessionRegistryError.invalidInput("Invalid --steps (expected a JSON array)")
+                guard let steps = try? jsonDecoder.decode(JSONValue.self, from: Data(value.utf8)) else {
+                    throw invalid("Invalid --steps (expected a JSON array)")
                 }
                 arguments["steps"] = steps
             } else {
-                throw AgentSessionRegistryError.invalidInput("Unknown option '\(flag)'")
+                throw invalid("Unknown option '\(flag)'")
             }
             i += 2
         }
@@ -700,75 +613,50 @@ public enum OhmCLIArgParser {
     public static func parseExec(_ args: [String]) throws -> OhmCLIExecOptions {
         var opts = OhmCLIExecOptions()
         var promptParts: [String] = []
-        // Full Access without `--cwd` works in the folder the command runs in.
         var usesCurrentFolder = false
         var i = 0
         func requireValue(_ flag: String) throws -> String {
-            guard i + 1 < args.count else {
-                throw AgentSessionRegistryError.invalidInput("Missing value for \(flag)")
-            }
+            guard i + 1 < args.count else { throw invalid("Missing value for \(flag)") }
             defer { i += 2 }
             return args[i + 1]
         }
         while i < args.count {
             let arg = args[i]
             switch arg {
-            case "--model":
-                opts.model = try requireValue(arg)
-            case "--harness":
-                opts.harness = try harnessKind(forFlag: try requireValue(arg))
+            case "--model": opts.model = try requireValue(arg)
+            case "--harness": opts.harness = try harnessKind(forFlag: try requireValue(arg))
             case "--effort":
                 let value = try requireValue(arg)
-                let raw = value.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+                let raw = normalized(value)
                 opts.effortLabel = raw
-                switch raw {
-                case "off", "none": (opts.effort, opts.modelTier) = (.off, .fast)
-                case "minimal": (opts.effort, opts.modelTier) = (.minimal, .fast)
-                case "low": (opts.effort, opts.modelTier) = (.low, .fast)
-                case "medium": (opts.effort, opts.modelTier) = (.medium, .auto)
-                case "high": (opts.effort, opts.modelTier) = (.high, .smart)
-                case "xhigh": (opts.effort, opts.modelTier) = (.xhigh, .best)
-                case "max", "ultrabrowse": (opts.effort, opts.modelTier) = (.max, .best)
-                default:
-                    throw AgentSessionRegistryError.invalidInput(
-                        "Invalid --effort '\(value)' (expected off|minimal|low|medium|high|xhigh|max|ultrabrowse)"
-                    )
+                guard let mapped = effortMap[raw] else {
+                    throw invalid(
+                        "Invalid --effort '\(value)' (expected off|minimal|low|medium|high|xhigh|max|ultrabrowse)")
                 }
+                (opts.effort, opts.modelTier) = mapped
             case "--speed":
                 let value = try requireValue(arg)
-                switch value.trimmingCharacters(in: .whitespacesAndNewlines).lowercased() {
+                switch normalized(value) {
                 case "default", "standard": opts.fastMode = false
                 case "fast": opts.fastMode = true
-                default:
-                    throw AgentSessionRegistryError.invalidInput("Invalid --speed '\(value)' (expected default|fast)")
+                default: throw invalid("Invalid --speed '\(value)' (expected default|fast)")
                 }
             case "--timeout":
                 let value = try requireValue(arg)
-                guard let seconds = parseDurationSeconds(value) else {
-                    throw AgentSessionRegistryError.invalidInput("Invalid --timeout '\(value)'")
-                }
+                guard let seconds = parseDurationSeconds(value) else { throw invalid("Invalid --timeout '\(value)'") }
                 opts.timeoutSeconds = seconds
             case "--permission":
                 let value = try requireValue(arg)
-                switch value.trimmingCharacters(in: .whitespacesAndNewlines).lowercased() {
-                case "ask": opts.trustDialMode = .ask
-                case "guard", "look": opts.trustDialMode = .look
-                case "full-access":
-                    opts.trustDialMode = .handsFree
-                    usesCurrentFolder = true
-                case "hands-free", "handsfree": opts.trustDialMode = .handsFree
-                default:
-                    throw AgentSessionRegistryError.invalidInput(
-                        "Invalid --permission '\(value)' (expected ask|guard|full-access)")
+                guard let mapped = permissionMap[normalized(value)] else {
+                    throw invalid("Invalid --permission '\(value)' (expected ask|guard|full-access)")
                 }
+                opts.trustDialMode = mapped.0
+                if mapped.1 { usesCurrentFolder = true }
             case "--cwd", "--folder":
                 let value = try requireValue(arg)
-                guard !value.isEmpty else {
-                    throw AgentSessionRegistryError.invalidInput("Missing value for \(arg)")
-                }
+                guard !value.isEmpty else { throw invalid("Missing value for \(arg)") }
                 opts.workingDirectoryPath = value
-            case "--space":
-                opts.space = try requireValue(arg)
+            case "--space": opts.space = try requireValue(arg)
             case "--json":
                 opts.asJSON = true
                 i += 1
@@ -780,8 +668,6 @@ public enum OhmCLIArgParser {
                 i += 1
             }
         }
-        // Whoever names a folder says yes to working in it, and nobody is there to ask later. What the agent does on the
-        // web is asked as ever.
         if usesCurrentFolder, opts.workingDirectoryPath == nil { opts.workingDirectoryPath = "." }
         opts.permissionMode = HarnessPermissionMode(
             AgentPermissions(mode: opts.trustDialMode, editsFreely: true).folder(
@@ -790,37 +676,31 @@ public enum OhmCLIArgParser {
         return opts
     }
 
-    /// Maps a `--harness` value to one of Ohm's CLI harnesses; `auto` returns nil.
     public static func harnessKind(forFlag raw: String) throws -> HarnessKind? {
-        switch raw.trimmingCharacters(in: .whitespacesAndNewlines).lowercased() {
-        case "auto": return nil
-        case "claude": return .claudeCode
-        case "codex": return .codex
-        case "acp", "antigravity", "agy": return .acp
-        case "pi": return .pi
-        default:
-            throw AgentSessionRegistryError.invalidInput(
-                "Invalid --harness '\(raw)' (expected auto|claude|codex|acp|pi)")
+        switch normalized(raw) {
+        case "auto": nil
+        case "claude": .claudeCode
+        case "codex": .codex
+        case "acp", "antigravity", "agy": .acp
+        case "pi": .pi
+        default: throw invalid("Invalid --harness '\(raw)' (expected auto|claude|codex|acp|pi)")
         }
     }
 
-    /// The arguments of `ohm sign-in` as `browser_sign_in` takes them.
     public static func parseSignIn(_ args: [String]) throws -> [String: String] {
         var arguments: [String: String] = [:]
         var rest = args[...]
         while let option = rest.popFirst() {
             guard let name = ["--tab": "tabID", "--account": "account"][option], let value = rest.popFirst(),
                 name != "tabID" || UUID(uuidString: value) != nil
-            else {
-                throw AgentSessionRegistryError.invalidInput("Usage: ohm sign-in [--tab <id>] [--account <name>]")
-            }
+            else { throw invalid("Usage: ohm sign-in [--tab <id>] [--account <name>]") }
             arguments[name] = value
         }
         return arguments
     }
 
     public static func parseDurationSeconds(_ raw: String) -> TimeInterval? {
-        let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        let trimmed = normalized(raw)
         guard !trimmed.isEmpty else { return nil }
         for (suffix, multiplier) in [("ms", 0.001), ("s", 1.0), ("m", 60.0), ("h", 3600.0)] {
             if trimmed.hasSuffix(suffix) {
@@ -831,11 +711,8 @@ public enum OhmCLIArgParser {
         guard let val = Double(trimmed), val > 0 else { return nil }
         return val
     }
-}
 
-extension OhmCLIArgParser {
-    /// Absolute, symlink-resolved path of the running executable, so a spawned harness can launch `ohm mcp`
-    /// even when `ohm` was started by path and is not on `PATH`. Falls back to `"ohm"` (a `PATH` lookup).
+    /// Symlink-resolved path of the running executable, falling back to `"ohm"`.
     public static func currentExecutablePath() -> String {
         var size: UInt32 = 0
         _ = _NSGetExecutablePath(nil, &size)
@@ -845,4 +722,10 @@ extension OhmCLIArgParser {
         guard path.hasPrefix("/") else { return "ohm" }
         return URL(fileURLWithPath: path).resolvingSymlinksInPath().standardizedFileURL.path
     }
+
+    private static func normalized(_ raw: String) -> String {
+        raw.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+    }
+
+    private static func invalid(_ message: String) -> AgentSessionRegistryError { .invalidInput(message) }
 }
