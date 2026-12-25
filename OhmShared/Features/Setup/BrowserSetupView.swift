@@ -92,8 +92,6 @@ struct BrowserSetupView: View {
     // MARK: - Static Variables
 
     private static let ohmMark = OhmIconBackground.ember.image(side: 192)
-    private static let aiEnabledKey = "ohm.ai.enabled"
-    private static let aiEnabledChangedNotification = Notification.Name("ohm.ai.enabledChanged")
     #if os(macOS)
         private static let cardWidth: CGFloat = 480
         private static let agenticSourceNames: Set<String> = ["aside", "dia", "comet"]
@@ -122,8 +120,7 @@ struct BrowserSetupView: View {
     @State private var spaceName = ""
     @State private var spaceSymbol = "house"
     @State private var spaceAccent: SpaceAccent = .indigo
-    @State private var aiEnabled: Bool =
-        (UserDefaults.standard.object(forKey: Self.aiEnabledKey) as? Bool) ?? true
+    @State private var aiEnabled: Bool = OhmAIFeatures.shared.isEnabled
     @State private var isDefaultBrowser = Self.checkDefaultBrowser()
     @State private var syncsWithICloud = true
     @State private var syncsPasswords = true
@@ -1035,8 +1032,7 @@ struct BrowserSetupView: View {
 
     private func setAIEnabled(_ enabled: Bool) {
         aiEnabled = enabled
-        UserDefaults.standard.set(enabled, forKey: Self.aiEnabledKey)
-        NotificationCenter.default.post(name: Self.aiEnabledChangedNotification, object: nil)
+        OhmAIFeatures.shared.setEnabled(enabled)
     }
 
     private func finishFresh() {
@@ -1054,7 +1050,7 @@ struct BrowserSetupView: View {
             let symbol = spaceSymbol.isEmpty ? space.settings.symbol : spaceSymbol
             browser.updateSpaceIdentity(starterSpaceID, name: name, symbol: symbol, accent: spaceAccent)
         }
-        if UserDefaults.standard.object(forKey: Self.aiEnabledKey) == nil {
+        if UserDefaults.standard.object(forKey: OhmAIFeatures.enabledKey) == nil {
             setAIEnabled(aiEnabled)
         }
         sync.setOn(syncsWithICloud)

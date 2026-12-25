@@ -117,7 +117,10 @@ private final class BrowserMobileApplication {
         _ = try? core.send(legacyDevice.preferences)
         BrowserDefaultPageZoomStore.configure(core: core)
         let browser = try BrowserStore.production(core: core, launchEnvironment: launchEnvironment)
-        browser.family.spaceWent = { [weak ohm] in ohm?.activate().ask.spaceWent($0, to: $1) }
+        browser.family.spaceWent = { [weak ohm] in
+            guard OhmAIFeatures.shared.isEnabled else { return }
+            ohm?.activate().ask.spaceWent($0, to: $1)
+        }
         BrowserSearchCatalog.restore(into: core)
         BrowserAppPreferenceStore.shared.bind(
             to: browser, legacy: LegacyAppPreferences.read(for: launchEnvironment))

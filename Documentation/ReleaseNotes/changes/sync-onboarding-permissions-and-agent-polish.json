@@ -9,8 +9,26 @@
     {
       "id": "sync-first-setup-and-mac-browser-import",
       "category": "new",
-      "message": "First-run setup on Mac, iPhone, and iPad starts with one-tap iCloud or device-link sync, and Mac adds one-click import from Chrome, Arc, Safari, Brave, Edge, Firefox, and Zen.",
+      "message": "First-run setup on Mac, iPhone, and iPad guides you through Start Fresh or Sync, one-click browser and password imports (including Chrome, Arc, Safari, Brave, Edge, Firefox, Zen, Aside, Dia, and Comet), an optional AI toggle, and provider or harness connection.",
       "platforms": ["mac", "ios"]
+    },
+    {
+      "id": "optional-no-ai-browser-mode",
+      "category": "new",
+      "message": "Turn AI Features off in onboarding or General settings to use Ohm as a lighter, browser-only app with Ask, agents, and AI settings hidden and background AI services shut down.",
+      "platforms": ["mac", "ios"]
+    },
+    {
+      "id": "dedicated-history-view-mac-and-ios",
+      "category": "improved",
+      "message": "History on Mac now opens in a dedicated searchable sheet grouped by day with favicons, per-item deletion, Super Copy, and time-range clearing, and iPhone and iPad History adds favicons, swipe-to-delete, and Clear History menus.",
+      "platforms": ["mac", "ios"]
+    },
+    {
+      "id": "compact-toolbar-agent-tabs-layout-fix",
+      "category": "fixed",
+      "message": "Compact mode and the Start Page no longer show an empty tab strip below the toolbar when a Space only has agent tabs.",
+      "platforms": ["mac"]
     },
     {
       "id": "simpler-three-mode-agent-permissions",

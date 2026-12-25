@@ -118,7 +118,9 @@ final class BrowserMacShell {
             return handled ? nil : event
         }
         mouseButtons.start()
-        running?.commandLine.start()
+        if OhmAIFeatures.shared.isEnabled {
+            running?.commandLine.start()
+        }
         application.ohm.resumeHostingIfChosen()
         application.filterLists.start()
         // Sync waits past the first frame except during onboarding, where CloudKit should race ahead.

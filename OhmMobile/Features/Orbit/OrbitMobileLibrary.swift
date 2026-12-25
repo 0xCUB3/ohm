@@ -29,6 +29,7 @@ struct OrbitMobileHistoryList: View {
 
     let model: MobileBrowserRootModel
     var query = ""
+    var showsClearInToolbar = true
 
     @State private var isConfirmingClearAll = false
 
@@ -146,7 +147,17 @@ struct OrbitMobileHistoryList: View {
                         }
                     }
                 } header: {
-                    Text(Self.dayFormatter.string(from: day.id))
+                    if !showsClearInToolbar, day.id == days.first?.id, canClearAnyHistory {
+                        HStack {
+                            Text(Self.dayFormatter.string(from: day.id))
+                            Spacer()
+                            clearHistoryMenu
+                                .font(.subheadline.weight(.medium))
+                                .textCase(nil)
+                        }
+                    } else {
+                        Text(Self.dayFormatter.string(from: day.id))
+                    }
                 }
                 .headerProminence(.increased)
             }
@@ -169,32 +180,11 @@ struct OrbitMobileHistoryList: View {
             }
         }
         .toolbar {
-            ToolbarItem(placement: .topBarLeading) {
-                Menu {
-                    Group {
-                        ForEach(Self.clearRanges, id: \.range) { option in
-                            Button {
-                                clearHistory(option.range)
-                            } label: {
-                                Label {
-                                    Text(option.range.title)
-                                } icon: {
-                                    Image(systemName: option.symbol)
-                                }
-                            }
-                        }
-                        Divider()
-                        Button(role: .destructive) {
-                            isConfirmingClearAll = true
-                        } label: {
-                            Label("All History…", systemImage: "trash")
-                        }
-                    }
-                    .labelStyle(.titleAndIcon)
-                } label: {
-                    Label("Clear", systemImage: "trash")
+            if showsClearInToolbar {
+                ToolbarItem(placement: .topBarLeading) {
+                    clearHistoryMenu
+                        .disabled(!canClearAnyHistory)
                 }
-                .disabled(!canClearAnyHistory)
             }
         }
         .confirmationDialog(
@@ -208,6 +198,33 @@ struct OrbitMobileHistoryList: View {
             Button("Cancel", role: .cancel) {}
         } message: {
             Text("This removes every visited page from this Space’s history.")
+        }
+    }
+
+    private var clearHistoryMenu: some View {
+        Menu {
+            Group {
+                ForEach(Self.clearRanges, id: \.range) { option in
+                    Button {
+                        clearHistory(option.range)
+                    } label: {
+                        Label {
+                            Text(option.range.title)
+                        } icon: {
+                            Image(systemName: option.symbol)
+                        }
+                    }
+                }
+                Divider()
+                Button(role: .destructive) {
+                    isConfirmingClearAll = true
+                } label: {
+                    Label("All History…", systemImage: "trash")
+                }
+            }
+            .labelStyle(.titleAndIcon)
+        } label: {
+            Label("Clear", systemImage: "trash")
         }
     }
 

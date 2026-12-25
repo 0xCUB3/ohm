@@ -76,7 +76,9 @@ struct OrbitMobileAddressView: View {
     @State private var wasAsking = false
 
     private var presentation: BrowserPresentation { model.presentation }
-    private var isAsking: Bool { presentation.isComposing ? presentation.isAsking : wasAsking }
+    private var isAsking: Bool {
+        OhmAIFeatures.shared.isEnabled && (presentation.isComposing ? presentation.isAsking : wasAsking)
+    }
     private var isFindingChat: Bool { isAsking && isSearchingChats && model.openedChatID == nil }
     private var isExpanded: Bool { isOpen || reduceMotion }
     private var fieldHeight: CGFloat {
@@ -169,7 +171,7 @@ struct OrbitMobileAddressView: View {
     @ViewBuilder private var libraryContent: some View {
         switch library {
         case .startPage: OrbitMobileEmptyView(model: model) { model.send(.close) }
-        case .history: OrbitMobileHistoryList(model: model)
+        case .history: OrbitMobileHistoryList(model: model, showsClearInToolbar: false)
         case .archive: OrbitMobileArchiveList(model: model)
         }
     }
@@ -313,7 +315,7 @@ struct OrbitMobileAddressView: View {
                 )
                 .frame(height: fieldHeight)
             }
-            if presentation.conversation != nil {
+            if OhmAIFeatures.shared.isEnabled, presentation.conversation != nil {
                 Button(
                     isAsking ? "Switch to Search" : "Switch to Ask",
                     systemImage: isAsking ? "magnifyingglass" : "sparkles"
