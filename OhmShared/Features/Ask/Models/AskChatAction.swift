@@ -2,7 +2,7 @@ import SwiftUI
 
 /// What a swipe, a menu or a button does to a chat.
 enum AskChatAction: String, CaseIterable, Identifiable {
-    case settle, pin, copy, markUnread, delete
+    case settle, pin, copy, fork, markUnread, delete
 
     // MARK: - Variables
 
@@ -14,6 +14,7 @@ enum AskChatAction: String, CaseIterable, Identifiable {
         case .settle: String(localized: "Settle")
         case .pin: String(localized: "Pin")
         case .copy: String(localized: "Copy Transcript")
+        case .fork: String(localized: "Fork Chat")
         case .markUnread: String(localized: "Mark Unread")
         case .delete: String(localized: "Delete")
         }
@@ -33,6 +34,7 @@ enum AskChatAction: String, CaseIterable, Identifiable {
     func shortTitle(for chat: BrowserAskThread) -> String {
         switch self {
         case .copy: String(localized: "Copy")
+        case .fork: String(localized: "Fork")
         case .markUnread: String(localized: "Unread")
         default: title(for: chat)
         }
@@ -43,6 +45,7 @@ enum AskChatAction: String, CaseIterable, Identifiable {
         case .settle: chat.isSettled ? "arrow.uturn.backward" : "checkmark"
         case .pin: chat.isPinned ? "pin.slash" : "pin"
         case .copy: "doc.on.doc"
+        case .fork: "arrow.triangle.branch"
         case .markUnread: "envelope.badge"
         case .delete: "trash"
         }
@@ -52,7 +55,7 @@ enum AskChatAction: String, CaseIterable, Identifiable {
         switch self {
         case .settle: chat.canSettle || chat.isSettled
         case .pin, .delete: true
-        case .copy: !chat.turns.isEmpty
+        case .copy, .fork: chat.hasTurns
         case .markUnread: chat.hasCompletedRun
         }
     }

@@ -95,6 +95,9 @@ final class AskSessionStore {
     var defaultModelID: String?
     var defaultEffortID: String?
     private(set) var localSnapshot: RemoteProviderSettingsSnapshot?
+    private(set) var pendingSecretPrompts: [UUID: BrowserAskSecretPrompt] = [:]
+    @ObservationIgnored var answerSecretPrompt:
+        ((_ requestID: UUID, _ values: [String: String], _ approved: Bool) -> Void)?
 
     var grantsFullAccess = UserDefaults.standard.bool(forKey: AskSessionStore.fullAccessKey) {
         didSet {
@@ -200,7 +203,8 @@ final class AskSessionStore {
     @ObservationIgnored let takeover: AskTakeoverController
 
     // Lazy persistence and bounded LRU state (all observation-ignored to avoid SwiftUI update loops).
-    @ObservationIgnored private let archiveQueue = DispatchQueue(label: "ohm.ask.archive", qos: .userInitiated)
+    nonisolated private static let archiveQueue = DispatchQueue(label: "ohm.ask.archive", qos: .userInitiated)
+    private var archiveQueue: DispatchQueue { Self.archiveQueue }
     nonisolated private static let archiveEncoder: JSONEncoder = {
         let encoder = JSONEncoder()
         encoder.dateEncodingStrategy = .iso8601
@@ -268,6 +272,7 @@ final class AskSessionStore {
             composers[key] = AskComposer(draft: text)
         }
 
+        Self.archiveQueue.sync {}
         if let index = indexArchive.read() {
             loadFromIndex(index)
         } else if let legacy = archive.read() {
@@ -851,14 +856,19 @@ final class AskSessionStore {
         return true
     }
 
-    func snoozeThread(_ id: UUID, until date: Date) {
-        guard threadMetadata(id) != nil else { return }
-        update(id, touch: false, content: false) { $0.snoozedUntil = date }
+    func setPendingSecretPrompt(_ prompt: BrowserAskSecretPrompt?, for threadID: UUID) {
+        if let prompt {
+            pendingSecretPrompts[threadID] = prompt
+        } else {
+            pendingSecretPrompts.removeValue(forKey: threadID)
+        }
     }
 
-    func unsnoozeThread(_ id: UUID) {
-        guard threadMetadata(id)?.snoozedUntil != nil else { return }
-        update(id, touch: false, content: false) { $0.snoozedUntil = nil }
+    func respondToSecretPrompt(_ requestID: UUID, for threadID: UUID, values: [String: String], approved: Bool) {
+        if pendingSecretPrompts[threadID]?.id == requestID {
+            pendingSecretPrompts.removeValue(forKey: threadID)
+        }
+        answerSecretPrompt?(requestID, values, approved)
     }
 
     @discardableResult

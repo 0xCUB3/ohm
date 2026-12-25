@@ -77,6 +77,13 @@ final class BrowserMacMenuBar: NSObject, NSMenuDelegate, NSMenuItemValidation {
             commands(groups, in: items)
             if menu == .view {
                 items.addItem(.separator())
+                let deviceItem = NSMenuItem(
+                    title: String(localized: "Device Simulator"),
+                    action: #selector(toggleDeviceSimulator(_:)), keyEquivalent: "")
+                setSymbol("iphone", of: deviceItem)
+                deviceItem.target = self
+                items.addItem(deviceItem)
+                items.addItem(.separator())
                 standard(
                     String(localized: "Enter Full Screen"), #selector(NSWindow.toggleFullScreen(_:)), key: "f",
                     modifiers: [.command, .control], in: items)
@@ -213,6 +220,10 @@ final class BrowserMacMenuBar: NSObject, NSMenuDelegate, NSMenuItemValidation {
     /// The Quit menu item, which may ask the person first.
     @objc private func quit(_ item: NSMenuItem) {
         shell.confirmPersonsQuit()
+    }
+
+    @objc private func toggleDeviceSimulator(_ item: NSMenuItem) {
+        NotificationCenter.default.post(name: .orbitDeviceDockToggle, object: nil)
     }
 
     @objc private func runCommand(_ item: NSMenuItem) {

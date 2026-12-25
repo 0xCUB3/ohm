@@ -841,9 +841,37 @@ private struct OrbitAskTabContent: View, Equatable {
         .frame(height: OrbitTokens.titlebarHeight)
     }
 
-    /// The chat's waiting approval, above the message field, where scrolling the chat never takes it out of view.
+    /// The chat's waiting approval or private secret prompt, above the message field.
     @ViewBuilder
     private var approvalDock: some View {
+        if let thread, let secret = ask.pendingSecretPrompts[thread.id] {
+            OrbitSecretRequestCard(
+                label: secret.label,
+                reason: secret.reason,
+                fields: secret.fields.map {
+                    OrbitSecretRequestCard.Field(
+                        name: $0.name, label: $0.label, placeholder: $0.placeholder, secret: $0.secret,
+                        isOptional: $0.isOptional)
+                },
+                threadTitle: secret.threadTitle,
+                providerName: secret.providerName,
+                workspaceName: secret.workspaceName,
+                deliveryDescription: secret.deliveryDescription,
+                ttlSeconds: secret.ttlSeconds,
+                url: secret.url,
+                onSubmit: { values in
+                    ask.respondToSecretPrompt(secret.id, for: thread.id, values: values, approved: true)
+                },
+                onCancel: {
+                    ask.respondToSecretPrompt(secret.id, for: thread.id, values: [:], approved: false)
+                }
+            )
+            .id(secret.id)
+            .padding(.horizontal, OrbitTokens.inset)
+            .padding(.bottom, 8)
+            .transition(
+                .scale(scale: CGFloat(DesignMotion.entranceScale), anchor: .bottom).combined(with: .opacity))
+        }
         if let thread, let approval = thread.pendingApproval {
             if let model, let page = approvalPage(of: thread) {
                 Button {
@@ -948,7 +976,8 @@ private struct OrbitAskTabContent: View, Equatable {
             onExitSearch: {
                 header.showsThreadList = false
                 requestComposerFocus()
-            }
+            },
+            onPrefetch: { ask.prefetchThread($0) }
         )
     }
 
@@ -975,11 +1004,7 @@ private struct OrbitAskTabContent: View, Equatable {
                     }
                 }
                 AskChatActionButton(action: .copy, chat: thread, perform: perform)
-                if thread.turnCount > 0 {
-                    Button("Fork Chat", systemImage: "arrow.triangle.branch") {
-                        if let forked = ask.forkThread(thread.id) { selectThread(forked.id) }
-                    }
-                }
+                AskChatActionButton(action: .fork, chat: thread, perform: perform)
                 if let model { AskChatSpaceMenu(chat: thread, ask: ask, browser: model.browser) }
                 AskChatMacMenu(chat: thread, ask: ask)
                 Divider()
@@ -1021,6 +1046,8 @@ private struct OrbitAskTabContent: View, Equatable {
         case .copy:
             OrbitAskMarkdownView.copyString(chat.transcript)
             model?.chrome.showNotice(.copied)
+        case .fork:
+            if let forked = ask.forkThread(chat.id) { selectThread(forked.id) }
         case .markUnread: ask.markUnread(chat.id)
         case .delete: threadPendingDeletion = chat
         }

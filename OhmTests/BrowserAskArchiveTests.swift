@@ -2965,10 +2965,8 @@ final class BrowserAskArchiveTests: XCTestCase {
 
         let legacyThreadJSON = Data(#"{"id":"00000000-0000-0000-0000-000000000002","title":"Old"}"#.utf8)
         let legacyThread = try JSONDecoder().decode(BrowserAskThread.self, from: legacyThreadJSON)
-        XCTAssertNil(legacyThread.snoozedUntil)
         XCTAssertNil(legacyThread.settledOverride)
         XCTAssertNil(legacyThread.lastVisitedAt)
-        XCTAssertFalse(legacyThread.isSnoozed)
     }
 
     func testSiblingWakeCoalescingBackgroundStateAndStopDisposal() async throws {
@@ -3101,14 +3099,6 @@ final class BrowserAskArchiveTests: XCTestCase {
 
         let otherWS = store.startThread(in: spaceID, workspacePath: dir.appending(path: "other").path)
         XCTAssertFalse(store.mergeBackThread(forked.id, into: otherWS.id, summary: "Should fail"))
-
-        // snoozeThread / unsnoozeThread persist on thread metadata.
-        let until = Date().addingTimeInterval(3600)
-        store.snoozeThread(source.id, until: until)
-        XCTAssertTrue(store.threadMetadata(source.id)?.isSnoozed == true)
-        store.unsnoozeThread(source.id)
-        XCTAssertNil(store.threadMetadata(source.id)?.snoozedUntil)
-        XCTAssertFalse(store.threadMetadata(source.id)?.isSnoozed == true)
     }
 }
 

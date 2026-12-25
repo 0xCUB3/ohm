@@ -30,6 +30,37 @@ extension OhmIntelligenceHost {
             localBackend?.makeOrchestrationHost = { [weak ask = intelligence.ask] threadID, turnID in
                 ask?.orchestrationHost(for: threadID, turnID: turnID)
             }
+            localBackend?.secretAttributionProvider = { [weak ask = intelligence.ask] threadID in
+                guard let thread = ask?.threadMetadata(threadID) else { return (nil, nil, nil) }
+                let provider = thread.providerID.flatMap { ask?.provider($0)?.title } ?? thread.providerID
+                return (thread.title, provider, thread.workspaceName)
+            }
+            localBackend?.onSecretRequestChanged = { [weak ask = intelligence.ask] threadID, request in
+                let prompt = request.map { req in
+                    BrowserAskSecretPrompt(
+                        id: req.requestID,
+                        label: req.title,
+                        reason: req.reason,
+                        fields: req.fields.map {
+                            BrowserAskSecretPrompt.Field(
+                                name: $0.name, label: $0.label, placeholder: $0.placeholder, secret: $0.isSecret,
+                                isOptional: $0.isOptional)
+                        },
+                        threadTitle: req.threadTitle,
+                        providerName: req.providerName,
+                        workspaceName: req.workspaceName,
+                        deliveryDescription: String(localized: "Temporary 0600 file"),
+                        ttlSeconds: req.ttlSeconds,
+                        url: nil)
+                }
+                ask?.setPendingSecretPrompt(prompt, for: threadID)
+            }
+            intelligence.ask.answerSecretPrompt = { [weak localBackend] requestID, values, approved in
+                localBackend?.answerSecret(requestID: requestID, values: values, approved: approved)
+            }
+            localBackend?.windowIDProvider = { [weak application] _ in
+                application?.stackedWindowIDs.first
+            }
             intelligence.ask.sendChat = { [weak host] in
                 await host?.send($0) ?? .refused(String(localized: "Ask is closing."))
             }

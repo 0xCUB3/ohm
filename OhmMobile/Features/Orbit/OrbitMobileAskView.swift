@@ -111,7 +111,7 @@ struct OrbitMobileAskView: View {
     /// The last finished turn requesting an inline scratch pad, if any.
     private var activeInlineScratchpadTurnID: UUID? {
         guard let turn = model.shownChat?.turns.last, !turn.state.isRunning,
-            OrbitMobileAskConversation.showsScratchpad(in: turn.reply)
+            OrbitAskMarkdown.strippingScratchpad(from: turn.reply, isStreaming: false).showsScratchpad
         else { return nil }
         return turn.id
     }

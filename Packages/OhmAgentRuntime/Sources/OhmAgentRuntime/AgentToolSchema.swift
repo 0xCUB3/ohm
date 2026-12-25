@@ -965,7 +965,6 @@ public actor AgentToolDispatcher {
     private static let spaceSetupGate = "browser_spaces setup"
     /// How much of an outline one answer holds; the rest reads on from `nextOffset`.
     private static let outlineChars = 30_000
-    private static let sharedDeviceController = OhmDeviceController()
     private static let jsonEncoder: JSONEncoder = {
         let encoder = JSONEncoder()
         encoder.outputFormatting = [.sortedKeys, .withoutEscapingSlashes]
@@ -1111,7 +1110,7 @@ public actor AgentToolDispatcher {
 
     private func resolvedDeviceController() -> OhmDeviceController {
         if let existing = ownedDeviceController { return existing }
-        return Self.sharedDeviceController
+        return OhmDeviceController.shared
     }
 
     private func resolvedScheduledTaskStore() async -> OhmScheduledTaskStore {

@@ -229,6 +229,8 @@ extension MobileBrowserRootModel {
         case .copy:
             OrbitAskMarkdownView.copyString(chat.transcript)
             pages.notices.show(.copied)
+        case .fork:
+            if let forked = askStore.forkThread(chat.id) { openChat(forked) }
         case .markUnread: askStore.markUnread(chat.id)
         case .delete:
             askStore.deleteThread(chat.id)

@@ -309,11 +309,6 @@ struct OrbitAskThreadSidebar: View {
                     ForEach(AskChatAction.allCases.filter { $0 != .delete }) { action in
                         AskChatActionButton(action: action, chat: item, perform: perform)
                     }
-                    if item.turnCount > 0 {
-                        Button("Fork Chat", systemImage: "arrow.triangle.branch") {
-                            if let forked = ask.forkThread(item.id) { onSelect(forked.id) }
-                        }
-                    }
                     Divider()
                     Button("Rename", systemImage: "pencil") {
                         renameDraft = item.title

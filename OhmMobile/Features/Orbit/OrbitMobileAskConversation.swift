@@ -201,7 +201,7 @@ struct OrbitMobileAskConversation: View {
                         !turn.state.isRunning,
                         !scratchpadStore.isComposerOpen(for: chat.id),
                         !scratchpadStore.isTurnDismissed(turn.id),
-                        Self.showsScratchpad(in: turn.reply)
+                        OrbitAskMarkdown.strippingScratchpad(from: turn.reply, isStreaming: false).showsScratchpad
                     {
                         let key = OrbitAskScratchpadStore.Key(chatID: chat.id, turnID: turn.id)
                         OrbitAskScratchpadView(key: key, canSend: model.askIsReadyForScratchpad) { url in
@@ -259,10 +259,6 @@ struct OrbitMobileAskConversation: View {
     }
 
     // MARK: - Actions - Helpers
-
-    static func showsScratchpad(in text: String) -> Bool {
-        OrbitAskMarkdown.strippingScratchpad(from: text, isStreaming: false).showsScratchpad
-    }
 
     private static func previewImage(for surface: AskRemoteSurface) -> UIImage? {
         guard let data = surface.previewJPEG, !data.isEmpty else { return nil }

@@ -831,7 +831,6 @@ struct BrowserAskThread: Identifiable, Hashable, Sendable, Codable {
     var delegatedWorktreePath: String? = nil
     var delegatedBranch: String? = nil
     var delegatedTrustCeiling: TrustDialMode? = nil
-    var snoozedUntil: Date? = nil
     var settledOverride: String? = nil
     var lastVisitedAt: Date? = nil
     struct ColdSummary: Hashable, Sendable, Codable {
@@ -853,7 +852,6 @@ struct BrowserAskThread: Identifiable, Hashable, Sendable, Codable {
         var hasMemoryReceipts = false
         var staticSpaceIDs: [UUID] = []
         var attachedPlaces: [AttachedPlace] = []
-        var snoozedUntil: Date? = nil
         var settledOverride: String? = nil
         var lastVisitedAt: Date? = nil
 
@@ -870,7 +868,6 @@ struct BrowserAskThread: Identifiable, Hashable, Sendable, Codable {
             lastSiteLabel = source.siteLabel
             hasCompletedRun = source.hasCompletedRun
             hasMemoryReceipts = source.turns.contains { !$0.memoryReceipts.isEmpty }
-            snoozedUntil = source.snoozedUntil
             settledOverride = source.settledOverride
             lastVisitedAt = source.lastVisitedAt
             var spaces = Set<UUID>()
@@ -904,7 +901,6 @@ struct BrowserAskThread: Identifiable, Hashable, Sendable, Codable {
     var workspaceName: String? { workspacePath.map { URL(fileURLWithPath: $0).lastPathComponent } }
     var pendingApproval: BrowserAskApproval? { isCold ? nil : turns.last?.approval }
     var isWorkingForShelf: Bool { [.working, .unreachable].contains(lifecycleState) }
-    var isSnoozed: Bool { snoozedUntil.map { $0 > Date() } ?? false }
     var isSettled: Bool { lifecycleState == .settled }
     var canSettle: Bool { !isSettled && lifecycleState.settleBlocker == nil }
     var hasCompletedRun: Bool {
@@ -1053,7 +1049,7 @@ struct BrowserAskThread: Identifiable, Hashable, Sendable, Codable {
             providerID, modelID, effortID, turns, updatedAt, boundTabID, spaceID, isArchived, isPinned, settledAt,
             hasUnread, leaseHeldByUser, awaitsTitle, omitsPage, takenOut, queue, isQueuePaused, parentThreadID,
             delegatedTaskID, delegatedRole, delegatedDepth, delegatedWorktreePath, delegatedBranch,
-            delegatedTrustCeiling, snoozedUntil, settledOverride, lastVisitedAt
+            delegatedTrustCeiling, settledOverride, lastVisitedAt
     }
 }
 
@@ -1092,10 +1088,33 @@ extension BrowserAskThread {
         delegatedWorktreePath = try c.opt(.delegatedWorktreePath)
         delegatedBranch = try c.opt(.delegatedBranch)
         delegatedTrustCeiling = try c.opt(.delegatedTrustCeiling)
-        snoozedUntil = try c.opt(.snoozedUntil)
         settledOverride = try c.opt(.settledOverride)
         lastVisitedAt = try c.opt(.lastVisitedAt)
     }
+}
+
+/// Ephemeral private credential request shown in a chat's approval dock; values never persist to history.
+struct BrowserAskSecretPrompt: Identifiable, Hashable, Sendable {
+    struct Field: Identifiable, Hashable, Sendable {
+        let name: String
+        let label: String
+        let placeholder: String?
+        let secret: Bool
+        let isOptional: Bool
+
+        var id: String { name }
+    }
+
+    let id: UUID
+    let label: String
+    let reason: String
+    let fields: [Field]
+    let threadTitle: String?
+    let providerName: String?
+    let workspaceName: String?
+    let deliveryDescription: String?
+    let ttlSeconds: Int?
+    let url: URL?
 }
 
 /// The pages a person took out of a chat, until they put them back.
