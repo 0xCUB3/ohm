@@ -6,9 +6,7 @@ import SwiftUI
 struct OrbitGeneralSettingsPane: View {
     // MARK: - Types
 
-    private struct LegacyRowLayoutPreference: Decodable {
-        let workingShelfEnabled: Bool?
-    }
+    private struct LegacyRowLayoutPreference: Decodable { let workingShelfEnabled: Bool? }
 
     // MARK: - Static Variables
 
@@ -26,47 +24,6 @@ struct OrbitGeneralSettingsPane: View {
     @State private var preferences = BrowserAppPreferenceStore.shared
     @State private var appearance = BrowserDeviceAppearanceStore.shared
 
-    // MARK: - Actions - Migration
-
-    /// Migrates the legacy `workingShelfEnabled` preference from the removed row-layout JSON once.
-    @discardableResult
-    static func migrateWorkingShelfPreference(in defaults: UserDefaults = .standard) -> Bool {
-        if defaults.object(forKey: workingShelfKey) != nil {
-            return defaults.bool(forKey: workingShelfKey)
-        }
-        guard let data = defaults.data(forKey: legacyRowLayoutKey),
-            let legacy = try? JSONDecoder().decode(LegacyRowLayoutPreference.self, from: data),
-            let legacyValue = legacy.workingShelfEnabled
-        else {
-            return true
-        }
-        defaults.set(legacyValue, forKey: workingShelfKey)
-        return legacyValue
-    }
-
-    #if os(iOS)
-        @MainActor
-        private static func checkMobileDefaultBrowser() -> Bool {
-            if #available(iOS 18.2, *) {
-                return (try? UIApplication.shared.isDefault(.webBrowser)) ?? false
-            }
-            return false
-        }
-
-        @MainActor
-        private static func openMobileDefaultBrowserSettings() {
-            let urlString: String
-            if #available(iOS 18.2, *) {
-                urlString = UIApplication.openDefaultApplicationsSettingsURLString
-            } else {
-                urlString = UIApplication.openSettingsURLString
-            }
-            if let url = URL(string: urlString) {
-                UIApplication.shared.open(url)
-            }
-        }
-    #endif
-
     // MARK: - Body
 
     var body: some View {
@@ -78,27 +35,22 @@ struct OrbitGeneralSettingsPane: View {
                         ForEach([StartupBehavior.lastActiveTab, .showStartPage], id: \.self) { Text($0.title).tag($0) }
                     }
                     Toggle(isOn: $preferences.confirmsQuit) { Text(SettingsItem.confirmsQuit.title) }
-
                     OrbitSettingsPictures(
                         title: "Appearance", choices: BrowserAppearanceMode.all, selection: $appearance.mode
                     ) {
                         String(localized: $0.title)
                     } picture: { mode in
-                        window(in: mode.colorScheme ?? .light)
-                            .overlay {
-                                // The system's is light by day and dark by night.
-                                if mode.colorScheme == nil {
-                                    window(in: .dark).mask(alignment: .trailing) { Rectangle().frame(width: 35) }
-                                }
+                        window(in: mode.colorScheme ?? .light).overlay {
+                            if mode.colorScheme == nil {
+                                window(in: .dark).mask(alignment: .trailing) { Rectangle().frame(width: 35) }
                             }
+                        }
                     }
                     .orbitSettingsGroup()
-
                     OrbitSettingsRow(SettingsItem.appIcon.title) {
                         OhmIconPicker(selection: $appearance.iconBackground)
                     }
                     .orbitSettingsGroup()
-
                     OrbitSettingsPictures(
                         title: "Command bar opens with", choices: OrbitCommandBarMode.allCases,
                         selection: $appearance.defaultCommandBarMode
@@ -114,33 +66,25 @@ struct OrbitGeneralSettingsPane: View {
             Form {
                 if !isDefaultBrowser {
                     Section {
-                        Button {
-                            Self.openMobileDefaultBrowserSettings()
-                        } label: {
+                        Button(action: Self.openMobileDefaultBrowserSettings) {
                             Label("Set as Default Browser", systemImage: "globe")
                         }
                     } footer: {
                         Text("Opens Settings so you can choose Ohm as your default browser app.")
                     }
                 }
-
                 Section("Appearance") {
                     Picker("Theme", selection: $appearance.mode) {
-                        ForEach(BrowserAppearanceMode.all, id: \.self) { mode in
-                            Text(mode.title).tag(mode)
-                        }
+                        ForEach(BrowserAppearanceMode.all, id: \.self) { Text($0.title).tag($0) }
                     }
                     .pickerStyle(.segmented)
                 }
-
                 Section {
                     OhmIconPicker(selection: $appearance.iconBackground)
                 } header: {
                     Text(SettingsItem.appIcon.title)
                 }
-
                 Section("Tabs") {
-                    // A phone has no room for either.
                     if UIDevice.current.userInterfaceIdiom == .pad {
                         Picker("Tab layout", selection: $tabLayout) {
                             ForEach([BrowserTabLayout.standard, .compact]) { Text(verbatim: $0.title).tag($0) }
@@ -156,7 +100,6 @@ struct OrbitGeneralSettingsPane: View {
                 .onReceive(NotificationCenter.default.publisher(for: UIApplication.didBecomeActiveNotification)) { _ in
                     isDefaultBrowser = Self.checkMobileDefaultBrowser()
                 }
-
                 Section("Search") {
                     engine("Search Engine", searchCatalog.defaultProvider, choose: searchCatalog.setDefault)
                     engine(
@@ -166,13 +109,25 @@ struct OrbitGeneralSettingsPane: View {
                         "Search Suggestions",
                         isOn: Binding(
                             get: { searchCatalog.suggestionsEnabled },
-                            set: { searchCatalog.setSuggestionsEnabled($0) }
-                        )
-                    )
+                            set: { searchCatalog.setSuggestionsEnabled($0) }))
                 }
             }
             .formStyle(.grouped)
         #endif
+    }
+
+    // MARK: - Actions - Migration
+
+    /// Migrates the legacy `workingShelfEnabled` preference from the removed row-layout JSON once.
+    @discardableResult
+    static func migrateWorkingShelfPreference(in defaults: UserDefaults = .standard) -> Bool {
+        if defaults.object(forKey: workingShelfKey) != nil { return defaults.bool(forKey: workingShelfKey) }
+        guard let data = defaults.data(forKey: legacyRowLayoutKey),
+            let legacy = try? JSONDecoder().decode(LegacyRowLayoutPreference.self, from: data),
+            let legacyValue = legacy.workingShelfEnabled
+        else { return true }
+        defaults.set(legacyValue, forKey: workingShelfKey)
+        return legacyValue
     }
 
     #if os(macOS)
@@ -181,9 +136,7 @@ struct OrbitGeneralSettingsPane: View {
         private func window(in scheme: ColorScheme) -> some View {
             VStack(alignment: .leading, spacing: 5) {
                 OrbitSettingsPictureLights()
-                    .padding(4)
-                    .frame(maxWidth: .infinity, alignment: .leading)
-                    .background(.quaternary)
+                    .padding(4).frame(maxWidth: .infinity, alignment: .leading).background(.quaternary)
                 Group {
                     OrbitSettingsPictureBar(isAccent: true, width: 24)
                     OrbitSettingsPictureBar(width: 58)
@@ -196,7 +149,6 @@ struct OrbitGeneralSettingsPane: View {
             .environment(\.colorScheme, scheme)
         }
 
-        /// An address and what it finds, or a question and its answer.
         private func commandBar(_ mode: OrbitCommandBarMode) -> some View {
             VStack(alignment: .leading, spacing: 5) {
                 if mode == .search {
@@ -205,20 +157,35 @@ struct OrbitGeneralSettingsPane: View {
                         OrbitSettingsPictureBar(isAccent: true, width: 26)
                     }
                     OrbitSettingsPictureBar()
-                    OrbitSettingsPictureBar()
-                    OrbitSettingsPictureBar(width: 40)
                 } else {
                     OrbitSettingsPictureBar(isAccent: true, width: 30, height: 9)
                         .frame(maxWidth: .infinity, alignment: .trailing)
                     OrbitSettingsPictureBar(width: 46)
-                    OrbitSettingsPictureBar(width: 34)
-                    OrbitSettingsPictureBar(width: 40)
                 }
+                OrbitSettingsPictureBar(width: mode == .search ? nil : 34)
+                OrbitSettingsPictureBar(width: 40)
             }
             .padding(7)
         }
     #else
-        // MARK: - Actions - Rows
+        // MARK: - Actions - Default Browser & Rows
+
+        @MainActor
+        private static func checkMobileDefaultBrowser() -> Bool {
+            if #available(iOS 18.2, *) { return (try? UIApplication.shared.isDefault(.webBrowser)) ?? false }
+            return false
+        }
+
+        @MainActor
+        private static func openMobileDefaultBrowserSettings() {
+            let urlString: String
+            if #available(iOS 18.2, *) {
+                urlString = UIApplication.openDefaultApplicationsSettingsURLString
+            } else {
+                urlString = UIApplication.openSettingsURLString
+            }
+            if let url = URL(string: urlString) { UIApplication.shared.open(url) }
+        }
 
         private var focusesNewTabs: Binding<Bool> {
             Binding(
@@ -240,9 +207,7 @@ struct OrbitGeneralSettingsPane: View {
                         set: { name in
                             if let chosen = choices.first(where: { $0.name == name }) { try? choose(chosen) }
                         })
-                ) {
-                    ForEach(choices, id: \.name) { Text($0.title).tag($0.name) }
-                }
+                ) { ForEach(choices, id: \.name) { Text($0.title).tag($0.name) } }
             }
         }
     #endif
@@ -251,10 +216,11 @@ struct OrbitGeneralSettingsPane: View {
 // MARK: - Spaces
 
 struct OrbitSpacesSettingsPane: View {
+    // MARK: - Variables
+
     let browser: BrowserStore
     let spaceAccess: BrowserSpaceAccessController
     let dataDeleter: any BrowserSpaceDataDeleting
-
     #if os(macOS)
         @State private var selectedSpaceID: UUID?
         @State private var renameError: String?
@@ -263,35 +229,23 @@ struct OrbitSpacesSettingsPane: View {
     @State private var deletingSpace: SpaceModel?
     @State private var errorMessage: String?
 
+    // MARK: - Body
+
     var body: some View {
         content
             .sheet(item: $editedSpace) { SpaceSheet($0, browser: browser, access: spaceAccess) }
             .confirmationDialog(
-                "Delete “\(deletingSpace?.settings.name ?? "")”?",
-                isPresented: .isPresent($deletingSpace),
+                "Delete “\(deletingSpace?.settings.name ?? "")”?", isPresented: .isPresent($deletingSpace),
                 titleVisibility: .visible
             ) {
-                if let space = deletingSpace {
-                    Button("Delete Space", role: .destructive) {
-                        deletingSpace = nil
-                        Task {
-                            do {
-                                try await browser.deleteSpace(space.id, dataDeleter: dataDeleter)
-                                errorMessage = nil
-                            } catch {
-                                errorMessage = error.localizedDescription
-                            }
-                        }
-                    }
-                }
+                if let space = deletingSpace { Button("Delete Space", role: .destructive) { delete(space) } }
                 Button("Cancel", role: .cancel) { deletingSpace = nil }
             } message: {
-                if deletingSpace?.settings.requiresAuthentication == true {
-                    Text("Everything in it is deleted, with its chats, passwords and passkeys.")
-                } else {
-                    Text(
-                        "Its tabs, history and website data are deleted. Your chats, passwords and passkeys are kept.")
-                }
+                Text(
+                    deletingSpace?.settings.requiresAuthentication == true
+                        ? "Everything in it is deleted, with its chats, passwords and passkeys."
+                        : "Its tabs, history and website data are deleted. Your chats, passwords and passkeys are kept."
+                )
             }
     }
 
@@ -313,9 +267,7 @@ struct OrbitSpacesSettingsPane: View {
                                 Image(systemName: "lock.fill").accessibilityLabel("Space Locked")
                             }
                         }
-                        .frame(height: 32)
-                        .listRowSeparator(.hidden)
-                        .listItemTint(.monochrome)
+                        .frame(height: 32).listRowSeparator(.hidden).listItemTint(.monochrome)
                     }
                 }
             } detail: {
@@ -334,17 +286,13 @@ struct OrbitSpacesSettingsPane: View {
                             OrbitSpaceBrowsingRows(browser: browser, space: space)
                         }
                     }
-                    .id(space.id)
-                    .frame(maxHeight: .infinity, alignment: .top)
+                    .id(space.id).frame(maxHeight: .infinity, alignment: .top)
                 }
             } footer: {
                 Button("New Space…", systemImage: "plus") { editedSpace = .new }
-                    .orbitSettingsListButton()
-                    .help("New Space")
+                    .orbitSettingsListButton().help("New Space")
                 Button("Delete Space", systemImage: "minus") { deletingSpace = selectedSpace }
-                    .orbitSettingsListButton()
-                    .help("Delete Space")
-                    .disabled(browser.spaceModels.count < 2)
+                    .orbitSettingsListButton().help("Delete Space").disabled(browser.spaceModels.count < 2)
                 OrbitSettingsCaption(failure: errorMessage)
             }
         }
@@ -356,7 +304,6 @@ struct OrbitSpacesSettingsPane: View {
                         let isLocked = spaceAccess.isLocked(space)
                         Group {
                             if browser.isPrivateBrowsing {
-                                // A private Space keeps nothing, so there is nothing to set.
                                 spaceRow(space, isLocked: isLocked)
                             } else {
                                 NavigationLink {
@@ -366,15 +313,10 @@ struct OrbitSpacesSettingsPane: View {
                                 }
                             }
                         }
-                        .contextMenu {
-                            spaceActionMenuItems(for: space)
-                        }
+                        .contextMenu { spaceActionMenuItems(for: space, isLocked: isLocked) }
                         .swipeActions(edge: .trailing, allowsFullSwipe: false) {
                             if browser.spaceModels.count > 1 {
-                                Button("Delete", systemImage: "trash") {
-                                    deletingSpace = space
-                                }
-                                .tint(.red)
+                                Button("Delete", systemImage: "trash") { deletingSpace = space }.tint(.red)
                             }
                             if !isLocked {
                                 Button("Edit", systemImage: "pencil") { editedSpace = .edit(space.id) }
@@ -382,14 +324,8 @@ struct OrbitSpacesSettingsPane: View {
                             }
                         }
                     }
-
                     Button("New Space…", systemImage: "plus") { editedSpace = .new }
-
-                    if let errorMessage {
-                        Text(errorMessage)
-                            .font(.caption)
-                            .foregroundStyle(.red)
-                    }
+                    if let errorMessage { Text(errorMessage).font(.caption).foregroundStyle(.red) }
                 } header: {
                     Text("Spaces")
                 } footer: {
@@ -401,21 +337,11 @@ struct OrbitSpacesSettingsPane: View {
 
         private func spaceRow(_ space: SpaceModel, isLocked: Bool) -> some View {
             HStack(spacing: 10) {
-                Image(systemName: space.settings.symbol)
-                    .frame(width: 20)
-                    .foregroundStyle(.secondary)
-                Text(space.settings.name)
-                    .fontWeight(.medium)
-                if isLocked {
-                    Image(systemName: "lock.fill")
-                        .font(.caption)
-                        .foregroundStyle(.secondary)
-                }
+                Image(systemName: space.settings.symbol).frame(width: 20).foregroundStyle(.secondary)
+                Text(space.settings.name).fontWeight(.medium)
+                if isLocked { Image(systemName: "lock.fill").font(.caption).foregroundStyle(.secondary) }
                 if browser.selectedSpaceID == space.id {
-                    Text("Active")
-                        .font(.caption2)
-                        .padding(.horizontal, 6)
-                        .padding(.vertical, 1)
+                    Text("Active").font(.caption2).padding(.horizontal, 6).padding(.vertical, 1)
                         .background(.secondary.opacity(0.16), in: Capsule())
                 }
                 Spacer()
@@ -424,28 +350,33 @@ struct OrbitSpacesSettingsPane: View {
         }
 
         @ViewBuilder
-        private func spaceActionMenuItems(for space: SpaceModel) -> some View {
-            let isLocked = spaceAccess.isLocked(space)
+        private func spaceActionMenuItems(for space: SpaceModel, isLocked: Bool) -> some View {
             Group {
-                if !isLocked {
-                    Button("Edit Space…", systemImage: "pencil") { editedSpace = .edit(space.id) }
-                }
+                if !isLocked { Button("Edit Space…", systemImage: "pencil") { editedSpace = .edit(space.id) } }
                 if browser.spaceModels.count > 1 {
-                    if !isLocked {
-                        Divider()
-                    }
-                    Button("Delete Space", systemImage: "trash", role: .destructive) {
-                        deletingSpace = space
-                    }
+                    if !isLocked { Divider() }
+                    Button("Delete Space", systemImage: "trash", role: .destructive) { deletingSpace = space }
                 }
             }
             .labelStyle(.titleAndIcon)
         }
     #endif
 
-    #if os(macOS)
-        // MARK: - Actions - Spaces
+    // MARK: - Actions - Spaces
 
+    private func delete(_ space: SpaceModel) {
+        deletingSpace = nil
+        Task {
+            do {
+                try await browser.deleteSpace(space.id, dataDeleter: dataDeleter)
+                errorMessage = nil
+            } catch {
+                errorMessage = error.localizedDescription
+            }
+        }
+    }
+
+    #if os(macOS)
         private func rename(_ space: SpaceModel, to name: String) {
             let trimmed = name.trimmingCharacters(in: .whitespacesAndNewlines)
             guard !trimmed.isEmpty else { return }
@@ -458,16 +389,10 @@ struct OrbitSpacesSettingsPane: View {
                 renameError = String(localized: "Unlock this Space before renaming it.")
                 return
             }
-            if let rejection = browser.updateSpaceIdentity(
-                current.id,
-                name: trimmed,
-                symbol: current.settings.symbol,
-                accent: current.settings.accent
-            ) {
-                renameError = rejection.localizedDescription
-            } else {
-                renameError = nil
-            }
+            renameError =
+                browser.updateSpaceIdentity(
+                    current.id, name: trimmed, symbol: current.settings.symbol, accent: current.settings.accent
+                )?.localizedDescription
         }
     #endif
 }
@@ -477,9 +402,7 @@ extension SiteOrigin {
         let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !trimmed.isEmpty else { return nil }
         let candidate = trimmed.contains("://") ? trimmed : "https://\(trimmed)"
-        guard let url = URL(string: candidate),
-            url.webScheme != nil,
-            let origin = SiteOrigin(url: url),
+        guard let url = URL(string: candidate), url.webScheme != nil, let origin = SiteOrigin(url: url),
             origin.host.contains(".") || origin.host == "localhost"
         else { return nil }
         self = origin
