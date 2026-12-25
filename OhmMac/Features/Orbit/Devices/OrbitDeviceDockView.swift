@@ -27,7 +27,7 @@ struct OrbitDeviceDockView: View {
     @State private var appearance: OhmDeviceAppearance = .light
     @State private var status: (id: Int, text: String)?
     @State private var nextStatusID = 0
-    @State private var isOwnedBoot = false
+    @State private var canShutDown = false
     private var hasBootedDevice: Bool { activeDevice?.isBooted == true }
 
     // MARK: - Body
@@ -88,7 +88,7 @@ struct OrbitDeviceDockView: View {
                 Button("Refresh Devices", systemImage: "arrow.clockwise") {
                     Task { await refreshDevices(forceRefresh: true) }
                 }
-                if let d = activeDevice, d.isBooted, isOwnedBoot {
+                if let d = activeDevice, d.isBooted, canShutDown {
                     Button("Shut Down Device", systemImage: "power", role: .destructive) { shutdownActiveDevice(d) }
                 }
             }
@@ -167,7 +167,7 @@ struct OrbitDeviceDockView: View {
         devices = await controller.listDevices(forceRefresh: forceRefresh).devices
         if let id = activeDevice?.id, let updated = devices.first(where: { $0.id == id }) {
             activeDevice = updated
-            isOwnedBoot = await controller.isOwnedBoot(id)
+            canShutDown = await controller.canShutDown(deviceID: id, owner: Self.leaseOwner)
         } else if activeDevice == nil, let b = devices.first(where: { $0.isBooted && $0.platform != .iosPhysical }) {
             selectDevice(b)
         }
@@ -182,7 +182,8 @@ struct OrbitDeviceDockView: View {
             if !device.isBooted { bootingName = device.name }
             defer { bootingName = nil }
             let result = try await controller.openOrAttach(id: device.id, owner: Self.leaseOwner, asViewer: true)
-            (activeDevice, isOwnedBoot) = (result.device, result.bootedByOhm)
+            activeDevice = result.device
+            canShutDown = await controller.canShutDown(deviceID: result.device.id, owner: Self.leaseOwner)
             await refreshDevices(forceRefresh: true)
         }
     }
@@ -209,7 +210,7 @@ struct OrbitDeviceDockView: View {
     private func shutdownActiveDevice(_ device: OhmDeviceInfo) {
         perform {
             try await controller.closeDevice(id: device.id, owner: Self.leaseOwner, forceShutdown: true)
-            (activeDevice, isOwnedBoot) = (nil, false)
+            (activeDevice, canShutDown) = (nil, false)
             await refreshDevices(forceRefresh: true)
         }
     }

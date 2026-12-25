@@ -738,11 +738,216 @@ struct OhmDeviceControllerTests {
 
         // Exited owner with bootedByOhm: true must shut down while holding flock, then unlink lockfile.
         try Data(#"{"pid":4242,"owner":"cli","acquiredAt":0,"bootedByOhm":true}"#.utf8).write(to: liveURL)
-        try await controller.closeDevice(id: "CLI-SIM", owner: "cli", forceShutdown: true)
+        let didShutdown = try await controller.closeDevice(id: "CLI-SIM", owner: "cli", forceShutdown: true)
+        #expect(didShutdown)
         #expect(await tracker.commands.contains { $0.contains("shutdown") && $0.contains("CLI-SIM") })
         let probe = await lockProbe.result
         #expect(probe.fileExists && !probe.lockAcquiredDuringShutdown)
         #expect(!FileManager.default.fileExists(atPath: liveURL.path))
+    }
+
+    @Test("Separate-controller open -> act -> close and open -> open -> close preserve bootedByOhm and shut down")
+    func separateControllerFlowsPreserveBootedByOhm() async throws {
+        let simJSON = """
+            {"devices":{"com.apple.CoreSimulator.SimRuntime.iOS-18-2":[
+              {"udid":"FLOW-SIM","name":"Flow Sim","state":"Shutdown","isAvailable":true}
+            ]}}
+            """
+        let bootedJSON = simJSON.replacingOccurrences(of: "Shutdown", with: "Booted")
+
+        // Flow 1: open -> act -> close --shutdown
+        do {
+            let dir = tempDir()
+            let tracker = CommandTracker()
+            let isBooted = TestFlag()
+            let runner: @Sendable (String, [String], Data?) async throws -> OhmCommandOutput = { exe, args, _ in
+                await tracker.record([exe] + args)
+                if args.contains("boot") { isBooted.set(true) }
+                if args.contains("shutdown") { isBooted.set(false) }
+                if args.contains("list") { return self.output(isBooted.value ? bootedJSON : simJSON) }
+                return self.output()
+            }
+            do {
+                let c1 = makeController(dir: dir, isProcessAlive: { $0 == 101 }, currentPID: 101, runner: runner)
+                let opened = try await c1.openDevice(id: "FLOW-SIM", owner: "cli")
+                #expect(opened.bootedByOhm)
+            }
+            do {
+                let c2 = makeController(dir: dir, isProcessAlive: { $0 == 102 }, currentPID: 102, runner: runner)
+                let acted = try await c2.act(
+                    deviceID: "FLOW-SIM", action: .openURL("https://example.com"), owner: "cli")
+                #expect(acted.ok)
+            }
+            do {
+                let c3 = makeController(dir: dir, isProcessAlive: { $0 == 103 }, currentPID: 103, runner: runner)
+                let closed = try await c3.closeDevice(id: "FLOW-SIM", owner: "cli", forceShutdown: true)
+                #expect(closed)
+            }
+            #expect(await tracker.commands.contains { $0.contains("shutdown") && $0.contains("FLOW-SIM") })
+        }
+
+        // Flow 2: open -> open -> close --shutdown
+        do {
+            let dir = tempDir()
+            let tracker = CommandTracker()
+            let isBooted = TestFlag()
+            let runner: @Sendable (String, [String], Data?) async throws -> OhmCommandOutput = { exe, args, _ in
+                await tracker.record([exe] + args)
+                if args.contains("boot") { isBooted.set(true) }
+                if args.contains("shutdown") { isBooted.set(false) }
+                if args.contains("list") { return self.output(isBooted.value ? bootedJSON : simJSON) }
+                return self.output()
+            }
+            do {
+                let c1 = makeController(dir: dir, isProcessAlive: { $0 == 201 }, currentPID: 201, runner: runner)
+                #expect(try await c1.openDevice(id: "FLOW-SIM", owner: "cli").bootedByOhm)
+            }
+            do {
+                let c2 = makeController(dir: dir, isProcessAlive: { $0 == 202 }, currentPID: 202, runner: runner)
+                let reopened = try await c2.openDevice(id: "FLOW-SIM", owner: "cli")
+                #expect(reopened.wasAlreadyBooted && reopened.bootedByOhm)
+            }
+            do {
+                let c3 = makeController(dir: dir, isProcessAlive: { $0 == 203 }, currentPID: 203, runner: runner)
+                #expect(try await c3.closeDevice(id: "FLOW-SIM", owner: "cli", forceShutdown: true))
+            }
+            #expect(await tracker.commands.contains { $0.contains("shutdown") && $0.contains("FLOW-SIM") })
+        }
+    }
+
+    @Test("Resolves device names and AVD aliases on close and returns false for unknown devices")
+    func closeResolvesNamesAndAVDAliases() async throws {
+        // Open & close by simulator name ("iPhone 16")
+        do {
+            let dir = tempDir()
+            let tracker = CommandTracker()
+            let isBooted = TestFlag()
+            let shutdownJSON = """
+                {"devices":{"com.apple.CoreSimulator.SimRuntime.iOS-18-2":[
+                  {"udid":"NAME-SIM","name":"iPhone 16","state":"Shutdown","isAvailable":true}
+                ]}}
+                """
+            let bootedJSON = shutdownJSON.replacingOccurrences(of: "Shutdown", with: "Booted")
+            let runner: @Sendable (String, [String], Data?) async throws -> OhmCommandOutput = { exe, args, _ in
+                await tracker.record([exe] + args)
+                if args.contains("boot") { isBooted.set(true) }
+                if args.contains("shutdown") { isBooted.set(false) }
+                if args.contains("list") { return self.output(isBooted.value ? bootedJSON : shutdownJSON) }
+                return self.output()
+            }
+            do {
+                let c1 = makeController(dir: dir, isProcessAlive: { $0 == 301 }, currentPID: 301, runner: runner)
+                let opened = try await c1.openDevice(id: "iPhone 16", owner: "cli")
+                #expect(opened.device.id == "NAME-SIM" && opened.bootedByOhm)
+            }
+            do {
+                let c2 = makeController(dir: dir, isProcessAlive: { $0 == 302 }, currentPID: 302, runner: runner)
+                #expect(try await !c2.closeDevice(id: "Made Up Device", owner: "cli", forceShutdown: true))
+                #expect(try await c2.closeDevice(id: "iPhone 16", owner: "cli", forceShutdown: true))
+            }
+            #expect(await tracker.commands.contains { $0.contains("shutdown") && $0.contains("NAME-SIM") })
+        }
+
+        // open avd:Pixel_Test -> close emulator-5554 and close Pixel_Test across processes
+        for closeAlias in ["emulator-5554", "Pixel_Test"] {
+            let dir = tempDir()
+            let tracker = CommandTracker()
+            let isBooted = TestFlag()
+            let runner: @Sendable (String, [String], Data?) async throws -> OhmCommandOutput = { exe, args, _ in
+                await tracker.record([exe] + args)
+                if args == ["devices", "-l"] {
+                    let body =
+                        isBooted.value
+                        ? "List of devices attached\nemulator-5554 device model:Pixel_Test\n"
+                        : "List of devices attached\n"
+                    return self.output(body)
+                }
+                if args == ["-list-avds"] { return self.output("Pixel_Test\n") }
+                if args == ["-s", "emulator-5554", "emu", "avd", "name"] {
+                    isBooted.set(true)
+                    return self.output("Pixel_Test\nOK\n")
+                }
+                if args == ["-s", "emulator-5554", "shell", "getprop", "sys.boot_completed"] {
+                    return self.output("1\n")
+                }
+                if args == ["-s", "emulator-5554", "emu", "kill"] {
+                    isBooted.set(false)
+                    return self.output()
+                }
+                return self.output(exitCode: 1)
+            }
+            do {
+                let opened = try await OhmDeviceController(
+                    runDirectoryURL: dir, commandRunner: runner,
+                    detachedLauncher: { _, _ in isBooted.set(true) },
+                    fileExists: { $0.hasSuffix("/adb") || $0.hasSuffix("/emulator") },
+                    isProcessAlive: { $0 == 401 }, currentPID: 401
+                ).openDevice(id: "avd:Pixel_Test", owner: "cli")
+                #expect(opened.device.id == "emulator-5554" && opened.bootedByOhm)
+            }
+            do {
+                let c2 = makeController(
+                    dir: dir,
+                    fileExists: { $0.hasSuffix("/adb") || $0.hasSuffix("/emulator") },
+                    isProcessAlive: { $0 == 402 }, currentPID: 402, runner: runner)
+                #expect(try await c2.closeDevice(id: closeAlias, owner: "cli", forceShutdown: true))
+            }
+            #expect(await tracker.commands.contains { $0.suffix(4) == ["-s", "emulator-5554", "emu", "kill"] })
+        }
+    }
+
+    @Test("Android Dock handoff keeps canonical avd lockKey without leaking and updates canShutDown")
+    func androidDockHandoffNoLockLeakAndCanShutDown() async throws {
+        let dir = tempDir()
+        let tracker = CommandTracker()
+        let isBooted = TestFlag()
+        let controller = OhmDeviceController(
+            runDirectoryURL: dir,
+            commandRunner: { exe, args, _ in
+                await tracker.record([exe] + args)
+                if args == ["devices", "-l"] {
+                    let body =
+                        isBooted.value
+                        ? "List of devices attached\nemulator-5554 device model:Pixel_X\n"
+                        : "List of devices attached\n"
+                    return self.output(body)
+                }
+                if args == ["-list-avds"] { return self.output("Pixel_X\n") }
+                if args == ["-s", "emulator-5554", "emu", "avd", "name"] { return self.output("Pixel_X\nOK\n") }
+                if args == ["-s", "emulator-5554", "shell", "getprop", "sys.boot_completed"] {
+                    return self.output("1\n")
+                }
+                if args == ["-s", "emulator-5554", "emu", "kill"] {
+                    isBooted.set(false)
+                    return self.output()
+                }
+                return self.output(exitCode: 1)
+            },
+            detachedLauncher: { _, _ in isBooted.set(true) },
+            fileExists: { $0.hasSuffix("/adb") || $0.hasSuffix("/emulator") },
+            isProcessAlive: { _ in true }, currentPID: getpid())
+
+        let dockOpen = try await controller.openOrAttach(
+            id: "avd:Pixel_X", owner: OhmDeviceController.dockViewerOwner, asViewer: true)
+        #expect(dockOpen.device.id == "emulator-5554" && dockOpen.bootedByOhm)
+        #expect(await controller.canShutDown(deviceID: "emulator-5554", owner: OhmDeviceController.dockViewerOwner))
+
+        let agentOpen = try await controller.openDevice(id: "emulator-5554", owner: "thread:AGENT-X")
+        #expect(agentOpen.leaseOwner == "thread:AGENT-X" && agentOpen.bootedByOhm)
+        #expect(await !controller.canShutDown(deviceID: "emulator-5554", owner: OhmDeviceController.dockViewerOwner))
+        #expect(await !controller.canShutDown(deviceID: "avd:Pixel_X", owner: OhmDeviceController.dockViewerOwner))
+        #expect(await controller.canShutDown(deviceID: "emulator-5554", owner: "thread:AGENT-X"))
+
+        let didShutdown = try await controller.closeDevice(
+            id: "emulator-5554", owner: "thread:AGENT-X", forceShutdown: true)
+        #expect(didShutdown)
+        #expect(await !controller.hasActiveLease(for: "emulator-5554"))
+
+        // Dock cleanly reopens avd:Pixel_X with zero lock leak.
+        let reopen = try await controller.openOrAttach(
+            id: "avd:Pixel_X", owner: OhmDeviceController.dockViewerOwner, asViewer: true)
+        #expect(reopen.device.id == "emulator-5554" && reopen.bootedByOhm)
+        #expect(await controller.canShutDown(deviceID: "emulator-5554", owner: OhmDeviceController.dockViewerOwner))
     }
 
     @Test("AgentToolDispatcher derives per-thread device owner and ignores caller-supplied owner")
@@ -882,4 +1087,11 @@ private final class TestIDs: @unchecked Sendable {
     private var storage: [String] = []
     var values: [String] { lock.withLock { storage } }
     func append(_ value: String) { lock.withLock { storage.append(value) } }
+}
+
+private final class TestFlag: @unchecked Sendable {
+    private let lock = NSLock()
+    private var storage = false
+    var value: Bool { lock.withLock { storage } }
+    func set(_ newValue: Bool) { lock.withLock { storage = newValue } }
 }

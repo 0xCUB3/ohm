@@ -852,10 +852,14 @@ struct OhmCLI {
                 ) { print(outPath) }
             case "close":
                 let id = requireID()
-                try await controller.closeDevice(
-                    id: id, owner: parsed.value("--owner") ?? "cli", forceShutdown: parsed.has("--shutdown"))
-                printJSONOr(asJSON, ["ok": true, "deviceId": id, "shutdown": parsed.has("--shutdown")]) {
-                    print("closed \(id)")
+                let requestShutdown = parsed.has("--shutdown")
+                let didShutdown = try await controller.closeDevice(
+                    id: id, owner: parsed.value("--owner") ?? "cli", forceShutdown: requestShutdown)
+                if requestShutdown && !didShutdown {
+                    fail("ohm device: could not shut down '\(id)' (no Ohm-booted lease or device not found).")
+                }
+                printJSONOr(asJSON, ["ok": true, "deviceId": id, "shutdown": didShutdown]) {
+                    print(didShutdown ? "shut down \(id)" : "closed \(id)")
                 }
             default:
                 fail("ohm device: unknown subcommand '\(sub)'. Run `ohm device --help`.", code: 2)

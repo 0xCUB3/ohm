@@ -170,9 +170,16 @@ private struct DeviceLockRecord: Codable, Sendable {
     let owner: String
     let acquiredAt: Date
     let bootedByOhm: Bool?
+    let deviceID: String?
+    let lockKey: String?
 
-    init(pid: Int32, owner: String, acquiredAt: Date, bootedByOhm: Bool? = nil) {
-        (self.pid, self.owner, self.acquiredAt, self.bootedByOhm) = (pid, owner, acquiredAt, bootedByOhm)
+    init(
+        pid: Int32, owner: String, acquiredAt: Date, bootedByOhm: Bool? = nil, deviceID: String? = nil,
+        lockKey: String? = nil
+    ) {
+        (self.pid, self.owner, self.acquiredAt, self.bootedByOhm, self.deviceID, self.lockKey) = (
+            pid, owner, acquiredAt, bootedByOhm, deviceID, lockKey
+        )
     }
 }
 private struct DeviceLease: Sendable {
@@ -505,6 +512,14 @@ public actor OhmDeviceController: OhmDeviceSurfaceProvider {
         (self.now, self.isProcessAlive, self.currentPID) = (now, isProcessAlive, currentPID)
     }
 
+    deinit {
+        for task in idleShutdownTasks.values { task.cancel() }
+        for fd in Set(lockFDs.values.map(\.fd)) {
+            _ = posixFlock(fd, LOCK_UN)
+            Darwin.close(fd)
+        }
+    }
+
     // MARK: - Actions - Discovery
 
     public func listDevices(forceRefresh: Bool = false, includePhysical: Bool = true) async -> OhmDeviceDiscoveryReport
@@ -637,42 +652,58 @@ public actor OhmDeviceController: OhmDeviceSurfaceProvider {
     public func openDevice(id: String, owner: String = "default") async throws -> OhmDeviceOpenResult {
         let device = try await requireDevice(id: id, allowCached: false)
         if Self.isUnsupportedPhysicalApple(device) { throw Self.unsupportedOpen(device) }
-        try transferDockLeaseIfSoleOwner(matching: device.id, to: owner)
-        let lockPath = try acquireLock(for: device.id, owner: owner)
+        let transferredKey = try transferDockLeaseIfSoleOwner(matching: device.id, to: owner)
+        let lockCandidates = Self.lockCandidates(for: device, extra: [id])
+        let canonicalLockKey =
+            transferredKey
+            ?? existingLeaseEntry(matching: device.id)?.1.lockKey
+            ?? findPersistedLockKey(matching: lockCandidates)
+            ?? device.id
+        let lockPath = try acquireLock(
+            for: canonicalLockKey, owner: owner,
+            bootedByOhm: bootedByOhm.contains(device.id) || bootedByOhm.contains(canonicalLockKey),
+            deviceID: device.isBooted ? device.id : nil)
         cancelIdleShutdown(for: device.id)
         let wasBooted = device.isBooted
         var opened = device
         if !wasBooted {
             do {
                 opened = try await bootHeadless(device)
-                bootedByOhm.formUnion([opened.id, device.id])
-                persistLockRecord(for: device.id, bootedByOhm: true)
+                bootedByOhm.formUnion([opened.id, device.id, canonicalLockKey])
+                persistLockRecord(for: canonicalLockKey, bootedByOhm: true, deviceID: opened.id)
             } catch {
-                releaseLock(for: device.id, owner: owner)
+                releaseLock(for: canonicalLockKey, owner: owner)
                 throw error
             }
         }
         cancelIdleShutdown(for: opened.id)
-        var lease = activeLeases[opened.id] ?? DeviceLease(owners: [], lockKey: device.id, lockPath: lockPath)
+        var lease = activeLeases[opened.id] ?? DeviceLease(owners: [], lockKey: canonicalLockKey, lockPath: lockPath)
         lease.owners.insert(owner)
-        (lease.lockKey, lease.lockPath, lease.lastReleasedAt) = (device.id, lockPath, nil)
+        (lease.lockKey, lease.lockPath, lease.lastReleasedAt) = (canonicalLockKey, lockPath, nil)
         activeLeases[opened.id] = lease
         (cachedDevicesByID[opened.id], cachedDevicesByID[device.id]) = (opened, opened)
         invalidateSurfaceAndDiscovery(opened.id)
+        let isOwned =
+            bootedByOhm.contains(opened.id) || bootedByOhm.contains(device.id)
+            || bootedByOhm.contains(canonicalLockKey)
         return OhmDeviceOpenResult(
-            device: opened, wasAlreadyBooted: wasBooted, bootedByOhm: bootedByOhm.contains(opened.id),
+            device: opened, wasAlreadyBooted: wasBooted, bootedByOhm: isOwned,
             leaseOwner: owner, lockFilePath: lockPath, idleTimeoutSeconds: idleTimeoutSeconds)
     }
 
-    private func transferDockLeaseIfSoleOwner(matching id: String, to newOwner: String) throws {
+    private func transferDockLeaseIfSoleOwner(matching id: String, to newOwner: String) throws -> String? {
         guard newOwner != Self.dockViewerOwner,
             let (leasedID, lease) = existingLeaseEntry(matching: id),
             lease.owners == [Self.dockViewerOwner]
-        else { return }
+        else { return nil }
         let isOwned = bootedByOhm.contains(leasedID) || bootedByOhm.contains(lease.lockKey)
         for key in Set([leasedID, lease.lockKey, id]) {
             guard let held = lockFDs[key], held.owner == Self.dockViewerOwner else { continue }
-            let record = DeviceLockRecord(pid: currentPID, owner: newOwner, acquiredAt: now(), bootedByOhm: isOwned)
+            let existing = readLock(at: URL(fileURLWithPath: held.path))
+            let record = DeviceLockRecord(
+                pid: currentPID, owner: newOwner, acquiredAt: now(),
+                bootedByOhm: isOwned || (existing?.bootedByOhm == true),
+                deviceID: existing?.deviceID ?? leasedID, lockKey: existing?.lockKey ?? key)
             try writeLockRecord(record, to: held.fd)
             lockFDs[key] = HeldFileLock(fd: held.fd, owner: newOwner, path: held.path)
         }
@@ -680,6 +711,7 @@ public actor OhmDeviceController: OhmDeviceSurfaceProvider {
         updated.owners = [newOwner]
         updated.viewerOwners.insert(Self.dockViewerOwner)
         activeLeases[leasedID] = updated
+        return lease.lockKey
     }
 
     public func openOrAttach(
@@ -719,7 +751,8 @@ public actor OhmDeviceController: OhmDeviceSurfaceProvider {
 
     private func existingLeaseEntry(matching id: String) -> (String, DeviceLease)? {
         if let lease = activeLeases[id] { return (id, lease) }
-        return activeLeases.first { $0.value.lockKey == id }
+        let avdID = id.hasPrefix("avd:") ? id : "avd:\(id)"
+        return activeLeases.first { $0.value.lockKey == id || $0.value.lockKey == avdID }
     }
 
     private func leaseKey(matching id: String) -> String? { existingLeaseEntry(matching: id)?.0 }
@@ -766,36 +799,56 @@ public actor OhmDeviceController: OhmDeviceSurfaceProvider {
         finishLeaseUpdate(deviceID: key, lease: lease, releasedOwner: removedPrimary ? owner : nil)
     }
 
-    public func closeDevice(id: String, owner: String = "default", forceShutdown: Bool = false) async throws {
-        let key = leaseKey(matching: id) ?? id
-        guard let lease = activeLeases[key] else {
-            try await closePersistedLockDevice(id: id, owner: owner, forceShutdown: forceShutdown)
-            return
+    @discardableResult
+    public func closeDevice(id: String, owner: String = "default", forceShutdown: Bool = false) async throws -> Bool {
+        var resolvedEntry = existingLeaseEntry(matching: id)
+        var resolvedDevice: OhmDeviceInfo?
+        if resolvedEntry == nil {
+            resolvedDevice = try? await requireDevice(id: id, allowCached: true)
+            if let resolved = resolvedDevice { resolvedEntry = existingLeaseEntry(matching: resolved.id) }
+        }
+        guard let (key, lease) = resolvedEntry else {
+            return try await closePersistedLockDevice(
+                id: id, owner: owner, forceShutdown: forceShutdown, resolvedDevice: resolvedDevice)
         }
         let isPrimaryOwner = lease.owners.contains(owner)
-        guard isPrimaryOwner || lease.viewerOwners.contains(owner) else { return }
+        guard isPrimaryOwner || lease.viewerOwners.contains(owner) else { return false }
         if !isPrimaryOwner {
             detachViewer(id: key, viewerOwner: owner)
-            return
+            return false
         }
         cancelIdleShutdown(for: key)
         var updated = lease
         updated.owners.remove(owner)
         let isOwned = bootedByOhm.contains(key) || bootedByOhm.contains(updated.lockKey)
         if isOwned && (forceShutdown || !updated.hasAnyHolder) {
-            if let device = try? await requireDevice(id: key) { await shutdownDevice(device) }
+            let didShutdown: Bool
+            if let device = try? await requireDevice(id: key) {
+                didShutdown = await shutdownDevice(device)
+            } else {
+                didShutdown = false
+            }
             clearDeviceState(id: key, lockKey: updated.lockKey)
             activeLeases.removeValue(forKey: key)
             releaseLocks(key, updated.lockKey)
-            return
+            return didShutdown
         }
         finishLeaseUpdate(deviceID: key, lease: updated, releasedOwner: owner)
+        return false
     }
 
-    private func closePersistedLockDevice(id: String, owner: String, forceShutdown: Bool) async throws {
-        let url = lockFileURL(for: id)
+    private func closePersistedLockDevice(
+        id: String, owner: String, forceShutdown: Bool, resolvedDevice: OhmDeviceInfo? = nil
+    ) async throws -> Bool {
+        let discovered = await listDevices(forceRefresh: true).devices
+        let resolved = resolvedDevice ?? discovered.first(where: Self.deviceMatcher(for: id))
+        var candidates = Self.lockCandidates(for: resolved, extra: [id])
+        let avdID = id.hasPrefix("avd:") ? id : "avd:\(id)"
+        candidates.insert(avdID)
+        if id.hasPrefix("avd:") { candidates.insert(String(id.dropFirst(4))) }
+        guard let url = findPersistedLockURL(matching: candidates) else { return false }
         let fd = Darwin.open(url.path, O_RDWR)
-        guard fd >= 0 else { return }
+        guard fd >= 0 else { return false }
         var locked = false
         defer {
             if locked { _ = posixFlock(fd, LOCK_UN) }
@@ -807,15 +860,20 @@ public actor OhmDeviceController: OhmDeviceSurfaceProvider {
         locked = true
         guard let record = readLock(at: url) else {
             try? FileManager.default.removeItem(at: url)
-            return
+            return false
         }
         guard record.pid == currentPID || !isProcessAlive(record.pid) else {
             throw OhmDeviceError.deviceLocked(deviceID: id, ownerPID: record.pid, lockPath: url.path)
         }
-        guard record.bootedByOhm == true, forceShutdown || record.owner == owner else { return }
-        if let device = try? await requireDevice(id: id) { await shutdownDevice(device) }
-        clearDeviceState(id: id, lockKey: id)
+        guard record.bootedByOhm == true, forceShutdown || record.owner == owner else { return false }
+        let targetID = record.deviceID ?? resolved?.id ?? id
+        var device = discovered.first(where: Self.deviceMatcher(for: targetID))
+        if device == nil { device = try? await requireDevice(id: targetID) }
+        let didShutdown = if let device { await shutdownDevice(device) } else { false }
+        clearDeviceState(id: device?.id ?? targetID, lockKey: record.lockKey ?? id)
+        if targetID != id { clearDeviceState(id: id, lockKey: record.lockKey ?? id) }
         try? FileManager.default.removeItem(at: url)
+        return didShutdown
     }
 
     public func reapIdleDevices() async {
@@ -846,35 +904,51 @@ public actor OhmDeviceController: OhmDeviceSurfaceProvider {
 
     public func hasActiveLease(for deviceID: String) -> Bool { activeLeases[deviceID]?.hasAnyHolder ?? false }
     public func isOwnedBoot(_ deviceID: String) -> Bool { bootedByOhm.contains(deviceID) }
+    public func canShutDown(deviceID: String, owner: String) -> Bool {
+        guard let (key, lease) = existingLeaseEntry(matching: deviceID) else { return false }
+        let isOwned = bootedByOhm.contains(key) || bootedByOhm.contains(lease.lockKey)
+        return isOwned && lease.owners == [owner]
+    }
 
-    func acquireLock(for deviceID: String, owner: String) throws -> String {
-        if let held = lockFDs[deviceID] {
+    func acquireLock(
+        for key: String, owner: String, bootedByOhm isOwnedBoot: Bool = false, deviceID: String? = nil
+    ) throws -> String {
+        if let held = lockFDs[key] {
             if held.owner == owner { return held.path }
-            throw OhmDeviceError.deviceLocked(deviceID: deviceID, ownerPID: currentPID, lockPath: held.path)
+            throw OhmDeviceError.deviceLocked(deviceID: key, ownerPID: currentPID, lockPath: held.path)
         }
-        let url = lockFileURL(for: deviceID)
-        if let lease = existingLeaseEntry(matching: deviceID)?.1, lease.owners.contains(where: { $0 != owner }) {
+        let url = lockFileURL(for: key)
+        if let lease = existingLeaseEntry(matching: key)?.1, lease.owners.contains(where: { $0 != owner }) {
             throw OhmDeviceError.deviceLocked(
-                deviceID: deviceID, ownerPID: currentPID, lockPath: lease.lockPath ?? url.path)
+                deviceID: key, ownerPID: currentPID, lockPath: lease.lockPath ?? url.path)
         }
         try FileManager.default.createDirectory(at: runDirectoryURL, withIntermediateDirectories: true)
         let fd = Darwin.open(url.path, O_CREAT | O_RDWR, 0o600)
-        guard fd >= 0 else { throw OhmDeviceError.deviceLocked(deviceID: deviceID, ownerPID: 0, lockPath: url.path) }
+        guard fd >= 0 else { throw OhmDeviceError.deviceLocked(deviceID: key, ownerPID: 0, lockPath: url.path) }
         func fail(_ pid: Int32, unlock: Bool) -> OhmDeviceError {
             if unlock { _ = posixFlock(fd, LOCK_UN) }
             Darwin.close(fd)
-            return .deviceLocked(deviceID: deviceID, ownerPID: pid, lockPath: url.path)
+            return .deviceLocked(deviceID: key, ownerPID: pid, lockPath: url.path)
         }
-        guard posixFlock(fd, LOCK_EX | LOCK_NB) == 0 else { throw fail(readLock(at: url)?.pid ?? 0, unlock: false) }
-        if let e = readLock(at: url),
+        let existingBeforeLock = readLock(at: url)
+        guard posixFlock(fd, LOCK_EX | LOCK_NB) == 0 else { throw fail(existingBeforeLock?.pid ?? 0, unlock: false) }
+        let existing = readLock(at: url)
+        if let e = existing,
             (e.pid == currentPID && e.owner != owner) || (e.pid != currentPID && isProcessAlive(e.pid))
         {
             throw fail(e.pid, unlock: true)
         }
+        let effectiveBootedByOhm = isOwnedBoot || bootedByOhm.contains(key) || (existing?.bootedByOhm == true)
+        let effectiveDeviceID = deviceID ?? existing?.deviceID
+        if effectiveBootedByOhm {
+            bootedByOhm.insert(key)
+            if let effectiveDeviceID { bootedByOhm.insert(effectiveDeviceID) }
+        }
         let record = DeviceLockRecord(
-            pid: currentPID, owner: owner, acquiredAt: now(), bootedByOhm: bootedByOhm.contains(deviceID))
+            pid: currentPID, owner: owner, acquiredAt: now(), bootedByOhm: effectiveBootedByOhm,
+            deviceID: effectiveDeviceID, lockKey: key)
         try writeLockRecord(record, to: fd)
-        lockFDs[deviceID] = HeldFileLock(fd: fd, owner: owner, path: url.path)
+        lockFDs[key] = HeldFileLock(fd: fd, owner: owner, path: url.path)
         return url.path
     }
 
@@ -885,10 +959,48 @@ public actor OhmDeviceController: OhmDeviceSurfaceProvider {
         _ = PrivateFile.writeAll(data, to: fd)
     }
 
-    private func persistLockRecord(for key: String, bootedByOhm owned: Bool) {
+    private func persistLockRecord(for key: String, bootedByOhm owned: Bool, deviceID: String? = nil) {
         guard let held = lockFDs[key] else { return }
-        let record = DeviceLockRecord(pid: currentPID, owner: held.owner, acquiredAt: now(), bootedByOhm: owned)
+        let existing = readLock(at: URL(fileURLWithPath: held.path))
+        let record = DeviceLockRecord(
+            pid: currentPID, owner: held.owner, acquiredAt: now(),
+            bootedByOhm: owned || (existing?.bootedByOhm == true),
+            deviceID: deviceID ?? existing?.deviceID, lockKey: key)
         try? writeLockRecord(record, to: held.fd)
+    }
+
+    private func lockFiles() -> [URL] {
+        guard let names = try? FileManager.default.contentsOfDirectory(atPath: runDirectoryURL.path) else {
+            return []
+        }
+        return names.filter { $0.hasPrefix("device-") && $0.hasSuffix(".lock") }.sorted()
+            .map { runDirectoryURL.appendingPathComponent($0) }
+    }
+
+    private func findPersistedLockURL(matching candidates: Set<String>) -> URL? {
+        let files = lockFiles()
+        let fileNames = Set(candidates.map { lockFileURL(for: $0).lastPathComponent })
+        if let direct = files.first(where: { fileNames.contains($0.lastPathComponent) }) { return direct }
+        return files.first { url in
+            guard let record = readLock(at: url) else { return false }
+            if let devID = record.deviceID, candidates.contains(devID) { return true }
+            if let lockKey = record.lockKey, candidates.contains(lockKey) { return true }
+            return false
+        }
+    }
+
+    private func findPersistedLockKey(matching candidates: Set<String>) -> String? {
+        guard let url = findPersistedLockURL(matching: candidates) else { return nil }
+        return readLock(at: url)?.lockKey
+    }
+
+    private static func lockCandidates(for device: OhmDeviceInfo?, extra: [String] = []) -> Set<String> {
+        var set = Set(extra)
+        if let device {
+            set.formUnion([device.id, device.udid, device.serial].compactMap { $0 })
+            if device.platform.isAndroid { set.insert("avd:\(device.name)") }
+        }
+        return set
     }
 
     func releaseLock(for deviceID: String, owner: String? = nil) {
@@ -1055,9 +1167,16 @@ public actor OhmDeviceController: OhmDeviceSurfaceProvider {
             activeLeases[device.id]?.lastReleasedAt = nil
             return
         }
-        let lockPath = try acquireLock(for: device.id, owner: owner)
+        let canonicalLockKey =
+            existingLeaseEntry(matching: device.id)?.1.lockKey
+            ?? findPersistedLockKey(matching: Self.lockCandidates(for: device))
+            ?? device.id
+        let lockPath = try acquireLock(
+            for: canonicalLockKey, owner: owner,
+            bootedByOhm: bootedByOhm.contains(device.id) || bootedByOhm.contains(canonicalLockKey),
+            deviceID: device.isBooted ? device.id : nil)
         cancelIdleShutdown(for: device.id)
-        activeLeases[device.id] = DeviceLease(owners: [owner], lockKey: device.id, lockPath: lockPath)
+        activeLeases[device.id] = DeviceLease(owners: [owner], lockKey: canonicalLockKey, lockPath: lockPath)
     }
 
     static func clampUnit(_ value: Double) -> Double { value.isFinite ? max(0, min(1, value)) : 0 }
@@ -1429,16 +1548,20 @@ public actor OhmDeviceController: OhmDeviceSurfaceProvider {
         throw OhmDeviceError.bootTimedOut(device.id)
     }
 
-    private func shutdownDevice(_ device: OhmDeviceInfo) async {
+    @discardableResult
+    private func shutdownDevice(_ device: OhmDeviceInfo) async -> Bool {
         if device.platform.isAppleSimulator {
             let udid = device.udid ?? device.id
-            _ = try? await commandRunner("/usr/bin/xcrun", ["simctl", "shutdown", udid], nil)
+            let out = try? await commandRunner("/usr/bin/xcrun", ["simctl", "shutdown", udid], nil)
             #if canImport(IOSurface)
                 surfacePortCache.invalidate(for: udid)
             #endif
+            return out?.exitCode == 0
         } else if device.platform.isAndroid, let adb = androidToolchain().adbPath {
-            _ = try? await commandRunner(adb, ["-s", device.serial ?? device.id, "emu", "kill"], nil)
+            let out = try? await commandRunner(adb, ["-s", device.serial ?? device.id, "emu", "kill"], nil)
+            return out?.exitCode == 0
         }
+        return false
     }
 
     private func captureRawImage(_ device: OhmDeviceInfo, format: ScreenshotFormat = .png) async throws -> Data {
@@ -1484,10 +1607,16 @@ public actor OhmDeviceController: OhmDeviceSurfaceProvider {
             label: "simctl \(args.first ?? "")", trimErr: true)
     }
 
-    private func requireDevice(id: String, allowCached: Bool = true) async throws -> OhmDeviceInfo {
-        let match: (OhmDeviceInfo) -> Bool = {
-            $0.id == id || $0.udid == id || $0.serial == id || $0.name.caseInsensitiveCompare(id) == .orderedSame
+    private static func deviceMatcher(for id: String) -> (OhmDeviceInfo) -> Bool {
+        let avdID = id.hasPrefix("avd:") ? id : "avd:\(id)"
+        return {
+            $0.id == id || $0.udid == id || $0.serial == id || $0.id == avdID
+                || $0.name.caseInsensitiveCompare(id) == .orderedSame
         }
+    }
+
+    private func requireDevice(id: String, allowCached: Bool = true) async throws -> OhmDeviceInfo {
+        let match = Self.deviceMatcher(for: id)
         if allowCached {
             if let direct = cachedDevicesByID[id] { return direct }
             let hits = cachedDevicesByID.values.filter(match)
