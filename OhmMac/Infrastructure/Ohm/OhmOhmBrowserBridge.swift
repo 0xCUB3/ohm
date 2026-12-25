@@ -927,7 +927,7 @@ final class OhmOhmBrowserBridge: OhmBrowserBridge {
         frames[tabID] = found
         guard !found.isEmpty else { return snapshot }
         let generation = snapshot.generation
-        let parts = await walkFrames(found) { [self] walkID, index in
+        let parts = await walkFrames(found) { [self] walkID, index -> (String, OhmPageProbe.PageSnapshot?) in
             guard let list = frameWalks[walkID], list.indices.contains(index) else { return ("", nil) }
             let frame = list[index]
             let part = try? await frameProbe(frame).snapshot(
@@ -999,7 +999,8 @@ final class OhmOhmBrowserBridge: OhmBrowserBridge {
         if content.nextOffset == nil {
             let maxChars = options.maxChars
             let includesHidden = options.includesHidden
-            let parts = await walkFrames(await page.enginePage.agentFrames()) { [self] walkID, index in
+            let parts = await walkFrames(await page.enginePage.agentFrames()) {
+                [self] walkID, index -> (String, OhmPageProbeExecutor.ReadPart?) in
                 guard let list = frameWalks[walkID], list.indices.contains(index) else { return ("", nil) }
                 let frame = list[index]
                 let part = try? await frameProbe(frame).read(maxChars: maxChars, includesHidden: includesHidden)

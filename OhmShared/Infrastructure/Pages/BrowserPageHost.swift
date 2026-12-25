@@ -119,7 +119,7 @@ final class BrowserPageHost {
 
     func reconcileTabIcons(in workspace: WorkspaceModel?, images: FaviconAssets) {
         guard !runtimes.isEmpty, let spaces = workspace?.spaces.models else { return }
-        var tabsByID: [UUID: TabModel] = [:]
+        var tabsByID: [UUID: TabStateModel] = [:]
         for space in spaces { for tab in space.tabs.models { tabsByID[tab.id] = tab } }
         for (tabID, runtime) in runtimes {
             if let tab = tabsByID[tabID] {
