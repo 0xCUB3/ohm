@@ -69,18 +69,26 @@ struct OrbitMobilePromptButton: View {
             button(String(localized: "Stop"), systemImage: "stop.fill", action: model.stopReply)
         } else if hasDraft {
             let behavior = followUpBehavior
-            let title = isRunning ? behavior.actionTitle : String(localized: "Send")
+            let title = isRunning ? Self.menuTitle(for: behavior) : String(localized: "Send")
             let symbol = isRunning ? behavior.symbol : "arrow.up"
             button(title, systemImage: symbol, isEnabled: model.canSendPrompt) {
                 model.sendPrompt(steers: isRunning && behavior.steers)
             }
             .contextMenu {
                 if isRunning {
-                    Button(behavior.alternate.actionTitle, systemImage: behavior.alternate.symbol) {
+                    Button(Self.menuTitle(for: behavior.alternate), systemImage: behavior.alternate.symbol) {
                         model.sendPrompt(steers: behavior.alternate.steers)
                     }
+                    .labelStyle(.titleAndIcon)
                 }
             }
+        }
+    }
+
+    private static func menuTitle(for behavior: AskFollowUpBehavior) -> String {
+        switch behavior {
+        case .queue: String(localized: "Queue Follow-Up")
+        case .steer: String(localized: "Steer Now")
         }
     }
 

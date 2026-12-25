@@ -81,7 +81,7 @@ struct OrbitAskComposerView: View {
     /// The chip the arrows reached, which Backspace removes.
     @State private var selectedChipID: String?
     @State private var composerCardHeight: CGFloat = 0
-    @State private var dictation = OrbitAskDictationController()
+    @State private var isMovingToWorktree = false
     @AppStorage(AskFollowUpBehavior.storageKey) private var followUpBehavior = AskFollowUpBehavior.standard
 
     private var attachments: [BrowserAskAttachment] { ask.attachments(for: chatID) }
@@ -129,6 +129,7 @@ struct OrbitAskComposerView: View {
         return .init(text: text, words: command.hint)
     }
     private var composerPlaceholder: String {
+        if thread?.isRunning == true { return followUpBehavior.placeholder }
         if thread?.turns.isEmpty == false { return String(localized: "Follow up…") }
         if let host, !host.isLocal { return String(localized: "Ask \(host.name)…") }
         return offer.commands.isEmpty
@@ -312,7 +313,6 @@ struct OrbitAskComposerView: View {
                     }
                     Spacer(minLength: 4)
                     modelControls
-                    dictationButton
                     submitButton(activeRow: commandRow, sendEnabled: sendEnabled)
                 }
             }
@@ -369,13 +369,9 @@ struct OrbitAskComposerView: View {
             ask.cancelScheduledPrewarm(clearDraftReservation: true)
         }
         .onChange(of: isShutOut) {
-            if isShutOut {
-                dictation.stop()
-                ask.cancelScheduledPrewarm(clearDraftReservation: true)
-            }
+            if isShutOut { ask.cancelScheduledPrewarm(clearDraftReservation: true) }
         }
         .onChange(of: chatID) { _, _ in
-            dictation.stop()
             selectedRowID = nil
             selectedChipID = nil
             if isVisible, thread?.hostDeviceID == nil { scheduleComposerPrewarm() }
@@ -384,14 +380,7 @@ struct OrbitAskComposerView: View {
         .onChange(of: [folder, resolvedModelSelection.providerID, "\(ask.permissions)"]) { _, _ in
             if isComposerFocused { scheduleComposerPrewarm() }
         }
-        .onChange(of: dictation.errorMessage) { _, message in
-            guard let message, !message.isEmpty else { return }
-            BrowserNoticeCenter.shared.post(.failure(message))
-        }
-        .onDisappear {
-            dictation.stop()
-            ask.cancelScheduledPrewarm()
-        }
+        .onDisappear { ask.cancelScheduledPrewarm() }
         .task(id: fileSearch) {
             guard let fileSearch else {
                 files = []
@@ -655,15 +644,22 @@ struct OrbitAskComposerView: View {
         return HStack(spacing: 4) {
             if chip.id == "folder" {
                 Menu {
-                    folderChoices
-                    if askFolder.path != nil {
-                        Divider()
-                        Button("Folder Settings…", systemImage: "gearshape") { onEditFolder(askFolder) }
+                    Group {
+                        folderChoices
+                        if askFolder.path != nil {
+                            Divider()
+                            if canMoveToWorktree {
+                                Button("Move to Worktree", systemImage: "arrow.triangle.branch", action: moveToWorktree)
+                                    .disabled(isMovingToWorktree)
+                            }
+                            Button("Folder Settings…", systemImage: "gearshape") { onEditFolder(askFolder) }
+                        }
                     }
+                    .labelStyle(.titleAndIcon)
                 } label: {
                     content
                 }
-                .menuStyle(.button).buttonStyle(.plain).menuIndicator(.hidden).labelStyle(.titleAndIcon)
+                .menuStyle(.button).buttonStyle(.plain).menuIndicator(.hidden)
                 .task { await ask.hearFolders() }
             } else if let open = chip.open {
                 Button(action: open) { content }.buttonStyle(.plain)
@@ -900,7 +896,7 @@ struct OrbitAskComposerView: View {
             ask.dismissSuggestion(for: thread.id)
             return true
         }
-        if let thread, let turn = thread.runningTurn, trimmedPrompt.isEmpty {
+        if let thread, let turn = thread.runningTurn {
             ask.stop(thread.id, turn: turn.id)
             return true
         }
@@ -1113,47 +1109,53 @@ struct OrbitAskComposerView: View {
             isSpaceLocked: false)
     }
 
-    private var dictationButton: some View {
-        let isRecording = dictation.isRecording
-        return Button(action: toggleDictation) {
-            Image(systemName: isRecording ? "mic.fill" : "mic")
-                .foregroundStyle(isRecording ? AnyShapeStyle(OhmStatusTone.danger.color) : AnyShapeStyle(.secondary))
-                .symbolEffect(.pulse, isActive: isRecording)
-        }
-        .buttonStyle(.borderless)
-        .disabled(isShutOut)
-        .accessibilityLabel(isRecording ? String(localized: "Stop dictation") : String(localized: "Start dictation"))
-        .help(isRecording ? "Stop dictation" : "Dictate with on-device speech")
+    private var canMoveToWorktree: Bool {
+        guard askFolder.hostID == nil, let path = askFolder.path, thread?.isRunning != true else { return false }
+        return Self.isGitRepository(at: path)
     }
 
-    private func toggleDictation() {
-        guard !isShutOut else {
-            dictation.stop()
-            return
+    private static func isGitRepository(at path: String) -> Bool {
+        guard !path.isEmpty else { return false }
+        var current = URL(fileURLWithPath: path, isDirectory: true).standardizedFileURL
+        while true {
+            if FileManager.default.fileExists(atPath: current.appendingPathComponent(".git").path) { return true }
+            let parent = current.deletingLastPathComponent()
+            if parent.path == current.path { return false }
+            current = parent
         }
-        let base = ask.draft(for: chatID)
+    }
+
+    private func moveToWorktree() {
+        guard askFolder.hostID == nil, let repoPath = askFolder.path, !isMovingToWorktree else { return }
         let origin = originCheck()
-        dictation.toggle(
-            onPartial: { partial in
-                guard origin.isCurrent() else { return }
-                replaceDraft(Self.mergedDictationDraft(base: base, transcript: partial))
-            },
-            onFinal: { final in
-                guard origin.isCurrent() else { return }
-                replaceDraft(Self.mergedDictationDraft(base: base, transcript: final))
+        let title = thread?.title
+        isMovingToWorktree = true
+        Task {
+            defer { isMovingToWorktree = false }
+            do {
+                let created = try await AgentWorktreeManager.createWorktree(
+                    repoPath: repoPath, taskID: UUID(), title: title)
+                let setupResult = await OhmHooksEngine().runWorktreeSetupScript(
+                    in: created.path, repoRoot: repoPath)
+                let approved = await OhmWorkspaceService().approveUserSelectedFolder(created.path) ?? created.path
+                if let targetID = origin.id, ask.thread(targetID) != nil {
+                    ask.setFolder(AskFolder(path: approved), for: targetID)
+                } else if origin.isCurrent() {
+                    ask.setFolder(AskFolder(path: approved), for: ensureActiveThread().id)
+                }
+                let message =
+                    setupResult.succeeded
+                    ? String(localized: "Moved to worktree \(created.branch)")
+                    : String(localized: "Moved to worktree \(created.branch) (setup exited \(setupResult.exitCode))")
+                BrowserNoticeCenter.shared.post(
+                    BrowserNotice(message: message, systemImage: "arrow.triangle.branch"))
+            } catch {
+                BrowserNoticeCenter.shared.post(.failure(error.localizedDescription))
             }
-        )
-    }
-
-    private static func mergedDictationDraft(base: String, transcript: String) -> String {
-        let spoken = transcript.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !spoken.isEmpty else { return base }
-        guard !base.isEmpty else { return spoken }
-        return base.last?.isWhitespace == true ? base + spoken : "\(base) \(spoken)"
+        }
     }
 
     private func submitAsk(steer: Bool = false) {
-        if dictation.isRecording { dictation.stop() }
         quoting.save()
         guard canSubmitAsk else { return }
         let (pendingID, typedPrompt, files, quotes, pageTab) = (chatID, trimmedPrompt, attachments, quotes, pageTab)

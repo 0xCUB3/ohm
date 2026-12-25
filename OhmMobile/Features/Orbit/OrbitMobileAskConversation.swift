@@ -6,9 +6,6 @@ struct OrbitMobileAskConversation: View {
     // MARK: - Static Variables
 
     static let readingWidth: CGFloat = 736
-    private static let initialTurnWindow = 20
-    private static let turnWindowStep = 30
-    private static let scratchpadMarker: [UInt8] = Array("[scratchpad]".utf8)
     private static let previewCache: NSCache<NSString, UIImage> = {
         let cache = NSCache<NSString, UIImage>()
         cache.countLimit = 32
@@ -34,7 +31,6 @@ struct OrbitMobileAskConversation: View {
     @State private var places = OrbitAskTurnPlaces()
     @State private var fileOpener = OrbitAskFileOpener()
     @State private var scratchpadStore = OrbitAskScratchpadStore.shared
-    @State private var visibleTurnLimit = OrbitMobileAskConversation.initialTurnWindow
     /// The size of what is read, which follows the person's text size.
     @ScaledMetric(relativeTo: .body) private var bodySize: CGFloat = 16
 
@@ -84,7 +80,6 @@ struct OrbitMobileAskConversation: View {
             await ask?.loadTurns(of: chatID)
             await ask?.refreshMemoryReceipts(in: chatID)
         }
-        .onChange(of: chatID) { _, _ in visibleTurnLimit = Self.initialTurnWindow }
         .onChange(of: viewedID, initial: true) { _, id in ask?.setViewedThread(id, forSurface: surfaceID) }
         .onDisappear { ask?.setViewedThread(nil, forSurface: surfaceID) }
         .sheet(item: iPadTakeoverBinding) { request in
@@ -121,8 +116,6 @@ struct OrbitMobileAskConversation: View {
     private func transcript(of chat: BrowserAskThread, in ask: AskSessionStore) -> some View {
         let remoteSurfaces = chat.hostDeviceID != nil ? ask.takeover.surfaces(for: chat.id) : []
         let totalTurns = chat.turns.count
-        let startIndex = max(0, totalTurns - visibleTurnLimit)
-        let visibleTurns = startIndex > 0 ? Array(chat.turns[startIndex...]) : chat.turns
         return OrbitAskTranscriptScrollView(
             scrollIdentity: chat.id,
             isRunning: chat.isRunning,
@@ -180,18 +173,11 @@ struct OrbitMobileAskConversation: View {
                     .padding(.top, 8)
                 }
             }
-            if startIndex > 0 {
-                OrbitMobileAskLoadEarlierButton(remainingCount: startIndex) {
-                    visibleTurnLimit = min(totalTurns, visibleTurnLimit + Self.turnWindowStep)
-                }
-                .padding(.top, 8)
-            }
-            OrbitAskTurns(turns: visibleTurns, places: places, spacing: 20) { index, turn in
-                let globalIndex = startIndex + index
+            OrbitAskTurns(turns: chat.turns, places: places, spacing: 20) { index, turn in
                 VStack(alignment: .leading, spacing: 14) {
-                    if globalIndex > 0,
+                    if index > 0,
                         let handoff = OrbitAskHandoffRow.transition(
-                            from: chat.turns[globalIndex - 1], to: turn,
+                            from: chat.turns[index - 1], to: turn,
                             fallbackProviderID: chat.providerID
                                 ?? ask.defaultSelection(for: chat.hostDeviceID).providerID,
                             ask: ask)
@@ -211,7 +197,7 @@ struct OrbitMobileAskConversation: View {
                         onOpenChat: { if let chat = ask.thread($0) { model.openChat(chat) } }
                     )
                     if UIDevice.current.userInterfaceIdiom == .pad,
-                        globalIndex == totalTurns - 1,
+                        index == totalTurns - 1,
                         !turn.state.isRunning,
                         !scratchpadStore.isComposerOpen(for: chat.id),
                         !scratchpadStore.isTurnDismissed(turn.id),
@@ -231,7 +217,6 @@ struct OrbitMobileAskConversation: View {
             .frame(maxWidth: Self.readingWidth, alignment: .leading)
             .padding(.horizontal, margin)
             .frame(maxWidth: .infinity)
-            .background(alignment: .top) { OrbitMobileAskScrollHoldBridge(pace: pace) }
             .environment(\.orbitAskQuoting, model.askQuoting)
             .environment(\.orbitAskPace, pace)
             .environment(\.orbitAskFileOpener, fileOpener)
@@ -247,12 +232,6 @@ struct OrbitMobileAskConversation: View {
             fileOpener.onFailure = { message in
                 model.pages.notices.show(.failure(message))
             }
-        }
-        .onChange(of: model.askFinder.place?.turnID) { _, turnID in
-            expandWindow(toInclude: turnID, in: chat.turns)
-        }
-        .onChange(of: model.askQuoting.goal?.turnID) { _, turnID in
-            expandWindow(toInclude: turnID, in: chat.turns)
         }
         .task(id: "\(chat.id)-\(chat.isRunning)-\(chat.turns.last?.steps.count ?? 0)") {
             guard viewedID == chat.id,
@@ -281,59 +260,8 @@ struct OrbitMobileAskConversation: View {
 
     // MARK: - Actions - Helpers
 
-    /// Fast trailing-line check matching `OrbitAskMarkdown.strippingScratchpad` without splitting the full reply.
     static func showsScratchpad(in text: String) -> Bool {
-        let utf8 = text.utf8
-        guard utf8.count >= scratchpadMarker.count else { return false }
-        var end = text.endIndex
-        while end > text.startIndex {
-            let before = text.index(before: end)
-            if text[before].isWhitespace { end = before } else { break }
-        }
-        var lineStart = end
-        while lineStart > text.startIndex {
-            let before = text.index(before: lineStart)
-            if utf8[before] == 0x0A { break }
-            lineStart = before
-        }
-        var trimStart = lineStart
-        while trimStart < end, text[trimStart].isWhitespace { trimStart = text.index(after: trimStart) }
-        guard utf8.index(trimStart, offsetBy: scratchpadMarker.count, limitedBy: end) == end else { return false }
-        var cursor = trimStart
-        for expected in scratchpadMarker {
-            let byte = utf8[cursor]
-            let lower = (byte >= 0x41 && byte <= 0x5A) ? byte + 32 : byte
-            guard lower == expected else { return false }
-            cursor = utf8.index(after: cursor)
-        }
-        var fenceCount = 0
-        var index = utf8.startIndex
-        while index < lineStart {
-            while index < lineStart, utf8[index] == 0x20 || utf8[index] == 0x09 {
-                index = utf8.index(after: index)
-            }
-            if index < lineStart {
-                let first = utf8[index]
-                if first == 0x60 || first == 0x7E {
-                    var run = 0
-                    var probe = index
-                    while probe < lineStart, utf8[probe] == first {
-                        run += 1
-                        probe = utf8.index(after: probe)
-                    }
-                    if run >= 3 { fenceCount += 1 }
-                }
-            }
-            while index < lineStart, utf8[index] != 0x0A { index = utf8.index(after: index) }
-            if index < lineStart { index = utf8.index(after: index) }
-        }
-        return fenceCount.isMultiple(of: 2)
-    }
-
-    private func expandWindow(toInclude turnID: UUID?, in turns: [BrowserAskTurn]) {
-        guard let turnID, let index = turns.firstIndex(where: { $0.id == turnID }) else { return }
-        let needed = turns.count - index + 2
-        if needed > visibleTurnLimit { visibleTurnLimit = needed }
+        OrbitAskMarkdown.strippingScratchpad(from: text, isStreaming: false).showsScratchpad
     }
 
     private static func previewImage(for surface: AskRemoteSurface) -> UIImage? {
@@ -365,112 +293,5 @@ struct OrbitMobileAskConversation: View {
             }
         }
         return "\(surfaceID.uuidString)-\(data.count)-\(String(hash, radix: 16))" as NSString
-    }
-}
-
-private struct OrbitMobileAskLoadEarlierButton: View {
-    let remainingCount: Int
-    let action: () -> Void
-    @Environment(\.orbitAskHoldPlace) private var holdPlace
-
-    var body: some View {
-        Button {
-            holdPlace()
-            action()
-        } label: {
-            Label("Show Earlier (\(remainingCount))", systemImage: "arrow.up.circle")
-                .font(.footnote.weight(.medium))
-                .foregroundStyle(.secondary)
-                .padding(.horizontal, 14)
-                .padding(.vertical, 8)
-                .frame(maxWidth: .infinity)
-        }
-        .buttonStyle(.plain)
-    }
-}
-
-private struct OrbitMobileAskScrollHoldBridge: View {
-    let pace: OrbitAskPace
-    @Environment(\.orbitAskHoldPlace) private var holdPlace
-
-    var body: some View {
-        OrbitMobileAskScrollDisengager(pace: pace) { holdPlace() }
-            .frame(height: 1)
-    }
-}
-
-/// Mirrors Mac's live-scroll tracking on iOS so an upward drag stops pace gliding and disengages auto-follow
-/// immediately instead of waiting for SwiftUI geometry updates.
-private struct OrbitMobileAskScrollDisengager: UIViewRepresentable {
-    let pace: OrbitAskPace
-    let onUserScrollUp: () -> Void
-
-    final class Observer: UIView {
-        var pace: OrbitAskPace?
-        var onUserScrollUp: (() -> Void)?
-        private weak var watched: UIScrollView?
-        private var offsetObservation: NSKeyValueObservation?
-        private(set) var isLiveScrolling = false
-        private var lastOffsetY: CGFloat = 0
-
-        override func didMoveToWindow() {
-            super.didMoveToWindow()
-            offsetObservation?.invalidate()
-            offsetObservation = nil
-            watched?.panGestureRecognizer.removeTarget(self, action: #selector(panChanged(_:)))
-            watched = nil
-            isLiveScrolling = false
-            var parent = superview
-            while let view = parent, !(view is UIScrollView) { parent = view.superview }
-            guard window != nil, let scroll = parent as? UIScrollView else { return }
-            watched = scroll
-            lastOffsetY = scroll.contentOffset.y
-            scroll.panGestureRecognizer.addTarget(self, action: #selector(panChanged(_:)))
-            offsetObservation = scroll.observe(\.contentOffset) { [weak self] scroll, _ in
-                MainActor.assumeIsolated { self?.handleScroll(scroll) }
-            }
-        }
-
-        @objc private func panChanged(_ gesture: UIPanGestureRecognizer) {
-            guard let scroll = watched else { return }
-            switch gesture.state {
-            case .began:
-                isLiveScrolling = true
-                lastOffsetY = scroll.contentOffset.y
-            case .ended, .cancelled, .failed:
-                isLiveScrolling = scroll.isDecelerating
-            default:
-                break
-            }
-        }
-
-        private func handleScroll(_ scroll: UIScrollView) {
-            let y = scroll.contentOffset.y
-            let active = isLiveScrolling || scroll.isDragging || scroll.isDecelerating
-            if active, y < lastOffsetY - 0.5 {
-                let insets = scroll.adjustedContentInset
-                let room = scroll.bounds.height - insets.bottom
-                let end = max(-insets.top, scroll.contentSize.height - room)
-                if end - y > 2 {
-                    pace?.stopGliding()
-                    onUserScrollUp?()
-                }
-            }
-            if !scroll.isTracking, !scroll.isDragging, !scroll.isDecelerating {
-                isLiveScrolling = false
-            }
-            lastOffsetY = y
-        }
-    }
-
-    func makeUIView(context: Context) -> Observer {
-        let view = Observer()
-        view.isUserInteractionEnabled = false
-        return view
-    }
-
-    func updateUIView(_ view: Observer, context: Context) {
-        view.pace = pace
-        view.onUserScrollUp = onUserScrollUp
     }
 }
