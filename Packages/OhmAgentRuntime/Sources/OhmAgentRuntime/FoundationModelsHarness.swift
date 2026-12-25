@@ -128,6 +128,8 @@ public actor FoundationModelsHarness: HarnessTransport {
         guard let activeTask else { return false }
         activeTask.cancel()
         self.activeTask = nil
+        // Never reuse a session whose interrupted turn may still be responding.
+        warmSession = nil
         return true
     }
 
@@ -209,8 +211,8 @@ public actor FoundationModelsHarness: HarnessTransport {
         return compactPrompt(from: sections.joined(separator: "\n\n"), limit: limit)
     }
 
-    /// Bounds a prompt by trimming only middle context/excerpt so both leading instructions/warnings
-    /// and the trailing user question remain intact.
+    /// Bounds a prompt while utilizing the full character budget from both ends so leading instructions/warnings
+    /// and trailing content survive instead of collapsing to only the first and last paragraphs.
     static func compactPrompt(from text: String, limit: Int = maxPromptCharacters) -> String {
         let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
         guard trimmed.count > limit, limit > 0 else { return trimmed }
@@ -225,24 +227,75 @@ public actor FoundationModelsHarness: HarnessTransport {
         }
 
         let paragraphs = trimmed.components(separatedBy: "\n\n")
-        if paragraphs.count >= 3, let first = paragraphs.first, let last = paragraphs.last {
-            // Preserve the leading instruction and safety warning paragraph(s) plus the trailing question.
-            var headParts = [first]
-            var idx = 1
-            while idx < paragraphs.count - 1, isSafetyWarning(paragraphs[idx]) {
-                headParts.append(paragraphs[idx])
-                idx += 1
-            }
-            let headCandidate = headParts.joined(separator: "\n\n")
-            let tailCandidate = last
+        if paragraphs.count >= 3 {
             let budget = limit - marker.count
-            if headCandidate.count + tailCandidate.count <= budget {
-                return headCandidate + marker + tailCandidate
+            // Always preserve the leading paragraph and any immediate safety-warning paragraphs first.
+            var headIndices: [Int] = [0]
+            var nextHead = 1
+            while nextHead < paragraphs.count - 1, isSafetyWarning(paragraphs[nextHead]) {
+                headIndices.append(nextHead)
+                nextHead += 1
             }
-            let headCap = min(headCandidate.count, max(budget / 2, budget - tailCandidate.count))
-            let tailCap = min(tailCandidate.count, max(1, budget - headCap))
-            let head = boundedPrefix(headCandidate, limit: headCap)
-            let tail = String(tailCandidate.suffix(tailCap))
+            var headText = headIndices.map { paragraphs[$0] }.joined(separator: "\n\n")
+            var tailParts: [String] = [paragraphs[paragraphs.count - 1]]
+            var tailCount = paragraphs[paragraphs.count - 1].count
+            var nextTail = paragraphs.count - 2
+
+            if headText.count + tailCount <= budget {
+                var remaining = budget - headText.count - tailCount
+                // Greedily fill remaining budget from both ends (favoring recent tail context while keeping head context).
+                var takeTail = true
+                while nextHead <= nextTail {
+                    let tailCandidate = paragraphs[nextTail]
+                    let tailCost = tailCandidate.count + 2
+                    let headCandidate = paragraphs[nextHead]
+                    let headCost = headCandidate.count + 2
+                    if takeTail {
+                        if tailCost <= remaining {
+                            tailParts.append(tailCandidate)
+                            tailCount += tailCost
+                            remaining -= tailCost
+                            nextTail -= 1
+                            takeTail = false
+                            continue
+                        }
+                        if headCost <= remaining {
+                            headText += "\n\n" + headCandidate
+                            remaining -= headCost
+                            nextHead += 1
+                            continue
+                        }
+                        break
+                    } else {
+                        if headCost <= remaining {
+                            headText += "\n\n" + headCandidate
+                            remaining -= headCost
+                            nextHead += 1
+                            takeTail = true
+                            continue
+                        }
+                        if tailCost <= remaining {
+                            tailParts.append(tailCandidate)
+                            tailCount += tailCost
+                            remaining -= tailCost
+                            nextTail -= 1
+                            continue
+                        }
+                        break
+                    }
+                }
+                // Use any substantial leftover budget on partial characters from the adjacent unpicked paragraph.
+                if nextHead <= nextTail, remaining > 64 {
+                    let partial = paragraphs[nextHead]
+                    headText += "\n\n" + boundedPrefix(partial, limit: remaining - 2)
+                }
+                let tailText = tailParts.reversed().joined(separator: "\n\n")
+                return headText + marker + tailText
+            }
+            let headCap = min(headText.count, max(budget / 2, budget - tailCount))
+            let tailCap = min(tailCount, max(1, budget - headCap))
+            let head = boundedPrefix(headText, limit: headCap)
+            let tail = String(tailParts[0].suffix(tailCap))
             return head + marker + tail
         }
 
@@ -319,10 +372,66 @@ public actor FoundationModelsHarness: HarnessTransport {
         return fallback
     }
 
+    /// Picks whole history message blocks newest-first up to `limit`, preserving any leading history header.
     private static func boundedHistory(_ text: String, limit: Int) -> String {
         let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
         guard trimmed.count > limit, limit > 0 else { return trimmed }
-        return compactPrompt(from: trimmed, limit: limit)
+
+        let paragraphs = trimmed.components(separatedBy: "\n\n")
+        guard paragraphs.count > 1 else {
+            return compactHeadAndTail(trimmed, limit: limit, marker: "\n…\n")
+        }
+
+        var headerParts: [String] = []
+        var messageStart = 0
+        while messageStart < paragraphs.count {
+            let block = paragraphs[messageStart]
+            if block.hasPrefix("### ") || isSafetyWarning(block)
+                || block.lowercased().contains("these messages are history")
+            {
+                headerParts.append(block)
+                messageStart += 1
+            } else {
+                break
+            }
+        }
+
+        // Group paragraphs into whole User / Assistant turns so a multi-paragraph message stays together.
+        var messages: [String] = []
+        for idx in messageStart..<paragraphs.count {
+            let block = paragraphs[idx]
+            let startsNewTurn = block.hasPrefix("User:") || block.hasPrefix("Assistant:")
+            if startsNewTurn || messages.isEmpty {
+                messages.append(block)
+            } else {
+                messages[messages.count - 1] += "\n\n" + block
+            }
+        }
+        guard !messages.isEmpty else { return boundedPrefix(trimmed, limit: limit) }
+
+        let header = headerParts.joined(separator: "\n\n")
+        let headerCost = header.isEmpty ? 0 : header.count + 2
+        var remaining = limit - headerCost
+        guard remaining > 40 else { return compactHeadAndTail(trimmed, limit: limit, marker: "\n\n…\n\n") }
+
+        var picked: [String] = []
+        for message in messages.reversed() {
+            let cap = message.hasPrefix("User:") ? 400 : 600
+            let bounded = boundedPrefix(message, limit: min(cap, max(80, remaining)))
+            let cost = bounded.count + (picked.isEmpty ? 0 : 2)
+            if cost <= remaining {
+                picked.append(bounded)
+                remaining -= cost
+            } else {
+                break
+            }
+        }
+        guard !picked.isEmpty else {
+            let fallback = boundedPrefix(messages.last ?? trimmed, limit: remaining)
+            return header.isEmpty ? fallback : header + "\n\n" + fallback
+        }
+        let body = picked.reversed().joined(separator: "\n\n")
+        return header.isEmpty ? body : header + "\n\n" + body
     }
 
     private static func boundedPrefix(_ text: String, limit: Int) -> String {

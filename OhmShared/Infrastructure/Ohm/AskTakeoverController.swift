@@ -288,9 +288,10 @@ final class AskTakeoverController {
         return state.surfaces
     }
 
+    @discardableResult
     func refreshSurfaces(
         for threadID: UUID, remoteSessionID: UUID, hostDeviceID: UUID, includePreviews: Bool = true
-    ) async {
+    ) async -> Bool {
         let generation = nextRefreshGeneration(for: threadID)
         if let existing = surfaceStateByThread[threadID],
             existing.hostDeviceID != hostDeviceID || existing.remoteSessionID != remoteSessionID
@@ -300,15 +301,17 @@ final class AskTakeoverController {
         do {
             let wire = try await bridge.remoteSurfaces(
                 chatID: remoteSessionID, on: hostDeviceID, includePreviews: includePreviews)
-            guard !Task.isCancelled, refreshGenerationByThread[threadID] == generation else { return }
+            guard !Task.isCancelled, refreshGenerationByThread[threadID] == generation else { return false }
             surfaceStateByThread[threadID] = ThreadSurfaceState(
                 hostDeviceID: hostDeviceID, remoteSessionID: remoteSessionID,
                 surfaces: wire.map(AskRemoteSurface.init))
+            return true
         } catch {
             guard !Task.isCancelled, !(error is CancellationError),
                 refreshGenerationByThread[threadID] == generation
-            else { return }
+            else { return false }
             surfaceStateByThread[threadID] = nil
+            return false
         }
     }
 

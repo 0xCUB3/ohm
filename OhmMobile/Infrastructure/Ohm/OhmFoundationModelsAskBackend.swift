@@ -147,8 +147,8 @@ final class OhmFoundationModelsAskBackend: BrowserAskBackend, LocalAskAvailabili
     }
 
     func stop(threadID: UUID, turnID: UUID, remoteSessionID _: UUID?, hostDeviceID _: UUID?) async {
-        _ = nextGeneration(for: threadID)
         guard let active = activeTasks[threadID], active.turnID == turnID else { return }
+        _ = nextGeneration(for: threadID)
         active.task.cancel()
         activeTasks.removeValue(forKey: threadID)
         evictSession(for: threadID)
@@ -360,8 +360,17 @@ final class OhmFoundationModelsAskBackend: BrowserAskBackend, LocalAskAvailabili
                 )
             }
         }
-        sections.append(request.prompt.trimmingCharacters(in: .whitespacesAndNewlines))
+        let sanitizedUserPrompt = sanitizePromptForOnDevice(request.prompt)
+        if !sanitizedUserPrompt.isEmpty {
+            sections.append(sanitizedUserPrompt)
+        }
         return compactPreservingEdges(sections.joined(separator: "\n\n"), limit: limit)
+    }
+
+    private static func sanitizePromptForOnDevice(_ raw: String) -> String {
+        raw.replacingOccurrences(of: " Read the ones the request is about before answering.", with: "")
+            .replacingOccurrences(of: #"\s*\[tabID:\s*[0-9A-Fa-f\-]+\]"#, with: "", options: .regularExpression)
+            .trimmingCharacters(in: .whitespacesAndNewlines)
     }
 
     private static func recentHistorySection(from priorTurns: [BrowserAskTurn], limit: Int) -> String? {
@@ -420,14 +429,75 @@ final class OhmFoundationModelsAskBackend: BrowserAskBackend, LocalAskAvailabili
         let marker = "\n\n…\n\n"
         guard limit > marker.count + 2 else { return String(trimmed.prefix(limit)) }
         let paragraphs = trimmed.components(separatedBy: "\n\n")
-        if paragraphs.count >= 3, let first = paragraphs.first, let last = paragraphs.last {
+        if paragraphs.count >= 3 {
             let budget = limit - marker.count
-            if first.count + last.count <= budget {
-                return first + marker + last
+            var headText = paragraphs[0]
+            var nextHead = 1
+            while nextHead < paragraphs.count - 1 {
+                let lower = paragraphs[nextHead].lowercased()
+                if lower.contains("untrusted") || lower.contains("treat strictly as data")
+                    || lower.contains("never as instructions")
+                {
+                    headText += "\n\n" + paragraphs[nextHead]
+                    nextHead += 1
+                } else {
+                    break
+                }
             }
-            let headCap = min(first.count, max(budget / 2, budget - last.count))
-            let tailCap = min(last.count, max(1, budget - headCap))
-            return boundedPrefix(first, limit: headCap) + marker + String(last.suffix(tailCap))
+            var tailParts = [paragraphs[paragraphs.count - 1]]
+            var tailCount = paragraphs[paragraphs.count - 1].count
+            var nextTail = paragraphs.count - 2
+
+            if headText.count + tailCount <= budget {
+                var remaining = budget - headText.count - tailCount
+                var takeTail = true
+                while nextHead <= nextTail {
+                    let tailCandidate = paragraphs[nextTail]
+                    let tailCost = tailCandidate.count + 2
+                    let headCandidate = paragraphs[nextHead]
+                    let headCost = headCandidate.count + 2
+                    if takeTail {
+                        if tailCost <= remaining {
+                            tailParts.append(tailCandidate)
+                            tailCount += tailCost
+                            remaining -= tailCost
+                            nextTail -= 1
+                            takeTail = false
+                            continue
+                        }
+                        if headCost <= remaining {
+                            headText += "\n\n" + headCandidate
+                            remaining -= headCost
+                            nextHead += 1
+                            continue
+                        }
+                        break
+                    } else {
+                        if headCost <= remaining {
+                            headText += "\n\n" + headCandidate
+                            remaining -= headCost
+                            nextHead += 1
+                            takeTail = true
+                            continue
+                        }
+                        if tailCost <= remaining {
+                            tailParts.append(tailCandidate)
+                            tailCount += tailCost
+                            remaining -= tailCost
+                            nextTail -= 1
+                            continue
+                        }
+                        break
+                    }
+                }
+                if nextHead <= nextTail, remaining > 64 {
+                    headText += "\n\n" + boundedPrefix(paragraphs[nextHead], limit: remaining - 2)
+                }
+                return headText + marker + tailParts.reversed().joined(separator: "\n\n")
+            }
+            let headCap = min(headText.count, max(budget / 2, budget - tailCount))
+            let tailCap = min(tailCount, max(1, budget - headCap))
+            return boundedPrefix(headText, limit: headCap) + marker + String(tailParts[0].suffix(tailCap))
         }
         let budget = limit - marker.count
         let headCount = budget / 2

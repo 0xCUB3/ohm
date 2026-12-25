@@ -77,7 +77,7 @@ extension MobileBrowserRootModel {
     var openedChatID: UUID? { shownChat.flatMap { $0.turns.isEmpty && $0.remoteSessionID == nil ? nil : $0.id } }
     var askMac: BrowserLinkedDevice? {
         if let chat = shownChat { return pairedMacs.first { $0.id == chat.hostDeviceID } }
-        if canAskLocally, MobileLocalHostChoice.shared.prefersLocal(model: self, spaceID: browser.shownSpace?.id) {
+        if MobileLocalHostChoice.shared.prefersLocal(model: self, spaceID: browser.shownSpace?.id) {
             return nil
         }
         return pairedMacs.first { $0.id == presentation.conversation?.macID }

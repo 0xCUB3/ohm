@@ -436,6 +436,7 @@ struct OrbitMobilePromptOptions: View {
         let recents = ask.recentFolders(on: Set(hosts.map(\.id)))
         let current = ask.resolved(selected)
         let movable = model.shownChat.map { ask.macs(toMove: $0.id) } ?? []
+        let hasStarted = model.shownChat.map { !$0.turns.isEmpty || $0.remoteSessionID != nil } ?? false
         let lockedToHost = isRunning && model.shownChat?.lifecycleState != .unreachable
         ForEach(hosts) { host in
             if host.id == nil {
@@ -448,7 +449,7 @@ struct OrbitMobilePromptOptions: View {
                         Label(host.name, systemImage: host.symbol)
                     }
                 }
-                .disabled(lockedToHost && selected.hostID != nil)
+                .disabled((lockedToHost || hasStarted) && selected.hostID != nil)
             } else {
                 let used = recents.filter { $0.hostID == host.id }.prefix(8)
                 let isElsewhere = current.path == nil || current.hostID != host.id || used.contains(current)
@@ -485,7 +486,9 @@ struct OrbitMobilePromptOptions: View {
                 } header: {
                     Text(verbatim: host.isReachable ? host.name : String(localized: "\(host.name) (Offline)"))
                 }
-                .disabled(host.id != selected.hostID && (lockedToHost || !host.isReachable))
+                .disabled(
+                    host.id != selected.hostID
+                        && (lockedToHost || !host.isReachable || (hasStarted && selected.hostID == nil)))
             }
         }
     }

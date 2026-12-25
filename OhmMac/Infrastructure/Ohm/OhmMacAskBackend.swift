@@ -906,9 +906,12 @@ final class OhmMacAskBackend: BrowserAskBackend {
     }
 
     private static func sanitizedOnDevicePrompt(_ prompt: String) -> String {
-        prompt.components(separatedBy: "\n\n").filter { block in
-            !block.hasPrefix("The person attached these open tabs.")
-                && !block.hasPrefix("Attached files (read each from its path")
+        let cleaned =
+            prompt
+            .replacingOccurrences(of: " Read the ones the request is about before answering.", with: "")
+            .replacingOccurrences(of: #"\s*\[tabID:\s*[0-9A-Fa-f\-]+\]"#, with: "", options: .regularExpression)
+        return cleaned.components(separatedBy: "\n\n").filter { block in
+            !block.hasPrefix("Attached files (read each from its path")
         }.joined(separator: "\n\n").trimmingCharacters(in: .whitespacesAndNewlines)
     }
 

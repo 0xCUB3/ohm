@@ -583,11 +583,14 @@ private struct OrbitAskTabContent: View, Equatable {
             return
         }
         // Refresh once after a run stops, or once on open to discover existing remote surfaces.
-        let justFinished = activeRemoteRunningThreadIDs.remove(key.threadID) != nil
-        let isFirstOpenFetch = fetchedSettledRemoteKeys.insert(sessionKey).inserted
-        guard justFinished || isFirstOpenFetch else { return }
-        await ask.takeover.refreshSurfaces(
+        let justFinished = activeRemoteRunningThreadIDs.contains(key.threadID)
+        let needsInitialFetch = !fetchedSettledRemoteKeys.contains(sessionKey)
+        guard justFinished || needsInitialFetch else { return }
+        let refreshed = await ask.takeover.refreshSurfaces(
             for: key.threadID, remoteSessionID: sessionID, hostDeviceID: key.hostID, includePreviews: true)
+        guard refreshed, !Task.isCancelled else { return }
+        activeRemoteRunningThreadIDs.remove(key.threadID)
+        fetchedSettledRemoteKeys.insert(sessionKey)
     }
 
     private var chatItems: [OrbitAskPageCards.Item] {

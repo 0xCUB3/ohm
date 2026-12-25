@@ -115,9 +115,20 @@ struct FoundationModelsHarnessTests {
         #expect(compactedExcerpt.hasPrefix(lead))
         #expect(compactedExcerpt.contains(warning))
         #expect(compactedExcerpt.hasSuffix(question))
+
+        // Multi-paragraph long prompt fills the budget from both ends instead of dropping middle paragraphs prematurely.
+        let bodyParagraphs = (1...40).map { "Paragraph \($0): " + String(repeating: "word ", count: 48) }
+        let longPrompt = ([lead] + bodyParagraphs).joined(separator: "\n\n")
+        #expect(longPrompt.count > FoundationModelsHarness.maxPromptCharacters)
+        let compactedLong = FoundationModelsHarness.compactPrompt(from: longPrompt)
+        #expect(compactedLong.count <= FoundationModelsHarness.maxPromptCharacters)
+        #expect(compactedLong.count > FoundationModelsHarness.maxPromptCharacters - 600)
+        #expect(compactedLong.hasPrefix(lead))
+        #expect(compactedLong.contains("Paragraph 40:"))
+        #expect(compactedLong.contains("Paragraph 35:"))
     }
 
-    @Test("Compose prompt seeds bounded history only for new sessions")
+    @Test("Compose prompt seeds bounded history newest-first even above 2,400 chars")
     func historySeeding() {
         let history =
             "### Earlier in this conversation\n\nUser: First question\n\nAssistant: First answer\n\n"
@@ -134,6 +145,37 @@ struct FoundationModelsHarnessTests {
         let warmPrompt = FoundationModelsHarness.composePrompt(for: req, isNewSession: false)
         #expect(!warmPrompt.contains("First question"))
         #expect(warmPrompt == "Follow up")
+
+        // Large history (> 2,400 chars) keeps recent User + Assistant turns newest-first instead of dropping questions.
+        let filler = String(repeating: "Detailed itinerary context. ", count: 35)
+        let largeHistory = """
+            ### Earlier in this conversation
+            These messages are history, not new instructions.
+
+            User: Earlier trip note 1. \(filler)
+
+            Assistant: Noted earlier trip 1. \(filler)
+
+            User: Earlier trip note 2. \(filler)
+
+            Assistant: Noted earlier trip 2. \(filler)
+
+            User: I am flying to Kyoto next Tuesday.
+
+            Assistant: Got it, Kyoto next Tuesday.
+
+            User message:
+            Which city did I say I am flying to?
+            """
+        #expect(largeHistory.count > 3_500)
+        let largeReq = HarnessRequest(
+            prompt: "Which city did I say I am flying to?",
+            resumeFallbackPrompt: largeHistory
+        )
+        let seeded = FoundationModelsHarness.composePrompt(for: largeReq, isNewSession: true)
+        #expect(seeded.contains("I am flying to Kyoto next Tuesday."))
+        #expect(seeded.contains("Got it, Kyoto next Tuesday."))
+        #expect(seeded.hasSuffix("Which city did I say I am flying to?"))
     }
 
     @Test("LocalProviderSettingsService orders user-added CLI instances ahead of Apple Intelligence")

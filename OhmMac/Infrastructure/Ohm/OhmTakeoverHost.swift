@@ -153,7 +153,19 @@ final class OhmTakeoverHost {
             guard request.includePreviews, let source else { return nil }
             return await OhmTakeoverCapture.snapshotPreview(for: source)
         }
-        var surfaces: [RemoteAgentSurface] = []
+        struct CapturedTab {
+            let spaceID: UUID
+            let tabID: UUID
+            let url: String?
+            let surface: RemoteAgentSurface
+        }
+        struct CapturedApp {
+            let appID: String
+            let surface: RemoteAgentSurface
+        }
+
+        var capturedTabs: [CapturedTab] = []
+        var capturedApps: [CapturedApp] = []
         for space in unlockedShareableSpaces() {
             for tab in space.tabs.models
             where tab.nativeView == nil && (tab.agentID == thread.id || workedTabIDs.contains(tab.id)) {
@@ -181,15 +193,16 @@ final class OhmTakeoverHost {
                 let liveHost = liveCopiedURL?.host() ?? liveRawURL?.host() ?? ""
                 let liveWorkingTabID = liveStore.previewTabIDs[liveThread.id]?.first
                 let liveWorksInApp = OhmUsedApps.shared.apps(of: liveThread.id).contains { $0.phase == .working }
-                surfaces.append(
-                    RemoteAgentSurface(
-                        id: liveTab.id, kind: .tab,
-                        title: liveTab.displayTitle.isEmpty
-                            ? (liveHost.isEmpty ? "Page" : liveHost) : liveTab.displayTitle,
-                        siteHost: liveHost.isEmpty ? nil : liveHost, urlString: liveCopiedURL?.absoluteString,
-                        bundleID: nil,
-                        isWorking: liveThread.isRunning && liveTab.id == liveWorkingTabID && !liveWorksInApp,
-                        isAgentTab: liveTab.placement == .agent, previewJPEG: previewJPEG))
+                let surface = RemoteAgentSurface(
+                    id: liveTab.id, kind: .tab,
+                    title: liveTab.displayTitle.isEmpty
+                        ? (liveHost.isEmpty ? "Page" : liveHost) : liveTab.displayTitle,
+                    siteHost: liveHost.isEmpty ? nil : liveHost, urlString: liveCopiedURL?.absoluteString,
+                    bundleID: nil,
+                    isWorking: liveThread.isRunning && liveTab.id == liveWorkingTabID && !liveWorksInApp,
+                    isAgentTab: liveTab.placement == .agent, previewJPEG: previewJPEG)
+                capturedTabs.append(
+                    CapturedTab(spaceID: space.id, tabID: liveTab.id, url: capturedURL, surface: surface))
             }
         }
         for app in usedApps {
@@ -203,11 +216,34 @@ final class OhmTakeoverHost {
             guard let liveApp = OhmUsedApps.shared.apps(of: liveThread.id).first(where: { $0.id == app.id }) else {
                 continue
             }
-            surfaces.append(
-                RemoteAgentSurface(
-                    id: tokenForApp(liveApp), kind: .app, title: liveApp.app.name, siteHost: nil, urlString: nil,
-                    bundleID: liveApp.app.bundleID, isWorking: liveApp.phase == .working, isAgentTab: false,
-                    previewJPEG: previewJPEG))
+            let surface = RemoteAgentSurface(
+                id: tokenForApp(liveApp), kind: .app, title: liveApp.app.name, siteHost: nil, urlString: nil,
+                bundleID: liveApp.app.bundleID, isWorking: liveApp.phase == .working, isAgentTab: false,
+                previewJPEG: previewJPEG)
+            capturedApps.append(CapturedApp(appID: liveApp.id, surface: surface))
+        }
+        // Final batch revalidation so earlier previews are dropped if their Space locked, URL changed, or ownership changed during later captures.
+        guard await isSessionCurrent(for: peer),
+            let (finalStore, finalThread) = shareableThread(request.chatID, for: peer)
+        else {
+            return RemoteAgentSurfacesResponse(surfaces: [])
+        }
+        let finalSpaces = Dictionary(uniqueKeysWithValues: unlockedShareableSpaces().map { ($0.id, $0) })
+        let finalWorkedTabIDs = Set(finalStore.previewTabIDs[finalThread.id] ?? [])
+        let finalAppIDs = Set(OhmUsedApps.shared.apps(of: finalThread.id).map(\.id))
+        var surfaces: [RemoteAgentSurface] = []
+        surfaces.reserveCapacity(capturedTabs.count + capturedApps.count)
+        for item in capturedTabs {
+            guard let space = finalSpaces[item.spaceID],
+                space.tabs.models.contains(where: {
+                    $0.id == item.tabID && $0.nativeView == nil && $0.url == item.url
+                        && ($0.agentID == finalThread.id || finalWorkedTabIDs.contains($0.id))
+                })
+            else { continue }
+            surfaces.append(item.surface)
+        }
+        for item in capturedApps where finalAppIDs.contains(item.appID) {
+            surfaces.append(item.surface)
         }
         return RemoteAgentSurfacesResponse(surfaces: surfaces)
     }

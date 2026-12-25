@@ -66,7 +66,9 @@ struct OrbitApprovalCard: View {
     private var showsRemotePreview: Bool { canOpenRemotePage && !isRemoteCodePrompt && !approval.isPayment }
     private var remotePreviewData: Data? {
         guard showsRemotePreview else { return nil }
-        return ask.takeover.surfaces(for: thread.id).first(where: { $0.previewJPEG != nil })?.previewJPEG
+        return ask.takeover.surfaces(
+            for: thread.id, hostDeviceID: thread.hostDeviceID, remoteSessionID: thread.remoteSessionID
+        ).first(where: { $0.previewJPEG != nil })?.previewJPEG
     }
     private var errorMessage: String? {
         if let codeError { return codeError }

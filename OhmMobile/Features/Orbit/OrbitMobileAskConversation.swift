@@ -220,11 +220,14 @@ struct OrbitMobileAskConversation: View {
                 return
             }
             // Refresh once after a run stops, or once on open to discover existing remote surfaces.
-            let justFinished = activeRunningChatIDs.remove(pollKey.chatID) != nil
-            let isFirstOpenFetch = fetchedSettledSessionKeys.insert(sessionKey).inserted
-            guard justFinished || isFirstOpenFetch else { return }
-            await ask.takeover.refreshSurfaces(
+            let justFinished = activeRunningChatIDs.contains(pollKey.chatID)
+            let needsInitialFetch = !fetchedSettledSessionKeys.contains(sessionKey)
+            guard justFinished || needsInitialFetch else { return }
+            let refreshed = await ask.takeover.refreshSurfaces(
                 for: pollKey.chatID, remoteSessionID: sessionID, hostDeviceID: hostID, includePreviews: true)
+            guard refreshed, !Task.isCancelled else { return }
+            activeRunningChatIDs.remove(pollKey.chatID)
+            fetchedSettledSessionKeys.insert(sessionKey)
         }
         .onChange(of: chat.id, initial: true) { model.askQuoting.open(chat.id, in: ask) }
         .onChange(of: model.askQuoting.losses) {
