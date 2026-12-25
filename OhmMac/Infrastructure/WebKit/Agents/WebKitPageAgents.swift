@@ -206,9 +206,9 @@ final class WebKitPageAgents {
                 units: .pixel, wheelCount: 2,
                 wheel1: Int32(clampedDY.rounded()), wheel2: Int32(clampedDX.rounded()), wheel3: 0)
         else { return nil }
-        let screenPoint = window.convertPoint(toScreen: windowPoint)
+        // NSEvent(cgEvent:) with windowNumber 0 maps CGEvent location directly to locationInWindow via primary screen height.
         let mainScreenHeight = NSScreen.screens.first?.frame.height ?? CGDisplayBounds(CGMainDisplayID()).height
-        cgEvent.location = CGPoint(x: screenPoint.x, y: mainScreenHeight - screenPoint.y)
+        cgEvent.location = CGPoint(x: windowPoint.x, y: mainScreenHeight - windowPoint.y)
         cgEvent.setIntegerValueField(.scrollWheelEventIsContinuous, value: 1)
         cgEvent.setIntegerValueField(.scrollWheelEventPointDeltaAxis1, value: Int64(clampedDY.rounded()))
         cgEvent.setIntegerValueField(.scrollWheelEventPointDeltaAxis2, value: Int64(clampedDX.rounded()))
