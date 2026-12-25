@@ -1,1 +1,1 @@
-Open new tabs the user keeps (`url` or `urls`), optionally returning snapshot/read. Default `background: true`; pass `false` only when user explicitly asks to view/open it (or `browser_focus` the main one). Use `browser_copy` or `browser_fetch` for temporary lookups.
+Open new tabs in Ohm the user keeps (`url` or `urls`), optionally returning snapshot/read; uses the user's real browser and signed-in sessions. Default `background: true` (`false` or `browser_focus` only when asked). Prefer `browser_copy` or `browser_fetch` for temporary lookups; never launch external browsers.

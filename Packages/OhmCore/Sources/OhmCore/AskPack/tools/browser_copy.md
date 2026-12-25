@@ -1,1 +1,1 @@
-Open a hidden silent copy of `tabID` or `url` to click/scroll/navigate without touching the user's tab. Shares sign-ins, starts fresh; site actions are still real. Closes via `browser_close` or turn end.
+Open a hidden copy of `tabID` or `url` in Ohm to click, scroll, or navigate with the user's sign-ins without touching their tab. Site actions remain real; closes via `browser_close` or turn end. Prefer this over external browsers for temporary interactive checks.

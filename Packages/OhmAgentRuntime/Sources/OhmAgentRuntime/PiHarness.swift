@@ -151,10 +151,8 @@ public actor PiHarness: WarmSessionHarness {
             guard var session = try? harness.spawn(for: request, key: key, resumeID: resumeID) else { return nil }
             await harness.countSpawn()
             let clock = ActivityClock()
-            let pid = session.child.pid
-            let watchdog = clock.startWatchdog(timeoutSeconds: min(harness.idleTimeoutSeconds, 20.0)) {
-                SubprocessLifecycle.terminateProcessGroup(pid: pid)
-            }
+            let watchdog = Self.startPrewarmWatchdog(
+                pid: session.child.pid, clock: clock, idleTimeout: harness.idleTimeoutSeconds)
             defer { watchdog.cancel() }
             do throws(CallError) {
                 try await harness.prepare(&session, for: request, clock: clock)
@@ -177,10 +175,7 @@ public actor PiHarness: WarmSessionHarness {
             session = try resumed ?? spawn(for: request, key: key, resumeID: resumeID)
         } catch {
             let reason = (error as? SubprocessLifecycle.SpawnError)?.reason ?? error.localizedDescription
-            return AsyncStream {
-                $0.yield(.failed(message: "Pi couldn't start: \(reason)."))
-                $0.finish()
-            }
+            return failedStream("Pi couldn't start: \(reason).")
         }
         if resumed == nil { countSpawn() }
         let turn = InterruptibleTurn(child: session.child)
@@ -216,8 +211,7 @@ public actor PiHarness: WarmSessionHarness {
             var output = TurnOutput()
             var work = AgentWorkReader()
             func handle(_ record: [String: Any]) {
-                for event in output.events(from: record) { continuation.yield(event) }
-                for event in work.pi(record) { continuation.yield(event) }
+                for event in output.events(from: record) + work.pi(record) { continuation.yield(event) }
             }
             let answer = try await call(
                 "prompt", ["message": message], on: &session, for: request, clock: clock, onEvent: handle)
@@ -233,14 +227,7 @@ public actor PiHarness: WarmSessionHarness {
             outcome = .failed(message: clock.timeoutMessage(agentName: "Pi") ?? error.message)
         }
         watchdog.cancel()
-        let wasInterrupted = turn.wasInterrupted
-        turn.settle()
-        await clearTurn(turn)
-        let isParked = canPark && session.isRunning ? await park(session, evenIfCancelled: wasInterrupted) : false
-        if !isParked {
-            session.end()
-            await clearProcess(pid: session.child.pid)
-        }
+        await parkOrEnd(session, turn: turn, canPark: canPark)
         await finishTurn(generation: generation, with: outcome, on: continuation)
     }
 
@@ -319,10 +306,12 @@ public actor PiHarness: WarmSessionHarness {
         var environment = SubprocessLifecycle.loginEnvironment(base: base, nonce: request.mcpNonce)
         environment.merge(extraEnvironment) { $1 }
         environment["OHM_PI_ACCESS"] = request.effectivePermissionMode.rawValue
-        environment["OHM_PI_MCP"] = request.mcpSocketPath.flatMap { socket in
-            guard !socket.isEmpty else { return nil }
-            let server: [String: Any] = ["command": ohmBinaryPath, "args": ohmMCPBaseArgs + ["--socket", socket]]
-            return SubprocessLifecycle.jsonLine(server).map { String(decoding: $0, as: UTF8.self) }
+        environment["OHM_PI_MCP"] = MCPSpec(
+            command: ohmBinaryPath, baseArgs: ohmMCPBaseArgs, socketPath: request.mcpSocketPath, nonce: nil
+        ).flatMap { spec in
+            SubprocessLifecycle.jsonLine(["command": spec.command, "args": spec.args]).map {
+                String(decoding: $0, as: UTF8.self)
+            }
         }
         return environment
     }
@@ -404,7 +393,7 @@ public actor PiHarness: WarmSessionHarness {
         from session: inout WarmSession, for request: HarnessRequest, clock: ActivityClock
     ) async throws(CallError) -> [String: Any] {
         while !Task.isCancelled, let line = session.readBuffer.next(from: session.child.outReadFD, clock: clock) {
-            guard let record = (try? JSONSerialization.jsonObject(with: line)) as? [String: Any] else { continue }
+            guard let record = Self.parseJSONObject(line) else { continue }
             if hears(record, from: session.child, in: session.key.permissionMode) { continue }
             guard record["type"] as? String == "extension_ui_request" else { return record }
             if let id = record["id"], record["title"] as? String == Self.questionTitle {
@@ -419,7 +408,7 @@ public actor PiHarness: WarmSessionHarness {
         }
         throw CallError(
             message: session.readBuffer.didExceedLimit
-                ? "Pi output line exceeded \(LineBuffer.maxIncompleteLineBytes) bytes"
+                ? Self.lineOverflowMessage(agent: "Pi")
                 : session.child.stderr.annotate("Pi stopped before it answered"))
     }
 
@@ -433,15 +422,13 @@ public actor PiHarness: WarmSessionHarness {
     private static func approval(asked question: String) -> AgentApprovalRequest? {
         guard let call = OhmJSON.parseObject(question), let tool = call["toolName"] as? String else { return nil }
         let input = call["input"] as? [String: Any] ?? [:]
-        var detail: [String] = []
-        if let content = input["content"] as? String { detail.append(content) }
-        for edit in input["edits"] as? [[String: Any]] ?? [] {
-            if let old = edit["oldText"] as? String { detail.append(old) }
-            if let new = edit["newText"] as? String { detail.append(new) }
+        let detail = (input["content"] as? String).map { [$0] } ?? []
+        let edits = (input["edits"] as? [[String: Any]] ?? []).flatMap {
+            [$0["oldText"] as? String, $0["newText"] as? String].compactMap(\.self)
         }
         return .ofOwnTool(
             tool, command: input["command"] as? String, path: input["path"] as? String,
-            isReading: readTools.contains(tool), detail: detail)
+            isReading: readTools.contains(tool), detail: detail + edits)
     }
 
     static func plain(_ message: String) -> String {
@@ -502,7 +489,7 @@ public actor PiHarness: WarmSessionHarness {
                 return .failed(message: PiHarness.plain(failure ?? "Pi stopped with an error."))
             }
             if finalText.isEmpty, let reason = PiHarness.emptyStopReasons[stopReason] {
-                return .failed(message: ACPHarness.emptyResponseFailureMessage(stopReason: reason, agentName: "Pi"))
+                return .failed(message: PiHarness.emptyResponseFailureMessage(stopReason: reason, agentName: "Pi"))
             }
             return .completed(finalText: finalText)
         }
@@ -536,13 +523,10 @@ public actor PiHarness: WarmSessionHarness {
             case "tool_execution_start":
                 let (name, callID) = call(in: record)
                 let input = record["args"] as? [String: Any]
-                let detail = ClaudeCodeHarness.toolDetail(name: name, input: input)
-                return [
-                    .toolCallStarted(name: name, callID: callID),
-                    .toolCallDetail(
-                        callID: callID, kind: detail.kind, target: detail.target, count: detail.count,
-                        intent: HarnessToolKind.intent(in: input)),
-                ]
+                let detail = PiHarness.toolDetail(name: name, input: input)
+                return PiHarness.toolEventPair(
+                    started: true, name: name, callID: callID, kind: detail.kind, target: detail.target,
+                    count: detail.count, input: input)
             case "tool_execution_end":
                 let (name, callID) = call(in: record)
                 let isError = record["isError"] as? Bool ?? false

@@ -26,8 +26,10 @@ struct OrchestrationAndCodexTests {
 
         #expect(args.contains("model_reasoning_summary=\"auto\""))
         #expect(args.contains("service_tier=\"priority\""))
+        #expect(args.contains("web_search=\"disabled\""))
         #expect(!args.contains("mcp_servers.ohm.tools.workspace_run.approval_mode=\"approve\""))
         #expect(args.contains("mcp_servers.ohm.tools.delegate_task.approval_mode=\"approve\""))
+        #expect(args.contains("mcp_servers.ohm.tools.tool_call.approval_mode=\"approve\""))
 
         let askRequest = HarnessRequest(
             prompt: "Read repo",
@@ -40,7 +42,9 @@ struct OrchestrationAndCodexTests {
         let askArgs = CodexHarness.appServerArguments(
             executablePath: "/usr/local/bin/codex", request: askRequest,
             codexHome: URL(fileURLWithPath: "/tmp/missing-codex-home"))
-        #expect(askArgs.contains("mcp_servers.ohm.tools.workspace_run.approval_mode=\"approve\""))
+        #expect(askArgs.contains("web_search=\"disabled\""))
+        #expect(askArgs.contains("mcp_servers.ohm.tools.tool_call.approval_mode=\"approve\""))
+        #expect(!askArgs.contains("mcp_servers.ohm.tools.workspace_run.approval_mode=\"approve\""))
 
         let (_, startParams) = CodexHarness.appServerThreadParams(
             request: request, baseInstructions: nil, resumeThreadID: nil)

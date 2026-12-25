@@ -217,10 +217,30 @@ struct ACPLatencyTests {
             executablePath: "claude", request: fullAccessReq, mcpConfigPath: "/tmp/mcp.json")
         #expect(claudeFullArgs.contains("--append-system-prompt"))
         #expect(claudeFullArgs.contains { $0.contains("ohm-chart") })
+        let disallowedIndex = claudeFullArgs.firstIndex(of: "--disallowedTools")
+        #expect(disallowedIndex.map { claudeFullArgs[$0 + 1] } == "WebSearch,WebFetch")
 
         let codexFullPrompt = CodexHarness.combinedPrompt(for: fullAccessReq)
         #expect(codexFullPrompt.contains("ohm-chart"))
         #expect(!codexFullPrompt.contains("local shell execution is blocked in Guard Mode"))
+
+        for codexArgs in [
+            CodexHarness.appServerArguments(executablePath: "codex", request: fullAccessReq),
+            CodexHarness.buildArguments(executablePath: "codex", request: fullAccessReq),
+            CodexHarness.appServerArguments(executablePath: "codex", request: guardReq),
+        ] {
+            #expect(codexArgs.filter { $0 == "web_search=\"disabled\"" }.count == 1)
+            let approvedTools = Set(
+                codexArgs.compactMap { arg -> String? in
+                    guard arg.hasPrefix("mcp_servers.ohm.tools."), arg.hasSuffix(".approval_mode=\"approve\"") else {
+                        return nil
+                    }
+                    return String(
+                        arg.dropFirst("mcp_servers.ohm.tools.".count).dropLast(".approval_mode=\"approve\"".count))
+                })
+            #expect(approvedTools == AgentToolCatalog.coreToolNames)
+            #expect(approvedTools.contains("tool_call"))
+        }
     }
 
     @Test("Guard denial followed by empty end_turn surfaces a failure instead of completing blank")

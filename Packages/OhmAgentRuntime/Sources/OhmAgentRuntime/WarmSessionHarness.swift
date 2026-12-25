@@ -2,6 +2,25 @@ import Darwin
 import Foundation
 import Synchronization
 
+struct MCPSpec: Sendable {
+    let command: String
+    let args: [String]
+    let nonce: String?
+
+    init?(command: String, baseArgs: [String], socketPath: String?, nonce: String?) {
+        guard let socketPath, !socketPath.isEmpty else { return nil }
+        var args = baseArgs + ["--socket", socketPath]
+        let cleanNonce = nonce?.isEmpty == false ? nonce : nil
+        if let cleanNonce { args += ["--nonce", cleanNonce] }
+        self.command = command
+        self.args = args
+        self.nonce = cleanNonce
+    }
+
+    var env: [String: String] { nonce.map { ["OHM_MCP_NONCE": $0] } ?? [:] }
+    var envEntries: [[String: String]] { nonce.map { [["name": "OHM_MCP_NONCE", "value": $0]] } ?? [] }
+}
+
 protocol WarmSessionKey: Equatable, Sendable {
     var permissionMode: HarnessPermissionMode { get }
 }
@@ -31,7 +50,6 @@ final class InterruptibleTurn: Sendable {
         case running(stop: Data)
         case interrupted(stop: Data)
         case settled(wasInterrupted: Bool)
-
         var wasInterrupted: Bool {
             switch self {
             case .interrupted, .settled(wasInterrupted: true): true
@@ -39,14 +57,11 @@ final class InterruptibleTurn: Sendable {
             }
         }
     }
-
     private let inWriteFD: Int32
     private let state = Mutex(State.starting)
     init(child: SubprocessLifecycle.PersistentChild) { inWriteFD = child.inWriteFD }
-
     var isReadyOrSettled: Bool { state.withLock { if case .starting = $0 { false } else { true } } }
     var wasInterrupted: Bool { state.withLock(\.wasInterrupted) }
-    /// Sets what stops this turn. The first message stays.
     func allowInterrupt(_ message: [String: Any]) {
         guard let line = SubprocessLifecycle.jsonLine(message) else { return }
         state.withLock { if case .starting = $0 { $0 = .running(stop: line) } }
@@ -80,13 +95,10 @@ struct WarmSessionState<Session: WarmAgentSession> {
     var turn: InterruptibleTurn?
     var turnConfigDirectory: URL?
     var streamTask: Task<Void, Never>?
-    /// Bumped per turn so a cancelled turn finishing late can't clear the next turn's `streamTask`.
     var turnGeneration = 0
     var prewarm: Prewarm?
     var idleReapTask: Task<Void, Never>?
-    /// The agent's own session for each of Ohm's that a later run can go on with.
     var savedSessionIDs: [UUID: String] = [:]
-    /// What the agent's session for each of Ohm's was last told of its folder.
     var toldFolders: [UUID: String] = [:]
     var reuseCount = 0
     var spawnCount = 0
@@ -207,13 +219,136 @@ extension WarmSessionHarness {
         removeTurnConfigDirectory()
     }
 
-    func finishTurn(
-        generation: Int, with event: HarnessEvent?, on continuation: AsyncStream<HarnessEvent>.Continuation
-    ) {
+    func finishTurn(generation: Int, with event: HarnessEvent?, on continuation: AsyncStream<HarnessEvent>.Continuation)
+    {
         clearProcess(pid: nil)
         clearStreamTask(generation: generation)
         if let event, !Task.isCancelled { continuation.yield(event) }
         continuation.finish()
+    }
+    @discardableResult
+    func parkOrEnd(_ session: Session, turn: InterruptibleTurn, canPark: Bool) -> Bool {
+        let wasInterrupted = turn.wasInterrupted
+        turn.settle()
+        clearTurn(turn)
+        if canPark && session.isRunning, park(session, evenIfCancelled: wasInterrupted) { return true }
+        session.end()
+        clearProcess(pid: session.child.pid)
+        return false
+    }
+    func finishOneShot(
+        pid: pid_t, generation: Int, succeeded: Bool, continuation: AsyncStream<HarnessEvent>.Continuation
+    ) {
+        continuation.finish()
+        if succeeded {
+            SubprocessLifecycle.reapAfterGrace(pid: pid)
+        } else {
+            SubprocessLifecycle.terminateProcessGroup(pid: pid)
+            SubprocessLifecycle.reap(pid: pid)
+        }
+        clearProcess(pid: pid)
+        clearStreamTask(generation: generation)
+    }
+    nonisolated func failedStream(_ message: String) -> AsyncStream<HarnessEvent> {
+        AsyncStream {
+            $0.yield(.failed(message: message))
+            $0.finish()
+        }
+    }
+    static func startPrewarmWatchdog(pid: pid_t, clock: ActivityClock, idleTimeout: TimeInterval) -> Task<Void, Never> {
+        clock.startWatchdog(timeoutSeconds: min(idleTimeout, 20.0)) {
+            SubprocessLifecycle.terminateProcessGroup(pid: pid)
+        }
+    }
+    static func parseJSONObject(_ data: Data) -> [String: Any]? {
+        (try? JSONSerialization.jsonObject(with: data)) as? [String: Any]
+    }
+    static func containsAny(_ text: String, _ needles: [String]) -> Bool {
+        let lower = text.lowercased()
+        return needles.contains(where: lower.contains)
+    }
+    static func rpc(_ id: Any, method: String, params: [String: Any] = [:]) -> [String: Any] {
+        ["jsonrpc": "2.0", "id": id, "method": method, "params": params]
+    }
+    static func lineOverflowMessage(agent: String) -> String {
+        "\(agent) output line exceeded \(LineBuffer.maxIncompleteLineBytes) bytes"
+    }
+    static func joinParagraph(_ existing: String, _ text: String) -> String {
+        existing.isEmpty ? text : "\n\n\(text)"
+    }
+    static func combinedPromptText(for request: HarnessRequest) -> String {
+        guard let system = SubprocessLifecycle.sanitizedNonEmpty(request.resolvedSystemInstructions) else {
+            return request.prompt
+        }
+        return "\(system)\n\n\(request.prompt)"
+    }
+    static func emptyResponseFailureMessage(stopReason: String, agentName: String) -> String {
+        switch stopReason.trimmingCharacters(in: .whitespacesAndNewlines).lowercased() {
+        case "max_tokens": "Reached the token limit before producing an answer."
+        case "max_turn_requests": "Reached the maximum number of tool steps before producing an answer."
+        case "refusal", "refused": "The request was declined."
+        case "cancelled", "canceled": "\(agentName) stopped before producing an answer."
+        default:
+            "\(agentName) stopped before producing an answer (\(stopReason.replacingOccurrences(of: "_", with: " ")))."
+        }
+    }
+    static func exitFailureMessage(
+        waitResult: pid_t, status: Int32, waitErrno: Int32, stderrTail: String, agent: String = "codex"
+    ) -> String? {
+        let fallback = stderrTail.isEmpty ? nil : stderrTail
+        guard waitResult >= 0 else { return fallback ?? "\(agent) waitpid failed (errno \(waitErrno))" }
+        let signal = status & 0x7f
+        if signal != 0, signal != 0x7f { return fallback ?? "\(agent) terminated by signal \(signal)" }
+        let code = (status >> 8) & 0xff
+        return signal == 0 && code != 0 ? (fallback ?? "\(agent) exited with status \(code)") : nil
+    }
+    static func toolEventPair(
+        started: Bool, name: String, callID: String, kind: HarnessToolKind, target: String?, count: Int?,
+        input: [String: Any]?, isError: Bool = false, failure: String? = nil
+    ) -> [HarnessEvent] {
+        [
+            started
+                ? .toolCallStarted(name: name, callID: callID)
+                : .toolCallFinished(name: name, callID: callID, isError: isError, failure: failure),
+            .toolCallDetail(
+                callID: callID, kind: kind, target: target, count: count, intent: HarnessToolKind.intent(in: input)),
+        ]
+    }
+    static func toolDetail(name: String, input: [String: Any]?) -> (kind: HarnessToolKind, target: String?, count: Int?)
+    {
+        func extract(_ keys: [String]) -> (target: String?, count: Int?) {
+            HarnessToolKind.extractTarget(from: input, keys: keys)
+        }
+        let lower = name.lowercased()
+        if let mcpKind = HarnessToolKind.ohmToolKind(for: name) ?? (lower.hasPrefix("mcp__") ? .mcp : nil) {
+            let found = extract(["url", "urls", "file_path", "path", "query", "selector"])
+            return (mcpKind, found.target, found.count)
+        }
+        switch lower {
+        case "read", "view", "read_file", "view_file", "view_image":
+            return (
+                .read, extract(["file_path", "path", "Path", "AbsolutePath", "target_file", "filePath"]).target, nil
+            )
+        case "grep", "glob", "grep_search", "find_by_name":
+            return (.codeSearch, extract(["pattern", "glob", "query", "path"]).target, nil)
+        case "websearch", "web_search", "search_web": return (.webSearch, extract(["query"]).target, nil)
+        case "webfetch", "web_fetch", "read_url_content": return (.fetch, extract(["url"]).target, nil)
+        case "task", "agent", "invoke_subagent":
+            return (.agent, extract(["description", "subagent_type", "role"]).target, nil)
+        case "edit", "write", "multiedit", "notebookedit", "edit_file", "write_file":
+            let primary = extract(["file_path", "path", "notebook_path", "target_file"]).target
+            let edits = ((input?["edits"] as? [[String: Any]]) ?? []).compactMap {
+                HarnessToolKind.extractTarget(from: $0, keys: ["file_path", "path", "target_file"]).target
+            }
+            let distinct = Set((primary.map { [$0] } ?? []) + edits)
+            return (.edit, primary ?? edits.first, distinct.count > 1 ? distinct.count : nil)
+        case "bash", "execute_command", "run_command":
+            return (.command, extract(["command", "cmd"]).target.flatMap(HarnessToolKind.firstProgramToken), nil)
+        case "todowrite", "todo_write": return (.reasoning, nil, nil)
+        default:
+            let fallback = extract(["file_path", "path", "url", "query"])
+            return (.other, fallback.target, fallback.count)
+        }
     }
     private func removeTurnConfigDirectory() {
         guard let directory = warm.turnConfigDirectory else { return }

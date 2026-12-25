@@ -712,7 +712,8 @@ struct OhmWorkspaceServiceTests {
             !CodexHarness.buildArguments(executablePath: "codex", request: unbound).contains(
                 "--dangerously-bypass-approvals-and-sandbox"))
         let codexArgs = CodexHarness.buildArguments(executablePath: "codex", request: unbound)
-        #expect(codexArgs.contains(#"mcp_servers.ohm.tools.workspace_write.approval_mode="approve""#))
+        #expect(codexArgs.contains(#"mcp_servers.ohm.tools.tool_call.approval_mode="approve""#))
+        #expect(!codexArgs.contains(#"mcp_servers.ohm.tools.workspace_write.approval_mode="approve""#))
         let bound = HarnessRequest(
             prompt: "Go", workingDirectory: repo, permissionMode: .fullAccess, mcpSocketPath: "/tmp/ohm.sock")
         #expect(bound.effectivePermissionMode == .fullAccess && bound.spawnDirectory == repo)

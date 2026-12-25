@@ -118,12 +118,10 @@ public actor ClaudeCodeHarness: WarmSessionHarness {
                     let normalized = (lowered == "todowrite" || lowered == "todo_write") ? "TodoWrite" : canonical
                     let input = item["input"] as? [String: Any]
                     toolNames[id] = normalized
-                    out.append(.toolCallStarted(name: normalized, callID: id))
                     let detail = ClaudeCodeHarness.toolDetail(name: normalized, input: input)
-                    out.append(
-                        .toolCallDetail(
-                            callID: id, kind: detail.kind, target: detail.target, count: detail.count,
-                            intent: HarnessToolKind.intent(in: input)))
+                    out += ClaudeCodeHarness.toolEventPair(
+                        started: true, name: normalized, callID: id, kind: detail.kind, target: detail.target,
+                        count: detail.count, input: input)
                 }
                 if sawToolUse {
                     finalText = ""
@@ -218,22 +216,6 @@ public actor ClaudeCodeHarness: WarmSessionHarness {
         "authentication_error", "authentication required", "not authenticated", "unauthenticated",
         "oauth token has expired", "oauth token revoked", "failed to refresh oauth token",
     ]
-    private static let toolTargets: [String: (HarnessToolKind, [String])] = {
-        let read: (HarnessToolKind, [String]) = (
-            .read, ["file_path", "path", "Path", "AbsolutePath", "target_file", "filePath"]
-        )
-        let search: (HarnessToolKind, [String]) = (.codeSearch, ["pattern", "glob", "query", "path"])
-        let web: (HarnessToolKind, [String]) = (.webSearch, ["query"])
-        let fetch: (HarnessToolKind, [String]) = (.fetch, ["url"])
-        let agent: (HarnessToolKind, [String]) = (.agent, ["description", "subagent_type", "role"])
-        return [
-            "read": read, "view": read, "read_file": read, "view_file": read, "view_image": read,
-            "grep": search, "glob": search, "grep_search": search, "find_by_name": search,
-            "websearch": web, "web_search": web, "search_web": web,
-            "webfetch": fetch, "web_fetch": fetch, "read_url_content": fetch,
-            "task": agent, "agent": agent, "invoke_subagent": agent,
-        ]
-    }()
     static let smallTier = HarnessSmallTier(
         signs: ["fastest", "quick", "affordable", "low-cost", "cheap", "small", "simple"],
         agingSigns: ["legacy", "previous"])
@@ -381,9 +363,7 @@ public actor ClaudeCodeHarness: WarmSessionHarness {
                 resumeID = nil
                 request = original.withPrompt(original.fallbackPrompt)
                 await forgetSession(request.sessionID)
-                session.end()
-                await clearTurn(turn)
-                await clearProcess(pid: pid)
+                await parkOrEnd(session, turn: turn, canPark: false)
                 candidate = try await startSession(for: request, key: key, resumeID: "")
                 if candidate == nil {
                     await finishTurn(
@@ -394,16 +374,11 @@ public actor ClaudeCodeHarness: WarmSessionHarness {
                 continue
             }
 
-            await clearTurn(turn)
             await noteTold(request, ifHeard: sawResult && output.failure == nil)
             let canPark = sawResult && (output.failure == nil || wasInterrupted) && !Task.isCancelled
             if canPark, !isSaved { await markSessionSaved(request.sessionID) }
             if let name = output.nextSessionID { await markSessionSaved(request.sessionID, as: name) }
-            let isParked = if canPark, session.isRunning { await park(session) } else { false }
-            if !isParked {
-                session.end()
-                await clearProcess(pid: pid)
-            }
+            await parkOrEnd(session, turn: turn, canPark: canPark)
             let outcome = Self.outcome(
                 of: output, sawResult: sawResult, overflowed: session.readBuffer.didExceedLimit, clock: clock,
                 stderr: session.child.stderr)
@@ -443,22 +418,15 @@ public actor ClaudeCodeHarness: WarmSessionHarness {
             continuation.yield(
                 Self.outcome(of: output, sawResult: sawResult, overflowed: overflowed, clock: clock, stderr: nil))
         }
-        continuation.finish()
-        if sawResult && !Task.isCancelled {
-            SubprocessLifecycle.reapAfterGrace(pid: pid)
-        } else {
-            SubprocessLifecycle.terminateProcessGroup(pid: pid)
-            SubprocessLifecycle.reap(pid: pid)
-        }
-        await clearProcess(pid: pid)
-        await clearStreamTask(generation: generation)
+        await finishOneShot(
+            pid: pid, generation: generation, succeeded: sawResult && !Task.isCancelled, continuation: continuation)
     }
 
     private nonisolated func answersQuestion(
         in line: Data, from child: SubprocessLifecycle.PersistentChild, for request: HarnessRequest,
         clock: ActivityClock
     ) async -> Bool {
-        guard let message = (try? JSONSerialization.jsonObject(with: line)) as? [String: Any],
+        guard let message = Self.parseJSONObject(line),
             message["type"] as? String == "control_request", let id = message["request_id"] as? String,
             let question = message["request"] as? [String: Any], question["subtype"] as? String == "can_use_tool"
         else { return false }
@@ -484,9 +452,7 @@ public actor ClaudeCodeHarness: WarmSessionHarness {
         of output: TurnOutput, sawResult: Bool, overflowed: Bool, clock: ActivityClock, stderr: StderrTail?
     ) -> HarnessEvent {
         if let failure = output.failure { return .failed(message: failure) }
-        if overflowed {
-            return .failed(message: "claude output line exceeded \(LineBuffer.maxIncompleteLineBytes) bytes")
-        }
+        if overflowed { return .failed(message: lineOverflowMessage(agent: "claude")) }
         if sawResult { return .completed(finalText: output.finalText) }
         if let timeout = clock.timeoutMessage(agentName: "Claude Code") { return .failed(message: timeout) }
         let reason = "claude exited without a result"
@@ -563,21 +529,18 @@ public actor ClaudeCodeHarness: WarmSessionHarness {
     }
 
     static func isRecognizedSessionEvent(line: Data) -> Bool {
-        guard let obj = try? JSONSerialization.jsonObject(with: line) as? [String: Any] else { return false }
+        guard let obj = parseJSONObject(line) else { return false }
         if let type = obj["type"] as? String, recognizedSessionEventTypes.contains(type) { return true }
         return !((obj["session_id"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines) ?? "").isEmpty
     }
 
-    static func isResumeNotFoundError(_ message: String) -> Bool {
-        let lower = message.lowercased()
-        return resumeNotFoundNeedles.contains(where: lower.contains)
-    }
+    static func isResumeNotFoundError(_ message: String) -> Bool { containsAny(message, resumeNotFoundNeedles) }
 
     private static func processLine(
         _ line: Data, output: inout TurnOutput, continuation: AsyncStream<HarnessEvent>.Continuation,
         hears: ([String: Any]) -> Bool = { _ in false }
     ) -> Bool {
-        guard let obj = try? JSONSerialization.jsonObject(with: line) as? [String: Any] else {
+        guard let obj = parseJSONObject(line) else {
             let raw = String(decoding: line, as: UTF8.self).trimmingCharacters(in: .whitespacesAndNewlines)
             if !raw.isEmpty { output.rawTail = raw }
             return false
@@ -625,7 +588,7 @@ public actor ClaudeCodeHarness: WarmSessionHarness {
             args += [request.usesLeanProfile ? "--system-prompt" : "--append-system-prompt", instructions]
         }
         if let mcpConfigPath, !mcpConfigPath.isEmpty {
-            args += ["--mcp-config", mcpConfigPath, "--strict-mcp-config"]
+            args += ["--mcp-config", mcpConfigPath, "--strict-mcp-config", "--disallowedTools", "WebSearch,WebFetch"]
         }
         let mode = request.effectivePermissionMode
         if mode == .fullAccess {
@@ -690,10 +653,7 @@ public actor ClaudeCodeHarness: WarmSessionHarness {
         }
     }
 
-    static func isAuthError(_ message: String) -> Bool {
-        let lower = message.lowercased()
-        return authErrorNeedles.contains(where: lower.contains)
-    }
+    static func isAuthError(_ message: String) -> Bool { containsAny(message, authErrorNeedles) }
 
     static func formatErrorMessage(_ message: String) -> String {
         isAuthError(message)
@@ -713,52 +673,17 @@ public actor ClaudeCodeHarness: WarmSessionHarness {
         }
     }
 
-    static func toolDetail(name: String, input: [String: Any]?) -> (kind: HarnessToolKind, target: String?, count: Int?)
-    {
-        func extract(_ keys: [String]) -> (target: String?, count: Int?) {
-            HarnessToolKind.extractTarget(from: input, keys: keys)
-        }
-        let lower = name.lowercased()
-        if let mcpKind = HarnessToolKind.ohmToolKind(for: name) ?? (lower.hasPrefix("mcp__") ? .mcp : nil) {
-            let found = extract(["url", "urls", "file_path", "path", "query", "selector"])
-            return (mcpKind, found.target, found.count)
-        }
-        if let spec = toolTargets[lower] { return (spec.0, extract(spec.1).target, nil) }
-        switch lower {
-        case "edit", "write", "multiedit", "notebookedit", "edit_file", "write_file":
-            let primary = extract(["file_path", "path", "notebook_path", "target_file"]).target
-            var firstEditPath: String?
-            var distinctFiles = Set<String>()
-            if let primary { distinctFiles.insert(primary) }
-            for edit in (input?["edits"] as? [[String: Any]]) ?? [] {
-                if let path = HarnessToolKind.extractTarget(from: edit, keys: ["file_path", "path", "target_file"])
-                    .target
-                {
-                    if firstEditPath == nil { firstEditPath = path }
-                    distinctFiles.insert(path)
-                }
-            }
-            return (.edit, primary ?? firstEditPath, distinctFiles.count > 1 ? distinctFiles.count : nil)
-        case "bash", "execute_command", "run_command":
-            return (.command, extract(["command", "cmd"]).target.flatMap(HarnessToolKind.firstProgramToken), nil)
-        case "todowrite", "todo_write": return (.reasoning, nil, nil)
-        default:
-            let fallback = extract(["file_path", "path", "url", "query"])
-            return (.other, fallback.target, fallback.count)
-        }
-    }
-
     static func writeMCPConfig(
         ohmBinaryPath: String, ohmMCPBaseArgs: [String] = ["mcp"], socketPath: String, nonce: String?
     ) throws -> (URL, URL) {
+        guard
+            let spec = MCPSpec(
+                command: ohmBinaryPath, baseArgs: ohmMCPBaseArgs, socketPath: socketPath, nonce: nonce)
+        else { throw CocoaError(.fileWriteInvalidFileName) }
         let dir = try SubprocessLifecycle.makePrivateTempDir(prefix: "ohm-claude-mcp")
-        var mcpArgs = ohmMCPBaseArgs + ["--socket", socketPath]
-        var env: [String: String] = [:]
-        if let nonce, !nonce.isEmpty {
-            env["OHM_MCP_NONCE"] = nonce
-            mcpArgs += ["--nonce", nonce]
-        }
-        let payload: [String: Any] = ["mcpServers": ["ohm": ["command": ohmBinaryPath, "args": mcpArgs, "env": env]]]
+        let payload: [String: Any] = [
+            "mcpServers": ["ohm": ["command": spec.command, "args": spec.args, "env": spec.env]]
+        ]
         let data = try JSONSerialization.data(
             withJSONObject: payload, options: [.prettyPrinted, .sortedKeys, .withoutEscapingSlashes])
         return (dir, try SubprocessLifecycle.writePrivateFile(data, named: "mcp-config.json", in: dir))

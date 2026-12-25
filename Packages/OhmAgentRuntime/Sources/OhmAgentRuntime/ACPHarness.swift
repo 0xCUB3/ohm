@@ -163,9 +163,8 @@ public actor ACPHarness: WarmSessionHarness {
             guard case .success(let child) = harness.spawnAgent(for: request) else { return nil }
             await harness.countSpawn()
             let turn = TurnContext(request: request)
-            let watchdog = turn.clock.startWatchdog(timeoutSeconds: min(harness.idleTimeoutSeconds, 20.0)) {
-                SubprocessLifecycle.terminateProcessGroup(pid: child.pid)
-            }
+            let watchdog = Self.startPrewarmWatchdog(
+                pid: child.pid, clock: turn.clock, idleTimeout: harness.idleTimeoutSeconds)
             defer { watchdog.cancel() }
             do throws(CallError) {
                 var session = try await harness.prepareSession(
@@ -189,20 +188,12 @@ public actor ACPHarness: WarmSessionHarness {
     }
 
     public func start(request: HarnessRequest) async -> AsyncStream<HarnessEvent> {
-        guard canRun(request) else {
-            let refusal = refusal
-            return AsyncStream { continuation in
-                continuation.yield(.failed(message: refusal))
-                continuation.finish()
-            }
-        }
+        guard canRun(request) else { return failedStream(refusal) }
         let key = WarmKey(request: request)
         guard let generation = await beginTurn(key: key) else { return AsyncStream { $0.finish() } }
-        let agentName = displayName
         let resumeID = resumeID(for: request)
         let explicitResume = request.explicitResumeID
         let resumed = takeWarmSession(key: key) { explicitResume == nil || explicitResume == $0.sessionID }
-
         let child: SubprocessLifecycle.PersistentChild
         if let resumed {
             child = resumed.child
@@ -212,115 +203,109 @@ public actor ACPHarness: WarmSessionHarness {
                 child = spawned
                 countSpawn()
             case .failure(let error):
-                return AsyncStream { continuation in
-                    continuation.yield(.failed(message: "posix_spawn failed for \(agentName) (\(error.status))"))
-                    continuation.finish()
-                }
+                return failedStream("posix_spawn failed for \(displayName) (\(error.status))")
             }
         }
         // The actor knows the PID before any blocking read, so stop() can always kill a child that hangs mid-handshake.
         let liveTurn = InterruptibleTurn(child: child)
         setTurn(liveTurn, pid: child.pid)
-
         return AsyncStream { continuation in
-            let task = Task.detached {
-                let turn = TurnContext(request: request)
-                let watchdog = turn.clock.watchTurn(request, pid: child.pid, timeoutSeconds: self.idleTimeoutSeconds)
-                var keepWarm = false
-                defer {
-                    watchdog.cancel()
-                    liveTurn.settle()
-                    Task { await self.clearTurn(liveTurn) }
-                    if !keepWarm {
-                        SubprocessLifecycle.closeAndReap(child)
-                        Task { await self.clearProcess(pid: child.pid) }
-                    }
-                }
-
-                do throws(CallError) {
-                    var session: WarmSession
-                    if let resumed {
-                        session = resumed
-                    } else {
-                        session = try await self.prepareSession(
-                            on: Connection(child: child), key: key, resumeID: resumeID, in: turn)
-                    }
-                    liveTurn.allowInterrupt([
-                        "jsonrpc": "2.0", "method": "session/cancel", "params": ["sessionId": session.sessionID],
-                    ])
-                    await self.record(session, for: request)
-                    try await self.applyModelAndEffort(to: &session, in: turn)
-                    if let resolvedModelID = session.resolvedModelID, !resolvedModelID.isEmpty {
-                        continuation.yield(.modelResolved(resolvedModelID))
-                    }
-
-                    // A fresh session's first message has all its instructions, and one it loaded only those of its time.
-                    if !session.hasInstructions { await self.noteTold(request) }
-                    let request = await self.telling(request)
-                    var promptText =
-                        if session.hasInstructions {
-                            request.userMessageForPersistentTurn
-                        } else {
-                            Self.combinedPrompt(
-                                for: session.didFallbackFromResume
-                                    ? request.withPrompt(request.fallbackPrompt) : request)
-                        }
-                    // A slash command can name another agent or run a shell of its own, so only Full Access has them.
-                    if request.effectivePermissionMode != .fullAccess,
-                        promptText.drop(while: \.isWhitespace).hasPrefix("/")
-                    {
-                        promptText = "## User Request\n\(promptText)"
-                    }
-                    var parts = [promptText]
-                    if let command = request.commandParts {
-                        // A command has to come first.
-                        let instructions = session.hasInstructions ? nil : request.staticResolvedSystemInstructions
-                        parts = [command.words, instructions, command.context].compactMap(\.self)
-                    }
-                    var updates = SessionUpdates()
-                    var work = AgentWorkReader()
-                    let result = try await self.call(
-                        "session/prompt",
-                        ["sessionId": session.sessionID, "prompt": parts.map { ["type": "text", "text": $0] }],
-                        on: &session.connection, in: turn
-                    ) { notification in
-                        for event in updates.events(from: notification) + work.acp(notification) {
-                            continuation.yield(event)
-                        }
-                    }
-                    let wasInterrupted = liveTurn.wasInterrupted
-                    await self.noteTold(request, ifHeard: !wasInterrupted)
-                    if updates.finalText.isEmpty, let resultText = result["text"] as? String, !resultText.isEmpty {
-                        updates.finalText = resultText
-                        continuation.yield(.textDelta(resultText))
-                    }
-                    continuation.yield(
-                        Self.outcome(
-                            finalText: updates.finalText, stopReason: result["stopReason"] as? String,
-                            agentName: agentName, in: turn))
-
-                    if request.persistSession, !Task.isCancelled || wasInterrupted, session.isRunning {
-                        session.hasInstructions = true
-                        session.didFallbackFromResume = false
-                        keepWarm = await self.park(session, evenIfCancelled: wasInterrupted)
-                    }
-                } catch {
-                    await self.noteTold(request, ifHeard: false)
-                    if !Task.isCancelled {
-                        // Reap first so the stderr pipe hits EOF and the tail is complete.
-                        SubprocessLifecycle.terminateProcessGroup(pid: child.pid)
-                        SubprocessLifecycle.reap(pid: child.pid, blocking: true)
-                        continuation.yield(
-                            .failed(
-                                message: turn.clock.timeoutMessage(agentName: agentName)
-                                    ?? child.stderr.annotate(error.message)))
-                    }
-                }
-                await self.clearStreamTask(generation: generation)
-                continuation.finish()
+            self.warm.streamTask = Task.detached {
+                await self.runTurn(
+                    request, key: key, resumed: resumed, child: child, resumeID: resumeID, liveTurn: liveTurn,
+                    generation: generation, continuation: continuation)
             }
-            self.warm.streamTask = task
         }
+    }
+
+    private nonisolated func runTurn(
+        _ request: HarnessRequest, key: WarmKey, resumed: WarmSession?, child: SubprocessLifecycle.PersistentChild,
+        resumeID: String?, liveTurn: InterruptibleTurn, generation: Int,
+        continuation: AsyncStream<HarnessEvent>.Continuation
+    ) async {
+        let turn = TurnContext(request: request)
+        let watchdog = turn.clock.watchTurn(request, pid: child.pid, timeoutSeconds: idleTimeoutSeconds)
+        var parkedSession: WarmSession?
+        var outcome: HarnessEvent?
+        do throws(CallError) {
+            var session =
+                if let resumed {
+                    resumed
+                } else {
+                    try await prepareSession(on: Connection(child: child), key: key, resumeID: resumeID, in: turn)
+                }
+            liveTurn.allowInterrupt([
+                "jsonrpc": "2.0", "method": "session/cancel", "params": ["sessionId": session.sessionID],
+            ])
+            await record(session, for: request)
+            try await applyModelAndEffort(to: &session, in: turn)
+            if let resolvedModelID = session.resolvedModelID, !resolvedModelID.isEmpty {
+                continuation.yield(.modelResolved(resolvedModelID))
+            }
+            if !session.hasInstructions { await noteTold(request) }
+            let told = await telling(request)
+            var promptText =
+                session.hasInstructions
+                ? told.userMessageForPersistentTurn
+                : Self.combinedPrompt(
+                    for: session.didFallbackFromResume ? told.withPrompt(told.fallbackPrompt) : told)
+            // A slash command can name another agent or run a shell of its own, so only Full Access has them.
+            if told.effectivePermissionMode != .fullAccess, promptText.drop(while: \.isWhitespace).hasPrefix("/") {
+                promptText = "## User Request\n\(promptText)"
+            }
+            let parts =
+                told.commandParts.map { command in
+                    [
+                        command.words, session.hasInstructions ? nil : told.staticResolvedSystemInstructions,
+                        command.context,
+                    ]
+                    .compactMap(\.self)
+                } ?? [promptText]
+            var updates = SessionUpdates()
+            var work = AgentWorkReader()
+            let result = try await call(
+                "session/prompt",
+                ["sessionId": session.sessionID, "prompt": parts.map { ["type": "text", "text": $0] }],
+                on: &session.connection, in: turn
+            ) { notification in
+                for event in updates.events(from: notification) + work.acp(notification) {
+                    continuation.yield(event)
+                }
+            }
+            let wasInterrupted = liveTurn.wasInterrupted
+            await noteTold(told, ifHeard: !wasInterrupted)
+            if updates.finalText.isEmpty, let resultText = result["text"] as? String, !resultText.isEmpty {
+                updates.finalText = resultText
+                continuation.yield(.textDelta(resultText))
+            }
+            outcome = Self.outcome(
+                finalText: updates.finalText, stopReason: result["stopReason"] as? String,
+                agentName: displayName, in: turn)
+            if request.persistSession, !Task.isCancelled || wasInterrupted, session.isRunning {
+                session.hasInstructions = true
+                session.didFallbackFromResume = false
+                parkedSession = session
+            }
+        } catch {
+            await noteTold(request, ifHeard: false)
+            if !Task.isCancelled {
+                // Reap first so the stderr pipe hits EOF and the tail is complete.
+                SubprocessLifecycle.terminateProcessGroup(pid: child.pid)
+                SubprocessLifecycle.reap(pid: child.pid, blocking: true)
+                outcome = .failed(
+                    message: turn.clock.timeoutMessage(agentName: displayName) ?? child.stderr.annotate(error.message))
+            }
+        }
+        watchdog.cancel()
+        if let parkedSession {
+            await parkOrEnd(parkedSession, turn: liveTurn, canPark: true)
+        } else {
+            liveTurn.settle()
+            await clearTurn(liveTurn)
+            SubprocessLifecycle.closeAndReap(child)
+            await clearProcess(pid: child.pid)
+        }
+        await finishTurn(generation: generation, with: outcome, on: continuation)
     }
 
     private static func outcome(
@@ -610,10 +595,8 @@ public actor ACPHarness: WarmSessionHarness {
     private static let readTitlePrefixes = [
         "read", "open", "view", "inspect", "list", "find", "search", "grep", "glob", "locate", "ls", "cat",
     ]
-    private static let runtimeLocationPathKeys = ["path", "uri"]
     private static let runtimeInputPathKeys = ["path", "file_path", "filePath", "uri", "target", "target_file"]
-    private static let runtimeInputContainers = ["rawInput", "arguments", "args"]
-    private static let titleVerbs = [
+    private static let titlePrefixes = [
         "fetching ", "fetched ", "fetch ", "reading ", "read ", "opening ", "opened ", "open ",
         "inspecting ", "inspected ", "inspect ", "viewing ", "viewed ", "view ", "editing ", "edited ", "edit ",
         "writing ", "wrote ", "write ", "listing ", "listed ", "list ", "running ", "ran ", "run ",
@@ -630,22 +613,18 @@ public actor ACPHarness: WarmSessionHarness {
     private static let rawKindMap: [String: HarnessToolKind] = [
         "read": .read, "edit": .edit, "delete": .edit, "move": .edit, "write": .edit,
         "execute": .command, "command": .command, "shell": .command, "bash": .command,
-        "web_search": .webSearch, "websearch": .webSearch,
-        "fetch": .fetch, "web_fetch": .fetch, "webfetch": .fetch,
+        "web_search": .webSearch, "websearch": .webSearch, "fetch": .fetch, "web_fetch": .fetch, "webfetch": .fetch,
         "think": .reasoning, "reasoning": .reasoning, "agent": .agent, "subagent": .agent, "mcp": .mcp,
     ]
-    private static let searchRawKinds: Set<String> = ["search", "code_search", "grep", "glob"]
     private static let toolNameKindHints: [(String, HarnessToolKind)] = [
         ("mcp", .mcp), ("read", .read), ("view", .read), ("edit", .edit), ("write", .edit),
-        ("bash", .command), ("exec", .command), ("command", .command),
-        ("web_search", .webSearch), ("web search", .webSearch),
-        ("grep", .codeSearch), ("glob", .codeSearch), ("search", .codeSearch), ("fetch", .fetch),
+        ("bash", .command), ("exec", .command), ("command", .command), ("web_search", .webSearch),
+        ("web search", .webSearch), ("grep", .codeSearch), ("glob", .codeSearch), ("search", .codeSearch),
+        ("fetch", .fetch),
     ]
 
     private static func isAuthError(_ error: CallError) -> Bool {
-        if error.code == -32000 { return true }
-        let lower = error.message.lowercased()
-        return authErrorNeedles.contains { lower.contains($0) }
+        error.code == -32000 || containsAny(error.message, authErrorNeedles)
     }
 
     private nonisolated func formatted(_ error: CallError) -> CallError {
@@ -686,33 +665,16 @@ public actor ACPHarness: WarmSessionHarness {
         }
     }
 
-    static func combinedPrompt(for request: HarnessRequest) -> String {
-        [request.resolvedSystemInstructions?.trimmingCharacters(in: .whitespacesAndNewlines), request.prompt]
-            .compactMap { $0?.isEmpty == false ? $0 : nil }.joined(separator: "\n\n")
-    }
+    static func combinedPrompt(for request: HarnessRequest) -> String { combinedPromptText(for: request) }
 
     static func buildMCPServersPayload(
         ohmExecutablePath: String, ohmMCPBaseArgs: [String], socketPath: String?, nonce: String?
     ) -> [[String: Any]] {
-        guard let socketPath, !socketPath.isEmpty else { return [] }
-        var mcpArgs = ohmMCPBaseArgs + ["--socket", socketPath]
-        var envList: [[String: String]] = []
-        if let nonce, !nonce.isEmpty {
-            mcpArgs.append(contentsOf: ["--nonce", nonce])
-            envList.append(["name": "OHM_MCP_NONCE", "value": nonce])
-        }
-        return [["name": "ohm", "command": ohmExecutablePath, "args": mcpArgs, "env": envList]]
-    }
-
-    static func emptyResponseFailureMessage(stopReason: String, agentName: String) -> String {
-        switch stopReason.trimmingCharacters(in: .whitespacesAndNewlines).lowercased() {
-        case "max_tokens": "Reached the token limit before producing an answer."
-        case "max_turn_requests": "Reached the maximum number of tool steps before producing an answer."
-        case "refusal", "refused": "The request was declined."
-        case "cancelled", "canceled": "\(agentName) stopped before producing an answer."
-        default:
-            "\(agentName) stopped before producing an answer (\(stopReason.replacingOccurrences(of: "_", with: " ")))."
-        }
+        guard
+            let spec = MCPSpec(
+                command: ohmExecutablePath, baseArgs: ohmMCPBaseArgs, socketPath: socketPath, nonce: nonce)
+        else { return [] }
+        return [["name": "ohm", "command": spec.command, "args": spec.args, "env": spec.envEntries]]
     }
 
     /// What a turn's `session/update` notifications have said so far.
@@ -884,11 +846,11 @@ public actor ACPHarness: WarmSessionHarness {
     private static func isInternalAgentRuntimeCall(_ update: [String: Any], rawKind: String) -> Bool {
         guard isReadOnlyOperation(update, rawKind: rawKind) else { return false }
         if (update["locations"] as? [[String: Any]])?.contains(where: {
-            containsRuntimePath($0, keys: runtimeLocationPathKeys)
+            containsRuntimePath($0, keys: ["path", "uri"])
         }) == true {
             return true
         }
-        for key in runtimeInputContainers {
+        for key in ["rawInput", "arguments", "args"] {
             if containsRuntimePath(update[key] as? [String: Any], keys: runtimeInputPathKeys) { return true }
             if let str = update[key] as? String, HarnessToolKind.isAgentRuntimePath(str) { return true }
         }
@@ -910,19 +872,17 @@ public actor ACPHarness: WarmSessionHarness {
         return last.isEmpty || last == ".." || last == "." ? trimmed : last
     }
 
-    private static func stripBackticks(_ s: String) -> String {
-        var r = s.trimmingCharacters(in: .whitespacesAndNewlines)
-        while r.hasPrefix("`") { r = String(r.dropFirst()) }
-        while r.hasSuffix("`") { r = String(r.dropLast()) }
-        return r.trimmingCharacters(in: .whitespacesAndNewlines)
-    }
-
     static func cleanACPTitle(_ rawTitle: String, rawKind: String) -> String? {
-        var title = stripBackticks(rawTitle)
+        func strip(_ text: String) -> String {
+            text.trimmingCharacters(in: .whitespacesAndNewlines)
+                .trimmingCharacters(in: CharacterSet(charactersIn: "`"))
+                .trimmingCharacters(in: .whitespacesAndNewlines)
+        }
+        var title = strip(rawTitle)
         guard !title.isEmpty, title.lowercased() != rawKind else { return nil }
-        for prefixes in [titleVerbs, titleNouns] {
+        for prefixes in [titlePrefixes, titleNouns] {
             if let prefix = prefixes.first(where: { title.lowercased().hasPrefix($0) }) {
-                let remainder = stripBackticks(String(title.dropFirst(prefix.count)))
+                let remainder = strip(String(title.dropFirst(prefix.count)))
                 if !remainder.isEmpty { title = remainder }
             }
         }
@@ -972,7 +932,7 @@ public actor ACPHarness: WarmSessionHarness {
         }
 
         let mappedKind: HarnessToolKind =
-            searchRawKinds.contains(rawKind)
+            ["search", "code_search", "grep", "glob"].contains(rawKind)
             ? (lowerName.contains("web") ? .webSearch : .codeSearch)
             : rawKindMap[rawKind]
                 ?? (cachedKind.flatMap { $0 != .other ? $0 : nil })
@@ -1025,20 +985,18 @@ public actor ACPHarness: WarmSessionHarness {
         connection.nextRPCID += 1
         let child = connection.child
         guard
-            SubprocessLifecycle.writeJSONLine(
-                ["jsonrpc": "2.0", "id": id, "method": method, "params": params], to: child.inWriteFD)
+            SubprocessLifecycle.writeJSONLine(Self.rpc(id, method: method, params: params), to: child.inWriteFD)
         else {
             throw CallError(message: "\(displayName) failed writing \(method) request")
         }
         while !Task.isCancelled {
             guard let line = connection.readBuffer.next(from: child.outReadFD, clock: turn.clock) else {
                 if connection.readBuffer.didExceedLimit {
-                    throw CallError(
-                        message: "\(displayName) output line exceeded \(LineBuffer.maxIncompleteLineBytes) bytes")
+                    throw CallError(message: Self.lineOverflowMessage(agent: displayName))
                 }
                 break
             }
-            guard let obj = (try? JSONSerialization.jsonObject(with: line)) as? [String: Any] else { continue }
+            guard let obj = Self.parseJSONObject(line) else { continue }
             if let requestMethod = obj["method"] as? String {
                 if let requestID = obj["id"] {
                     let request = turn.request
@@ -1065,13 +1023,7 @@ public actor ACPHarness: WarmSessionHarness {
     static let guardAllowedPermissionKinds: Set<String> = ["read", "search", "list", "fetch", "think", "inspect"]
 
     private static let mcpServerAliasKeys: Set<String> = [
-        "server",
-        "servername",
-        "server_name",
-        "mcpserver",
-        "mcp_server",
-        "mcpservername",
-        "mcp_server_name",
+        "server", "servername", "server_name", "mcpserver", "mcp_server", "mcpservername", "mcp_server_name",
     ]
 
     private static func mcpServerNames(in container: [String: Any]?) -> [String] {
