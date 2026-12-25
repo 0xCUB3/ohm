@@ -1,15 +1,10 @@
 import AppKit
 import Foundation
 
-/// Ohm-owned actions placed around an engine's page menu: link and
-/// selection rows ahead of it, page rows after it. Engines keep their own
-/// editing and extension rows; these actions use Ohm's Space and tab
-/// routing after the menu closes. Each row carries what it does to the page,
-/// given the page's navigation context and the tab it comes from.
+/// Ohm-owned actions placed around an engine's page context menu.
 struct BrowserPageContextMenuAction {
     // MARK: - Types
 
-    /// Which row this is, with what it does it to.
     enum Kind: Equatable {
         case search
         case peek
@@ -20,19 +15,14 @@ struct BrowserPageContextMenuAction {
         case toggleAdBlocker
     }
 
-    /// Where a row sits around the engine's rows: ahead of them, in the group
-    /// of Space destinations that stands where the first of them does, or
-    /// after them, acting on the page rather than on a link or selection.
     enum Placement: Equatable {
         case leading
         case spaces
         case trailing
     }
 
-    /// Runs the row on the page, answering whether it did. A page without a
-    /// tab, as a Quick Window or Peek shows, has no navigation context.
-    typealias Perform =
-        @MainActor (BrowserPage, BrowserPageNavigationContext?, BrowserTabRuntimeAssignment?) -> Bool
+    /// Runs the row on the page; Quick Windows and Peeks have no navigation context.
+    typealias Perform = @MainActor (BrowserPage, BrowserPageNavigationContext?, BrowserTabRuntimeAssignment?) -> Bool
 
     // MARK: - Variables
 
@@ -42,8 +32,6 @@ struct BrowserPageContextMenuAction {
     let symbolName: String
     let linkURL: URL?
     let selectionText: String?
-    /// The Space a Space destination opens the link in, whose icon its row
-    /// shows; nil for every other row.
     var space: BrowserSpaceIdentity?
     let perform: Perform
 
@@ -65,36 +53,28 @@ struct BrowserPageContextMenuAction {
 
     // MARK: - Actions - Rows
 
-    /// Opens `linkURL` in a Quick Window in the session of `space`, another
-    /// Space of the window. Keep moves it into that Space as a tab.
     @MainActor static func space(_ space: SpaceModel, opening linkURL: URL) -> BrowserPageContextMenuAction {
         let id = space.id
-        return BrowserPageContextMenuAction(
+        return .init(
             kind: .space(id), placement: .spaces, title: space.settings.name, symbolName: "square.stack.3d.up",
-            linkURL: linkURL,
-            selectionText: nil, space: space.identity
+            linkURL: linkURL, selectionText: nil, space: space.identity
         ) { page, _, source in
             guard let source,
-                let space = page.linkDestinationHost.otherSpaces(from: source).first(where: { $0.id == id })
+                let target = page.linkDestinationHost.otherSpaces(from: source).first(where: { $0.id == id })
             else { return false }
-            return page.openInQuickWindow(linkURL, in: space)
+            return page.openInQuickWindow(linkURL, in: target)
         }
     }
 
-    /// Opens `linkURL` in a Quick Window of its own, in the page's Space, from
-    /// a page without a tab, whose new-tab rows have no tab to open after.
     static func quickWindow(_ linkURL: URL) -> BrowserPageContextMenuAction {
-        BrowserPageContextMenuAction(
+        .init(
             kind: .quickWindow, title: String(localized: "Open Link in New Quick Window"),
             symbolName: "macwindow.badge.plus", linkURL: linkURL, selectionText: nil
-        ) { page, _, _ in
-            page.openInQuickWindow(linkURL)
-        }
+        ) { page, _, _ in page.openInQuickWindow(linkURL) }
     }
 
-    /// Opens `linkURL` in Peek over the page.
     static func peek(_ linkURL: URL) -> BrowserPageContextMenuAction {
-        BrowserPageContextMenuAction(
+        .init(
             kind: .peek, title: String(localized: "Open Link in Peek"), symbolName: "rectangle.on.rectangle",
             linkURL: linkURL, selectionText: nil
         ) { page, context, _ in
@@ -107,9 +87,8 @@ struct BrowserPageContextMenuAction {
         }
     }
 
-    /// Opens `linkURL` in a split view beside the page's tab.
     static func split(_ linkURL: URL) -> BrowserPageContextMenuAction {
-        BrowserPageContextMenuAction(
+        .init(
             kind: .split, title: String(localized: "Open Link in Split View"), symbolName: "rectangle.split.2x1",
             linkURL: linkURL, selectionText: nil
         ) { page, _, _ in
@@ -118,35 +97,26 @@ struct BrowserPageContextMenuAction {
         }
     }
 
-    /// Starts the element picker on what the person right-clicked, to block
-    /// it on the page's site from now on.
     static let blockElement = BrowserPageContextMenuAction(
         kind: .blockElement, placement: .trailing, title: String(localized: "Hide Elements"), symbolName: "eye.slash",
-        linkURL: nil,
-        selectionText: nil
+        linkURL: nil, selectionText: nil
     ) { page, _, _ in
         Task { await page.pickElementToBlock(fromContextMenu: true) }
         return true
     }
 
-    /// Pauses or resumes per-site Ad Blocking for the page's current host.
     @MainActor static func toggleAdBlocker(_ adBlockAction: OrbitAdBlockAction) -> BrowserPageContextMenuAction {
-        BrowserPageContextMenuAction(
-            kind: .toggleAdBlocker,
-            placement: .trailing,
-            title: adBlockAction.title,
-            symbolName: adBlockAction.systemImage,
-            linkURL: nil,
-            selectionText: nil
+        .init(
+            kind: .toggleAdBlocker, placement: .trailing, title: adBlockAction.title,
+            symbolName: adBlockAction.systemImage, linkURL: nil, selectionText: nil
         ) { page, _, _ in
             guard let pages = page.host else { return false }
             return adBlockAction.perform(core: pages.browser.core, pages: pages, targetPage: page)
         }
     }
 
-    /// Searches for `selectionText` with the engine titled `engineTitle`.
     static func search(_ selectionText: String, with engineTitle: String) -> BrowserPageContextMenuAction {
-        BrowserPageContextMenuAction(
+        .init(
             kind: .search, title: String(localized: "Search with \(engineTitle)"), symbolName: "magnifyingglass",
             linkURL: nil, selectionText: selectionText
         ) { page, context, source in
@@ -158,17 +128,11 @@ struct BrowserPageContextMenuAction {
     }
 }
 
-/// Ohm's rows in an engine's context menu for one page, ahead of the
-/// engine's rows: the engine's own row that opens a link in a new tab, then
-/// the page's rows in their order, the other Spaces the link opens in grouped
-/// under one row where the first of them stands, with a separator between
-/// their groups. A row runs only while the page's view is still in the window
-/// the menu opened in.
+/// Inserts Ohm's rows into an engine's `NSMenu` and guards execution to the originating window.
 @MainActor
 struct BrowserPageContextMenu {
     // MARK: - Types
 
-    /// One row's action, which its menu item keeps and runs.
     @MainActor
     private final class Row: NSObject {
         let action: BrowserPageContextMenuAction
@@ -183,13 +147,7 @@ struct BrowserPageContextMenu {
             windowNumber = view.window?.windowNumber
         }
 
-        /// Runs the row on the main queue's next turn, once the engine's menu
-        /// and the engine code that showed it have returned, while the page's
-        /// view is still in the window the menu opened in.
-        ///
-        /// The Objective-C name is spelled out: a method named `perform(_:)`
-        /// makes `#selector` pick NSObject's `performSelector:`, which sends
-        /// the menu item itself as a selector and raises.
+        /// Explicit ObjC selector so `#selector` does not collide with `NSObject.perform(_:)`.
         @objc(runContextMenuRow:) func run(_ sender: NSMenuItem) {
             Task { @MainActor in
                 guard let view, view.window?.windowNumber == windowNumber else { return }
@@ -202,64 +160,56 @@ struct BrowserPageContextMenu {
 
     let actions: [BrowserPageContextMenuAction]
     let host: BrowserPage
-    /// The page's view, whose window the menu opened in.
     let view: NSView
 
     // MARK: - Actions - Menu
 
-    /// Puts the rows ahead of what `menu` holds, with a separator between,
-    /// after `newTab`, the engine's own row that opens the link in a new tab
-    /// of the page's Space, which leads the menu wherever the engine put it.
     func insert(into menu: NSMenu, leading newTab: NSMenuItem? = nil) {
         var items: [NSMenuItem] = []
+        var trailing: [NSMenuItem] = []
         if let newTab, host.opensLinksInCurrentSpace, menu.index(of: newTab) >= 0 {
             menu.removeItem(newTab)
-            // An engine's row may come without an icon of its own.
-            if newTab.image == nil {
-                newTab.image = NSImage(systemSymbolName: "plus.square.on.square", accessibilityDescription: nil)
-            }
+            if newTab.image == nil { newTab.image = Self.symbol("plus.square.on.square") }
             items.append(newTab)
         }
         var spaces: NSMenu?
         var previousSpace: BrowserPageContextMenuAction?
-        for action in actions where action.placement != .trailing {
-            guard action.placement == .spaces else {
+        for action in actions {
+            switch action.placement {
+            case .trailing:
+                trailing.append(item(for: action))
+            case .leading:
                 items.append(item(for: action))
-                continue
+            case .spaces:
+                if spaces == nil {
+                    let group = NSMenuItem(title: String(localized: "Open Link in"), action: nil, keyEquivalent: "")
+                    group.image = Self.symbol("square.stack.3d.up")
+                    group.submenu = NSMenu()
+                    spaces = group.submenu
+                    items.append(group)
+                }
+                if let previousSpace, action.space?.profileID != previousSpace.space?.profileID {
+                    spaces?.addItem(.separator())
+                }
+                spaces?.addItem(item(for: action))
+                previousSpace = action
             }
-            if spaces == nil {
-                let group = NSMenuItem(title: String(localized: "Open Link in"), action: nil, keyEquivalent: "")
-                group.image = NSImage(systemSymbolName: "square.stack.3d.up", accessibilityDescription: nil)
-                group.submenu = NSMenu()
-                spaces = group.submenu
-                items.append(group)
-            }
-            // The Spaces of one group browse with one profile; a separator
-            // stands where the next group begins.
-            if let previousSpace, action.space?.profileID != previousSpace.space?.profileID {
-                spaces?.addItem(.separator())
-            }
-            spaces?.addItem(item(for: action))
-            previousSpace = action
         }
         for (index, item) in items.enumerated() { menu.insertItem(item, at: index) }
         if !items.isEmpty, menu.items.count > items.count { menu.insertItem(.separator(), at: items.count) }
-        let trailing = actions.filter { $0.placement == .trailing }.map(item(for:))
         if !trailing.isEmpty, menu.items.last?.isSeparatorItem == false { menu.addItem(.separator()) }
         for item in trailing { menu.addItem(item) }
         removeStraySeparators(from: menu)
     }
 
-    /// Drops the separators that no longer stand between two groups, as one
-    /// left where a row moved out of a group of its own.
     private func removeStraySeparators(from menu: NSMenu) {
         var previousIsSeparator = true
         for item in menu.items {
             if item.isSeparatorItem, previousIsSeparator {
                 menu.removeItem(item)
-                continue
+            } else {
+                previousIsSeparator = item.isSeparatorItem
             }
-            previousIsSeparator = item.isSeparatorItem
         }
         if let last = menu.items.last, last.isSeparatorItem { menu.removeItem(last) }
     }
@@ -268,46 +218,36 @@ struct BrowserPageContextMenu {
         let row = Row(action, host: host, view: view)
         let item = NSMenuItem(title: action.title, action: #selector(Row.run(_:)), keyEquivalent: "")
         item.target = row
-        // The menu item keeps its row alive.
         item.representedObject = row
-        item.image = NSImage(systemSymbolName: action.space?.symbol ?? action.symbolName, accessibilityDescription: nil)
+        item.image = Self.symbol(action.space?.symbol ?? action.symbolName)
         return item
+    }
+
+    private static func symbol(_ name: String) -> NSImage? {
+        NSImage(systemSymbolName: name, accessibilityDescription: nil)
     }
 }
 
-/// A page puts Ohm's rows in an engine's context menu and runs the one the
-/// person picks.
 extension BrowserPage {
     func contextMenuActions(linkURL: URL?, selectionText: String?) -> [BrowserPageContextMenuAction] {
         guard let context = linkNavigationContext else {
             guard let linkURL, ExternalWebLink.accepts(linkURL) else { return [] }
             return [.quickWindow(linkURL)]
         }
-        let source = BrowserTabRuntimeAssignment(
-            tabID: context.tabID, spaceID: context.spaceID,
-            profileID: context.assignment.profileID)
+        let source = assignment(for: context)
         var actions: [BrowserPageContextMenuAction] = []
-
-        if let linkURL, ExternalWebLink.accepts(linkURL),
-            linkDestinationHost.canOpenLink(from: source)
-        {
+        if let linkURL, ExternalWebLink.accepts(linkURL), linkDestinationHost.canOpenLink(from: source) {
             actions.append(.peek(linkURL))
-            if splitLinkHost.canOpenLink(context.tabID, context.assignment) {
-                actions.append(.split(linkURL))
-            }
+            if splitLinkHost.canOpenLink(context.tabID, context.assignment) { actions.append(.split(linkURL)) }
             for space in linkDestinationHost.otherSpaces(from: source) {
                 actions.append(.space(space, opening: linkURL))
             }
         }
-        if let selectionText,
-            let search = linkDestinationHost.selectionSearch(for: selectionText, from: source)
-        {
+        if let selectionText, let search = linkDestinationHost.selectionSearch(for: selectionText, from: source) {
             actions.append(.search(selectionText, with: search.engineTitle))
         }
         if canPickElementToBlock { actions.append(.blockElement) }
-        if let adBlockerAction = adBlockerContextMenuAction(for: context.spaceID) {
-            actions.append(adBlockerAction)
-        }
+        if let adBlockerAction = adBlockerContextMenuAction(for: context.spaceID) { actions.append(adBlockerAction) }
         return actions
     }
 
@@ -319,26 +259,24 @@ extension BrowserPage {
         return [adBlockerAction]
     }
 
-    private func adBlockerContextMenuAction(for spaceID: UUID) -> BrowserPageContextMenuAction? {
-        guard let pages = host,
-            let adBlockAction = OrbitAdBlockAction(
-                core: pages.browser.core,
-                spaceID: spaceID,
-                url: live.documentURL ?? live.displayURL
-            )
-        else { return nil }
-        return .toggleAdBlocker(adBlockAction)
+    private func assignment(for context: BrowserPageNavigationContext) -> BrowserTabRuntimeAssignment {
+        BrowserTabRuntimeAssignment(
+            tabID: context.tabID, spaceID: context.spaceID, profileID: context.assignment.profileID)
     }
 
-    /// Whether the page's bridge can start the element picker: Ohm blocks,
-    /// its engine blocks content and it shows a site on the web.
+    private func adBlockerContextMenuAction(for spaceID: UUID) -> BrowserPageContextMenuAction? {
+        guard let pages = host,
+            let action = OrbitAdBlockAction(
+                core: pages.browser.core, spaceID: spaceID, url: live.documentURL ?? live.displayURL)
+        else { return nil }
+        return .toggleAdBlocker(action)
+    }
+
     private var canPickElementToBlock: Bool {
         cosmeticFilters?.blocksContent == true && pageEngine.registration.supports(.contentBlocking)
             && live.displayURL?.webScheme != nil
     }
 
-    /// Runs a row the menu offered, while the page still offers it for the
-    /// same link or selection.
     @discardableResult
     func performContextMenuAction(_ action: BrowserPageContextMenuAction) -> Bool {
         guard
@@ -346,9 +284,6 @@ extension BrowserPage {
                 .contains(where: { $0.kind == action.kind })
         else { return false }
         let context = linkNavigationContext
-        let source = context.map {
-            BrowserTabRuntimeAssignment(tabID: $0.tabID, spaceID: $0.spaceID, profileID: $0.assignment.profileID)
-        }
-        return action.perform(self, context, source)
+        return action.perform(self, context, context.map(assignment(for:)))
     }
 }

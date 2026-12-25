@@ -1,7 +1,7 @@
 import OhmCore
 import SwiftUI
 
-/// What the detail column shows: the selected item, or how many are.
+/// Detail column showing the selected vault item or multi-selection actions.
 struct OrbitPasswordsSelection: View {
     // MARK: - Variables
 
@@ -20,15 +20,10 @@ struct OrbitPasswordsSelection: View {
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity)
         #if os(macOS)
-            // The window's title names the list, as in Passwords.
             .navigationTitle(Text(model.category.title))
             .toolbar {
-                if #available(macOS 26, *) {
-                    ToolbarSpacer(.flexible)
-                } else {
-                    ToolbarItem { Spacer() }
-                }
-                // It stays for what can't be edited, or the list's buttons would move into its place.
+                if #available(macOS 26, *) { ToolbarSpacer(.flexible) } else { ToolbarItem { Spacer() } }
+                // Kept even when disabled so list toolbar buttons stay in place.
                 ToolbarItem {
                     let login = selected.count == 1 ? selected.first(where: \.hasPassword) : nil
                     Button("Edit") { if let login { Task { await model.edit(login) } } }.disabled(login == nil)
@@ -53,8 +48,7 @@ struct OrbitPasswordsSelection: View {
     }
 }
 
-/// Everything about a login, passkey or account from elsewhere on one card. Its password stays dots until the person asks, and
-/// goes back to dots after a minute; only a code, notes and what it was before are read by themselves.
+/// Detail card for a login, passkey, or federated account. Passwords reveal on request and re-mask after a minute.
 private struct OrbitPasswordDetail: View {
     // MARK: - Static Variables
 
@@ -93,9 +87,7 @@ private struct OrbitPasswordDetail: View {
                     OrbitPasswordRowValue(
                         "Verification Code", copy: "Copy Verification Code", isSecret: true,
                         read: { await secret()?.code?.generateCode() }
-                    ) {
-                        if let code { OrbitPasswordCode(code: code) } else { Text(verbatim: "••• •••") }
-                    }
+                    ) { if let code { OrbitPasswordCode(code: code) } else { Text(verbatim: "••• •••") } }
                 }
                 ForEach(item.sites, id: \.self) { website($0) }
                 Picker("Agent Access", selection: policy) {
@@ -114,9 +106,7 @@ private struct OrbitPasswordDetail: View {
                 }
             }
             if item.hasNotes {
-                Section("Notes") {
-                    Text(verbatim: notes ?? "").textSelection(.enabled).privacySensitive()
-                }
+                Section("Notes") { Text(verbatim: notes ?? "").textSelection(.enabled).privacySensitive() }
             }
             if !earlier.isEmpty {
                 Section("Earlier Passwords") {
@@ -143,13 +133,9 @@ private struct OrbitPasswordDetail: View {
         #if os(iOS)
             .contentMargins(.top, 8, for: .scrollContent)
             .navigationBarTitleDisplayMode(.inline)
-        #endif
-        #if os(iOS)
             .toolbar {
                 if item.hasPassword {
-                    ToolbarItem(placement: .primaryAction) {
-                        Button("Edit") { Task { await model.edit(item) } }
-                    }
+                    ToolbarItem(placement: .primaryAction) { Button("Edit") { Task { await model.edit(item) } } }
                 }
             }
         #endif
@@ -165,7 +151,6 @@ private struct OrbitPasswordDetail: View {
             try? await Task.sleep(for: Self.shownFor)
             if !Task.isCancelled { password = nil }
         }
-        // An edited login shows its new values only once asked.
         .onChange(of: model.loadKey) { password = nil }
     }
 
@@ -176,8 +161,7 @@ private struct OrbitPasswordDetail: View {
             OrbitSiteIcon(name: item.title, sites: item.sites, size: 56)
             VStack(alignment: .leading, spacing: 2) {
                 Text(verbatim: item.title).font(.title2.bold()).lineLimit(2).textSelection(.enabled)
-                Text("Last modified \(item.changedAt, format: Self.dateFormat)")
-                    .font(.subheadline)
+                Text("Last modified \(item.changedAt, format: Self.dateFormat)").font(.subheadline)
                     .foregroundStyle(.secondary)
             }
         }
@@ -186,27 +170,18 @@ private struct OrbitPasswordDetail: View {
     }
 
     private var passwordRow: some View {
-        OrbitPasswordRowValue(
-            "Password", copy: "Copy Password", isSecret: true, read: readPassword
-        ) {
+        let isHidden = password == nil
+        let label: LocalizedStringKey = isHidden ? "Show Password" : "Hide Password"
+        return OrbitPasswordRowValue("Password", copy: "Copy Password", isSecret: true, read: readPassword) {
             Text(verbatim: password ?? Self.maskedPassword)
-                .font(password == nil ? .body : .body.monospaced())
-                .lineLimit(password == nil ? 1 : 3)
+                .font(isHidden ? .body : .body.monospaced())
+                .lineLimit(isHidden ? 1 : 3)
                 .privacySensitive()
         } accessory: {
-            Button(
-                password == nil ? "Show Password" : "Hide Password",
-                systemImage: password == nil ? "eye" : "eye.slash"
-            ) {
-                if password == nil {
-                    Task { password = await readPassword() }
-                } else {
-                    password = nil
-                }
+            Button(label, systemImage: isHidden ? "eye" : "eye.slash") {
+                if isHidden { Task { password = await readPassword() } } else { password = nil }
             }
-            .labelStyle(.iconOnly)
-            .buttonStyle(.borderless)
-            .help(password == nil ? "Show Password" : "Hide Password")
+            .labelStyle(.iconOnly).buttonStyle(.borderless).help(label)
         }
     }
 
@@ -218,9 +193,7 @@ private struct OrbitPasswordDetail: View {
                 } label: {
                     Text(verbatim: site.shortName).lineLimit(1).truncationMode(.middle)
                 }
-                .buttonStyle(.plain)
-                .pointerStyle(.link)
-                .help("Open Website")
+                .buttonStyle(.plain).pointerStyle(.link).help("Open Website")
             #else
                 Text(verbatim: site.shortName).lineLimit(1).truncationMode(.middle).textSelection(.enabled)
             #endif
@@ -233,13 +206,11 @@ private struct OrbitPasswordDetail: View {
         Binding(get: { model.policy(of: item) }, set: { model.setPolicy($0, of: item) })
     }
 
-    /// What the login holds, read again for each use rather than kept.
     private func secret() async -> VaultSecret? { await model.reveal(item) }
-
     private func readPassword() async -> String? { await secret()?.password }
 }
 
-/// A row of the card whose value copies when it is clicked, as in Passwords.
+/// A row whose value copies on click with an in-place confirmation.
 private struct OrbitPasswordRowValue<Value: View, Accessory: View>: View {
     // MARK: - Variables
 
@@ -270,16 +241,11 @@ private struct OrbitPasswordRowValue<Value: View, Accessory: View>: View {
         LabeledContent(title) {
             HStack(spacing: 8) {
                 Button(action: copyValue) {
-                    // The value keeps its place, so nothing moves as it says that it was copied.
-                    label
-                        .lineLimit(1)
-                        .opacity(hasCopied ? 0 : 1)
+                    label.lineLimit(1).opacity(hasCopied ? 0 : 1)
                         .overlay(alignment: .trailing) { if hasCopied { Text("Copied").fixedSize() } }
                         .contentShape(.rect)
                 }
-                .buttonStyle(.plain)
-                .help(copy)
-                .accessibilityHint(copy)
+                .buttonStyle(.plain).help(copy).accessibilityHint(copy)
                 accessory
             }
             .foregroundStyle(.secondary)
@@ -312,7 +278,7 @@ extension OrbitPasswordRowValue where Accessory == EmptyView {
     }
 }
 
-/// A verification code that changes with the clock, in a ring that empties as its time runs out.
+/// Live TOTP code with a countdown ring.
 private struct OrbitPasswordCode: View {
     // MARK: - Variables
 
@@ -321,10 +287,11 @@ private struct OrbitPasswordCode: View {
     var body: some View {
         TimelineView(.periodic(from: .now, by: 1)) { context in
             let digits = code.generateCode(at: context.date)
+            let half = digits.count / 2
             let period = Double(code.period)
             let left = period - context.date.timeIntervalSince1970.truncatingRemainder(dividingBy: period)
             HStack(spacing: 8) {
-                Text(verbatim: "\(digits.prefix(digits.count / 2)) \(digits.suffix(digits.count - digits.count / 2))")
+                Text(verbatim: "\(digits.prefix(half)) \(digits.suffix(digits.count - half))")
                     .monospacedDigit()
                     .privacySensitive()
                 Circle()

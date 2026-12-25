@@ -4,7 +4,7 @@ import ImageIO
 import Observation
 import UniformTypeIdentifiers
 
-/// One visual in one chat: live while it is near the screen, a picture while it isn't.
+/// One visual in one chat: live while near the screen, a picture while it isn't.
 @MainActor
 @Observable
 final class OrbitAskVisualModel {
@@ -16,13 +16,11 @@ final class OrbitAskVisualModel {
         case failed(OrbitAskVisualFailure)
     }
 
-    /// What a visual leaves behind, for the next time any chat shows it.
+    /// Cached visual metadata and PNG-encoded snapshot (decoded bitmaps are ~50x larger).
     private final class Record {
-        /// Its height at each width it had, in whole points, since the side and a tab differ.
         var heights: [Int: CGFloat] = [:]
         var isDrawing = false
         var state: OrbitAskVisualState?
-        /// The visual as it looked, encoded, since a decoded picture is fifty times as large.
         var picture: Data?
         var pictureScheme = ""
     }
@@ -30,32 +28,29 @@ final class OrbitAskVisualModel {
     // MARK: - Static Variables
 
     private static let records: NSCache<NSString, Record> = {
-        let records = NSCache<NSString, Record>()
-        records.countLimit = 200
-        records.totalCostLimit = 24 << 20
-        return records
+        let cache = NSCache<NSString, Record>()
+        cache.countLimit = 200
+        cache.totalCostLimit = 24 << 20
+        return cache
     }()
-    /// How long a visual stays live once it is off the screen, so scrolling back and forth costs nothing.
     private static let restTime = Duration.seconds(1)
     private static let glideTime = Duration.seconds(0.35)
-    /// Nothing is drawn for a chat still sliding open.
     private static let narrowest: CGFloat = 160
 
     // MARK: - Variables
 
     private(set) var phase = Phase.waiting
     private(set) var height: CGFloat?
-    /// The live page, once it is wanted. It shows when `isLive`.
+    /// The live page, once requested. Shown when `isLive`.
     private(set) var page: OrbitAskVisualDocument?
     private(set) var isLive = false
-    /// The visual as it looked last, shown until the page is live.
+    /// Last rendered snapshot, shown until the page is live.
     private(set) var picture: CGImage?
-    /// Whether one SVG is all it holds, which can be saved as one.
+    /// Whether the visual holds a single SVG that can be saved as one.
     private(set) var isDrawing = false
 
-    /// Whether a visual that lands taller or shorter than its placeholder grows into place.
     @ObservationIgnored var glides = true
-    /// It takes its first height while its top is above the window, so what is below should stay.
+    /// Called when the visual resizes while its top is above the viewport, so content below stays anchored.
     @ObservationIgnored var onGrowAbove: () -> Void = {}
     @ObservationIgnored var onState: ((String, OrbitAskVisualState) -> Void)?
     @ObservationIgnored var onRequest: (@MainActor (OrbitAskVisualRequest) -> Void)?
@@ -64,7 +59,6 @@ final class OrbitAskVisualModel {
     @ObservationIgnored private var width: CGFloat = 0
     @ObservationIgnored private var isNear = false
     @ObservationIgnored private var isCut = false
-    /// Whether the page is drawing, whose size counts once it is done.
     @ObservationIgnored private var isRendering = false
     @ObservationIgnored private var restarts = 0
     @ObservationIgnored private var work: Task<Void, Never>?
@@ -74,52 +68,49 @@ final class OrbitAskVisualModel {
     // MARK: - Actions - Showing
 
     /// Drops cached visual snapshots and measurements under critical memory pressure.
-    static func relieveMemoryPressure() {
-        records.removeAllObjects()
-    }
+    static func relieveMemoryPressure() { records.removeAllObjects() }
 
-    /// Sets what to draw. A visual already drawn keeps its page and only takes the new look.
+    /// Sets what to draw; an unchanged visual keeps its page and only updates its theme.
     func set(_ next: OrbitAskVisualDrawing) {
         let isSame =
             drawing?.turnID == next.turnID && drawing?.block == next.block && drawing?.hasMoments == next.hasMoments
         let isRestyled = drawing?.theme != next.theme
-        // More of a visual still being written is drawn over what shows of it, which stays until then.
         let continues = isLive && isNear && next.block.isComplete && drawing?.turnID == next.turnID
         drawing = next
-        if !isSame {
-            work?.cancel()
-            glide?.cancel()
-            if let page, !continues {
-                // Returning a preview to the pool and immediately reclaiming it
-                // detaches WebKit without changing the SwiftUI view identity.
-                if isNear && next.block.isComplete {
-                    page.clear(detaching: false)
-                    isLive = false
-                } else {
-                    release(page)
-                }
-            }
-            let key = next.key as NSString
-            record = Self.records.object(forKey: key)
-            if record == nil {
-                let made = Record()
-                made.state = next.state
-                Self.records.setObject(made, forKey: key)
-                record = made
-            }
-            isDrawing = record?.isDrawing ?? false
-            if !continues {
-                height = knownHeight
-                phase = height == nil ? .waiting : .ready
-                showPicture()
-            }
-            drawIfNear(replacing: true)
-        } else if isRestyled {
-            if isLive { page?.apply(next.theme) } else { showPicture() }
+        guard !isSame else {
+            if isRestyled { if isLive { page?.apply(next.theme) } else { showPicture() } }
+            return
         }
+        work?.cancel()
+        glide?.cancel()
+        if let page, !continues {
+            // Clearing without detaching keeps the SwiftUI view identity while returning the page when off-screen.
+            if isNear && next.block.isComplete {
+                page.clear(detaching: false)
+                isLive = false
+            } else {
+                release(page)
+            }
+        }
+        let key = next.key as NSString
+        if let existing = Self.records.object(forKey: key) {
+            record = existing
+        } else {
+            let made = Record()
+            made.state = next.state
+            Self.records.setObject(made, forKey: key)
+            record = made
+        }
+        isDrawing = record?.isDrawing ?? false
+        if !continues {
+            height = knownHeight
+            phase = height == nil ? .waiting : .ready
+            showPicture()
+        }
+        drawIfNear(replacing: true)
     }
 
-    /// Follows whether the visual is on the screen or about to be, `width` wide, and whether it starts above it.
+    /// Updates visibility, width, and whether the visual starts above the viewport.
     func moved(isNear: Bool, isCut: Bool = false, width: CGFloat) {
         self.isCut = isCut
         if width != self.width {
@@ -143,10 +134,7 @@ final class OrbitAskVisualModel {
         }
     }
 
-    /// The person reached for the visual, so it must be live.
-    func wake() {
-        if page == nil { drawIfNear() } else { OrbitAskVisualPool.shared.touch(self) }
-    }
+    func wake() { if page == nil { drawIfNear() } else { OrbitAskVisualPool.shared.touch(self) } }
 
     func retry() {
         restarts = 0
@@ -155,13 +143,13 @@ final class OrbitAskVisualModel {
     }
 
     private func drawIfNear(replacing: Bool = false) {
-        guard isNear, width >= Self.narrowest, replacing || page == nil, let drawing, drawing.block.isComplete,
-            phase.allowsDrawing
+        if case .failed = phase { return }
+        guard isNear, width >= Self.narrowest, replacing || page == nil, let drawing, drawing.block.isComplete
         else { return }
         let page = page ?? OrbitAskVisualPool.shared.page(for: self)
         self.page = page
         page.onSize = { [weak self] size in
-            // Until the visual shows, its placeholder keeps the room it has.
+            // Until the visual shows, its placeholder keeps its room.
             if self?.isLive == true, self?.isRendering == false { self?.measured(size) }
         }
         page.onState = { [weak self, weak page] state in
@@ -171,7 +159,6 @@ final class OrbitAskVisualModel {
         }
         page.onRequest = { [weak self] in self?.onRequest?($0) }
         page.onStop = { [weak self] in self?.stopped() }
-        // One in the chat already is as large as its place there.
         if page.webView.superview == nil {
             page.webView.frame.size = CGSize(width: width, height: height ?? drawing.block.reservedHeight)
         }
@@ -194,16 +181,13 @@ final class OrbitAskVisualModel {
                 self.isLive = true
                 self.phase = .ready
                 self.picture = nil
-            } catch let failure as OrbitAskVisualFailure where failure != .stopped {
-                if !Task.isCancelled { self?.fail(failure, in: page) }
             } catch {
-                if !Task.isCancelled { self?.fail(.stopped, in: page) }
+                if !Task.isCancelled { self?.fail((error as? OrbitAskVisualFailure) ?? .stopped, in: page) }
             }
         }
     }
 
-    /// Takes the visual's size, unless the chat has another width by now, as
-    /// while its side slides open. The page then reports again.
+    /// Accepts the measured size unless the chat has changed width since layout began.
     private func measured(_ size: CGSize, from placeholder: CGFloat? = nil) {
         guard abs(size.width - width) < 2 else { return }
         record?.heights[Int(width.rounded())] = size.height
@@ -219,9 +203,7 @@ final class OrbitAskVisualModel {
         }
     }
 
-    /// Grows from the placeholder's height in steps the chat lays out one by
-    /// one. A SwiftUI animation would tell the scroll view the final height at
-    /// once, and a chat kept at its end would jump there.
+    /// Steps height gradually so a bottom-pinned scroll view doesn't jump to the final size at once.
     private func glide(from start: CGFloat, to end: CGFloat) {
         height = start
         let clock = ContinuousClock()
@@ -231,7 +213,9 @@ final class OrbitAskVisualModel {
                 try? await Task.sleep(for: .milliseconds(8))
                 guard let self, !Task.isCancelled else { return }
                 let share = min(1, (clock.now - began) / Self.glideTime)
-                self.settle(at: share == 1 ? end : (start + (end - start) * (1 - pow(1 - share, 3))).rounded())
+                let rem = 1 - share
+                let eased = (start + (end - start) * (1 - rem * rem * rem)).rounded()
+                self.settle(at: share == 1 ? end : eased)
                 if share == 1 { return }
             }
         }
@@ -243,7 +227,6 @@ final class OrbitAskVisualModel {
         height = next
     }
 
-    /// The height it had at this width, or else at the closest one.
     private var knownHeight: CGFloat? {
         record?.heights.min { abs(CGFloat($0.key) - width) < abs(CGFloat($1.key) - width) }?.value
     }
@@ -254,7 +237,7 @@ final class OrbitAskVisualModel {
         release(page)
     }
 
-    /// Draws once more after the page's process went, then says so.
+    /// Retries once after a web content process termination before reporting failure.
     private func stopped() {
         guard let page else { return }
         isLive = false
@@ -264,7 +247,7 @@ final class OrbitAskVisualModel {
 
     // MARK: - Actions - Resting
 
-    /// Keeps the visual's look and the state of its controls, and gives its page up.
+    /// Saves the visual's snapshot and control state, then releases its page back to the pool.
     func putAway() async {
         guard let page, let record, let drawing else { return }
         guard isLive, !isRendering else {
@@ -310,9 +293,7 @@ final class OrbitAskVisualModel {
     }
 
     @concurrent
-    private static func encoded(_ picture: CGImage) async -> Data? {
-        picture.ohmPNG
-    }
+    private static func encoded(_ picture: CGImage) async -> Data? { picture.ohmPNG }
 
     @concurrent
     private static func decoded(_ data: Data) async -> CGImage? {
@@ -322,15 +303,12 @@ final class OrbitAskVisualModel {
 
     // MARK: - Actions - Exporting
 
-    /// The visual as it looks now, woken first when it is only a picture.
     func currentPicture() async -> CGImage? {
         if let page, isLive { return await page.picture() }
         return picture
     }
 
-    func currentState() async -> OrbitAskVisualState? {
-        await page?.state() ?? record?.state
-    }
+    func currentState() async -> OrbitAskVisualState? { await page?.state() ?? record?.state }
 
     /// A sheet has its own viewport but edits the same visual.
     func restore(_ state: OrbitAskVisualState) {
@@ -347,20 +325,11 @@ final class OrbitAskVisualModel {
     }
 }
 
-extension OrbitAskVisualModel.Phase {
-    fileprivate var allowsDrawing: Bool {
-        if case .failed = self { return false }
-        return true
-    }
-}
-
 extension CGImage {
-    /// The picture as a PNG file.
     var ohmPNG: Data? {
         let data = NSMutableData()
-        guard let file = CGImageDestinationCreateWithData(data, UTType.png.identifier as CFString, 1, nil) else {
-            return nil
-        }
+        guard let file = CGImageDestinationCreateWithData(data, UTType.png.identifier as CFString, 1, nil)
+        else { return nil }
         CGImageDestinationAddImage(file, self, nil)
         return CGImageDestinationFinalize(file) ? data as Data : nil
     }

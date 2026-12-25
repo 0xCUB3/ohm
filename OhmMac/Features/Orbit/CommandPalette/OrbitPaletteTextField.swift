@@ -68,24 +68,16 @@ struct OrbitPaletteTextField: NSViewRepresentable {
         private weak var observedWindow: NSWindow?
         private var lastReportedModifiers: NSEvent.ModifierFlags = []
 
-        init(parent: OrbitPaletteTextField) {
-            self.parent = parent
-        }
+        init(parent: OrbitPaletteTextField) { self.parent = parent }
 
-        isolated deinit {
-            if let keyMonitor { NSEvent.removeMonitor(keyMonitor) }
-            if let resignKeyObserver { NotificationCenter.default.removeObserver(resignKeyObserver) }
-        }
+        isolated deinit { stopMonitor() }
 
         func handleFocusGained() {
             configureEditor()
             startMonitor()
             DispatchQueue.main.async { [weak self] in
-                guard let self, self.keyMonitor != nil,
-                    let field = self.field,
-                    let window = field.window,
-                    window.isKeyWindow,
-                    window.firstResponder === field.currentEditor()
+                guard let self, self.keyMonitor != nil, let field = self.field, let window = field.window,
+                    window.isKeyWindow, window.firstResponder === field.currentEditor()
                 else { return }
                 self.reportModifiers(NSEvent.modifierFlags)
             }
@@ -176,8 +168,7 @@ struct OrbitPaletteTextField: NSViewRepresentable {
         private func hasHighlightedInlineSuffix(in textView: NSTextView) -> Bool {
             guard !parent.inlineSuffix.isEmpty else { return false }
             let range = textView.selectedRange()
-            return range.location == parent.text.utf16.count
-                && range.length == parent.inlineSuffix.utf16.count
+            return range.location == parent.text.utf16.count && range.length == parent.inlineSuffix.utf16.count
                 && textView.string == parent.text + parent.inlineSuffix
         }
 
@@ -211,17 +202,15 @@ struct OrbitPaletteTextField: NSViewRepresentable {
                             self.reportModifiers(mods)
                             return false
                         }
+                        guard (editor as? NSTextInputClient)?.hasMarkedText() != true else { return false }
                         if Self.returnKeyCodes.contains(keyCode),
-                            !mods.intersection([.command, .shift, .option]).isEmpty,
-                            (editor as? NSTextInputClient)?.hasMarkedText() != true
+                            !mods.intersection([.command, .shift, .option]).isEmpty
                         {
                             self.syncLiveText()
                             self.parent.onReturn(mods)
                             return true
                         }
-                        if mods == .option, let step = Self.arrowSteps[keyCode],
-                            (editor as? NSTextInputClient)?.hasMarkedText() != true
-                        {
+                        if mods == .option, let step = Self.arrowSteps[keyCode] {
                             return self.parent.onOptionMove(step)
                         }
                         return false
@@ -231,21 +220,16 @@ struct OrbitPaletteTextField: NSViewRepresentable {
             }
 
             let currentWindow = field?.window
-            if observedWindow !== currentWindow {
-                if let resignKeyObserver {
-                    NotificationCenter.default.removeObserver(resignKeyObserver)
-                    self.resignKeyObserver = nil
-                }
-                observedWindow = currentWindow
-                if let currentWindow {
-                    resignKeyObserver = NotificationCenter.default.addObserver(
-                        forName: NSWindow.didResignKeyNotification,
-                        object: currentWindow,
-                        queue: .main
-                    ) { [weak self] _ in
-                        MainActor.assumeIsolated { self?.reportModifiers([]) }
-                    }
-                }
+            guard observedWindow !== currentWindow else { return }
+            if let resignKeyObserver {
+                NotificationCenter.default.removeObserver(resignKeyObserver)
+                self.resignKeyObserver = nil
+            }
+            observedWindow = currentWindow
+            if let currentWindow {
+                resignKeyObserver = NotificationCenter.default.addObserver(
+                    forName: NSWindow.didResignKeyNotification, object: currentWindow, queue: .main
+                ) { [weak self] _ in MainActor.assumeIsolated { self?.reportModifiers([]) } }
             }
         }
     }
@@ -338,7 +322,5 @@ struct OrbitPaletteTextField: NSViewRepresentable {
         if field.delegate === coordinator { field.delegate = nil }
     }
 
-    func makeCoordinator() -> Coordinator {
-        Coordinator(parent: self)
-    }
+    func makeCoordinator() -> Coordinator { Coordinator(parent: self) }
 }
