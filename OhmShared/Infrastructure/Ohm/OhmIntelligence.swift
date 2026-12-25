@@ -36,6 +36,7 @@ final class OhmIntelligence {
     }
     func shutdown() async {
         await ask.shutdown()
+        await memory.relieveMemoryPressure()
         await deviceLink.suspendHosting()
     }
 }
@@ -231,20 +232,28 @@ final class OhmIntelligenceHost {
         onActivate?(made)
         return made
     }
-    func activateIfLinked() { if OhmDeviceLinkBridge.hasDevices { activate() } }
+    func activateIfLinked() {
+        guard OhmAIFeatures.shared.isEnabled, OhmDeviceLinkBridge.hasDevices else { return }
+        activate()
+    }
     func resumeHostingIfChosen() {
-        guard !BrowserLaunchEnvironment.current.requiresIsolation else { return }
+        guard OhmAIFeatures.shared.isEnabled, !BrowserLaunchEnvironment.current.requiresIsolation else { return }
         guard UserDefaults.standard.bool(forKey: DeviceLinkSessionStore.hostingPreferenceKey) else { return }
         let deviceLink = activate().deviceLink
         if deviceLink.canHost { Task { await deviceLink.setHosting(true) } }
     }
     #if os(macOS)
         func wakeBackgroundWorkIfNeeded() {
-            guard !BrowserLaunchEnvironment.current.requiresIsolation else { return }
+            guard OhmAIFeatures.shared.isEnabled, !BrowserLaunchEnvironment.current.requiresIsolation else { return }
             guard OhmMacAskBackend.hasPersistedBackgroundWork() else { return }
             activate()
         }
     #endif
+    func suspendForAIDisabled() async {
+        guard let current = intelligence else { return }
+        intelligence = nil
+        await current.shutdown()
+    }
     func shutdown() async { await intelligence?.shutdown() }
 }
 

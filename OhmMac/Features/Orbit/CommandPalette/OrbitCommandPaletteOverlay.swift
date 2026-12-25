@@ -91,7 +91,9 @@ struct OrbitCommandPaletteOverlay: View {
 
     private var floating: Bool { verticalPage != nil }
     private var showingHistory: Bool { model.chrome.commandPaletteMode == .history && activeMode == .search }
-    private var canUseAsk: Bool { !model.browser.isPrivateBrowsing && !model.selectedSpaceIsLocked && ohm != nil }
+    private var canUseAsk: Bool {
+        OhmAIFeatures.shared.isEnabled && !model.browser.isPrivateBrowsing && !model.selectedSpaceIsLocked && ohm != nil
+    }
     private var activeMode: OrbitCommandBarMode { (controller.mode == .ask && canUseAsk) ? .ask : .search }
     private var trimmedQuery: String { controller.query.trimmingCharacters(in: .whitespacesAndNewlines) }
     private var isCommandQuery: Bool { activeMode == .search && trimmedQuery.hasPrefix(">") }
@@ -725,10 +727,17 @@ struct OrbitCommandPaletteOverlay: View {
     }
 
     private func matchedCommands(_ filter: String, allowAll: Bool) -> [OrbitPaletteBrowserCommand] {
-        OrbitPaletteBrowserCommands.matched(
+        let commands = OrbitPaletteBrowserCommands.matched(
             query: filter, allowAllWhenEmpty: allowAll, model: model, activeWebPage: activeWebPage,
             windows: windows, layoutDirection: layoutDirection,
             onToggleSidebar: onToggleSidebar, onOpenSettings: onOpenSettings)
+        guard !OhmAIFeatures.shared.isEnabled else { return commands }
+        return commands.filter { command in
+            command.id != "cmd-device-simulator"
+                && command.id != "cmd-\(ShortcutCommand.toggleAskPanel.name)"
+                && command.id != "cmd-\(ShortcutCommand.openAsk.name)"
+                && command.id != "cmd-\(ShortcutCommand.askAboutPage.name)"
+        }
     }
 
     static func isNavigationItemAllowed(_ item: OrbitPaletteNavigationItem, in model: BrowserRootModel) -> Bool {

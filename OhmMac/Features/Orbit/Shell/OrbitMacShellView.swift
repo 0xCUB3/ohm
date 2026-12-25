@@ -58,8 +58,12 @@ struct OrbitMacShellView: View {
         model.chrome.columnVisibility != .detailOnly
     }
 
+    private var aiEnabled: Bool {
+        OhmAIFeatures.shared.isEnabled
+    }
+
     private var canUseAsk: Bool {
-        !model.browser.isPrivateBrowsing && !model.selectedSpaceIsLocked && ohm != nil
+        aiEnabled && !model.browser.isPrivateBrowsing && !model.selectedSpaceIsLocked && ohm != nil
     }
 
     private var canShowAskDrawer: Bool {
@@ -142,6 +146,13 @@ struct OrbitMacShellView: View {
                     if paletteController.isPresented { paletteController.dismiss(restoreFocus: false) }
                 }
             }
+            .onChange(of: aiEnabled) { _, enabled in
+                guard !enabled else { return }
+                if showsAskDrawer { closeAskDrawer(restorePageFocus: false) }
+                deviceDock.close()
+                agentBeads.close()
+                if paletteController.mode == .ask { paletteController.mode = .search }
+            }
             .onChange(of: isContentFullscreen) { _, fullscreen in
                 if fullscreen { putAwayDownloads() }
             }
@@ -196,7 +207,7 @@ struct OrbitMacShellView: View {
     /// Whether the full Ask tab is where the window's buttons are once the sidebar is hidden. A page keeps its own
     /// top-left corner until the pointer comes for them.
     private var askHoldsWindowControls: Bool {
-        layout.showsSidebar && !showsSidebar && !isReaderFocusMode && !model.selectedSpaceIsLocked
+        aiEnabled && layout.showsSidebar && !showsSidebar && !isReaderFocusMode && !model.selectedSpaceIsLocked
             && model.browser.shownCards.first?.nativeView == .ask
     }
 
@@ -248,7 +259,7 @@ struct OrbitMacShellView: View {
                 // A launch can bring an agent's tab back. Its chat slides in beside it once the window is up.
                 let isLaunch = drawerPlace.isEmpty
                 drawerPlace = shownPlace
-                if isLaunch, let owner = model.browser.shownTab?.agentID {
+                if isLaunch, aiEnabled, let owner = model.browser.shownTab?.agentID {
                     Task {
                         for _ in 0..<40 where model.pages.activePage?.nativeView.window?.isVisible != true {
                             try? await Task.sleep(for: .milliseconds(50))
@@ -359,7 +370,7 @@ struct OrbitMacShellView: View {
         state.set(\.style, usesToolbar ? .items : (sidebarTitlebar ? .titleBar : .none))
         state.set(\.layout, layout)
         state.set(\.showsSidebar, showsSidebar)
-        state.set(\.hasAsk, !model.browser.isPrivateBrowsing && ohm != nil)
+        state.set(\.hasAsk, aiEnabled && !model.browser.isPrivateBrowsing && ohm != nil)
         state.set(\.canShowAsk, canShowAskDrawer)
         state.set(\.activeDrawerThreadID, activeDrawerThreadID)
     }
@@ -1217,7 +1228,7 @@ private struct OrbitDevicePreviewOverlayHost: View {
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
     private var showsCompactCard: Bool {
-        state.isPresented && state.mode == .compact && !model.selectedSpaceIsLocked
+        OhmAIFeatures.shared.isEnabled && state.isPresented && state.mode == .compact && !model.selectedSpaceIsLocked
     }
 
     var body: some View {
@@ -1278,7 +1289,7 @@ private struct OrbitDeviceDockHost: View {
     }
 
     private var showsExpandedDock: Bool {
-        state.isPresented && state.mode == .expanded && !model.selectedSpaceIsLocked
+        OhmAIFeatures.shared.isEnabled && state.isPresented && state.mode == .expanded && !model.selectedSpaceIsLocked
     }
 
     var body: some View {
@@ -1305,7 +1316,8 @@ private struct OrbitDeviceDockHost: View {
             }
         }
         .onReceive(NotificationCenter.default.publisher(for: .orbitDeviceDockToggle)) { note in
-            guard matchesWindow(note.object as? UUID), !model.selectedSpaceIsLocked else { return }
+            guard OhmAIFeatures.shared.isEnabled, matchesWindow(note.object as? UUID), !model.selectedSpaceIsLocked
+            else { return }
             withAnimation(reduceMotion ? nil : OrbitTokens.morphSpring) {
                 if !state.isPresented {
                     state.open(deviceID: nil, mode: .expanded)
@@ -1317,7 +1329,9 @@ private struct OrbitDeviceDockHost: View {
             }
         }
         .onReceive(NotificationCenter.default.publisher(for: .orbitDeviceDockOpen)) { note in
-            guard matchesWindow(note.userInfo?["windowID"] as? UUID), !model.selectedSpaceIsLocked else { return }
+            guard OhmAIFeatures.shared.isEnabled, matchesWindow(note.userInfo?["windowID"] as? UUID),
+                !model.selectedSpaceIsLocked
+            else { return }
             let deviceID = (note.object as? String) ?? (note.userInfo?["deviceID"] as? String)
             let targetMode: OrbitDeviceDockState.Mode =
                 state.isPresented && state.mode == .expanded ? .expanded : .compact
@@ -1330,6 +1344,9 @@ private struct OrbitDeviceDockHost: View {
         }
         .onChange(of: model.selectedSpaceIsLocked) { _, isLocked in
             if isLocked, state.isPresented { state.close() }
+        }
+        .onChange(of: OhmAIFeatures.shared.isEnabled) { _, enabled in
+            if !enabled, state.isPresented { state.close() }
         }
         .onDisappear { state.close() }
     }

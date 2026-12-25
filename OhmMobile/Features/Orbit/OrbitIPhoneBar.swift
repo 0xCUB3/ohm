@@ -27,6 +27,7 @@ struct OrbitIPhoneBar: View {
     @GestureState private var isDragging = false
 
     private var browser: BrowserStore { model.browser }
+    private var effectiveCanAsk: Bool { canAsk && OhmAIFeatures.shared.isEnabled }
     private var drag: OrbitMobilePageDrag { model.overview.drag }
     private var isSpaceLocked: Bool { model.selectedSpaceIsLocked }
     private var currentTuck: CGFloat { isOnTop ? 0 : scroll.fraction ?? (bars == .collapsed ? 1 : 0) }
@@ -78,7 +79,7 @@ struct OrbitIPhoneBar: View {
                 OrbitIPhoneBackButton(model: model, size: barHeight)
                 Spacer()
                 HStack(spacing: 0) {
-                    if canAsk {
+                    if effectiveCanAsk {
                         Button("Ask Ohm", systemImage: "sparkles", action: model.startAsking)
                             .frame(width: barHeight, height: barHeight).contentShape(.rect)
                     }
@@ -136,10 +137,10 @@ struct OrbitIPhoneBar: View {
         ) {
             if isShown {
                 HStack(spacing: 2) {
-                    OrbitIPhonePageMenuButton(model: model, height: barHeight)
+                    OrbitIPhonePageMenuButton(model: model, canAsk: effectiveCanAsk, height: barHeight)
                     Spacer(minLength: 0)
-                    OrbitMobileAgentBeadsPill(model: model)
-                    OrbitIPhoneReloadButton(model: model, canAsk: canAsk && !isOnTop, height: barHeight)
+                    if effectiveCanAsk { OrbitMobileAgentBeadsPill(model: model) }
+                    OrbitIPhoneReloadButton(model: model, canAsk: effectiveCanAsk && !isOnTop, height: barHeight)
                 }
                 .padding(.horizontal, 2)
             }
@@ -170,7 +171,7 @@ struct OrbitIPhoneBar: View {
         .buttonStyle(.plain)
         .modifier(
             OrbitIPhoneAddressControls(
-                model: model, canAsk: canAsk, scroll: scroll, bars: bars, isOnTop: isOnTop)
+                model: model, canAsk: effectiveCanAsk, scroll: scroll, bars: bars, isOnTop: isOnTop)
         )
         .accessibilityHidden(slot.side != 0)
     }
@@ -560,6 +561,7 @@ private struct OrbitIPhoneCloseItems: View {
 
 private struct OrbitIPhonePageMenuButton: View {
     let model: MobileBrowserRootModel
+    let canAsk: Bool
     let height: CGFloat
     private var browser: BrowserStore { model.browser }
 
@@ -589,7 +591,7 @@ private struct OrbitIPhonePageMenuButton: View {
                         if model.selectedPage === page { page.goForward() }
                     }
                 }
-                OrbitMobileTabMenu(tab: tab, model: model, onAskAboutPage: model.startAsking)
+                OrbitMobileTabMenu(tab: tab, model: model, onAskAboutPage: canAsk ? { model.startAsking() } : nil)
                 OrbitIPhoneSpacesSection(model: model)
             } label: {
                 barIcon(page.readerModeState.canToggle ? "line.3.horizontal" : "text.page", font: .body, height: height)

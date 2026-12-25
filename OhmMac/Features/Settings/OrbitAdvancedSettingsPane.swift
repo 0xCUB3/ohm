@@ -70,7 +70,9 @@ struct OrbitAdvancedSettingsPane: View {
             }
             if !showsSiteRules { OrbitSettingsCaption(failure: engineFailure) }
 
-            OrbitCommandLineSettings(failure: commandLineFailure)
+            if OhmAIFeatures.shared.isEnabled {
+                OrbitCommandLineSettings(failure: commandLineFailure)
+            }
 
             OrbitSettingsRow("Data portability") {
                 Button("Import from Browser…") { showsBrowserImport = true }

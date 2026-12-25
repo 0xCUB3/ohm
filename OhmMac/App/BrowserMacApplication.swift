@@ -74,6 +74,8 @@ final class BrowserMacApplication {
     let presentsInstalledApplicationUI: Bool
     let launchesInBackground: Bool
     let launchEnvironment: LaunchEnvironment
+    private var lastObservedAIEnabled = OhmAIFeatures.shared.isEnabled
+    private var isObservingAIFeatures = false
 
     /// Normal, non-private window models from front to back, optionally filtered to those showing `spaceID`.
     func normalWindowModels(over spaceID: UUID? = nil) -> [BrowserMacWindowModel] {
@@ -231,7 +233,10 @@ final class BrowserMacApplication {
         browser.sweepAtLaunch()
         self.browser = browser
         defer {
-            browser.family.spaceWent = { [weak self] in self?.ohm.activate().ask.spaceWent($0, to: $1) }
+            browser.family.spaceWent = { [weak self] in
+                guard OhmAIFeatures.shared.isEnabled else { return }
+                self?.ohm.activate().ask.spaceWent($0, to: $1)
+            }
         }
         mediaSessions.silences = { [weak browser] tabID in
             browser?.core.state.workspaces.values.contains { workspace in
@@ -326,30 +331,79 @@ final class BrowserMacApplication {
         core.syncJournalChangeHandler = { [weak self] in
             Task { @MainActor in self?.sync.localChangesDidStage() }
         }
-        memoryPressure?.ohmIntelligence = { [unowned self] in intelligence }
+        memoryPressure?.ohmIntelligence = { [unowned self] in OhmAIFeatures.shared.isEnabled ? intelligence : nil }
         memoryPressure?.start()
         if !isolated {
-            let watcher = OhmMenuBarWatcher.shared
-            watcher.browserPrivacyProvider = { [weak self] in
-                guard let self else { return (true, true) }
-                return (
-                    self.privatePages.presentationWindow?.isKeyWindow == true,
-                    self.browser.shownSpace.map(self.spaceAccess.isLocked) ?? false
-                )
-            }
-            watcher.onOpenSettings = { [weak self] in
-                guard let self else { return }
-                let window = self.stackedWindowIDs.first ?? self.pages.windowID
-                if let space = self.browser.shownSpace {
-                    self.openSettings(.memory, for: BrowserSpaceRuntimeAssignment(space: space), in: window)
-                } else {
-                    self.openSettings(in: window)
+            if OhmAIFeatures.shared.isEnabled {
+                startMenuBarWatcher()
+                if OhmMacAskBackend.hasPersistedBackgroundWork() {
+                    Task { @MainActor [weak self] in self?.ohm.wakeBackgroundWorkIfNeeded() }
                 }
+            } else {
+                Task { @MainActor in (NSApp.mainMenu as? BrowserMacMainMenu)?.shell?.commandLine?.stop() }
             }
-            watcher.start()
-            if OhmMacAskBackend.hasPersistedBackgroundWork() {
-                Task { @MainActor [weak self] in self?.ohm.wakeBackgroundWorkIfNeeded() }
+            observeAIFeatures()
+        }
+    }
+
+    private var commandLineHost: OhmMacExternalAgentHost? {
+        (NSApp.mainMenu as? BrowserMacMainMenu)?.shell?.commandLine
+    }
+
+    private func startMenuBarWatcher() {
+        let watcher = OhmMenuBarWatcher.shared
+        watcher.browserPrivacyProvider = { [weak self] in
+            guard let self else { return (true, true) }
+            return (
+                self.privatePages.presentationWindow?.isKeyWindow == true,
+                self.browser.shownSpace.map(self.spaceAccess.isLocked) ?? false
+            )
+        }
+        watcher.onOpenSettings = { [weak self] in
+            guard let self, OhmAIFeatures.shared.isEnabled else { return }
+            let window = self.stackedWindowIDs.first ?? self.pages.windowID
+            if let space = self.browser.shownSpace {
+                self.openSettings(.memory, for: BrowserSpaceRuntimeAssignment(space: space), in: window)
+            } else {
+                self.openSettings(in: window)
             }
+        }
+        watcher.start()
+    }
+
+    private func observeAIFeatures() {
+        guard !isObservingAIFeatures else { return }
+        isObservingAIFeatures = true
+        trackAIFeatures()
+    }
+
+    private func trackAIFeatures() {
+        withObservationTracking {
+            let enabled = OhmAIFeatures.shared.isEnabled
+            if enabled != lastObservedAIEnabled {
+                lastObservedAIEnabled = enabled
+                applyAIFeaturesEnabled(enabled)
+            }
+        } onChange: { [weak self] in
+            Task { @MainActor in self?.trackAIFeatures() }
+        }
+    }
+
+    private func applyAIFeaturesEnabled(_ enabled: Bool) {
+        if enabled {
+            guard !BrowserLaunchEnvironment.current.requiresIsolation else { return }
+            startMenuBarWatcher()
+            commandLineHost?.start()
+            ohm.resumeHostingIfChosen()
+            ohm.wakeBackgroundWorkIfNeeded()
+        } else {
+            OhmMenuBarWatcher.shared.stop()
+            commandLineHost?.stop()
+            for model in normalWindowModels() {
+                model.chrome.askDrawerRequest = nil
+                model.chrome.isAskDrawerPresented = false
+            }
+            Task { @MainActor [weak self] in await self?.ohm.suspendForAIDisabled() }
         }
     }
 

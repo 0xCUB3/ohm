@@ -58,7 +58,10 @@ struct BrowserStartPage<Favorites: View>: View {
     }
 
     private var chats: [BrowserAskThread] {
-        guard showsChats, !access.isLocked(space), let ask = ohm?.intelligence?.ask else { return [] }
+        guard OhmAIFeatures.shared.isEnabled, showsChats, !access.isLocked(space), let ask = ohm?.intelligence?.ask
+        else {
+            return []
+        }
         return ask.chats(in: space.id)
     }
 
@@ -145,8 +148,8 @@ struct BrowserStartPage<Favorites: View>: View {
             #endif
         }
         .animation(OhmMotion.resolved(OhmMotion.chrome, reduceMotion: reduceMotion), value: sync?.state)
-        .task(id: showsChats) {
-            if showsChats && !access.isLocked(space) { _ = ohm?.activate() }
+        .task(id: OhmAIFeatures.shared.isEnabled && showsChats) {
+            if OhmAIFeatures.shared.isEnabled && showsChats && !access.isLocked(space) { _ = ohm?.activate() }
         }
     }
 
@@ -176,7 +179,9 @@ struct BrowserStartPage<Favorites: View>: View {
             Toggle("Favorites", systemImage: "star", isOn: showsFavoritesBinding)
             Toggle("Tabs from Other Devices", systemImage: "macbook.and.iphone", isOn: $showsDevices)
             Toggle("Recently Closed Tabs", systemImage: "clock.arrow.circlepath", isOn: $showsClosed)
-            Toggle("Recent Chats", systemImage: "bubble.left.and.bubble.right", isOn: $showsChats)
+            if OhmAIFeatures.shared.isEnabled {
+                Toggle("Recent Chats", systemImage: "bubble.left.and.bubble.right", isOn: $showsChats)
+            }
         }
         .padding().frame(width: 260)
         #if os(macOS)

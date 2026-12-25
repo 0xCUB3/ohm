@@ -21,9 +21,10 @@ struct OrbitIPadShellView: View {
     private var browser: BrowserStore { model.browser }
     private var overview: OrbitMobileOverviewTransition { model.overview }
     private var isSpaceLocked: Bool { model.selectedSpaceIsLocked }
+    private var canUseAsk: Bool { OhmAIFeatures.shared.isEnabled && !browser.isPrivateBrowsing && !isSpaceLocked }
     private var openSpace: SpaceModel? { isSpaceLocked ? nil : browser.shownSpace }
     private var isShowingAsk: Bool {
-        guard !isSpaceLocked else { return false }
+        guard canUseAsk else { return false }
         let members = model.presentedSplitMembers
         if members.count > 1 {
             return members.prefix(2).contains { $0.surface == .nativeView && $0.nativeView == .ask }
@@ -165,7 +166,7 @@ struct OrbitIPadShellView: View {
                 if hasActiveDownloads {
                     Button("Downloads", systemImage: "arrow.down.circle", action: model.presentDownloads)
                 }
-                if !browser.isPrivateBrowsing && !isSpaceLocked {
+                if canUseAsk {
                     OrbitMobileAgentBeadsPill(model: model)
                     Button("Ask", systemImage: "sparkles", action: model.startAsking)
                 }
@@ -195,7 +196,7 @@ struct OrbitIPadShellView: View {
 
     private func toolbarLayout(isInline: Bool) -> OrbitIPadToolbarArrangement.Layout {
         let items = OrbitIPadToolbarArrangement.shared.toolbarItems(pinnedExtensionIDs: pinnedExtensionIDs)
-        let hidesAsk = browser.isPrivateBrowsing || isSpaceLocked
+        let hidesAsk = !canUseAsk
         return OrbitIPadToolbarArrangement.layout(
             items: hidesAsk ? items.filter { $0 != OrbitIPadToolbarArrangement.BuiltIn.ask.rawValue } : items,
             totalWidth: detailWidth, leadingWidth: max(168, windowControlsLeadingInset), extraTrailingWidth: 46,
@@ -222,7 +223,7 @@ struct OrbitIPadShellView: View {
             }
         }
         ToolbarItemGroup(placement: .topBarTrailing) {
-            if !browser.isPrivateBrowsing && !isSpaceLocked { OrbitMobileAgentBeadsPill(model: model) }
+            if canUseAsk { OrbitMobileAgentBeadsPill(model: model) }
             ForEach(layout.shown, id: \.self) { toolbarItem($0) }
             if !layout.overflow.isEmpty {
                 Menu {
@@ -362,7 +363,10 @@ private struct OrbitIPadToolbarItem: View {
     @ViewBuilder
     private func button(_ builtIn: OrbitIPadToolbarArrangement.BuiltIn) -> some View {
         switch builtIn {
-        case .ask: Button(builtIn.title, systemImage: builtIn.symbol, action: model.startAsking)
+        case .ask:
+            if OhmAIFeatures.shared.isEnabled {
+                Button(builtIn.title, systemImage: builtIn.symbol, action: model.startAsking)
+            }
         case .newTab:
             Button(builtIn.title, systemImage: builtIn.symbol, action: model.openNewTabAndSearch)
                 .disabled(model.selectedSpaceIsLocked)

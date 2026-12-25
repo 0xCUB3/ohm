@@ -23,6 +23,10 @@ struct OrbitGeneralSettingsPane: View {
     #endif
     @State private var preferences = BrowserAppPreferenceStore.shared
     @State private var appearance = BrowserDeviceAppearanceStore.shared
+    private var aiFeatures: OhmAIFeatures { OhmAIFeatures.shared }
+    private var aiFeaturesBinding: Binding<Bool> {
+        Binding(get: { aiFeatures.isEnabled }, set: { aiFeatures.setEnabled($0) })
+    }
 
     // MARK: - Body
 
@@ -51,13 +55,20 @@ struct OrbitGeneralSettingsPane: View {
                         OhmIconPicker(selection: $appearance.iconBackground)
                     }
                     .orbitSettingsGroup()
-                    OrbitSettingsPictures(
-                        title: "Command bar opens with", choices: OrbitCommandBarMode.allCases,
-                        selection: $appearance.defaultCommandBarMode
-                    ) {
-                        $0.title
-                    } picture: {
-                        commandBar($0)
+                    if aiFeatures.isEnabled {
+                        OrbitSettingsPictures(
+                            title: "Command bar opens with", choices: OrbitCommandBarMode.allCases,
+                            selection: $appearance.defaultCommandBarMode
+                        ) {
+                            $0.title
+                        } picture: {
+                            commandBar($0)
+                        }
+                        .orbitSettingsGroup()
+                    }
+                    VStack(alignment: .leading, spacing: 2) {
+                        Toggle("AI Features", isOn: aiFeaturesBinding)
+                        OrbitSettingsCaption(Text("Ask, agents, and memory"), underCheckbox: true)
                     }
                     .orbitSettingsGroup()
                 }
@@ -110,6 +121,14 @@ struct OrbitGeneralSettingsPane: View {
                         isOn: Binding(
                             get: { searchCatalog.suggestionsEnabled },
                             set: { searchCatalog.setSuggestionsEnabled($0) }))
+                }
+                Section {
+                    Toggle(isOn: aiFeaturesBinding) {
+                        VStack(alignment: .leading, spacing: 2) {
+                            Text("AI Features")
+                            Text("Ask, agents, and memory").font(.footnote).foregroundStyle(.secondary)
+                        }
+                    }
                 }
             }
             .formStyle(.grouped)

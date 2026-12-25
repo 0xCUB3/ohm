@@ -18,7 +18,9 @@ final class BrowserMacMenuBar: NSObject, NSMenuDelegate, NSMenuItemValidation {
     private let shortcuts: BrowserShortcutStore
     private let state: CoreState
     private var commandItems: [(command: ShortcutCommand, item: NSMenuItem, title: String)] = []
+    private var applicationItems: [(action: BrowserMacApplicationAction, item: NSMenuItem)] = []
     private var commandMenus: [NSMenu] = []
+    private weak var deviceSimulatorItem: NSMenuItem?
     private weak var pageMenu: NSMenu?
     private var engineItems: [NSMenuItem] = []
     private weak var historyMenu: NSMenu?
@@ -54,6 +56,7 @@ final class BrowserMacMenuBar: NSObject, NSMenuDelegate, NSMenuItemValidation {
                 let deviceItem = makeItem(
                     String(localized: "Device Simulator"), #selector(toggleDeviceSimulator(_:)),
                     key: "d", modifiers: [.command, .shift], symbol: "iphone")
+                deviceSimulatorItem = deviceItem
                 items.addItem(deviceItem)
                 items.addItem(.separator())
                 standard(
@@ -145,13 +148,16 @@ final class BrowserMacMenuBar: NSObject, NSMenuDelegate, NSMenuItemValidation {
 
     func validateMenuItem(_ item: NSMenuItem) -> Bool {
         if let command = item.representedObject as? ShortcutCommand {
+            if Self.isAICommand(command) && !OhmAIFeatures.shared.isEnabled { return false }
             item.state = shell.actions(for: command)?.isOn(command) == true ? .on : .off
             return shell.canPerform(command)
         }
         if let action = item.representedObject as? BrowserMacApplicationAction {
+            if action == .commandLineAgents && !OhmAIFeatures.shared.isEnabled { return false }
             item.title = action.title(in: shell)
             return action.isEnabled(in: shell)
         }
+        if item.action == #selector(toggleDeviceSimulator(_:)) { return OhmAIFeatures.shared.isEnabled }
         if item.action == #selector(pasteAsPlainText(_:)) {
             return BrowserPlainTextPaste(for: focusedResponder, validating: item) != nil
         }
@@ -178,6 +184,7 @@ final class BrowserMacMenuBar: NSObject, NSMenuDelegate, NSMenuItemValidation {
     @objc private func quit(_ item: NSMenuItem) { shell.confirmPersonsQuit() }
 
     @objc private func toggleDeviceSimulator(_ item: NSMenuItem) {
+        guard OhmAIFeatures.shared.isEnabled else { return }
         NotificationCenter.default.post(name: .orbitDeviceDockToggle, object: nil)
     }
 
@@ -303,10 +310,19 @@ final class BrowserMacMenuBar: NSObject, NSMenuDelegate, NSMenuItemValidation {
         }
     }
 
+    private static func isAICommand(_ command: ShortcutCommand) -> Bool {
+        command == .toggleAskPanel || command == .openAsk || command == .askAboutPage
+    }
+
     private func refreshOffers() {
+        let aiEnabled = OhmAIFeatures.shared.isEnabled
         for (command, item, _) in commandItems {
-            item.isHidden = !command.isOffered(in: state) || BrowserMacCommand.of(command)?.isOfferedInMenuBar == false
+            item.isHidden =
+                (!aiEnabled && Self.isAICommand(command)) || !command.isOffered(in: state)
+                || BrowserMacCommand.of(command)?.isOfferedInMenuBar == false
         }
+        deviceSimulatorItem?.isHidden = !aiEnabled
+        for (action, item) in applicationItems where action == .commandLineAgents { item.isHidden = !aiEnabled }
         for menu in commandMenus {
             var lastShown: NSMenuItem?
             for item in menu.items {
@@ -347,6 +363,7 @@ final class BrowserMacMenuBar: NSObject, NSMenuDelegate, NSMenuItemValidation {
             key: action.keyEquivalent, modifiers: action.modifiers, symbol: action.symbol)
         item.representedObject = action
         menu.addItem(item)
+        applicationItems.append((action, item))
     }
 
     private func textItems(in edit: NSMenu) {
