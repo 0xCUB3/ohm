@@ -1,4 +1,3 @@
-import SwiftUI
 import UIKit
 
 /// An open tab's card in the tab overview, with its name under it. Swiped to
@@ -9,6 +8,12 @@ final class OrbitMobileOverviewCell: UICollectionViewCell {
     // MARK: - Static Variables
 
     private static let labelSpacing: CGFloat = 7
+    private static let iconSize: CGFloat = 16
+    private static let iconCornerRadius: CGFloat = 4
+    private static let iconTextSpacing: CGFloat = 5
+    private static let labelHorizontalPadding: CGFloat = 4
+    private static let placeholderIconSize: CGFloat = 44
+    private static let placeholderIconCornerRadius: CGFloat = 10
     /// How far ahead of the finger its speed counts, in seconds, and the share
     /// of its width a card has to be headed out by to close.
     private static let lookahead: CGFloat = 0.2
@@ -19,7 +24,11 @@ final class OrbitMobileOverviewCell: UICollectionViewCell {
     let face = OrbitMobileCardFace()
     /// The face and the name under it, which a swipe moves within the cell.
     private let card = UIView()
-    private let label = OrbitMobileCardLabel().configuration.makeContentView()
+    private let labelFavicon = OrbitMobileFaviconView(
+        size: iconSize, cornerRadius: iconCornerRadius, fetchesMissingIcon: true)
+    private let titleLabel = UILabel()
+    private let placeholderFavicon = OrbitMobileFaviconView(
+        size: placeholderIconSize, cornerRadius: placeholderIconCornerRadius)
     private let swipe = UIPanGestureRecognizer()
     private var tab: TabStateModel?
     private weak var model: MobileBrowserRootModel?
@@ -34,19 +43,35 @@ final class OrbitMobileOverviewCell: UICollectionViewCell {
         super.init(frame: frame)
         contentView.addSubview(card)
         card.addSubview(face)
-        card.addSubview(label)
+        card.addSubview(labelFavicon)
+        card.addSubview(titleLabel)
+        titleLabel.textColor = .label
+        titleLabel.lineBreakMode = .byTruncatingTail
+        updateTitleMetrics()
+        labelFavicon.isHidden = true
+        titleLabel.isHidden = true
         face.closeButton.addAction(UIAction { [weak self] _ in self?.close() }, for: .touchUpInside)
         swipe.addTarget(self, action: #selector(followSwipe))
         swipe.maximumNumberOfTouches = 1
         swipe.delegate = self
         contentView.addGestureRecognizer(swipe)
         isAccessibilityElement = true
+        registerForTraitChanges([UITraitPreferredContentSizeCategory.self, UITraitLegibilityWeight.self]) {
+            (cell: Self, _) in
+            cell.updateTitleMetrics()
+            cell.setNeedsLayout()
+        }
     }
 
     @available(*, unavailable)
     required init?(coder: NSCoder) { fatalError("init(coder:) has not been implemented") }
 
     // MARK: - Actions - Tab
+
+    override func prepareForReuse() {
+        super.prepareForReuse()
+        labelFavicon.cancelPendingFetch()
+    }
 
     func show(_ tab: TabStateModel, in model: MobileBrowserRootModel, move: @escaping (Int) -> (() -> Void)?) {
         if self.tab?.id != tab.id {
@@ -56,23 +81,26 @@ final class OrbitMobileOverviewCell: UICollectionViewCell {
             slide(to: 0)
         }
         (self.tab, self.model, self.move) = (tab, model, move)
-        label.configuration = OrbitMobileCardLabel(tab: tab, model: model).configuration
         setNeedsUpdateProperties()
     }
 
     override func updateProperties() {
         super.updateProperties()
-        guard let tab, let model else { return }
+        guard let tab, let model else {
+            labelFavicon.isHidden = true
+            titleLabel.isHidden = true
+            return
+        }
+        let favicons = model.browser.core.state.favicons
         if let picture = model.tabPictures[tab.id] {
             face.show(picture, band: model.tabPictures.band(of: tab.id))
         } else if model.tabPictures.isKept(tab.id) {
             model.tabPictures.prefetch([tab.id])
-        } else if face.picture == nil || face.picture is UIImageView {
-            face.show(
-                UIHostingConfiguration {
-                    OrbitMobileTabFavicon(
-                        tab: tab, favicons: model.browser.core.state.favicons, size: 44, cornerRadius: 10)
-                }.makeContentView())
+        } else if face.picture !== placeholderFavicon {
+            face.show(placeholderFavicon)
+        }
+        if face.picture === placeholderFavicon {
+            placeholderFavicon.configure(tab: tab, favicons: favicons)
         }
         let isShown = tab.id == model.browser.shownTab?.id
         face.isSelected = isShown
@@ -81,6 +109,14 @@ final class OrbitMobileOverviewCell: UICollectionViewCell {
         swipe.isEnabled = canClose
 
         let title = OrbitMobileTokens.title(for: tab, chat: model.shownChat)
+        labelFavicon.isHidden = false
+        titleLabel.isHidden = false
+        labelFavicon.configure(tab: tab, favicons: favicons)
+        if titleLabel.text != title {
+            titleLabel.text = title
+            setNeedsLayout()
+        }
+
         accessibilityLabel = title
         accessibilityTraits = isShown ? [.button, .selected] : .button
         accessibilityCustomActions = [
@@ -105,6 +141,15 @@ final class OrbitMobileOverviewCell: UICollectionViewCell {
         return ceil(labelSpacing + line * (traits.preferredContentSizeCategory.isAccessibilityCategory ? 2 : 1) + 4)
     }
 
+    private func updateTitleMetrics() {
+        let base = UIFont.preferredFont(forTextStyle: .footnote, compatibleWith: traitCollection)
+        var fontTraits = base.fontDescriptor.object(forKey: .traits) as? [UIFontDescriptor.TraitKey: Any] ?? [:]
+        fontTraits[.weight] = traitCollection.legibilityWeight == .bold ? UIFont.Weight.bold : UIFont.Weight.semibold
+        titleLabel.font = UIFont(
+            descriptor: base.fontDescriptor.addingAttributes([.traits: fontTraits]), size: base.pointSize)
+        titleLabel.numberOfLines = traitCollection.preferredContentSizeCategory.isAccessibilityCategory ? 2 : 1
+    }
+
     override func layoutSubviews() {
         super.layoutSubviews()
         let labelHeight = Self.labelHeight(for: traitCollection)
@@ -113,8 +158,24 @@ final class OrbitMobileOverviewCell: UICollectionViewCell {
         card.bounds.size = size
         card.center = CGPoint(x: size.width / 2, y: size.height / 2)
         face.frame = CGRect(x: 0, y: 0, width: size.width, height: size.height - labelHeight)
-        label.frame = CGRect(
-            x: 0, y: face.frame.maxY + Self.labelSpacing, width: size.width, height: labelHeight - Self.labelSpacing)
+
+        let areaTop = face.frame.maxY + Self.labelSpacing
+        let areaWidth = max(0, size.width - Self.labelHorizontalPadding * 2)
+        let areaHeight = max(0, labelHeight - Self.labelSpacing)
+        let maxTextWidth = max(0, areaWidth - Self.iconSize - Self.iconTextSpacing)
+        let textSize = titleLabel.sizeThatFits(CGSize(width: maxTextWidth, height: areaHeight))
+        let textWidth = min(maxTextWidth, ceil(textSize.width))
+        let textHeight = min(areaHeight, ceil(textSize.height))
+        let rowWidth = Self.iconSize + Self.iconTextSpacing + textWidth
+        let rowStartX = Self.labelHorizontalPadding + (areaWidth - rowWidth) / 2
+        let rowHeight = max(Self.iconSize, textHeight)
+        let isRTL = effectiveUserInterfaceLayoutDirection == .rightToLeft
+        let iconX = isRTL ? rowStartX + textWidth + Self.iconTextSpacing : rowStartX
+        let textX = isRTL ? rowStartX : rowStartX + Self.iconSize + Self.iconTextSpacing
+        labelFavicon.frame = CGRect(
+            x: iconX, y: areaTop + (rowHeight - Self.iconSize) / 2, width: Self.iconSize, height: Self.iconSize)
+        titleLabel.frame = CGRect(
+            x: textX, y: areaTop + (rowHeight - textHeight) / 2, width: textWidth, height: textHeight)
     }
 
     // MARK: - Actions - Closing
@@ -158,25 +219,166 @@ extension OrbitMobileOverviewCell: UIGestureRecognizerDelegate {
     }
 }
 
-/// A tab's icon and name, under its card, or nothing for a card without a tab yet.
-private struct OrbitMobileCardLabel: View {
-    var tab: TabStateModel?
-    var model: MobileBrowserRootModel?
+/// Native UIKit equivalent of `OrbitTabFaviconView` for zero-mount scrolling in overview cells.
+private final class OrbitMobileFaviconView: UIView {
+    // MARK: - Static Variables
 
-    @Environment(\.dynamicTypeSize) private var dynamicTypeSize
+    private static let defaultSymbols: Set<String> = ["globe", "star", "flag.fill"]
 
-    var configuration: any UIContentConfiguration { UIHostingConfiguration { self }.margins(.all, 0) }
+    // MARK: - Variables
 
-    var body: some View {
-        if let tab, let model {
-            HStack(spacing: 5) {
-                OrbitMobileTabFavicon(tab: tab, favicons: model.browser.core.state.favicons, size: 16, cornerRadius: 4)
-                Text(verbatim: OrbitMobileTokens.title(for: tab, chat: model.shownChat))
-                    .font(.footnote.weight(.semibold))
-                    .lineLimit(dynamicTypeSize.isAccessibilitySize ? 2 : 1)
-            }
-            .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
-            .padding(.horizontal, 4)
+    private let iconSize: CGFloat
+    private let iconCornerRadius: CGFloat
+    private let fetchesMissingIcon: Bool
+    private let imageView = UIImageView()
+    private let textLabel = UILabel()
+    private var isDarkMark = false
+    private var fetchTask: Task<Void, Never>?
+    private var fetchedTarget: (tabID: UUID, address: URL)?
+
+    // MARK: - Initializers
+
+    init(size: CGFloat, cornerRadius: CGFloat, fetchesMissingIcon: Bool = false) {
+        self.iconSize = size
+        self.iconCornerRadius = cornerRadius
+        self.fetchesMissingIcon = fetchesMissingIcon
+        super.init(frame: .zero)
+        isUserInteractionEnabled = false
+        imageView.layer.cornerCurve = .continuous
+        textLabel.textAlignment = .center
+        textLabel.layer.cornerCurve = .continuous
+        addSubview(imageView)
+        addSubview(textLabel)
+        registerForTraitChanges([UITraitUserInterfaceStyle.self]) { (view: Self, _) in
+            view.updateImageBackground()
         }
+    }
+
+    @available(*, unavailable)
+    required init?(coder: NSCoder) { fatalError("init(coder:) has not been implemented") }
+
+    deinit { fetchTask?.cancel() }
+
+    // MARK: - Actions
+
+    func configure(tab: TabStateModel, favicons: FaviconAssets) {
+        if let icon = favicons.icon(of: tab.id),
+            let image = OrbitFaviconCache.shared.image(for: icon, targetPoints: iconSize)
+        {
+            cancelPendingFetch()
+            showImage(image, isDarkMark: OrbitFaviconCache.shared.isDarkMark(icon))
+        } else if let emoji = tab.emojiIcon {
+            cancelPendingFetch()
+            showText(
+                emoji, font: .systemFont(ofSize: iconSize * 0.78), textColor: .label, backgroundColor: .clear,
+                cornerRadius: 0)
+        } else if tab.isStartPage {
+            cancelPendingFetch()
+            showSymbol(tab.symbol, pointSize: iconSize * 0.84, weight: .regular)
+        } else if tab.nativeView == nil, !tab.symbol.isEmpty, !Self.defaultSymbols.contains(tab.symbol),
+            !tab.symbol.hasPrefix(TabIconMode.emojiPrefix)
+        {
+            cancelPendingFetch()
+            showSymbol(tab.symbol, pointSize: iconSize * 0.68, weight: .medium)
+        } else if tab.nativeView == nil, let host = tab.address?.host(),
+            let name = host.split(separator: ".").first(where: { $0 != "www" })
+        {
+            let letter = String(name.first ?? "•").localizedUppercase
+            showText(
+                letter, font: Self.roundedFont(size: iconSize * 0.55), textColor: .white,
+                backgroundColor: .systemGray, cornerRadius: iconSize * 0.225)
+            if fetchesMissingIcon, let address = tab.address {
+                scheduleFetch(for: tab.id, address: address, favicons: favicons)
+            } else {
+                cancelPendingFetch()
+            }
+        } else {
+            cancelPendingFetch()
+            showSymbol(Self.fallbackSymbol(for: tab.nativeView), pointSize: iconSize * 0.68, weight: .medium)
+        }
+    }
+
+    func cancelPendingFetch() {
+        fetchTask?.cancel()
+        fetchTask = nil
+        fetchedTarget = nil
+    }
+
+    override func layoutSubviews() {
+        super.layoutSubviews()
+        let frame = CGRect(
+            x: (bounds.width - iconSize) / 2, y: (bounds.height - iconSize) / 2, width: iconSize, height: iconSize)
+        imageView.frame = frame
+        textLabel.frame = frame
+    }
+
+    private func showImage(_ image: UIImage, isDarkMark: Bool) {
+        textLabel.isHidden = true
+        imageView.isHidden = false
+        if imageView.image !== image { imageView.image = image }
+        imageView.contentMode = .scaleAspectFit
+        imageView.tintColor = nil
+        imageView.layer.cornerRadius = iconCornerRadius
+        imageView.clipsToBounds = true
+        self.isDarkMark = isDarkMark
+        updateImageBackground()
+    }
+
+    private func showSymbol(_ name: String, pointSize: CGFloat, weight: UIImage.SymbolWeight) {
+        textLabel.isHidden = true
+        imageView.isHidden = false
+        let configuration = UIImage.SymbolConfiguration(pointSize: pointSize, weight: weight)
+        imageView.image = UIImage(systemName: name, withConfiguration: configuration)
+        imageView.contentMode = .center
+        imageView.tintColor = .secondaryLabel
+        imageView.layer.cornerRadius = 0
+        imageView.clipsToBounds = false
+        isDarkMark = false
+        imageView.backgroundColor = .clear
+    }
+
+    private func showText(
+        _ text: String, font: UIFont, textColor: UIColor, backgroundColor: UIColor, cornerRadius: CGFloat
+    ) {
+        imageView.isHidden = true
+        isDarkMark = false
+        imageView.backgroundColor = .clear
+        textLabel.isHidden = false
+        if textLabel.text != text { textLabel.text = text }
+        textLabel.font = font
+        textLabel.textColor = textColor
+        textLabel.backgroundColor = backgroundColor
+        textLabel.layer.cornerRadius = cornerRadius
+        textLabel.clipsToBounds = cornerRadius > 0
+    }
+
+    private func updateImageBackground() {
+        imageView.backgroundColor = isDarkMark && traitCollection.userInterfaceStyle == .dark ? .white : .clear
+    }
+
+    private func scheduleFetch(for tabID: UUID, address: URL, favicons: FaviconAssets) {
+        guard fetchedTarget?.tabID != tabID || fetchedTarget?.address != address else { return }
+        cancelPendingFetch()
+        fetchedTarget = (tabID, address)
+        fetchTask = Task { [weak favicons] in
+            // A page that opens brings its own icon.
+            guard (try? await Task.sleep(for: .seconds(1))) != nil else { return }
+            await favicons?.fetchIcon(of: tabID, at: address)
+        }
+    }
+
+    private static func fallbackSymbol(for nativeView: NativeView?) -> String {
+        switch nativeView {
+        case .ask?: "sparkles"
+        case .settings?: "gearshape"
+        case .gettingStarted?: "compass.drawing"
+        default: "globe"
+        }
+    }
+
+    private static func roundedFont(size: CGFloat) -> UIFont {
+        let base = UIFont.systemFont(ofSize: size, weight: .medium)
+        guard let descriptor = base.fontDescriptor.withDesign(.rounded) else { return base }
+        return UIFont(descriptor: descriptor, size: size)
     }
 }

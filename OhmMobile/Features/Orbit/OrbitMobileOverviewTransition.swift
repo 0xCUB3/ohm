@@ -98,11 +98,12 @@ final class OrbitMobileOverviewTransition {
         let left = interrupt()
         let isHeld = phase == .interactive
         let tab = model.browser.shownTab
+        let wasRevealed = isHeld && tab?.id == hiddenTabID
         phase = .opening
         hiddenTabID = tab?.id
         if model.presentation.surface != .overview { model.send(.showOverview) }
         if let page = model.selectedPage { model.tabPictures.capture(page) }
-        tab.map { grid?.reveal($0.id) }
+        if !wasRevealed { tab.map { grid?.reveal($0.id) } }
         showBars(ofPage: false)
         let place = pageFrame()
         let start = left ?? place.flatMap { place in frame?.offsetBy(dx: place.minX, dy: place.minY) } ?? place
@@ -113,10 +114,13 @@ final class OrbitMobileOverviewTransition {
         let card = start.flatMap { fly(picture, from: $0, isCard: false, cornerRadius: radius ?? pageCornerRadius) }
         card?.closeButton.isHidden = tab?.placement.isDurable != false
         card?.closeButton.alpha = 0
-        if !isHeld { placeGrid(isBack: true, alpha: 1) }
-        focus?.settle(isSharp: true)
+        if !isHeld {
+            placeGrid(isBack: true, alpha: 1)
+            if left == nil { focus?.hold(at: 0) }
+        }
         move(.open, velocity: velocity) { [self] in
             placeGrid(isBack: false, alpha: 1)
+            focus?.hold(at: 1)
             if let target {
                 card?.closeButton.alpha = 1
                 card?.land(in: target, isCard: true)
@@ -149,9 +153,9 @@ final class OrbitMobileOverviewTransition {
         let card = (start ?? place).flatMap { fly(picture, from: $0, isCard: true) }
         card?.closeButton.isHidden = !isClosable
         card?.alpha = start == nil ? 0 : 1
-        focus?.settle(isSharp: false)
         move(.closed) { [self] in
             placeGrid(isBack: true, alpha: 0)
+            focus?.hold(at: 0)
             card?.closeButton.alpha = 0
             card?.alpha = 1
             if let place { card?.land(in: place, isCard: false, cornerRadius: pageCornerRadius) }
@@ -246,13 +250,22 @@ final class OrbitMobileOverviewTransition {
     }
 
     private func cardFrame(of tabID: UUID) -> CGRect? {
-        guard !reducesMotion, let hostView, let grid, let face = grid.face(of: tabID), let cell = face.superview else {
-            return nil
-        }
-        let transform = grid.collectionView.transform
-        grid.collectionView.transform = .identity
-        defer { grid.collectionView.transform = transform }
-        return cell.convert(face.frame, to: hostView)
+        guard !reducesMotion, let hostView, let grid,
+            let path = grid.dataSource.indexPath(for: .tab(tabID)),
+            let attributes = grid.collectionView.layoutAttributesForItem(at: path),
+            let container = grid.collectionView.superview
+        else { return nil }
+        let collectionView = grid.collectionView
+        let labelHeight = OrbitMobileOverviewCell.labelHeight(for: collectionView.traitCollection)
+        let faceHeight = max(0, attributes.frame.height - labelHeight)
+        let originInContainer = CGPoint(
+            x: collectionView.center.x - collectionView.bounds.width * collectionView.layer.anchorPoint.x
+                + attributes.frame.minX - collectionView.bounds.minX,
+            y: collectionView.center.y - collectionView.bounds.height * collectionView.layer.anchorPoint.y
+                + attributes.frame.minY - collectionView.bounds.minY)
+        let frameInContainer = CGRect(
+            origin: originInContainer, size: CGSize(width: attributes.frame.width, height: faceHeight))
+        return container.convert(frameInContainer, to: hostView)
     }
 
     // MARK: - Actions - Pictures
@@ -262,6 +275,7 @@ final class OrbitMobileOverviewTransition {
             return Picture(view: UIImageView(image: image), size: image.size, band: model.tabPictures.band(of: tabID))
         }
         if tabID == model.browser.shownTab?.id, let page = pagePicture() { return page }
+        if grid?.face(of: tabID) == nil { grid?.collectionView.layoutIfNeeded() }
         guard let shown = grid?.face(of: tabID)?.picture, let copy = shown.snapshotView(afterScreenUpdates: false)
         else { return nil }
         return Picture(view: copy, size: shown.bounds.size)

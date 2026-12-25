@@ -1,50 +1,47 @@
 import UIKit
 
-/// The glass over the tab overview that takes it out of focus while the page
-/// is in front. One animator has the blur, which a finger holds anywhere along
-/// its way, and the page then takes the rest of it.
+/// Hardware-composited ground veil over the tab overview that dims it while the
+/// page is in front, avoiding a full-screen per-frame blur pass.
 final class OrbitMobileOverviewFocus: UIVisualEffectView {
     // MARK: - Static Variables
 
-    private static let blur = UIBlurEffect(style: .systemThinMaterial)
+    private static let maxDimOpacity: CGFloat = 0.55
 
     // MARK: - Variables
 
-    private var animator: UIViewPropertyAnimator?
+    private let scrim = UIView()
+
+    // MARK: - Initializers
+
+    override init(effect: UIVisualEffect?) {
+        super.init(effect: nil)
+        scrim.frame = contentView.bounds
+        scrim.autoresizingMask = [.flexibleWidth, .flexibleHeight]
+        scrim.backgroundColor = OrbitMobileTokens.canvas
+        scrim.alpha = 0
+        scrim.isUserInteractionEnabled = false
+        contentView.addSubview(scrim)
+    }
+
+    @available(*, unavailable)
+    required init?(coder: NSCoder) { fatalError("init(coder:) has not been implemented") }
 
     // MARK: - Actions
 
-    /// Holds the overview as sharp as `clarity`, from 0 to 1.
+    /// Holds the overview as clear as `clarity`, from 0 (dimmed) to 1 (clear).
     func hold(at clarity: CGFloat) {
-        if animator == nil {
-            effect = Self.blur
-            let animator = UIViewPropertyAnimator(duration: 0.3, curve: .easeOut) { self.effect = nil }
-            animator.pausesOnCompletion = true
-            self.animator = animator
-        }
-        animator?.fractionComplete = clarity
-    }
-
-    /// Goes all the way in or out of focus from where it is.
-    func settle(isSharp: Bool) {
-        if animator == nil { hold(at: isSharp ? 0 : 1) }
-        animator?.isReversed = !isSharp
-        animator?.continueAnimation(withTimingParameters: nil, durationFactor: 1)
+        let clamped = min(1, max(0, clarity))
+        scrim.alpha = Self.maxDimOpacity * (1 - clamped)
     }
 
     /// Leaves nothing over the overview.
     func clear() {
-        guard let animator else { return }
-        animator.stopAnimation(true)
-        self.animator = nil
-        // An animator stopped on its way leaves the blur as it was drawn then, though the effect is long nil.
-        effect = Self.blur
-        effect = nil
+        scrim.layer.removeAllAnimations()
+        scrim.alpha = 0
     }
 
     override func willMove(toWindow window: UIWindow?) {
         super.willMove(toWindow: window)
-        // An animator can't go while it is paused.
         if window == nil { clear() }
     }
 }

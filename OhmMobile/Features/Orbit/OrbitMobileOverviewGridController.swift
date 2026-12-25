@@ -34,7 +34,15 @@ final class OrbitMobileOverviewGridController: UIViewController {
     var isDragging = false { didSet { if !isDragging { setNeedsUpdateProperties() } } }
     private(set) lazy var collectionView = UICollectionView(frame: .zero, collectionViewLayout: makeLayout())
     private(set) lazy var dataSource = makeDataSource()
-    private(set) var openTabs: [TabStateModel] = []
+    private(set) var openTabs: [TabStateModel] = [] {
+        didSet {
+            var byID: [UUID: TabStateModel] = [:]
+            byID.reserveCapacity(openTabs.count)
+            for tab in openTabs where byID[tab.id] == nil { byID[tab.id] = tab }
+            openTabsByID = byID
+        }
+    }
+    private var openTabsByID: [UUID: TabStateModel] = [:]
     private var savedEntries: [UUID: OrbitMobileTabListRow.Entry] = [:]
     private var devices: [UUID: DeviceTabs] = [:]
     private var listing: Listing?
@@ -138,8 +146,10 @@ final class OrbitMobileOverviewGridController: UIViewController {
             snapshot.appendSections([section])
             snapshot.appendItems(items)
         }
-        openTabs = []
-        guard let space = model.browser.shownSpace, !listing.isLocked else { return snapshot }
+        guard let space = model.browser.shownSpace, !listing.isLocked else {
+            openTabs = []
+            return snapshot
+        }
         guard listing.query.isEmpty else {
             openTabs = model.tabs(matching: listing.query)
             append(openTabs.map { .tab($0.id) }, to: .tabs)
@@ -161,7 +171,7 @@ final class OrbitMobileOverviewGridController: UIViewController {
 
     private func makeDataSource() -> UICollectionViewDiffableDataSource<Section, Item> {
         let card = UICollectionView.CellRegistration<OrbitMobileOverviewCell, UUID> { [unowned self] cell, _, id in
-            guard let tab = openTabs.first(where: { $0.id == id }) else { return }
+            guard let tab = openTabsByID[id] else { return }
             cell.show(tab, in: model) { [weak self] step in self?.moving(id, by: step) }
         }
         let row = UICollectionView.CellRegistration<UICollectionViewCell, Item> { [unowned self] cell, path, item in
@@ -230,7 +240,6 @@ final class OrbitMobileOverviewGridController: UIViewController {
             !collectionView.bounds.inset(by: collectionView.contentInset).contains(frame)
         else { return }
         collectionView.scrollToItem(at: path, at: .centeredVertically, animated: false)
-        collectionView.layoutIfNeeded()
     }
 
     func face(of tabID: UUID) -> OrbitMobileCardFace? {
@@ -241,7 +250,7 @@ final class OrbitMobileOverviewGridController: UIViewController {
     }
     func tab(at path: IndexPath) -> TabStateModel? {
         guard case .tab(let id) = dataSource.itemIdentifier(for: path) else { return nil }
-        return openTabs.first { $0.id == id }
+        return openTabsByID[id]
     }
 
     private func slideIn(forward: Bool) {
