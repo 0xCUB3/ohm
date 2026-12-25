@@ -42,8 +42,11 @@ struct AskChatActionButton: View {
     let action: AskChatAction
     let chat: BrowserAskThread
     let perform: (AskChatAction, BrowserAskThread) -> Void
+    var settleBlocker: String? = nil
 
-    private var blocker: String? { action == .settle ? chat.lifecycleState.settleBlocker : nil }
+    private var blocker: String? {
+        action == .settle ? (settleBlocker ?? chat.lifecycleState.settleBlocker) : nil
+    }
 
     // MARK: - Body
 

@@ -88,7 +88,8 @@ struct OrbitAskTurnView: View, Equatable {
 
             if showsTimeline {
                 OrbitAskWorkTimelineView(
-                    turn: turn, hasReply: hasReply, bodyFontSize: bodyFontSize, actions: stepActions)
+                    turn: turn, hasReply: hasReply, bodyFontSize: bodyFontSize, actions: stepActions,
+                    showsCollapsedDelegatedRows: !isLast)
             }
 
             if !turn.actionReceipts.isEmpty {
@@ -151,13 +152,6 @@ struct OrbitAskTurnView: View, Equatable {
             }
 
             statusAndFootnotes(showsTimeline: showsTimeline)
-
-            // iOS renders this once in OrbitMobileAskConversation's transcript footer.
-            #if os(macOS)
-                if isLast, !turn.state.isRunning {
-                    OrbitAskWaitingForBackgroundRow(thread: thread, ask: ask)
-                }
-            #endif
         }
         .frame(maxWidth: .infinity, alignment: .leading)
         .environment(
@@ -432,89 +426,6 @@ private struct OrbitAskSystemWakeRow: View, Equatable {
         .frame(maxWidth: .infinity)
         .accessibilityElement(children: .combine)
         .accessibilityLabel(Text(verbatim: "\(label), \(timestamp)"))
-    }
-}
-
-// MARK: - Waiting For Background Row
-
-/// Calm footer indicator shown below the last turn while delegated or background work keeps the thread alive.
-struct OrbitAskWaitingForBackgroundRow: View {
-    // MARK: - Variables
-
-    let thread: BrowserAskThread
-    let ask: AskSessionStore
-
-    private var pendingTitles: [String] {
-        var titles: [String] = []
-        for task in ask.pendingBackgroundTasksByThread[thread.id] ?? [] {
-            let trimmed = task.title.trimmingCharacters(in: .whitespacesAndNewlines)
-            if !trimmed.isEmpty, !titles.contains(trimmed) { titles.append(trimmed) }
-        }
-        for record in ask.orchestration.tasks.values
-        where record.parentThreadID == thread.id && !record.didNotifyTerminal && !record.wasCancelled {
-            let trimmed = record.title.trimmingCharacters(in: .whitespacesAndNewlines)
-            if !trimmed.isEmpty, !titles.contains(trimmed) { titles.append(trimmed) }
-        }
-        return titles
-    }
-
-    private var label: String {
-        let titles = pendingTitles
-        guard let first = titles.first else {
-            return String(localized: "Waiting for background work…")
-        }
-        let extra = titles.count - 1
-        return extra > 0
-            ? String(localized: "Waiting for \(first) +\(extra)")
-            : String(localized: "Waiting for \(first)")
-    }
-
-    // MARK: - Actions
-
-    private func cancelPendingWork() {
-        let threadID = thread.id
-        ask.disposePendingWakes(in: threadID)
-        let active = ask.orchestration.tasks.values.filter {
-            $0.parentThreadID == threadID && !$0.didNotifyTerminal && !$0.wasCancelled
-        }
-        for record in active {
-            ask.orchestration.tasks[record.taskID]?.wasCancelled = true
-            let waiters = ask.orchestration.tasks[record.taskID]?.waiters ?? []
-            ask.orchestration.tasks[record.taskID]?.waiters.removeAll()
-            for waiter in waiters { waiter.resume() }
-            if ask.thread(record.childThreadID)?.isRunning == true {
-                ask.stop(record.childThreadID)
-            }
-        }
-        ask.pendingBackgroundTasksByThread[threadID] = nil
-        ask.backgroundWorkRevision &+= 1
-    }
-
-    // MARK: - Body
-
-    var body: some View {
-        if !thread.isRunning, ask.delegatedWorkState(for: thread.id) == .waitingForBackground {
-            HStack(spacing: 8) {
-                HStack(spacing: 6) {
-                    Image(systemName: "clock")
-                        .font(.orbitAsk(11.5, iOS: .caption))
-                    Text(verbatim: label)
-                        .font(.orbitAsk(12, iOS: .caption))
-                        .lineLimit(1)
-                        .truncationMode(.tail)
-                }
-                .foregroundStyle(.secondary)
-                .accessibilityElement(children: .combine)
-                Spacer(minLength: 8)
-                Button(action: cancelPendingWork) {
-                    Label("Cancel", systemImage: "xmark.circle")
-                }
-                .buttonStyle(.bordered)
-                .controlSize(.small)
-            }
-            .padding(.vertical, 2)
-            .frame(maxWidth: .infinity, alignment: .leading)
-        }
     }
 }
 

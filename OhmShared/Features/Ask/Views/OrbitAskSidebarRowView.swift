@@ -65,6 +65,11 @@ struct OrbitAskSidebarRowSnapshot: Identifiable, Hashable, Sendable {
     let isPinned: Bool
     let status: BrowserAskLifecycleState
     let relativeTime: String
+    let waitingSince: Date?
+    let workingSince: Date?
+    let activeSubagentCount: Int
+    let totalSubagentCount: Int
+    let hasChildPendingApproval: Bool
     let isSettled: Bool
 
     // MARK: - Initializers
@@ -84,6 +89,8 @@ struct OrbitAskSidebarRowSnapshot: Identifiable, Hashable, Sendable {
         let title = thread.title.trimmingCharacters(in: .whitespacesAndNewlines)
         let providerID = thread.providerID ?? thread.turns.last?.providerID
         let providerSymbol = ask.provider(providerID, for: thread.hostDeviceID)?.symbol ?? "cpu"
+        let subagents = ask.subagentSummary(for: thread.id)
+        let status = ask.effectiveLifecycleState(of: thread)
         var agents: [Agent] = []
         for id in thread.turns.compactMap(\.providerID) + [providerID].compactMap({ $0 }) {
             // Two that look the same, as two Claude accounts do, are one icon.
@@ -107,9 +114,14 @@ struct OrbitAskSidebarRowSnapshot: Identifiable, Hashable, Sendable {
             folder: folder.map(ask.entry),
             summary: group == nil ? nil : thread.shortLiveSummary,
             isPinned: thread.isPinned,
-            status: thread.lifecycleState,
+            status: status,
             relativeTime: thread.shortRelativeTime(relativeTo: now),
-            isSettled: thread.isSettled
+            waitingSince: subagents.waitingSince,
+            workingSince: thread.runningTurn?.startedAt,
+            activeSubagentCount: subagents.activeCount,
+            totalSubagentCount: subagents.totalCount,
+            hasChildPendingApproval: subagents.hasChildPendingApproval,
+            isSettled: status == .settled
         )
     }
 }
@@ -174,6 +186,7 @@ struct OrbitAskRowTime: View {
         HStack(spacing: 4) {
             if snapshot.status == .unreadDone {
                 if !isSelected { Circle().fill(Color.accentColor).frame(width: 7, height: 7) }
+                Text(verbatim: snapshot.relativeTime).monospacedDigit()
             } else {
                 OrbitAskStatusMark(state: snapshot.status)
                 if snapshot.status.surfacesInShellStatus {
@@ -181,8 +194,23 @@ struct OrbitAskRowTime: View {
                         .foregroundStyle(
                             isSelected ? AnyShapeStyle(.primary) : AnyShapeStyle(snapshot.status.tone.color))
                 }
+                if snapshot.status == .waiting, let since = snapshot.waitingSince {
+                    TimelineView(.periodic(from: .now, by: 15)) { context in
+                        Text(verbatim: BrowserAskThread.shortElapsed(since: since, relativeTo: context.date))
+                            .foregroundStyle(
+                                isSelected ? AnyShapeStyle(.primary) : AnyShapeStyle(snapshot.status.tone.color)
+                            )
+                            .monospacedDigit()
+                    }
+                } else if snapshot.status == .working, let since = snapshot.workingSince {
+                    TimelineView(.periodic(from: .now, by: 15)) { context in
+                        Text(verbatim: BrowserAskThread.shortElapsed(since: since, relativeTo: context.date))
+                            .monospacedDigit()
+                    }
+                } else {
+                    Text(verbatim: snapshot.relativeTime).monospacedDigit()
+                }
             }
-            Text(verbatim: snapshot.relativeTime).monospacedDigit()
         }
         .lineLimit(1)
         .fixedSize()
@@ -199,6 +227,19 @@ struct OrbitAskRowDetails: View {
     private var host: (name: String, symbol: String)? {
         guard showHost, let name = snapshot.hostName, let symbol = snapshot.hostSymbol else { return nil }
         return (name, symbol)
+    }
+
+    private var subagentBadgeText: String? {
+        let active = snapshot.activeSubagentCount
+        let total = snapshot.totalSubagentCount
+        guard total > 0, active > 0 || snapshot.hasChildPendingApproval || snapshot.status == .waiting else {
+            return nil
+        }
+        if active > 0 && active < total {
+            return String(localized: "\(active) of \(total) running")
+        }
+        let count = active > 0 ? active : total
+        return count == 1 ? String(localized: "1 subagent") : String(localized: "\(count) subagents")
     }
 
     // MARK: - Body
@@ -224,8 +265,25 @@ struct OrbitAskRowDetails: View {
                 Text(verbatim: context).lineLimit(1).truncationMode(.middle)
             } else if let summary = snapshot.summary {
                 Text(verbatim: summary).lineLimit(1)
-            } else if host == nil, snapshot.spaceName == nil {
+            } else if host == nil, snapshot.spaceName == nil, subagentBadgeText == nil {
                 Text("No page").foregroundStyle(.tertiary)
+            }
+            if let badge = subagentBadgeText {
+                HStack(spacing: 3) {
+                    Image(systemName: "arrow.triangle.branch").imageScale(.small)
+                    Text(verbatim: badge).monospacedDigit()
+                }
+                .font(.caption2.weight(.medium))
+                .foregroundStyle(
+                    snapshot.hasChildPendingApproval
+                        ? BrowserAskLifecycleState.Tone.warning.color
+                        : Color.secondary
+                )
+                .padding(.horizontal, 5)
+                .padding(.vertical, 1)
+                .background(.fill.tertiary, in: Capsule())
+                .lineLimit(1)
+                .fixedSize()
             }
             Spacer(minLength: 6)
             #if os(macOS)

@@ -887,7 +887,9 @@ private struct OrbitAskTabContent: View, Equatable {
     private func threadActions(for thread: BrowserAskThread?) -> some View {
         Group {
             if let thread {
-                AskChatActionButton(action: .settle, chat: thread, perform: perform)
+                AskChatActionButton(
+                    action: .settle, chat: thread, perform: perform,
+                    settleBlocker: ask.effectiveLifecycleState(of: thread).settleBlocker)
                 AskChatActionButton(action: .pin, chat: thread, perform: perform)
                 if thread.boundTabID != nil && (thread.isRunning || thread.leaseHeldByUser) {
                     Button(
@@ -1049,6 +1051,7 @@ private struct OrbitAskTabContent: View, Equatable {
                     OrbitAskInlineRemoteDeckSlot(thread: thread, ask: ask)
                 }
                 OrbitAskHandoffRow.pendingTransition(for: thread, ask: ask)
+                OrbitAskWaitingForBackgroundRow(thread: thread, ask: ask, onOpenChat: selectThread)
             }
             .frame(width: max(0, contentWidth - 2 * OrbitTokens.inset), alignment: .leading)
             .padding(.horizontal, OrbitTokens.inset).padding(.vertical, isDrawer ? OrbitTokens.inset : 22)

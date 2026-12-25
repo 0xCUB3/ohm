@@ -219,19 +219,30 @@ private struct OrbitAgentBeadRow: View {
                                 .lineLimit(1)
                                 .truncationMode(.tail)
                             HStack(spacing: 4) {
-                                if thread.lifecycleState != .unreadDone {
-                                    OrbitAskStatusMark(state: thread.lifecycleState)
+                                let state = ask.effectiveLifecycleState(of: thread)
+                                if state != .unreadDone {
+                                    OrbitAskStatusMark(state: state)
                                 }
-                                Text(verbatim: detail(for: thread))
+                                Text(verbatim: detail(for: thread, state: state))
                                     .lineLimit(1)
                                     .truncationMode(.tail)
                                 Spacer(minLength: 2)
-                                if thread.lifecycleState == .working, let turn = thread.runningTurn {
+                                if state == .working, let turn = thread.runningTurn {
                                     TimelineView(.periodic(from: .now, by: 1)) { context in
                                         Text(verbatim: elapsed(for: turn, now: context.date))
                                             .monospacedDigit()
                                             .foregroundStyle(.tertiary)
                                             .layoutPriority(1)
+                                    }
+                                } else if state == .waiting, let since = ask.waitingSince(for: thread.id) {
+                                    TimelineView(.periodic(from: .now, by: 15)) { context in
+                                        Text(
+                                            verbatim: BrowserAskThread.shortElapsed(
+                                                since: since, relativeTo: context.date)
+                                        )
+                                        .monospacedDigit()
+                                        .foregroundStyle(.tertiary)
+                                        .layoutPriority(1)
                                     }
                                 }
                                 if let host {
@@ -253,7 +264,7 @@ private struct OrbitAgentBeadRow: View {
                 .buttonStyle(SidebarActionStyle())
                 .help("Open Chat")
 
-                if thread.canSettle {
+                if ask.canSettle(thread) {
                     PopoverRowButton(title: "Settle", symbol: "checkmark.circle.fill") {
                         ask.settleThread(thread.id)
                         onCloseIfEmpty()
@@ -262,6 +273,11 @@ private struct OrbitAgentBeadRow: View {
                 } else if thread.isRunning, thread.pendingApproval == nil {
                     PopoverRowButton(title: "Stop", symbol: "stop.circle.fill") { ask.stop(thread.id) }
                         .buttonStyle(.plain)
+                } else if ask.isWaitingForBackgroundWork(for: thread.id) {
+                    PopoverRowButton(title: "Cancel", symbol: "stop.circle.fill") {
+                        ask.cancelAllPendingWork(in: thread.id)
+                    }
+                    .buttonStyle(.plain)
                 }
             }
 
@@ -285,13 +301,15 @@ private struct OrbitAgentBeadRow: View {
                     controller.onOpenInDrawer?(thread.id)
                 }
                 Divider()
-                if thread.canSettle {
+                if ask.canSettle(thread) {
                     Button("Settle", systemImage: "checkmark.circle") {
                         ask.settleThread(thread.id)
                         onCloseIfEmpty()
                     }
                 } else if thread.isRunning {
                     Button("Stop", systemImage: "stop.circle") { ask.stop(thread.id) }
+                } else if ask.isWaitingForBackgroundWork(for: thread.id) {
+                    Button("Cancel", systemImage: "stop.circle") { ask.cancelAllPendingWork(in: thread.id) }
                 }
             }
             .labelStyle(.titleAndIcon)
@@ -299,12 +317,22 @@ private struct OrbitAgentBeadRow: View {
     }
 
     /// What the chat is doing, or what it last said.
-    private func detail(for thread: BrowserAskThread) -> String {
-        guard thread.lifecycleState == .unreadDone else {
-            return thread.pendingApproval == nil ? thread.shortLiveSummary : thread.lifecycleState.title
+    private func detail(for thread: BrowserAskThread, state: BrowserAskLifecycleState) -> String {
+        if state == .waiting {
+            let subagents = ask.subagentSummary(for: thread.id)
+            if subagents.activeCount > 0 {
+                return subagents.activeCount == 1
+                    ? String(localized: "Waiting for 1 subagent")
+                    : String(localized: "Waiting for \(subagents.activeCount) subagents")
+            }
+            return String(localized: "Waiting")
+        }
+        guard state == .unreadDone else {
+            return (thread.pendingApproval == nil && !ask.hasChildPendingApproval(for: thread.id))
+                ? thread.shortLiveSummary : state.title
         }
         let reply = thread.turns.last?.plainReply ?? ""
-        return reply.isEmpty ? thread.lifecycleState.title : reply
+        return reply.isEmpty ? state.title : reply
     }
 
     private func elapsed(for turn: BrowserAskTurn, now: Date) -> String {

@@ -180,8 +180,10 @@ extension AskSessionStore {
         orchestration.tasks[taskID] = DelegatedTaskRecord(
             taskID: taskID, parentThreadID: parent.id, parentTurnID: parentTurnID, childThreadID: child.id,
             title: title, providerID: sel.providerID, modelID: sel.modelID, macName: macName,
-            worktreePath: worktree?.path, parentGeneration: currentCancellationGeneration(for: parent.id))
+            worktreePath: worktree?.path, parentGeneration: currentCancellationGeneration(for: parent.id),
+            startedAt: Date())
         orchestration.taskIDByChildThread[child.id] = taskID
+        backgroundWorkRevision &+= 1
         applyDelegatedSummary(
             .init(
                 taskID: taskID, childThreadID: child.id, providerID: sel.providerID, title: title,
@@ -248,6 +250,7 @@ extension AskSessionStore {
                 notifyParentOfDelegatedChange(childThreadID: currentID, forceTerminalStatus: "cancelled")
             }
         }
+        backgroundWorkRevision &+= 1
         return .init(
             taskId: taskID.uuidString, childThreadId: record.childThreadID.uuidString,
             cancelledCount: max(cancelledCount, 1), status: "cancelled")
@@ -335,18 +338,6 @@ extension AskSessionStore {
                 summary: "Moved workspace to worktree \(created.branch).", taskIDs: [threadID.uuidString]),
             prompt: wakePrompt, in: threadID, mode: .immediate)
         return created
-    }
-
-    func unregisterBackgroundTask(id taskID: String, in threadID: UUID) {
-        guard var tasks = pendingBackgroundTasksByThread[threadID] else { return }
-        let before = tasks.count
-        tasks.removeAll { $0.id == taskID }
-        pendingBackgroundTasksByThread[threadID] = tasks.isEmpty ? nil : tasks
-        orchestration.nonAwaitedTaskIDsByThread[threadID]?.remove(taskID)
-        if orchestration.nonAwaitedTaskIDsByThread[threadID]?.isEmpty == true {
-            orchestration.nonAwaitedTaskIDsByThread.removeValue(forKey: threadID)
-        }
-        if tasks.count != before { backgroundWorkRevision &+= 1 }
     }
 
     private static func canonicalWorkspacePath(_ path: String) -> String {
@@ -457,7 +448,7 @@ extension AskSessionStore {
                 .init(
                     id: thread.id.uuidString, title: thread.title, mac: hostNames[thread.hostDeviceID],
                     folder: thread.workspacePath, provider: thread.providerID, model: thread.modelID,
-                    status: thread.lifecycleState.id, parentThreadId: thread.parentThreadID?.uuidString,
+                    status: effectiveLifecycleState(of: thread).id, parentThreadId: thread.parentThreadID?.uuidString,
                     updatedAt: formatter.string(from: thread.updatedAt)))
             if matched.count == request.limit { break }
         }
@@ -474,7 +465,7 @@ extension AskSessionStore {
         }
         return .init(
             id: target.id.uuidString, title: target.title, mac: hostName, folder: target.workspacePath,
-            provider: target.providerID, model: target.modelID, status: target.lifecycleState.id,
+            provider: target.providerID, model: target.modelID, status: effectiveLifecycleState(of: target).id,
             parentThreadId: target.parentThreadID?.uuidString, turns: turns)
     }
 

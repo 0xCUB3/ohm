@@ -755,6 +755,9 @@ struct BrowserAskLifecycleState: Hashable, Sendable {
     static let working = Self(
         id: "working", title: String(localized: "Working"), pluralSuffix: String(localized: "working"),
         tone: .working, shellRank: 1, settleBlocker: String(localized: "Stop it before settling"))
+    static let waiting = Self(
+        id: "waiting", title: String(localized: "Waiting"), pluralSuffix: String(localized: "waiting"),
+        tone: .working, shellRank: 1, settleBlocker: String(localized: "Stop it before settling"))
     static let unreachable = Self(
         id: "unreachable", title: String(localized: "Offline"), symbol: "wifi.slash",
         settleBlocker: String(localized: "Connect to its Mac before settling"))
@@ -776,7 +779,7 @@ struct BrowserAskLifecycleState: Hashable, Sendable {
     var shellRank: Int?
     var settleBlocker: String?
 
-    var showsSpinner: Bool { self == .working }
+    var showsSpinner: Bool { self == .working || self == .waiting }
     var surfacesInShellStatus: Bool { shellRank != nil }
     var shellStatusRank: Int { shellRank ?? 99 }
     func summaryLabel(count: Int) -> String { count <= 1 ? title : "\(count) \(pluralSuffix)" }
@@ -912,6 +915,10 @@ struct BrowserAskThread: Identifiable, Hashable, Sendable, Codable {
     var coldSummary: ColdSummary? = nil
     /// Nonsecret indicator that an ephemeral secret prompt is awaiting local input on the host.
     var hasPendingSecretPrompt = false
+    /// Transient waiting/subagent metadata mirrored from a paired Mac host; never encoded.
+    var remoteIsWaitingForBackgroundWork = false
+    var remoteWaitingSince: Date? = nil
+    var remoteHasChildPendingApproval = false
 
     var activeColdSummary: ColdSummary? {
         guard let summary = coldSummary else { return nil }
@@ -926,7 +933,7 @@ struct BrowserAskThread: Identifiable, Hashable, Sendable, Codable {
     var runningTurn: BrowserAskTurn? { isCold ? nil : turns.last.flatMap { $0.state.isRunning ? $0 : nil } }
     var workspaceName: String? { workspacePath.map { URL(fileURLWithPath: $0).lastPathComponent } }
     var pendingApproval: BrowserAskApproval? { isCold ? nil : turns.last?.approval }
-    var isWorkingForShelf: Bool { [.working, .unreachable].contains(lifecycleState) }
+    var isWorkingForShelf: Bool { [.working, .waiting, .unreachable].contains(lifecycleState) }
     var isSettled: Bool { lifecycleState == .settled }
     var canSettle: Bool { !isSettled && lifecycleState.settleBlocker == nil }
     var hasCompletedRun: Bool {
@@ -964,8 +971,8 @@ struct BrowserAskThread: Identifiable, Hashable, Sendable, Codable {
         return spaceIDs
     }
 
-    func shortRelativeTime(relativeTo now: Date = Date()) -> String {
-        let elapsed = max(0, Int(now.timeIntervalSince(updatedAt)))
+    static func shortElapsed(since start: Date, relativeTo now: Date = Date()) -> String {
+        let elapsed = max(0, Int(now.timeIntervalSince(start)))
         if elapsed < 60 { return String(localized: "now") }
         let minutes = elapsed / 60
         if minutes < 60 { return "\(minutes)m" }
@@ -976,6 +983,10 @@ struct BrowserAskThread: Identifiable, Hashable, Sendable, Codable {
         let weeks = days / 7
         if weeks < 8 { return "\(weeks)w" }
         return "\(max(1, days / 30))mo"
+    }
+
+    func shortRelativeTime(relativeTo now: Date = Date()) -> String {
+        Self.shortElapsed(since: updatedAt, relativeTo: now)
     }
 
     var transcript: String {

@@ -790,6 +790,13 @@ final class OhmMacDeviceLinkHost: BrowserDeviceLinkHosting {
         let livePending =
             includeLiveSecretPrompts && isShareableThread(thread) && ask()?.pendingSecretPrompts[thread.id] != nil
         summary.hasPendingSecretPrompt = (thread.hasPendingSecretPrompt || livePending) ? true : nil
+        summary.parentThreadID = thread.parentThreadID
+        summary.delegatedRole = thread.delegatedRole
+        if let subagents = ask()?.subagentSummary(for: thread.id) {
+            summary.isWaitingForBackgroundWork = subagents.isWaitingForBackground ? true : nil
+            summary.waitingSince = subagents.waitingSince
+            summary.hasChildPendingApproval = subagents.hasChildPendingApproval ? true : nil
+        }
         return summary
     }
 

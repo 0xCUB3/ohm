@@ -510,6 +510,171 @@ final class AskOrchestrationTests: XCTestCase {
         XCTAssertTrue(sawApproval)
         XCTAssertFalse(autoAllowed)
     }
+
+    func testSubagentsHiddenFromSidebarEvenWhenSearchingWhileLaunchedChatsStayVisible() async throws {
+        let backend = makeBackend()
+        let store = makeStore(local: backend)
+        await store.refreshProviders()
+        let spaceID = UUID()
+
+        let parent = store.startThread(in: spaceID)
+        store.renameThread(parent.id, to: "Parent Task")
+        store.send("Start parent", in: parent.id)
+        await backend.waitForRun(threadID: parent.id)
+        let parentTurnID = try XCTUnwrap(store.thread(parent.id)?.turns.first?.id)
+
+        // Delegated subagent must be hidden in both empty and non-empty sidebar queries.
+        let delegated = try await store.delegateTask(
+            AgentDelegateTaskRequest(
+                task: "Audit unique-needle-subagent", title: "Subagent unique-needle",
+                mode: .async, callerTrustDial: .look),
+            from: parent.id, turn: parentTurnID)
+        let childID = try XCTUnwrap(UUID(uuidString: delegated.childThreadId))
+        await backend.waitForRun(threadID: childID)
+
+        // Standalone chat launched via thread_launch (parentThreadID == nil) must stay visible.
+        let launched = try await store.orchestratorThreadLaunch(
+            AgentThreadLaunchRequest(message: "Standalone unique-needle", title: "Standalone unique-needle"),
+            from: parent.id)
+        let launchedID = try XCTUnwrap(UUID(uuidString: launched.threadId))
+        await backend.waitForRun(threadID: launchedID)
+        XCTAssertNil(store.thread(launchedID)?.parentThreadID)
+
+        let all = store.triageBuckets(in: spaceID, workingShelfEnabled: true)
+        let allIDs = Set(all.ids.flatMap(\.self))
+        XCTAssertTrue(allIDs.contains(parent.id))
+        XCTAssertTrue(allIDs.contains(launchedID))
+        XCTAssertFalse(allIDs.contains(childID))
+
+        let searched = store.triageBuckets(in: spaceID, workingShelfEnabled: true, query: "unique-needle")
+        let searchedIDs = Set(searched.ids.flatMap(\.self))
+        XCTAssertTrue(searchedIDs.contains(launchedID))
+        XCTAssertFalse(searchedIDs.contains(childID))
+
+        // Child remains inspectable directly via visibleThread / chats(in:) excludes it.
+        XCTAssertNotNil(store.visibleThread(childID))
+        XCTAssertFalse(store.chats(in: spaceID).contains { $0.id == childID })
+        XCTAssertTrue(store.chats(in: spaceID).contains { $0.id == launchedID })
+    }
+
+    func testWaitingStateShelfPlacementSettleBlockerAndCleanup() async throws {
+        let backend = makeBackend()
+        let store = makeStore(local: backend)
+        await store.refreshProviders()
+        let spaceID = UUID()
+
+        let parent = store.startThread(in: spaceID)
+        store.send("Start parent", in: parent.id)
+        await backend.waitForRun(threadID: parent.id)
+        let parentTurnID = try XCTUnwrap(store.thread(parent.id)?.turns.first?.id)
+
+        let delegated = try await store.delegateTask(
+            AgentDelegateTaskRequest(task: "Long research", title: "Researcher", mode: .async, callerTrustDial: .look),
+            from: parent.id, turn: parentTurnID)
+        let childID = try XCTUnwrap(UUID(uuidString: delegated.childThreadId))
+        await backend.waitForRun(threadID: childID)
+
+        // While parent itself is streaming, state is .working (not .waiting).
+        XCTAssertEqual(store.effectiveLifecycleState(of: try XCTUnwrap(store.thread(parent.id))), .working)
+        XCTAssertNil(store.waitingSince(for: parent.id))
+
+        // Once parent finishes its own turn while subagent is still running, parent enters .waiting.
+        backend.emit(.completed("Waiting on researcher."), threadID: parent.id)
+        backend.finish(threadID: parent.id)
+        while store.thread(parent.id)?.isRunning == true { await Task.yield() }
+
+        let waitingParent = try XCTUnwrap(store.thread(parent.id))
+        XCTAssertTrue(store.isWaitingForBackgroundWork(for: parent.id))
+        XCTAssertNotNil(store.waitingSince(for: parent.id))
+        XCTAssertEqual(store.effectiveLifecycleState(of: waitingParent), .waiting)
+        XCTAssertEqual(store.delegatedWorkState(for: parent.id), .waitingForBackground)
+        XCTAssertFalse(store.canSettle(waitingParent))
+        XCTAssertFalse(store.settleThread(parent.id))
+
+        let waitingBuckets = store.triageBuckets(in: spaceID, workingShelfEnabled: true)
+        XCTAssertTrue(waitingBuckets.working.contains { $0.id == parent.id })
+        XCTAssertFalse(waitingBuckets.settled.contains { $0.id == parent.id })
+
+        // Shell summary mirrors waiting state and subagent count.
+        let summary = try XCTUnwrap(store.shellSummary(for: parent.id))
+        XCTAssertEqual(summary.lifecycleState, .waiting)
+        XCTAssertTrue(summary.hasPendingBackgroundWork)
+        XCTAssertNotNil(summary.waitingSince)
+        XCTAssertEqual(summary.activeSubagentCount, 1)
+        XCTAssertFalse(summary.canSettle)
+
+        // Cancelling all pending work immediately clears Waiting state and allows settling.
+        store.cancelAllPendingWork(in: parent.id)
+        let clearedParent = try XCTUnwrap(store.thread(parent.id))
+        XCTAssertFalse(store.isWaitingForBackgroundWork(for: parent.id))
+        XCTAssertNil(store.waitingSince(for: parent.id))
+        XCTAssertEqual(store.delegatedWorkState(for: parent.id), .idle)
+        XCTAssertTrue(store.canSettle(clearedParent))
+        XCTAssertTrue(store.settleThread(parent.id))
+        XCTAssertTrue(
+            store.triageBuckets(in: spaceID, workingShelfEnabled: true).settled.contains { $0.id == parent.id })
+    }
+
+    func testWaitingStateSurvivesWithoutOrchestrationRecordAndClearsOnBackgroundTaskCancel() async throws {
+        let backend = makeBackend()
+        let store = makeStore(local: backend)
+        await store.refreshProviders()
+        let spaceID = UUID()
+
+        let parent = store.startThread(in: spaceID)
+        store.send("Parent turn", in: parent.id)
+        await backend.waitForRun(threadID: parent.id)
+        backend.emit(.completed("Idle."), threadID: parent.id)
+        backend.finish(threadID: parent.id)
+        while store.thread(parent.id)?.isRunning == true { await Task.yield() }
+
+        // Background task with earlier start time puts parent into Waiting state with exact timestamp.
+        let started = Date().addingTimeInterval(-180)
+        store.registerBackgroundTask(
+            AskPendingBackgroundTask(id: "job-wait", source: .backgroundTask, title: "Build", startedAt: started),
+            in: parent.id)
+        XCTAssertTrue(store.isWaitingForBackgroundWork(for: parent.id))
+        XCTAssertEqual(store.waitingSince(for: parent.id), started)
+        XCTAssertEqual(store.effectiveLifecycleState(of: try XCTUnwrap(store.thread(parent.id))), .waiting)
+        store.unregisterBackgroundTask(id: "job-wait", in: parent.id)
+        XCTAssertFalse(store.isWaitingForBackgroundWork(for: parent.id))
+        XCTAssertNil(store.waitingSince(for: parent.id))
+
+        // Live child thread with parentThreadID set but NO orchestration.tasks entry still triggers Waiting.
+        var orphanChild = BrowserAskThread(
+            id: UUID(), title: "Restored Child", spaceID: spaceID, awaitsTitle: false)
+        orphanChild.parentThreadID = parent.id
+        orphanChild.turns = [
+            BrowserAskTurn(id: UUID(), prompt: "Work", state: .running, startedAt: started)
+        ]
+        store.threads.insert(orphanChild, at: 0)
+        XCTAssertTrue(store.isWaitingForBackgroundWork(for: parent.id))
+        XCTAssertEqual(store.effectiveLifecycleState(of: try XCTUnwrap(store.thread(parent.id))), .waiting)
+
+        // Child pending approval surfaces on parent summary and lifecycle state.
+        let approval = BrowserAskApproval(id: UUID(), summary: "Run migration", site: "", toolName: "bash")
+        store.setTurn(orphanChild.turns[0].id, in: orphanChild.id) { $0.pendingApprovals = [approval] }
+        let parentAfterApproval = try XCTUnwrap(store.thread(parent.id))
+        XCTAssertTrue(store.hasChildPendingApproval(for: parent.id))
+        XCTAssertEqual(store.effectiveLifecycleState(of: parentAfterApproval), .needsInput)
+        XCTAssertFalse(store.canSettle(parentAfterApproval))
+        XCTAssertEqual(store.shellSummary(for: parent.id)?.hasChildPendingApproval, true)
+        XCTAssertEqual(store.shellSummary(for: parent.id)?.lifecycleState, .needsInput)
+        // Hidden child itself does not appear directly in shell status list.
+        XCTAssertFalse(store.shellStatusSummaries(in: spaceID).contains { $0.id == orphanChild.id })
+        XCTAssertTrue(store.shellStatusSummaries(in: spaceID).contains { $0.id == parent.id })
+
+        // Finishing the child clears both child approval and Waiting state.
+        store.setTurn(orphanChild.turns[0].id, in: orphanChild.id) {
+            $0.pendingApprovals = []
+            $0.state = .done
+            $0.finishedAt = Date()
+        }
+        XCTAssertFalse(store.hasChildPendingApproval(for: parent.id))
+        XCTAssertFalse(store.isWaitingForBackgroundWork(for: parent.id))
+        XCTAssertNil(store.waitingSince(for: parent.id))
+        XCTAssertTrue(store.canSettle(try XCTUnwrap(store.thread(parent.id))))
+    }
 }
 
 @MainActor

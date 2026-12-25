@@ -79,6 +79,10 @@ struct AskShellThreadSummary: Identifiable, Equatable, Sendable {
     let updatedAt: Date
     let lastTurnState: BrowserAskTurnState?
     let hasPendingBackgroundWork: Bool
+    let waitingSince: Date?
+    let hasChildPendingApproval: Bool
+    let activeSubagentCount: Int
+    let totalSubagentCount: Int
     let touchedSpaceIDs: Set<UUID?>
 }
 
@@ -1214,18 +1218,19 @@ final class AskSessionStore {
         let shownFolder = trimmed.isEmpty ? shownFolder.flatMap { own.contains($0) ? $0 : nil } : nil
         var buckets = TriageBuckets()
         for thread in visible {
-            if trimmed.isEmpty, thread.isDelegatedChild { continue }
+            if thread.isDelegatedChild { continue }
+            let state = effectiveLifecycleState(of: thread)
             if trimmed.isEmpty, self.spaceID(of: thread) != spaceID {
-                if thread.hasUnread || [.needsInput, .working].contains(thread.lifecycleState) {
+                if thread.hasUnread || [.needsInput, .working, .waiting].contains(state) {
                     buckets.elsewhere.append(thread)
                 }
             } else if let shownFolder, folderKey(of: thread) != shownFolder {
                 continue
-            } else if thread.isSettled {
+            } else if state == .settled {
                 buckets.settled.append(thread)
             } else if thread.isPinned {
                 buckets.pinned.append(thread)
-            } else if workingShelfEnabled && thread.isWorkingForShelf {
+            } else if workingShelfEnabled && [.working, .waiting, .unreachable].contains(state) {
                 buckets.working.append(thread)
             } else {
                 buckets.active.append(thread)
@@ -1237,7 +1242,7 @@ final class AskSessionStore {
 
     @discardableResult
     func settleThread(_ id: UUID) -> Bool {
-        guard let index = threadIndex(id), _threads[index].canSettle else { return false }
+        guard let index = threadIndex(id), canSettle(_threads[index]) else { return false }
         guard !isBlank(_threads[index]) else {
             deleteThread(id)
             return true
@@ -1252,9 +1257,10 @@ final class AskSessionStore {
         let now = Date()
         for index in _threads.indices {
             let thread = _threads[index]
-            guard !thread.isArchived, !thread.isPinned, thread.canSettle,
+            let state = effectiveLifecycleState(of: thread)
+            guard !thread.isArchived, !thread.isPinned, canSettle(thread),
                 spaceID == nil || self.spaceID(of: thread) == spaceID,
-                thread.lifecycleState == .unreadDone || thread.lifecycleState == .failed
+                state == .unreadDone || state == .failed
             else { continue }
             settle(at: index, now: now)
             changed = true
@@ -1309,18 +1315,11 @@ final class AskSessionStore {
 
     // MARK: - Actions - Shell Summaries
 
-    private func hasPendingBackgroundWork(for threadID: UUID) -> Bool {
-        let hasActiveChild = orchestration.tasks.values.contains {
-            $0.parentThreadID == threadID && !$0.didNotifyTerminal && !$0.wasCancelled
-        }
-        if hasActiveChild { return true }
-        let nonAwaited = orchestration.nonAwaitedTaskIDsByThread[threadID] ?? []
-        return (pendingBackgroundTasksByThread[threadID] ?? []).contains { !nonAwaited.contains($0.id) }
-    }
-
     private func makeShellSummary(of thread: BrowserAskThread) -> AskShellThreadSummary {
         let lastTurn = thread.turns.last
         let lookup = spaceIDForTab ?? { _ in nil }
+        let subagents = subagentSummary(for: thread.id)
+        let state = effectiveLifecycleState(of: thread)
         return AskShellThreadSummary(
             id: thread.id,
             title: thread.title,
@@ -1331,7 +1330,7 @@ final class AskSessionStore {
             spaceID: thread.spaceID,
             boundTabID: thread.boundTabID,
             isRunning: thread.isRunning,
-            isSettled: thread.isSettled,
+            isSettled: state == .settled,
             isArchived: thread.isArchived,
             isPinned: thread.isPinned,
             hasUnread: thread.hasUnread,
@@ -1340,11 +1339,15 @@ final class AskSessionStore {
             pendingApprovalID: thread.pendingApproval?.id,
             isReconnecting: thread.runningTurn?.isReconnecting == true,
             leaseHeldByUser: thread.leaseHeldByUser,
-            lifecycleState: thread.lifecycleState,
-            canSettle: thread.canSettle,
+            lifecycleState: state,
+            canSettle: !thread.isSettled && state.settleBlocker == nil,
             updatedAt: thread.updatedAt,
             lastTurnState: thread.activeColdSummary?.lastTurnState ?? lastTurn?.state,
-            hasPendingBackgroundWork: hasPendingBackgroundWork(for: thread.id),
+            hasPendingBackgroundWork: subagents.isWaitingForBackground,
+            waitingSince: subagents.waitingSince,
+            hasChildPendingApproval: subagents.hasChildPendingApproval,
+            activeSubagentCount: subagents.activeCount,
+            totalSubagentCount: subagents.totalCount,
             touchedSpaceIDs: thread.touchedSpaceIDs(spaceIDForTab: lookup))
     }
 
@@ -1358,11 +1361,13 @@ final class AskSessionStore {
     private func filteredShellStatusThreads(in spaceID: UUID?) -> [BrowserAskThread] {
         _threads
             .filter {
-                $0.surfacesInShellStatus && isVisible($0) && (spaceID == nil || self.spaceID(of: $0) == spaceID)
+                !$0.isArchived && !$0.isDelegatedChild
+                    && effectiveLifecycleState(of: $0).surfacesInShellStatus
+                    && isVisible($0) && (spaceID == nil || self.spaceID(of: $0) == spaceID)
             }
             .sorted { lhs, rhs in
-                let lr = lhs.lifecycleState.shellStatusRank
-                let rr = rhs.lifecycleState.shellStatusRank
+                let lr = effectiveLifecycleState(of: lhs).shellStatusRank
+                let rr = effectiveLifecycleState(of: rhs).shellStatusRank
                 return lr != rr ? lr < rr : lhs.updatedAt > rhs.updatedAt
             }
     }
@@ -1482,6 +1487,16 @@ final class AskSessionStore {
         }
         previewTabIDs[id] = nil
         onThreadOver?(id)
+        // Clean up any delegated task tracking or background waits owned by this thread.
+        if let taskID = orchestration.taskIDByChildThread.removeValue(forKey: id) {
+            orchestration.tasks[taskID]?.wasCancelled = true
+            orchestration.tasks[taskID]?.didNotifyTerminal = true
+            let waiters = orchestration.tasks[taskID]?.waiters ?? []
+            orchestration.tasks[taskID]?.waiters.removeAll()
+            for waiter in waiters { waiter.resume() }
+            backgroundWorkRevision &+= 1
+        }
+        cancelAllPendingWork(in: id)
         let turns = existing?.turns ?? []
         withMutation(keyPath: \.threads) {
             _threads.removeAll { $0.id == id }

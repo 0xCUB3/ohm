@@ -107,8 +107,8 @@ struct OrbitAskFolderHeader: View {
 
     /// What a closed group most needs the person for, or that one of its chats is at work.
     private var state: BrowserAskLifecycleState? {
-        let states = group.chats.map(\.lifecycleState)
-        return [.needsInput, .failed, .working, .unreadDone].first(where: states.contains)
+        let states = group.chats.map(ask.effectiveLifecycleState(of:))
+        return [.needsInput, .failed, .working, .waiting, .unreadDone].first(where: states.contains)
     }
 
     // MARK: - Body

@@ -449,6 +449,16 @@ public struct RemoteChatSessionSummary: Identifiable, Codable, Sendable, Equatab
     public var isWithheld: Bool?
     /// True while waiting for a local private secret prompt on the host Mac.
     public var hasPendingSecretPrompt: Bool?
+    /// Parent chat ID when this session is a delegated subagent.
+    public var parentThreadID: UUID?
+    /// Short role description for a delegated subagent.
+    public var delegatedRole: String?
+    /// True when the parent turn is idle and waiting on active subagents or background jobs.
+    public var isWaitingForBackgroundWork: Bool?
+    /// Earliest timestamp from which the chat has been waiting on active background work.
+    public var waitingSince: Date?
+    /// True when a hidden delegated child subagent currently awaits approval or private input.
+    public var hasChildPendingApproval: Bool?
 
     public init(
         id: UUID, title: String, spaceName: String, preview: String, modelLabel: String? = nil,

@@ -52,6 +52,7 @@ struct OrbitAskWorkTimelineView: View, Equatable {
     let hasReply: Bool
     let bodyFontSize: CGFloat
     let actions: OrbitAskStepActions
+    var showsCollapsedDelegatedRows = true
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @Environment(\.orbitAskHoldPlace) private var holdPlace
     @Environment(\.orbitAskQuoting) private var quoting
@@ -73,6 +74,7 @@ struct OrbitAskWorkTimelineView: View, Equatable {
     nonisolated static func == (one: Self, other: Self) -> Bool {
         let (a, b) = (one.turn, other.turn)
         return one.hasReply == other.hasReply && one.bodyFontSize == other.bodyFontSize
+            && one.showsCollapsedDelegatedRows == other.showsCollapsedDelegatedRows
             && one.actions.folder == other.actions.folder
             && a.id == b.id && a.state == b.state && a.isReconnecting == b.isReconnecting
             && a.endedByQuit == b.endedByQuit && a.isSteered == b.isSteered
@@ -218,7 +220,7 @@ struct OrbitAskWorkTimelineView: View, Equatable {
         let isRunning = turn.state.isRunning
         let showBody = isRunning || isExpanded
         let sections = showBody ? Self.sections(of: turn) : []
-        let tasks = turn.steps.filter { $0.delegated != nil }
+        let tasks = showsCollapsedDelegatedRows ? turn.steps.filter { $0.delegated != nil } : []
         let shownInReply = showBody ? Set<String>() : Set(OrbitAskMarkdown.files(in: turn.reply))
         let collapsedImages =
             showBody

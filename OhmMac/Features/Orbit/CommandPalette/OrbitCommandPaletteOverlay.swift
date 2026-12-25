@@ -953,13 +953,14 @@ struct OrbitCommandPaletteOverlay: View {
         guard canUseAsk, let ask = ohm?.intelligence?.ask, let space = unlockedSpace else { return [] }
         guard !text.isEmpty else { return ask.chats(in: space.id) }
         return ask.visibleThreads.filter {
-            !$0.turns.isEmpty && $0.title.localizedCaseInsensitiveContains(text)
-                || $0.contextLabel?.localizedCaseInsensitiveContains(text) == true
+            !$0.isDelegatedChild
+                && (!$0.turns.isEmpty && $0.title.localizedCaseInsensitiveContains(text)
+                    || $0.contextLabel?.localizedCaseInsensitiveContains(text) == true)
         }
     }
 
     private func chatRow(_ thread: BrowserAskThread, now: Date) -> DropdownRow {
-        let status = thread.lifecycleState
+        let status = ohm?.intelligence?.ask.effectiveLifecycleState(of: thread) ?? thread.lifecycleState
         var details: [String] = []
         details.reserveCapacity(4)
         if activeMode == .ask, status.surfacesInShellStatus, !status.title.isEmpty { details.append(status.title) }

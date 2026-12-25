@@ -30,6 +30,9 @@ struct OrbitAskThreadSidebar: View {
             let providerID, hostName, workspacePath, spaceName, spaceSymbol, lastTurnProviderID, summary: String?
             let hostDeviceID, lastTurnID: UUID?
             let turnCount, minuteBucket: Int
+            let waitingSince, workingSince: Date?
+            let activeSubagentCount, totalSubagentCount: Int
+            let hasChildPendingApproval: Bool
         }
 
         var entries: [Key: (signature: Signature, snapshot: OrbitAskSidebarRowSnapshot)] = [:]
@@ -176,7 +179,7 @@ struct OrbitAskThreadSidebar: View {
                     isPinned: chat.isPinned,
                     isSettled: chat.isSettled,
                     hasUnread: chat.hasUnread,
-                    lifecycleState: chat.lifecycleState,
+                    lifecycleState: ask.effectiveLifecycleState(of: chat),
                     hostDeviceID: chat.hostDeviceID,
                     workspacePath: chat.workspacePath,
                     leaseHeldByUser: chat.leaseHeldByUser))
@@ -197,14 +200,19 @@ struct OrbitAskThreadSidebar: View {
         let host = ask.host(of: item)
         let space = browser?.otherSpace(of: item, in: ask)
         let lastTurn = item.turns.last
+        let subagents = ask.subagentSummary(for: item.id)
+        let state = ask.effectiveLifecycleState(of: item)
         let signature = RowSnapshotCache.Signature(
-            updatedAt: item.updatedAt, title: item.title, isPinned: item.isPinned, isSettled: item.isSettled,
-            hostIsReachable: host?.isReachable ?? false, status: item.lifecycleState, providerID: item.providerID,
+            updatedAt: item.updatedAt, title: item.title, isPinned: item.isPinned, isSettled: state == .settled,
+            hostIsReachable: host?.isReachable ?? false, status: state, providerID: item.providerID,
             hostName: host?.name, workspacePath: item.workspacePath, spaceName: space?.settings.name,
             spaceSymbol: space?.settings.symbol, lastTurnProviderID: lastTurn?.providerID,
             summary: group == nil ? nil : item.shortLiveSummary, hostDeviceID: item.hostDeviceID,
             lastTurnID: lastTurn?.id, turnCount: item.turnCount,
-            minuteBucket: minuteBucket ?? Int(now.timeIntervalSince1970 / 60))
+            minuteBucket: minuteBucket ?? Int(now.timeIntervalSince1970 / 60),
+            waitingSince: subagents.waitingSince, workingSince: item.runningTurn?.startedAt,
+            activeSubagentCount: subagents.activeCount, totalSubagentCount: subagents.totalCount,
+            hasChildPendingApproval: subagents.hasChildPendingApproval)
         let cacheKey = RowSnapshotCache.Key(id: item.id, groupID: group?.id)
         if let entry = rowCache.entries[cacheKey], entry.signature == signature { return entry.snapshot }
         let built = OrbitAskSidebarRowSnapshot.from(thread: item, ask: ask, space: space, group: group, now: now)
@@ -288,10 +296,13 @@ struct OrbitAskThreadSidebar: View {
             // Over the time, which keeps its place, so nothing in the row moves under the pointer.
             .overlay(alignment: .topTrailing) {
                 if isHovered {
-                    AskChatActionButton(action: .settle, chat: item, perform: perform)
-                        .labelStyle(.iconOnly)
-                        .buttonStyle(.borderless)
-                        .foregroundStyle(item.lifecycleState.settleBlocker == nil ? .primary : .tertiary)
+                    AskChatActionButton(
+                        action: .settle, chat: item, perform: perform,
+                        settleBlocker: ask.effectiveLifecycleState(of: item).settleBlocker
+                    )
+                    .labelStyle(.iconOnly)
+                    .buttonStyle(.borderless)
+                    .foregroundStyle(ask.effectiveLifecycleState(of: item).settleBlocker == nil ? .primary : .tertiary)
                 }
             }
             .animation(.easeOut(duration: 0.15), value: isHovered)
@@ -307,7 +318,10 @@ struct OrbitAskThreadSidebar: View {
             .contextMenu {
                 Group {
                     ForEach(AskChatAction.allCases.filter { $0 != .delete }) { action in
-                        AskChatActionButton(action: action, chat: item, perform: perform)
+                        AskChatActionButton(
+                            action: action, chat: item, perform: perform,
+                            settleBlocker: action == .settle
+                                ? ask.effectiveLifecycleState(of: item).settleBlocker : nil)
                     }
                     Divider()
                     Button("Rename", systemImage: "pencil") {

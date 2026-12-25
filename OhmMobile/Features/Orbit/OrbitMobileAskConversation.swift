@@ -76,7 +76,30 @@ struct OrbitMobileAskConversation: View {
             } else if ohm?.intelligence != nil, model.pairedMacs.isEmpty, !model.canAskLocally {
                 pairingPrompt
             } else if let ask, let chat = chatID.flatMap(ask.thread), !chat.turns.isEmpty {
-                transcript(of: chat, in: ask)
+                VStack(spacing: 0) {
+                    if let parent = chat.parentThreadID.flatMap(ask.visibleThread) {
+                        Button {
+                            model.openChat(parent)
+                        } label: {
+                            HStack(spacing: 6) {
+                                Image(systemName: "chevron.left").imageScale(.small).fontWeight(.semibold)
+                                Text(verbatim: parent.title).lineLimit(1).truncationMode(.tail)
+                                Spacer(minLength: 0)
+                                if let role = chat.delegatedRole, !role.isEmpty {
+                                    Text(verbatim: role).foregroundStyle(.secondary).lineLimit(1)
+                                }
+                            }
+                            .font(.subheadline)
+                            .padding(.horizontal, margin)
+                            .frame(height: 36)
+                            .contentShape(Rectangle())
+                        }
+                        .buttonStyle(.plain)
+                        .accessibilityLabel("Back to “\(parent.title)”")
+                        Divider()
+                    }
+                    transcript(of: chat, in: ask)
+                }
             } else {
                 Color.clear
             }
@@ -177,7 +200,9 @@ struct OrbitMobileAskConversation: View {
             } footer: {
                 OrbitMobileRemoteSurfaceSlot(thread: chat, ask: ask)
                 OrbitAskHandoffRow.pendingTransition(for: chat, ask: ask)
-                OrbitAskWaitingForBackgroundRow(thread: chat, ask: ask)
+                OrbitAskWaitingForBackgroundRow(
+                    thread: chat, ask: ask,
+                    onOpenChat: { if let child = ask.visibleThread($0) { model.openChat(child) } })
             }
             .padding(.vertical, 16)
             .frame(maxWidth: Self.readingWidth, alignment: .leading)

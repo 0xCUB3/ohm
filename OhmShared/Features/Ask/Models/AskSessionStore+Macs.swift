@@ -377,6 +377,11 @@ extension BrowserAskThread {
         workspacePath = chat.workspacePath
         takesUnlocking = chat.takesUnlocking
         hasPendingSecretPrompt = chat.hasPendingSecretPrompt
+        parentThreadID = chat.parentThreadID ?? parentThreadID
+        delegatedRole = chat.delegatedRole ?? delegatedRole
+        remoteIsWaitingForBackgroundWork = chat.remoteIsWaitingForBackgroundWork
+        remoteWaitingSince = chat.remoteWaitingSince
+        remoteHasChildPendingApproval = chat.remoteHasChildPendingApproval
         boundTabID = chat.boundTabID ?? boundTabID
         spaceID = change?.spaceID ?? chat.spaceID ?? spaceID
         providerID = chat.providerID ?? providerID

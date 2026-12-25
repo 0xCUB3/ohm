@@ -16,9 +16,54 @@ extension AskSessionStore {
         let macName: String?
         let worktreePath: String?
         let parentGeneration: UInt64
+        var startedAt: Date = Date()
         var didNotifyTerminal = false
         var wasCancelled = false
         var waiters: [CheckedContinuation<Void, Never>] = []
+    }
+
+    struct AskSubagentItem: Identifiable, Hashable, Sendable {
+        let childThreadID: UUID
+        let taskID: UUID?
+        let providerID: String?
+        let modelTitle: String?
+        let role: String?
+        let title: String
+        let summary: String
+        let status: String
+        let startedAt: Date?
+        let finishedAt: Date?
+        let macName: String?
+        let needsApproval: Bool
+        let isActive: Bool
+        let isLiveThread: Bool
+
+        var id: UUID { childThreadID }
+
+        var state: BrowserAskStep.DelegatedSummary.State {
+            if needsApproval { return .needsInput }
+            return BrowserAskStep.DelegatedSummary.State.all.first { $0.id == status } ?? .running
+        }
+
+        var displayTitle: String {
+            let trimmedTitle = title.trimmingCharacters(in: .whitespacesAndNewlines)
+            let label = (modelTitle ?? role)?.trimmingCharacters(in: .whitespacesAndNewlines)
+            if let label, !label.isEmpty,
+                !trimmedTitle.localizedCaseInsensitiveContains(label)
+            {
+                return "\(label): \(trimmedTitle)"
+            }
+            return trimmedTitle.isEmpty ? String(localized: "Subagent") : trimmedTitle
+        }
+    }
+
+    struct AskSubagentSummary: Equatable, Sendable {
+        var activeCount: Int = 0
+        var totalCount: Int = 0
+        var backgroundTaskCount: Int = 0
+        var hasChildPendingApproval: Bool = false
+        var waitingSince: Date? = nil
+        var isWaitingForBackground: Bool { waitingSince != nil }
     }
 
     struct PendingWake: Sendable {
@@ -41,16 +86,290 @@ extension AskSessionStore {
 
     // MARK: - Actions - Reactive Wakeups
 
-    /// Current live work state for `threadID`, including active delegated children and registered background tasks.
+    /// Awaited background jobs currently keeping `threadID` alive.
+    func awaitedBackgroundTasks(for threadID: UUID) -> [AskPendingBackgroundTask] {
+        _ = backgroundWorkRevision
+        let nonAwaited = orchestration.nonAwaitedTaskIDsByThread[threadID] ?? []
+        return (pendingBackgroundTasksByThread[threadID] ?? []).filter { !nonAwaited.contains($0.id) }
+    }
+
+    /// Current live work state for `threadID`, including active delegated children,
+    /// live child threads restored without orchestration records, remote sync state,
+    /// and awaited background tasks.
     func delegatedWorkState(for threadID: UUID) -> AskDelegatedWorkState {
         _ = backgroundWorkRevision
-        if threadMetadata(threadID)?.isRunning == true { return .working }
-        let hasActiveChild = orchestration.tasks.values.contains {
+        guard let thread = threadMetadata(threadID) else { return .idle }
+        if thread.isRunning { return .working }
+        return isWaitingForBackgroundWork(for: threadID) ? .waitingForBackground : .idle
+    }
+
+    /// Snapshot of subagent activity, child approvals, and deterministic `waitingSince` for `threadID`.
+    func subagentSummary(for threadID: UUID) -> AskSubagentSummary {
+        _ = backgroundWorkRevision
+        let parent = threadMetadata(threadID)
+        var activeChildIDs = Set<UUID>()
+        var totalChildIDs = Set<UUID>()
+        var hasChildApproval = parent?.remoteHasChildPendingApproval == true
+        var waitStarts: [Date] = []
+
+        for record in orchestration.tasks.values where record.parentThreadID == threadID {
+            totalChildIDs.insert(record.childThreadID)
+            if !record.didNotifyTerminal && !record.wasCancelled {
+                activeChildIDs.insert(record.childThreadID)
+                waitStarts.append(record.startedAt)
+            }
+        }
+
+        for child in threads where child.parentThreadID == threadID && !child.isArchived {
+            totalChildIDs.insert(child.id)
+            let childNeedsInput =
+                child.pendingApproval != nil || child.hasPendingSecretPrompt
+                || child.remoteHasChildPendingApproval
+            if childNeedsInput {
+                hasChildApproval = true
+                activeChildIDs.insert(child.id)
+                waitStarts.append(child.runningTurn?.startedAt ?? child.updatedAt)
+            } else if child.isRunning {
+                activeChildIDs.insert(child.id)
+                waitStarts.append(child.runningTurn?.startedAt ?? child.updatedAt)
+            }
+        }
+
+        let awaitedTasks = awaitedBackgroundTasks(for: threadID)
+        for task in awaitedTasks {
+            waitStarts.append(task.startedAt)
+        }
+
+        var waitingSince: Date? = nil
+        if let parent, !parent.isRunning {
+            if let earliest = waitStarts.min() {
+                if let lastTurn = parent.turns.last, let finishedAt = lastTurn.finishedAt,
+                    earliest >= lastTurn.startedAt && earliest < finishedAt
+                {
+                    waitingSince = finishedAt
+                } else {
+                    waitingSince = earliest
+                }
+            } else if parent.hostDeviceID != nil && parent.remoteIsWaitingForBackgroundWork {
+                waitingSince = parent.remoteWaitingSince ?? parent.turns.last?.finishedAt ?? parent.updatedAt
+            }
+        }
+
+        return AskSubagentSummary(
+            activeCount: activeChildIDs.count,
+            totalCount: totalChildIDs.count,
+            backgroundTaskCount: awaitedTasks.count,
+            hasChildPendingApproval: hasChildApproval,
+            waitingSince: waitingSince)
+    }
+
+    func waitingSince(for threadID: UUID) -> Date? {
+        subagentSummary(for: threadID).waitingSince
+    }
+
+    func hasChildPendingApproval(for threadID: UUID) -> Bool {
+        subagentSummary(for: threadID).hasChildPendingApproval
+    }
+
+    func isWaitingForBackgroundWork(for threadID: UUID) -> Bool {
+        subagentSummary(for: threadID).isWaitingForBackground
+    }
+
+    /// Authoritative lifecycle state combining the thread's own turn state with live subagent
+    /// approvals and background waiting state.
+    func effectiveLifecycleState(of thread: BrowserAskThread) -> BrowserAskLifecycleState {
+        _ = backgroundWorkRevision
+        if thread.hostDeviceID != nil, thread.runningTurn?.isReconnecting == true { return .unreachable }
+        let summary = subagentSummary(for: thread.id)
+        if thread.pendingApproval != nil || thread.hasPendingSecretPrompt || summary.hasChildPendingApproval {
+            return .needsInput
+        }
+        if thread.isRunning { return .working }
+        if summary.isWaitingForBackground { return .waiting }
+        return thread.lifecycleState
+    }
+
+    func canSettle(_ thread: BrowserAskThread) -> Bool {
+        !thread.isSettled && effectiveLifecycleState(of: thread).settleBlocker == nil
+    }
+
+    func isWorkingForShelf(_ thread: BrowserAskThread) -> Bool {
+        [.working, .waiting, .unreachable].contains(effectiveLifecycleState(of: thread))
+    }
+
+    /// Unified, deduplicated subagents list for `threadID`, ordered with needs-approval and active rows first.
+    func subagents(of threadID: UUID) -> [AskSubagentItem] {
+        _ = backgroundWorkRevision
+        var byChildID: [UUID: AskSubagentItem] = [:]
+
+        func modelLabel(providerID: String?, modelID: String?, hostDeviceID: UUID?, fallback: String?) -> String? {
+            if let provider = provider(providerID, for: hostDeviceID) {
+                if let modelID, let model = provider.models.first(where: { $0.id == modelID }) {
+                    return model.title
+                }
+                return provider.title
+            }
+            return fallback
+        }
+
+        // 1. Live orchestration records for this parent.
+        for record in orchestration.tasks.values where record.parentThreadID == threadID {
+            let child = threadMetadata(record.childThreadID)
+            let isLive = child != nil
+            let childNeedsInput =
+                child?.pendingApproval != nil || child?.hasPendingSecretPrompt == true
+                || child?.remoteHasChildPendingApproval == true
+            let projection: (status: String, summary: String, isActive: Bool)
+            if let child {
+                let projected = Self.delegatedProjection(for: child, wasCancelled: record.wasCancelled)
+                let active =
+                    !record.wasCancelled && (projected.workState != "result_available" || childNeedsInput)
+                projection = (projected.status, projected.summary, active)
+            } else {
+                let active = !record.didNotifyTerminal && !record.wasCancelled
+                projection = (
+                    record.wasCancelled ? "cancelled" : (record.didNotifyTerminal ? "done" : "running"),
+                    record.wasCancelled ? String(localized: "Cancelled.") : String(localized: "Working…"),
+                    active
+                )
+            }
+            let lastTurn = child?.turns.last
+            byChildID[record.childThreadID] = AskSubagentItem(
+                childThreadID: record.childThreadID,
+                taskID: record.taskID,
+                providerID: child?.providerID ?? record.providerID,
+                modelTitle: modelLabel(
+                    providerID: child?.providerID ?? record.providerID,
+                    modelID: child?.modelID ?? record.modelID,
+                    hostDeviceID: child?.hostDeviceID,
+                    fallback: lastTurn?.modelTitle),
+                role: child?.delegatedRole,
+                title: child?.title ?? record.title,
+                summary: projection.summary,
+                status: projection.status,
+                startedAt: child?.runningTurn?.startedAt ?? record.startedAt,
+                finishedAt: projection.isActive ? nil : (lastTurn?.finishedAt ?? child?.updatedAt),
+                macName: record.macName,
+                needsApproval: childNeedsInput,
+                isActive: projection.isActive,
+                isLiveThread: isLive)
+        }
+
+        // 2. Live child threads (covers reloads, remote sync, and nested spawns without in-memory records).
+        for child in threads where child.parentThreadID == threadID && !child.isArchived {
+            if byChildID[child.id] != nil { continue }
+            let childNeedsInput =
+                child.pendingApproval != nil || child.hasPendingSecretPrompt
+                || child.remoteHasChildPendingApproval
+            let projected = Self.delegatedProjection(for: child, wasCancelled: false)
+            let isActive = projected.workState != "result_available" || childNeedsInput
+            let lastTurn = child.turns.last
+            let macName = host(of: child).flatMap { $0.isLocal ? nil : $0.name }
+            byChildID[child.id] = AskSubagentItem(
+                childThreadID: child.id,
+                taskID: child.delegatedTaskID,
+                providerID: child.providerID ?? lastTurn?.providerID,
+                modelTitle: modelLabel(
+                    providerID: child.providerID ?? lastTurn?.providerID,
+                    modelID: child.modelID ?? lastTurn?.modelID,
+                    hostDeviceID: child.hostDeviceID,
+                    fallback: lastTurn?.modelTitle),
+                role: child.delegatedRole,
+                title: child.title,
+                summary: projected.summary,
+                status: projected.status,
+                startedAt: child.runningTurn?.startedAt ?? lastTurn?.startedAt ?? child.updatedAt,
+                finishedAt: isActive ? nil : (lastTurn?.finishedAt ?? child.updatedAt),
+                macName: macName,
+                needsApproval: childNeedsInput,
+                isActive: isActive,
+                isLiveThread: true)
+        }
+
+        // 3. Fallback for active/recent delegated step summaries inside the parent's hydrated turns.
+        if let parent = threadMetadata(threadID), !parent.isCold {
+            let lastUserIndex = parent.turns.lastIndex { !$0.isSystemWake } ?? parent.turns.startIndex
+            for turn in parent.turns[lastUserIndex...] {
+                for step in turn.steps {
+                    guard let summary = step.delegated, byChildID[summary.childThreadID] == nil else { continue }
+                    let live = latest(summary)
+                    let isActive = !live.state.hasEnded
+                    byChildID[summary.childThreadID] = AskSubagentItem(
+                        childThreadID: summary.childThreadID,
+                        taskID: summary.taskID,
+                        providerID: live.providerID,
+                        modelTitle: modelLabel(
+                            providerID: live.providerID, modelID: nil,
+                            hostDeviceID: parent.hostDeviceID, fallback: nil),
+                        role: nil,
+                        title: live.title,
+                        summary: live.summary,
+                        status: live.status,
+                        startedAt: step.startedAt,
+                        finishedAt: step.finishedAt,
+                        macName: live.macName,
+                        needsApproval: live.state == .needsInput,
+                        isActive: isActive,
+                        isLiveThread: visibleThread(summary.childThreadID) != nil)
+                }
+            }
+        }
+
+        return byChildID.values.sorted { lhs, rhs in
+            let lRank = lhs.needsApproval ? 0 : (lhs.isActive ? 1 : 2)
+            let rRank = rhs.needsApproval ? 0 : (rhs.isActive ? 1 : 2)
+            if lRank != rRank { return lRank < rRank }
+            let lDate = lhs.startedAt ?? lhs.finishedAt ?? .distantPast
+            let rDate = rhs.startedAt ?? rhs.finishedAt ?? .distantPast
+            if lDate != rDate { return lDate < rDate }
+            return lhs.title < rhs.title
+        }
+    }
+
+    /// Cancels a single delegated subagent (whether tracked in `orchestration.tasks` or restored from disk).
+    func cancelSubagent(childThreadID: UUID) {
+        #if os(macOS)
+            if let taskID = orchestration.taskIDByChildThread[childThreadID] {
+                _ = try? cancelDelegatedTask(taskID: taskID)
+                backgroundWorkRevision &+= 1
+                return
+            }
+        #endif
+        if let taskID = orchestration.taskIDByChildThread[childThreadID] {
+            orchestration.tasks[taskID]?.wasCancelled = true
+            if threadMetadata(childThreadID)?.isRunning == true {
+                stop(childThreadID)
+            } else if orchestration.tasks[taskID]?.didNotifyTerminal == false {
+                notifyParentOfDelegatedChange(childThreadID: childThreadID, forceTerminalStatus: "cancelled")
+            }
+        } else if threadMetadata(childThreadID)?.isRunning == true {
+            stop(childThreadID)
+        }
+        backgroundWorkRevision &+= 1
+    }
+
+    /// Cancels every active subagent, pending wake, and background task for `threadID`.
+    func cancelAllPendingWork(in threadID: UUID) {
+        disposePendingWakes(in: threadID)
+        let activeRecords = orchestration.tasks.values.filter {
             $0.parentThreadID == threadID && !$0.didNotifyTerminal && !$0.wasCancelled
         }
-        let nonAwaited = orchestration.nonAwaitedTaskIDsByThread[threadID] ?? []
-        let hasBackground = (pendingBackgroundTasksByThread[threadID] ?? []).contains { !nonAwaited.contains($0.id) }
-        return (hasActiveChild || hasBackground) ? .waitingForBackground : .idle
+        for record in activeRecords {
+            orchestration.tasks[record.taskID]?.wasCancelled = true
+            orchestration.tasks[record.taskID]?.didNotifyTerminal = true
+            let waiters = orchestration.tasks[record.taskID]?.waiters ?? []
+            orchestration.tasks[record.taskID]?.waiters.removeAll()
+            for waiter in waiters { waiter.resume() }
+            if threadMetadata(record.childThreadID)?.isRunning == true {
+                stop(record.childThreadID)
+            }
+        }
+        for child in threads where child.parentThreadID == threadID && child.isRunning {
+            stop(child.id)
+        }
+        pendingBackgroundTasksByThread[threadID] = nil
+        orchestration.nonAwaitedTaskIDsByThread.removeValue(forKey: threadID)
+        backgroundWorkRevision &+= 1
     }
 
     func registerBackgroundTask(_ task: AskPendingBackgroundTask, in threadID: UUID, awaited: Bool = true) {
@@ -77,6 +396,18 @@ extension AskSessionStore {
         }
         pendingBackgroundTasksByThread[threadID] = tasks
         backgroundWorkRevision &+= 1
+    }
+
+    func unregisterBackgroundTask(id taskID: String, in threadID: UUID) {
+        guard var tasks = pendingBackgroundTasksByThread[threadID] else { return }
+        let before = tasks.count
+        tasks.removeAll { $0.id == taskID }
+        pendingBackgroundTasksByThread[threadID] = tasks.isEmpty ? nil : tasks
+        orchestration.nonAwaitedTaskIDsByThread[threadID]?.remove(taskID)
+        if orchestration.nonAwaitedTaskIDsByThread[threadID]?.isEmpty == true {
+            orchestration.nonAwaitedTaskIDsByThread.removeValue(forKey: threadID)
+        }
+        if tasks.count != before { backgroundWorkRevision &+= 1 }
     }
 
     func completeBackgroundTask(
