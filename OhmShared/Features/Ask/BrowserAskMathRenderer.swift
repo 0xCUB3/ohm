@@ -631,11 +631,16 @@ struct BrowserAskDisplayMathBlock: View {
     ].flatMap { [("\\begin{\($0.0)}", "\\begin{\($0.1)}"), ("\\end{\($0.0)}", "\\end{\($0.1)}")] }
     /// What SwiftUIMath typesets in place of each macro it doesn't know, by the macro's whole name.
     private static let macroAliases: [Substring: String] = [
-        "varnothing": #"\emptyset"#, "smallsetminus": #"\setminus"#, "dots": #"\ldots"#,
+        "varnothing": #"\emptyset"#, "smallsetminus": #"\setminus"#,
+        "dots": #"\ldots"#, "dotsc": #"\ldots"#, "dotso": #"\ldots"#,
+        "dotsb": #"\cdots"#, "dotsm": #"\cdots"#, "dotsi": #"\cdots"#,
         "iff": #"\Longleftrightarrow"#, "impliedby": #"\Longleftarrow"#,
         "coloneqq": ":=", "eqqcolon": "=:", "leqslant": #"\leq"#, "geqslant": #"\geq"#,
         "subsetneq": #"\subset"#, "supsetneq": #"\supset"#,
         "nsubseteq": #"\not\subseteq"#, "nsupseteq": #"\not\supseteq"#,
+        "nmid": #"\text{∤}"#, "colon": ":", "lesssim": #"\text{≲}"#, "gtrsim": #"\text{≳}"#,
+        "triangleq": #"\text{≜}"#, "rtimes": #"\text{⋊}"#, "ltimes": #"\text{⋉}"#,
+        "checkmark": #"\text{✓}"#,
         "longmapsto": #"\mapsto"#, "hookrightarrow": #"\rightarrow"#, "twoheadrightarrow": #"\rightarrow"#,
         "rightharpoonup": #"\rightarrow"#, "therefore": #"\text{∴}"#, "because": #"\text{∵}"#,
         "blacksquare": #"\square"#, "qed": #"\square"#, "dbinom": #"\binom"#, "tbinom": #"\binom"#,
@@ -775,6 +780,8 @@ struct BrowserAskDisplayMathBlock: View {
         out = convertArrayEnvironmentsToMatrix(out)
         out = replaceMacros(in: out)
         LaTeXScanner.replaceAll("\\boxed", in: &out, keepArgument: true)
+        LaTeXScanner.replaceAll("\\underbrace", in: &out, keepArgument: true)
+        LaTeXScanner.replaceAll("\\overbrace", in: &out, keepArgument: true)
         LaTeXScanner.replaceAll("\\tag", in: &out, keepArgument: false)
         return out.trimmingCharacters(in: .whitespacesAndNewlines)
     }
@@ -783,9 +790,10 @@ struct BrowserAskDisplayMathBlock: View {
     /// macro. A delimiter's size goes and the delimiter stays, except for `.`, which stands for none.
     private static func replaceMacros(in text: String) -> String {
         text.replacing(
-            /\\(?:(?<size>(?:[bB]igg?[lrm]?|middle)(?![A-Za-z])(?:\s*\.)?)|(?<name>operatorname\*|[A-Za-z]+)|.)/
+            /\\(?:(?<size>(?:[bB]igg?[lrm]?|middle)(?![A-Za-z])(?:\s*\.)?)|(?<name>operatorname\*|[A-Za-z]+)|(?<colon>:)|.)/
         ) { command in
             if command.size != nil { return "" }
+            if command.colon != nil { return #"\>"# }
             return command.name.flatMap { macroAliases[$0] } ?? String(command.0)
         }
     }

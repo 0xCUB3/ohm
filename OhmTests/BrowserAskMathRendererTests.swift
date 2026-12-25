@@ -122,6 +122,11 @@ final class BrowserAskMathRendererTests: XCTestCase {
             #"\begin{dcases} x^2 & x \ge 0 \\ -x & x < 0 \end{dcases}"#,
             #"\begin{array}{cc} -1 & a - b \\ -c & -2 \end{array}"#,
             #"\boxed{\nabla \cdot \mathbf{E} = \frac{\rho}{\varepsilon_0}} \tag{1}"#,
+            #"D \cap E \cap F = \varnothing."#,
+            #"x \coloneqq \bigl(\bigcup_{i=1}^n A_i\bigr) \setminus \varnothing"#,
+            #"a \equiv b \bmod m \iff m \mid (a - b)"#,
+            #"\therefore x \leqslant y \dotsc z \text{ and } \underbrace{a + b}_{c} \triangleq k \checkmark"#,
+            #"f \colon X \longmapsto Y \text{ with } A \nsubseteq B \text{ and } p \nmid q"#,
         ]
 
         for sample in samples {
@@ -129,6 +134,10 @@ final class BrowserAskMathRendererTests: XCTestCase {
             let lines = BrowserAskDisplayMathBlock.renderableLines(from: dec.body, font: font, maxWidth: 480)
             XCTAssertFalse(lines.isEmpty, "Failed to typeset LaTeX natively: \(sample)")
         }
+        XCTAssertTrue(
+            BrowserAskDisplayMathBlock.prepareForSwiftUIMath(#"\bigcup_{i=1}^n A_i"#).contains(#"\bigcup"#),
+            "Whole-command replacement must not corrupt \\bigcup"
+        )
     }
 
     func testParsesLeadingDisplayMathWithTrailingTextAndPreservesCurrencyAndTablePipes() {
