@@ -14,10 +14,14 @@ final class OhmTakeoverInput {
     enum Target {
         case browserPage(BrowserPage)
         case appWindow(OhmMacComputerWindow)
+        case display(CGDirectDisplayID)
     }
 
     // MARK: - Static Variables
 
+    private static let mouseDown: [CGEventType] = [.leftMouseDown, .rightMouseDown, .otherMouseDown]
+    private static let mouseUp: [CGEventType] = [.leftMouseUp, .rightMouseUp, .otherMouseUp]
+    private static let mouseDrag: [CGEventType] = [.leftMouseDragged, .rightMouseDragged, .otherMouseDragged]
     private static let inputTimeout: Duration = .seconds(2)
     private static let focusQueryScript = """
         const el = document.activeElement;
@@ -84,15 +88,27 @@ final class OhmTakeoverInput {
 
     // MARK: - Variables
 
+    private lazy var desktopSource = CGEventSource(stateID: .privateState)
+    private let marker = Int64.random(in: 1...Int64.max)
+    private var localMonitor: Any?
+    private var globalMonitor: Any?
+    private var lastHumanInput: ContinuousClock.Instant?
+    private var released = false
     private var heldKeyCodes: Set<UInt16> = []
     private var heldMouseButtons: Set<Int> = []
-    private var lastPointerPoint: CGPoint = .zero
+    private(set) var lastPointerPoint: CGPoint = .zero
 
     // MARK: - Actions - Input Dispatch
 
-    func apply(_ events: [TakeoverInputEvent], to target: Target) async {
+    func apply(
+        _ events: [TakeoverInputEvent], to target: Target, authorized: () -> Bool = { true }
+    ) async {
         for event in events {
+            guard !released, authorized(), !Task.isCancelled else { return }
+            if let button = event.button, !Self.mouseDown.indices.contains(button) { continue }
+            if let count = event.clickCount, !(0...3).contains(count) { continue }
             switch target {
+            case .display(let id): applyToDisplay(event, display: id)
             case .browserPage(let page): await applyToBrowserPage(event, page: page)
             case .appWindow(let window): applyToAppWindow(event, window: window)
             }
@@ -118,16 +134,23 @@ final class OhmTakeoverInput {
     func isTextInputFocused(on target: Target) async -> Bool {
         guard case .browserPage(let page) = target else { return false }
         let scripts = OhmEnginePageScripts(page: page.enginePage, timeout: .milliseconds(400))
-        return (try? await OhmPageProbeExecutor(page: scripts).evaluate(Self.focusQueryScript)) as? Bool ?? false
+        return (try? await scripts.runProbe(Self.focusQueryScript)) as? Bool ?? false
     }
 
     func releaseHeldInputs(on target: Target) {
+        released = true
+        if let localMonitor { NSEvent.removeMonitor(localMonitor) }
+        if let globalMonitor { NSEvent.removeMonitor(globalMonitor) }
+        localMonitor = nil
+        globalMonitor = nil
+        if case .display = target { return releaseDesktopInputs() }
         let buttons = heldMouseButtons
         let keys = heldKeyCodes
         heldMouseButtons.removeAll()
         heldKeyCodes.removeAll()
 
         switch target {
+        case .display: break
         case .browserPage(let page):
             let view = page.nativeView
             for button in buttons {
@@ -149,6 +172,106 @@ final class OhmTakeoverInput {
             size.width > 0, size.height > 0
         else { return nil }
         return CGPoint(x: u * size.width, y: v * size.height)
+    }
+
+    // MARK: - Actions - Desktop
+
+    /// Observe only during control. An event posted through Quartz may also return via AppKit.
+    func watchLocalInput() {
+        guard localMonitor == nil else { return }
+        let mask: NSEvent.EventTypeMask = [.leftMouseDown, .rightMouseDown, .otherMouseDown, .keyDown, .scrollWheel]
+        localMonitor = NSEvent.addLocalMonitorForEvents(matching: mask) { [weak self] event in
+            MainActor.assumeIsolated { self?.observed(event) }
+            return event
+        }
+        globalMonitor = NSEvent.addGlobalMonitorForEvents(matching: mask) { [weak self] event in
+            MainActor.assumeIsolated { self?.observed(event) }
+        }
+    }
+
+    private func observed(_ event: NSEvent) {
+        guard event.cgEvent?.getIntegerValueField(.eventSourceUserData) != marker else { return }
+        lastHumanInput = .now
+        releaseDesktopInputs()
+    }
+
+    private func post(_ event: CGEvent?, flags: CGEventFlags = []) {
+        guard let event else { return }
+        event.flags = flags
+        event.setIntegerValueField(.eventSourceUserData, value: marker)
+        event.post(tap: .cgSessionEventTap)
+    }
+
+    private func desktopMouse(
+        _ type: CGEventType, button: Int, count: Int = 1, flags: CGEventFlags = []
+    ) {
+        let buttons: [CGMouseButton] = [.left, .right, .center]
+        guard buttons.indices.contains(button),
+            let event = CGEvent(
+                mouseEventSource: desktopSource, mouseType: type, mouseCursorPosition: lastPointerPoint,
+                mouseButton: buttons[button])
+        else { return }
+        event.setIntegerValueField(.mouseEventClickState, value: Int64(max(1, min(3, count))))
+        post(event, flags: flags)
+    }
+
+    func releaseDesktopInputs() {
+        for button in heldMouseButtons {
+            desktopMouse(Self.mouseUp[button], button: button)
+        }
+        for key in heldKeyCodes {
+            post(CGEvent(keyboardEventSource: desktopSource, virtualKey: key, keyDown: false))
+        }
+        heldMouseButtons.removeAll()
+        heldKeyCodes.removeAll()
+    }
+
+    private func applyToDisplay(_ event: TakeoverInputEvent, display: CGDirectDisplayID) {
+        guard CGDisplayIsActive(display) != 0, AXIsProcessTrusted() else { return }
+        if let lastHumanInput, ContinuousClock.now - lastHumanInput < .milliseconds(350) { return }
+        let flags: CGEventFlags = Self.mapModifiers(
+            event.modifierSet, .maskShift, .maskControl, .maskAlternate, .maskCommand)
+        let bounds = CGDisplayBounds(display)
+        switch event.kind {
+        case .pointerMove, .pointerDown, .pointerUp:
+            let button = event.button ?? 0
+            guard Self.mouseDown.indices.contains(button), let point = event.displayPoint(in: bounds) else { return }
+            lastPointerPoint = point
+            if event.kind == .pointerMove {
+                let held = heldMouseButtons.min()
+                desktopMouse(held.map { Self.mouseDrag[$0] } ?? .mouseMoved, button: held ?? 0, flags: flags)
+            } else if event.kind == .pointerDown {
+                heldMouseButtons.insert(button)
+                desktopMouse(Self.mouseDown[button], button: button, count: event.clickCount ?? 1, flags: flags)
+            } else if heldMouseButtons.remove(button) != nil {
+                desktopMouse(Self.mouseUp[button], button: button, count: event.clickCount ?? 1, flags: flags)
+            }
+        case .scroll:
+            guard let (dx, dy) = Self.clampedScroll(event) else { return }
+            if let point = event.displayPoint(in: bounds) { lastPointerPoint = point }
+            guard bounds.contains(lastPointerPoint) else { return }
+            let scroll = CGEvent(
+                scrollWheelEvent2Source: desktopSource, units: .pixel, wheelCount: 2,
+                wheel1: Int32(dy.rounded()), wheel2: Int32(dx.rounded()), wheel3: 0)
+            scroll?.location = lastPointerPoint
+            scroll?.setIntegerValueField(.scrollWheelEventIsContinuous, value: 1)
+            post(scroll, flags: flags)
+        case .keyDown, .keyUp:
+            guard let key = event.keyCode, key < 128 else { return }
+            let down = event.kind == .keyDown
+            if down { heldKeyCodes.insert(key) } else if heldKeyCodes.remove(key) == nil { return }
+            post(CGEvent(keyboardEventSource: desktopSource, virtualKey: key, keyDown: down), flags: flags)
+        case .text:
+            guard let text = event.text, text.utf16.count <= 4096 else { return }
+            for scalar in text.unicodeScalars {
+                let units = Array(scalar.utf16)
+                for down in [true, false] {
+                    let key = CGEvent(keyboardEventSource: desktopSource, virtualKey: 0, keyDown: down)
+                    key?.keyboardSetUnicodeString(stringLength: units.count, unicodeString: units)
+                    post(key)
+                }
+            }
+        }
     }
 
     // MARK: - Actions - Browser Page
@@ -193,8 +316,8 @@ final class OhmTakeoverInput {
 
         case .pointerUp:
             let button = event.button ?? 0
-            heldMouseButtons.remove(button)
             guard let topLeft = Self.clampedPoint(u: event.u, v: event.v, size: size) else { return }
+            heldMouseButtons.remove(button)
             lastPointerPoint = WebKitPageAgents.viewPoint(fromTopLeft: topLeft, in: view, size: size)
             _ = dispatchMouse(
                 button == 1 ? .rightMouseUp : .leftMouseUp,
@@ -302,8 +425,8 @@ final class OhmTakeoverInput {
 
         case .pointerUp:
             let button = event.button ?? 0
-            heldMouseButtons.remove(button)
             guard let local = Self.clampedPoint(u: event.u, v: event.v, size: bounds.size) else { return }
+            heldMouseButtons.remove(button)
             lastPointerPoint = local
             postAppMouse(
                 button == 1 ? .rightMouseUp : .leftMouseUp, at: local, window: window,
@@ -368,7 +491,9 @@ final class OhmTakeoverInput {
     // MARK: - Actions - Mapping
 
     private static func clampedScroll(_ event: TakeoverInputEvent) -> (Double, Double)? {
-        guard let dx = event.deltaX, let dy = event.deltaY, dx.isFinite, dy.isFinite else { return nil }
+        let dx = event.deltaX ?? 0
+        let dy = event.deltaY ?? 0
+        guard dx.isFinite, dy.isFinite, dx != 0 || dy != 0 else { return nil }
         return (max(-2400, min(2400, dx)), max(-2400, min(2400, dy)))
     }
 

@@ -1,0 +1,689 @@
+import AppKit
+import OhmAgentRuntime
+import OhmCore
+import OhmDeviceLink
+import OhmDeviceLinkHost
+@preconcurrency import ScreenCaptureKit
+
+/// A single local decision owns the catalog and any stream opened from it, independently of Ask.
+@MainActor
+final class OhmScreenShareHost: NSObject, ScreenShareHosting {
+    // MARK: - Types
+
+    private enum Handle {
+        case display(CGDirectDisplayID)
+        case window(CGWindowID, pid_t)
+        case tab(UUID, UUID)
+    }
+
+    @MainActor
+    private final class Grant {
+        let requestID: UUID
+        let peer: PeerContext
+        let id = UUID()
+        var mode: ScreenShareMode?
+        var authenticated = false
+        var catalog: ScreenShareCatalog?
+        var handles: [ScreenShareTarget: Handle] = [:]
+        var expires = ContinuousClock.now + .seconds(90)
+        var changing = false
+
+        init(request: ScreenShareRequest, peer: PeerContext) {
+            requestID = request.requestID
+            self.peer = peer
+        }
+    }
+
+    @MainActor
+    private final class DesktopProtection {
+        let excluded: Set<CGWindowID>
+        var approvedApps: [pid_t: NSRunningApplication] = [:]
+        var hiddenRegions: [CGRect] = []
+
+        init(hidden: [SCWindow]) {
+            excluded = Set(hidden.map(\.windowID))
+        }
+    }
+
+    @MainActor
+    private final class Stream {
+        let id: UUID
+        let input = OhmTakeoverInput()
+        let target: OhmTakeoverInput.Target
+        let capture: OhmTakeoverCapture
+        let eligible: @MainActor () -> Bool
+        var generation: Int
+        var credits = TakeoverCreditWindow()
+        var heartbeat = ContinuousClock.now
+        var size: CGSize
+        var applying = false
+        var desktop: DesktopProtection?
+
+        init(
+            id: UUID, generation: Int, target: OhmTakeoverInput.Target, capture: OhmTakeoverCapture,
+            eligible: @escaping @MainActor () -> Bool
+        ) {
+            self.id = id
+            self.generation = generation
+            self.target = target
+            self.capture = capture
+            self.eligible = eligible
+            size = Self.contentSize(target)
+        }
+
+        static func contentSize(_ target: OhmTakeoverInput.Target) -> CGSize {
+            switch target {
+            case .display(let display): return CGDisplayBounds(display).size
+            case .appWindow(let window): return window.boundsNow.size
+            case .browserPage(let page):
+                let size = page.viewportSize
+                return size.width > 0 && size.height > 0 ? size : CGSize(width: 1280, height: 800)
+            }
+        }
+
+        func checkSize() {
+            let current = Self.contentSize(target)
+            guard size != current else { return }
+            size = current
+            generation += 1
+            capture.requestKeyFrame()
+        }
+
+        func close() {
+            input.releaseHeldInputs(on: target)
+            capture.stop()
+        }
+    }
+
+    // MARK: - Variables
+
+    private unowned let application: BrowserMacApplication
+    private let bridge: OhmDeviceLinkBridge
+    private let gate = LinkedScreenShareGate()
+    private weak var server: DeviceLinkHostServer?
+    private var grant: Grant?
+    private var active: Stream?
+    private var statusItem: NSStatusItem?
+    private var consentSheet: NSAlert?
+    private var watchdog: Task<Void, Never>?
+    private var observers: [(NotificationCenter, NSObjectProtocol)] = []
+
+    // MARK: - Initializers
+
+    init(application: BrowserMacApplication, bridge: OhmDeviceLinkBridge) {
+        self.application = application
+        self.bridge = bridge
+        super.init()
+        bridge.screenSharingChanged = { [weak self] id, allowed in
+            guard let self, !allowed, grant?.peer.peerID == id else { return }
+            end(.permissionRevoked)
+        }
+    }
+
+    // MARK: - Actions - Consent
+
+    func attach(server: DeviceLinkHostServer) -> ScreenShareLinkCapability {
+        self.server = server
+        return ScreenShareLinkCapability(host: self)
+    }
+
+    private var unlocked: Bool {
+        guard let presence = bridge.localPresence?() else { return false }
+        return presence.awake && presence.unlocked
+    }
+
+    private func permitted(_ peer: PeerContext) -> Bool {
+        guard peer.effectiveScope >= .approve, peer.allowsScreenSharing,
+            let device = bridge.device(fingerprint: peer.publicKeyFingerprint)
+        else { return false }
+        return device.id == peer.peerID && device.grantedScope >= .approve && device.allowsScreenSharing
+    }
+
+    private func current(_ peer: PeerContext) async -> Bool {
+        await server?.isSessionCurrent(fingerprint: peer.publicKeyFingerprint, sessionID: peer.sessionID) == true
+    }
+
+    func status(for peer: PeerContext) -> ScreenShareStatusResponse {
+        guard permitted(peer) else { return .init(availability: .disabled) }
+        guard unlocked else { return .init(availability: .locked) }
+        guard grant == nil else { return .init(availability: .busy) }
+        return .init(
+            availability: CGPreflightScreenCaptureAccess() ? .available : .screenRecordingRequired,
+            canControl: AXIsProcessTrusted() && SystemBrowserDeviceAuthenticator.isAvailable)
+    }
+
+    func request(_ request: ScreenShareRequest, peer: PeerContext) async -> ScreenShareRequestResponse {
+        func denied(_ reason: ScreenShareAvailability) -> ScreenShareRequestResponse {
+            .init(requestID: request.requestID, availability: reason)
+        }
+        guard permitted(peer), !Task.isCancelled else { return denied(.unauthorized) }
+        guard unlocked else { return denied(.locked) }
+        guard grant == nil else { return denied(.busy) }
+        guard
+            let window = application.normalWindowModels().compactMap(\.window).first(where: {
+                $0.isVisible && $0.attachedSheet == nil
+            })
+        else { return denied(.busy) }
+        let pending = Grant(request: request, peer: peer)
+        grant = pending
+        observeSession()
+        func reject(_ reason: ScreenShareAvailability) -> ScreenShareRequestResponse {
+            if grant === pending { end(.hostStopped) }
+            return denied(reason)
+        }
+        guard await current(peer), grant === pending, !Task.isCancelled, permitted(peer), unlocked else {
+            return reject(.unauthorized)
+        }
+        let alert = NSAlert()
+        alert.messageText = String(localized: "Share your screen with \(peer.peerName)?")
+        alert.informativeText = String(
+            localized:
+                "This device can choose a display, window or browser tab. Full Desktop shows visible screen content. Control also lets this device use your mouse and keyboard."
+        )
+        alert.addButton(withTitle: String(localized: "Decline")).keyEquivalent = "\r"
+        alert.addButton(withTitle: String(localized: "Allow Viewing"))
+        if request.mode == .control { alert.addButton(withTitle: String(localized: "Allow Control")) }
+        consentSheet = alert
+        NSApp.requestUserAttention(.informationalRequest)
+        let response = await alert.beginSheetModal(for: window)
+        guard grant === pending else { return denied(.cancelled) }
+        consentSheet = nil
+        let mode: ScreenShareMode
+        if response == .alertSecondButtonReturn {
+            mode = .view
+        } else if response == .alertThirdButtonReturn && request.mode == .control {
+            guard AXIsProcessTrusted() else { return reject(.accessibilityRequired) }
+            guard
+                (try? await SystemBrowserDeviceAuthenticator().authenticate(
+                    reason: String(localized: "Allow \(peer.peerName) to control this Mac."))) == true
+            else { return reject(.authenticationFailed) }
+            pending.authenticated = true
+            mode = .control
+        } else {
+            return reject(.declined)
+        }
+        guard await current(peer), grant === pending, unlocked, permitted(peer), !Task.isCancelled else {
+            return reject(.unauthorized)
+        }
+        pending.mode = mode
+        pending.expires = .now + .seconds(90)
+        showStop(for: peer)
+        return .init(requestID: request.requestID, availability: .available, grantID: pending.id, mode: mode)
+    }
+
+    private func authorized(_ owner: Grant, peer: PeerContext, current: Bool, eligible: Bool) -> Bool {
+        let device = bridge.device(fingerprint: peer.publicKeyFingerprint)
+        return gate.allowsFrame(
+            paired: device?.id == peer.peerID,
+            approved: (device?.grantedScope ?? .tabsOnly) >= .approve && peer.effectiveScope >= .approve,
+            permitted: device?.allowsScreenSharing == true && peer.allowsScreenSharing, current: current,
+            consent: grant === owner && owner.mode != nil && (active != nil || .now < owner.expires),
+            sameOwner: owner.peer.ownsScreenShare(peer), eligible: eligible && unlocked)
+    }
+
+    // MARK: - Actions - Discovery
+
+    private var spaces: [SpaceModel] {
+        application.browser.core.state.workspaces.values
+            .filter { $0.kind.keepsAppPreferences && !$0.kind.isPrivate }
+            .flatMap(\.spaces.models).filter { !application.spaceAccess.isLocked($0) }
+    }
+
+    private func page(tabID: UUID, spaceID: UUID) -> BrowserPage? {
+        guard let space = spaces.first(where: { $0.id == spaceID }),
+            let tab = space.tabs.model(tabID)
+        else { return nil }
+        return page(tab, in: space)
+    }
+
+    private func page(_ tab: TabStateModel, in space: SpaceModel) -> BrowserPage? {
+        guard tab.placement.isPersons, tab.nativeView == nil, tab.agentID == nil,
+            tab.url.flatMap(URL.init(string:))?.webScheme != nil
+        else { return nil }
+        let assignment = BrowserTabRuntimeAssignment(tabID: tab.id, spaceID: space.id, profileID: space.profileID)
+        for pool in application.pagePoolRegistry.livePools {
+            if let page = pool.residentPage(matching: assignment) { return page }
+        }
+        return nil
+    }
+
+    private func allowedOhmWindows() -> Set<CGWindowID> {
+        Set(
+            application.windowCoordinator.openWindowPages.compactMap { pool in
+                guard let model = application.windowCoordinator.existingModel(for: pool.windowID),
+                    !model.isTemporary, !model.browser.isPrivateBrowsing,
+                    let window = model.window, let space = model.browser.shownSpace,
+                    !application.spaceAccess.isLocked(space)
+                else { return nil }
+                return CGWindowID(exactly: window.windowNumber)
+            })
+    }
+
+    private func refused(_ app: SCRunningApplication) -> Bool {
+        BrowserComputerAppProtection(bundleID: app.bundleIdentifier, appName: app.applicationName) == .refused
+    }
+
+    private func eligibleWindow(_ window: SCWindow) -> Bool {
+        guard let app = window.owningApplication, app.processID != getpid(), !refused(app) else { return false }
+        return window.windowLayer == 0 && window.isOnScreen && window.frame.width > 40 && window.frame.height > 40
+    }
+
+    private func content() async throws -> SCShareableContent {
+        guard CGPreflightScreenCaptureAccess() else { throw ScreenShareAvailability.screenRecordingRequired }
+        return try await SCShareableContent.excludingDesktopWindows(false, onScreenWindowsOnly: false)
+    }
+
+    func sources(_ request: ScreenShareSourcesRequest, peer: PeerContext) async throws -> ScreenShareSourcesResponse {
+        guard let owner = grant, owner.id == request.grantID, owner.peer.ownsScreenShare(peer), owner.mode != nil,
+            !owner.changing
+        else { throw ScreenShareAvailability.unauthorized }
+        let content = CGPreflightScreenCaptureAccess() ? try await content() : nil
+        guard authorized(owner, peer: peer, current: await current(peer), eligible: true), !owner.changing else {
+            throw ScreenShareAvailability.unauthorized
+        }
+        var handles: [ScreenShareTarget: Handle] = [:]
+        var displays: [ScreenShareDisplay] = []
+        var windows: [ScreenShareWindow] = []
+        var tabs: [ScreenShareTab] = []
+        for display in content?.displays ?? [] {
+            let id = UUID()
+            let number = display.displayID
+            let screen = NSScreen.screens.first {
+                ($0.deviceDescription[.init("NSScreenNumber")] as? NSNumber)?.uint32Value == number
+            }
+            let mode = CGDisplayCopyDisplayMode(number)
+            handles[.display(id)] = .display(number)
+            displays.append(
+                .init(
+                    id: id, name: screen?.localizedName ?? String(localized: "Display"),
+                    isBuiltIn: CGDisplayIsBuiltin(number) != 0, isMain: CGDisplayIsMain(number) != 0,
+                    pixelWidth: mode?.pixelWidth ?? display.width, pixelHeight: mode?.pixelHeight ?? display.height))
+        }
+        if AXIsProcessTrusted() {
+            for window in content?.windows ?? [] where eligibleWindow(window) {
+                guard let app = window.owningApplication else { continue }
+                let id = UUID()
+                handles[.window(id)] = .window(window.windowID, app.processID)
+                windows.append(
+                    .init(
+                        id: id, title: window.title ?? app.applicationName,
+                        appName: app.applicationName, bundleID: app.bundleIdentifier))
+            }
+        }
+        for space in spaces {
+            for tab in space.tabs.models {
+                guard page(tab, in: space) != nil,
+                    let url = tab.url.flatMap(URL.init(string:))
+                else { continue }
+                let id = UUID()
+                handles[.tab(id)] = .tab(tab.id, space.id)
+                let host = application.browser.core.linkToCopy(url, title: tab.displayTitle).url?.host() ?? ""
+                tabs.append(.init(id: id, title: tab.displayTitle, siteHost: host, spaceName: space.settings.name))
+            }
+        }
+        let catalog = ScreenShareCatalog(owner: peer, grantID: owner.id, targets: Set(handles.keys))
+        owner.catalog = catalog
+        owner.handles = handles
+        return .init(catalogID: catalog.id, displays: displays, windows: windows, tabs: tabs)
+    }
+
+    // MARK: - Actions - Selection
+
+    func open(_ request: ScreenShareOpenRequest, peer: PeerContext) async throws -> ScreenShareOpenResponse {
+        guard active == nil else { throw ScreenShareAvailability.busy }
+        return try await select(request, peer: peer, replacing: nil)
+    }
+
+    func switchSource(_ request: ScreenShareSwitchRequest, peer: PeerContext) async throws -> ScreenShareOpenResponse {
+        guard let stream = active, stream.id == request.takeoverID,
+            stream.generation == request.geometryGeneration
+        else { throw ScreenShareAvailability.staleCatalog }
+        let selection = ScreenShareOpenRequest(
+            grantID: request.grantID, catalogID: request.catalogID, target: request.target,
+            viewportWidth: request.viewportWidth, viewportHeight: request.viewportHeight)
+        return try await select(selection, peer: peer, replacing: stream)
+    }
+
+    private func select(
+        _ request: ScreenShareOpenRequest, peer: PeerContext, replacing previous: Stream?
+    ) async throws -> ScreenShareOpenResponse {
+        guard let owner = grant, owner.id == request.grantID, owner.peer.ownsScreenShare(peer),
+            let mode = owner.mode, !owner.changing
+        else { throw ScreenShareAvailability.unauthorized }
+        guard let catalog = owner.catalog, let handle = owner.handles[request.target],
+            catalog.allows(
+                request.target, peer: peer, grantID: owner.id, catalogID: request.catalogID, sameProcess: true)
+        else { throw ScreenShareAvailability.staleCatalog }
+        owner.changing = true
+        defer { owner.changing = false }
+        let oldGeneration = previous?.generation
+        let content: SCShareableContent?
+        if case .tab = handle { content = nil } else { content = try await self.content() }
+        let live = await current(peer)
+        guard active === previous, previous?.generation == oldGeneration, !Task.isCancelled,
+            authorized(owner, peer: peer, current: live, eligible: true),
+            mode == .view || (owner.authenticated && AXIsProcessTrusted())
+        else {
+            throw ScreenShareAvailability.unauthorized
+        }
+        let target: OhmTakeoverInput.Target
+        let source: OhmTakeoverCapture.Source
+        let eligible: @MainActor () -> Bool
+        let title: String
+        var sameProcess = true
+        var desktop: DesktopProtection?
+        switch handle {
+        case .display(let id):
+            guard let content, let display = content.displays.first(where: { $0.displayID == id }) else {
+                throw ScreenShareAvailability.targetUnavailable
+            }
+            let allowed = allowedOhmWindows()
+            let hidden = content.windows.filter { window in
+                guard let app = window.owningApplication else { return true }
+                if app.processID == getpid() { return !allowed.contains(window.windowID) }
+                return refused(app)
+            }
+            let protection = DesktopProtection(hidden: hidden)
+            desktop = protection
+            let bounds = CGDisplayBounds(id)
+            target = .display(id)
+            source = .desktop(SCContentFilter(display: display, excludingWindows: hidden))
+            title = String(localized: "Full Desktop")
+            eligible = { [weak self] in
+                guard let self, CGDisplayIsActive(id) != 0, CGDisplayBounds(id) == bounds,
+                    CGPreflightScreenCaptureAccess()
+                else { return false }
+                return desktopSafe(protection)
+            }
+        case .window(let id, let pid):
+            guard let window = content?.windows.first(where: { $0.windowID == id }), eligibleWindow(window),
+                let app = window.owningApplication, AXIsProcessTrusted()
+            else {
+                throw ScreenShareAvailability.targetUnavailable
+            }
+            sameProcess = app.processID == pid
+            let native = OhmMacComputerWindow(
+                id: id, pid: pid, layer: 0, bounds: window.frame,
+                title: window.title, isOnScreen: window.isOnScreen)
+            target = .appWindow(native)
+            source = .appWindow(nil, native)
+            title = window.title ?? app.applicationName
+            eligible = {
+                AXIsProcessTrusted() && CGPreflightScreenCaptureAccess()
+                    && OhmMacComputerWindow.all(of: pid).contains { $0.id == id && $0.isOnScreen }
+            }
+        case .tab(let id, let spaceID):
+            guard let page = page(tabID: id, spaceID: spaceID) else { throw ScreenShareAvailability.targetUnavailable }
+            target = .browserPage(page)
+            source = .browserPage(page)
+            title = String(localized: "Browser Tab")
+            eligible = { [weak self] in self?.page(tabID: id, spaceID: spaceID) === page }
+        }
+        guard
+            catalog.allows(
+                request.target, peer: peer, grantID: owner.id, catalogID: request.catalogID,
+                sameProcess: sameProcess), eligible()
+        else { throw ScreenShareAvailability.staleCatalog }
+        previous?.close()
+        let capture = OhmTakeoverCapture(source: source, maxWidth: CGFloat(request.viewportWidth), prefersH264: true)
+        let stream = Stream(
+            id: previous?.id ?? UUID(), generation: (oldGeneration ?? 0) + 1, target: target,
+            capture: capture, eligible: eligible)
+        active = stream
+        stream.desktop = desktop
+        if case .display = target, mode == .control { stream.input.watchLocalInput() }
+        capture.onFailure = { [weak self, weak stream] in
+            guard let self, let stream, active === stream else { return }
+            end(.hostStopped)
+        }
+        capture.start(
+            hasCredit: { [weak stream] in stream?.credits.hasCredit == true },
+            onFrame: {
+                [weak self, weak stream, weak owner] frame, _ in
+                guard let self, let stream, let owner else { return false }
+                return await emit(frame, stream: stream, owner: owner)
+            })
+        return .init(
+            takeoverID: stream.id, geometryGeneration: stream.generation, contentWidth: Int(stream.size.width),
+            contentHeight: Int(stream.size.height), title: title, mode: mode)
+    }
+
+    /// The filter is a snapshot. Stop before sending if a newly protected window isn't covered by it.
+    private func desktopSafe(_ protection: DesktopProtection) -> Bool {
+        guard
+            let windows = CGWindowListCopyWindowInfo([.optionOnScreenOnly, .excludeDesktopElements], kCGNullWindowID)
+                as? [[String: Any]]
+        else { return false }
+        let allowed = allowedOhmWindows()
+        var checked = Set<pid_t>()
+        protection.hiddenRegions.removeAll(keepingCapacity: true)
+        for info in windows {
+            guard let id = info[kCGWindowNumber as String] as? CGWindowID,
+                let pid = info[kCGWindowOwnerPID as String] as? pid_t
+            else { return false }
+            if protection.excluded.contains(id) {
+                guard let bounds = info[kCGWindowBounds as String] as? NSDictionary,
+                    let rect = CGRect(dictionaryRepresentation: bounds)
+                else { return false }
+                protection.hiddenRegions.append(rect)
+            } else if pid == getpid() {
+                if !allowed.contains(id) && info[kCGWindowLayer as String] as? Int == 0 { return false }
+            } else if checked.insert(pid).inserted {
+                if protection.approvedApps[pid]?.isTerminated == false { continue }
+                let app = NSRunningApplication(processIdentifier: pid)
+                let name = app?.localizedName ?? info[kCGWindowOwnerName as String] as? String
+                guard name != nil || app?.bundleIdentifier != nil,
+                    BrowserComputerAppProtection(bundleID: app?.bundleIdentifier, appName: name) != .refused
+                else { return false }
+                protection.approvedApps[pid] = app
+            }
+        }
+        return true
+    }
+
+    /// Quartz posts to the actual desktop. An excluded window can still receive input there.
+    private func permitsDesktopInput(
+        _ events: [TakeoverInputEvent], display: CGDirectDisplayID, protection: DesktopProtection,
+        lastPoint: CGPoint
+    ) -> Bool {
+        if events.contains(where: { $0.kind == .keyDown || $0.kind == .text }) {
+            guard let app = NSWorkspace.shared.frontmostApplication else { return false }
+            if app.processIdentifier == getpid() {
+                guard let key = NSApp.keyWindow, let number = CGWindowID(exactly: key.windowNumber),
+                    allowedOhmWindows().contains(number), !protection.excluded.contains(number)
+                else { return false }
+            } else if BrowserComputerAppProtection(bundleID: app.bundleIdentifier, appName: app.localizedName)
+                == .refused
+            {
+                return false
+            }
+        }
+        guard !protection.hiddenRegions.isEmpty else { return true }
+        let bounds = CGDisplayBounds(display)
+        var point = lastPoint
+        for event in events {
+            if let location = event.displayPoint(in: bounds) {
+                point = location
+            } else if event.kind != .scroll {
+                continue
+            }
+            if protection.hiddenRegions.contains(where: { $0.contains(point) }) { return false }
+        }
+        return true
+    }
+
+    // MARK: - Actions - Delivery
+
+    private func emit(_ frame: OhmTakeoverEncoder.EncodedFrame, stream: Stream, owner: Grant) async -> Bool {
+        let peer = owner.peer
+        let live = await current(peer)
+        guard active === stream, let server else { return false }
+        guard authorized(owner, peer: peer, current: live, eligible: stream.eligible()) else {
+            end(.permissionRevoked)
+            return false
+        }
+        stream.checkSize()
+        guard let sequence = stream.credits.consumeCredit(isKeyFrame: frame.isKeyFrame) else { return false }
+        let event = TakeoverFrameEvent(
+            takeoverID: stream.id, sequence: sequence, geometryGeneration: stream.generation,
+            encoding: frame.encoding, isKeyFrame: frame.isKeyFrame, width: frame.width, height: frame.height,
+            sps: frame.sps, pps: frame.pps, payload: frame.payload)
+        guard let wire = try? ScreenShareWire.encodeFrame(event),
+            await server.emitUnicastEvent(
+                wire, toPeerFingerprint: peer.publicKeyFingerprint,
+                sessionID: peer.sessionID, permission: .screenShare)
+        else {
+            if active === stream { end(.disconnected) }
+            return false
+        }
+        return true
+    }
+
+    func update(_ request: TakeoverUpdateRequest, peer: PeerContext) async -> TakeoverUpdateResponse {
+        let denied = TakeoverUpdateResponse(accepted: false, geometryGeneration: 0)
+        guard let owner = grant, owner.peer.ownsScreenShare(peer), let stream = active,
+            stream.id == request.takeoverID
+        else { return denied }
+        let live = await current(peer)
+        guard active === stream else { return denied }
+        guard authorized(owner, peer: peer, current: live, eligible: stream.eligible()) else {
+            end(.permissionRevoked)
+            return denied
+        }
+        stream.checkSize()
+        guard stream.generation == request.geometryGeneration else {
+            return .init(accepted: false, geometryGeneration: stream.generation, rejectedStaleGeometry: true)
+        }
+        stream.heartbeat = .now
+        if let ack = request.ackedFrameSequence, ack <= stream.credits.lastSentSequence {
+            let blocked = !stream.credits.hasCredit
+            stream.credits.acknowledge(ack)
+            if blocked && stream.credits.hasCredit { stream.capture.creditAvailable() }
+        }
+        if let width = request.viewportWidth { stream.capture.updateViewport(width: CGFloat(width)) }
+        if request.requestKeyFrame { stream.capture.requestKeyFrame() }
+        if !request.events.isEmpty {
+            guard request.events.count <= 128,
+                request.events.reduce(0, { $0 + ($1.text?.utf16.count ?? 0) }) <= 4096,
+                !owner.changing, !stream.applying,
+                gate.allowsInput(
+                    authorized: live, control: owner.mode == .control,
+                    authenticated: owner.authenticated && AXIsProcessTrusted(), sameStream: active === stream,
+                    sameGeneration: request.geometryGeneration == stream.generation)
+            else {
+                return .init(accepted: false, geometryGeneration: stream.generation)
+            }
+            if case .display(let display) = stream.target, let protection = stream.desktop,
+                !permitsDesktopInput(
+                    request.events, display: display, protection: protection,
+                    lastPoint: stream.input.lastPointerPoint)
+            {
+                stream.input.releaseDesktopInputs()
+                return .init(accepted: false, geometryGeneration: stream.generation)
+            }
+            stream.applying = true
+            defer { stream.applying = false }
+            await stream.input.apply(request.events, to: stream.target) {
+                guard self.active === stream, !owner.changing, stream.generation == request.geometryGeneration
+                else { return false }
+                // Only page input can suspend between events in the batch.
+                if case .browserPage = stream.target {
+                    return self.unlocked && self.permitted(peer) && stream.eligible()
+                }
+                return true
+            }
+            stream.capture.nudge()
+        }
+        return .init(accepted: active === stream, geometryGeneration: stream.generation)
+    }
+
+    // MARK: - Actions - Lifetime
+
+    func stop(_ request: ScreenShareStopRequest, peer: PeerContext) -> Bool {
+        guard grant?.peer.ownsScreenShare(peer) == true, active?.id == request.takeoverID else { return false }
+        end(.userClosed)
+        return true
+    }
+
+    func cancel(_ request: ScreenShareCancelRequest, peer: PeerContext) -> Bool {
+        guard let grant, grant.peer.ownsScreenShare(peer), request.requestID != nil || request.grantID != nil,
+            request.requestID == nil || request.requestID == grant.requestID,
+            request.grantID == nil || request.grantID == grant.id
+        else { return false }
+        end(.userClosed)
+        return true
+    }
+
+    func handleSessionEnded(fingerprint: String, sessionID: UUID, peerID: UUID) {
+        guard let peer = grant?.peer, peer.publicKeyFingerprint == fingerprint,
+            peer.peerID == peerID, peer.sessionID == sessionID
+        else { return }
+        end(.disconnected)
+    }
+
+    private func showStop(for peer: PeerContext) {
+        let item = NSStatusBar.system.statusItem(withLength: NSStatusItem.variableLength)
+        item.button?.title = String(localized: "Sharing Screen with \(peer.peerName) · Stop Sharing")
+        item.button?.image = NSImage(systemSymbolName: "stop.circle.fill", accessibilityDescription: nil)
+        item.button?.imagePosition = .imageLeading
+        item.button?.target = self
+        item.button?.action = #selector(stopSharing)
+        statusItem = item
+    }
+
+    @objc private func stopSharing() { end(.hostStopped) }
+
+    private func observeSession() {
+        func observe(_ center: NotificationCenter, _ name: Notification.Name) {
+            let observer = center.addObserver(forName: name, object: nil, queue: .main) { [weak self] _ in
+                MainActor.assumeIsolated { self?.end(.spaceLocked) }
+            }
+            observers.append((center, observer))
+        }
+        let workspace = NSWorkspace.shared.notificationCenter
+        observe(workspace, NSWorkspace.screensDidSleepNotification)
+        observe(workspace, NSWorkspace.willSleepNotification)
+        observe(workspace, NSWorkspace.sessionDidResignActiveNotification)
+        observe(DistributedNotificationCenter.default(), .init("com.apple.screenIsLocked"))
+        observe(.default, NSApplication.willTerminateNotification)
+        watchdog = Task { [weak self] in
+            while !Task.isCancelled {
+                do { try await Task.sleep(for: .seconds(1)) } catch { return }
+                guard let self, let grant else { return }
+                guard unlocked && permitted(grant.peer) else { return end(.permissionRevoked) }
+                if let stream = active {
+                    if .now - stream.heartbeat >= TakeoverWire.leaseTimeout { return end(.timedOut) }
+                    if !stream.eligible() { return end(.targetClosed) }
+                    if grant.mode == .control && !AXIsProcessTrusted() { return end(.permissionRevoked) }
+                } else if .now >= grant.expires {
+                    return end(.timedOut)
+                }
+            }
+        }
+    }
+
+    func end(_ reason: TakeoverEndReason) {
+        guard let owner = grant else { return }
+        grant = nil
+        let stream = active
+        active = nil
+        watchdog?.cancel()
+        watchdog = nil
+        for (center, observer) in observers { center.removeObserver(observer) }
+        observers.removeAll()
+        if let sheet = consentSheet?.window { sheet.sheetParent?.endSheet(sheet, returnCode: .cancel) }
+        consentSheet = nil
+        if let statusItem { NSStatusBar.system.removeStatusItem(statusItem) }
+        statusItem = nil
+        stream?.close()
+        guard let stream, let server, reason != .disconnected,
+            let wire = try? ScreenShareWire.encodeEnded(.init(takeoverID: stream.id, reason: reason))
+        else { return }
+        let peer = owner.peer
+        Task {
+            await server.emitUnicastEvent(
+                wire, toPeerFingerprint: peer.publicKeyFingerprint,
+                sessionID: peer.sessionID, permission: .screenShare)
+        }
+    }
+}

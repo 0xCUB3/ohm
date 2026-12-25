@@ -23,6 +23,27 @@ final class OhmDeviceLinkBridge {
         let route: OhmCore.LinkRoute?
     }
 
+    @MainActor
+    private final class ScreenSharePin {
+        let session: LinkSession
+        let requestID: UUID
+        var grantID: UUID?
+        var takeoverID: UUID?
+        var subscriber: UUID?
+        var reader: Task<Void, Never>?
+        var client: DeviceLinkClient { DeviceLinkClient(session: session) }
+
+        init(session: LinkSession, requestID: UUID) {
+            self.session = session
+            self.requestID = requestID
+        }
+
+        func detach() async {
+            reader?.cancel()
+            if let subscriber { await session.removeSubscriber(id: subscriber) }
+        }
+    }
+
     private struct Link {
         let session: LinkSession
         let route: LinkRouteKind
@@ -99,6 +120,8 @@ final class OhmDeviceLinkBridge {
     var dismissPeers: ((AgentRun) async -> Void)?
     private var presenceSequence: UInt64 = 0
     private var reporting: [UUID: LinkSession] = [:]
+    var screenSharingChanged: ((UUID, Bool) -> Void)?
+    private var screenShares: [UUID: ScreenSharePin] = [:]
     private var legacyViews: [UUID: UUID] = [:]
 
     /// Called after the paired devices change.
@@ -150,7 +173,8 @@ final class OhmDeviceLinkBridge {
             BrowserLinkedDevice(
                 id: device.id, name: device.name, symbol: device.kind.symbolName, isMac: device.kind.isMac,
                 access: device.grantedScope >= .approve ? .askAndTabs : .tabsOnly,
-                allowsRemoteTakeover: device.allowsRemoteTakeover, pairedAt: device.pairedAt,
+                allowsRemoteTakeover: device.allowsRemoteTakeover, allowsScreenSharing: device.allowsScreenSharing,
+                pairedAt: device.pairedAt,
                 lastSeenAt: device.lastSeenAt, isReachable: !unreachable.contains(device.id),
                 isConnected: reachable.contains(device.id))
         }
@@ -197,6 +221,7 @@ final class OhmDeviceLinkBridge {
         }
         reporting[id] = nil
         legacyViews[id] = nil
+        if screenShares[id]?.reader == nil { screenShares[id] = nil }
         revocationGenerations[id, default: 0] &+= 1
         dialGenerations[id, default: 0] &+= 1
         reachable.remove(id)
@@ -211,7 +236,10 @@ final class OhmDeviceLinkBridge {
     func setAccess(_ access: BrowserDeviceLinkAccess, for id: UUID) -> Bool {
         updateDevice(id, action: "update access for") { device in
             device.grantedScope = Self.scope(for: access)
-            if access == .tabsOnly { device.allowsRemoteTakeover = false }
+            if access == .tabsOnly {
+                device.allowsRemoteTakeover = false
+                device.allowsScreenSharing = false
+            }
         }
     }
 
@@ -220,6 +248,17 @@ final class OhmDeviceLinkBridge {
         updateDevice(id, action: "update remote Live Page permission for") { device in
             device.allowsRemoteTakeover = allowed && device.grantedScope >= .approve
         }
+    }
+
+    @discardableResult
+    func setAllowsScreenSharing(_ allowed: Bool, for peerID: UUID) -> Bool {
+        let saved = updateDevice(peerID, action: "update screen sharing permission for") { device in
+            device.allowsScreenSharing = allowed && device.grantedScope >= .approve
+        }
+        if saved {
+            screenSharingChanged?(peerID, devices.first { $0.id == peerID }?.allowsScreenSharing == true)
+        }
+        return saved
     }
 
     static func scope(for access: BrowserDeviceLinkAccess) -> DeviceLinkScope {
@@ -474,6 +513,7 @@ final class OhmDeviceLinkBridge {
             id: current.id, name: current.name, kind: current.kind,
             publicKeyFingerprint: current.publicKeyFingerprint, publicKeyData: current.publicKeyData,
             grantedScope: current.grantedScope, allowsRemoteTakeover: current.allowsRemoteTakeover,
+            allowsScreenSharing: current.allowsScreenSharing,
             routes: current.routes.contains(route) ? current.routes : current.routes + [route],
             pairedAt: current.pairedAt, lastSeenAt: Date())
         let expected = ExpectedExistingPairing(
@@ -529,6 +569,7 @@ final class OhmDeviceLinkBridge {
                 id: current.id, name: current.name, kind: current.kind,
                 publicKeyFingerprint: current.publicKeyFingerprint, publicKeyData: current.publicKeyData,
                 grantedScope: current.grantedScope, allowsRemoteTakeover: current.allowsRemoteTakeover,
+                allowsScreenSharing: current.allowsScreenSharing,
                 routes: mergedRoutes, pairedAt: current.pairedAt, lastSeenAt: Date())
         } else {
             paired = LinkedDevice(
@@ -618,6 +659,128 @@ final class OhmDeviceLinkBridge {
 
     func requestAskAccess(on id: UUID) async throws -> RemoteAccessUpgradeResponse {
         try await call(id, retryOnTransportError: true) { try await $0.requestAskAccess() }
+    }
+
+    // MARK: - Actions - Screen Sharing
+
+    func screenShareStatus(on peerID: UUID) async throws -> ScreenShareStatusResponse {
+        let session = try await link(with: peerID)
+        return try await DeviceLinkClient(session: session).screenShareStatus()
+    }
+
+    func requestScreenShare(on peerID: UUID, mode: ScreenShareMode) async throws -> ScreenShareRequestResponse {
+        let request = ScreenShareRequest(mode: mode)
+        if let previous = screenShares[peerID] {
+            await cancelScreenShare(on: peerID, requestID: previous.requestID, grantID: previous.grantID)
+        }
+        let session = try await link(with: peerID)
+        try Task.checkCancellation()
+        guard screenShares[peerID] == nil else { throw ScreenShareAvailability.busy }
+        let pin = ScreenSharePin(session: session, requestID: request.requestID)
+        screenShares[peerID] = pin
+        do {
+            let response = try await pin.client.requestScreenShare(request)
+            guard screenShares[peerID] === pin, response.requestID == pin.requestID else { throw CancellationError() }
+            try Task.checkCancellation()
+            pin.grantID = response.grantID
+            if response.grantID == nil { screenShares[peerID] = nil }
+            return response
+        } catch {
+            if screenShares[peerID] === pin { screenShares[peerID] = nil }
+            Task { try? await pin.client.cancelScreenShare(.init(requestID: pin.requestID, grantID: nil)) }
+            throw error
+        }
+    }
+
+    func screenShareSources(on peerID: UUID, grantID: UUID) async throws -> ScreenShareSourcesResponse {
+        let pin = try screenSharePin(peerID, grantID: grantID)
+        let result = try await pin.client.screenShareSources(grantID: grantID)
+        guard screenShares[peerID] === pin else { throw CancellationError() }
+        return result
+    }
+
+    func openScreenShare(
+        on peerID: UUID, request: ScreenShareOpenRequest,
+        onFrame: @escaping @MainActor (TakeoverFrameEvent) -> Void,
+        onEnded: @escaping @MainActor (TakeoverEndedEvent) -> Void
+    ) async throws -> ScreenShareOpenResponse {
+        let pin = try screenSharePin(peerID, grantID: request.grantID)
+        guard pin.subscriber == nil else { throw ScreenShareAvailability.busy }
+        let subscriber = UUID()
+        pin.subscriber = subscriber
+        // Subscribe before open, since an idle desktop may produce just one frame.
+        let stream = await pin.session.subscribeEvents(
+            capability: ScreenShareWire.capabilityID, sessionID: nil, subscriberID: subscriber)
+        do {
+            let response = try await pin.client.openScreenShare(request)
+            guard screenShares[peerID] === pin else { throw CancellationError() }
+            try Task.checkCancellation()
+            let id = response.takeoverID
+            pin.takeoverID = id
+            pin.reader = Task { [weak self, weak pin] in
+                var end = TakeoverEndedEvent(takeoverID: id, reason: .disconnected)
+                events: for await event in stream {
+                    guard !Task.isCancelled, let pin, self?.screenShares[peerID] === pin else { break }
+                    guard event.sessionID == id, let decoded = ScreenShareWire.decode(event) else { continue }
+                    switch decoded {
+                    case .frame(let frame): onFrame(frame)
+                    case .ended(let ended):
+                        end = ended
+                        break events
+                    }
+                }
+                guard let pin, self?.screenShares[peerID] === pin else { return }
+                self?.screenShares[peerID] = nil
+                onEnded(end)
+                await pin.session.removeSubscriber(id: subscriber)
+            }
+            return response
+        } catch {
+            pin.subscriber = nil
+            await pin.session.removeSubscriber(id: subscriber)
+            if error is CancellationError || !(error is ScreenShareAvailability) {
+                Task { await self.cancelScreenShare(on: peerID, requestID: pin.requestID, grantID: request.grantID) }
+            }
+            throw error
+        }
+    }
+
+    func switchScreenShare(on peerID: UUID, request: ScreenShareSwitchRequest) async throws -> ScreenShareOpenResponse {
+        let pin = try screenSharePin(peerID, grantID: request.grantID, takeoverID: request.takeoverID)
+        let response = try await pin.client.switchScreenShare(request)
+        guard screenShares[peerID] === pin, response.takeoverID == pin.takeoverID else { throw CancellationError() }
+        return response
+    }
+
+    func updateScreenShare(on peerID: UUID, request: TakeoverUpdateRequest) async throws -> TakeoverUpdateResponse {
+        let pin = try screenSharePin(peerID, takeoverID: request.takeoverID)
+        return try await pin.client.updateScreenShare(request)
+    }
+
+    func stopScreenShare(on peerID: UUID, takeoverID: UUID) async {
+        guard let pin = screenShares[peerID], pin.takeoverID == takeoverID else { return }
+        screenShares[peerID] = nil
+        await pin.detach()
+        await Task { try? await pin.client.stopScreenShare(takeoverID: takeoverID) }.value
+    }
+
+    func cancelScreenShare(on peerID: UUID, requestID: UUID?, grantID: UUID?) async {
+        guard let pin = screenShares[peerID], requestID == nil || requestID == pin.requestID,
+            grantID == nil || grantID == pin.grantID
+        else { return }
+        screenShares[peerID] = nil
+        await pin.detach()
+        await Task {
+            try? await pin.client.cancelScreenShare(.init(requestID: pin.requestID, grantID: pin.grantID))
+        }.value
+    }
+
+    private func screenSharePin(_ peerID: UUID, grantID: UUID? = nil, takeoverID: UUID? = nil) throws -> ScreenSharePin
+    {
+        guard let pin = screenShares[peerID], links[peerID]?.session === pin.session,
+            grantID == nil || pin.grantID == grantID, takeoverID == nil || pin.takeoverID == takeoverID
+        else { throw ScreenShareAvailability.unauthorized }
+        return pin
     }
 
     // MARK: - Actions - Live Page Takeover
@@ -820,6 +983,7 @@ final class OhmDeviceLinkBridge {
     func closeAll() async {
         reporting.removeAll()
         legacyViews.removeAll()
+        screenShares = screenShares.filter { $0.value.reader != nil }
         closeEpoch &+= 1
         let pending = dials
         let open = links
@@ -980,6 +1144,7 @@ final class OhmDeviceLinkBridge {
 
     private func pruneClosedLink(for id: UUID) async {
         guard let link = links[id], !(await link.session.isOpen), links[id]?.session === link.session else { return }
+        if screenShares[id]?.session === link.session, screenShares[id]?.reader == nil { screenShares[id] = nil }
         if !(await link.session.isPeerRevoked) { links.removeValue(forKey: id) }
         if reachable.remove(id) != nil { onChange?() }
     }

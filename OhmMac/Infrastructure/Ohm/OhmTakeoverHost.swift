@@ -301,10 +301,19 @@ final class OhmTakeoverHost {
 
         showHostNotice(for: session)
         startWatchdog(for: session)
-        capture.start { [weak self, weak session] encoded, _ in
-            guard let self, let session else { return false }
-            return await self.emitFrame(encoded, for: session)
+        capture.onFailure = { [weak self, weak session] in
+            Task { @MainActor in
+                guard let self, let session, self.active === session else { return }
+                await self.endSession(reason: .hostStopped)
+            }
         }
+        capture.start(
+            hasCredit: { [weak session] in session?.credits.hasCredit == true },
+            onFrame: {
+                [weak self, weak session] encoded, _ in
+                guard let self, let session else { return false }
+                return await self.emitFrame(encoded, for: session)
+            })
         let size = resolved.target.contentSize
         return TakeoverOpenResponse(
             takeoverID: takeoverID, geometryGeneration: session.geometryGeneration,
@@ -421,7 +430,7 @@ final class OhmTakeoverHost {
     func handleSessionEnded(fingerprint: String, sessionID: UUID, peerID: UUID) async {
         guard let session = active,
             session.peer.publicKeyFingerprint == fingerprint
-                && (session.peer.sessionID == sessionID || session.peer.peerID == peerID)
+                && session.peer.sessionID == sessionID && session.peer.peerID == peerID
         else { return }
         session.gate.disconnect()
         await endSession(reason: .disconnected, notifyPeer: false)

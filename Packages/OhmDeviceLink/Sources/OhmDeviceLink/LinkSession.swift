@@ -236,8 +236,15 @@ public actor LinkSession {
     /// Subscribes to live server-pushed `LinkStreamEvent` frames for `capability` (optionally scoped to `sessionID`).
     /// Replaceable status events coalesce in place; ordered chat and RPC events are bounded to `maxEventBuffer`.
     public func subscribeEvents(capability: String, sessionID: UUID? = nil) -> AsyncStream<LinkStreamEvent> {
-        let subscriberID = UUID()
-        guard !isClosed, !gate.peerRevoked else { return AsyncStream { $0.finish() } }
+        subscribeEvents(capability: capability, sessionID: sessionID, subscriberID: UUID())
+    }
+
+    public func subscribeEvents(capability: String, sessionID: UUID?, subscriberID: UUID) -> AsyncStream<
+        LinkStreamEvent
+    > {
+        guard eventSubscribers[subscriberID] == nil, !isClosed, !gate.peerRevoked else {
+            return AsyncStream { $0.finish() }
+        }
         eventSubscribers[subscriberID] = EventSubscriber(capability: capability, sessionID: sessionID)
         return AsyncStream(
             unfolding: { [weak self] in await self?.nextEvent(for: subscriberID) },
@@ -263,7 +270,7 @@ public actor LinkSession {
         }
     }
 
-    private func removeSubscriber(id: UUID) {
+    public func removeSubscriber(id: UUID) {
         if var sub = eventSubscribers.removeValue(forKey: id) { sub.finish() }
     }
 
@@ -321,6 +328,7 @@ public actor LinkSession {
     private static func isControlCall(_ call: LinkCall) -> Bool {
         controlMethods.contains(call.method)
             || (call.capability == "approvals" && call.method == "respond")
+            || (call.capability == ScreenShareWire.capabilityID && ["update", "stop", "cancel"].contains(call.method))
             || (call.capability == TakeoverWire.capabilityID
                 && (call.method == "update" || call.method == "stop" || call.method == "submitCode"))
     }

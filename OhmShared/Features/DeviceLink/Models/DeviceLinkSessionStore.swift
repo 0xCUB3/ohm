@@ -244,6 +244,11 @@ final class DeviceLinkSessionStore {
         await updateDevice(bridge.setAccess(access, for: id)) { await hosting?.setAccess(access, for: id) }
     }
     @discardableResult
+    func setAllowsScreenSharing(_ allowed: Bool, for peerID: UUID) async -> Bool {
+        await updateDevice(bridge.setAllowsScreenSharing(allowed, for: peerID)) {}
+    }
+
+    @discardableResult
     func setRemoteTakeover(_ allowed: Bool, for id: UUID) async -> Bool {
         await updateDevice(bridge.setRemoteTakeover(allowed, for: id)) {
             await hosting?.setRemoteTakeover(allowed, for: id)

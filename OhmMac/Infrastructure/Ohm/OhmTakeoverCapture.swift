@@ -36,6 +36,7 @@ final class OhmTakeoverEncoder: @unchecked Sendable {
     private var configuredSize: (width: Int, height: Int) = (0, 0)
     private var frameIndex: Int64 = 0
     private var lastEncoded: EncodedFrame?
+    private var invalidated = false
 
     // MARK: - Initializers
 
@@ -57,6 +58,7 @@ final class OhmTakeoverEncoder: @unchecked Sendable {
 
     func invalidate() {
         let active = lock.withLock {
+            invalidated = true
             let current = session
             session = nil
             configuredSize = (0, 0)
@@ -117,7 +119,32 @@ final class OhmTakeoverEncoder: @unchecked Sendable {
         }
     }
 
-    private func ensureSession(width: Int, height: Int) -> VTCompressionSession? {
+    /// Keep the IOSurface alive without ever locking, drawing or copying its pixels.
+    struct DesktopSample: @unchecked Sendable {
+        let buffer: CVPixelBuffer
+    }
+
+    func encode(_ sample: DesktopSample, forceKeyFrame: Bool) async -> EncodedFrame? {
+        let buffer = sample.buffer
+        let width = CVPixelBufferGetWidth(buffer)
+        let height = CVPixelBufferGetHeight(buffer)
+        guard let session = ensureSession(width: width, height: height, desktop: true) else { return nil }
+        let props: CFDictionary? =
+            forceKeyFrame ? [kVTEncodeFrameOptionKey_ForceKeyFrame: kCFBooleanTrue] as CFDictionary : nil
+        let pts = CMClockGetTime(CMClockGetHostTimeClock())
+        return await withCheckedContinuation { continuation in
+            let status = VTCompressionSessionEncodeFrame(
+                session, imageBuffer: buffer, presentationTimeStamp: pts,
+                duration: CMTime(value: 1, timescale: 60), frameProperties: props, infoFlagsOut: nil
+            ) { result, _, output in
+                guard result == noErr, let output else { return continuation.resume(returning: nil) }
+                continuation.resume(returning: Self.extractH264(from: output, width: width, height: height))
+            }
+            if status != noErr { continuation.resume(returning: nil) }
+        }
+    }
+
+    private func ensureSession(width: Int, height: Int, desktop: Bool = false) -> VTCompressionSession? {
         let (existing, stale): (VTCompressionSession?, VTCompressionSession?) = lock.withLock {
             if let session, configuredSize == (width, height) { return (session, nil) }
             let previous = session
@@ -128,22 +155,34 @@ final class OhmTakeoverEncoder: @unchecked Sendable {
         if let existing { return existing }
         if let stale { VTCompressionSessionInvalidate(stale) }
 
+        let specification: CFDictionary? =
+            desktop
+            ? [
+                kVTVideoEncoderSpecification_RequireHardwareAcceleratedVideoEncoder: true
+            ] as CFDictionary : nil
+        let bitrate = min(8_000_000, max(4_500_000, width * height * 3))
         var created: VTCompressionSession?
         let status = VTCompressionSessionCreate(
             allocator: kCFAllocatorDefault, width: Int32(width), height: Int32(height),
-            codecType: kCMVideoCodecType_H264, encoderSpecification: nil, imageBufferAttributes: nil,
+            codecType: kCMVideoCodecType_H264, encoderSpecification: specification, imageBufferAttributes: nil,
             compressedDataAllocator: nil, outputCallback: nil, refcon: nil, compressionSessionOut: &created)
         guard status == noErr, let created else { return nil }
 
         for (key, value): (CFString, CFTypeRef) in [
             (kVTCompressionPropertyKey_RealTime, kCFBooleanTrue),
             (kVTCompressionPropertyKey_AllowFrameReordering, kCFBooleanFalse),
-            (kVTCompressionPropertyKey_ProfileLevel, kVTProfileLevel_H264_Baseline_AutoLevel),
+            (kVTCompressionPropertyKey_MaxFrameDelayCount, 0 as CFNumber),
+            (kVTCompressionPropertyKey_ProfileLevel, kVTProfileLevel_H264_High_AutoLevel),
             (kVTCompressionPropertyKey_MaxKeyFrameInterval, 60 as CFNumber),
-            (kVTCompressionPropertyKey_AverageBitRate, 2_200_000 as CFNumber),
+            (kVTCompressionPropertyKey_ExpectedFrameRate, (desktop ? 60 : 6) as CFNumber),
+            (kVTCompressionPropertyKey_AverageBitRate, (desktop ? bitrate : 2_200_000) as CFNumber),
         ] { VTSessionSetProperty(created, key: key, value: value) }
         VTCompressionSessionPrepareToEncodeFrames(created)
         return lock.withLock {
+            guard !invalidated else {
+                VTCompressionSessionInvalidate(created)
+                return nil
+            }
             session = created
             configuredSize = (width, height)
             return created
@@ -151,13 +190,14 @@ final class OhmTakeoverEncoder: @unchecked Sendable {
     }
 
     private static func extractH264(from sampleBuffer: CMSampleBuffer, width: Int, height: Int) -> EncodedFrame? {
-        var totalLength = 0
-        var dataPointer: UnsafeMutablePointer<Int8>?
-        guard let dataBuffer = CMSampleBufferGetDataBuffer(sampleBuffer),
-            CMBlockBufferGetDataPointer(
-                dataBuffer, atOffset: 0, lengthAtOffsetOut: nil, totalLengthOut: &totalLength,
-                dataPointerOut: &dataPointer) == kCMBlockBufferNoErr, let dataPointer, totalLength > 0
-        else { return nil }
+        guard let dataBuffer = CMSampleBufferGetDataBuffer(sampleBuffer) else { return nil }
+        let length = CMBlockBufferGetDataLength(dataBuffer)
+        guard length > 0, length <= maxPayloadBytes else { return nil }
+        var payload = Data(count: length)
+        let status = payload.withUnsafeMutableBytes { bytes in
+            CMBlockBufferCopyDataBytes(dataBuffer, atOffset: 0, dataLength: length, destination: bytes.baseAddress!)
+        }
+        guard status == kCMBlockBufferNoErr else { return nil }
         let attachments =
             CMSampleBufferGetSampleAttachmentsArray(sampleBuffer, createIfNecessary: false) as? [[CFString: Any]]
         let isKeyFrame = !((attachments?.first?[kCMSampleAttachmentKey_NotSync] as? Bool) ?? false)
@@ -175,7 +215,7 @@ final class OhmTakeoverEncoder: @unchecked Sendable {
         return EncodedFrame(
             encoding: .h264AVCC, isKeyFrame: isKeyFrame, width: width, height: height,
             sps: desc.flatMap { param(0, in: $0) }, pps: desc.flatMap { param(1, in: $0) },
-            payload: Data(bytes: dataPointer, count: totalLength))
+            payload: payload)
     }
 
     private static func makePixelBuffer(from image: CGImage, width: Int, height: Int) -> CVPixelBuffer? {
@@ -229,7 +269,48 @@ final class OhmTakeoverCapture {
 
     enum Source {
         case browserPage(BrowserPage)
-        case appWindow(OhmUsedApp, OhmMacComputerWindow)
+        case appWindow(OhmUsedApp?, OhmMacComputerWindow)
+        case desktop(SCContentFilter)
+    }
+
+    /// Only the newest dirty surface waits behind the encoder or the peer's three credits.
+    private final class DesktopOutput: NSObject, SCStreamOutput, SCStreamDelegate, @unchecked Sendable {
+        let wake = AsyncStream<Void>.makeStream(bufferingPolicy: .bufferingNewest(1))
+        private let lock = NSLock()
+        private var latest: OhmTakeoverEncoder.DesktopSample?
+        private var dirty = false
+        private let failed: @Sendable () -> Void
+
+        init(failed: @escaping @Sendable () -> Void) { self.failed = failed }
+
+        func stream(_ stream: SCStream, didStopWithError error: any Error) { failed() }
+
+        func stream(
+            _ stream: SCStream, didOutputSampleBuffer sampleBuffer: CMSampleBuffer, of type: SCStreamOutputType
+        ) {
+            guard type == .screen, sampleBuffer.isValid,
+                let info =
+                    (CMSampleBufferGetSampleAttachmentsArray(sampleBuffer, createIfNecessary: false)
+                    as? [[SCStreamFrameInfo: Any]])?.first,
+                let raw = info[.status] as? Int, SCFrameStatus(rawValue: raw) == .complete,
+                (info[.dirtyRects] as? NSArray)?.count != 0,
+                let buffer = sampleBuffer.imageBuffer, CVPixelBufferGetIOSurface(buffer) != nil,
+                CVPixelBufferGetPixelFormatType(buffer) == kCVPixelFormatType_420YpCbCr8BiPlanarVideoRange
+            else { return }
+            lock.withLock {
+                latest = .init(buffer: buffer)
+                dirty = true
+            }
+            wake.continuation.yield()
+        }
+
+        func take(force: Bool) -> OhmTakeoverEncoder.DesktopSample? {
+            lock.withLock {
+                guard dirty || force else { return nil }
+                dirty = false
+                return latest
+            }
+        }
     }
 
     private final class StreamDelegate: NSObject, SCStreamDelegate, SCStreamOutput {
@@ -262,6 +343,10 @@ final class OhmTakeoverCapture {
     private let source: Source
     private let encoder = OhmTakeoverEncoder()
     private let sampleQueue = DispatchQueue(label: "app.ohm.takeover-capture.stream", qos: .utility)
+    private var desktopOutput: DesktopOutput?
+    private var desktopConfiguration: SCStreamConfiguration?
+    private var forceNextKeyFrame = true
+    var onFailure: (@MainActor () -> Void)?
     private var maxWidth: CGFloat
     private var prefersH264: Bool
     private var didHoldRendering = false
@@ -279,13 +364,16 @@ final class OhmTakeoverCapture {
 
     init(source: Source, maxWidth: CGFloat, prefersH264: Bool) {
         self.source = source
-        self.maxWidth = max(320, min(1440, maxWidth))
+        self.maxWidth = max(320, min(2560, maxWidth))
         self.prefersH264 = prefersH264
     }
 
     // MARK: - Actions - Lifecycle
 
-    func start(onFrame: @escaping @MainActor (OhmTakeoverEncoder.EncodedFrame, Bool) async -> Bool) {
+    func start(
+        hasCredit: @escaping @MainActor () -> Bool = { true },
+        onFrame: @escaping @MainActor (OhmTakeoverEncoder.EncodedFrame, Bool) async -> Bool
+    ) {
         guard captureTask == nil, !isStopped else { return }
         switch source {
         case .browserPage(let page):
@@ -293,13 +381,71 @@ final class OhmTakeoverCapture {
                 page.viewportSize.width >= 320 && page.viewportSize.height >= 240
                 ? page.viewportSize : Self.fallbackViewport
             if Self.shouldHold(page) { didHoldRendering = page.enginePage.holdRendering(true, size: size) }
+        case .desktop(let filter):
+            let output = DesktopOutput { [weak self] in Task { @MainActor in self?.streamFailed() } }
+            startDesktop(filter, output: output, hasCredit: hasCredit, onFrame: onFrame)
+            return
         case .appWindow(let usedApp, let window):
             startKeepAliveStream(for: window, usedApp: usedApp)
         }
-        captureTask = Task { [weak self] in await self?.runLoop(onFrame: onFrame) }
+        captureTask = Task { [weak self] in await self?.runLoop(hasCredit: hasCredit, onFrame: onFrame) }
     }
 
-    private func startKeepAliveStream(for window: OhmMacComputerWindow, usedApp: OhmUsedApp) {
+    private func startDesktop(
+        _ filter: SCContentFilter, output: DesktopOutput, hasCredit: @escaping @MainActor () -> Bool,
+        onFrame: @escaping @MainActor (OhmTakeoverEncoder.EncodedFrame, Bool) async -> Bool
+    ) {
+        desktopOutput = output
+        let config = SCStreamConfiguration()
+        configureSize(config, filter: filter)
+        config.minimumFrameInterval = CMTime(value: 1, timescale: 60)
+        config.pixelFormat = kCVPixelFormatType_420YpCbCr8BiPlanarVideoRange
+        config.queueDepth = 4
+        config.showsCursor = true
+        config.capturesAudio = false
+        let stream = SCStream(filter: filter, configuration: config, delegate: output)
+        desktopConfiguration = config
+        keepAliveStream = stream
+        streamTask = Task { [weak self] in
+            guard let self else { return }
+            do {
+                try stream.addStreamOutput(output, type: .screen, sampleHandlerQueue: sampleQueue)
+                try await stream.startCapture()
+                if isStopped { try? await stream.stopCapture() }
+            } catch { streamFailed() }
+        }
+        captureTask = Task { [weak self] in
+            var first = true
+            var drops = 0
+            for await _ in output.wake.stream {
+                guard let self, !isStopped, !Task.isCancelled else { return }
+                guard hasCredit(), let sample = output.take(force: forceNextKeyFrame) else { continue }
+                let force = forceNextKeyFrame
+                forceNextKeyFrame = false
+                let frame = await encoder.encode(sample, forceKeyFrame: force)
+                guard !isStopped, !Task.isCancelled else { return }
+                guard let frame else {
+                    // A real-time encoder can drop a sample. Retry a bounded number of times even on a static screen.
+                    drops += 1
+                    guard drops < 3 else { return streamFailed() }
+                    requestKeyFrame()
+                    continue
+                }
+                drops = 0
+                if await onFrame(frame, first) { first = false } else { forceNextKeyFrame = true }
+            }
+        }
+    }
+
+    func creditAvailable() { desktopOutput?.wake.continuation.yield() }
+
+    private func streamFailed(stoppedByUser: Bool = false) {
+        guard !isStopped else { return }
+        stop(stoppedByUser: stoppedByUser)
+        onFailure?()
+    }
+
+    private func startKeepAliveStream(for window: OhmMacComputerWindow, usedApp: OhmUsedApp?) {
         guard CGPreflightScreenCaptureAccess() else { return }
         streamTask = Task { [weak self] in
             guard let self else { return }
@@ -311,7 +457,7 @@ final class OhmTakeoverCapture {
                 configuration.minimumFrameInterval = CMTime(value: 1, timescale: 1)
                 configuration.showsCursor = false
                 let delegate = StreamDelegate { [weak self] isPersons in
-                    Task { @MainActor in self?.stop(stoppedByUser: isPersons) }
+                    Task { @MainActor in self?.streamFailed(stoppedByUser: isPersons) }
                 }
                 let stream = SCStream(filter: filter, configuration: configuration, delegate: delegate)
                 try stream.addStreamOutput(delegate, type: .screen, sampleHandlerQueue: self.sampleQueue)
@@ -322,18 +468,33 @@ final class OhmTakeoverCapture {
                 }
                 self.streamDelegate = delegate
                 self.keepAliveStream = stream
-                usedApp.setRemoteStreamActive(true)
+                usedApp?.setRemoteStreamActive(true)
             } catch {
+                if usedApp == nil { streamFailed() }
                 Self.logger.error(
                     "Failed to start takeover keep-alive stream for window \(window.id): \(error.localizedDescription)")
             }
         }
     }
 
+    private func configureSize(_ config: SCStreamConfiguration, filter: SCContentFilter) {
+        let size = filter.contentRect.size
+        let scale = min(CGFloat(filter.pointPixelScale), maxWidth / max(1, size.width))
+        config.width = max(2, Int(size.width * scale) / 2 * 2)
+        config.height = max(2, Int(size.height * scale) / 2 * 2)
+    }
+
     func updateViewport(width: CGFloat) {
-        let clamped = max(320, min(1440, width))
+        let clamped = max(320, min(2560, width))
         guard abs(clamped - maxWidth) >= 24 else { return }
         maxWidth = clamped
+        windowPictures = nil
+        if case .desktop(let filter) = source, let config = desktopConfiguration, let stream = keepAliveStream {
+            configureSize(config, filter: filter)
+            Task { [weak self] in
+                do { try await stream.updateConfiguration(config) } catch { self?.streamFailed() }
+            }
+        }
         requestKeyFrame()
     }
     func nudge() {
@@ -341,6 +502,8 @@ final class OhmTakeoverCapture {
         sleepTask?.cancel()
     }
     func requestKeyFrame() {
+        forceNextKeyFrame = true
+        desktopOutput?.wake.continuation.yield()
         lastFrameDigest = nil
         nudge()
     }
@@ -356,6 +519,9 @@ final class OhmTakeoverCapture {
         sleepTask = nil
         captureTask?.cancel()
         captureTask = nil
+        desktopOutput?.wake.continuation.finish()
+        desktopOutput = nil
+        desktopConfiguration = nil
         encoder.invalidate()
         let activeStream = keepAliveStream
         keepAliveStream = nil
@@ -375,7 +541,12 @@ final class OhmTakeoverCapture {
                 _ = page.enginePage.holdRendering(false, size: .zero)
                 didHoldRendering = false
             }
-        case .appWindow(let usedApp, _):
+        case .desktop: break
+        case .appWindow(let usedApp, let window):
+            guard let usedApp else {
+                OhmWindowPictures.removeQueue(for: window.pid)
+                break
+            }
             if stoppedByUser {
                 OhmUsedApps.shared.remove(usedApp)
             } else {
@@ -400,6 +571,7 @@ final class OhmTakeoverCapture {
             let held = shouldHold(page) && page.enginePage.holdRendering(true, size: fallbackViewport)
             defer { if held { _ = page.enginePage.holdRendering(false, size: .zero) } }
             return await browserCGImage(from: page, width: width)
+        case .desktop: return nil
         case .appWindow(_, let window):
             guard CGPreflightScreenCaptureAccess(),
                 var pictures = try? await OhmWindowPictures(window, side: width)
@@ -408,29 +580,34 @@ final class OhmTakeoverCapture {
         }
     }
 
-    private func runLoop(onFrame: @escaping @MainActor (OhmTakeoverEncoder.EncodedFrame, Bool) async -> Bool) async {
+    private func runLoop(
+        hasCredit: @escaping @MainActor () -> Bool,
+        onFrame: @escaping @MainActor (OhmTakeoverEncoder.EncodedFrame, Bool) async -> Bool
+    ) async {
         var sentFirst = false
-        var forceKeyFrame = true
         while !Task.isCancelled && !isStopped {
-            if let cgImage = await captureFrame() {
+            if hasCredit(), let cgImage = await captureFrame(), hasCredit(), !isStopped {
                 let digest = Self.quickDigest(cgImage)
-                if digest != lastFrameDigest || forceKeyFrame || !sentFirst {
+                if digest != lastFrameDigest || !sentFirst {
                     let encoder = self.encoder
-                    let (useH264, forceKey) = (sentFirst && prefersH264, forceKeyFrame || !sentFirst)
+                    let (useH264, forceKey) = (sentFirst && prefersH264, forceNextKeyFrame || !sentFirst)
+                    forceNextKeyFrame = false
                     let encoded = await Task.detached(priority: .userInitiated) {
                         encoder.encode(image: cgImage, prefersH264: useH264, forceKeyFrame: forceKey)
                     }.value
                     guard !Task.isCancelled && !isStopped else { break }
                     if let encoded, await onFrame(encoded, !sentFirst) {
-                        lastFrameDigest = digest
+                        // A request arriving during encoding or delivery still needs another frame.
+                        if !forceNextKeyFrame { lastFrameDigest = digest }
+                        if useH264 && encoded.encoding == .jpeg { forceNextKeyFrame = true }
                         sentFirst = true
-                        forceKeyFrame = false
                     } else if encoded != nil {
                         // Never drop an H.264 reference frame silently when transport credit is full.
-                        forceKeyFrame = true
+                        forceNextKeyFrame = true
                     }
                 }
             }
+            guard !isStopped, !Task.isCancelled else { return }
             let interval = (ContinuousClock.now - lastInputAt) < .seconds(3) ? Self.activeInterval : Self.idleInterval
             let sleeper = Task<Void, Never> { try? await Task.sleep(for: interval) }
             sleepTask = sleeper
@@ -443,11 +620,15 @@ final class OhmTakeoverCapture {
         switch source {
         case .browserPage(let page):
             return await Self.browserCGImage(from: page, width: maxWidth)
+        case .desktop: return nil
         case .appWindow(_, let window):
             guard CGPreflightScreenCaptureAccess() else { return nil }
+            let width = maxWidth
             var pictures =
-                windowPictures != nil ? windowPictures : try? await OhmWindowPictures(window, side: maxWidth)
+                windowPictures != nil ? windowPictures : try? await OhmWindowPictures(window, side: width)
+            guard !isStopped else { return nil }
             let image = try? await pictures?.next()
+            guard !isStopped, width == maxWidth else { return nil }
             windowPictures = pictures
             return image
         }

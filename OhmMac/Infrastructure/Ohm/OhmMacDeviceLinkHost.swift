@@ -26,6 +26,7 @@ final class OhmMacDeviceLinkHost: BrowserDeviceLinkHosting {
     private let linkRequestPanel = DeviceLinkRequestPanel()
     private let mover: OhmChatMover
     private let takeover: OhmTakeoverHost
+    private let screenShare: OhmScreenShareHost
     private var reports: [UUID: (peer: PeerContext, state: DevicePresenceReport, received: Date)] = [:]
     private var receipts: [UUID: (session: UUID, result: AsyncStream<Bool>.Continuation)] = [:]
     private var server: DeviceLinkHostServer?
@@ -55,6 +56,7 @@ final class OhmMacDeviceLinkHost: BrowserDeviceLinkHosting {
                 },
                 takeChat: { arrival, mac in try await bridge.call(mac) { try await $0.takeChat(arrival) } }),
             ask: ask)
+        screenShare = OhmScreenShareHost(application: application, bridge: bridge)
         takeover = OhmTakeoverHost(application: application, bridge: bridge, ask: ask)
         bridge.notificationPeers = { [weak self] in self?.notificationPeers() ?? [] }
         bridge.notifyPeer = { [weak self] in await self?.notify($0, on: $1) ?? false }
@@ -93,6 +95,7 @@ final class OhmMacDeviceLinkHost: BrowserDeviceLinkHosting {
         listeningPort = nil
         accessApprovals.dismissAll()
         pendingAccessRequests.removeAll()
+        screenShare.end(.hostStopped)
         await takeover.stopAll(reason: .hostStopped)
         stopStream(&eventContinuation, &eventBroadcastTask)
         stopStream(&chatsContinuation, &chatsTask)
@@ -197,8 +200,12 @@ final class OhmMacDeviceLinkHost: BrowserDeviceLinkHosting {
                 }
             },
             onPeerLeft: { [weak self] in await self?.view(nil, on: $0) },
+            onTakeoverRevoked: { [weak self] fp, sid, pid in
+                await self?.takeover.handleSessionEnded(fingerprint: fp, sessionID: sid, peerID: pid)
+            },
             onSessionEnded: { [weak self] fp, sid, pid in
                 await self?.ended(sid, on: pid)
+                await self?.screenShare.handleSessionEnded(fingerprint: fp, sessionID: sid, peerID: pid)
                 await self?.takeover.handleSessionEnded(fingerprint: fp, sessionID: sid, peerID: pid)
             },
             onLinkRequest: { [weak self] id, request in await self?.ask(about: request, id: id) },
@@ -287,6 +294,7 @@ final class OhmMacDeviceLinkHost: BrowserDeviceLinkHosting {
                 }))
         await server.register(ApprovalsLinkCapability { [weak self] dec, _ in await self?.answer(dec) ?? false })
         await server.register(takeover.attach(server: server))
+        await server.register(screenShare.attach(server: server))
         if let engine = bridge.syncEngine { await server.register(SyncLinkCapability(engine: engine)) }
         return server
     }

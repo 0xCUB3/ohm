@@ -341,6 +341,7 @@ public actor DeviceLinkHostServer {
     private let lookupPeer: @Sendable (String) async -> LinkedDevice?
     private let onPeerPaired: @Sendable (LinkedDevice) async -> Void
     private let onPeerLeft: (@Sendable (UUID) async -> Void)?
+    private let onTakeoverRevoked: (@Sendable (String, UUID, UUID) async -> Void)?
     private let onSessionEnded: (@Sendable (_ fingerprint: String, _ sessionID: UUID, _ peerID: UUID) async -> Void)?
     private let onLinkRequest: (@Sendable (UUID, DeviceLinkRequest?) async -> Void)?
     private var capabilities: [any LinkCapability] = []
@@ -373,6 +374,7 @@ public actor DeviceLinkHostServer {
         lookupPeer: @escaping @Sendable (String) async -> LinkedDevice?,
         onPeerPaired: @escaping @Sendable (LinkedDevice) async -> Void,
         onPeerLeft: (@Sendable (UUID) async -> Void)? = nil,
+        onTakeoverRevoked: (@Sendable (String, UUID, UUID) async -> Void)? = nil,
         onSessionEnded: (@Sendable (_ fingerprint: String, _ sessionID: UUID, _ peerID: UUID) async -> Void)? = nil,
         onLinkRequest: (@Sendable (UUID, DeviceLinkRequest?) async -> Void)? = nil,
         onConnectionsChange: (@Sendable (Set<UUID>) async -> Void)? = nil
@@ -380,6 +382,7 @@ public actor DeviceLinkHostServer {
         (self.identity, self.transport, self.lookupPeer, self.onPeerPaired) = (
             identity, transport, lookupPeer, onPeerPaired
         )
+        self.onTakeoverRevoked = onTakeoverRevoked ?? onSessionEnded
         (self.onPeerLeft, self.onSessionEnded, self.onLinkRequest, self.onConnectionsChange) = (
             onPeerLeft, onSessionEnded, onLinkRequest, onConnectionsChange
         )
@@ -476,7 +479,7 @@ public actor DeviceLinkHostServer {
         authorizationGeneration &+= 1
         guard !allowed else { return }
         for entry in activeSessions.values where entry.peerID == id {
-            await onSessionEnded?(entry.fingerprint, entry.sessionID, entry.peerID)
+            await onTakeoverRevoked?(entry.fingerprint, entry.sessionID, entry.peerID)
         }
     }
 
@@ -484,16 +487,49 @@ public actor DeviceLinkHostServer {
         activeSessions[fingerprint]?.sessionID == sessionID
     }
 
-    /// Unicast event emission revalidating live pairing, scope, and `allowsRemoteTakeover`.
+    public enum UnicastPermission: Sendable {
+        case scopeOnly, takeover, screenShare
+
+        func allows(_ event: LinkStreamEvent, for peer: LinkedDevice) -> Bool {
+            if event.capability == ScreenShareWire.capabilityID {
+                guard peer.grantedScope >= .approve else { return false }
+                if event.kind == ScreenShareWire.endedKind {
+                    guard case .ended = ScreenShareWire.decode(event) else { return false }
+                    return true
+                }
+                return self == .screenShare && peer.allowsScreenSharing && event.kind == ScreenShareWire.frameKind
+            }
+            if event.capability == TakeoverWire.capabilityID && event.kind == TakeoverWire.frameKind {
+                return self == .takeover && peer.allowsRemoteTakeover && peer.grantedScope >= .approve
+            }
+            switch self {
+            case .scopeOnly: return true
+            case .takeover: return peer.allowsRemoteTakeover
+            case .screenShare: return false
+            }
+        }
+    }
+
+    /// Compatibility for existing Live Page and notification senders.
     @discardableResult
     public func emitUnicastEvent(
         _ event: LinkStreamEvent, toPeerFingerprint fingerprint: String, sessionID: UUID,
         requiredScope: DeviceLinkScope = .approve, requiresRemoteTakeover: Bool = true
     ) async -> Bool {
+        await emitUnicastEvent(
+            event, toPeerFingerprint: fingerprint, sessionID: sessionID,
+            requiredScope: requiredScope, permission: requiresRemoteTakeover ? .takeover : .scopeOnly)
+    }
+
+    @discardableResult
+    public func emitUnicastEvent(
+        _ event: LinkStreamEvent, toPeerFingerprint fingerprint: String, sessionID: UUID,
+        requiredScope: DeviceLinkScope = .approve, permission: UnicastPermission
+    ) async -> Bool {
         guard
             let (current, peer) = await revalidateSession(
                 fingerprint: fingerprint, sessionID: sessionID, notifyOnRevoke: true),
-            requiredScope <= peer.grantedScope, !requiresRemoteTakeover || peer.allowsRemoteTakeover
+            !Task.isCancelled, requiredScope <= peer.grantedScope, permission.allows(event, for: peer)
         else { return false }
         return await Self.deliver(
             event, session: current.session, requiredScope: requiredScope, timeout: Self.broadcastTimeout
@@ -510,7 +546,9 @@ public actor DeviceLinkHostServer {
 
     /// Pushes a streaming event to all connected peers whose live record authorizes `requiredScope`.
     public func broadcastEvent(_ event: LinkStreamEvent, requiredScope: DeviceLinkScope = .approve) async {
-        guard !activeSessions.isEmpty else { return }
+        guard !activeSessions.isEmpty, event.capability != ScreenShareWire.capabilityID,
+            event.capability != TakeoverWire.capabilityID
+        else { return }
         var authorized: [ActivePeerSession] = []
         authorized.reserveCapacity(activeSessions.count)
         for entry in activeSessions.values {
@@ -562,12 +600,21 @@ public actor DeviceLinkHostServer {
         fingerprint: String, sessionID: UUID, notifyOnRevoke: Bool = false
     ) async -> (ActivePeerSession, LinkedDevice)? {
         guard activeSessions[fingerprint]?.sessionID == sessionID else { return nil }
+        let generation = authorizationGeneration
         guard let peer = await lookupPeer(fingerprint) else {
             await revokeSession(fingerprint: fingerprint, sessionID: sessionID, notify: notifyOnRevoke)
             return nil
         }
         guard let current = activeSessions[fingerprint], current.sessionID == sessionID else { return nil }
         await current.session.updateScope(peer.grantedScope)
+        guard activeSessions[fingerprint]?.sessionID == sessionID, current.peerID == peer.id,
+            peer.publicKeyFingerprint == fingerprint
+        else { return nil }
+        // A concurrent permission edit may concern a different peer. Read again before delivering.
+        if generation != authorizationGeneration {
+            return await revalidateSession(
+                fingerprint: fingerprint, sessionID: sessionID, notifyOnRevoke: notifyOnRevoke)
+        }
         return (current, peer)
     }
 
@@ -596,7 +643,8 @@ public actor DeviceLinkHostServer {
             PeerContext(
                 peerID: existing.id, peerName: existing.name, peerKind: existing.kind,
                 publicKeyFingerprint: fingerprint, effectiveScope: existing.grantedScope,
-                sessionID: sessionID, allowsRemoteTakeover: existing.allowsRemoteTakeover))
+                sessionID: sessionID, allowsRemoteTakeover: existing.allowsRemoteTakeover,
+                allowsScreenSharing: existing.allowsScreenSharing))
     }
 
     private func enqueueIncoming(pipe: any LinkPipe) async {
