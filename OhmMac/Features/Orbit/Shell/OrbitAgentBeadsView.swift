@@ -1,5 +1,6 @@
 import AppKit
 import Observation
+import OhmCore
 import SwiftUI
 
 /// Shared state for Topbar/Sidebar `OrbitAgentBeadsButton` and its native popover.
@@ -126,7 +127,7 @@ struct OrbitAgentBeadsButton: View {
 }
 
 /// Live chats in the shape of Safari's Downloads popover: a centered title with the bulk action in
-/// the corner, 13 and 11 pt rows, and one filled symbol on the trailing side.
+/// the corner, rows of two lines between hairlines, and one filled symbol on the trailing side.
 private struct OrbitAgentBeadsPopover: View {
     // MARK: - Variables
 
@@ -135,22 +136,27 @@ private struct OrbitAgentBeadsPopover: View {
     let currentSpaceID: UUID?
     let controller: OrbitAgentBeadsController
 
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+
     // MARK: - Body
 
     var body: some View {
         VStack(spacing: 0) {
             Text("Agents")
+                .fontWeight(.semibold)
                 .frame(maxWidth: .infinity)
-                .frame(height: 24)
+                .frame(height: 36)
                 .overlay(alignment: .trailing) {
                     if summaries.count(where: \.canSettle) > 1 {
                         Button("Settle Done") {
                             ask.settleAllDone(in: currentSpaceID)
                             closeIfEmpty()
                         }
+                        .controlSize(.small)
+                        .padding(.trailing, 10)
                     }
                 }
-                .padding(8)
+            Divider()
 
             if summaries.isEmpty {
                 ContentUnavailableView("No Active Agents", systemImage: "sparkles")
@@ -160,24 +166,31 @@ private struct OrbitAgentBeadsPopover: View {
                 ScrollView {
                     VStack(spacing: 0) {
                         ForEach(summaries) { summary in
-                            OrbitAgentBeadRow(
-                                threadID: summary.id,
-                                ask: ask,
-                                controller: controller,
-                                onCloseIfEmpty: closeIfEmpty
-                            )
+                            VStack(spacing: 0) {
+                                if summary.id != summaries.first?.id { Divider().padding(.leading, 44) }
+                                OrbitAgentBeadRow(
+                                    threadID: summary.id,
+                                    ask: ask,
+                                    controller: controller,
+                                    onCloseIfEmpty: closeIfEmpty
+                                )
+                            }
+                            .transition(.opacity)
                         }
                     }
-                    .padding(.bottom, 10)
+                    .animation(
+                        OhmMotion.resolved(OhmMotion.chrome, reduceMotion: reduceMotion), value: summaries.map(\.id))
                 }
                 .scrollBounceBehavior(.basedOnSize)
-                .frame(maxHeight: 420)
+                .frame(maxHeight: 383)
                 .fixedSize(horizontal: false, vertical: true)
             }
         }
         .font(.system(size: 13))
-        .frame(width: 320)
+        .frame(width: 340)
     }
+
+    // MARK: - Actions
 
     private func closeIfEmpty() {
         if controller.statusSummaries(in: ask, currentSpaceID: currentSpaceID).isEmpty { controller.close() }
@@ -197,115 +210,60 @@ private struct OrbitAgentBeadRow: View {
 
     var body: some View {
         if let thread = ask.thread(threadID) {
-            row(thread)
+            let agents = ask.subagents(of: threadID).filter(\.isActive)
+            VStack(spacing: 0) {
+                chat(thread, agentCount: agents.count)
+                card(for: thread)
+                ForEach(agents) { agent($0) }
+            }
+            .padding(.bottom, agents.isEmpty ? 0 : 6)
         }
     }
 
     // MARK: - Actions - Rows
 
-    private func row(_ thread: BrowserAskThread) -> some View {
-        let host = thread.hostDeviceID != nil ? ask.host(of: thread).flatMap { $0.isLocal ? nil : $0 } : nil
-        return VStack(alignment: .leading, spacing: 8) {
-            HStack(spacing: 4) {
-                Button {
-                    controller.close()
-                    controller.onOpenInTab?(thread.id)
-                } label: {
-                    HStack(spacing: 8) {
-                        OrbitProviderIcon(
-                            providerID: thread.providerID ?? thread.turns.last?.providerID, size: 24)
-                        VStack(alignment: .leading, spacing: 1) {
-                            Text(verbatim: OrbitAgentBeadsController.taskTag(for: thread))
-                                .lineLimit(1)
-                                .truncationMode(.tail)
-                            HStack(spacing: 4) {
-                                let state = ask.effectiveLifecycleState(of: thread)
-                                if state != .unreadDone {
-                                    OrbitAskStatusMark(state: state)
-                                }
-                                Text(verbatim: detail(for: thread, state: state))
-                                    .lineLimit(1)
-                                    .truncationMode(.tail)
-                                Spacer(minLength: 2)
-                                if state == .working, let turn = thread.runningTurn {
-                                    TimelineView(.periodic(from: .now, by: 1)) { context in
-                                        Text(verbatim: elapsed(for: turn, now: context.date))
-                                            .monospacedDigit()
-                                            .foregroundStyle(.tertiary)
-                                            .layoutPriority(1)
-                                    }
-                                } else if state == .waiting, let since = ask.waitingSince(for: thread.id) {
-                                    TimelineView(.periodic(from: .now, by: 15)) { context in
-                                        Text(
-                                            verbatim: BrowserAskThread.shortElapsed(
-                                                since: since, relativeTo: context.date)
-                                        )
-                                        .monospacedDigit()
-                                        .foregroundStyle(.tertiary)
-                                        .layoutPriority(1)
-                                    }
-                                }
-                                if let host {
-                                    Image(systemName: host.isReachable ? host.symbol : "wifi.slash")
-                                        .imageScale(.small)
-                                        .help(host.name)
-                                        .accessibilityLabel(host.name)
-                                }
-                            }
-                            .font(.system(size: 11))
-                            .foregroundStyle(.secondary)
-                        }
-                        .frame(maxWidth: .infinity, alignment: .leading)
+    private func chat(_ thread: BrowserAskThread, agentCount: Int) -> some View {
+        let state = ask.effectiveLifecycleState(of: thread)
+        return Button {
+            open(thread.id)
+        } label: {
+            HStack(spacing: 8) {
+                OrbitProviderIcon(providerID: thread.providerID ?? thread.turns.last?.providerID, size: 26)
+                VStack(alignment: .leading, spacing: 1) {
+                    HStack(alignment: .firstTextBaseline, spacing: 8) {
+                        Text(verbatim: OrbitAgentInsight.title(OrbitAgentBeadsController.taskTag(for: thread)))
+                            .fontWeight(.medium)
+                            .lineLimit(1)
+                            .truncationMode(.tail)
+                            .frame(maxWidth: .infinity, alignment: .leading)
+                        OrbitAgentTimer(
+                            turn: thread.turns.last,
+                            since: thread.isRunning ? nil : ask.waitingSince(for: thread.id)
+                        )
+                        .font(.system(size: 11))
                     }
-                    .padding(.horizontal, 6)
-                    .frame(minHeight: 44)
-                    .contentShape(OrbitSidebarMetrics.rowShape)
-                }
-                .buttonStyle(SidebarActionStyle())
-                .help("Open Chat")
-
-                if ask.canSettle(thread) {
-                    PopoverRowButton(title: "Settle", symbol: "checkmark.circle.fill") {
-                        ask.settleThread(thread.id)
-                        onCloseIfEmpty()
-                    }
-                    .buttonStyle(.plain)
-                } else if thread.isRunning, thread.pendingApproval == nil {
-                    PopoverRowButton(title: "Stop", symbol: "stop.circle.fill") { ask.stop(thread.id) }
-                        .buttonStyle(.plain)
-                } else if ask.isWaitingForBackgroundWork(for: thread.id) {
-                    PopoverRowButton(title: "Cancel", symbol: "stop.circle.fill") {
-                        ask.cancelAllPendingWork(in: thread.id)
-                    }
-                    .buttonStyle(.plain)
+                    OrbitAgentActivity(
+                        thread: thread, state: state, agentCount: agentCount,
+                        job: ask.awaitedBackgroundTasks(for: thread.id).first?.title, place: place(of: thread)
+                    )
+                    .font(.system(size: 11.5))
                 }
             }
-
-            if let approval = thread.pendingApproval {
-                OrbitApprovalCard(
-                    approval: approval, thread: thread, ask: ask, hasSurface: false,
-                    accessibilityPrefix: "orbit-agent-approval",
-                    willPickFolder: { controller.close() }
-                )
-                .id(approval.id)
-                .padding(.leading, 38)
-                .padding(.trailing, 6)
-                .padding(.bottom, 10)
-            }
+            .padding(.leading, 6)
+            .padding(.trailing, 32)
+            .padding(.vertical, 8)
+            .contentShape(OrbitSidebarMetrics.rowShape)
         }
-        .padding(.horizontal, 10)
+        .buttonStyle(SidebarActionStyle())
+        .help("Open Chat")
+        .overlay(alignment: .trailing) { action(for: thread).buttonStyle(.plain).padding(.trailing, 8) }
+        .padding(.horizontal, 4)
         .contextMenu {
             Group {
-                Button("Open in Sidebar", systemImage: "sidebar.right") {
-                    controller.close()
-                    controller.onOpenInDrawer?(thread.id)
-                }
+                sidebarButton(thread.id)
                 Divider()
                 if ask.canSettle(thread) {
-                    Button("Settle", systemImage: "checkmark.circle") {
-                        ask.settleThread(thread.id)
-                        onCloseIfEmpty()
-                    }
+                    Button("Settle", systemImage: "checkmark.circle") { settle(thread.id) }
                 } else if thread.isRunning {
                     Button("Stop", systemImage: "stop.circle") { ask.stop(thread.id) }
                 } else if ask.isWaitingForBackgroundWork(for: thread.id) {
@@ -316,30 +274,378 @@ private struct OrbitAgentBeadRow: View {
         }
     }
 
-    /// What the chat is doing, or what it last said.
-    private func detail(for thread: BrowserAskThread, state: BrowserAskLifecycleState) -> String {
-        if state == .waiting {
-            let subagents = ask.subagentSummary(for: thread.id)
-            if subagents.activeCount > 0 {
-                return subagents.activeCount == 1
-                    ? String(localized: "Waiting for 1 subagent")
-                    : String(localized: "Waiting for \(subagents.activeCount) subagents")
-            }
-            return String(localized: "Waiting")
+    @ViewBuilder
+    private func action(for thread: BrowserAskThread) -> some View {
+        if ask.canSettle(thread) {
+            PopoverRowButton(title: "Settle", symbol: "checkmark.circle.fill") { settle(thread.id) }
+        } else if thread.isRunning {
+            PopoverRowButton(title: "Stop", symbol: "stop.circle.fill") { ask.stop(thread.id) }
+        } else if ask.isWaitingForBackgroundWork(for: thread.id) {
+            PopoverRowButton(title: "Cancel", symbol: "stop.circle.fill") { ask.cancelAllPendingWork(in: thread.id) }
         }
-        guard state == .unreadDone else {
-            return (thread.pendingApproval == nil && !ask.hasChildPendingApproval(for: thread.id))
-                ? thread.shortLiveSummary : state.title
-        }
-        let reply = thread.turns.last?.plainReply ?? ""
-        return reply.isEmpty ? state.title : reply
     }
 
-    private func elapsed(for turn: BrowserAskTurn, now: Date) -> String {
-        let total = max(1, Int(turn.worked(until: now).rounded()))
-        if total < 60 { return "\(total)s" }
-        let mins = total / 60
-        let secs = total % 60
-        return secs == 0 ? "\(mins)m" : "\(mins)m \(secs)s"
+    /// One agent at work for the chat above it, on a single line.
+    @ViewBuilder
+    private func agent(_ item: AskSessionStore.AskSubagentItem) -> some View {
+        let child = ask.namedChat(item.childThreadID)
+        Button {
+            if let child { open(child.id) }
+        } label: {
+            HStack(spacing: 6) {
+                OrbitProviderIcon(providerID: item.providerID, fallbackSymbol: "person.2", size: 14)
+                HStack(spacing: 0) {
+                    Text(verbatim: OrbitAgentInsight.title(item.title))
+                    Text(verbatim: " · \(summary(of: item, child: child))").foregroundStyle(.secondary)
+                }
+                .lineLimit(1)
+                .truncationMode(.tail)
+                .frame(maxWidth: .infinity, alignment: .leading)
+                OrbitAgentTimer(since: item.startedAt).font(.system(size: 11))
+            }
+            .font(.system(size: 11.5))
+            .padding(.leading, 6)
+            .padding(.trailing, 32)
+            .frame(height: 24)
+            .contentShape(OrbitSidebarMetrics.rowShape)
+        }
+        .buttonStyle(SidebarActionStyle())
+        .disabled(child == nil)
+        .help("Open Chat")
+        .overlay(alignment: .trailing) {
+            PopoverRowButton(title: "Stop Subagent", symbol: "stop.circle.fill") {
+                ask.cancelSubagent(childThreadID: item.childThreadID)
+            }
+            .imageScale(.small)
+            .buttonStyle(.plain)
+            .padding(.trailing, 9)
+        }
+        .padding(.leading, 38)
+        .padding(.trailing, 4)
+        .contextMenu {
+            Group {
+                if let child { sidebarButton(child.id) }
+                Button("Stop Subagent", systemImage: "stop.circle") {
+                    ask.cancelSubagent(childThreadID: item.childThreadID)
+                }
+            }
+            .labelStyle(.titleAndIcon)
+        }
+        if let child { card(for: child) }
+    }
+
+    @ViewBuilder
+    private func card(for thread: BrowserAskThread) -> some View {
+        if let approval = thread.pendingApproval {
+            OrbitApprovalCard(
+                approval: OrbitAgentInsight.droppingRepeats(in: approval), thread: thread, ask: ask, hasSurface: false,
+                accessibilityPrefix: "orbit-agent-approval",
+                willPickFolder: { controller.close() }
+            )
+            .id(approval.id)
+            .controlSize(.small)
+            .padding(.leading, 44)
+            .padding(.trailing, 12)
+            .padding(.top, 2)
+            .padding(.bottom, 10)
+        }
+    }
+
+    private func sidebarButton(_ id: UUID) -> some View {
+        Button("Open in Sidebar", systemImage: "sidebar.right") {
+            controller.close()
+            controller.onOpenInDrawer?(id)
+        }
+    }
+
+    // MARK: - Actions
+
+    private func open(_ id: UUID) {
+        controller.close()
+        controller.onOpenInTab?(id)
+    }
+
+    private func settle(_ id: UUID) {
+        ask.settleThread(id)
+        onCloseIfEmpty()
+    }
+
+    private func summary(of item: AskSessionStore.AskSubagentItem, child: BrowserAskThread?) -> String {
+        if item.needsApproval { return String(localized: "Needs approval") }
+        guard let child else { return OrbitAgentInsight.plain(item.summary) ?? item.state.title }
+        return OrbitAgentInsight(of: child, state: ask.effectiveLifecycleState(of: child)).text
+    }
+
+    /// The folder a chat works in and the Mac it runs on, where that is another one.
+    private func place(of thread: BrowserAskThread) -> String? {
+        let folder = thread.workspacePath.map { ask.name(of: AskFolder(hostID: thread.hostDeviceID, path: $0)) }
+        let host = thread.hostDeviceID == nil ? nil : ask.host(of: thread).flatMap { $0.isLocal ? nil : $0.name }
+        let names = [folder, host].compactMap(\.self)
+        return names.isEmpty ? nil : names.joined(separator: " · ")
+    }
+}
+
+// MARK: - Live Insight
+
+/// What a chat is doing this moment, as one short line.
+private struct OrbitAgentInsight {
+    // MARK: - Static Variables
+
+    /// How much of the end of a long thought or reply is read, so each new word stays cheap.
+    private static let tailLength = 2400
+    private static let commandLength = 36
+    private static let shellKeywords: Set = ["for", "while", "until", "if", "case", "function", "{", "[", "[["]
+
+    // MARK: - Variables
+
+    var text: String
+    /// The tool at work. A chat without one shows the mark of its state.
+    var symbol: String?
+    /// How many steps it is into its work, while it is on one.
+    var step: Int?
+    /// Whether the line names an action, which leaves room for where it happens, rather than the chat's own words.
+    var isAction = false
+
+    // MARK: - Initializers
+
+    init(of thread: BrowserAskThread, state: BrowserAskLifecycleState, agentCount: Int = 0, job: String? = nil) {
+        text = Self.shorteningAddresses(in: thread.shortLiveSummary)
+        if let approval = thread.pendingApproval {
+            text = Self.request(approval)
+        } else if state == .needsInput {
+            if !thread.hasPendingSecretPrompt { text = String(localized: "Subagent needs approval") }
+        } else if state == .waiting {
+            wait(on: agentCount, job: job)
+        } else if let turn = thread.turns.last, state != .unreachable {
+            if turn.state == .done {
+                text = Self.plain(turn.reply) ?? OrbitAskWorkSummary.describe(steps: turn.steps)?.text ?? state.title
+            } else if turn.state.isRunning, !thread.leaseHeldByUser {
+                follow(turn, agentCount: agentCount)
+            }
+        }
+    }
+
+    // MARK: - Actions - Work
+
+    private mutating func follow(_ turn: BrowserAskTurn, agentCount: Int) {
+        let steps = turn.steps.filter { $0.delegated == nil }
+        if let current = steps.last(where: \.isActive) {
+            let category = OrbitAskWorkSummary.category(for: current.toolName, kind: current.kind)
+            if category == .agent, agentCount > 0 { return wait(on: agentCount, job: nil) }
+            describe(current, category: category)
+            step = steps.count > 1 ? steps.count : nil
+        } else if let words = Self.passage(in: turn.reply)
+            ?? Self.thought(in: turn.reasoning.dropFirst(steps.last?.reasoningOffset ?? 0))
+        {
+            text = words
+        } else if agentCount > 0 {
+            wait(on: agentCount, job: nil)
+        } else {
+            text = turn.modelTitle.map { String(localized: "Thinking · \($0)") } ?? String(localized: "Starting")
+            isAction = true
+        }
+    }
+
+    private mutating func wait(on agentCount: Int, job: String?) {
+        isAction = true
+        if agentCount > 0 {
+            symbol = "arrow.triangle.branch"
+            text =
+                agentCount == 1
+                ? String(localized: "Waiting on 1 subagent") : String(localized: "Waiting on \(agentCount) subagents")
+        } else if let job {
+            symbol = "terminal"
+            let name = job.contains(/\s-|[|&;<>\/]/) ? Self.command(job) ?? job : job
+            text = String(localized: "Waiting on \(name)")
+        } else {
+            text = String(localized: "Waiting")
+        }
+    }
+
+    private mutating func describe(_ step: BrowserAskStep, category: OrbitAskWorkSummary.Category) {
+        isAction = true
+        symbol =
+            category == .read ? "doc.text" : OrbitAskWorkSummary.symbol(for: step.toolName, kind: step.kind)
+        if let intent = OrbitAskWorkSummary.intent(of: step) {
+            text = Self.shorteningAddresses(in: intent)
+            return
+        }
+        let label = OrbitAskWorkSummary.activeActionLabel(for: step.toolName, kind: step.kind)
+        let detail = OrbitAskWorkSummary.scrubbedDetail(for: step)?.split(whereSeparator: \.isNewline).first
+            .map(String.init)
+        text = label
+        switch category {
+        case .command:
+            text = detail.flatMap(Self.command).map { "\(label) \($0)" } ?? String(localized: "Running a script")
+        case .read, .edit:
+            if let detail { text = "\(label) \((detail as NSString).lastPathComponent)" }
+        case .site:
+            let address = step.page?.address ?? detail
+            if let host = address.flatMap({ URL(string: $0)?.host() }) {
+                text = String(localized: "Browsing \(host.replacing(/^www\./, with: ""))")
+            }
+        case .search:
+            if let detail { text = String(localized: "\(label) for \(detail)") }
+        default: break
+        }
+    }
+
+    /// What an approval is for, leaving out what the card under it says itself.
+    private static func request(_ approval: BrowserAskApproval) -> String {
+        if approval.asksToSignIn { return String(localized: "Waiting for you to sign in") }
+        // A command names its folder in place of its tool.
+        let isCommand =
+            ["~", "/"].contains(approval.toolName.first)
+            || OrbitAskWorkSummary.category(for: approval.toolName) == .command
+        guard approval.kind == .action, isCommand,
+            let action = approval.detail?.split(whereSeparator: \.isNewline).first.flatMap({ command(String($0)) }),
+            !approval.summary.localizedCaseInsensitiveContains(action)
+        else { return String(localized: "Needs approval") }
+        return String(localized: "Needs approval · \(action)")
+    }
+
+    /// `approval` without details that only say again what its card shows.
+    static func droppingRepeats(in approval: BrowserAskApproval) -> BrowserAskApproval {
+        var shown = approval
+        let lines = approval.detail?.split(whereSeparator: \.isNewline) ?? []
+        if lines.allSatisfy({ approval.summary.contains($0) || approval.toolName == $0 }) { shown.detail = nil }
+        return shown
+    }
+
+    // MARK: - Actions - Words
+
+    /// The program `line` runs and what it is told to do, such as "git status", without its flags, paths and pipes.
+    private static func command(_ line: String) -> String? {
+        let inner = line.replacing(/^\S*sh\s+(?:-\w+\s+)*-\w*c\s+/, with: "").trimmingCharacters(
+            in: .init(charactersIn: " '\""))
+        let words = shorteningAddresses(in: AgentStepWork(command: inner).headline ?? inner)
+            .replacing(/^(?:(?:sudo|time|nohup|exec|command)\s+)+/, with: "")
+            .replacing(/^git\s+-C\s+(?:"[^"]*"|'[^']*'|\S+)/, with: "git")
+            .prefix { !"|&;<>()".contains($0) }
+            .split(whereSeparator: \.isWhitespace)
+        guard let program = words.first, !shellKeywords.contains(String(program)) else { return nil }
+        let arguments = words.dropFirst().prefix { $0.wholeMatch(of: /[\w.@~\/][\w.@~:\/+-]*/) != nil }
+        let isRunner = arguments.first == "run" || arguments.first == "exec"
+        let name = ([program] + arguments.prefix(isRunner ? 2 : 1))
+            .map { (String($0) as NSString).lastPathComponent }.joined(separator: " ")
+        return name.count > commandLength ? name.prefix(commandLength - 1) + "…" : name
+    }
+
+    /// The title of the latest thought, or else what it says.
+    private static func thought(in reasoning: Substring) -> String? {
+        let heading = OrbitAskWorkSummary.thoughtBlocks(from: String(reasoning.suffix(tailLength))).suffix(3)
+            .last { $0.hasPrefix("**") }
+        return heading.flatMap { plain(OrbitAskWorkSummary.thoughtLine(from: $0)) } ?? passage(in: String(reasoning))
+    }
+
+    /// The paragraph, heading or list item being written, leaving out code and tables.
+    private static func passage(in markdown: String) -> String? {
+        let tail = markdown.suffix(tailLength)
+        let isInCode = markdown[..<tail.startIndex].components(separatedBy: "```").count.isMultiple(of: 2)
+        let passages = BrowserAskMathParser.blocks(in: (isInCode ? "```\n" : "") + tail).compactMap { block in
+            switch block {
+            case .heading(_, let text), .paragraph(let text): text
+            case .list(let items): items.last?.text
+            default: nil
+            }
+        }
+        // One that has only begun says less than the one before it.
+        return (passages.last { $0.count >= 16 } ?? passages.last).flatMap(plain)
+    }
+
+    /// `markdown` without its marks, including those still being written, and with addresses cut to their site.
+    static func plain(_ markdown: String) -> String? {
+        let text = BrowserAskTurn(id: UUID(), prompt: "", reply: markdown).plainReply
+            .replacing(/\[([^\]]*)\]\([^)]*$/) { $0.1 }
+            .replacing(/^(?:[#>*+\-]+(?:\s+|$))+/, with: "")
+            .replacingOccurrences(of: "**", with: "")
+            .replacingOccurrences(of: "`", with: "")
+        let line = shorteningAddresses(in: text).trimmingCharacters(in: .whitespacesAndNewlines)
+        return line.isEmpty ? nil : String(line.prefix(160))
+    }
+
+    /// `title` on one line, where one that is only an address keeps its path.
+    static func title(_ title: String) -> String {
+        let line = title.split(whereSeparator: \.isWhitespace).joined(separator: " ")
+        if let address = line.wholeMatch(of: /https?:\/\/(?:www\.)?([^\s?#]+?)\/?(?:[?#]\S*)?/) {
+            return String(address.1)
+        }
+        return shorteningAddresses(in: line)
+    }
+
+    private static func shorteningAddresses(in text: String) -> String {
+        text.replacing(/https?:\/\/(?:www\.)?([^\s\/?#)]+)[^\s)]*/) { $0.1 }
+    }
+}
+
+/// The live line of a chat. It holds only values, so words streaming into one chat never draw another's again.
+private struct OrbitAgentActivity: View {
+    // MARK: - Variables
+
+    let thread: BrowserAskThread
+    let state: BrowserAskLifecycleState
+    let agentCount: Int
+    let job: String?
+    /// The folder or Mac it works on, named where the line has room to spare.
+    let place: String?
+
+    // MARK: - Body
+
+    var body: some View {
+        let insight = OrbitAgentInsight(of: thread, state: state, agentCount: agentCount, job: job)
+        let detail = insight.isAction ? place ?? insight.step.map { String(localized: "Step \($0)") } : nil
+        HStack(spacing: 5) {
+            if let symbol = insight.symbol {
+                Image(systemName: symbol).imageScale(.small).frame(width: 14).accessibilityHidden(true)
+            } else if state != .unreadDone {
+                OrbitAskStatusMark(state: state).imageScale(.small).frame(width: 14).accessibilityHidden(true)
+            }
+            ViewThatFits(in: .horizontal) {
+                if let detail {
+                    HStack(spacing: 0) {
+                        Text(verbatim: insight.text)
+                        Text(verbatim: " · \(detail)")
+                    }
+                }
+                Text(verbatim: insight.text)
+            }
+            .truncationMode(.tail)
+        }
+        .lineLimit(1)
+        .foregroundStyle(.secondary)
+    }
+}
+
+/// How long a chat has worked or waited, or worked in the end.
+private struct OrbitAgentTimer: View {
+    // MARK: - Variables
+
+    var turn: BrowserAskTurn?
+    /// When it began to wait, or an agent began to work.
+    var since: Date?
+
+    // MARK: - Body
+
+    var body: some View {
+        Group {
+            if let since {
+                TimelineView(.periodic(from: .now, by: 1)) { label($0.date.timeIntervalSince(since)) }
+            } else if let turn, turn.state.isRunning {
+                TimelineView(.periodic(from: .now, by: 1)) { label(turn.worked(until: $0.date)) }
+            } else if let turn, let end = turn.finishedAt {
+                label(turn.worked(until: end))
+            }
+        }
+        .monospacedDigit()
+        .foregroundStyle(.tertiary)
+        .fixedSize()
+    }
+
+    // MARK: - Actions
+
+    private func label(_ duration: TimeInterval) -> Text {
+        Text(
+            Duration.seconds(max(1, duration.rounded())),
+            format: .units(allowed: [.hours, .minutes, .seconds], width: .narrow, maximumUnitCount: 2))
     }
 }
