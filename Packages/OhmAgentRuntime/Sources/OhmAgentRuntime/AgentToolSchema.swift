@@ -597,7 +597,10 @@ public enum AgentToolCatalog {
                 "browser_navigate",
                 [
                     "action": en(["goto", "back", "forward", "reload"], "goto"), "url": s,
-                    "engine": en(["compatibility", "default"]),
+                    "engine": en(
+                        ["compatibility", "default"], nil,
+                        "'compatibility' switches to built-in Chromium (CDP, WebGPU, Chrome APIs, cross-engine checks); 'default' uses WebKit"
+                    ),
                 ], additional: false, tab: true),
             ro(
                 "browser_snapshot", ["interactiveOnly": t, "showHidden": f, "selector": s, "ref": s, "offset": z],
@@ -641,11 +644,28 @@ public enum AgentToolCatalog {
                 "browser_search",
                 ["query": s, "queries": arr(s), "limit": int(8), "fetchTop": i, "grep": s, "maxChars": i],
                 additional: false),
-            ro("browser_console", ["level": s, "limit": int(50)], additional: false, tab: true),
+            ro("browser_console", ["level": s, "limit": int(50), "clear": bool(false)], additional: false, tab: true),
             ro(
                 "browser_network",
-                ["urlContains": s, "status": i, "limit": int(20), "verbose": bool(false)],
+                [
+                    "urlContains": s, "status": i,
+                    "statusMin": int(
+                        nil,
+                        "Min HTTP status (failed requests always match); use browser_navigate(action:'reload', engine:'compatibility') for Chromium CDP fidelity"
+                    ),
+                    "limit": int(20), "verbose": bool(false), "clear": bool(false),
+                ],
                 additional: false, tab: true),
+            ro(
+                "browser_inspect",
+                [
+                    "ref": str("Snapshot ref (same-origin)"),
+                    "selector": str(
+                        "CSS selector; works on WebKit and Chromium (reload with engine:'compatibility' for Chrome APIs)"
+                    ),
+                    "x": num("Viewport X in CSS px (pair with y)"),
+                    "y": num("Viewport Y in CSS px (pair with x)"),
+                ], additional: false, tab: true),
             schema(
                 "browser_spaces",
                 [
@@ -837,9 +857,9 @@ public enum AgentToolCatalog {
     public static let workspaceTools: [AgentToolDefinition] = allTools.filter { workspaceToolNames.contains($0.name) }
     public static let coreToolNames: Set<String> = [
         "browser_tabs", "browser_open", "browser_close", "browser_copy", "browser_snapshot", "browser_act",
-        "browser_batch", "browser_read", "browser_screenshot", "browser_navigate", "browser_sign_in", "browser_fetch",
-        "browser_search", "browser_repl", "orchestrator_capabilities", "delegate_task", "task_status", "task_cancel",
-        "thread_read", "tool_search", "tool_call",
+        "browser_batch", "browser_read", "browser_screenshot", "browser_navigate", "browser_inspect",
+        "browser_sign_in", "browser_fetch", "browser_search", "browser_repl", "orchestrator_capabilities",
+        "delegate_task", "task_status", "task_cancel", "thread_read", "tool_search", "tool_call",
     ]
     /// Accepted keys for strict `browser_*` argument validation (including internal/legacy aliases).
     fileprivate static let validBrowserArguments: [String: Set<String>] = {
@@ -1228,12 +1248,16 @@ public actor AgentToolDispatcher {
                 let ok = await bridge.switchEngine(tabID: tabID, compatibility: rawEngine == "compatibility")
                 invalidatePendingGrantsOnMutation()
                 if ok, let tab = await visibleTabs(on: bridge).first(where: { $0.id == tabID }) {
-                    return Self.json([
+                    var payload: [String: Any] = [
                         "ok": true, "tabID": tab.id.uuidString, "title": tab.title,
                         "url": tab.urlString, "engine": rawEngine,
-                    ])
+                    ]
+                    await attachingNewErrors(&payload, tabID: tabID, bridge: bridge)
+                    return Self.json(payload)
                 }
-                return Self.json(["ok": ok, "tabID": tabID.uuidString, "engine": rawEngine])
+                var payload: [String: Any] = ["ok": ok, "tabID": tabID.uuidString, "engine": rawEngine]
+                await attachingNewErrors(&payload, tabID: tabID, bridge: bridge)
+                return Self.json(payload)
             }
             let targetURL: URL?
             if action == "goto" {
@@ -1248,7 +1272,9 @@ public actor AgentToolDispatcher {
             let result = try await bridge.navigate(tabID: tabID, action: action, url: targetURL)
             invalidatePendingGrantsOnMutation()
             try await waitForHumanChallengeIfPresent(tabID: tabID, context: context)
-            return await sayingSignIn(OhmJSON.object(result) as? [String: Any] ?? [:], tabID: tabID, bridge: bridge)
+            var payload = OhmJSON.object(result) as? [String: Any] ?? [:]
+            await attachingNewErrors(&payload, tabID: tabID, bridge: bridge)
+            return await sayingSignIn(payload, tabID: tabID, bridge: bridge)
         case "browser_snapshot":
             let (bridge, tabID) = try await tabToUse(from: args)
             let targetTab = await visibleTabs(on: bridge).first(where: { $0.id == tabID })
@@ -1299,6 +1325,7 @@ public actor AgentToolDispatcher {
         case "browser_evaluate": return try await executeEvaluate(name: name, args: args, context: context)
         case "browser_console": return try await executeConsole(args: args)
         case "browser_network": return try await executeNetwork(args: args)
+        case "browser_inspect": return try await executeInspect(args: args)
         case "browser_repl":
             guard let replEvaluator else { throw AgentDispatchError.replUnavailable }
             return try await replEvaluator(try Self.req("code", args), context)
@@ -1545,6 +1572,28 @@ public actor AgentToolDispatcher {
             return item
         }
         return try await encodeTelemetry(entries, tabID: tabID, bridge: bridge)
+    }
+    private func executeInspect(args: [String: Any]) async throws -> String {
+        let (bridge, tabID) = try await tabToUse(from: args)
+        let ref = Self.optionalNonEmpty(Self.str("ref", args))
+        let selector = Self.optionalNonEmpty(Self.str("selector", args))
+        let x = Self.doubleArg(args["x"])
+        let y = Self.doubleArg(args["y"])
+        guard (x == nil) == (y == nil) else {
+            throw Self.invalid("browser_inspect requires both 'x' and 'y' when inspecting by coordinates")
+        }
+        guard ref != nil || selector != nil || (x != nil && y != nil) else {
+            throw Self.invalid("browser_inspect requires 'ref', 'selector', or both 'x' and 'y'")
+        }
+        let raw = try await bridge.inspectElement(tabID: tabID, ref: ref, selector: selector, x: x, y: y)
+        let clean = PageDevToolsScript.sanitizeInspection(raw)
+        let tabURL = await resolveTabURLString(tabID: tabID, bridge: bridge)
+        recordReadOrigin(Self.strictCanonicalOrigin(forURLString: tabURL))
+        return try encodeCodable(clean)
+    }
+    private func attachingNewErrors(_ payload: inout [String: Any], tabID: UUID, bridge: any OhmBrowserBridge) async {
+        let errors = await bridge.newDevErrors(for: tabID).map(Self.redactTelemetry)
+        if !errors.isEmpty { payload["newErrors"] = errors }
     }
     private func executeNetwork(args: [String: Any]) async throws -> String {
         let (bridge, tabID) = try await tabToUse(from: args)
@@ -2530,10 +2579,16 @@ public actor AgentToolDispatcher {
                 }
                 if !result.detail.isEmpty { payload["detail"] = result.detail }
                 Self.appendSnapshotPayload(snap, previousURL: previousURL, into: &payload)
+                await attachingNewErrors(&payload, tabID: tabID, bridge: bridge)
                 return Self.json(payload)
             }
         }
-        return try encodeCodable(result)
+        var payload =
+            OhmJSON.object(result) as? [String: Any] ?? [
+                "ok": result.ok, "ref": result.ref, "action": result.action, "detail": result.detail,
+            ]
+        await attachingNewErrors(&payload, tabID: tabID, bridge: bridge)
+        return Self.json(payload)
     }
 
     /// One action as its arguments give it: on a ref, at a point, or as the answer to the page's dialog.
@@ -3228,7 +3283,7 @@ public actor AgentToolDispatcher {
 
     private static let pageReadTools: Set<String> = [
         "browser_search", "browser_fetch", "browser_snapshot", "browser_read", "browser_transcript", "browser_copy",
-        "browser_evaluate", "browser_screenshot", "browser_console", "browser_network",
+        "browser_evaluate", "browser_screenshot", "browser_console", "browser_network", "browser_inspect",
     ]
     private static let mutatingTools: Set<String> = [
         "browser_act", "browser_batch", "browser_menu", "browser_open", "browser_copy", "browser_show",
@@ -3237,7 +3292,8 @@ public actor AgentToolDispatcher {
     private static let readOnlyTools: Set<String> = [
         "browser_tabs", "browser_search", "browser_fetch", "browser_snapshot", "browser_read", "browser_transcript",
         "browser_screenshot", "browser_spaces", "browser_menu", "browser_repl", "browser_console",
-        "browser_network", "memory_recall", "memory_search", "memory_read", "activity_recent", "activity_search",
+        "browser_network", "browser_inspect", "memory_recall", "memory_search", "memory_read", "activity_recent",
+        "activity_search",
         "workspace_locate", "workspace_list", "workspace_read",
         "orchestrator_capabilities", "delegate_task", "task_status", "thread_list", "thread_read",
         "device_list", "device_snapshot", "tool_search", "tool_call",

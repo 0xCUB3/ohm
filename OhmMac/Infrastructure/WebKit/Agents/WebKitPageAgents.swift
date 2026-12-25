@@ -1,6 +1,7 @@
 import AppKit
 import Carbon.HIToolbox
 import Foundation
+import OhmPageProbe
 import WebKit
 
 /// Runs agent scripts, input, and activity observation in WebKit pages using
@@ -10,13 +11,78 @@ import WebKit
 final class WebKitPageAgents {
     // MARK: - Types
 
+    /// O(1) bounded ring buffer for console and network telemetry entries.
+    struct ActivityRing<Element> {
+        private var storage: [Element?]
+        private var head = 0
+        private(set) var count = 0
+        let capacity: Int
+
+        init(capacity: Int) {
+            self.capacity = max(1, capacity)
+            self.storage = Array(repeating: nil, count: self.capacity)
+        }
+
+        /// Appends `element` in O(1), returning the evicted element when full.
+        @discardableResult
+        mutating func append(_ element: Element) -> Element? {
+            if count < capacity {
+                let index = (head + count) % capacity
+                storage[index] = element
+                count += 1
+                return nil
+            }
+            let evicted = storage[head]
+            storage[head] = element
+            head = (head + 1) % capacity
+            return evicted
+        }
+
+        func filter(_ predicate: (Element) -> Bool) -> [Element] {
+            var result: [Element] = []
+            result.reserveCapacity(count)
+            for offset in 0..<count {
+                if let item = storage[(head + offset) % capacity], predicate(item) {
+                    result.append(item)
+                }
+            }
+            return result
+        }
+    }
+
     struct Activity {
-        var console: [PageConsoleMessage] = []
-        var network: [PageNetworkRequest] = []
+        var console = ActivityRing<PageConsoleMessage>(capacity: PageDevToolsScript.maxTelemetryEntries)
+        var network = ActivityRing<PageNetworkRequest>(capacity: PageDevToolsScript.maxTelemetryEntries)
         var consoleSequence: Int64 = 0
         var networkSequence: Int64 = 0
         var consoleDropped: Int64 = 0
         var networkDropped: Int64 = 0
+        var hydrationSequences: Set<Int64> = []
+        var consoleStacks: [Int64: String] = [:]
+        var sameOriginNetworkSequences: Set<Int64> = []
+        var webVitals: [String: Double] = [:]
+        var pageOrigin: String?
+        private var recentErrors: [String: Date] = [:]
+
+        func isDuplicateRecentError(_ text: String, at now: Date) -> Bool {
+            guard let previous = recentErrors[text] else { return false }
+            return now.timeIntervalSince(previous) < 0.5
+        }
+
+        mutating func recordRecentError(_ text: String, at now: Date) {
+            if recentErrors.count >= 32 {
+                recentErrors = recentErrors.filter { now.timeIntervalSince($0.value) < 2.0 }
+                if recentErrors.count >= 32 { recentErrors.removeAll(keepingCapacity: true) }
+            }
+            recentErrors[text] = now
+        }
+
+        func matchesPageOrigin(_ urlString: String) -> Bool {
+            guard let pageOrigin, let url = URL(string: urlString),
+                let origin = ProbeScript.originString(for: url)
+            else { return false }
+            return origin.lowercased() == pageOrigin.lowercased()
+        }
     }
 
     private struct VirtualKey {
@@ -39,9 +105,10 @@ final class WebKitPageAgents {
     // MARK: - Static Variables
 
     static let agentWorld = WKContentWorld.world(name: "Ohm.Agent")
-    static let maximumKept = 500
-    static let maximumText = 4096
+    static let maximumKept = PageDevToolsScript.maxTelemetryEntries
+    static let maximumText = PageDevToolsScript.maxTelemetryBytes
     private static let handlerName = "ohmAgentActivity"
+    private static let loopbackHandlerName = PageDevToolsScript.loopbackHandlerName
     private static let removeUserScriptSelector = NSSelectorFromString("_removeUserScript:")
     private static let framesSelector = NSSelectorFromString("_frames:")
     private static let maxPerKeystrokeTypeLength = 32
@@ -120,6 +187,9 @@ final class WebKitPageAgents {
     private var activities: [UUID: Activity] = [:]
     private var observerScripts: [UUID: WKUserScript] = [:]
     private var handlers: [UUID: WebKitAgentActivityHandler] = [:]
+    private var loopbackScripts: [UUID: WKUserScript] = [:]
+    private var loopbackHandlers: [UUID: WebKitAgentActivityHandler] = [:]
+    private var urlObservations: [UUID: NSKeyValueObservation] = [:]
     private var stages: [UUID: WebKitAgentStage] = [:]
     private var acting: [UUID: Int] = [:]
     private var lastPointerPoints: [UUID: PagePoint] = [:]
@@ -538,7 +608,11 @@ final class WebKitPageAgents {
         }
         guard page.ownsUserContentController else { return false }
         let controller = page.webView.configuration.userContentController
-        if activities[request.pageID] == nil { activities[request.pageID] = Activity() }
+        if activities[request.pageID] == nil {
+            var activity = Activity()
+            activity.pageOrigin = page.webView.url.flatMap(ProbeScript.originString(for:))
+            activities[request.pageID] = activity
+        }
         if handlers[request.pageID] == nil {
             let handler = WebKitAgentActivityHandler(pageID: request.pageID, webView: page.webView) {
                 [weak self] pageID, message in
@@ -555,6 +629,17 @@ final class WebKitPageAgents {
             controller.addUserScript(script)
             page.webView.evaluateJavaScript(Self.observerSource, in: nil, in: Self.agentWorld) { _ in }
         }
+        if urlObservations[request.pageID] == nil {
+            let pageID = request.pageID
+            urlObservations[pageID] = page.webView.observe(\.url, options: [.new]) { [weak self, weak page] _, _ in
+                Task { @MainActor [weak self, weak page] in
+                    guard let self, let page else { return }
+                    self.activities[pageID]?.pageOrigin = page.webView.url.flatMap(ProbeScript.originString(for:))
+                    self.syncLoopbackTelemetry(for: page)
+                }
+            }
+        }
+        syncLoopbackTelemetry(for: page)
         return true
     }
 
@@ -568,6 +653,11 @@ final class WebKitPageAgents {
         let activity = activities[request.pageID] ?? Activity()
         return PageNetworkLog(
             requests: activity.network.filter { $0.sequence > request.after }, dropped: activity.networkDropped)
+    }
+
+    /// Passive LCP/CLS Web Vitals recorded on a loopback dev page.
+    func webVitals(for pageID: UUID) -> [String: Double] {
+        activities[pageID]?.webVitals ?? [:]
     }
 
     // MARK: - Actions - Rendering
@@ -609,6 +699,8 @@ final class WebKitPageAgents {
     // MARK: - Mutators
 
     private func stopObserving(_ page: WebKitEnginePage) {
+        urlObservations.removeValue(forKey: page.id)?.invalidate()
+        tearDownLoopbackTelemetry(for: page)
         activities[page.id] = nil
         let handler = handlers.removeValue(forKey: page.id)
         handler?.stop()
@@ -617,6 +709,51 @@ final class WebKitPageAgents {
         let controller = page.webView.configuration.userContentController
         if handler != nil {
             controller.removeScriptMessageHandler(forName: Self.handlerName, contentWorld: Self.agentWorld)
+        }
+        if let script { Self.removeUserScript(script, from: controller) }
+    }
+
+    /// Installs `.page`-world dev telemetry strictly on loopback dev origins (never on normal websites or Private tabs).
+    private func syncLoopbackTelemetry(for page: WebKitEnginePage) {
+        guard page.ownsUserContentController else { return }
+        let shouldInstall = !page.isPrivate && PageDevToolsScript.isLoopbackDevOrigin(page.webView.url)
+        guard shouldInstall else {
+            tearDownLoopbackTelemetry(for: page)
+            return
+        }
+        let controller = page.webView.configuration.userContentController
+        if loopbackHandlers[page.id] == nil {
+            let handler = WebKitAgentActivityHandler(
+                pageID: page.id, webView: page.webView, requiresLoopbackOrigin: true
+            ) { [weak self] pageID, message in
+                self?.keep(message, for: pageID)
+            }
+            loopbackHandlers[page.id] = handler
+            controller.add(handler, contentWorld: .page, name: Self.loopbackHandlerName)
+        }
+        if loopbackScripts[page.id] == nil {
+            let source = PageDevToolsScript.devTelemetryScript(handlerName: Self.loopbackHandlerName)
+            let script = WKUserScript(
+                source: source, injectionTime: .atDocumentStart, forMainFrameOnly: true, in: .page)
+            loopbackScripts[page.id] = script
+            controller.addUserScript(script)
+            page.webView.evaluateJavaScript(source, in: nil, in: .page) { _ in }
+        }
+    }
+
+    private func tearDownLoopbackTelemetry(for page: WebKitEnginePage) {
+        let handler = loopbackHandlers.removeValue(forKey: page.id)
+        handler?.stop()
+        let script = loopbackScripts.removeValue(forKey: page.id)
+        if handler != nil || script != nil {
+            page.webView.evaluateJavaScript(
+                PageDevToolsScript.devTelemetryTeardownScript(), in: nil, in: .page
+            ) { _ in }
+        }
+        guard page.ownsUserContentController else { return }
+        let controller = page.webView.configuration.userContentController
+        if handler != nil {
+            controller.removeScriptMessageHandler(forName: Self.loopbackHandlerName, contentWorld: .page)
         }
         if let script { Self.removeUserScript(script, from: controller) }
     }

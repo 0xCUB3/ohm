@@ -1,0 +1,1 @@
+Inspect an element by `ref`, `selector`, or `(x, y)`: returns React/Vue/Svelte component and source path, owner stack, computed styles, bounds, accessible role/name, WCAG contrast, and redacted HTML on WebKit or Chromium (`engine: "compatibility"`).

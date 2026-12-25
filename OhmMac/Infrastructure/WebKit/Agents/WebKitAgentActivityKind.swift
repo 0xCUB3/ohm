@@ -1,4 +1,5 @@
 import Foundation
+import OhmPageProbe
 
 /// What a watched page's activity observer posted, as it spells it, and
 /// how an agent watching the page keeps it.
@@ -7,37 +8,76 @@ struct WebKitAgentActivityKind: Decodable, Sendable {
 
     /// A console message or an error.
     static let console = Self(name: "console") { message, activity in
+        let level = message.level?.engineLevel ?? .log
+        let text = PageDevToolsScript.truncateUTF8(message.text ?? "", maxBytes: WebKitPageAgents.maximumText)
+        let now = Date()
+        if level == .error, !text.isEmpty, activity.isDuplicateRecentError(text, at: now) {
+            return
+        }
         activity.consoleSequence += 1
-        activity.console.append(
-            PageConsoleMessage(
-                sequence: activity.consoleSequence, level: message.level?.engineLevel ?? .log,
-                text: String((message.text ?? "").prefix(WebKitPageAgents.maximumText)),
-                source: message.source.map { String($0.prefix(WebKitPageAgents.maximumText)) },
-                line: message.line ?? 0, at: Date()))
-        if activity.console.count > WebKitPageAgents.maximumKept {
-            activity.console.removeFirst()
+        let sequence = activity.consoleSequence
+        let isHydration = (message.isHydrationError ?? false) || PageDevToolsScript.isHydrationError(text)
+        if isHydration {
+            activity.hydrationSequences.insert(sequence)
+        }
+        if let stack = message.stack, !stack.isEmpty {
+            activity.consoleStacks[sequence] = PageDevToolsScript.truncateUTF8(
+                stack, maxBytes: WebKitPageAgents.maximumText)
+        }
+        let entry = PageConsoleMessage(
+            sequence: sequence, level: level, text: text,
+            source: message.source.map {
+                PageDevToolsScript.truncateUTF8($0, maxBytes: WebKitPageAgents.maximumText)
+            },
+            line: max(0, message.line ?? 0), at: now)
+        if let evicted = activity.console.append(entry) {
             activity.consoleDropped += 1
+            activity.hydrationSequences.remove(evicted.sequence)
+            activity.consoleStacks.removeValue(forKey: evicted.sequence)
+        }
+        if level == .error, !text.isEmpty {
+            activity.recordRecentError(text, at: now)
         }
     }
 
-    /// A resource the page loaded.
+    /// A resource, fetch, or XMLHttpRequest the page loaded.
     static let network = Self(name: "network") { message, activity in
+        let urlString = PageDevToolsScript.truncateUTF8(message.url ?? "", maxBytes: WebKitPageAgents.maximumText)
+        let rawMethod = (message.method ?? "").trimmingCharacters(in: .whitespacesAndNewlines).uppercased()
+        let method = rawMethod.isEmpty ? "" : String(rawMethod.prefix(16))
+        let resourceType = String((message.type ?? "").prefix(32))
+        let status = max(0, message.status ?? 0)
+        let failure = message.failure.flatMap { raw -> String? in
+            let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+            guard !trimmed.isEmpty else { return nil }
+            return PageDevToolsScript.truncateUTF8(trimmed, maxBytes: WebKitPageAgents.maximumText)
+        }
         activity.networkSequence += 1
-        activity.network.append(
-            PageNetworkRequest(
-                sequence: activity.networkSequence,
-                url: String((message.url ?? "").prefix(WebKitPageAgents.maximumText)),
-                method: "", resourceType: message.type ?? "", status: message.status ?? 0, mimeType: nil,
-                requestHeaders: [], responseHeaders: [],
-                started: message.start.map { Date(timeIntervalSince1970: $0 / 1000) } ?? Date(),
-                duration: message.duration ?? 0, bytes: Int64(message.bytes ?? 0), failure: nil))
-        if activity.network.count > WebKitPageAgents.maximumKept {
-            activity.network.removeFirst()
+        let sequence = activity.networkSequence
+        let isSameOrigin = message.isSameOrigin ?? activity.matchesPageOrigin(urlString)
+        if isSameOrigin {
+            activity.sameOriginNetworkSequences.insert(sequence)
+        }
+        let entry = PageNetworkRequest(
+            sequence: sequence, url: urlString, method: method, resourceType: resourceType, status: status,
+            mimeType: nil, requestHeaders: [], responseHeaders: [],
+            started: message.start.map { Date(timeIntervalSince1970: $0 / 1000) } ?? Date(),
+            duration: max(0, message.duration ?? 0), bytes: Int64(max(0, message.bytes ?? 0)), failure: failure)
+        if let evicted = activity.network.append(entry) {
             activity.networkDropped += 1
+            activity.sameOriginNetworkSequences.remove(evicted.sequence)
         }
     }
 
-    static let all: [WebKitAgentActivityKind] = [console, network]
+    /// A passive Web Vitals observation (LCP or CLS) from a loopback dev page.
+    static let vital = Self(name: "vital") { message, activity in
+        guard let name = message.vitalName, name == "LCP" || name == "CLS",
+            let value = message.vitalValue, value.isFinite, value >= 0
+        else { return }
+        activity.webVitals[name] = value
+    }
+
+    static let all: [WebKitAgentActivityKind] = [console, network, vital]
 
     // MARK: - Variables
 

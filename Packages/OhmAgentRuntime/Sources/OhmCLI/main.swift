@@ -68,6 +68,9 @@ struct OhmCLI {
                     [--chat] [--cwd <folder>] [--message <text>] [--note <text>]
                     [--separate]]
           ohm snapshot [--tab <id>] [--all] [--selector <css>] [--ref <ref>] [--json]
+          ohm console [--tab <id>] [--level all|log|info|warn|error|debug] [--limit <n>] [--clear] [--json]
+          ohm network [--tab <id>] [--status <min>] [--url-contains <s>] [--limit <n>] [--verbose] [--clear] [--json]
+          ohm inspect [--tab <id>] [--ref <ref>] [--selector <css>] [--x <n> --y <n>] [--json]
           ohm act <ref> <click|fill|type|press|select|hover|focus|scroll|upload> [text|path...] [--path <file>]... [--tab <id>] [--json]
           ohm repl <js-code>
           ohm browse script [-e <code> | --file <path>] [--close]
@@ -118,19 +121,72 @@ struct OhmCLI {
 
     // MARK: - Actions
 
+    private static let devToolsSubcommands: Set<String> = ["console", "network", "inspect"]
+
     static func main() async {
-        let (target, args) = OhmCLIArgParser.extractLiveTarget(Array(CommandLine.arguments.dropFirst()))
+        let (target, rawArgs) = OhmCLIArgParser.extractLiveTarget(Array(CommandLine.arguments.dropFirst()))
+        if let first = rawArgs.first, devToolsSubcommands.contains(first) {
+            let rest = Array(rawArgs.dropFirst())
+            if rest.contains("--help") || rest.contains("-h") { return print(usage(for: first)) }
+            await dispatch(first, args: rest, target: target)
+            return
+        }
+        if rawArgs.first == "--ask" {
+            let rest = Array(rawArgs.dropFirst())
+            if rest.isEmpty { fail("Usage: ohm --ask <prompt>", code: 2) }
+            await handleExec(rest, target: target)
+            return
+        }
         switch OhmCLIArgParser.routeTopLevel(
-            args, liveTargetGiven: target.isSpecified, stdinIsTTY: isatty(STDIN_FILENO) == 1)
+            rawArgs, liveTargetGiven: target.isSpecified, stdinIsTTY: isatty(STDIN_FILENO) == 1)
         {
         case .usage, .help(nil): print(usageText)
         case .help(let command?): print(usage(for: command))
         case .unknownOption(let flag): fail("ohm: unknown option '\(flag)'. Run `ohm --help` for usage.", code: 2)
         case .missingValue(let flag): fail("ohm: \(flag) requires a value. Run `ohm --help` for usage.", code: 2)
         case .openURL(let url): handleOpen(url: url, background: false, target: target)
-        case .execPrompt(let execArgs): await handleExec(execArgs, target: target)
+        case .execPrompt(let execArgs):
+            if execArgs.count == 1, !execArgs[0].contains(where: \.isWhitespace), !execArgs[0].hasPrefix("-") {
+                let candidate = execArgs[0]
+                let suggestion = closestCommand(to: candidate)
+                let hint = suggestion.map { " Did you mean `ohm \($0)`?" } ?? ""
+                fail(
+                    "ohm: unknown command '\(candidate)'.\(hint) Run `ohm --help` for usage, or pass `--ask \"\(candidate)\"` to ask an agent.",
+                    code: 2)
+            }
+            await handleExec(execArgs, target: target)
         case .subcommand(let subcommand, let rest): await dispatch(subcommand, args: rest, target: target)
         }
+    }
+
+    private static func closestCommand(to input: String) -> String? {
+        let lower = input.lowercased()
+        let all = OhmCLIArgParser.knownSubcommands.union(devToolsSubcommands)
+        var best: (name: String, distance: Int)?
+        for command in all {
+            let d = levenshtein(lower, command)
+            if d <= 2, best.map({ d < $0.distance }) ?? true {
+                best = (command, d)
+            }
+        }
+        return best?.name
+    }
+
+    private static func levenshtein(_ lhs: String, _ rhs: String) -> Int {
+        let a = Array(lhs)
+        let b = Array(rhs)
+        if a.isEmpty { return b.count }
+        if b.isEmpty { return a.count }
+        var prev = Array(0...b.count)
+        for (i, ca) in a.enumerated() {
+            var cur = [i + 1] + Array(repeating: 0, count: b.count)
+            for (j, cb) in b.enumerated() {
+                let cost = ca == cb ? 0 : 1
+                cur[j + 1] = min(prev[j + 1] + 1, cur[j] + 1, prev[j] + cost)
+            }
+            prev = cur
+        }
+        return prev[b.count]
     }
 
     private static func dispatch(_ subcommand: String, args rest: [String], target: OhmLiveTarget) async {
@@ -153,6 +209,9 @@ struct OhmCLI {
         case "ask": handleAsk(rest, target: target)
         case "thread": handleThread(rest, target: target)
         case "snapshot": handleSnapshot(rest, target: target)
+        case "console": handleConsole(rest, target: target)
+        case "network": handleNetwork(rest, target: target)
+        case "inspect": handleInspect(rest, target: target)
         case "act": handleAct(rest, target: target)
         case "screenshot": handleScreenshot(rest, target: target)
         case "browse": handleBrowse(rest, target: target)
@@ -490,6 +549,99 @@ struct OhmCLI {
             guard let tree = obj["tree"] as? String else { return print(OhmJSON.string(obj)) }
             printPageHeader(obj, suffix: (obj["refsCount"] as? NSNumber).map { " [refs: \($0.intValue)]" } ?? "")
             print(tree)
+        }
+    }
+
+    private static func handleConsole(_ args: [String], target: OhmLiveTarget) {
+        let parsed = parseFlags(
+            args, bools: ["--clear", "--json"], valued: ["--tab", "--level", "--limit"], strict: true,
+            usage:
+                "Usage: ohm console [--tab <id>] [--level all|log|info|warn|error|debug] [--limit <n>] [--clear] [--json]"
+        )
+        var arguments: [String: Any] = [:]
+        parsed.copy(
+            strings: ["--tab": "tabID", "--level": "level"], ints: ["--limit": "limit"],
+            bools: ["--clear": "clear"], to: &arguments)
+        callToolObject(
+            "browser_console", command: "console", arguments: arguments, target: target, asJSON: parsed.has("--json")
+        ) { obj in
+            let entries = obj["entries"] as? [[String: Any]] ?? []
+            if entries.isEmpty { return print("No console entries.") }
+            for entry in entries {
+                let level = (entry["level"] as? String ?? "log").uppercased()
+                let msg = entry["message"] as? String ?? ""
+                let source = (entry["source"] as? String).map { "  (\($0))" } ?? ""
+                print("[\(level)] \(msg)\(source)")
+            }
+        }
+    }
+
+    private static func handleNetwork(_ args: [String], target: OhmLiveTarget) {
+        let parsed = parseFlags(
+            args, bools: ["--verbose", "--clear", "--json"],
+            valued: ["--tab", "--status", "--url-contains", "--limit"], strict: true,
+            usage:
+                "Usage: ohm network [--tab <id>] [--status <min>] [--url-contains <s>] [--limit <n>] [--verbose] [--clear] [--json]"
+        )
+        var arguments: [String: Any] = [:]
+        parsed.copy(
+            strings: ["--tab": "tabID", "--url-contains": "urlContains"],
+            ints: ["--status": "statusMin", "--limit": "limit"],
+            bools: ["--verbose": "verbose", "--clear": "clear"], to: &arguments)
+        callToolObject(
+            "browser_network", command: "network", arguments: arguments, target: target, asJSON: parsed.has("--json")
+        ) { obj in
+            let entries = obj["entries"] as? [[String: Any]] ?? []
+            if entries.isEmpty { return print("No network entries.") }
+            for entry in entries {
+                let method = entry["method"] as? String ?? "GET"
+                let status = (entry["status"] as? NSNumber).map { "\($0.intValue)" } ?? "-"
+                let url = entry["url"] as? String ?? ""
+                let err = (entry["errorText"] as? String).map { "  ERROR: \($0)" } ?? ""
+                print("\(status)\t\(method)\t\(url)\(err)")
+            }
+        }
+    }
+
+    private static func handleInspect(_ args: [String], target: OhmLiveTarget) {
+        let usage = "Usage: ohm inspect [--tab <id>] [--ref <ref>] [--selector <css>] [--x <n> --y <n>] [--json]"
+        let parsed = parseFlags(
+            args, bools: ["--json"], valued: ["--tab", "--ref", "--selector", "--x", "--y"], strict: true,
+            usage: usage)
+        var arguments: [String: Any] = [:]
+        parsed.copy(strings: ["--tab": "tabID", "--ref": "ref", "--selector": "selector"], to: &arguments)
+        if let rawX = parsed.value("--x") {
+            guard let x = Double(rawX) else { fail("ohm inspect: invalid --x '\(rawX)'", code: 2) }
+            arguments["x"] = x
+        }
+        if let rawY = parsed.value("--y") {
+            guard let y = Double(rawY) else { fail("ohm inspect: invalid --y '\(rawY)'", code: 2) }
+            arguments["y"] = y
+        }
+        guard (arguments["x"] == nil) == (arguments["y"] == nil),
+            arguments["ref"] != nil || arguments["selector"] != nil || arguments["x"] != nil
+        else { fail(usage, code: 2) }
+        callToolObject(
+            "browser_inspect", command: "inspect", arguments: arguments, target: target, asJSON: parsed.has("--json")
+        ) { obj in
+            if obj["found"] as? Bool == false {
+                return print(obj["error"] as? String ?? "Element not found.")
+            }
+            if let component = obj["componentName"] as? String {
+                let fw = (obj["framework"] as? String).map { " [\($0)]" } ?? ""
+                print("Component: \(component)\(fw)")
+            }
+            if let source = obj["source"] as? [String: Any], let file = source["file"] as? String {
+                let line = (source["line"] as? NSNumber).map { ":\($0.intValue)" } ?? ""
+                let col = (source["column"] as? NSNumber).map { ":\($0.intValue)" } ?? ""
+                print("Source:    \(file)\(line)\(col)")
+            }
+            if let sel = obj["selector"] as? String { print("Selector:  \(sel)") }
+            if let contrast = obj["contrast"] as? [String: Any], let ratio = contrast["ratio"] as? NSNumber {
+                let aa = (contrast["aa"] as? Bool) == true ? "AA pass" : "AA fail"
+                print("Contrast:  \(ratio):1 (\(aa))")
+            }
+            if let html = obj["outerHTML"] as? String { print("HTML:      \(html)") }
         }
     }
 

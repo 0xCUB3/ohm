@@ -77,9 +77,11 @@ final class OhmOhmBrowserBridge: OhmBrowserBridge {
     private var refs: [UUID: [PageRef]] = [:]
     private var trees: [UUID: String] = [:]
     private var held: [UUID: EnginePage.RenderingHold] = [:]
-    private var observed: [UUID: UUID] = [:]
-    private var consoleRead: [UUID: Int64] = [:]
-    private var networkRead: [UUID: Int64] = [:]
+    var observed: [UUID: UUID] = [:]
+    var consoleRead: [UUID: Int64] = [:]
+    var networkRead: [UUID: Int64] = [:]
+    var devErrorConsoleCursor: [UUID: Int64] = [:]
+    var devErrorNetworkCursor: [UUID: Int64] = [:]
     /// Engine pages and document tokens where custom agent scripts ran (kept in Swift so `.page` never sees a marker).
     private var customScriptDocuments: [UUID: Set<Int>] = [:]
     let hiddenCopies = OhmHiddenCopies()
@@ -135,15 +137,17 @@ final class OhmOhmBrowserBridge: OhmBrowserBridge {
             if let page = agentEnginePage(tabID), page.id == hold.pageID { page.releaseRendering(hold) }
         }
         for (tabID, pageID) in observed {
+            if shouldKeepTelemetryAlive(for: tabID) { continue }
             if let page = agentEnginePage(tabID), page.id == pageID { page.observeActivity(false) }
+            observed[tabID] = nil
+            consoleRead[tabID] = nil
+            networkRead[tabID] = nil
+            clearDevToolsCursors(for: tabID)
         }
         for desk in desks.values { desk.close() }
         desks.removeAll()
         frames.removeAll()
         held.removeAll()
-        observed.removeAll()
-        consoleRead.removeAll()
-        networkRead.removeAll()
         hiddenCopies.closeAll()
         personActivity.stop()
         gates.removeAll()
@@ -328,6 +332,8 @@ final class OhmOhmBrowserBridge: OhmBrowserBridge {
         else { return false }
         application.pages.reconcile()
         forget(id)
+        clearDevToolsCursors(for: id)
+        observed[id] = nil
         application.vault.clearTrackedSecrets(forTab: id)
         return true
     }

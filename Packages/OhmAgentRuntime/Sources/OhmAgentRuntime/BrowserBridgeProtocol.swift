@@ -600,6 +600,10 @@ public protocol OhmBrowserBridge: Sendable {
         -> [AgentConsoleEntry]
     func networkEntries(tabID: UUID, statusMin: Int?, urlContains: String?, limit: Int, clear: Bool) async throws
         -> [AgentNetworkEntry]
+    func inspectElement(tabID: UUID, ref: String?, selector: String?, x: Double?, y: Double?) async throws
+        -> PageDevToolsInspection
+    func newDevErrors(for tabID: UUID) async -> [String]
+    func loopbackErrorSummary(for tabID: UUID) async -> PageDevToolsErrorSummary?
     func computerAction(action: String, arguments: [String: JSONValue]) async throws -> String
     func computerTarget(action: BrowserComputerAction, arguments: [String: JSONValue]) async throws -> ComputerTarget?
     func grantComputerPermission(_ permission: ComputerPermission) async -> Bool
@@ -667,6 +671,11 @@ extension OhmBrowserBridge {
     public func networkEntries(tabID: UUID, statusMin: Int?, urlContains: String?, limit: Int, clear: Bool) async throws
         -> [AgentNetworkEntry]
     { throw BrowserBridgeError.unsupportedAction("networkEntries") }
+    public func inspectElement(tabID: UUID, ref: String?, selector: String?, x: Double?, y: Double?) async throws
+        -> PageDevToolsInspection
+    { throw BrowserBridgeError.unsupportedAction("browser_inspect") }
+    public func newDevErrors(for tabID: UUID) async -> [String] { [] }
+    public func loopbackErrorSummary(for tabID: UUID) async -> PageDevToolsErrorSummary? { nil }
     public func readPage(tabID: UUID, options: AgentPageReadOptions) async throws -> AgentPageReadResult {
         try await readPage(tabID: tabID)
     }
