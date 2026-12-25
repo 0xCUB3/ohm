@@ -10,9 +10,7 @@ import VideoToolbox
 
 // MARK: - Hardware H.264 / JPEG Frame Encoder
 
-/// Low-latency hardware H.264 encoder (`VTCompressionSession`, zero B-frames, IDR on start/resize/recovery)
-/// with automatic JPEG fallback for fast initial frames or payloads exceeding the wire budget.
-/// Created lazily only while an interactive takeover stream is active; released immediately on stop.
+/// Low-latency hardware H.264 encoder with JPEG fallback, allocated only while a takeover stream is active.
 final class OhmTakeoverEncoder: @unchecked Sendable {
     // MARK: - Types
 
@@ -40,270 +38,190 @@ final class OhmTakeoverEncoder: @unchecked Sendable {
 
     // MARK: - Initializers
 
-    init() {}
-
-    deinit {
-        invalidate()
-    }
+    deinit { invalidate() }
 
     // MARK: - Actions - Encoding
 
-    func encode(
-        image: CGImage,
-        prefersH264: Bool,
-        forceKeyFrame: Bool
-    ) -> EncodedFrame? {
+    func encode(image: CGImage, prefersH264: Bool, forceKeyFrame: Bool) -> EncodedFrame? {
         let width = max(2, (image.width / 2) * 2)
         let height = max(2, (image.height / 2) * 2)
-        if prefersH264, let h264 = encodeH264(image: image, width: width, height: height, forceKeyFrame: forceKeyFrame)
+        if prefersH264,
+            let h264 = encodeH264(image: image, width: width, height: height, forceKeyFrame: forceKeyFrame),
+            h264.payload.count <= Self.maxPayloadBytes
         {
-            if h264.payload.count <= Self.maxPayloadBytes {
-                return h264
-            }
+            return h264
         }
-        return encodeJPEG(image: image, maxBytes: Self.maxPayloadBytes)
+        return Self.encodeJPEG(image: image, maxBytes: Self.maxPayloadBytes)
     }
 
     func invalidate() {
-        lock.lock()
-        let active = session
-        session = nil
-        configuredSize = (0, 0)
-        lastEncoded = nil
-        lock.unlock()
-        if let active {
-            VTCompressionSessionCompleteFrames(active, untilPresentationTimeStamp: .invalid)
-            VTCompressionSessionInvalidate(active)
+        let active = lock.withLock {
+            let current = session
+            session = nil
+            configuredSize = (0, 0)
+            lastEncoded = nil
+            return current
         }
+        guard let active else { return }
+        VTCompressionSessionCompleteFrames(active, untilPresentationTimeStamp: .invalid)
+        VTCompressionSessionInvalidate(active)
     }
 
-    /// Compresses `image` to a bounded JPEG thumbnail (used for on-demand remote agent surface cards
-    /// and still fallback frames).
+    /// Compresses `image` to a bounded JPEG thumbnail or fallback frame.
     static func encodeJPEG(image: CGImage, maxBytes: Int, initialQuality: CGFloat = 0.72) -> EncodedFrame? {
         var quality = initialQuality
-        var currentImage = image
+        var current = image
         for _ in 0..<4 {
             let output = NSMutableData()
-            if let destination = CGImageDestinationCreateWithData(output, "public.jpeg" as CFString, 1, nil) {
+            if let dest = CGImageDestinationCreateWithData(output, "public.jpeg" as CFString, 1, nil) {
                 let options: [CFString: Any] = [kCGImageDestinationLossyCompressionQuality: quality]
-                CGImageDestinationAddImage(destination, currentImage, options as CFDictionary)
-                if CGImageDestinationFinalize(destination), output.length > 0, output.length <= maxBytes {
+                CGImageDestinationAddImage(dest, current, options as CFDictionary)
+                if CGImageDestinationFinalize(dest), output.length > 0, output.length <= maxBytes {
                     return EncodedFrame(
-                        encoding: .jpeg,
-                        isKeyFrame: true,
-                        width: currentImage.width,
-                        height: currentImage.height,
-                        sps: nil,
-                        pps: nil,
-                        payload: output as Data
-                    )
+                        encoding: .jpeg, isKeyFrame: true, width: current.width, height: current.height,
+                        sps: nil, pps: nil, payload: output as Data)
                 }
             }
             quality = max(0.35, quality - 0.14)
-            if currentImage.width > 640, let scaled = downscale(currentImage, factor: 0.75) {
-                currentImage = scaled
-            }
+            if current.width > 640, let scaled = downscale(current, factor: 0.75) { current = scaled }
         }
         return nil
     }
 
-    private func encodeJPEG(image: CGImage, maxBytes: Int) -> EncodedFrame? {
-        Self.encodeJPEG(image: image, maxBytes: maxBytes)
-    }
-
-    private func encodeH264(
-        image: CGImage,
-        width: Int,
-        height: Int,
-        forceKeyFrame: Bool
-    ) -> EncodedFrame? {
-        guard let pixelBuffer = Self.makePixelBuffer(from: image, width: width, height: height) else { return nil }
-        guard let session = ensureSession(width: width, height: height) else { return nil }
+    private func encodeH264(image: CGImage, width: Int, height: Int, forceKeyFrame: Bool) -> EncodedFrame? {
+        guard let pixelBuffer = Self.makePixelBuffer(from: image, width: width, height: height),
+            let session = ensureSession(width: width, height: height)
+        else { return nil }
 
         let pts = CMTime(value: frameIndex, timescale: 30)
         frameIndex += 1
-        var frameProps: [CFString: Any] = [:]
-        if forceKeyFrame {
-            frameProps[kVTEncodeFrameOptionKey_ForceKeyFrame] = kCFBooleanTrue
-        }
-
-        lock.lock()
-        lastEncoded = nil
-        lock.unlock()
+        let props: CFDictionary? =
+            forceKeyFrame ? [kVTEncodeFrameOptionKey_ForceKeyFrame: kCFBooleanTrue] as CFDictionary : nil
+        lock.withLock { lastEncoded = nil }
 
         let status = VTCompressionSessionEncodeFrame(
-            session,
-            imageBuffer: pixelBuffer,
-            presentationTimeStamp: pts,
-            duration: CMTime(value: 1, timescale: 30),
-            frameProperties: frameProps.isEmpty ? nil : frameProps as CFDictionary,
-            infoFlagsOut: nil
+            session, imageBuffer: pixelBuffer, presentationTimeStamp: pts,
+            duration: CMTime(value: 1, timescale: 30), frameProperties: props, infoFlagsOut: nil
         ) { [weak self] callbackStatus, _, sampleBuffer in
-            guard let self, callbackStatus == noErr, let sampleBuffer else { return }
-            if let frame = Self.extractH264(from: sampleBuffer, width: width, height: height) {
-                self.lock.lock()
-                self.lastEncoded = frame
-                self.lock.unlock()
-            }
+            guard let self, callbackStatus == noErr, let sampleBuffer,
+                let frame = Self.extractH264(from: sampleBuffer, width: width, height: height)
+            else { return }
+            self.lock.withLock { self.lastEncoded = frame }
         }
         guard status == noErr else { return nil }
         VTCompressionSessionCompleteFrames(session, untilPresentationTimeStamp: pts)
-        lock.lock()
-        let result = lastEncoded
-        lastEncoded = nil
-        lock.unlock()
-        return result
+        return lock.withLock {
+            defer { lastEncoded = nil }
+            return lastEncoded
+        }
     }
 
     private func ensureSession(width: Int, height: Int) -> VTCompressionSession? {
-        lock.lock()
-        if let existing = session, configuredSize == (width, height) {
-            lock.unlock()
-            return existing
+        let (existing, stale): (VTCompressionSession?, VTCompressionSession?) = lock.withLock {
+            if let session, configuredSize == (width, height) { return (session, nil) }
+            let previous = session
+            session = nil
+            configuredSize = (0, 0)
+            return (nil, previous)
         }
-        let stale = session
-        session = nil
-        configuredSize = (0, 0)
-        lock.unlock()
-
-        if let stale {
-            VTCompressionSessionInvalidate(stale)
-        }
+        if let existing { return existing }
+        if let stale { VTCompressionSessionInvalidate(stale) }
 
         var created: VTCompressionSession?
         let status = VTCompressionSessionCreate(
-            allocator: kCFAllocatorDefault,
-            width: Int32(width),
-            height: Int32(height),
-            codecType: kCMVideoCodecType_H264,
-            encoderSpecification: nil,
-            imageBufferAttributes: nil,
-            compressedDataAllocator: nil,
-            outputCallback: nil,
-            refcon: nil,
-            compressionSessionOut: &created
-        )
+            allocator: kCFAllocatorDefault, width: Int32(width), height: Int32(height),
+            codecType: kCMVideoCodecType_H264, encoderSpecification: nil, imageBufferAttributes: nil,
+            compressedDataAllocator: nil, outputCallback: nil, refcon: nil, compressionSessionOut: &created)
         guard status == noErr, let created else { return nil }
-        VTSessionSetProperty(created, key: kVTCompressionPropertyKey_RealTime, value: kCFBooleanTrue)
-        VTSessionSetProperty(created, key: kVTCompressionPropertyKey_AllowFrameReordering, value: kCFBooleanFalse)
-        VTSessionSetProperty(
-            created, key: kVTCompressionPropertyKey_ProfileLevel, value: kVTProfileLevel_H264_Baseline_AutoLevel)
-        VTSessionSetProperty(created, key: kVTCompressionPropertyKey_MaxKeyFrameInterval, value: 60 as CFNumber)
-        VTSessionSetProperty(created, key: kVTCompressionPropertyKey_AverageBitRate, value: 2_200_000 as CFNumber)
-        VTCompressionSessionPrepareToEncodeFrames(created)
 
-        lock.lock()
-        session = created
-        configuredSize = (width, height)
-        lock.unlock()
-        return created
+        for (key, value): (CFString, CFTypeRef) in [
+            (kVTCompressionPropertyKey_RealTime, kCFBooleanTrue),
+            (kVTCompressionPropertyKey_AllowFrameReordering, kCFBooleanFalse),
+            (kVTCompressionPropertyKey_ProfileLevel, kVTProfileLevel_H264_Baseline_AutoLevel),
+            (kVTCompressionPropertyKey_MaxKeyFrameInterval, 60 as CFNumber),
+            (kVTCompressionPropertyKey_AverageBitRate, 2_200_000 as CFNumber),
+        ] { VTSessionSetProperty(created, key: key, value: value) }
+        VTCompressionSessionPrepareToEncodeFrames(created)
+        return lock.withLock {
+            session = created
+            configuredSize = (width, height)
+            return created
+        }
     }
 
-    private static func extractH264(
-        from sampleBuffer: CMSampleBuffer,
-        width: Int,
-        height: Int
-    ) -> EncodedFrame? {
-        guard let dataBuffer = CMSampleBufferGetDataBuffer(sampleBuffer) else { return nil }
+    private static func extractH264(from sampleBuffer: CMSampleBuffer, width: Int, height: Int) -> EncodedFrame? {
         var totalLength = 0
         var dataPointer: UnsafeMutablePointer<Int8>?
-        guard
+        guard let dataBuffer = CMSampleBufferGetDataBuffer(sampleBuffer),
             CMBlockBufferGetDataPointer(
                 dataBuffer, atOffset: 0, lengthAtOffsetOut: nil, totalLengthOut: &totalLength,
-                dataPointerOut: &dataPointer
-            ) == kCMBlockBufferNoErr, let dataPointer, totalLength > 0
+                dataPointerOut: &dataPointer) == kCMBlockBufferNoErr, let dataPointer, totalLength > 0
         else { return nil }
-
         let attachments =
             CMSampleBufferGetSampleAttachmentsArray(sampleBuffer, createIfNecessary: false) as? [[CFString: Any]]
-        let notSync = (attachments?.first?[kCMSampleAttachmentKey_NotSync] as? Bool) ?? false
-        let isKeyFrame = !notSync
-
-        var spsData: Data?
-        var ppsData: Data?
-        if isKeyFrame, let formatDesc = CMSampleBufferGetFormatDescription(sampleBuffer) {
-            var spsPtr: UnsafePointer<UInt8>?
-            var spsSize = 0
-            if CMVideoFormatDescriptionGetH264ParameterSetAtIndex(
-                formatDesc, parameterSetIndex: 0, parameterSetPointerOut: &spsPtr,
-                parameterSetSizeOut: &spsSize, parameterSetCountOut: nil, nalUnitHeaderLengthOut: nil
-            ) == noErr, let spsPtr, spsSize > 0 {
-                spsData = Data(bytes: spsPtr, count: spsSize)
-            }
-            var ppsPtr: UnsafePointer<UInt8>?
-            var ppsSize = 0
-            if CMVideoFormatDescriptionGetH264ParameterSetAtIndex(
-                formatDesc, parameterSetIndex: 1, parameterSetPointerOut: &ppsPtr,
-                parameterSetSizeOut: &ppsSize, parameterSetCountOut: nil, nalUnitHeaderLengthOut: nil
-            ) == noErr, let ppsPtr, ppsSize > 0 {
-                ppsData = Data(bytes: ppsPtr, count: ppsSize)
-            }
+        let isKeyFrame = !((attachments?.first?[kCMSampleAttachmentKey_NotSync] as? Bool) ?? false)
+        func param(_ index: Int, in desc: CMFormatDescription) -> Data? {
+            var ptr: UnsafePointer<UInt8>?
+            var size = 0
+            guard
+                CMVideoFormatDescriptionGetH264ParameterSetAtIndex(
+                    desc, parameterSetIndex: index, parameterSetPointerOut: &ptr, parameterSetSizeOut: &size,
+                    parameterSetCountOut: nil, nalUnitHeaderLengthOut: nil) == noErr, let ptr, size > 0
+            else { return nil }
+            return Data(bytes: ptr, count: size)
         }
-
-        let payload = Data(bytes: dataPointer, count: totalLength)
+        let desc = isKeyFrame ? CMSampleBufferGetFormatDescription(sampleBuffer) : nil
         return EncodedFrame(
-            encoding: .h264AVCC,
-            isKeyFrame: isKeyFrame,
-            width: width,
-            height: height,
-            sps: spsData,
-            pps: ppsData,
-            payload: payload
-        )
+            encoding: .h264AVCC, isKeyFrame: isKeyFrame, width: width, height: height,
+            sps: desc.flatMap { param(0, in: $0) }, pps: desc.flatMap { param(1, in: $0) },
+            payload: Data(bytes: dataPointer, count: totalLength))
     }
 
     private static func makePixelBuffer(from image: CGImage, width: Int, height: Int) -> CVPixelBuffer? {
         var pixelBuffer: CVPixelBuffer?
-        let attrs: [CFString: Any] = [
-            kCVPixelBufferCGImageCompatibilityKey: true,
-            kCVPixelBufferCGBitmapContextCompatibilityKey: true,
-        ]
-        guard
-            CVPixelBufferCreate(
-                kCFAllocatorDefault, width, height, kCVPixelFormatType_32BGRA, attrs as CFDictionary, &pixelBuffer
-            ) == kCVReturnSuccess, let pixelBuffer
-        else { return nil }
-
+        let attrs =
+            [kCVPixelBufferCGImageCompatibilityKey: true, kCVPixelBufferCGBitmapContextCompatibilityKey: true]
+            as CFDictionary
+        let status = CVPixelBufferCreate(
+            kCFAllocatorDefault, width, height, kCVPixelFormatType_32BGRA, attrs, &pixelBuffer)
+        guard status == kCVReturnSuccess, let pixelBuffer else { return nil }
         CVPixelBufferLockBaseAddress(pixelBuffer, [])
         defer { CVPixelBufferUnlockBaseAddress(pixelBuffer, []) }
-        guard let baseAddress = CVPixelBufferGetBaseAddress(pixelBuffer) else { return nil }
-        let bytesPerRow = CVPixelBufferGetBytesPerRow(pixelBuffer)
-        guard
-            let context = CGContext(
-                data: baseAddress,
-                width: width,
-                height: height,
-                bitsPerComponent: 8,
-                bytesPerRow: bytesPerRow,
-                space: CGColorSpaceCreateDeviceRGB(),
-                bitmapInfo: CGImageAlphaInfo.premultipliedFirst.rawValue | CGBitmapInfo.byteOrder32Little.rawValue
-            )
+        guard let base = CVPixelBufferGetBaseAddress(pixelBuffer),
+            makeContext(
+                data: base, width: width, height: height, bytesPerRow: CVPixelBufferGetBytesPerRow(pixelBuffer),
+                bitmapInfo: CGImageAlphaInfo.premultipliedFirst.rawValue | CGBitmapInfo.byteOrder32Little.rawValue,
+                drawing: image) != nil
         else { return nil }
-        context.interpolationQuality = .medium
-        context.draw(image, in: CGRect(x: 0, y: 0, width: width, height: height))
         return pixelBuffer
     }
 
     private static func downscale(_ image: CGImage, factor: CGFloat) -> CGImage? {
         let width = max(2, Int((CGFloat(image.width) * factor).rounded()))
         let height = max(2, Int((CGFloat(image.height) * factor).rounded()))
+        return makeContext(
+            data: nil, width: width, height: height, bytesPerRow: 0,
+            bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue, drawing: image)?.makeImage()
+    }
+
+    private static func makeContext(
+        data: UnsafeMutableRawPointer?, width: Int, height: Int, bytesPerRow: Int, bitmapInfo: UInt32,
+        drawing image: CGImage
+    ) -> CGContext? {
         guard
             let context = CGContext(
-                data: nil, width: width, height: height, bitsPerComponent: 8, bytesPerRow: 0,
-                space: CGColorSpaceCreateDeviceRGB(),
-                bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue)
+                data: data, width: width, height: height, bitsPerComponent: 8, bytesPerRow: bytesPerRow,
+                space: CGColorSpaceCreateDeviceRGB(), bitmapInfo: bitmapInfo)
         else { return nil }
         context.interpolationQuality = .medium
         context.draw(image, in: CGRect(x: 0, y: 0, width: width, height: height))
-        return context.makeImage()
+        return context
     }
 }
 
 // MARK: - Live Target Capture
 
-/// Captures redacted frames from either an Ohm `BrowserPage` (via `coveredPicture` + `holdRendering`,
-/// requiring zero Screen Recording permission) or a native Mac app window (via `SCStream` +
-/// `OhmWindowPictures` redaction). Zero resources exist when stopped.
+/// Captures redacted frames from a `BrowserPage` or native Mac app window. Holds zero resources when stopped.
 @MainActor
 final class OhmTakeoverCapture {
     // MARK: - Types
@@ -317,6 +235,7 @@ final class OhmTakeoverCapture {
 
     private static let activeInterval: Duration = .milliseconds(160)
     private static let idleInterval: Duration = .milliseconds(650)
+    private static let fallbackViewport = CGSize(width: 1280, height: 800)
 
     // MARK: - Variables
 
@@ -342,40 +261,30 @@ final class OhmTakeoverCapture {
 
     // MARK: - Actions - Lifecycle
 
-    func start(
-        onFrame: @escaping @MainActor (OhmTakeoverEncoder.EncodedFrame, Bool) async -> Bool
-    ) {
+    func start(onFrame: @escaping @MainActor (OhmTakeoverEncoder.EncodedFrame, Bool) async -> Bool) {
         guard captureTask == nil, !isStopped else { return }
         switch source {
         case .browserPage(let page):
             let size =
                 page.viewportSize.width >= 320 && page.viewportSize.height >= 240
-                ? page.viewportSize : CGSize(width: 1280, height: 800)
-            if page.nativeView.window == nil || page.nativeView.isHiddenOrHasHiddenAncestor {
-                didHoldRendering = page.enginePage.holdRendering(true, size: size)
-            }
+                ? page.viewportSize : Self.fallbackViewport
+            if Self.shouldHold(page) { didHoldRendering = page.enginePage.holdRendering(true, size: size) }
         case .appWindow(let usedApp, _):
             usedApp.setRemoteStreamActive(true)
         }
-
-        captureTask = Task { [weak self] in
-            await self?.runLoop(onFrame: onFrame)
-        }
+        captureTask = Task { [weak self] in await self?.runLoop(onFrame: onFrame) }
     }
 
     func updateViewport(width: CGFloat) {
         let clamped = max(320, min(1440, width))
         guard abs(clamped - maxWidth) >= 24 else { return }
         maxWidth = clamped
-        lastFrameDigest = nil
-        nudge()
+        requestKeyFrame()
     }
-
     func nudge() {
         lastInputAt = .now
         sleepTask?.cancel()
     }
-
     func requestKeyFrame() {
         lastFrameDigest = nil
         nudge()
@@ -406,26 +315,16 @@ final class OhmTakeoverCapture {
         guard let cgImage = await captureOnce(for: source, width: width) else { return nil }
         return await Task.detached(priority: .utility) {
             OhmTakeoverEncoder.encodeJPEG(
-                image: cgImage, maxBytes: TakeoverWire.maxPreviewPayloadBytes, initialQuality: 0.65
-            )?.payload
+                image: cgImage, maxBytes: TakeoverWire.maxPreviewPayloadBytes, initialQuality: 0.65)?.payload
         }.value
     }
 
     private static func captureOnce(for source: Source, width: CGFloat) async -> CGImage? {
         switch source {
         case .browserPage(let page):
-            let held: Bool
-            if page.nativeView.window == nil || page.nativeView.isHiddenOrHasHiddenAncestor {
-                held = page.enginePage.holdRendering(true, size: CGSize(width: 1280, height: 800))
-            } else {
-                held = false
-            }
-            defer {
-                if held { _ = page.enginePage.holdRendering(false, size: .zero) }
-            }
-            guard let image = await page.coveredPicture(width: width) else { return nil }
-            var rect = CGRect(origin: .zero, size: image.size)
-            return image.cgImage(forProposedRect: &rect, context: nil, hints: nil)
+            let held = shouldHold(page) && page.enginePage.holdRendering(true, size: fallbackViewport)
+            defer { if held { _ = page.enginePage.holdRendering(false, size: .zero) } }
+            return await browserCGImage(from: page, width: width)
         case .appWindow(_, let window):
             guard CGPreflightScreenCaptureAccess(),
                 var pictures = try? await OhmWindowPictures(window, side: width)
@@ -434,78 +333,62 @@ final class OhmTakeoverCapture {
         }
     }
 
-    private func runLoop(
-        onFrame: @escaping @MainActor (OhmTakeoverEncoder.EncodedFrame, Bool) async -> Bool
-    ) async {
+    private func runLoop(onFrame: @escaping @MainActor (OhmTakeoverEncoder.EncodedFrame, Bool) async -> Bool) async {
         var sentFirst = false
         var forceKeyFrame = true
-
         while !Task.isCancelled && !isStopped {
             if let cgImage = await captureFrame() {
                 let digest = Self.quickDigest(cgImage)
-                let changed = (digest != lastFrameDigest) || forceKeyFrame || !sentFirst
-                if changed {
-                    let useH264 = sentFirst && prefersH264
-                    let shouldForceKey = forceKeyFrame || !sentFirst
+                if digest != lastFrameDigest || forceKeyFrame || !sentFirst {
                     let encoder = self.encoder
+                    let (useH264, forceKey) = (sentFirst && prefersH264, forceKeyFrame || !sentFirst)
                     let encoded = await Task.detached(priority: .userInitiated) {
-                        encoder.encode(image: cgImage, prefersH264: useH264, forceKeyFrame: shouldForceKey)
+                        encoder.encode(image: cgImage, prefersH264: useH264, forceKeyFrame: forceKey)
                     }.value
                     guard !Task.isCancelled && !isStopped else { break }
-                    if let encoded {
-                        let delivered = await onFrame(encoded, !sentFirst)
-                        if delivered {
-                            lastFrameDigest = digest
-                            sentFirst = true
-                            forceKeyFrame = false
-                        } else {
-                            // Credit window saturated or transport busy: never drop an H.264 reference frame silently.
-                            forceKeyFrame = true
-                        }
+                    if let encoded, await onFrame(encoded, !sentFirst) {
+                        lastFrameDigest = digest
+                        sentFirst = true
+                        forceKeyFrame = false
+                    } else if encoded != nil {
+                        // Never drop an H.264 reference frame silently when transport credit is full.
+                        forceKeyFrame = true
                     }
                 }
             }
-
-            let isActive = (ContinuousClock.now - lastInputAt) < .seconds(3)
-            let interval = isActive ? Self.activeInterval : Self.idleInterval
+            let interval = (ContinuousClock.now - lastInputAt) < .seconds(3) ? Self.activeInterval : Self.idleInterval
             let sleeper = Task<Void, Never> { try? await Task.sleep(for: interval) }
             sleepTask = sleeper
             await sleeper.value
             if sleepTask == sleeper { sleepTask = nil }
-            guard !Task.isCancelled && !isStopped else { break }
         }
     }
 
     private func captureFrame() async -> CGImage? {
         switch source {
         case .browserPage(let page):
-            guard let image = await page.coveredPicture(width: maxWidth) else { return nil }
-            var rect = CGRect(origin: .zero, size: image.size)
-            return image.cgImage(forProposedRect: &rect, context: nil, hints: nil)
+            return await Self.browserCGImage(from: page, width: maxWidth)
         case .appWindow(_, let window):
             guard CGPreflightScreenCaptureAccess() else { return nil }
             var pictures =
-                if let existing = windowPictures {
-                    existing
-                } else {
-                    try? await OhmWindowPictures(window, side: maxWidth)
-                }
+                windowPictures != nil ? windowPictures : try? await OhmWindowPictures(window, side: maxWidth)
             let image = try? await pictures?.next()
             windowPictures = pictures
             return image
         }
     }
 
+    private static func browserCGImage(from page: BrowserPage, width: CGFloat) async -> CGImage? {
+        guard let image = await page.coveredPicture(width: width) else { return nil }
+        var rect = CGRect(origin: .zero, size: image.size)
+        return image.cgImage(forProposedRect: &rect, context: nil, hints: nil)
+    }
+    private static func shouldHold(_ page: BrowserPage) -> Bool {
+        page.nativeView.window == nil || page.nativeView.isHiddenOrHasHiddenAncestor
+    }
     private static func quickDigest(_ image: CGImage) -> Data? {
         guard let data = image.dataProvider?.data as Data? else { return nil }
-        let strideStep = max(1, data.count / 1024)
-        var sample = Data()
-        sample.reserveCapacity(1024)
-        var idx = 0
-        while idx < data.count && sample.count < 1024 {
-            sample.append(data[idx])
-            idx += strideStep
-        }
+        let sample = Data(stride(from: 0, to: data.count, by: max(1, data.count / 1024)).prefix(1024).map { data[$0] })
         return Data(SHA256.hash(data: sample))
     }
 }
