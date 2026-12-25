@@ -494,7 +494,7 @@ final class OhmMacDeviceLinkHost: BrowserDeviceLinkHosting {
         let spaceIDs = core.state.workspaces.values.flatMap(\.spaces.models).map(\.id).filter {
             Self.isShareableSpace($0, in: core, spaceAccess: application.spaceAccess)
         }
-        let chats = (ask()?.threads ?? []).filter { $0.hostDeviceID == nil && !$0.turns.isEmpty }.map { thread in
+        let chats = (ask()?.threads ?? []).filter { $0.hostDeviceID == nil && $0.hasTurns }.map { thread in
             guard isShareableThread(thread) else {
                 var withheld = RemoteChatSessionSummary(id: thread.id, title: "", spaceName: "", preview: "")
                 withheld.updatedAt = .distantPast
@@ -777,7 +777,7 @@ final class OhmMacDeviceLinkHost: BrowserDeviceLinkHosting {
             preview: thread.isRunning ? "" : String((thread.turns.last?.reply ?? "").prefix(160)),
             modelLabel: thread.turns.last?.modelTitle, workspaceName: thread.workspaceName,
             workspacePath: thread.workspacePath, updatedAt: thread.updatedAt, isRunning: thread.isRunning,
-            messageCount: thread.turns.count * 2,
+            messageCount: thread.turnCount * 2,
             spaceID: thread.spaceID ?? thread.boundTabID.flatMap { application.browser.core.state.spaceID(forTab: $0) })
         summary.providerID = thread.providerID
         summary.modelID = thread.modelID

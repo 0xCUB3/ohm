@@ -473,12 +473,17 @@ struct AskPendingBackgroundTask: Identifiable, Hashable, Sendable {
     var source: AskWakeSource
     var title: String
     var startedAt: Date
+    var generation: UInt64
 
-    init(id: String, source: AskWakeSource = .backgroundTask, title: String, startedAt: Date = Date()) {
+    init(
+        id: String, source: AskWakeSource = .backgroundTask, title: String,
+        startedAt: Date = Date(), generation: UInt64 = 0
+    ) {
         self.id = id
         self.source = source
         self.title = title
         self.startedAt = startedAt
+        self.generation = generation
     }
 }
 

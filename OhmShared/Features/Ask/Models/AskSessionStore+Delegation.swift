@@ -25,6 +25,7 @@ extension AskSessionStore {
         var notification: AskWakeNotification
         var prompts: [String]
         var state: AskCompletionDeliveryState = .pending
+        var generation: UInt64 = 1
     }
 
     struct OrchestrationState {
@@ -50,11 +51,18 @@ extension AskSessionStore {
     }
 
     func registerBackgroundTask(_ task: AskPendingBackgroundTask, in threadID: UUID) {
+        let currentGen = currentCancellationGeneration(for: threadID)
+        var stamped = task
+        if stamped.generation == 0 {
+            stamped.generation = currentGen
+        } else if stamped.generation != currentGen {
+            return
+        }
         var tasks = pendingBackgroundTasksByThread[threadID] ?? []
-        if let idx = tasks.firstIndex(where: { $0.id == task.id }) {
-            tasks[idx] = task
+        if let idx = tasks.firstIndex(where: { $0.id == stamped.id }) {
+            tasks[idx] = stamped
         } else {
-            tasks.append(task)
+            tasks.append(stamped)
         }
         pendingBackgroundTasksByThread[threadID] = tasks
         backgroundWorkRevision &+= 1
@@ -66,25 +74,25 @@ extension AskSessionStore {
         outcome: String,
         summary: String,
         wakePrompt: String? = nil,
-        mode: AskWakeDeliveryMode = .immediate
+        mode: AskWakeDeliveryMode = .immediate,
+        generation: UInt64? = nil
     ) {
-        var removed: AskPendingBackgroundTask?
-        if var tasks = pendingBackgroundTasksByThread[threadID] {
-            if let idx = tasks.firstIndex(where: { $0.id == taskID }) {
-                removed = tasks.remove(at: idx)
-            }
-            pendingBackgroundTasksByThread[threadID] = tasks.isEmpty ? nil : tasks
-            backgroundWorkRevision &+= 1
-        }
-        let source = removed?.source ?? .backgroundTask
-        let title = removed?.title ?? taskID
+        let currentGen = currentCancellationGeneration(for: threadID)
+        if let generation, generation != currentGen { return }
+        guard var tasks = pendingBackgroundTasksByThread[threadID],
+            let idx = tasks.firstIndex(where: { $0.id == taskID })
+        else { return }
+        let removed = tasks.remove(at: idx)
+        pendingBackgroundTasksByThread[threadID] = tasks.isEmpty ? nil : tasks
+        backgroundWorkRevision &+= 1
+        guard removed.generation == currentGen else { return }
         let notification = AskWakeNotification(
-            source: source,
+            source: removed.source,
             outcome: outcome,
             summary: summary,
             taskIDs: [taskID])
-        let prompt = wakePrompt ?? "Background task \"\(title)\" [\(outcome)]: \(summary)"
-        enqueueWake(notification, prompt: prompt, in: threadID, mode: mode)
+        let prompt = wakePrompt ?? "Background task \"\(removed.title)\" [\(outcome)]: \(summary)"
+        enqueueWake(notification, prompt: prompt, in: threadID, mode: mode, generation: removed.generation)
     }
 
     /// Enqueues a structured system wake turn, coalescing simultaneous sibling completions into one wake turn.
@@ -93,11 +101,16 @@ extension AskSessionStore {
         _ notification: AskWakeNotification,
         prompt: String,
         in threadID: UUID,
-        mode: AskWakeDeliveryMode = .immediate
+        mode: AskWakeDeliveryMode = .immediate,
+        generation: UInt64? = nil
     ) -> UUID? {
+        let currentGen = currentCancellationGeneration(for: threadID)
+        if let generation, generation != currentGen { return nil }
         guard let target = thread(threadID), isVisible(target) else { return nil }
         let wakeID = UUID()
-        let entry = PendingWake(id: wakeID, notification: notification, prompts: [prompt], state: .pending)
+        let entry = PendingWake(
+            id: wakeID, notification: notification, prompts: [prompt], state: .pending,
+            generation: generation ?? currentGen)
         orchestration.pendingWakesByThread[threadID, default: []].append(entry)
         orchestration.wakeDeliveryStates[wakeID] = .pending
 
@@ -124,9 +137,20 @@ extension AskSessionStore {
 
     func flushPendingWakes(in threadID: UUID) {
         orchestration.wakeFlushTasks.removeValue(forKey: threadID)?.cancel()
-        guard let pending = orchestration.pendingWakesByThread.removeValue(forKey: threadID), !pending.isEmpty else {
+        guard let rawPending = orchestration.pendingWakesByThread.removeValue(forKey: threadID), !rawPending.isEmpty
+        else {
             return
         }
+        let currentGen = currentCancellationGeneration(for: threadID)
+        var pending: [PendingWake] = []
+        for item in rawPending {
+            if item.generation == currentGen {
+                pending.append(item)
+            } else {
+                orchestration.wakeDeliveryStates[item.id] = .disposed
+            }
+        }
+        guard !pending.isEmpty else { return }
         guard let target = thread(threadID), isVisible(target) else {
             for item in pending { orchestration.wakeDeliveryStates[item.id] = .disposed }
             return
@@ -151,10 +175,17 @@ extension AskSessionStore {
     }
 
     /// Disposes pending wake deliveries on user Stop and records a note so the next turn knows stopped children won't auto-report.
-    func disposePendingWakes(in threadID: UUID) {
+    /// When `turnID` is supplied, validates it matches the running turn before disposing any pending wakes.
+    func disposePendingWakes(in threadID: UUID, turnID: UUID? = nil) {
+        if let turnID {
+            guard let runningTurn = threadMetadata(threadID)?.runningTurn, runningTurn.id == turnID else { return }
+        }
         orchestration.wakeFlushTasks.removeValue(forKey: threadID)?.cancel()
         let disposed = orchestration.pendingWakesByThread.removeValue(forKey: threadID) ?? []
         for item in disposed { orchestration.wakeDeliveryStates[item.id] = .disposed }
+
+        let removedTasks = pendingBackgroundTasksByThread.removeValue(forKey: threadID) ?? []
+        if !removedTasks.isEmpty { backgroundWorkRevision &+= 1 }
 
         var affectedNames: [String] = []
         for item in disposed {
@@ -165,7 +196,7 @@ extension AskSessionStore {
         where record.parentThreadID == threadID && !record.didNotifyTerminal && !record.wasCancelled {
             affectedNames.append(record.title)
         }
-        for task in pendingBackgroundTasksByThread[threadID] ?? [] {
+        for task in removedTasks {
             affectedNames.append(task.title)
         }
         guard !disposed.isEmpty || !affectedNames.isEmpty else { return }
