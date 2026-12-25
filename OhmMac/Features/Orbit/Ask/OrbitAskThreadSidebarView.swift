@@ -70,6 +70,7 @@ struct OrbitAskThreadSidebar: View {
     /// Whether the list has its own button for a new chat.
     let showsNewThread: Bool
     let onExitSearch: () -> Void
+    var onPrefetch: ((UUID) -> Void)? = nil
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @FocusState private var renamingFieldFocused: Bool
     @State private var searchText = ""
@@ -281,7 +282,8 @@ struct OrbitAskThreadSidebar: View {
                 snapshot: snapshot(of: item, group: group),
                 showHost: showHost,
                 isSelected: item.id == selectedThreadID,
-                hidesRelativeTime: isHovered
+                hidesRelativeTime: isHovered,
+                onPrefetch: onPrefetch.map { prefetch in { prefetch(item.id) } }
             )
             // Over the time, which keeps its place, so nothing in the row moves under the pointer.
             .overlay(alignment: .topTrailing) {
@@ -306,6 +308,11 @@ struct OrbitAskThreadSidebar: View {
                 Group {
                     ForEach(AskChatAction.allCases.filter { $0 != .delete }) { action in
                         AskChatActionButton(action: action, chat: item, perform: perform)
+                    }
+                    if item.turnCount > 0 {
+                        Button("Fork Chat", systemImage: "arrow.triangle.branch") {
+                            if let forked = ask.forkThread(item.id) { onSelect(forked.id) }
+                        }
                     }
                     Divider()
                     Button("Rename", systemImage: "pencil") {

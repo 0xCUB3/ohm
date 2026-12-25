@@ -975,6 +975,11 @@ private struct OrbitAskTabContent: View, Equatable {
                     }
                 }
                 AskChatActionButton(action: .copy, chat: thread, perform: perform)
+                if thread.turnCount > 0 {
+                    Button("Fork Chat", systemImage: "arrow.triangle.branch") {
+                        if let forked = ask.forkThread(thread.id) { selectThread(forked.id) }
+                    }
+                }
                 if let model { AskChatSpaceMenu(chat: thread, ask: ask, browser: model.browser) }
                 AskChatMacMenu(chat: thread, ask: ask)
                 Divider()

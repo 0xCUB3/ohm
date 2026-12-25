@@ -104,33 +104,77 @@ enum OrbitAskMarkdown {
         return String(text[..<link.lowerBound])
     }
 
+    private nonisolated static let scratchpadMarkerUTF8 = Array("[scratchpad]".utf8)
+
     /// Strips a trailing standalone `[scratchpad]` line (never inside a code fence), and while streaming also hides
     /// any incomplete trailing prefix such as `[scratch` so the raw marker never flashes on screen.
     static func strippingScratchpad(from text: String, isStreaming: Bool) -> (text: String, showsScratchpad: Bool) {
-        guard text.contains("[") else { return (text, false) }
-        let fenceLines = text.split(separator: "\n", omittingEmptySubsequences: false).filter { line in
-            let trimmed = line.drop { $0 == " " || $0 == "\t" }
-            return trimmed.hasPrefix("```") || trimmed.hasPrefix("~~~")
+        let utf8 = text.utf8
+        var end = utf8.endIndex
+        while end > utf8.startIndex {
+            let prev = utf8.index(before: end)
+            let byte = utf8[prev]
+            if byte == 0x20 || byte == 0x09 || byte == 0x0A || byte == 0x0D {
+                end = prev
+            } else {
+                break
+            }
         }
-        guard fenceLines.count.isMultiple(of: 2) else { return (text, false) }
+        guard end > utf8.startIndex else { return (text, false) }
 
-        let marker = "[scratchpad]"
-        var end = text.endIndex
-        while end > text.startIndex, text[text.index(before: end)].isWhitespace {
-            end = text.index(before: end)
+        var lineStart = end
+        while lineStart > utf8.startIndex {
+            let prev = utf8.index(before: lineStart)
+            if utf8[prev] == 0x0A { break }
+            lineStart = prev
         }
-        let lastLineStart = text[..<end].lastIndex(of: "\n").map(text.index(after:)) ?? text.startIndex
-        let lastLine = text[lastLineStart..<end].trimmingCharacters(in: .whitespaces).lowercased()
+        var trimmedStart = lineStart
+        while trimmedStart < end, utf8[trimmedStart] == 0x20 || utf8[trimmedStart] == 0x09 {
+            trimmedStart = utf8.index(after: trimmedStart)
+        }
+        guard trimmedStart < end, utf8[trimmedStart] == UInt8(ascii: "[") else {
+            return (text, false)
+        }
 
-        if lastLine == marker {
-            let before = text[..<lastLineStart].trimmingCharacters(in: .whitespacesAndNewlines)
-            return (before, true)
+        let tailCount = utf8.distance(from: trimmedStart, to: end)
+        let marker = Self.scratchpadMarkerUTF8
+        let isComplete = tailCount == marker.count
+        guard isComplete || (isStreaming && tailCount < marker.count) else {
+            return (text, false)
         }
-        if isStreaming, !lastLine.isEmpty, lastLine.hasPrefix("["), marker.hasPrefix(lastLine) {
-            let before = text[..<lastLineStart].trimmingCharacters(in: .whitespacesAndNewlines)
-            return (before, false)
+        var cursor = trimmedStart
+        for i in 0..<tailCount {
+            let raw = utf8[cursor]
+            let lower = (raw >= 0x41 && raw <= 0x5A) ? (raw + 32) : raw
+            if lower != marker[i] { return (text, false) }
+            cursor = utf8.index(after: cursor)
         }
-        return (text, false)
+
+        // Only scan for code fences when the last non-blank line actually matches `[scratchpad]` or its prefix.
+        var fenceCount = 0
+        var scan = utf8.startIndex
+        while scan < lineStart {
+            let lineEnd = utf8[scan..<lineStart].firstIndex(of: 0x0A) ?? lineStart
+            var first = scan
+            while first < lineEnd, utf8[first] == 0x20 || utf8[first] == 0x09 {
+                first = utf8.index(after: first)
+            }
+            if first < lineEnd {
+                let b0 = utf8[first]
+                if b0 == 0x60 || b0 == 0x7E {
+                    let i1 = utf8.index(after: first)
+                    if i1 < lineEnd, utf8[i1] == b0 {
+                        let i2 = utf8.index(after: i1)
+                        if i2 < lineEnd, utf8[i2] == b0 { fenceCount += 1 }
+                    }
+                }
+            }
+            scan = lineEnd < lineStart ? utf8.index(after: lineEnd) : lineEnd
+        }
+        guard fenceCount.isMultiple(of: 2) else { return (text, false) }
+
+        let before = text[..<lineStart].trimmingCharacters(in: .whitespacesAndNewlines)
+        return (before, isComplete)
     }
 
     /// The files of the device the chat runs on that `text` shows as pictures, videos and sounds.

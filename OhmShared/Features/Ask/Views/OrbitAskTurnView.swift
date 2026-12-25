@@ -383,8 +383,11 @@ private struct OrbitAskSystemWakeRow: View, Equatable {
     var body: some View {
         let timestamp = startedAt.formatted(date: .omitted, time: .shortened)
         HStack(spacing: 8) {
-            Divider()
+            Rectangle()
+                .fill(Color.secondary.opacity(0.24))
+                .frame(height: 1)
                 .frame(minWidth: 16)
+                .accessibilityHidden(true)
             HStack(spacing: 5) {
                 Image(systemName: symbol)
                     .font(.orbitAsk(10.5, weight: .medium, iOS: .caption2))
@@ -397,8 +400,11 @@ private struct OrbitAskSystemWakeRow: View, Equatable {
             .foregroundStyle(.secondary)
             .layoutPriority(1)
             .help("\(label) · \(timestamp)")
-            Divider()
+            Rectangle()
+                .fill(Color.secondary.opacity(0.24))
+                .frame(height: 1)
                 .frame(minWidth: 16)
+                .accessibilityHidden(true)
         }
         .padding(.vertical, 2)
         .frame(maxWidth: .infinity)
@@ -409,27 +415,83 @@ private struct OrbitAskSystemWakeRow: View, Equatable {
 
 // MARK: - Waiting For Background Row
 
-/// Minimal footer indicator shown below the last turn while delegated or background work keeps the thread alive.
+/// Calm footer indicator shown below the last turn while delegated or background work keeps the thread alive.
 struct OrbitAskWaitingForBackgroundRow: View {
     // MARK: - Variables
 
     let thread: BrowserAskThread
     let ask: AskSessionStore
 
+    private var pendingTitles: [String] {
+        var titles: [String] = []
+        for task in ask.pendingBackgroundTasksByThread[thread.id] ?? [] {
+            let trimmed = task.title.trimmingCharacters(in: .whitespacesAndNewlines)
+            if !trimmed.isEmpty, !titles.contains(trimmed) { titles.append(trimmed) }
+        }
+        for record in ask.orchestration.tasks.values
+        where record.parentThreadID == thread.id && !record.didNotifyTerminal && !record.wasCancelled {
+            let trimmed = record.title.trimmingCharacters(in: .whitespacesAndNewlines)
+            if !trimmed.isEmpty, !titles.contains(trimmed) { titles.append(trimmed) }
+        }
+        return titles
+    }
+
+    private var label: String {
+        let titles = pendingTitles
+        guard let first = titles.first else {
+            return String(localized: "Waiting for background work…")
+        }
+        let extra = titles.count - 1
+        return extra > 0
+            ? String(localized: "Waiting for \(first) +\(extra)")
+            : String(localized: "Waiting for \(first)")
+    }
+
+    // MARK: - Actions
+
+    private func cancelPendingWork() {
+        let threadID = thread.id
+        ask.disposePendingWakes(in: threadID)
+        let active = ask.orchestration.tasks.values.filter {
+            $0.parentThreadID == threadID && !$0.didNotifyTerminal && !$0.wasCancelled
+        }
+        for record in active {
+            ask.orchestration.tasks[record.taskID]?.wasCancelled = true
+            let waiters = ask.orchestration.tasks[record.taskID]?.waiters ?? []
+            ask.orchestration.tasks[record.taskID]?.waiters.removeAll()
+            for waiter in waiters { waiter.resume() }
+            if ask.thread(record.childThreadID)?.isRunning == true {
+                ask.stop(record.childThreadID)
+            }
+        }
+        ask.pendingBackgroundTasksByThread[threadID] = nil
+        ask.backgroundWorkRevision &+= 1
+    }
+
     // MARK: - Body
 
     var body: some View {
         if !thread.isRunning, ask.delegatedWorkState(for: thread.id) == .waitingForBackground {
-            HStack(spacing: 6) {
-                ProgressView()
-                    .controlSize(.mini)
-                Text(String(localized: "Waiting for background work…"))
-                    .font(.orbitAsk(12, iOS: .caption))
-                    .foregroundStyle(.secondary)
+            HStack(spacing: 8) {
+                HStack(spacing: 6) {
+                    Image(systemName: "clock")
+                        .font(.orbitAsk(11.5, iOS: .caption))
+                    Text(verbatim: label)
+                        .font(.orbitAsk(12, iOS: .caption))
+                        .lineLimit(1)
+                        .truncationMode(.tail)
+                }
+                .foregroundStyle(.secondary)
+                .accessibilityElement(children: .combine)
+                Spacer(minLength: 8)
+                Button(action: cancelPendingWork) {
+                    Label("Cancel", systemImage: "xmark.circle")
+                }
+                .buttonStyle(.bordered)
+                .controlSize(.small)
             }
             .padding(.vertical, 2)
             .frame(maxWidth: .infinity, alignment: .leading)
-            .accessibilityElement(children: .combine)
         }
     }
 }

@@ -54,6 +54,8 @@ final class OrbitAskTurnPlaces {
     /// How many trailing turns are mounted when a thread exceeds `tailWindowThreshold`; `nil` uses the default window.
     private var tailLimit: Int?
     @ObservationIgnored private var slots: [UUID: Slot] = [:]
+    /// Slots created for a newly opened thread during `body` before `sync(_:)` runs, adopted in place by `sync(_:)`.
+    @ObservationIgnored private var pendingSlots: [UUID: Slot] = [:]
     @ObservationIgnored private var order: [UUID] = []
     @ObservationIgnored private var knownIDs: Set<UUID> = []
     @ObservationIgnored private var pendingPrependIDs: [UUID] = []
@@ -85,29 +87,37 @@ final class OrbitAskTurnPlaces {
 
     func slot(of id: UUID) -> Slot {
         if let slot = slots[id] { return slot }
+        if let slot = pendingSlots[id] { return slot }
         let slot = Slot(estimate: 640)
         slots[id] = slot
         return slot
     }
 
     /// Returns a slot for rendering without mutating an already-observed `Slot`.
-    /// When opening a brand-new thread before `sync(_:)` runs, new trailing slots start realized on frame 1.
-    fileprivate func displaySlot(for turn: BrowserAskTurn, initiallyReal: Bool, isNewThread: Bool) -> Slot {
-        if !isNewThread, let slot = slots[turn.id] { return slot }
+    /// When opening a brand-new thread before `sync(_:)` runs, slots are held in `pendingSlots` and adopted by `sync`.
+    func displaySlot(for turn: BrowserAskTurn, initiallyReal: Bool, isNewThread: Bool) -> Slot {
+        if isNewThread {
+            if let slot = pendingSlots[turn.id] { return slot }
+            let slot = Slot(estimate: Self.estimate(of: turn))
+            slot.isReal = initiallyReal
+            pendingSlots[turn.id] = slot
+            return slot
+        }
+        if let slot = slots[turn.id] { return slot }
         let slot = Slot(estimate: Self.estimate(of: turn))
         slot.isReal = initiallyReal
-        if !isNewThread { slots[turn.id] = slot }
+        slots[turn.id] = slot
         return slot
     }
 
     /// Pure read-only check for whether `turns` belongs to a different thread than the one currently held.
-    fileprivate func isNewThread(_ turns: [BrowserAskTurn]) -> Bool {
+    func isNewThread(_ turns: [BrowserAskTurn]) -> Bool {
         guard let first = order.first else { return !turns.isEmpty }
         return !turns.contains { $0.id == first }
     }
 
     /// Pure read-only start index for the active tail window so `body` never mutates `@Observable` state.
-    fileprivate func visibleStartIndex(for turns: [BrowserAskTurn]) -> Int {
+    func visibleStartIndex(for turns: [BrowserAskTurn]) -> Int {
         guard turns.count > Self.tailWindowThreshold else { return 0 }
         let limit = isNewThread(turns) ? Self.initialTailCount : (tailLimit ?? Self.initialTailCount)
         return max(0, turns.count - limit)
@@ -127,7 +137,9 @@ final class OrbitAskTurnPlaces {
         if opening {
             resting?.cancel()
             resting = nil
-            slots = [:]
+            let turnIDs = Set(turns.map(\.id))
+            slots = pendingSlots.filter { turnIDs.contains($0.key) }
+            pendingSlots.removeAll()
             knownIDs = []
             pendingPrependIDs = []
             goal = nil
@@ -137,8 +149,11 @@ final class OrbitAskTurnPlaces {
             let nextLimit: Int? = turns.count > Self.tailWindowThreshold ? Self.initialTailCount : nil
             if tailLimit != nextLimit { tailLimit = nextLimit }
             lastStartIndex = max(0, turns.count - effectiveTailCount(total: turns.count))
-        } else if turns.count > order.count, let limit = tailLimit, limit < order.count {
-            tailLimit = min(turns.count, limit + (turns.count - order.count))
+        } else {
+            pendingSlots.removeAll()
+            if turns.count > order.count, let limit = tailLimit, limit < order.count {
+                tailLimit = min(turns.count, limit + (turns.count - order.count))
+            }
         }
         order = turns.map(\.id)
         for turn in turns where slots[turn.id] == nil {
@@ -295,8 +310,7 @@ final class OrbitAskTurnPlaces {
 
     /// Where each of the turns goes, `width` wide, given how tall each that is there is by now. What is on show stays
     /// where it is: a turn above it that turns out taller takes the room from those above it nobody has seen.
-    fileprivate func arrange(_ measured: [(id: UUID, height: CGFloat?)], width: CGFloat, spacing: CGFloat) -> [CGFloat]
-    {
+    func arrange(_ measured: [(id: UUID, height: CGFloat?)], width: CGFloat, spacing: CGFloat) -> [CGFloat] {
         var (top, owed, highest): (CGFloat, CGFloat, Int?) = (0, 0, nil)
         // Where they were, which says what is above the window.
         for (index, turn) in measured.enumerated() {
