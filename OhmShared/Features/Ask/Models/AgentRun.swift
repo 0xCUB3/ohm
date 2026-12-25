@@ -35,6 +35,9 @@ struct AgentRun: Codable, Hashable, Sendable, Identifiable {
     /// takes unlocking.
     var title = ""
     var words = ""
+    var workspaceName: String? = nil
+    var providerTitle: String? = nil
+    var stepCount: Int? = nil
     var startedAt: Date
     var changedAt: Date
     var question: Question?
@@ -52,7 +55,10 @@ struct AgentRun: Codable, Hashable, Sendable, Identifiable {
     /// The run without what changes from one moment to the next, for telling whether there is news.
     var outline: AgentRun {
         var outline = self
-        if !calls { outline.words = "" }
+        if !calls {
+            outline.words = ""
+            outline.stepCount = nil
+        }
         return outline
     }
 
@@ -77,11 +83,14 @@ struct AgentRun: Codable, Hashable, Sendable, Identifiable {
 
     // MARK: - Actions
 
-    /// The run to show where there is room for one: one that waits for the person, then one at work, then one that
-    /// ended, the latest of each first.
-    static func lead(of runs: [AgentRun]) -> AgentRun? {
-        runs.min { ($0.rank, $1.changedAt, $0.id.uuidString) < ($1.rank, $0.changedAt, $1.id.uuidString) }
+    /// Orders runs by urgency: those waiting for the person, then at work, unreachable, failed, and finished, newest
+    /// first within each group.
+    static func ranked(_ runs: [AgentRun]) -> [AgentRun] {
+        runs.sorted { ($0.rank, $1.changedAt, $0.id.uuidString) < ($1.rank, $0.changedAt, $1.id.uuidString) }
     }
+
+    /// The run to show where there is room for one.
+    static func lead(of runs: [AgentRun]) -> AgentRun? { ranked(runs).first }
 }
 
 /// Says which runs to tell the person of, each question, reply and failure once, and none they are watching.

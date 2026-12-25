@@ -10,6 +10,8 @@ final class OhmAgentRunSender {
 
     private static let logger = Logger(subsystem: "app.ohm.browser", category: "AgentRuns")
     private static let retryDelay: Duration = .seconds(30)
+    /// Live step and status updates for running agents are coalesced to avoid hammering iCloud.
+    private static let progressInterval: Duration = .seconds(10)
     /// How often to look for an answer: at first, when one is likely, then backing off to protect battery.
     private static let lookDelays: (eager: Duration, patient: Duration, idle: Duration) = (
         .seconds(5), .seconds(30), .seconds(60)
@@ -23,6 +25,10 @@ final class OhmAgentRunSender {
     private let bridge: OhmDeviceLinkBridge
     private let answer: (_ questionID: UUID, _ isAllowed: Bool) -> Void
     private var told: [AgentRun]?
+    private var toldProgress: [AgentRun]?
+    private var pendingProgress: [AgentRun]?
+    private var lastSentAt: ContinuousClock.Instant?
+    private var progressTask: Task<Void, Never>?
     private var waiting: (runs: [AgentRun], rings: Bool)?
     private var sending: Task<Void, Never>?
     private var asked: Set<UUID> = []
@@ -41,20 +47,69 @@ final class OhmAgentRunSender {
     }
 
     isolated deinit {
+        progressTask?.cancel()
         sending?.cancel()
         looking?.cancel()
     }
 
     // MARK: - Actions
 
-    /// Tells the person's devices of `runs` when they say something new, ringing there for one just come due. What
-    /// comes while the last is on its way goes next, at once. With iCloud turned off it takes back what it said, and
-    /// says nothing more.
+    /// Tells the person's devices of `runs` immediately when they change state, question, or structure, and throttles
+    /// live progress changes (`words`, `stepCount`) while an agent is running to once every 10 seconds. With iCloud
+    /// turned off it takes back what it said, and says nothing more.
     func tell(_ runs: [AgentRun], rings: Bool, isOn: Bool) {
         guard isOn || told?.isEmpty == false else { return }
+        guard bridge.pairedDevices.contains(where: { !$0.isMac }) else { return }
         let outline = runs.map(\.outline)
-        guard rings || outline != told, bridge.pairedDevices.contains(where: { !$0.isMac }) else { return }
-        told = outline
+        if rings || outline != told {
+            cancelProgress()
+            told = outline
+            toldProgress = runs
+            lastSentAt = .now
+            enqueue(runs, rings: rings)
+            return
+        }
+        guard isOn, hasRunningProgressChange(in: runs) else { return }
+        let elapsed = lastSentAt.map { $0.duration(to: .now) } ?? Self.progressInterval
+        if elapsed >= Self.progressInterval {
+            cancelProgress()
+            toldProgress = runs
+            lastSentAt = .now
+            enqueue(runs, rings: false)
+            return
+        }
+        pendingProgress = runs
+        guard progressTask == nil else { return }
+        let delay = Self.progressInterval - elapsed
+        progressTask = Task { [weak self] in
+            do { try await Task.sleep(for: delay) } catch { return }
+            guard let self, !Task.isCancelled, let latest = self.pendingProgress else { return }
+            self.progressTask = nil
+            self.pendingProgress = nil
+            guard self.bridge.pairedDevices.contains(where: { !$0.isMac }) else { return }
+            self.toldProgress = latest
+            self.lastSentAt = .now
+            self.enqueue(latest, rings: false)
+        }
+    }
+
+    private func hasRunningProgressChange(in runs: [AgentRun]) -> Bool {
+        let previous = Dictionary(
+            (toldProgress ?? []).map { ($0.id, $0) }, uniquingKeysWith: { _, latest in latest })
+        return runs.contains { run in
+            guard run.state == .running else { return false }
+            guard let before = previous[run.id] else { return true }
+            return before.words != run.words || before.stepCount != run.stepCount
+        }
+    }
+
+    private func cancelProgress() {
+        progressTask?.cancel()
+        progressTask = nil
+        pendingProgress = nil
+    }
+
+    private func enqueue(_ runs: [AgentRun], rings: Bool) {
         waiting = (runs, rings || waiting?.rings == true)
         look(for: Set(runs.compactMap { $0.question?.takesYesOrNo == true ? $0.question?.id : nil }))
         guard sending == nil else { return }

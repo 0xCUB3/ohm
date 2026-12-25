@@ -5,9 +5,17 @@ import Foundation
 /// The one Live Activity for every agent at work, on whichever Mac.
 struct AgentActivity: ActivityAttributes {
     struct ContentState: Codable, Hashable {
-        /// The run it is about now, and how many more are at work or wait.
+        struct SecondaryRun: Codable, Hashable {
+            let id: UUID
+            let title: String
+            let state: AgentRun.State
+            let words: String
+        }
+
+        /// The run it is about now, the next most urgent active run (when 2+ are open), and how many more are open.
         var lead: AgentRun
         var others = 0
+        var secondary: SecondaryRun? = nil
         /// Whether to name the Mac, which only matters with several.
         var namesMac = false
         var updatedAt = Date()
@@ -16,7 +24,7 @@ struct AgentActivity: ActivityAttributes {
     // MARK: - Static Variables
 
     /// How long what an agent was last seen doing counts as what it does now.
-    private static let freshness: TimeInterval = 2 * 60
+    private static let freshness: TimeInterval = 5 * 60
     /// How long an outcome stays on the Lock Screen when nobody opens it.
     private static let outcomeLife: TimeInterval = 15 * 60
 
@@ -27,13 +35,19 @@ struct AgentActivity: ActivityAttributes {
     static func show(_ runs: [AgentRun], canStart: Bool) async {
         let activities = Activity<AgentActivity>.activities
         let shown = activities.first { [.active, .stale].contains($0.activityState) }
-        guard let lead = AgentRun.lead(of: runs) else {
+        let ranked = AgentRun.ranked(runs)
+        guard let lead = ranked.first else {
             for activity in activities { await activity.end(nil, dismissalPolicy: .immediate) }
             return
         }
-        let open = runs.filter { ![.finished, .failed].contains($0.state) }
+        let open = ranked.filter { ![.finished, .failed].contains($0.state) }
+        let otherOpen = open.filter { $0.id != lead.id }
+        let secondary = otherOpen.first.map {
+            ContentState.SecondaryRun(id: $0.id, title: $0.title, state: $0.state, words: $0.words)
+        }
         let state = ContentState(
-            lead: lead, others: max(open.count - 1, 0), namesMac: Set(runs.map(\.macID)).count > 1)
+            lead: lead, others: otherOpen.count, secondary: secondary,
+            namesMac: Set(runs.map(\.macID)).count > 1)
         let content = ActivityContent(
             state: state, staleDate: lead.state == .running ? .now.addingTimeInterval(freshness) : nil,
             relevanceScore: lead.state == .needsYou ? 100 : 50)
@@ -93,6 +107,30 @@ struct AgentAnswerIntent: LiveActivityIntent {
     func perform() async throws -> some IntentResult {
         if let run = try? JSONDecoder().decode(AgentRun.self, from: Data(run.utf8)) {
             await Self.answer?(run, isAllowed)
+        }
+        return .result()
+    }
+}
+
+/// Stops a running agent from the Live Activity, once the device is unlocked. Ohm carries it out without opening.
+struct AgentStopIntent: LiveActivityIntent {
+    static let title: LocalizedStringResource = "Stop Agent"
+    static let isDiscoverable = false
+    static let authenticationPolicy = IntentAuthenticationPolicy.requiresAuthentication
+    /// What stops the run, which only Ohm itself sets.
+    @MainActor static var stop: (@MainActor @Sendable (AgentRun) async -> Void)?
+
+    @Parameter(title: "Run") var run: String
+
+    init() {}
+
+    init(_ run: AgentRun) {
+        self.run = (try? JSONEncoder().encode(run)).map { String(decoding: $0, as: UTF8.self) } ?? ""
+    }
+
+    func perform() async throws -> some IntentResult {
+        if let run = try? JSONDecoder().decode(AgentRun.self, from: Data(run.utf8)) {
+            await Self.stop?(run)
         }
         return .result()
     }

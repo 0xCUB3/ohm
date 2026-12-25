@@ -37,6 +37,10 @@ final class OhmMobileDelegate: NSObject, UIApplicationDelegate, @preconcurrency 
         switch response.actionIdentifier {
         case AgentNotice.allowAction: await MobileAgentRuns.current?.answer(run, isAllowed: true)
         case AgentNotice.denyAction: await MobileAgentRuns.current?.answer(run, isAllowed: false)
+        case AgentNotice.replyAction:
+            if let textResponse = response as? UNTextInputNotificationResponse {
+                await MobileAgentRuns.current?.sendReply(textResponse.userText, to: run)
+            }
         case UNNotificationDefaultActionIdentifier: await UIApplication.shared.open(run.link)
         default: break
         }

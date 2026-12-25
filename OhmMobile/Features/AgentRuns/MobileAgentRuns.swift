@@ -26,14 +26,20 @@ final class MobileAgentRuns {
     private var cloudRuns: [AgentRun]?
     /// The questions answered here, which their Macs may not have said yet.
     private var answered: Set<String> = []
+    /// Tracks runs seen over DeviceLink so transitions fire local notifications even without an iCloud push.
+    private var bell = AgentBell()
     private var isOnScreen = false
     private var following: Task<Void, Never>?
     private var showing: Task<Void, Never>?
     /// The runs on screen now, in whichever of its places.
     private var shown: [AgentRun]?
+    private var hasAskedPermission = false
     private var hasSubscribed = false
 
     private var ask: AskSessionStore? { ohm.intelligence?.ask }
+    private var hasPairedMac: Bool {
+        ohm.intelligence?.deviceLink.pairedMacs.isEmpty == false || OhmDeviceLinkBridge.hasDevices
+    }
 
     /// Every linked Mac's runs as this device knows them best, or nil while it has yet to hear of one's. Until then
     /// what is on screen stays, since not knowing of a run isn't its end.
@@ -71,6 +77,7 @@ final class MobileAgentRuns {
         }
         Self.current = self
         AgentAnswerIntent.answer = { [weak self] run, isAllowed in await self?.answer(run, isAllowed: isAllowed) }
+        AgentStopIntent.stop = { [weak self] run in await self?.stop(run) }
     }
 
     // MARK: - Actions - Following
@@ -85,7 +92,10 @@ final class MobileAgentRuns {
             return lookAgainLater()
         }
         following = Task {
-            Task { await refresh() }
+            Task {
+                await askToNotify()
+                await refresh()
+            }
             let (changes, continuation) = AsyncStream<Void>.makeStream(bufferingPolicy: .bufferingNewest(1))
             continuation.yield()
             for await _ in changes {
@@ -97,9 +107,10 @@ final class MobileAgentRuns {
                 } onChange: {
                     continuation.yield()
                 }
+                if hasPairedMac { await askToNotify() }
                 if let runs, runs != shown {
-                    await show(runs, over: delivered)
-                    if runs.contains(where: { !$0.calls && isShowing($0) }) { await askToNotify() }
+                    let due = bell.rings(for: runs)
+                    await show(runs, over: delivered, ringing: due)
                 }
                 // A reply being written changes many times a second, and the screen reads just as well at one.
                 try? await Task.sleep(for: .seconds(1))
@@ -129,26 +140,42 @@ final class MobileAgentRuns {
         return AgentRun.lead(of: runs?.filter(\.calls) ?? [])
     }
 
-    /// Shows `runs` once whatever was shown before is, so two changes at once never start two activities.
-    private func show(_ runs: [AgentRun], over delivered: [String: String?]) async {
+    /// Shows `runs` once whatever was shown before is, so two changes at once never start two activities. When `due`
+    /// contains transitions detected over DeviceLink, delivers local notifications deduplicated by `run.callID`.
+    private func show(_ runs: [AgentRun], over delivered: [String: String?], ringing due: [AgentRun] = []) async {
         shown = runs
         let earlier = showing
         let next = Task {
             await earlier?.value
             await AgentNotice.clear(delivered, except: runs)
+            let alreadyShown = Set(delivered.values.compactMap(\.self))
+            let center = UNUserNotificationCenter.current()
+            for run in due where !isShowing(run) && !alreadyShown.contains(run.callID) {
+                let content = UNMutableNotificationContent()
+                AgentNotice.fill(content, with: run, among: runs)
+                try? await center.add(UNNotificationRequest(identifier: run.callID, content: content, trigger: nil))
+            }
             await AgentActivity.show(runs, canStart: isOnScreen)
         }
         showing = next
         await next.value
     }
 
-    /// Asks to send notifications the first time the person looks at a chat whose agent is at work, when they can tell
-    /// what they would be for, and has iCloud push the runs once they may show.
+    /// Requests notification permission and subscribes to iCloud pushes whenever any paired Mac is linked.
     private func askToNotify() async {
-        guard !hasSubscribed, usesCloud(), let cloud,
-            (try? await UNUserNotificationCenter.current().requestAuthorization(options: [.alert, .sound, .badge]))
-                == true
-        else { return }
+        guard hasPairedMac else { return }
+        let granted: Bool
+        if hasAskedPermission {
+            let settings = await UNUserNotificationCenter.current().notificationSettings()
+            granted = settings.authorizationStatus == .authorized || settings.authorizationStatus == .provisional
+        } else {
+            hasAskedPermission = true
+            granted =
+                (try? await UNUserNotificationCenter.current().requestAuthorization(options: [
+                    .alert, .sound, .badge,
+                ])) == true
+        }
+        guard granted, !hasSubscribed, usesCloud(), let cloud else { return }
         hasSubscribed = (try? await cloud.subscribe()) != nil
     }
 
@@ -178,6 +205,44 @@ final class MobileAgentRuns {
         content.sound = .default
         try? await UNUserNotificationCenter.current().add(
             UNNotificationRequest(identifier: run.callID, content: content, trigger: nil))
+    }
+
+    /// Sends a quick reply or follow-up message from a notification directly to the run's chat on its Mac.
+    func sendReply(_ text: String, to run: AgentRun) async {
+        let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else { return }
+        let ask = ohm.activate().ask
+        var chat = ask.chat(of: run.id)
+        if chat == nil {
+            await ask.syncChats(with: run.macID)
+            chat = ask.chat(of: run.id)
+        }
+        guard let chat else {
+            let content = UNMutableNotificationContent()
+            content.title = run.title.isEmpty ? String(localized: "Ask") : run.title
+            content.body = String(localized: "\(run.macName) couldn’t be reached. Open Ohm to reply.")
+            content.sound = .default
+            try? await UNUserNotificationCenter.current().add(
+                UNNotificationRequest(identifier: "\(run.callID)/replyFailed", content: content, trigger: nil))
+            return
+        }
+        ask.send(trimmed, in: chat.id)
+        answered.insert(run.callID)
+        await refresh()
+    }
+
+    /// Stops a running chat on its Mac from the Live Activity.
+    func stop(_ run: AgentRun) async {
+        let ask = ohm.activate().ask
+        var chat = ask.chat(of: run.id)
+        if chat == nil {
+            await ask.syncChats(with: run.macID)
+            chat = ask.chat(of: run.id)
+        }
+        guard let chat else { return }
+        if chat.runningTurn == nil { await ask.loadTurns(of: chat.id) }
+        ask.stop(chat.id, turn: run.turnID)
+        await refresh()
     }
 
     // MARK: - Mutators
