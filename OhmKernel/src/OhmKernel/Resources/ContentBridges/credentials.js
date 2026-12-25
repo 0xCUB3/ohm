@@ -329,6 +329,7 @@
     lastSubmissionTime = now;
     if (hasPassword) {
       pendingSubmission = true;
+      try { window.top.__ohmPendingSubframeLogin = true; } catch (_) {}
       watchDocument();
     }
     post({
@@ -343,7 +344,9 @@
   };
 
   const hasVisiblePasswordField = () => {
-    if (Array.from(document.querySelectorAll("input[type='password']")).some(isVisible)) {
+    const firstPassword = document.querySelector("input[type='password']");
+    if (firstPassword && (isVisible(firstPassword)
+        || Array.from(document.querySelectorAll("input[type='password']")).some(isVisible))) {
       return true;
     }
     for (const reference of seenPasswordReferences) {
@@ -1128,9 +1131,24 @@
     readings.clear();
   });
 
-  if (document.readyState === "loading") {
-    document.addEventListener("DOMContentLoaded", reportDocumentState, { once: true });
-  } else {
+  const isSameOriginWithTop = () => {
+    try { return window.top.location.origin === window.location.origin; } catch (_) { return false; }
+  };
+
+  const hasPendingSubframeLogin = () => {
+    try { return window.top.__ohmPendingSubframeLogin === true; } catch (_) { return false; }
+  };
+
+  const reportInitialDocumentState = () => {
+    if (window !== window.top && isSameOriginWithTop() && !hasPendingSubframeLogin() && !hasVisiblePasswordField()) {
+      return;
+    }
     reportDocumentState();
+  };
+
+  if (document.readyState === "loading") {
+    document.addEventListener("DOMContentLoaded", reportInitialDocumentState, { once: true });
+  } else {
+    reportInitialDocumentState();
   }
 })();

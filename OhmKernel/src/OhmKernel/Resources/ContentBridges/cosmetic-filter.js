@@ -22,7 +22,7 @@
   // document is looked at again after a rest. What it added and took
   // away meanwhile is never looked at. A page changing a little at a
   // time, such as a ticking clock, is looked at as promptly as ever.
-  const burstLimit = { records: 100, within: 250 };
+  const burstLimit = { records: 32, within: 250 };
   // The sweep a changing page keeps asking for runs this long after the
   // first ask at the latest.
   const maximumSweepWait = 2000;
@@ -34,7 +34,7 @@
   // that rebuilds its document over and over costs the page more than
   // looking at the whole document now and then. A page that has stayed
   // calm this long starts again from the shortest rest.
-  const rest = { first: 1000, limit: 4000, calm: 8000 };
+  const rest = { first: 1500, limit: 8000, calm: 8000 };
   const watched = { childList: true, subtree: true, attributes: true, attributeFilter: ["class", "id", "src", "data"] };
   // Elements that never carry anything the lists hide.
   const quiet = new Set(["SCRIPT", "STYLE", "LINK", "META", "NOSCRIPT", "TEMPLATE", "BR", "HEAD", "TITLE", "BASE"]);
@@ -198,11 +198,9 @@
     } else if (document.visibilityState === "hidden") {
       turnKind = "timer";
       turn = setTimeout(survey, 200);
-    } else if (performance.now() < openUntil) {
-      turnKind = "frame";
-      turn = requestAnimationFrame(() => { turnKind = "timer"; turn = setTimeout(survey, 0); });
-      // A window that is covered may get no frames for a while.
-      fallbackTurn = setTimeout(survey, 1000);
+    } else if (isTop && performance.now() < openUntil) {
+      turnKind = "timer";
+      turn = setTimeout(survey, 50);
     } else {
       turnKind = "timer";
       turn = setTimeout(survey, prompt.look);
@@ -369,9 +367,12 @@
   }
 
   // The survey starts once the first answer says the page blocks, from
-  // the document as it stands; a page that blocks nothing never runs
-  // it. It runs as long as the document does.
-  function startSurvey() {
+  // the parsed document as it stands; site-level CSS from the first
+  // answer is already applied before DOMContentLoaded, so deferring the
+  // observer until parsing finishes avoids recording every parsed node.
+  let waitingForDOM = false;
+  function beginSurvey() {
+    waitingForDOM = false;
     if (surveying || stopped) return;
     surveying = true;
     const root = document.documentElement;
@@ -391,6 +392,16 @@
     try { globalThis.navigation?.addEventListener("currententrychange", fresh); } catch (_) {}
     openUntil = performance.now() + openingTime;
     survey();
+  }
+
+  function startSurvey() {
+    if (surveying || waitingForDOM || stopped) return;
+    if (document.readyState === "loading") {
+      waitingForDOM = true;
+      document.addEventListener("DOMContentLoaded", beginSurvey, { once: true });
+      return;
+    }
+    beginSurvey();
   }
 
   function schedule() {
@@ -824,7 +835,7 @@
     sweepQueued = true;
     if (idle) idle(sweep, { timeout: 1000 });
     else if (document.visibilityState === "hidden") sweep();
-    else requestAnimationFrame(() => setTimeout(sweep, 0));
+    else setTimeout(sweep, 16);
   }
 
   function collapseKnown() {
@@ -837,6 +848,10 @@
   function stop() {
     stopped = true;
     surveying = false;
+    if (waitingForDOM) {
+      waitingForDOM = false;
+      document.removeEventListener("DOMContentLoaded", beginSurvey);
+    }
     observer?.disconnect();
     observer = null;
     contextTarget = null;
