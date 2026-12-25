@@ -34,6 +34,7 @@ extension MobileBrowserPage: WKNavigationDelegate {
         }
         blockedRequests.send()
         if let url = webView.url { reporter.committed(url) }
+        prepareStorefront(for: webView.url)
         blockedRequests.startDocument()
         zoomSession.committed(webView.url)
         mediaSessionCoordinator?.didCommitNavigation()
@@ -66,6 +67,7 @@ extension MobileBrowserPage: WKNavigationDelegate {
             let redirectedURL = webView.url
         else { return }
         webKitPage.engine.recordAppInitiatedRedirect(redirectedURL, for: navigation)
+        prepareStorefront(for: redirectedURL)
         navigationHistory.redirectLink(to: redirectedURL)
         reporter.redirected(to: redirectedURL)
     }

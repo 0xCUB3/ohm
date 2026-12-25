@@ -54,6 +54,14 @@ extension BrowserPlatformPage {
         return webKitEngine?.matchesAppInitiatedRedirect(url) == true
     }
 
+    /// Attaches the Chrome Web Store bridge before a matching main-frame
+    /// navigation loads, redirects, or commits.
+    func prepareStorefront(for url: URL?) {
+        if #available(macOS 15.4, *), let webKitPage = webKitEnginePage {
+            webKitPage.binding?.extensions?.prepareStorefront(for: url, on: webKitPage)
+        }
+    }
+
     /// Lets the core judge the link `navigationAction` follows, once WebKit may
     /// load it, and answers WebKit. Each platform says where the person
     /// activated the link and opens a modified click's tab.
@@ -95,6 +103,7 @@ extension BrowserPlatformPage {
                 navigationHistory.recordLink(to: navigationAction.request.url, in: webView.backForwardList)
             }
             let url = navigationAction.request.url
+            prepareStorefront(for: url)
             let isBackForward = navigationAction.navigationType == .backForward
             // `prepareToLoad` already prepared this exact app-initiated URL
             // right before calling `webView.load`, so avoid repeating it.

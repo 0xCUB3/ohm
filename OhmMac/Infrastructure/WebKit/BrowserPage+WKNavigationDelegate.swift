@@ -46,6 +46,7 @@ extension BrowserPage: WKNavigationDelegate {
         }
         blockedRequests.send()
         if let url = webView.url { webKitAdapter?.reporter?.committed(url) }
+        prepareStorefront(for: webView.url)
         topColor.committed()
         blockedRequests.startDocument()
         zoomSession.committed(webView.url)
@@ -89,6 +90,7 @@ extension BrowserPage: WKNavigationDelegate {
             let redirectedURL = webView.url
         else { return }
         webKitAdapter?.webKitPage.engine.recordAppInitiatedRedirect(redirectedURL, for: navigation)
+        prepareStorefront(for: redirectedURL)
         navigationHistory.redirectLink(to: redirectedURL)
         webKitAdapter?.reporter?.redirected(to: redirectedURL)
     }
@@ -100,13 +102,10 @@ extension BrowserPage: WKNavigationDelegate {
     ) {
         if navigationAction.targetFrame?.isMainFrame == true {
             webKitAdapter?.webKitPage.engine.noteRestoredRequest(navigationAction.request)
-            if let url = navigationAction.request.url {
-                if url.isFileURL, webKitAdapter?.ownsUserContentController == true {
-                    Self.installNoteBridge(in: webView.configuration.userContentController)
-                }
-                if #available(macOS 15.4, *), let webKitPage = webKitAdapter?.webKitPage {
-                    webKitPage.binding?.extensions?.prepareStorefront(for: url, on: webKitPage)
-                }
+            if let url = navigationAction.request.url, url.isFileURL,
+                webKitAdapter?.ownsUserContentController == true
+            {
+                Self.installNoteBridge(in: webView.configuration.userContentController)
             }
         }
         let isApp = isAppInitiated(navigationAction)
