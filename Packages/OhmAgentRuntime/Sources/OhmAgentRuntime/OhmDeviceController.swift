@@ -659,21 +659,22 @@ public actor OhmDeviceController: OhmDeviceSurfaceProvider {
         if Self.isUnsupportedPhysicalApple(device) { throw Self.unsupportedOpen(device) }
         if let (existingID, existingLease) = existingLeaseEntry(matching: device.id) {
             switch await verifyExpectedAVD(lockKey: existingLease.lockKey, device: device) {
-            case .matched, .unavailable:
+            case .matched:
                 break
+            case .unavailable:
+                throw OhmDeviceError.commandFailed(
+                    command: "device_open", exitCode: 1,
+                    stderr: "Could not verify running AVD identity for '\(device.id)' via adb.")
             case .mismatched:
                 clearDeviceState(id: existingID, lockKey: existingLease.lockKey)
                 activeLeases.removeValue(forKey: existingID)
                 releaseLocks(existingID, existingLease.lockKey)
             }
         }
+        let existingKey = existingLeaseEntry(matching: device.id)?.1.lockKey
+        let persistedKey = existingKey == nil ? try await verifiedPersistedLockKey(for: device, extra: [id]) : nil
         let transferredKey = try transferDockLeaseIfSoleOwner(matching: device.id, to: owner)
-        let persistedKey = try await verifiedPersistedLockKey(for: device, extra: [id])
-        let canonicalLockKey =
-            transferredKey
-            ?? existingLeaseEntry(matching: device.id)?.1.lockKey
-            ?? persistedKey
-            ?? device.id
+        let canonicalLockKey = transferredKey ?? existingKey ?? persistedKey ?? device.id
         let lockPath = try acquireLock(
             for: canonicalLockKey, owner: owner,
             bootedByOhm: bootedByOhm.contains(device.id) || bootedByOhm.contains(canonicalLockKey),
