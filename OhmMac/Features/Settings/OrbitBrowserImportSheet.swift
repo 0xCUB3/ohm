@@ -9,18 +9,32 @@ struct OrbitBrowserImportSheet: View {
         case empty
         case ready
         case importing
-        case completed(tabCount: Int, spaceCount: Int, sourceTitle: String)
+        case completed(ImportSummary)
     }
+
+    private struct ImportSummary: Equatable {
+        let tabCount: Int
+        let savedCount: Int
+        let folderCount: Int
+        let spaceCount: Int
+        let sourceTitle: String
+    }
+
+    // MARK: - Static Variables
+
+    private static let agenticSourceNames: Set<String> = ["aside", "dia", "comet"]
 
     // MARK: - Variables
 
     let browser: BrowserStore
+    var onImported: ((_ tabCount: Int, _ spaceCount: Int, _ sourceTitle: String) -> Void)?
 
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @State private var phase: Phase = .loading
     @State private var sources: [ImportSource] = []
     @State private var selectedSource: ImportSource?
     @State private var profiles: [InstalledImportProfile] = []
+    @State private var profilesBySource: [Int: [InstalledImportProfile]] = [:]
     @State private var selectedProfileID: String?
     @State private var isLoadingProfiles = false
     @State private var failure: String?
@@ -39,8 +53,8 @@ struct OrbitBrowserImportSheet: View {
         OrbitSettingsSheet(height: nil) {
             VStack(alignment: .leading, spacing: 12) {
                 switch phase {
-                case .completed(let tabCount, let spaceCount, let sourceTitle):
-                    completionView(tabCount: tabCount, spaceCount: spaceCount, sourceTitle: sourceTitle)
+                case .completed(let summary):
+                    completionView(summary)
                         .transition(OhmMotion.inPlaceTransition)
                 default:
                     selectionView
@@ -53,6 +67,7 @@ struct OrbitBrowserImportSheet: View {
                 EmptyView()
             } else {
                 Button("Import", action: startImport)
+                    .buttonStyle(.borderedProminent)
                     .disabled(!canImport)
                 if phase == .loading || phase == .importing || isLoadingProfiles {
                     ProgressView().controlSize(.small)
@@ -66,19 +81,13 @@ struct OrbitBrowserImportSheet: View {
         VStack(alignment: .leading, spacing: 12) {
             List(selection: Binding(get: { selectedSource?.tag }, set: selectSource(tag:))) {
                 ForEach(sources, id: \.tag) { source in
-                    HStack(spacing: 8) {
-                        Image(systemName: source.symbol)
-                            .foregroundStyle(.secondary)
-                            .frame(width: 18)
-                        Text(verbatim: source.title)
-                        Spacer()
-                    }
-                    .tag(source.tag)
-                    .padding(.vertical, 2)
+                    sourceRow(source)
+                        .tag(source.tag)
+                        .padding(.vertical, 3)
                 }
             }
             .orbitSettingsList(empty: emptyMessage)
-            .frame(height: 220)
+            .frame(height: 240)
 
             if profiles.count > 1 {
                 OrbitSettingsRow("Profile") {
@@ -91,17 +100,69 @@ struct OrbitBrowserImportSheet: View {
                     .orbitSettingsPopUpWidth(220)
                 }
                 .disabled(phase == .importing)
+            } else if let selectedSource, let profile = selectedProfile, phase == .ready {
+                OrbitSettingsCaption(
+                    Text("Ready to import \(profile.name) from \(selectedSource.title) in one click.")
+                )
             }
         }
     }
 
-    private func completionView(tabCount: Int, spaceCount: Int, sourceTitle: String) -> some View {
-        HStack(spacing: 10) {
+    private func sourceRow(_ source: ImportSource) -> some View {
+        let cachedProfiles = profilesBySource[source.tag]
+        let singleProfile = cachedProfiles?.count == 1 ? cachedProfiles?.first : nil
+        return HStack(spacing: 8) {
+            Image(systemName: source.symbol)
+                .foregroundStyle(.secondary)
+                .frame(width: 18)
+            Text(verbatim: source.title)
+            if Self.isAgentic(source) {
+                Text("AI Browser")
+                    .font(.caption2.weight(.medium))
+                    .foregroundStyle(Color.accentColor)
+                    .padding(.horizontal, 6)
+                    .padding(.vertical, 2)
+                    .background(Color.accentColor.opacity(0.14), in: Capsule())
+            }
+            Spacer(minLength: 8)
+            if source.suppliesPasswords {
+                Image(systemName: "key.horizontal")
+                    .font(.caption)
+                    .foregroundStyle(.tertiary)
+                    .help("Includes passwords")
+                    .accessibilityLabel("Includes passwords")
+            }
+            if let singleProfile, phase == .ready {
+                Button("Import") {
+                    selectedSource = source
+                    profiles = [singleProfile]
+                    selectedProfileID = singleProfile.id
+                    startImport()
+                }
+                .controlSize(.small)
+                .buttonStyle(.bordered)
+            } else if let count = cachedProfiles?.count, count > 1 {
+                Text("\(count) profiles")
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+            }
+        }
+    }
+
+    private func completionView(_ summary: ImportSummary) -> some View {
+        HStack(alignment: .center, spacing: 12) {
             Image(systemName: "checkmark.circle.fill")
                 .font(.title2)
                 .foregroundStyle(OhmStatusTone.success.color)
-            Text(verbatim: Self.completionSummary(tabCount: tabCount, spaceCount: spaceCount, sourceTitle: sourceTitle))
-                .font(.headline)
+            VStack(alignment: .leading, spacing: 4) {
+                Text(verbatim: Self.completionTitle(for: summary))
+                    .font(.headline)
+                if let detail = Self.completionDetail(for: summary) {
+                    Text(verbatim: detail)
+                        .font(.subheadline)
+                        .foregroundStyle(.secondary)
+                }
+            }
             Spacer()
         }
         .padding(.vertical, 24)
@@ -132,6 +193,7 @@ struct OrbitBrowserImportSheet: View {
             guard let first = found.first else {
                 selectedSource = nil
                 profiles = []
+                profilesBySource = [:]
                 selectedProfileID = nil
                 phase = .empty
                 return
@@ -139,10 +201,12 @@ struct OrbitBrowserImportSheet: View {
             selectedSource = first
             phase = .ready
             await loadProfiles(for: first)
+            await preloadRemainingProfiles(for: found.filter { $0.tag != first.tag })
         case .failure(let error):
             sources = []
             selectedSource = nil
             profiles = []
+            profilesBySource = [:]
             selectedProfileID = nil
             phase = .empty
             failure = Self.errorMessage(error)
@@ -154,10 +218,22 @@ struct OrbitBrowserImportSheet: View {
         let next = tag.flatMap { id in sources.first { $0.tag == id } }
         guard next != selectedSource else { return }
         selectedSource = next
+        failure = nil
+        guard let next else {
+            profiles = []
+            selectedProfileID = nil
+            return
+        }
+        if let cached = profilesBySource[next.tag] {
+            profiles = cached
+            selectedProfileID = cached.first?.id
+            if cached.isEmpty {
+                failure = String(localized: "No readable profiles found for \(next.title).")
+            }
+            return
+        }
         profiles = []
         selectedProfileID = nil
-        failure = nil
-        guard let next else { return }
         Task { await loadProfiles(for: next) }
     }
 
@@ -172,6 +248,7 @@ struct OrbitBrowserImportSheet: View {
         isLoadingProfiles = false
         switch outcome {
         case .success(let found):
+            profilesBySource[source.tag] = found
             profiles = found
             selectedProfileID = found.first?.id
             if found.isEmpty {
@@ -181,6 +258,24 @@ struct OrbitBrowserImportSheet: View {
             profiles = []
             selectedProfileID = nil
             failure = Self.errorMessage(error)
+        }
+    }
+
+    private func preloadRemainingProfiles(for remaining: [ImportSource]) async {
+        guard !remaining.isEmpty else { return }
+        let core = browser.core
+        let loaded = await Task.detached(priority: .utility) {
+            var map: [Int: [InstalledImportProfile]] = [:]
+            for source in remaining {
+                if let found = try? core.query(InstalledImportProfiles(source: source)) {
+                    map[source.tag] = found
+                }
+            }
+            return map
+        }.value
+        guard !Task.isCancelled else { return }
+        for (tag, found) in loaded where profilesBySource[tag] == nil {
+            profilesBySource[tag] = found
         }
     }
 
@@ -213,11 +308,19 @@ struct OrbitBrowserImportSheet: View {
                     let reportedTabs = changes.compactMap(\.tabsImported).reduce(0) { $0 + $1.tabs.count }
                     let tabCount =
                         reportedTabs > 0 ? reportedTabs : imported.spaces.reduce(0) { $0 + $1.tabs.count }
-                    phase = .completed(
+                    let savedCount = imported.spaces.reduce(0) { sum, space in
+                        sum + space.tabs.count { $0.placement.isDurable || $0.savedURL != nil }
+                    }
+                    let folderCount = imported.spaces.reduce(0) { $0 + $1.folders.count }
+                    let summary = ImportSummary(
                         tabCount: tabCount,
+                        savedCount: savedCount,
+                        folderCount: folderCount,
                         spaceCount: imported.spaces.count,
                         sourceTitle: source.title
                     )
+                    phase = .completed(summary)
+                    onImported?(summary.tabCount, summary.spaceCount, summary.sourceTitle)
                 } catch {
                     failure = Self.errorMessage(error)
                     phase = .ready
@@ -226,15 +329,41 @@ struct OrbitBrowserImportSheet: View {
         }
     }
 
-    private static func completionSummary(tabCount: Int, spaceCount: Int, sourceTitle: String) -> String {
-        if spaceCount > 1 {
-            return tabCount == 1
-                ? String(localized: "Imported 1 tab in \(spaceCount) Spaces from \(sourceTitle)")
-                : String(localized: "Imported \(tabCount) tabs in \(spaceCount) Spaces from \(sourceTitle)")
+    private static func isAgentic(_ source: ImportSource) -> Bool {
+        agenticSourceNames.contains(source.name)
+    }
+
+    private static func completionTitle(for summary: ImportSummary) -> String {
+        if summary.spaceCount > 1 {
+            return summary.tabCount == 1
+                ? String(localized: "Imported 1 tab in \(summary.spaceCount) Spaces from \(summary.sourceTitle)")
+                : String(
+                    localized:
+                        "Imported \(summary.tabCount) tabs in \(summary.spaceCount) Spaces from \(summary.sourceTitle)"
+                )
         }
-        return tabCount == 1
-            ? String(localized: "Imported 1 tab from \(sourceTitle)")
-            : String(localized: "Imported \(tabCount) tabs from \(sourceTitle)")
+        return summary.tabCount == 1
+            ? String(localized: "Imported 1 tab from \(summary.sourceTitle)")
+            : String(localized: "Imported \(summary.tabCount) tabs from \(summary.sourceTitle)")
+    }
+
+    private static func completionDetail(for summary: ImportSummary) -> String? {
+        var parts: [String] = []
+        if summary.savedCount > 0 {
+            parts.append(
+                summary.savedCount == 1
+                    ? String(localized: "1 saved bookmark or pinned tab")
+                    : String(localized: "\(summary.savedCount) saved bookmarks and pinned tabs")
+            )
+        }
+        if summary.folderCount > 0 {
+            parts.append(
+                summary.folderCount == 1
+                    ? String(localized: "1 folder")
+                    : String(localized: "\(summary.folderCount) folders")
+            )
+        }
+        return parts.isEmpty ? nil : parts.joined(separator: " · ")
     }
 
     private static func errorMessage(_ error: any Error) -> String {
