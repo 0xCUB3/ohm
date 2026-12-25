@@ -88,6 +88,9 @@ struct OrbitCommandPaletteOverlay: View {
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
     private var paletteTransition: AnyTransition { reduceMotion ? .opacity : OhmMotion.inPlaceTransition }
+    private var dropdownTransition: AnyTransition {
+        reduceMotion ? .opacity : .scale(scale: OhmMotion.entranceScale, anchor: .top).combined(with: .opacity)
+    }
 
     private var floating: Bool { verticalPage != nil }
     private var showingHistory: Bool { model.chrome.commandPaletteMode == .history && activeMode == .search }
@@ -130,7 +133,9 @@ struct OrbitCommandPaletteOverlay: View {
                     return [inlineCompletionRow($0, historyMeta: meta, favByHost: controller.hostFavicons(in: model))]
                 } ?? [] : []
             addressField(flatRows: rows, completion: completion).background {
-                ToolbarFieldAnchor(controller: controller, isPresented: controller.isPresented).allowsHitTesting(false)
+                ToolbarFieldAnchor(
+                    controller: controller, isPresented: controller.isPresented, focusRevision: controller.focusRevision
+                ).allowsHitTesting(false)
             }
         } else {
             resultOverlay
@@ -182,7 +187,7 @@ struct OrbitCommandPaletteOverlay: View {
                             }
                             if !sections.isEmpty {
                                 suggestionList(sections: sections, flatRows: flatRows, maxHeight: maxH)
-                                    .frame(width: drop.width).transition(paletteTransition)
+                                    .frame(width: drop.width).transition(dropdownTransition)
                                     .offset(x: drop.minX, y: drop.minY)
                             }
                         }
@@ -318,7 +323,9 @@ struct OrbitCommandPaletteOverlay: View {
     private func dropdownFrame(for field: CGRect, in size: CGSize) -> CGRect {
         let available = max(0, size.width - Self.margin * 2)
         let center = layoutDirection == .rightToLeft ? size.width - field.midX : field.midX
-        let width = min(784, available, max(480, 2 * (min(center, size.width - center) - Self.margin)))
+        let desiredWidth = max(min(784, available), field.width)
+        let maxCentered = 2 * (min(center, size.width - center) - Self.margin)
+        let width = min(available, desiredWidth, max(480, maxCentered))
         let x = Self.margin + min(max(0, center - Self.margin - width / 2), available - width)
         return CGRect(x: x, y: usesToolbar ? 0 : field.maxY + 4, width: width, height: 0)
     }
@@ -1005,22 +1012,33 @@ struct OrbitCommandPaletteOverlay: View {
 private struct ToolbarFieldAnchor: NSViewRepresentable {
     let controller: OrbitCommandPaletteController
     let isPresented: Bool
+    let focusRevision: Int
 
     func makeNSView(context: Context) -> AnchorView {
         let view = AnchorView()
-        (view.controller, view.isActive) = (controller, isPresented)
+        view.controller = controller
+        view.focusRevision = focusRevision
+        view.isActive = isPresented
         return view
     }
 
     func updateNSView(_ view: AnchorView, context: Context) {
-        (view.controller, view.isActive) = (controller, isPresented)
+        let changed = view.focusRevision != focusRevision || view.isActive != isPresented
+        view.controller = controller
+        view.focusRevision = focusRevision
+        view.isActive = isPresented
+        if isPresented, changed { view.scheduleMeasure() }
     }
     static func dismantleNSView(_ view: AnchorView, coordinator: ()) { view.stopObserving() }
 
     final class AnchorView: OrbitEventMonitorView {
         weak var controller: OrbitCommandPaletteController?
+        var focusRevision = 0
         var isActive = false { didSet { if isActive != oldValue { updateObservation() } } }
+        private var measureScheduled = false
         override var events: NSEvent.EventTypeMask { [.leftMouseDown, .rightMouseDown, .otherMouseDown] }
+
+        isolated deinit { stopObserving() }
 
         override func handle(_ event: NSEvent) -> Bool {
             guard let controller, controller.isPresented, let window, event.window === window,
@@ -1036,21 +1054,46 @@ private struct ToolbarFieldAnchor: NSViewRepresentable {
         }
 
         override func viewDidMoveToWindow() { updateObservation() }
+
+        override func viewDidMoveToSuperview() {
+            super.viewDidMoveToSuperview()
+            updateObservation()
+        }
+
         func stopObserving() {
             stop()
             NotificationCenter.default.removeObserver(self)
+        }
+
+        func scheduleMeasure() {
+            guard !measureScheduled else { return }
+            measureScheduled = true
+            DispatchQueue.main.async { [weak self] in
+                guard let self else { return }
+                self.measureScheduled = false
+                self.measure()
+            }
         }
 
         private func updateObservation() {
             stopObserving()
             guard isActive, let window else { return }
             super.viewDidMoveToWindow()
-            postsFrameChangedNotifications = true
             let center = NotificationCenter.default
             center.addObserver(self, selector: #selector(measure), name: NSWindow.didResizeNotification, object: window)
             center.addObserver(
-                self, selector: #selector(measure), name: NSView.frameDidChangeNotification, object: self)
-            if bounds.width > 0 { measure() } else { DispatchQueue.main.async { [weak self] in self?.measure() } }
+                self, selector: #selector(measure), name: NSWindow.didEndLiveResizeNotification, object: window)
+            // Toolbar repositioning and sidebar toggles move ancestor viewers without changing self.frame.
+            let topAncestor = window.contentView?.superview
+            var current: NSView? = self
+            while let view = current {
+                view.postsFrameChangedNotifications = true
+                center.addObserver(
+                    self, selector: #selector(measure), name: NSView.frameDidChangeNotification, object: view)
+                if view === topAncestor { break }
+                current = view.superview
+            }
+            scheduleMeasure()
         }
 
         override func layout() {

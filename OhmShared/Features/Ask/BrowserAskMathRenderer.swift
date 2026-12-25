@@ -960,11 +960,7 @@ struct BrowserAskRichParagraph: View {
                 markdown: raisingNotes(in: text),
                 options: .init(interpretedSyntax: .inlineOnlyPreservingWhitespace))
         else { return AttributedString(text) }
-        var styled = parsed
-        for run in styled.runs where run.inlinePresentationIntent?.contains(.code) == true {
-            styled[run.range].backgroundColor = .primary.opacity(0.08)
-        }
-        return styled
+        return parsed
     }
 
     static func linkedMathFallback(latex: String, raw: String, link: URL) -> AttributedString {
@@ -988,7 +984,9 @@ struct BrowserAskRichParagraph: View {
     var body: some View {
         let runs = Self.inlineRuns(in: text)
         if runs.count == 1, case .attributed(let attributed) = runs[0] {
-            Text(sized(attributed)).font(font).foregroundStyle(isMuted ? .secondary : .primary)
+            let composed = composedText(attributed)
+            styledParagraph(composed.text, hasCode: composed.hasCode)
+                .font(font).foregroundStyle(isMuted ? .secondary : .primary)
                 .fixedSize(horizontal: false, vertical: true)
         } else if runs.count == 1, case .math(let latex, let raw, let url?) = runs[0] {
             Link(destination: url) {
@@ -996,27 +994,59 @@ struct BrowserAskRichParagraph: View {
             }
             .font(font).fixedSize(horizontal: false, vertical: true)
         } else {
-            runs.reduce(Text("")) { partial, run in
-                switch run {
-                case .attributed(let attributed): partial + Text(sized(attributed))
-                case .math(let latex, let raw, let url):
-                    partial
-                        + (url.map { Text(Self.linkedMathFallback(latex: latex, raw: raw, link: $0)) }
-                            ?? mathText(latex: latex, raw: raw))
-                }
-            }
-            .modifier(BrowserAskInlineMathOverlay(color: isMuted ? .secondary : .primary))
-            .font(font).foregroundStyle(isMuted ? .secondary : .primary)
-            .fixedSize(horizontal: false, vertical: true)
+            let composed = composedRuns(runs)
+            styledParagraph(composed.text, hasCode: composed.hasCode)
+                .modifier(BrowserAskInlineMathOverlay(color: isMuted ? .secondary : .primary))
+                .font(font).foregroundStyle(isMuted ? .secondary : .primary)
+                .fixedSize(horizontal: false, vertical: true)
         }
     }
 
-    private func sized(_ text: AttributedString) -> AttributedString {
-        var text = text
-        for run in text.runs where run.inlinePresentationIntent?.contains(.code) == true {
-            text[run.range].font = .system(size: mathFontSize * 0.88, design: .monospaced)
+    @ViewBuilder
+    private func styledParagraph(_ content: Text, hasCode: Bool) -> some View {
+        if hasCode { content.textRenderer(OrbitInlineCodeRenderer()) } else { content }
+    }
+
+    private func composedRuns(_ runs: [InlineRun]) -> (text: Text, hasCode: Bool) {
+        var pieces: [Text] = []
+        var hasCode = false
+        for run in runs {
+            switch run {
+            case .attributed(let attributed):
+                let composed = composedText(attributed)
+                if composed.hasCode { hasCode = true }
+                pieces.append(composed.text)
+            case .math(let latex, let raw, let url):
+                pieces.append(
+                    url.map { Text(Self.linkedMathFallback(latex: latex, raw: raw, link: $0)) }
+                        ?? mathText(latex: latex, raw: raw))
+            }
         }
-        return text
+        return (join(pieces), hasCode)
+    }
+
+    private func composedText(_ attributed: AttributedString) -> (text: Text, hasCode: Bool) {
+        let hasCode = attributed.runs.contains { $0.inlinePresentationIntent?.contains(.code) == true }
+        guard hasCode else { return (Text(attributed), false) }
+        var pieces: [Text] = []
+        var drewPill = false
+        for run in attributed.runs {
+            var segment = AttributedString(attributed[run.range])
+            if run.inlinePresentationIntent?.contains(.code) == true {
+                segment.font = .system(size: mathFontSize * 0.88, design: .monospaced)
+                let isBlank = segment.characters.allSatisfy(\.isWhitespace)
+                if !isBlank { drewPill = true }
+                pieces.append(isBlank ? Text(segment) : Text(segment).customAttribute(OrbitInlineCodeAttribute()))
+            } else {
+                pieces.append(Text(segment))
+            }
+        }
+        return (join(pieces), drewPill)
+    }
+
+    private func join(_ pieces: [Text]) -> Text {
+        guard let first = pieces.first else { return Text(verbatim: "") }
+        return pieces.dropFirst().reduce(first) { Text("\($0)\($1)") }
     }
 
     private func mathText(latex: String, raw: String) -> Text {
@@ -1085,6 +1115,26 @@ struct BrowserAskRichParagraph: View {
             flush(run.range.upperBound)
         }
         return runs
+    }
+}
+
+private struct OrbitInlineCodeAttribute: TextAttribute {}
+
+private struct OrbitInlineCodeRenderer: TextRenderer {
+    func draw(layout: Text.Layout, in ctx: inout GraphicsContext) {
+        let fill = Color.primary.opacity(0.08)
+        for line in layout {
+            for run in line where run[OrbitInlineCodeAttribute.self] != nil {
+                let rect = run.typographicBounds.rect
+                guard rect.width > 0.5, rect.height > 0.5 else { continue }
+                ctx.fill(
+                    RoundedRectangle(cornerRadius: 4, style: .continuous).path(in: rect.insetBy(dx: -2, dy: -1)),
+                    with: .color(fill))
+            }
+            for run in line {
+                ctx.draw(run)
+            }
+        }
     }
 }
 
