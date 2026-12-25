@@ -1,14 +1,11 @@
 import Foundation
 import OhmCore
 
-/// Takes a folder's work to another Mac: packs it here, and puts it in place there. What a checkout holds that isn't
-/// committed, or that no remote has, comes along. Nothing runs from the folder on the way, no hook either, and a step
-/// that fails leaves everything as it was.
+/// Packs a folder's work (including uncommitted and unpushed changes) to move to another Mac without running hooks.
 public actor FolderMover {
     // MARK: - Types
 
     public enum Failure: Error, Equatable, LocalizedError {
-        /// The repository here has too little for a partial bundle.
         case needsWholeHistory
         case refused(String)
 
@@ -24,23 +21,22 @@ public actor FolderMover {
         let commit: String
         let tree: String
         let staged: String?
-        /// Repositories inside the checkout that are no part of it.
         let inner: [String]
     }
 
     // MARK: - Static Variables
 
-    /// Past this, copying a folder is hardly what the person meant.
     private static let largestPlainFolder = 2 << 30
-    /// What a folder without Git leaves out: what is made again, and what may be secret.
     private static let leftOut = ["node_modules/", ".venv/", ".build/", ".DS_Store", ".env", ".env.*"]
+    private static let skippedPlainDirs: Set<String> = ["node_modules", ".venv", ".build"]
+    private static let inProgressStates = [
+        "MERGE_HEAD", "rebase-merge", "rebase-apply", "CHERRY_PICK_HEAD", "REVERT_HEAD",
+    ]
 
     // MARK: - Variables
 
     private let home: String
-    /// Where a folder goes whose own place is taken.
     private let elsewhere: URL
-    /// Git is waited for here, and never on a thread that everything else shares.
     private let queue = DispatchSerialQueue(label: "app.ohm.folder-mover", qos: .userInitiated)
     public nonisolated var unownedExecutor: UnownedSerialExecutor { queue.asUnownedSerialExecutor() }
 
@@ -53,7 +49,7 @@ public actor FolderMover {
 
     // MARK: - Actions - Packing
 
-    /// Writes what `folder` holds to `bundle`, with its whole history when the other Mac has none of it.
+    /// Packs `folder` to `bundle`, including full history when `isWhole` is true.
     public func pack(_ folder: String, withWholeHistory isWhole: Bool, id: UUID, to bundle: URL) async throws
         -> MovedFolder
     {
@@ -70,8 +66,7 @@ public actor FolderMover {
     private func packCheckout(_ git: Git, folder: String, isWhole: Bool, id: UUID, to bundle: URL) throws -> MovedFolder
     {
         let directory = try git("rev-parse", "--absolute-git-dir")
-        for state in ["MERGE_HEAD", "rebase-merge", "rebase-apply", "CHERRY_PICK_HEAD", "REVERT_HEAD"]
-        where FileManager.default.fileExists(atPath: directory + "/" + state) {
+        for state in Self.inProgressStates where FileManager.default.fileExists(atPath: directory + "/" + state) {
             throw Failure.refused("Finish or cancel the merge or rebase in “\(name(git.folder))” first.")
         }
         try refuseChangedSubmodules(git)
@@ -80,27 +75,25 @@ public actor FolderMover {
         let remote = try? git("remote", "get-url", "origin")
         let isPartial = !isWhole && remote != nil
         try refuseUnsentLargeFiles(git, snapshot: taken.commit)
-        let refs = [("snapshot", Optional(taken.commit)), ("staged", taken.staged)].compactMap { name, commit in
-            commit.map { (Self.ref(id, name), $0) }
-        }
+        var refs = [(Self.ref(id, "snapshot"), taken.commit)]
+        if let staged = taken.staged { refs.append((Self.ref(id, "staged"), staged)) }
         defer { for (ref, _) in refs { _ = try? git("update-ref", "-d", ref) } }
         for (ref, commit) in refs { _ = try git("update-ref", ref, commit) }
         _ = try git(
             ["bundle", "create", "--quiet", bundle.path] + refs.map(\.0)
                 + (isPartial ? ["--not", "--remotes=origin"] : []))
+        let root =
+            remote == nil
+            ? try git("rev-list", "--max-parents=0", "HEAD").split(separator: "\n").last.map(String.init) : nil
         return MovedFolder(
             place: place(git.folder), subfolder: String(folder.dropFirst(git.folder.count).drop { $0 == "/" }),
             snapshot: taken.commit,
             checkout: .init(
                 branch: try? git("symbolic-ref", "--quiet", "--short", "HEAD"), tip: tip, staged: taken.staged,
-                remote: remote,
-                root: remote == nil
-                    ? try git("rev-list", "--max-parents=0", "HEAD").split(separator: "\n").last.map(String.init) : nil,
-                isPartial: isPartial),
+                remote: remote, root: root, isPartial: isPartial),
             leftBehind: secrets(git) + taken.inner)
     }
 
-    /// A folder without Git travels as a repository of its own, which only the bundle ever sees.
     private func packPlain(_ folder: String, id: UUID, to bundle: URL) throws -> MovedFolder {
         try refuseLarge(folder)
         let scratch = bundle.deletingLastPathComponent().appending(path: "plain-\(id.uuidString)")
@@ -114,13 +107,13 @@ public actor FolderMover {
             throw Failure.refused("“\(name(folder))” holds other repositories, such as “\(path)”. Choose one of them.")
         }
         let commit = try git("commit-tree", try git("write-tree"), "-m", "Moved by Ohm")
-        _ = try git("update-ref", Self.ref(id, "snapshot"), commit)
-        _ = try git("bundle", "create", "--quiet", bundle.path, Self.ref(id, "snapshot"))
+        let ref = Self.ref(id, "snapshot")
+        _ = try git("update-ref", ref, commit)
+        _ = try git("bundle", "create", "--quiet", bundle.path, ref)
         return MovedFolder(
             place: place(folder), subfolder: "", snapshot: commit, checkout: nil, leftBehind: secrets(git))
     }
 
-    /// Every file of the checkout as a commit on `tip`, and what is staged as another, without touching its index.
     private func snapshot(_ git: Git, tip: String, id: UUID) throws -> Snapshot {
         let index = try git("rev-parse", "--path-format=absolute", "--git-path", "index")
         let copy = index + "-ohm-" + id.uuidString
@@ -133,7 +126,6 @@ public actor FolderMover {
             throw Failure.refused("Resolve the conflicts in “\(name(git.folder))” first.")
         }
         _ = try own("add", "--all", "--", ":/")
-        // A repository inside this one is no part of it, and would arrive as an empty folder.
         let modules = try? own("config", "--file", git.folder + "/.gitmodules", "--get-regexp", #"\.path$"#)
         let known =
             try gitlinks(git, in: tip)
@@ -151,32 +143,33 @@ public actor FolderMover {
 
     // MARK: - Actions - Unpacking
 
-    /// Puts what `bundle` holds in place and answers the folder the chat goes on in. `checkouts` are folders that may
-    /// be of the same repository, and `isBusy` says whether an agent works in one now.
+    /// Restores `bundle` on disk and returns the folder path where the chat should continue.
     public func unpack(
         _ moved: MovedFolder, id: UUID, from bundle: URL, checkouts: [String],
         isBusy: @Sendable (String) async -> Bool = { _ in false }
     ) async throws -> String {
-        guard let checkout = moved.checkout else {
+        func populateNewFolder(_ body: (Git, URL) throws -> Void) throws -> String {
             let folder = try newFolder(at: moved.place)
             do {
-                let git = try start(folder, id: id, bundle: bundle, moved: moved)
-                _ = try git("reset", "--quiet", "--hard", moved.snapshot)
-                try FileManager.default.removeItem(at: folder.appending(path: ".git"))
+                try body(try start(folder, id: id, bundle: bundle, moved: moved), folder)
+                return folder.path
             } catch {
                 try? FileManager.default.removeItem(at: folder)
                 throw error
             }
-            return folder.path
+        }
+        guard let checkout = moved.checkout else {
+            return try populateNewFolder { git, folder in
+                _ = try git("reset", "--quiet", "--hard", moved.snapshot)
+                try FileManager.default.removeItem(at: folder.appending(path: ".git"))
+            }
         }
         let top: String
         if let repository = repository(of: checkout, among: checkouts + [home + "/" + moved.place]) {
             top = try await place(moved, checkout, id: id, bundle: bundle, in: repository, isBusy: isBusy)
         } else {
             guard !checkout.isPartial else { throw Failure.needsWholeHistory }
-            let folder = try newFolder(at: moved.place)
-            do {
-                let git = try start(folder, id: id, bundle: bundle, moved: moved)
+            top = try populateNewFolder { git, _ in
                 if let remote = checkout.remote { _ = try git("remote", "add", "origin", remote) }
                 if let branch = checkout.branch {
                     _ = try git("symbolic-ref", "HEAD", "refs/heads/" + branch)
@@ -186,16 +179,11 @@ public actor FolderMover {
                 }
                 try fill(git, with: moved, checkout)
                 forget(id, in: git)
-            } catch {
-                try? FileManager.default.removeItem(at: folder)
-                throw error
             }
-            top = folder.path
         }
         return moved.subfolder.isEmpty ? top : top + "/" + moved.subfolder
     }
 
-    /// Uses the checkout that has the branch when the work only adds to it, and a worktree beside it otherwise.
     private func place(
         _ moved: MovedFolder, _ checkout: MovedFolder.Checkout, id: UUID, bundle: URL, in repository: Git,
         isBusy: @Sendable (String) async -> Bool
@@ -214,7 +202,6 @@ public actor FolderMover {
         if let branch = checkout.branch, let own = worktrees.first(where: { $0.branch == branch }) {
             let git = Git(own.folder)
             if await !isBusy(own.folder), try takes(git, moved, checkout, kept: kept) {
-                // Tracked first, so files the work no longer has go too.
                 _ = try git("add", "--all", "--", ":/")
                 try fill(git, with: moved, checkout)
                 return own.folder
@@ -236,8 +223,6 @@ public actor FolderMover {
         return folder.path
     }
 
-    /// Whether the checkout can take the work where it is: it holds nothing of its own, or only what left it with an
-    /// earlier move, and the work goes on from its last commit.
     private func takes(_ git: Git, _ moved: MovedFolder, _ checkout: MovedFolder.Checkout, kept: String) throws -> Bool
     {
         let head = try git("rev-parse", "HEAD")
@@ -248,7 +233,6 @@ public actor FolderMover {
         guard isClean || now.tree == (try? git("rev-parse", "--verify", "--quiet", kept + "^{tree}")) else {
             return false
         }
-        // A file Git ignores here is the person's all the same.
         let ignored = Set(
             try git("ls-files", "-z", "--others", "--ignored", "--exclude-standard").split(separator: "\0"))
         return try ignored.isEmpty
@@ -256,7 +240,6 @@ public actor FolderMover {
                 with: git("ls-tree", "-r", "-z", "--name-only", "--full-tree", moved.snapshot).split(separator: "\0"))
     }
 
-    /// `branch`, brought up to `tip`, or the next free name when the one here is in use or has commits of its own.
     private func freeBranch(
         _ branch: String, tip: String, _ repository: Git, _ worktrees: [(folder: String, branch: String?)]
     ) throws -> String {
@@ -269,13 +252,11 @@ public actor FolderMover {
         return branch
     }
 
-    /// Makes the files, the branch and what is staged what they were on the other Mac.
     private func fill(_ git: Git, with moved: MovedFolder, _ checkout: MovedFolder.Checkout) throws {
         _ = try git("reset", "--quiet", "--hard", moved.snapshot)
         _ = try git("reset", "--quiet", "--mixed", checkout.tip)
         if let staged = checkout.staged { _ = try git("read-tree", staged) }
         _ = try? git("update-index", "--quiet", "--refresh")
-        // Both only add to what is there already, and the chat can do without.
         if FileManager.default.fileExists(atPath: git.folder + "/.gitmodules") {
             _ = try? git("submodule", "update", "--quiet", "--init", "--recursive")
         }
@@ -293,13 +274,11 @@ public actor FolderMover {
         return git
     }
 
-    /// Takes the bundle's commits, once they are the ones it was sent with.
     private func fetch(_ moved: MovedFolder, id: UUID, bundle: URL, into git: Git) throws {
         _ = try git(
             "fetch", "--quiet", "--no-tags", "--no-recurse-submodules", bundle.path,
             "+refs/ohm/move/\(id)/*:refs/ohm/move/\(id)/*")
-        let sent = [("snapshot", Optional(moved.snapshot)), ("staged", moved.checkout?.staged)]
-        for (name, commit) in sent {
+        for (name, commit) in [("snapshot", Optional(moved.snapshot)), ("staged", moved.checkout?.staged)] {
             guard let commit else { continue }
             let line = try git("rev-list", "--parents", "-n", "1", Self.ref(id, name))
             guard line == ([commit] + (moved.checkout.map { [$0.tip] } ?? [])).joined(separator: " ") else {
@@ -310,7 +289,6 @@ public actor FolderMover {
 
     // MARK: - Actions - After
 
-    /// Notes what left `folder`, so the chat can come back to it while nobody has changed it since.
     public func keep(_ moved: MovedFolder, in folder: String) {
         guard let checkout = moved.checkout else { return }
         _ = try? Git(folder)("update-ref", Self.keptRef(checkout.branch), moved.snapshot)
@@ -318,14 +296,12 @@ public actor FolderMover {
 
     // MARK: - Actions - Places
 
-    /// An empty folder at `place` in the home folder, or under a name of its own where chats' folders go.
     private func newFolder(at place: String?, name: String? = nil) throws -> URL {
         let manager = FileManager.default
         if let place, place.contains("/"), !place.split(separator: "/").contains("..") {
             let folder = URL(filePath: home).appending(path: place)
-            let parent = folder.deletingLastPathComponent()
             if !manager.fileExists(atPath: folder.path) {
-                try manager.createDirectory(at: parent, withIntermediateDirectories: true)
+                try manager.createDirectory(at: folder.deletingLastPathComponent(), withIntermediateDirectories: true)
                 try manager.createDirectory(at: folder, withIntermediateDirectories: false)
                 if OhmWorkspaceService.validatedWorkspaceDirectory(folder.path, homeDirectory: URL(filePath: home))
                     != nil
@@ -336,9 +312,9 @@ public actor FolderMover {
             }
         }
         try manager.createDirectory(at: elsewhere, withIntermediateDirectories: true)
-        let name = name ?? place.map(self.name) ?? "Folder"
+        let base = name ?? place.map(self.name) ?? "Folder"
         for attempt in 1... {
-            let folder = elsewhere.appending(path: attempt == 1 ? name : "\(name)-\(attempt)")
+            let folder = elsewhere.appending(path: attempt == 1 ? base : "\(base)-\(attempt)")
             guard !manager.fileExists(atPath: folder.path) else { continue }
             try manager.createDirectory(at: folder, withIntermediateDirectories: false)
             return folder
@@ -379,7 +355,7 @@ public actor FolderMover {
         var size = 0
         let files = FileManager.default.enumerator(at: URL(filePath: folder), includingPropertiesForKeys: Array(keys))
         while let file = files?.nextObject() as? URL {
-            if ["node_modules", ".venv", ".build"].contains(file.lastPathComponent) {
+            if Self.skippedPlainDirs.contains(file.lastPathComponent) {
                 files?.skipDescendants()
                 continue
             }
@@ -400,7 +376,6 @@ public actor FolderMover {
         }
     }
 
-    /// A bundle holds only the pointers of files Git LFS keeps, so the files themselves have to be on the remote.
     private func refuseUnsentLargeFiles(_ git: Git, snapshot: String) throws {
         let changed = try git(
             "log", "-z", "--format=", "--name-only", "--diff-filter=d", snapshot, "--not", "--remotes")
@@ -430,7 +405,7 @@ public actor FolderMover {
 
 // MARK: - Git
 
-/// Runs git in one folder. It asks nobody anything, and runs no hook: the folder may hold what another Mac sent.
+/// Runs git in one folder without hooks, prompts, or interactive credentials.
 struct Git {
     let folder: String
     private let environment: [String: String]
@@ -445,15 +420,9 @@ struct Git {
 
     func succeeds(_ arguments: String...) -> Bool { (try? self(arguments)) != nil }
 
-    /// Non-blocking async git execution using `terminationHandler` so callers never block a cooperative thread.
     func runAsync(_ arguments: [String], input: String? = nil) async throws -> String {
-        let scratch = FileManager.default.temporaryDirectory.appending(path: "ohm-git-\(UUID().uuidString)")
-        try FileManager.default.createDirectory(at: scratch, withIntermediateDirectories: true)
+        let scratch = try makeScratch(input: input)
         defer { try? FileManager.default.removeItem(at: scratch) }
-        let (question, answer, complaint) = ("in", "out", "err")
-        for name in [question, answer, complaint] {
-            try Data((name == question ? input ?? "" : "").utf8).write(to: scratch.appending(path: name))
-        }
         let process = try configuredProcess(arguments, scratch: scratch)
         let status: Int32 = try await withCheckedThrowingContinuation { continuation in
             process.terminationHandler = { continuation.resume(returning: $0.terminationStatus) }
@@ -462,20 +431,22 @@ struct Git {
         return try Self.finishOutput(arguments: arguments, status: status, scratch: scratch)
     }
 
-    /// What git answered, without the line break at its end.
     func callAsFunction(_ arguments: [String], input: String? = nil) throws -> String {
-        let scratch = FileManager.default.temporaryDirectory.appending(path: "ohm-git-\(UUID().uuidString)")
-        try FileManager.default.createDirectory(at: scratch, withIntermediateDirectories: true)
+        let scratch = try makeScratch(input: input)
         defer { try? FileManager.default.removeItem(at: scratch) }
-        // Files, so neither a long answer nor a long question can fill a pipe and stall both sides.
-        let (question, answer, complaint) = ("in", "out", "err")
-        for name in [question, answer, complaint] {
-            try Data((name == question ? input ?? "" : "").utf8).write(to: scratch.appending(path: name))
-        }
         let process = try configuredProcess(arguments, scratch: scratch)
         try process.run()
         process.waitUntilExit()
         return try Self.finishOutput(arguments: arguments, status: process.terminationStatus, scratch: scratch)
+    }
+
+    /// Redirects stdio through temp files so large payloads never deadlock a pipe.
+    private func makeScratch(input: String?) throws -> URL {
+        let scratch = FileManager.default.temporaryDirectory.appending(path: "ohm-git-\(UUID().uuidString)")
+        try FileManager.default.createDirectory(at: scratch, withIntermediateDirectories: true)
+        try Data((input ?? "").utf8).write(to: scratch.appending(path: "in"))
+        for file in ["out", "err"] { try Data().write(to: scratch.appending(path: file)) }
+        return scratch
     }
 
     private func configuredProcess(_ arguments: [String], scratch: URL) throws -> Process {
