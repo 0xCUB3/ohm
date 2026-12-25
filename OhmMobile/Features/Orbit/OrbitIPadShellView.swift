@@ -701,7 +701,7 @@ private struct OrbitIPadTab: View {
     var standsAlone = false
 
     var body: some View {
-        let title = OrbitMobileTokens.title(for: tab, chat: model.shownChat)
+        let title = model.shellTabTitle(for: tab)
         let height = standsAlone ? OrbitMobileTokens.ipadFieldHeight : OrbitMobileTokens.ipadTabHeight
         Button(action: { if isActive, showsTitle { model.editAddress() } else { model.selectTab(tab.id) } }) {
             HStack(spacing: 6) {
@@ -740,7 +740,7 @@ private struct OrbitIPadFolderTab: View {
         Menu {
             ForEach(tabs) { tab in
                 Button(
-                    OrbitMobileTokens.title(for: tab, chat: model.shownChat),
+                    model.shellTabTitle(for: tab),
                     systemImage: tab.id == shownID ? "checkmark" : "globe"
                 ) { model.selectTab(tab.id) }
             }

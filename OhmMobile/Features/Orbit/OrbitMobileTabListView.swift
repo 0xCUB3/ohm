@@ -550,10 +550,27 @@ struct OrbitMobileTabListRow: View, Equatable {
     private func leadingPadding(_ depth: Int) -> CGFloat {
         Self.horizontalPadding + CGFloat(depth) * Self.nestingIndent
     }
-    private func tabTitle(_ tab: TabStateModel) -> String { OrbitMobileTokens.title(for: tab, chat: model.shownChat) }
+    private func tabTitle(_ tab: TabStateModel) -> String { model.shellTabTitle(for: tab) }
     private func tabContextMenu(for tab: TabStateModel) -> some View {
         Group { OrbitMobileTabMenu(tab: tab, model: model, isInList: true, offersSplit: model.isWide) }
             .labelStyle(.titleAndIcon)
+    }
+}
+
+extension MobileBrowserRootModel {
+    /// Tab title backed by `AskSessionStore.shellOfferedTitle` so streaming deltas never invalidate shell rows or overview cells.
+    func shellTabTitle(for tab: TabStateModel) -> String {
+        guard tab.nativeView == .ask else {
+            return OrbitMobileTokens.title(for: tab, chat: nil)
+        }
+        guard !browser.isPrivateBrowsing, let askStore, let id = presentation.threadID else {
+            return String(localized: "Ask")
+        }
+        let hasLocked = browser.core.state.workspaces.values.contains {
+            $0.spaces.models.contains(where: spaceAccess.isLocked)
+        }
+        return askStore.shellOfferedTitle(for: id, in: browser.shownSpace?.id, hasLockedSpace: hasLocked)
+            ?? String(localized: "Ask")
     }
 }
 

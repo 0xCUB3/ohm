@@ -75,7 +75,7 @@ struct OrbitMacShellView: View {
         let place = shownPlace
         guard canShowAskDrawer, drawerPlace.first == place[0], drawerPlace != place,
             let owner = model.browser.shownTab?.agentID, let ask = ohm?.intelligence?.ask,
-            let chat = ask.visibleThread(owner), ask.spaceID(of: chat) == place[0]
+            let chat = ask.shellVisibleSummary(owner), ask.shellSpaceID(of: chat) == place[0]
         else { return nil }
         return owner
     }
@@ -88,7 +88,9 @@ struct OrbitMacShellView: View {
     }
 
     /// The chat the Space shows, beside its pages or in its Ask tab.
-    private var currentChatID: UUID? { ohm?.intelligence?.ask.current(in: model.browser.shownSpace?.id)?.id }
+    private var currentChatID: UUID? {
+        ohm?.intelligence?.ask.shellCurrentSummary(in: model.browser.shownSpace?.id)?.id
+    }
     private var activeDrawerThreadID: UUID? { isAskDrawerVisible ? arrivingThreadID ?? currentChatID : nil }
     private var shownPlace: [UUID?] {
         guard !model.browser.isClosed else { return [nil, nil] }
@@ -699,8 +701,9 @@ struct OrbitMacShellView: View {
     /// Makes chat `threadID` the one its Space shows and goes to that Space, on the chat's own page when it wasn't the
     /// one on screen.
     private func goToChat(_ threadID: UUID) -> Bool {
-        guard !model.browser.isPrivateBrowsing, let ask = ohm?.activate().ask, let chat = ask.visibleThread(threadID),
-            let spaceID = ask.spaceID(of: chat)
+        guard !model.browser.isPrivateBrowsing, let ask = ohm?.activate().ask,
+            let chat = ask.shellVisibleSummary(threadID),
+            let spaceID = ask.shellSpaceID(of: chat)
         else { return false }
         ask.show(threadID)
         if spaceID != model.browser.shownSpace?.id {

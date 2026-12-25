@@ -11,11 +11,11 @@ extension BrowserRootModel {
             if let index = groups.firstIndex(where: { $0.id == agentID }) {
                 groups[index].tabs.append(tab)
             } else {
-                let thread = ask?.thread(agentID)
+                let summary = ask?.shellSummary(for: agentID)
                 groups.append(
                     OrbitAgentTabGroup(
-                        id: agentID, title: thread?.title ?? String(localized: "Agent"),
-                        isRunning: thread?.isRunning == true, tabs: [tab]))
+                        id: agentID, title: summary?.title ?? String(localized: "Agent"),
+                        isRunning: summary?.isRunning == true, tabs: [tab]))
             }
         }
         return groups

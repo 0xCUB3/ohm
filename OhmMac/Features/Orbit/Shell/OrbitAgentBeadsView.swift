@@ -21,6 +21,10 @@ final class OrbitAgentBeadsController {
         ask?.shellStatusThreads(in: currentSpaceID) ?? []
     }
 
+    func statusSummaries(in ask: AskSessionStore?, currentSpaceID: UUID?) -> [AskShellThreadSummary] {
+        ask?.shellStatusSummaries(in: currentSpaceID) ?? []
+    }
+
     func close() {
         isPresented = false
     }
@@ -47,13 +51,13 @@ struct OrbitAgentBeadsButton: View {
         ohm?.intelligence?.ask
     }
 
-    private var statusThreads: [BrowserAskThread] {
-        controller.statusThreads(in: ask, currentSpaceID: currentSpaceID)
+    private var statusSummaries: [AskShellThreadSummary] {
+        controller.statusSummaries(in: ask, currentSpaceID: currentSpaceID)
     }
 
     /// Whether a chat calls for it.
     var isShown: Bool {
-        !statusThreads.isEmpty || controller.isPresented
+        !statusSummaries.isEmpty || controller.isPresented
     }
 
     private var isPopoverPresented: Binding<Bool> {
@@ -66,13 +70,13 @@ struct OrbitAgentBeadsButton: View {
     // MARK: - Body
 
     var body: some View {
-        let threads = statusThreads
-        let pending = threads.first { $0.pendingApproval != nil }
-            .flatMap { thread in thread.pendingApproval.map { (threadID: thread.id, approvalID: $0.id) } }
+        let summaries = statusSummaries
+        let pending = summaries.first { $0.pendingApprovalID != nil }
+            .flatMap { summary in summary.pendingApprovalID.map { (threadID: summary.id, approvalID: $0) } }
         Group {
-            if !threads.isEmpty || controller.isPresented {
-                let top = threads.first?.lifecycleState ?? .unreadDone
-                let label = top.summaryLabel(count: threads.count { $0.lifecycleState == top })
+            if !summaries.isEmpty || controller.isPresented {
+                let top = summaries.first?.lifecycleState ?? .unreadDone
+                let label = top.summaryLabel(count: summaries.count { $0.lifecycleState == top })
                 Button(action: press) {
                     Label {
                         Text(verbatim: label)
@@ -111,7 +115,7 @@ struct OrbitAgentBeadsButton: View {
     @ViewBuilder var popover: some View {
         if let ask {
             OrbitAgentBeadsPopover(
-                threads: statusThreads,
+                summaries: statusSummaries,
                 ask: ask,
                 currentSpaceID: currentSpaceID,
                 controller: controller
@@ -126,7 +130,7 @@ struct OrbitAgentBeadsButton: View {
 private struct OrbitAgentBeadsPopover: View {
     // MARK: - Variables
 
-    let threads: [BrowserAskThread]
+    let summaries: [AskShellThreadSummary]
     let ask: AskSessionStore
     let currentSpaceID: UUID?
     let controller: OrbitAgentBeadsController
@@ -139,7 +143,7 @@ private struct OrbitAgentBeadsPopover: View {
                 .frame(maxWidth: .infinity)
                 .frame(height: 24)
                 .overlay(alignment: .trailing) {
-                    if threads.count(where: \.canSettle) > 1 {
+                    if summaries.count(where: \.canSettle) > 1 {
                         Button("Settle Done") {
                             ask.settleAllDone(in: currentSpaceID)
                             closeIfEmpty()
@@ -148,15 +152,20 @@ private struct OrbitAgentBeadsPopover: View {
                 }
                 .padding(8)
 
-            if threads.isEmpty {
+            if summaries.isEmpty {
                 ContentUnavailableView("No Active Agents", systemImage: "sparkles")
                     .controlSize(.small)
                     .padding(.vertical, 12)
             } else {
                 ScrollView {
                     VStack(spacing: 0) {
-                        ForEach(threads) { thread in
-                            row(thread)
+                        ForEach(summaries) { summary in
+                            OrbitAgentBeadRow(
+                                threadID: summary.id,
+                                ask: ask,
+                                controller: controller,
+                                onCloseIfEmpty: closeIfEmpty
+                            )
                         }
                     }
                     .padding(.bottom, 10)
@@ -168,6 +177,28 @@ private struct OrbitAgentBeadsPopover: View {
         }
         .font(.system(size: 13))
         .frame(width: 320)
+    }
+
+    private func closeIfEmpty() {
+        if controller.statusSummaries(in: ask, currentSpaceID: currentSpaceID).isEmpty { controller.close() }
+    }
+}
+
+/// Reads the live thread only while the popover is open so streaming deltas never invalidate the button or shell.
+private struct OrbitAgentBeadRow: View {
+    // MARK: - Variables
+
+    let threadID: UUID
+    let ask: AskSessionStore
+    let controller: OrbitAgentBeadsController
+    let onCloseIfEmpty: () -> Void
+
+    // MARK: - Body
+
+    var body: some View {
+        if let thread = ask.thread(threadID) {
+            row(thread)
+        }
     }
 
     // MARK: - Actions - Rows
@@ -225,7 +256,7 @@ private struct OrbitAgentBeadsPopover: View {
                 if thread.canSettle {
                     PopoverRowButton(title: "Settle", symbol: "checkmark.circle.fill") {
                         ask.settleThread(thread.id)
-                        closeIfEmpty()
+                        onCloseIfEmpty()
                     }
                     .buttonStyle(.plain)
                 } else if thread.isRunning, thread.pendingApproval == nil {
@@ -257,7 +288,7 @@ private struct OrbitAgentBeadsPopover: View {
                 if thread.canSettle {
                     Button("Settle", systemImage: "checkmark.circle") {
                         ask.settleThread(thread.id)
-                        closeIfEmpty()
+                        onCloseIfEmpty()
                     }
                 } else if thread.isRunning {
                     Button("Stop", systemImage: "stop.circle") { ask.stop(thread.id) }
@@ -282,9 +313,5 @@ private struct OrbitAgentBeadsPopover: View {
         let mins = total / 60
         let secs = total % 60
         return secs == 0 ? "\(mins)m" : "\(mins)m \(secs)s"
-    }
-
-    private func closeIfEmpty() {
-        if controller.statusThreads(in: ask, currentSpaceID: currentSpaceID).isEmpty { controller.close() }
     }
 }

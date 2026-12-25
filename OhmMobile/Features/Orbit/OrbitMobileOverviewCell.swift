@@ -108,7 +108,7 @@ final class OrbitMobileOverviewCell: UICollectionViewCell {
         face.closeButton.isHidden = !canClose
         swipe.isEnabled = canClose
 
-        let title = OrbitMobileTokens.title(for: tab, chat: model.shownChat)
+        let title = model.shellTabTitle(for: tab)
         labelFavicon.isHidden = false
         titleLabel.isHidden = false
         labelFavicon.configure(tab: tab, favicons: favicons)
