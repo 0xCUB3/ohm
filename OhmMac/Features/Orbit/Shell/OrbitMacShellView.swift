@@ -1151,8 +1151,8 @@ private struct OrbitDeviceDockHost: View {
         let shared = OhmDeviceController.shared
         Task {
             guard
-                let result = try? await shared.openDevice(
-                    id: deviceID, owner: OrbitDeviceDockView.leaseOwner
+                let result = try? await shared.openOrAttach(
+                    id: deviceID, owner: OrbitDeviceDockView.leaseOwner, asViewer: true
                 )
             else { return }
             if isPresented, openGeneration == generation {

@@ -1,8 +1,13 @@
 import CoreGraphics
+import Darwin
 import Foundation
 import Testing
 
 @testable import OhmAgentRuntime
+
+// `Darwin.flock` resolves to `struct flock` in Swift; bind libc `flock(2)` directly.
+@_silgen_name("flock")
+private func testFlock(_ fd: Int32, _ operation: Int32) -> Int32
 
 @Suite("OhmDeviceController")
 struct OhmDeviceControllerTests {
@@ -389,6 +394,168 @@ struct OhmDeviceControllerTests {
         #expect(opened.device.id == "emulator-5558" && opened.bootedByOhm)
     }
 
+    // MARK: - Actions - Astra P1 Regression Coverage
+
+    @Test("Allows Dock viewer attachment alongside Ask default lease without contention or premature shutdown")
+    func askAndDockViewerHarmony() async throws {
+        let tracker = CommandTracker()
+        let simJSON = """
+            {"devices":{"com.apple.CoreSimulator.SimRuntime.iOS-18-2":[
+              {"udid":"SIM-HARMONY","name":"iPhone 16","state":"Shutdown","isAvailable":true}
+            ]}}
+            """
+        let controller = makeController(
+            runner: { exe, args, _ in
+                await tracker.record([exe] + args)
+                return args.contains("list") ? self.output(simJSON) : self.output()
+            })
+
+        let askOpen = try await controller.openDevice(id: "SIM-HARMONY", owner: "default")
+        #expect(askOpen.bootedByOhm && askOpen.leaseOwner == "default")
+
+        let dockAttach = try await controller.openOrAttach(
+            id: "SIM-HARMONY", owner: "orbit-device-dock", asViewer: true)
+        #expect(dockAttach.device.id == "SIM-HARMONY" && dockAttach.leaseOwner == "orbit-device-dock")
+
+        // Dock detaching or attempting force shutdown must leave Ask's primary lease and device alive.
+        await controller.closeDevice(id: "SIM-HARMONY", owner: "orbit-device-dock", forceShutdown: true)
+        #expect(await controller.hasActiveLease(for: "SIM-HARMONY"))
+        #expect(await !tracker.commands.contains { $0.contains("shutdown") && $0.contains("SIM-HARMONY") })
+
+        // Re-attaching and calling detachViewer also preserves Ask's lease.
+        _ = try await controller.openOrAttach(id: "SIM-HARMONY", owner: "orbit-device-dock", asViewer: true)
+        await controller.detachViewer(id: "SIM-HARMONY", viewerOwner: "orbit-device-dock")
+        #expect(await controller.hasActiveLease(for: "SIM-HARMONY"))
+        #expect(await !tracker.commands.contains { $0.contains("shutdown") && $0.contains("SIM-HARMONY") })
+
+        // Closing by the primary owner shuts down the Ohm-booted device.
+        await controller.closeDevice(id: "SIM-HARMONY", owner: "default", forceShutdown: true)
+        #expect(await tracker.commands.contains { $0.contains("shutdown") && $0.contains("SIM-HARMONY") })
+        #expect(await !controller.hasActiveLease(for: "SIM-HARMONY"))
+
+        // When unleased, openOrAttach(..., asViewer: true) opens and leases normally for the Dock.
+        let unleased = try await controller.openOrAttach(
+            id: "SIM-HARMONY", owner: "orbit-device-dock", asViewer: true)
+        #expect(unleased.leaseOwner == "orbit-device-dock")
+        #expect(await controller.hasActiveLease(for: "SIM-HARMONY"))
+    }
+
+    @Test("Enforces lease ownership on act and forceShutdown and holds flock during idle shutdown")
+    func leaseEnforcementAndIdleShutdownFlock() async throws {
+        let dir = tempDir()
+        let clock = TestClock()
+        let tracker = CommandTracker()
+        let lockProbe = LockProbe()
+        let simJSON = """
+            {"devices":{"com.apple.CoreSimulator.SimRuntime.iOS-18-2":[
+              {"udid":"LOCKED-SIM","name":"iPhone 16","state":"Shutdown","isAvailable":true}
+            ]}}
+            """
+        let controller = makeController(
+            dir: dir, idleTimeoutSeconds: 60, now: { clock.current },
+            runner: { exe, args, _ in
+                await tracker.record([exe] + args)
+                if args.contains("shutdown") {
+                    let lockPath = dir.appendingPathComponent("device-LOCKED-SIM.lock").path
+                    let fd = Darwin.open(lockPath, O_RDWR)
+                    let couldLock = fd >= 0 && testFlock(fd, LOCK_EX | LOCK_NB) == 0
+                    if fd >= 0 {
+                        if couldLock { _ = testFlock(fd, LOCK_UN) }
+                        Darwin.close(fd)
+                    }
+                    await lockProbe.record(fileExists: fd >= 0, lockAcquiredDuringShutdown: couldLock)
+                }
+                return args.contains("list") ? self.output(simJSON) : self.output()
+            })
+
+        _ = try await controller.openDevice(id: "LOCKED-SIM", owner: "agent-a")
+        await #expect(throws: OhmDeviceError.self) {
+            try await controller.act(deviceID: "LOCKED-SIM", action: .tap(xNorm: 0.5, yNorm: 0.5), owner: "agent-b")
+        }
+        await controller.closeDevice(id: "LOCKED-SIM", owner: "agent-b", forceShutdown: true)
+        #expect(await !tracker.commands.contains { $0.contains("shutdown") })
+        #expect(await controller.hasActiveLease(for: "LOCKED-SIM"))
+
+        await controller.releaseLease(deviceID: "LOCKED-SIM", owner: "agent-a")
+        clock.advance(by: 61)
+        await controller.reapIdleDevices()
+
+        let probe = await lockProbe.result
+        #expect(probe.fileExists)
+        #expect(!probe.lockAcquiredDuringShutdown)
+        let lockURL = await controller.lockFileURL(for: "LOCKED-SIM")
+        #expect(!FileManager.default.fileExists(atPath: lockURL.path))
+    }
+
+    @Test("Rejects openDevice for physical Apple devices consistently")
+    func rejectsPhysicalAppleOpenDevice() async throws {
+        let dcJSON = """
+            {"result":{"devices":[{"identifier":"UUID-1","properties":{
+              "hardware":{"reality":"physical","marketingName":"iPhone 17","udid":"PHYS-APPLE-1"},
+              "software":{"osVersionNumber":"27.0"},
+              "state":{"name":"Alex Phone","bootState":"booted"},
+              "connection":{"pairingState":"paired"}
+            }}]}}
+            """
+        let controller = makeController(runner: { _, args, _ in
+            if args.contains("devicectl"), let idx = args.firstIndex(of: "--json-output"), idx + 1 < args.count {
+                try? Data(dcJSON.utf8).write(to: URL(fileURLWithPath: args[idx + 1]))
+                return self.output()
+            }
+            return self.output(exitCode: 1)
+        })
+
+        await #expect(throws: OhmDeviceError.self) {
+            try await controller.openDevice(id: "PHYS-APPLE-1", owner: "default")
+        }
+        #expect(await !controller.hasActiveLease(for: "PHYS-APPLE-1"))
+        await #expect(throws: OhmDeviceError.self) {
+            try await controller.openOrAttach(id: "PHYS-APPLE-1", owner: "orbit-device-dock", asViewer: true)
+        }
+    }
+
+    @Test("Guards non-finite and oversized coordinates and durations without trapping")
+    func numericConversionGuards() async throws {
+        #expect(OhmDeviceController.clampUnit(.nan) == 0)
+        #expect(OhmDeviceController.clampUnit(.infinity) == 0)
+        #expect(OhmDeviceController.clampUnit(-.infinity) == 0)
+        #expect(OhmDeviceController.clampDurationMs(Int.max) == OhmDeviceController.maxDurationMs)
+        #expect(OhmDeviceController.clampDurationMs(-500) == 0)
+        #expect(OhmDeviceController.clampDurationMs(.nan) == 0)
+        #expect(OhmDeviceController.clampDurationMs(.infinity) == 0)
+        #expect(OhmDeviceController.clampPixelCoordinate(.nan, maxExtent: 1000) == 0)
+        #expect(OhmDeviceController.clampPixelCoordinate(1e20, maxExtent: 999) == 999)
+        #expect(OhmDeviceController.clampPixelCoordinate(-1e20, maxExtent: 999) == 0)
+        #expect(
+            OhmDeviceController.resolveNormalizedPoint(x: .nan, y: 0.5, xNorm: nil, yNorm: nil, screenSize: nil) == nil)
+        #expect(
+            OhmDeviceController.resolveNormalizedPoint(
+                x: nil, y: nil, xNorm: .infinity, yNorm: 0.5, screenSize: CGSize(width: 1000, height: 2000)) == nil)
+        #expect(
+            OhmDeviceController.resolvePixelPoint(
+                x: .infinity, y: .nan, xNorm: nil, yNorm: nil, screenSize: CGSize(width: 1000, height: 2000)) == nil)
+
+        let tracker = CommandTracker()
+        let controller = makeAdbController(tracker: tracker) { args in
+            args.suffix(2) == ["wm", "size"] ? self.output("Physical size: 1000x2000\n") : nil
+        }
+        await #expect(throws: OhmDeviceError.self) {
+            try await controller.act(deviceID: "emulator-5554", action: .tap(x: .nan, y: .infinity))
+        }
+        await #expect(throws: OhmDeviceError.self) {
+            try await controller.act(deviceID: "emulator-5554", action: .tap(xNorm: .infinity, yNorm: 0.5))
+        }
+        _ = try await controller.act(deviceID: "emulator-5554", action: .tap(xNorm: 0.5, yNorm: 0.5))
+        _ = try await controller.act(
+            deviceID: "emulator-5554", action: .longPress(x: 1e20, y: 1e20, durationMs: Int.max))
+        _ = try await controller.act(
+            deviceID: "emulator-5554",
+            action: .swipe(x1: -1e20, y1: 0, x2: 1e20, y2: 1e20, durationMs: -100))
+        let cmds = await tracker.commands
+        #expect(cmds.contains { $0.suffix(7) == ["input", "swipe", "999", "1999", "999", "1999", "60000"] })
+        #expect(cmds.contains { $0.suffix(7) == ["input", "swipe", "0", "0", "999", "1999", "0"] })
+    }
+
     // MARK: - Actions - Live Smoke Check
 
     @Test("Live simctl list smoke check when Xcode is installed")
@@ -450,5 +617,12 @@ private actor TestCounter {
     func next() -> Int {
         value += 1
         return value
+    }
+}
+
+private actor LockProbe {
+    var result: (fileExists: Bool, lockAcquiredDuringShutdown: Bool) = (false, true)
+    func record(fileExists: Bool, lockAcquiredDuringShutdown: Bool) {
+        result = (fileExists, lockAcquiredDuringShutdown)
     }
 }
