@@ -1,27 +1,27 @@
 import SwiftUI
 import UniformTypeIdentifiers
 
-/// The Ad Blocker's settings. Simple is whether it is on, what it blocks and
-/// hides, and updating. Advanced is what's behind that: every list and the
-/// person's own filters, the sites it is paused on and a backup. Both show the
-/// same choices, so nothing depends on which one is open.
+/// Ad Blocker settings split into Simple and Advanced views backed by the same core state.
 struct OrbitAdBlockerSettingsPane: View {
     // MARK: - Types
 
     private enum Page: CaseIterable {
-        case simple, advanced
+        case simple
+        case advanced
 
         var title: LocalizedStringKey { self == .simple ? "Simple" : "Advanced" }
     }
 
-    /// Where an update the person asked for has come to.
     private enum Update {
-        case idle, running, offline
+        case idle
+        case running
+        case offline
     }
 
     #if os(macOS)
         private enum Sheet: Identifiable {
-            case lists, pausedSites
+            case lists
+            case pausedSites
 
             var id: Self { self }
         }
@@ -45,22 +45,19 @@ struct OrbitAdBlockerSettingsPane: View {
         @State private var sheet: Sheet?
     #endif
 
+    private var activeSpace: SpaceModel? { browser.spaceModel(browser.selectedSpaceID) ?? browser.spaceModels.first }
+    private var hasExceptionInput: Bool { !newExceptionDomain.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty }
     private var pausedSites: [SiteContentBlocking] { Self.pausedSites(of: browser, access: spaceAccess) }
 
     private var blockingSites: [SiteContentBlocking] {
         var seen = Set<SiteOrigin>()
-        return
-            pausedSites
-            .filter { seen.insert($0.origin).inserted }
-            .sorted {
-                $0.origin.displayName.localizedCaseInsensitiveCompare($1.origin.displayName) == .orderedAscending
-            }
+        return pausedSites.filter { seen.insert($0.origin).inserted }.sorted {
+            $0.origin.displayName.localizedCaseInsensitiveCompare($1.origin.displayName) == .orderedAscending
+        }
     }
 
     private var isOn: Binding<Bool> {
-        Binding(
-            get: { core.state.filterLists.isOn },
-            set: { _ = try? core.send(SetContentBlocking(isOn: $0)) })
+        Binding(get: { core.state.filterLists.isOn }, set: { _ = try? core.send(SetContentBlocking(isOn: $0)) })
     }
 
     private var schedule: Binding<FilterUpdateSchedule> {
@@ -69,12 +66,10 @@ struct OrbitAdBlockerSettingsPane: View {
             set: { _ = try? core.send(SetFilterSchedule(schedule: $0)) })
     }
 
-    /// The lists that are on, the catalog's and the person's own.
     private func active(_ lists: FilterLists) -> [OrbitFilterListEntry] {
         (lists.lists.map(OrbitFilterListEntry.init) + lists.customLists.map(OrbitFilterListEntry.init)).filter(\.isOn)
     }
 
-    /// When the lists last updated, or what keeps some of them from it.
     private func status(_ lists: [OrbitFilterListEntry]) -> (text: String, isFailure: Bool) {
         let failing = lists.count { $0.health.isFailure }
         if update == .offline { return (String(localized: "You’re not connected to the internet."), true) }
@@ -108,7 +103,7 @@ struct OrbitAdBlockerSettingsPane: View {
                 pages.fixedSize().padding(.top, 16)
                 switch page {
                 case .simple: simple(lists, active: active)
-                case .advanced: advanced(lists, active: active)
+                case .advanced: advanced(active: active)
                 }
             }
             .sheet(item: $sheet) { sheet in
@@ -121,12 +116,9 @@ struct OrbitAdBlockerSettingsPane: View {
 
         private func simple(_ lists: FilterLists, active: [OrbitFilterListEntry]) -> some View {
             OrbitSettingsForm {
-                OrbitSettingsRow("Ad Blocker") {
-                    Toggle("Enable Ad Blocker", isOn: isOn)
-                }
+                OrbitSettingsRow("Ad Blocker") { Toggle("Enable Ad Blocker", isOn: isOn) }
                 OrbitSettingsRow("Block") { switches(for: lists.kinds.filter { $0.kind.group != .annoyances }) }
-                    .disabled(!lists.isOn)
-                    .orbitSettingsGroup()
+                    .disabled(!lists.isOn).orbitSettingsGroup()
                 OrbitSettingsRow("Hide") {
                     let kinds = lists.kinds.filter { $0.kind.group == .annoyances }
                     let half = (kinds.count + 1) / 2
@@ -135,11 +127,8 @@ struct OrbitAdBlockerSettingsPane: View {
                         switches(for: Array(kinds.dropFirst(half)))
                     }
                 }
-                .disabled(!lists.isOn)
-                .orbitSettingsGroup()
-                if lists.isCustomized {
-                    Button("Restore Defaults", action: restoreDefaults)
-                }
+                .disabled(!lists.isOn).orbitSettingsGroup()
+                if lists.isCustomized { Button("Restore Defaults", action: restoreDefaults) }
                 OrbitSettingsRow("Filters") {
                     HStack {
                         Button("Update Now") { Task { await updateNow() } }.disabled(update == .running || !lists.isOn)
@@ -152,7 +141,7 @@ struct OrbitAdBlockerSettingsPane: View {
             }
         }
 
-        private func advanced(_ lists: FilterLists, active: [OrbitFilterListEntry]) -> some View {
+        private func advanced(active: [OrbitFilterListEntry]) -> some View {
             OrbitSettingsForm {
                 OrbitSettingsRow("Filter lists") {
                     HStack {
@@ -161,10 +150,8 @@ struct OrbitAdBlockerSettingsPane: View {
                     }
                 }
                 OrbitSettingsPopUp("Update lists", selection: schedule) { schedules }
-                OrbitSettingsRow("Paused sites") {
-                    Button("Manage Paused Sites…") { sheet = .pausedSites }
-                }
-                .orbitSettingsGroup()
+                OrbitSettingsRow("Paused sites") { Button("Manage Paused Sites…") { sheet = .pausedSites } }
+                    .orbitSettingsGroup()
                 OrbitSettingsRow("Backup") {
                     HStack {
                         Button("Export…", action: exportBackup)
@@ -191,11 +178,8 @@ struct OrbitAdBlockerSettingsPane: View {
             OrbitSettingsSheet {
                 HStack {
                     TextField("Website", text: $newExceptionDomain, prompt: Text(verbatim: "example.com"))
-                        .labelsHidden()
-                        .autocorrectionDisabled()
-                        .onSubmit(addException)
-                    Button("Pause Blocking", action: addException)
-                        .disabled(newExceptionDomain.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+                        .labelsHidden().autocorrectionDisabled().onSubmit(addException)
+                    Button("Pause Blocking", action: addException).disabled(!hasExceptionInput)
                 }
                 OrbitSettingsCaption(failure: exceptionError)
                 List(blockingSites, id: \.origin) { site in
@@ -227,14 +211,10 @@ struct OrbitAdBlockerSettingsPane: View {
                 .disabled(!lists.isOn)
             Section("Hide") { switches(for: lists.kinds.filter { $0.kind.group == .annoyances }) }
                 .disabled(!lists.isOn)
-            if lists.isCustomized {
-                Section { Button("Restore Defaults", action: restoreDefaults) }
-            }
+            if lists.isCustomized { Section { Button("Restore Defaults", action: restoreDefaults) } }
             let status = status(active)
             Section {
-                Button {
-                    Task { await updateNow() }
-                } label: {
+                Button(action: { Task { await updateNow() } }) {
                     HStack {
                         Text("Update Now")
                         Spacer()
@@ -243,25 +223,21 @@ struct OrbitAdBlockerSettingsPane: View {
                 }
                 .disabled(update == .running || !lists.isOn)
             } footer: {
-                Text(verbatim: status.text).foregroundStyle(
-                    status.isFailure ? AnyShapeStyle(.red) : AnyShapeStyle(.secondary))
+                let style = status.isFailure ? AnyShapeStyle(.red) : AnyShapeStyle(.secondary)
+                Text(verbatim: status.text).foregroundStyle(style)
             }
         }
 
         @ViewBuilder
         private func advanced(active: [OrbitFilterListEntry]) -> some View {
             Section {
-                NavigationLink {
-                    OrbitFilterListsView(core: core)
-                } label: {
+                NavigationLink(destination: OrbitFilterListsView(core: core)) {
                     LabeledContent("Filter Lists") { Text("\(active.count) On") }
                 }
                 Picker("Update Lists", selection: schedule) { schedules }
             }
             Section {
-                NavigationLink {
-                    pausedSitesPage
-                } label: {
+                NavigationLink(destination: pausedSitesPage) {
                     LabeledContent("Paused Sites") { Text(blockingSites.count, format: .number) }
                 }
             }
@@ -287,12 +263,9 @@ struct OrbitAdBlockerSettingsPane: View {
                 Section {
                     HStack(spacing: 8) {
                         TextField("example.com", text: $newExceptionDomain)
-                            .autocorrectionDisabled()
-                            .textInputAutocapitalization(.never)
-                            .keyboardType(.URL)
-                            .onSubmit(addException)
-                        Button("Pause", action: addException)
-                            .disabled(newExceptionDomain.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+                            .autocorrectionDisabled().textInputAutocapitalization(.never)
+                            .keyboardType(.URL).onSubmit(addException)
+                        Button("Pause", action: addException).disabled(!hasExceptionInput)
                     }
                 } footer: {
                     if let exceptionError { Text(exceptionError).foregroundStyle(.red) }
@@ -302,8 +275,7 @@ struct OrbitAdBlockerSettingsPane: View {
                         .onDelete { $0.map { blockingSites[$0] }.forEach(resumeBlocking) }
                 }
             }
-            .navigationTitle("Paused Sites")
-            .navigationBarTitleDisplayMode(.inline)
+            .navigationTitle("Paused Sites").navigationBarTitleDisplayMode(.inline)
             .toolbar { if !blockingSites.isEmpty { EditButton() } }
         }
     #endif
@@ -312,8 +284,7 @@ struct OrbitAdBlockerSettingsPane: View {
         Picker("Ad Blocker Settings", selection: $page) {
             ForEach(Page.allCases, id: \.self) { Text($0.title).tag($0) }
         }
-        .pickerStyle(.segmented)
-        .labelsHidden()
+        .pickerStyle(.segmented).labelsHidden()
     }
 
     private var schedules: some View {
@@ -321,18 +292,13 @@ struct OrbitAdBlockerSettingsPane: View {
     }
 
     private func binding(for state: FilterKindState) -> Binding<Bool> {
-        Binding(
-            get: { state.isOn },
-            set: { _ = try? core.send(SetFilterKind(kind: state.kind, isOn: $0)) })
+        Binding(get: { state.isOn }, set: { _ = try? core.send(SetFilterKind(kind: state.kind, isOn: $0)) })
     }
 
     // MARK: - Actions - Paused Sites
 
-    /// Every site paused in a Space that isn't locked. A locked one keeps to
-    /// itself which sites it has been to.
-    static func pausedSites(
-        of browser: BrowserStore, access: BrowserSpaceAccessController
-    ) -> [SiteContentBlocking] {
+    /// Excludes paused sites in locked Spaces so locked history is not exposed.
+    static func pausedSites(of browser: BrowserStore, access: BrowserSpaceAccessController) -> [SiteContentBlocking] {
         browser.core.state.blockingSites.filter { site in
             browser.spaceModel(site.spaceID).map { !access.isLocked($0) } ?? false
         }
@@ -341,9 +307,7 @@ struct OrbitAdBlockerSettingsPane: View {
     // MARK: - Actions - Exceptions and Updates
 
     private func addException() {
-        guard
-            let space = browser.spaceModel(browser.selectedSpaceID) ?? browser.spaceModels.first
-        else {
+        guard let space = activeSpace else {
             exceptionError = String(localized: "No active Space available.")
             return
         }
@@ -352,18 +316,14 @@ struct OrbitAdBlockerSettingsPane: View {
             return
         }
         guard let origin = SiteOrigin(domainInput: newExceptionDomain) else {
-            if !newExceptionDomain.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
-                exceptionError = String(localized: "Enter a valid domain such as example.com.")
-            }
+            if hasExceptionInput { exceptionError = String(localized: "Enter a valid domain such as example.com.") }
             return
         }
         do {
             try core.send(SetSiteContentBlocking(spaceID: space.id, origin: origin, blocks: false))
             newExceptionDomain = ""
             exceptionError = nil
-        } catch {
-            exceptionError = error.localizedDescription
-        }
+        } catch { exceptionError = error.localizedDescription }
     }
 
     private func resumeBlocking(_ site: SiteContentBlocking) {
@@ -397,7 +357,7 @@ struct OrbitAdBlockerSettingsPane: View {
     private func importBackup(from file: URL) throws {
         let isScoped = file.startAccessingSecurityScopedResource()
         defer { if isScoped { file.stopAccessingSecurityScopedResource() } }
-        guard let space = browser.spaceModel(browser.selectedSpaceID) ?? browser.spaceModels.first else { return }
+        guard let space = activeSpace else { return }
         let text = String(decoding: try Data(contentsOf: file), as: UTF8.self)
         _ = try core.send(ImportFilterBackup(spaceID: space.id, text: text))
     }

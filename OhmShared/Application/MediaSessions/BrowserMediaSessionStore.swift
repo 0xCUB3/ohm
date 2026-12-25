@@ -3,10 +3,7 @@ import Observation
 
 @MainActor
 protocol BrowserMediaSessionCommandEndpoint: AnyObject {
-    func setMediaSessionMuted(
-        _ muted: Bool,
-        documentIdentifier: String
-    )
+    func setMediaSessionMuted(_ muted: Bool, documentIdentifier: String)
 }
 
 struct BrowserMediaSessionPageEvent: Equatable, Sendable {
@@ -29,8 +26,7 @@ enum BrowserMediaSessionPageEventDecoder {
     static let maximumTextLength = 512
     static let maximumDocumentIdentifierLength = BrowserContentMessage.maximumIdentityBytes
     static let maximumLocationLength = 4_096
-    /// Preserve standards-provided artwork bytes whenever they fit the bounded
-    /// native payload. Only a larger page resource is rasterized by the bridge.
+    /// Keep original artwork bytes within the bounded native payload; larger assets are rasterized in JS.
     static let maximumArtworkInputBytes = 8 * 1_024 * 1_024
     static let maximumArtworkBytes = 4 * 1_024 * 1_024
     static let maximumArtworkDataURLCharacters = 5_600_128
@@ -38,67 +34,40 @@ enum BrowserMediaSessionPageEventDecoder {
     static let maximumOversizeArtworkPixelSize = 2_048
 
     static func decode(_ body: Any) -> BrowserMediaSessionPageEvent? {
-        guard let body = body as? [String: Any],
-            (body["version"] as? Int) == 1,
+        guard let body = body as? [String: Any], (body["version"] as? Int) == 1,
             let documentIdentifier = boundedString(
-                body["documentIdentifier"],
-                maximum: maximumDocumentIdentifierLength
-            ),
+                body["documentIdentifier"], maximum: maximumDocumentIdentifierLength),
             let sequenceNumber = body["sequence"] as? NSNumber,
-            let location = boundedString(
-                body["location"],
-                maximum: maximumLocationLength
-            )
+            let location = boundedString(body["location"], maximum: maximumLocationLength)
         else { return nil }
-
-        let actions = Set(
-            (body["actions"] as? [String] ?? []).compactMap(
-                MediaSessionAction.init(pageName:)
-            )
-        )
-        let playbackState =
-            MediaPlaybackState(pageName: body["playbackState"] as? String ?? "") ?? MediaPlaybackState.none
+        let actions = Set((body["actions"] as? [String] ?? []).compactMap(MediaSessionAction.init(pageName:)))
+        let playbackState = MediaPlaybackState(pageName: body["playbackState"] as? String ?? "") ?? .none
         return BrowserMediaSessionPageEvent(
-            documentIdentifier: documentIdentifier,
-            sequence: sequenceNumber.uint64Value,
-            location: location,
-            isInvalidated: body["invalidated"] as? Bool == true,
-            hasActiveSession: body["active"] as? Bool == true,
+            documentIdentifier: documentIdentifier, sequence: sequenceNumber.uint64Value, location: location,
+            isInvalidated: body["invalidated"] as? Bool == true, hasActiveSession: body["active"] as? Bool == true,
             title: boundedString(body["title"], maximum: maximumTextLength),
             artist: boundedString(body["artist"], maximum: maximumTextLength),
             album: boundedString(body["album"], maximum: maximumTextLength),
-            artworkData: artworkData(
-                fromDataURL: body["artworkDataURL"] as? String
-            ),
-            playbackState: playbackState,
-            isAudible: body["audible"] as? Bool == true,
-            isMuted: body["muted"] as? Bool == true,
-            availableActions: actions
-        )
+            artworkData: artworkData(fromDataURL: body["artworkDataURL"] as? String),
+            playbackState: playbackState, isAudible: body["audible"] as? Bool == true,
+            isMuted: body["muted"] as? Bool == true, availableActions: actions)
     }
 
     static func artworkData(fromDataURL dataURL: String?) -> Data? {
-        guard let dataURL,
-            dataURL.count <= maximumArtworkDataURLCharacters,
-            dataURL.hasPrefix("data:image/png;base64,")
-                || dataURL.hasPrefix("data:image/jpeg;base64,")
-                || dataURL.hasPrefix("data:image/webp;base64,")
-        else { return nil }
-        guard let comma = dataURL.firstIndex(of: ",") else { return nil }
-        let encoded = String(dataURL[dataURL.index(after: comma)...])
-        guard let data = Data(base64Encoded: encoded),
+        guard let dataURL, dataURL.count <= maximumArtworkDataURLCharacters,
+            dataURL.hasPrefix("data:image/png;base64,") || dataURL.hasPrefix("data:image/jpeg;base64,")
+                || dataURL.hasPrefix("data:image/webp;base64,"),
+            let comma = dataURL.firstIndex(of: ","),
+            let data = Data(base64Encoded: String(dataURL[dataURL.index(after: comma)...])),
             data.count <= maximumArtworkBytes
         else { return nil }
         return data
     }
 
-    private static func boundedString(
-        _ value: Any?,
-        maximum: Int
-    ) -> String? {
-        guard let value = value as? String else { return nil }
-        let trimmed = value.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !trimmed.isEmpty, trimmed.count <= maximum else { return nil }
+    fileprivate static func boundedString(_ value: Any?, maximum: Int) -> String? {
+        guard let trimmed = (value as? String)?.trimmingCharacters(in: .whitespacesAndNewlines),
+            !trimmed.isEmpty, trimmed.count <= maximum
+        else { return nil }
         return trimmed
     }
 }
@@ -106,10 +75,7 @@ enum BrowserMediaSessionPageEventDecoder {
 struct BrowserMediaSessionID: Hashable, Identifiable, Sendable {
     let tabID: UUID
     let documentIdentifier: String
-
-    var id: String {
-        "\(tabID.uuidString.lowercased()):\(documentIdentifier)"
-    }
+    var id: String { "\(tabID.uuidString.lowercased()):\(documentIdentifier)" }
 }
 
 struct BrowserMediaSessionSnapshot: Equatable, Identifiable, Sendable {
@@ -132,10 +98,7 @@ struct BrowserMediaSessionSnapshot: Equatable, Identifiable, Sendable {
 final class BrowserMediaSessionStore {
     private final class WeakEndpoint {
         weak var value: (any BrowserMediaSessionCommandEndpoint)?
-
-        init(_ value: any BrowserMediaSessionCommandEndpoint) {
-            self.value = value
-        }
+        init(_ value: any BrowserMediaSessionCommandEndpoint) { self.value = value }
     }
 
     /// Published sessions in the core's display order.
@@ -152,51 +115,33 @@ final class BrowserMediaSessionStore {
     @ObservationIgnored private var dismissedIDs: Set<BrowserMediaSessionID> = []
     /// Per-tab observation slots so media updates on one tab only redraw that tab's row.
     @ObservationIgnored private var ownerSlots: [BrowserTabRuntimeAssignment: ObservedSlot] = [:]
-    /// Last published owner assignments for diffing slot announcements.
     @ObservationIgnored private var publishedOwners: Set<BrowserTabRuntimeAssignment> = []
-    /// Whether a tab plays without sound until the person hears it, as one an agent opened does.
+    /// Whether a tab plays muted until the person hears it, such as one an agent opened.
     @ObservationIgnored var silences: ((UUID) -> Bool)?
-    /// The tabs the person opened or kept, which play with sound from then on.
     @ObservationIgnored private var heardTabIDs: Set<UUID> = []
 
-    /// Applies one page report. Which reports count, what they do to the
-    /// session, the ordinal it is shown by, the remembered-identity window and
-    /// when a hidden card returns are the core's `media.session_event` rule;
-    /// the store keeps endpoints, owners, metadata and artwork. A report the
-    /// core does not accept, or cannot answer for, changes nothing.
+    /// Applies one page report under the core's `media.session_event` rule; rejected reports change nothing.
     func receive(
-        _ event: BrowserMediaSessionPageEvent,
-        owner: BrowserTabRuntimeAssignment,
-        fallbackTitle: String?,
-        endpoint: any BrowserMediaSessionCommandEndpoint
+        _ event: BrowserMediaSessionPageEvent, owner: BrowserTabRuntimeAssignment,
+        fallbackTitle: String?, endpoint: any BrowserMediaSessionCommandEndpoint
     ) {
-        let id = BrowserMediaSessionID(
-            tabID: owner.tabID,
-            documentIdentifier: event.documentIdentifier
-        )
+        let id = BrowserMediaSessionID(tabID: owner.tabID, documentIdentifier: event.documentIdentifier)
         guard let decision = decision(for: event, id: id) else { return }
         recordSequence(event.sequence, for: id, evictingOldest: decision.evictOldest)
         endpointsByID[id] = WeakEndpoint(endpoint)
         ownersByID[id] = owner
-        decision.disposition.settle(
-            BrowserMediaSessionReport(
-                id: id, event: event, owner: owner, fallbackTitle: fallbackTitle, decision: decision),
-            on: self
-        )
+        let report = BrowserMediaSessionReport(
+            id: id, event: event, owner: owner, fallbackTitle: fallbackTitle, decision: decision)
+        decision.disposition.settle(report, on: self)
     }
 
-    /// The core's decision for one report against what the store remembers
-    /// of its session. Nil when the report is stale, from a retired document,
-    /// or the core cannot answer; the store then keeps its state exactly as it
-    /// is. Only ordering, lifecycle and control facts cross.
     private func decision(
         for event: BrowserMediaSessionPageEvent, id: BrowserMediaSessionID
     ) -> MediaSessionEventDecision? {
         let question = MediaSessionReport(
             event: MediaSessionEvent(
                 sequence: event.sequence, isInvalidated: event.isInvalidated, hasActiveSession: event.hasActiveSession,
-                playback: event.playbackState, isMuted: event.isMuted,
-                actions: Array(event.availableActions)),
+                playback: event.playbackState, isMuted: event.isMuted, actions: Array(event.availableActions)),
             identity: MediaSessionIdentity(
                 isRetired: retiredIDs.contains(id), lastSequence: lastSequenceByID[id], ordinal: ordinalByID[id],
                 isDismissed: dismissedIDs.contains(id), previousPlayback: snapshotsByID[id]?.playbackState),
@@ -207,30 +152,17 @@ final class BrowserMediaSessionStore {
         return decision
     }
 
-    func invalidate(
-        owner: BrowserTabRuntimeAssignment,
-        endpoint: any BrowserMediaSessionCommandEndpoint
-    ) {
-        let endpointID = ObjectIdentifier(endpoint)
-        let matching = ownersByID.keys.filter { id in
-            guard ownersByID[id] == owner,
-                let existing = endpointsByID[id]?.value
-            else { return false }
-            return ObjectIdentifier(existing) == endpointID
-        }
-        guard !matching.isEmpty else { return }
-        for id in matching { retire(id) }
-        publishIfChanged()
+    func invalidate(owner: BrowserTabRuntimeAssignment, endpoint: any BrowserMediaSessionCommandEndpoint) {
+        invalidate(endpoint: endpoint, owner: owner)
     }
 
-    func invalidate(endpoint: any BrowserMediaSessionCommandEndpoint) {
+    func invalidate(endpoint: any BrowserMediaSessionCommandEndpoint) { invalidate(endpoint: endpoint, owner: nil) }
+
+    private func invalidate(endpoint: any BrowserMediaSessionCommandEndpoint, owner: BrowserTabRuntimeAssignment?) {
         let endpointID = ObjectIdentifier(endpoint)
-        let matching: [BrowserMediaSessionID] = endpointsByID.compactMap {
-            id,
-            weakEndpoint -> BrowserMediaSessionID? in
-            guard let existing = weakEndpoint.value,
-                ObjectIdentifier(existing) == endpointID
-            else { return nil }
+        let matching = endpointsByID.compactMap { id, weakEndpoint -> BrowserMediaSessionID? in
+            if let owner, ownersByID[id] != owner { return nil }
+            guard let existing = weakEndpoint.value, ObjectIdentifier(existing) == endpointID else { return nil }
             return id
         }
         guard !matching.isEmpty else { return }
@@ -238,15 +170,12 @@ final class BrowserMediaSessionStore {
         publishIfChanged()
     }
 
-    /// Whether the tab's page currently has a published media session, without
-    /// registering observation.
+    /// Whether the tab's page has a published media session, without registering observation.
     func hasSession(for owner: BrowserTabRuntimeAssignment) -> Bool {
         snapshotsByID.values.contains { $0.owner == owner }
     }
 
-    /// The session the tab's page publishes, or nil while it publishes none.
-    /// The core keeps one session per tab, and hiding its card does not hide
-    /// it. Reading it observes only that tab's slot.
+    /// The tab's published session, observing only that tab's slot.
     func session(of owner: BrowserTabRuntimeAssignment) -> BrowserMediaSessionSnapshot? {
         slot(for: owner).read()
         return snapshotsByID.values.first { $0.owner == owner }
@@ -259,45 +188,27 @@ final class BrowserMediaSessionStore {
         return created
     }
 
-    /// Mutes or unmutes the tab's session, where Ohm has observed its
-    /// playback.
     func setMuted(_ muted: Bool, of owner: BrowserTabRuntimeAssignment) {
-        guard let session = session(of: owner) else { return }
-        setMuted(muted, session)
+        if let session = session(of: owner) { setMuted(muted, session) }
     }
 
-    /// Asks the page to mute or unmute the session, where Ohm has observed
-    /// its playback.
+    /// Muting targets page media elements directly, so it applies to any session with observed playback.
     private func setMuted(_ muted: Bool, _ snapshot: BrowserMediaSessionSnapshot) {
-        guard Self.exposesMuteControl(snapshot),
-            let endpoint = endpointsByID[snapshot.id]?.value
-        else { return }
+        guard snapshot.playbackState != .none, let endpoint = endpointsByID[snapshot.id]?.value else { return }
         endpoint.setMediaSessionMuted(muted, documentIdentifier: snapshot.id.documentIdentifier)
     }
 
-    /// Muting addresses page media elements directly, so the control belongs to
-    /// any session whose playback Ohm has actually observed — not to the set of
-    /// Media Session action handlers the page happens to register.
-    private static func exposesMuteControl(
-        _ snapshot: BrowserMediaSessionSnapshot
-    ) -> Bool {
-        snapshot.playbackState != .none
-    }
-
     private func retire(_ id: BrowserMediaSessionID) {
-        snapshotsByID[id] = nil
-        endpointsByID[id] = nil
-        ownersByID[id] = nil
-        ordinalByID[id] = nil
-        dismissedIDs.remove(id)
+        clearTracking(id)
         retiredIDs.insert(id)
     }
 
-    private func recordSequence(
-        _ sequence: UInt64,
-        for id: BrowserMediaSessionID,
-        evictingOldest requested: Int
-    ) {
+    private func clearTracking(_ id: BrowserMediaSessionID) {
+        (snapshotsByID[id], endpointsByID[id], ownersByID[id], ordinalByID[id]) = (nil, nil, nil, nil)
+        dismissedIDs.remove(id)
+    }
+
+    private func recordSequence(_ sequence: UInt64, for id: BrowserMediaSessionID, evictingOldest requested: Int) {
         if lastSequenceByID[id] == nil { sequenceOrder.append(id) }
         lastSequenceByID[id] = sequence
         let overflow = min(requested, max(sequenceOrder.count - 1, 0))
@@ -305,23 +216,12 @@ final class BrowserMediaSessionStore {
         for expiredID in sequenceOrder.prefix(overflow) {
             lastSequenceByID[expiredID] = nil
             retiredIDs.remove(expiredID)
-            if snapshotsByID[expiredID] == nil {
-                endpointsByID[expiredID] = nil
-                ownersByID[expiredID] = nil
-                ordinalByID[expiredID] = nil
-                dismissedIDs.remove(expiredID)
-            }
+            if snapshotsByID[expiredID] == nil { clearTracking(expiredID) }
         }
         sequenceOrder.removeFirst(overflow)
     }
 
-    /// `sessions` stays the truth of what Ohm observes; the widget stream is
-    /// what a dismissal withholds. They are therefore published against separate
-    /// guards, so hiding a card still reaches subscribers.
-    ///
-    /// The order is the core's `media.arbitrate` rule. Without an answer the
-    /// published order stands: surviving sessions keep their places and new
-    /// ones follow in the order they arrived.
+    /// Publishes sessions in the core's `media.arbitrate` order, falling back to existing order plus arrivals.
     private func publishIfChanged() {
         let current = Array(snapshotsByID.values)
         let next =
@@ -339,9 +239,7 @@ final class BrowserMediaSessionStore {
             let allOwners = publishedOwners.union(newByOwner.keys)
             sessions = next
             publishedOwners = Set(newByOwner.keys)
-            for owner in allOwners where oldByOwner[owner] != newByOwner[owner] {
-                ownerSlots[owner]?.announce()
-            }
+            for owner in allOwners where oldByOwner[owner] != newByOwner[owner] { ownerSlots[owner]?.announce() }
         }
         for session in next where session.playbackState != .none && !session.isMuted {
             let tabID = session.owner.tabID
@@ -354,18 +252,6 @@ final class BrowserMediaSessionStore {
         guard silences?(tabID) == true, heardTabIDs.insert(tabID).inserted else { return }
         for session in sessions where session.owner.tabID == tabID { setMuted(false, session) }
     }
-
-    private static func boundedFallbackTitle(_ title: String?) -> String? {
-        guard let title else { return nil }
-        let trimmed = title.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !trimmed.isEmpty,
-            trimmed.count <= BrowserMediaSessionPageEventDecoder.maximumTextLength
-        else { return nil }
-        return trimmed
-    }
-}
-
-extension BrowserMediaSessionStore {
 }
 
 extension BrowserMediaSessionStore: BrowserMediaSessionDispositionPerformer {
@@ -384,32 +270,21 @@ extension BrowserMediaSessionStore: BrowserMediaSessionDispositionPerformer {
         let event = report.event
         let decision = report.decision
         if decision.supersedesTabSiblings {
-            let superseded = ownersByID.keys.filter {
-                $0.tabID == report.owner.tabID && $0 != id
+            for supersededID in ownersByID.keys where supersededID.tabID == report.owner.tabID && supersededID != id {
+                retire(supersededID)
             }
-            for supersededID in superseded { retire(supersededID) }
         }
-
         guard let ordinal = decision.ordinal else { return }
         ordinalByID[id] = ordinal
         nextOrdinal = decision.nextOrdinal
-        if decision.clearsDismissal {
-            dismissedIDs.remove(id)
-        }
+        if decision.clearsDismissal { dismissedIDs.remove(id) }
+        let ownerTitle = BrowserMediaSessionPageEventDecoder.boundedString(
+            report.fallbackTitle, maximum: BrowserMediaSessionPageEventDecoder.maximumTextLength)
         snapshotsByID[id] = BrowserMediaSessionSnapshot(
-            id: id,
-            owner: report.owner,
-            ownerTitle: Self.boundedFallbackTitle(report.fallbackTitle),
-            title: event.title,
-            artist: event.artist,
-            album: event.album,
-            artworkData: event.artworkData,
-            playbackState: event.playbackState,
-            isAudible: event.isAudible,
-            isMuted: event.isMuted,
-            availableActions: event.availableActions,
-            orderingOrdinal: ordinal
-        )
+            id: id, owner: report.owner, ownerTitle: ownerTitle,
+            title: event.title, artist: event.artist, album: event.album, artworkData: event.artworkData,
+            playbackState: event.playbackState, isAudible: event.isAudible, isMuted: event.isMuted,
+            availableActions: event.availableActions, orderingOrdinal: ordinal)
         publishIfChanged()
     }
 }
