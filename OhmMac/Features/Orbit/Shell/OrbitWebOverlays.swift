@@ -75,6 +75,7 @@ private struct OrbitFloatingFindPill: View {
     }
 
     var body: some View {
+        let shape = RoundedRectangle(cornerRadius: 10, style: .continuous)
         HStack(spacing: 6) {
             Image(systemName: "magnifyingglass")
                 .font(.system(size: 11.5, weight: .medium))
@@ -136,7 +137,10 @@ private struct OrbitFloatingFindPill: View {
         .padding(.leading, 10)
         .padding(.trailing, 6)
         .frame(height: 32)
-        .orbitFloatingSurface(in: RoundedRectangle(cornerRadius: 10, style: .continuous), prominence: .pill)
+        // Glass alone lets a page's header show through the field.
+        .background(.thickMaterial, in: shape)
+        .orbitFloatingSurface(in: shape, prominence: .pill)
+        .orbitHairlineRim(in: shape)
         .onKeyPress(.escape) {
             page.dismissFind()
             return .handled

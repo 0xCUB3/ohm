@@ -31,6 +31,16 @@ final class BrowserMacWindows {
         }
     }
 
+    /// Gives a window the scheme the application draws in. SwiftUI keeps the last scheme it was given when the choice
+    /// goes back to the system's and gives it none.
+    private struct ShownColorScheme: ViewModifier {
+        var isPrivate = false
+
+        func body(content: Content) -> some View {
+            content.preferredColorScheme(isPrivate ? .dark : BrowserDeviceAppearanceStore.shared.shownColorScheme)
+        }
+    }
+
     // MARK: - Variables
 
     private static let reopenedPagesSettle: Duration = .seconds(60)
@@ -212,7 +222,8 @@ final class BrowserMacWindows {
         show(
             .browsing(request), id: request.id, closeGate: model.closeGate,
             cascadingFrom: NSApp.keyWindow.flatMap { browserWindowID(of: $0) == nil ? nil : $0 },
-            activation: activation, content: { _ in application.browserWindowContent(model) },
+            activation: activation,
+            content: { _ in application.browserWindowContent(model).modifier(ShownColorScheme()) },
             closed: { [weak self] controller in
                 self?.forget(controller)
                 self?.application.windowCoordinator.closeWindow(controller.windowID)
@@ -307,7 +318,10 @@ final class BrowserMacWindows {
                 if page.isPrivateBrowsing { window.appearance = NSAppearance(named: .darkAqua) }
             },
             activation: .key,
-            content: { BrowserQuickWindowView(page: page, fallbackURL: request.url, window: $0) },
+            content: {
+                BrowserQuickWindowView(page: page, fallbackURL: request.url, window: $0)
+                    .modifier(ShownColorScheme(isPrivate: page.isPrivateBrowsing))
+            },
             closed: { [weak self] in self?.quickWindowClosed($0) })
         entry.controller = controller(.quickWindow, id: shellWindowID)
         sourcePages.browser.core.followClosedTransientPages(entry) { [weak self, weak entry] closed in

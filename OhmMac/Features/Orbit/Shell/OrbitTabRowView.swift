@@ -134,6 +134,9 @@ private struct OrbitTabCellContent: View, Equatable {
             && lhs.knownTitleWidth == rhs.knownTitleWidth
     }
 
+    /// The least room a title in the strip reads in. A tab with less shows its icon alone.
+    private static let minimumTitleWidth: CGFloat = 28
+
     let tabID: UUID
     let tab: TabStateModel
     let favicons: FaviconAssets
@@ -152,16 +155,19 @@ private struct OrbitTabCellContent: View, Equatable {
 
     var body: some View {
         let iconSize = centered ? 16 : OrbitSidebarMetrics.iconSize
+        let showsTitle = !centered || knownTitleWidth.map { $0 >= Self.minimumTitleWidth } ?? true
         HStack(spacing: centered ? 6 : OrbitSidebarMetrics.iconSpacing) {
             if nativeView == .ask {
                 Image(systemName: "sparkles").frame(width: iconSize)
             } else {
                 OrbitTabFaviconView(tab: tab, favicons: favicons, size: iconSize, cornerRadius: 4, isLoading: isLoading)
             }
-            OrbitFadingTitle(
-                text: title, fadesForCloseButton: !centered && isHovered && !hasAudio, knownWidth: knownTitleWidth
-            )
-            .foregroundStyle(.primary)
+            if showsTitle {
+                OrbitFadingTitle(
+                    text: title, fadesForCloseButton: !centered && isHovered && !hasAudio, knownWidth: knownTitleWidth
+                )
+                .foregroundStyle(.primary)
+            }
         }
         // The icon and title keep together as the tab changes width, which each would follow on its own.
         .geometryGroup()

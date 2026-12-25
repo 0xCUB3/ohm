@@ -56,11 +56,6 @@ struct BrowserStartPage<Favorites: View>: View {
         return space.archive.entries.filter(Self.canReopen).sorted { $0.archivedAt > $1.archivedAt }
     }
 
-    /// Whether the Space has nothing yet to show here, rather than sections the person turned off.
-    private var isNew: Bool {
-        !access.isLocked(space) && space.shownPins.isEmpty && !space.archive.entries.contains(where: Self.canReopen)
-    }
-
     private var chats: [BrowserAskThread] {
         guard OhmAIFeatures.shared.isEnabled, showsChats, !access.isLocked(space), let ask = ohm?.intelligence?.ask
         else {
@@ -77,10 +72,13 @@ struct BrowserStartPage<Favorites: View>: View {
             let tabs = closed
             let threads = chats
             let devices = devices
+            let hasFavorites = showsFavorites && !space.shownPins.isEmpty
+            let hasDevices = sync != nil && !devices.isEmpty
+            let isEmpty = !hasFavorites && !hasDevices && tabs.isEmpty && threads.isEmpty
             ScrollView {
                 VStack(alignment: .leading, spacing: 32) {
-                    if isNew, devices.isEmpty, threads.isEmpty { welcome.frame(maxWidth: .infinity) }
-                    if showsFavorites && !space.shownPins.isEmpty { favorites().frame(maxWidth: .infinity) }
+                    if isEmpty, !access.isLocked(space) { welcome.frame(maxWidth: .infinity) }
+                    if hasFavorites { favorites().frame(maxWidth: .infinity) }
                     if let sync {
                         ForEach(devices, id: \.device.id) { deviceTabs($0, sync: sync, columns: columns) }
                     }
@@ -157,7 +155,7 @@ struct BrowserStartPage<Favorites: View>: View {
         }
     }
 
-    /// What to do first in a Space without pins or closed tabs.
+    /// What to do first while no section has anything to show.
     private var welcome: some View {
         ContentUnavailableView {
             Label("Welcome to Ohm", systemImage: "globe")

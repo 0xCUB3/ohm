@@ -1503,12 +1503,46 @@ private struct OrbitSeparateStripHost: View {
     }
 }
 
+/// Draws the titlebar for the page's color, and reads that color again once a page redraws for another appearance.
 private struct OrbitToolbarAccentTitlebar: View {
+    // MARK: - Types
+
+    private struct ShownPage: Equatable {
+        let id: UUID?
+        let scheme: ColorScheme
+    }
+
+    // MARK: - Variables
+
     let model: BrowserRootModel
     let enabled: Bool
+    @Environment(\.colorScheme) private var colorScheme
+
+    // MARK: - Body
 
     var body: some View {
         TitlebarAppearance(scheme: OrbitToolbarAccentBackground.accent(in: model, enabled: enabled)?.toolbarScheme)
+            .onChange(of: colorScheme) { forgetTopColors() }
+            .task(id: ShownPage(id: model.pages.activePage?.corePage.id, scheme: colorScheme)) { readTopColor() }
+    }
+
+    // MARK: - Actions
+
+    /// Lets the titlebar follow the window until each page's color is read in the new appearance.
+    private func forgetTopColors() {
+        for page in model.pages.livePages where page.hasSampledTop {
+            // The site's remembered color is the old appearance's too, so it goes from the page again.
+            page.topColor.committed()
+            page.sampledTopColor = nil
+            page.hasSampledTop = false
+        }
+    }
+
+    /// A page behind another can't be read until it is shown. One with a theme color needs no reading.
+    private func readTopColor() {
+        guard let page = model.pages.activePage, page.hasPaintedContent, !page.hasSampledTop, page.themeColor == nil
+        else { return }
+        page.topColor.settled()
     }
 }
 

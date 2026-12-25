@@ -26,7 +26,9 @@ struct OrbitFadingTitle: View {
 
     // MARK: - Static Variables
 
-    private static let fade: CGFloat = 18
+    private static let fade: CGFloat = 32
+    /// Clear before the edge, so the letter cut off there is never seen.
+    private static let fadeStops = [Gradient.Stop(color: .black, location: 0), .init(color: .clear, location: 0.8)]
     private static let closeFade: CGFloat = 16
     private static let closeClear: CGFloat = 14
     private static let maxCachedWidths = 512
@@ -101,7 +103,7 @@ struct OrbitFadingTitle: View {
             content.mask {
                 HStack(spacing: 0) {
                     Color.black
-                    LinearGradient(colors: [.black, .clear], startPoint: .leading, endPoint: .trailing)
+                    LinearGradient(stops: Self.fadeStops, startPoint: .leading, endPoint: .trailing)
                         .frame(width: Self.fade)
                 }
             }

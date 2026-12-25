@@ -29,6 +29,7 @@ struct SpaceSheet: View {
     @State private var failure: String?
 
     private var isLocked: Bool { space.map(access.isLocked) ?? false }
+    private var trimmedName: String { name.trimmingCharacters(in: .whitespacesAndNewlines) }
 
     // MARK: - Initializers
 
@@ -75,7 +76,7 @@ struct SpaceSheet: View {
         .toolbar {
             ToolbarItem(placement: .cancellationAction) { Button("Cancel") { dismiss() } }
             ToolbarItem(placement: .confirmationAction) {
-                Button(isNew ? "Create" : "Save") { save() }.disabled(isLocked)
+                Button(isNew ? "Create" : "Save") { save() }.disabled(isLocked || trimmedName.isEmpty)
             }
         }
         // What was typed or read here is the Space's: it goes when the Space locks.
@@ -120,10 +121,8 @@ struct SpaceSheet: View {
                 SeparateSpace(workspaceID: browser.family.workspaceID, spaceID: id), from: browser)
         }
         guard let space else { return }
-        let (settings, typed) = (space.settings, name.trimmingCharacters(in: .whitespacesAndNewlines))
-        let (newName, newSymbol) = (
-            typed.isEmpty ? settings.name : typed, symbol.isEmpty ? settings.symbol : symbol
-        )
+        let settings = space.settings
+        let (newName, newSymbol) = (trimmedName, symbol.isEmpty ? settings.symbol : symbol)
         if newName != settings.name || newSymbol != settings.symbol,
             let rejection = browser.updateSpaceIdentity(
                 space.id, name: newName, symbol: newSymbol, accent: settings.accent)

@@ -29,6 +29,7 @@ struct OrbitAIMemorySettingsPane: View {
         @Binding var focusedProviderID: String?
         @State private var showsMemory = false
         @State private var showsSchedules = false
+        @State private var showsActivityWatcher = false
         @State private var scheduledTasks: [OhmScheduledTask] = []
         @State private var scheduleError: String?
         @AppStorage("ohm.ask.notifies") private var notifies = true
@@ -77,6 +78,7 @@ struct OrbitAIMemorySettingsPane: View {
                         chatRows(macs)
                     }
                     .id(macs.scope)
+                    if macs.scope == .thisMac { managementRows }
                 }
                 .onChange(of: macs.scope) { scopeWarning = nil }
                 .onChange(of: focusedProviderID) { _, id in if id != nil { chosenScope = .thisMac } }
@@ -85,6 +87,11 @@ struct OrbitAIMemorySettingsPane: View {
                     if let memory = ohm?.intelligence?.memory { memorySheet(memory) }
                 }
                 .sheet(isPresented: $showsSchedules) { schedulesSheet }
+                .sheet(isPresented: $showsActivityWatcher) {
+                    OrbitSettingsSheet(height: nil) {
+                        OrbitSettingsForm(margin: 0) { OrbitActivityWatcherSettingsRows() }
+                    }
+                }
             } else {
                 OrbitSettingsProgressRow("Starting Ohm intelligence…")
                     .padding(OrbitSettingsMetrics.margin).frame(maxWidth: .infinity)
@@ -124,7 +131,7 @@ struct OrbitAIMemorySettingsPane: View {
                     title: "Agent permissions", choices: TrustDialMode.allCases,
                     selection: patchBinding({ permissions.dial }, macs, { .init(trustDial: $0) })
                 ) {
-                    $0.title
+                    $0.title.prefix(1) + $0.title.dropFirst().lowercased()
                 } picture: {
                     page(under: $0)
                 }
@@ -186,11 +193,14 @@ struct OrbitAIMemorySettingsPane: View {
             if let snapshot = macs.snapshot, let choice = snapshot.titleChoice {
                 chatTitlesPicker(choice, snapshot, macs)
             }
-            if macs.scope == .thisMac {
-                AskChatSwipeSettings()
+            if macs.scope == .thisMac { AskChatSwipeSettings() }
+        }
+
+        /// What Ask keeps on this Mac. It lies under the list, whose height is fixed, so the window grows to show it.
+        private var managementRows: some View {
+            Form {
                 if let memory = ohm?.intelligence?.memory {
                     OrbitSettingsRow("Memory") { Button("Manage Memory…") { showsMemory = true } }
-                        .orbitSettingsGroup()
                     if let waiting = memory.summary?.proposals.count, waiting > 0 {
                         OrbitSettingsCaption(Text("\(waiting) to review"))
                     }
@@ -204,8 +214,9 @@ struct OrbitAIMemorySettingsPane: View {
                         }
                     }
                 }
-                OrbitActivityWatcherSettingsRows()
+                OrbitSettingsRow("Activity Watcher") { Button("Manage…") { showsActivityWatcher = true } }
             }
+            .formStyle(.columns).fixedSize().padding(.bottom, OrbitSettingsMetrics.margin)
         }
 
         private func memorySheet(_ memory: MemorySessionStore) -> some View {
