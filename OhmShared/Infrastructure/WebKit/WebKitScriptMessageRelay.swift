@@ -54,6 +54,7 @@ struct WebKitScriptMessageRelay {
 
     func install(
         in userContentController: WKUserContentController,
+        sharedPageScript: WKUserScript? = nil,
         receive: @escaping @MainActor (WKScriptMessage) -> Void
     ) -> BrowserScriptMessageProxy {
         let handshakeNonce = UUID().uuidString.replacingOccurrences(of: "-", with: "")
@@ -67,14 +68,26 @@ struct WebKitScriptMessageRelay {
                 in: contentWorld
             )
         )
-        userContentController.addUserScript(
-            WKUserScript(
-                source: pageSource(handshakeNonce: handshakeNonce),
-                injectionTime: .atDocumentStart,
-                forMainFrameOnly: forMainFrameOnly,
-                in: .page
+        if let sharedPageScript {
+            userContentController.addUserScript(
+                WKUserScript(
+                    source: pageHandshakePreamble(handshakeNonce: handshakeNonce),
+                    injectionTime: .atDocumentStart,
+                    forMainFrameOnly: forMainFrameOnly,
+                    in: .page
+                )
             )
-        )
+            userContentController.addUserScript(sharedPageScript)
+        } else {
+            userContentController.addUserScript(
+                WKUserScript(
+                    source: pageSource(handshakeNonce: handshakeNonce),
+                    injectionTime: .atDocumentStart,
+                    forMainFrameOnly: forMainFrameOnly,
+                    in: .page
+                )
+            )
+        }
         return proxy
     }
 
@@ -169,14 +182,60 @@ struct WebKitScriptMessageRelay {
             """
     }
 
+    func pageHandshakePreamble(handshakeNonce: String) -> String {
+        let initEvent = jsonStringLiteral("\(eventPrefix)-init")
+        let handshakeEvent = jsonStringLiteral("\(eventPrefix)-hs-\(handshakeNonce)")
+        let readyEvent = jsonStringLiteral("\(eventPrefix)-rdy-\(handshakeNonce)")
+        return """
+            (() => {
+              "use strict";
+              const INIT_EVENT = \(initEvent);
+              const HANDSHAKE_EVENT = \(handshakeEvent);
+              const READY_EVENT = \(readyEvent);
+              const add = EventTarget.prototype.addEventListener;
+              const remove = EventTarget.prototype.removeEventListener;
+              const stop = Event.prototype.stopImmediatePropagation;
+              const detailOf = Object.getOwnPropertyDescriptor(CustomEvent.prototype, "detail")?.get;
+              const onInit = (ev) => {
+                stop.call(ev);
+                remove.call(document, INIT_EVENT, onInit, true);
+                const deliver = detailOf ? detailOf.call(ev) : ev.detail;
+                if (typeof deliver === "function") deliver(HANDSHAKE_EVENT, READY_EVENT);
+              };
+              add.call(document, INIT_EVENT, onInit, { capture: true });
+            })();
+            """
+    }
+
+    func sharedPageBodySource() -> String {
+        let initEvent = jsonStringLiteral("\(eventPrefix)-init")
+        let setup = """
+            const INIT_EVENT = \(initEvent);
+              let HANDSHAKE_EVENT = null;
+              let READY_EVENT = null;
+              const add = EventTarget.prototype.addEventListener;
+              const remove = EventTarget.prototype.removeEventListener;
+              const dispatch = EventTarget.prototype.dispatchEvent;
+              const stop = Event.prototype.stopImmediatePropagation;
+              const CE = CustomEvent;
+              const stringify = JSON.stringify;
+              const parse = JSON.parse;
+              const detailOf = Object.getOwnPropertyDescriptor(CE.prototype, "detail")?.get;
+              dispatch.call(document, new CE(INIT_EVENT, {
+                detail(handshake, ready) {
+                  HANDSHAKE_EVENT = handshake;
+                  READY_EVENT = ready;
+                }
+              }));
+              if (!HANDSHAKE_EVENT || !READY_EVENT) return;
+            """
+        return source.replacingOccurrences(of: Self.pageHandshakePlaceholder, with: pageRelayBody(setup: setup))
+    }
+
     func pageSource(handshakeNonce: String) -> String {
         let handshakeEvent = jsonStringLiteral("\(eventPrefix)-hs-\(handshakeNonce)")
         let readyEvent = jsonStringLiteral("\(eventPrefix)-rdy-\(handshakeNonce)")
-        let overflowBranch =
-            dropsOldestWhenFull
-            ? "if (pendingToRelay.length >= \(pageQueueLimit)) pendingToRelay.shift(); pendingToRelay.push(payload);"
-            : "if (pendingToRelay.length < \(pageQueueLimit)) pendingToRelay.push(payload);"
-        let handshake = """
+        let setup = """
             const HANDSHAKE_EVENT = \(handshakeEvent);
               const READY_EVENT = \(readyEvent);
               const add = EventTarget.prototype.addEventListener;
@@ -187,6 +246,17 @@ struct WebKitScriptMessageRelay {
               const stringify = JSON.stringify;
               const parse = JSON.parse;
               const detailOf = Object.getOwnPropertyDescriptor(CE.prototype, "detail")?.get;
+            """
+        return source.replacingOccurrences(of: Self.pageHandshakePlaceholder, with: pageRelayBody(setup: setup))
+    }
+
+    private func pageRelayBody(setup: String) -> String {
+        let overflowBranch =
+            dropsOldestWhenFull
+            ? "if (pendingToRelay.length >= \(pageQueueLimit)) pendingToRelay.shift(); pendingToRelay.push(payload);"
+            : "if (pendingToRelay.length < \(pageQueueLimit)) pendingToRelay.push(payload);"
+        return """
+            \(setup)
               const randomName = () => {
                 if (typeof globalThis.crypto?.randomUUID === "function") return globalThis.crypto.randomUUID();
                 const bytes = new Uint8Array(16);
@@ -233,7 +303,6 @@ struct WebKitScriptMessageRelay {
                 sendHandshake();
               };
             """
-        return source.replacingOccurrences(of: Self.pageHandshakePlaceholder, with: handshake)
     }
 
     private func jsonStringLiteral(_ value: String) -> String {

@@ -111,9 +111,7 @@ private struct OrbitAskScrollKeeperView {
 
     fileprivate func hand(to view: Finder) {
         view.keeper = keeper
-        #if os(macOS)
-            (view.onMove, view.onMetrics, view.onUserScrollUp) = (onMove, onMetrics, onUserScrollUp)
-        #endif
+        (view.onMove, view.onMetrics, view.onUserScrollUp) = (onMove, onMetrics, onUserScrollUp)
         (keeper.places, keeper.pace) = (places, pace)
         pace?.glides = { [weak view] in view?.glide($0) == true }
         keeper.approachEnd = { [weak view] in view?.approachEnd() }
@@ -264,10 +262,11 @@ private struct OrbitAskScrollKeeperView {
             }
 
             private func move(_ clip: NSClipView, in scroll: NSScrollView, to y: CGFloat) {
+                let priorY = clip.bounds.origin.y
                 isAdjustingBounds = true
                 clip.setBoundsOrigin(NSPoint(x: clip.bounds.minX, y: y))
-                lastClipY = clip.bounds.minY
-                scroll.reflectScrolledClipView(clip)
+                lastClipY = clip.bounds.origin.y
+                if clip.bounds.origin.y != priorY { scroll.reflectScrolledClipView(clip) }
                 isAdjustingBounds = false
             }
         }
@@ -279,11 +278,18 @@ private struct OrbitAskScrollKeeperView {
     extension OrbitAskScrollKeeperView: UIViewRepresentable {
         final class Finder: UIView {
             var keeper: OrbitAskScrollKeeper?
+            var onMove: ((OrbitAskScrollFollow.Metrics) -> Void)?
+            var onMetrics: ((OrbitAskScrollFollow.Metrics, OrbitAskScrollFollow.Metrics, Bool) -> Void)?
+            var onUserScrollUp: (() -> Void)?
             var lastIdentity: AnyHashable?
             private var watch: [NSKeyValueObservation] = []
             private weak var watched: UIScrollView?
+            private var isAdjustingBounds = false
+            private var lastOffsetY: CGFloat = 0
+            private var lastMetrics: OrbitAskScrollFollow.Metrics?
 
             func resetForNewThread() {
+                (lastMetrics, isAdjustingBounds) = (nil, false)
                 keeper?.follows = true
                 keeper?.isAtEnd = true
                 keeper?.pace?.stopGliding()
@@ -291,17 +297,26 @@ private struct OrbitAskScrollKeeperView {
                 if let scroll = watched {
                     let insets = scroll.adjustedContentInset
                     let end = max(-insets.top, scroll.contentSize.height - (scroll.bounds.height - insets.bottom))
+                    isAdjustingBounds = true
                     scroll.setContentOffset(CGPoint(x: scroll.contentOffset.x, y: end), animated: false)
+                    lastOffsetY = scroll.contentOffset.y
+                    isAdjustingBounds = false
                 }
             }
 
             override func didMoveToWindow() {
                 super.didMoveToWindow()
                 watch = []
+                guard window != nil else {
+                    (watched, lastMetrics) = (nil, nil)
+                    return
+                }
                 var parent = superview
                 while let view = parent, !(view is UIScrollView) { parent = view.superview }
-                guard window != nil, let scroll = parent as? UIScrollView else { return }
+                guard let scroll = parent as? UIScrollView, scroll !== watched else { return }
                 watched = scroll
+                lastOffsetY = scroll.contentOffset.y
+                lastMetrics = nil
                 keeper?.open()
                 watch = [
                     scroll.observe(\.contentSize) { [weak self] scroll, _ in
@@ -322,7 +337,10 @@ private struct OrbitAskScrollKeeperView {
                         from: scroll.contentOffset.y, room: scroll.bounds.height - insets.bottom,
                         start: -insets.top, seconds: seconds)
                 else { return false }
+                isAdjustingBounds = true
                 scroll.bounds.origin.y = y
+                lastOffsetY = scroll.contentOffset.y
+                isAdjustingBounds = false
                 return true
             }
 
@@ -330,16 +348,41 @@ private struct OrbitAskScrollKeeperView {
                 guard let scroll = watched else { return }
                 let room = scroll.bounds.height - scroll.adjustedContentInset.bottom
                 let end = scroll.contentSize.height - room
-                if end - scroll.contentOffset.y > 2 * room { scroll.contentOffset.y = end - room / 2 }
+                if end - scroll.contentOffset.y > 2 * room {
+                    isAdjustingBounds = true
+                    scroll.contentOffset.y = end - room / 2
+                    lastOffsetY = scroll.contentOffset.y
+                    isAdjustingBounds = false
+                }
             }
 
+            /// Single iOS scroll observer driving realization, auto-prepend, rail updates, and follow transitions.
             private func look(_ scroll: UIScrollView) {
                 let insets = scroll.adjustedContentInset
-                let offsetY = scroll.contentOffset.y + insets.top
-                keeper?.places?.look(offset: offsetY, room: scroll.bounds.height - insets.top - insets.bottom)
-                if scroll.isTracking || scroll.isDragging || scroll.isDecelerating {
-                    keeper?.places?.loadEarlierIfNeeded(nearTopOffset: offsetY, isUserScrolling: true)
+                let y = scroll.contentOffset.y
+                let room = scroll.bounds.height - insets.top - insets.bottom
+                let maxY = max(-insets.top, scroll.contentSize.height - (scroll.bounds.height - insets.bottom))
+                let isUserScrolling = scroll.isTracking || scroll.isDragging || scroll.isDecelerating
+                let newMetrics = OrbitAskScrollFollow.Metrics(
+                    contentOffsetY: y + insets.top, contentHeight: scroll.contentSize.height, viewportHeight: room)
+                if !isAdjustingBounds, let keeper, keeper.follows, isUserScrolling, y < lastOffsetY - 0.5,
+                    maxY - y > 2
+                {
+                    keeper.follows = false
+                    keeper.pace?.stopGliding()
+                    onUserScrollUp?()
                 }
+                lastOffsetY = y
+                guard newMetrics != lastMetrics else { return }
+                let oldMetrics = lastMetrics
+                lastMetrics = newMetrics
+                keeper?.places?.look(offset: newMetrics.contentOffsetY, room: newMetrics.viewportHeight)
+                if isUserScrolling {
+                    keeper?.places?.loadEarlierIfNeeded(nearTopOffset: newMetrics.contentOffsetY, isUserScrolling: true)
+                }
+                onMove?(newMetrics)
+                keeper?.isAtEnd = newMetrics.distanceFromBottom <= OrbitAskScrollFollow.threshold
+                if let oldMetrics { onMetrics?(oldMetrics, newMetrics, false) }
             }
 
             private func keep(_ scroll: UIScrollView) {
@@ -352,7 +395,10 @@ private struct OrbitAskScrollKeeperView {
                     abs(y - scroll.contentOffset.y) > 0.25
                 else { return }
                 // Moving bounds leaves an active scroll gesture running.
+                isAdjustingBounds = true
                 scroll.bounds.origin.y = y
+                lastOffsetY = scroll.contentOffset.y
+                isAdjustingBounds = false
             }
         }
 
@@ -416,25 +462,11 @@ struct OrbitAskTranscriptScrollView<Content: View>: View {
                     .frame(height: 1)
                 }
             }
+            .defaultScrollAnchor(.bottom, for: .initialOffset)
             .onScrollPhaseChange { _, newPhase in
                 keeper.phase = newPhase
                 if newPhase == .interacting { places.arrive() }
             }
-            #if !os(macOS)
-                .onScrollGeometryChange(for: OrbitAskScrollFollow.Metrics.self) { geometry in
-                    let insets = geometry.contentInsets
-                    return OrbitAskScrollFollow.Metrics(
-                        contentOffsetY: geometry.contentOffset.y + insets.top,
-                        contentHeight: geometry.contentSize.height,
-                        viewportHeight: geometry.bounds.height - insets.top - insets.bottom)
-                } action: { oldMetrics, newMetrics in
-                    onMove?(newMetrics)
-                    keeper.isAtEnd = newMetrics.distanceFromBottom <= OrbitAskScrollFollow.threshold
-                    let scrolls = OrbitAskScrollFollow.scrollsWithoutPhase
-                    if scrolls { places.arrive() }
-                    handleMetricsChange(oldMetrics, newMetrics, scrolls: scrolls)
-                }
-            #endif
             .onChange(of: scrollIdentity) {
                 pace?.stopGliding()
                 keeper.open()

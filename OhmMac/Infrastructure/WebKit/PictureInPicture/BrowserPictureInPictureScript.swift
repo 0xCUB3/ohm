@@ -7,6 +7,32 @@ enum BrowserPictureInPictureScript {
           if (globalThis.__ohmPictureInPicture) return;
           const handler = globalThis.webkit?.messageHandlers?.ohmPictureInPicture;
           if (!handler) return;
+          const isSubframe = window !== top;
+          const isTinyOrHiddenFrame = () => innerWidth < 160 || innerHeight < 90 || document.hidden;
+          let activated = false;
+          const removeWakeListeners = () => {
+            document.removeEventListener('playing', onDeferredPlay, true);
+            document.removeEventListener('visibilitychange', onDeferredFrameChange);
+            document.removeEventListener('DOMContentLoaded', onDeferredFrameChange);
+            removeEventListener('resize', onDeferredFrameChange);
+            removeEventListener('message', onDeferredMessage);
+          };
+          const wake = (initialMediaEvent = null, initialMessageEvent = null) => {
+            if (activated) return;
+            activated = true;
+            removeWakeListeners();
+            activate(initialMediaEvent, initialMessageEvent);
+          };
+          const onDeferredPlay = event => {
+            if (event.target instanceof HTMLVideoElement) wake(event);
+          };
+          const onDeferredFrameChange = () => {
+            if (!isTinyOrHiddenFrame()) wake();
+          };
+          const onDeferredMessage = event => {
+            if (event.data?.ohmPiPFrame === 'interest' && event.data.interested === true) wake(null, event);
+          };
+          function activate(initialMediaEvent = null, initialMessageEvent = null) {
           const documentID = crypto.randomUUID?.() || `${Date.now()}-${Math.random()}`;
           const ids = new WeakMap();
           const interacted = new WeakSet();
@@ -157,7 +183,7 @@ enum BrowserPictureInPictureScript {
               frame.contentWindow?.postMessage({ ohmPiPFrame: 'visibility', allowed, refresh }, '*');
             }
           };
-          addEventListener('message', event => {
+          const handleMessage = event => {
             if (event.data?.ohmPiPFrame === 'visibility' && window !== top && event.source === parent) {
               const allowed = event.data.allowed === true;
               if (parentAllows === allowed && event.data.refresh !== true) return;
@@ -176,7 +202,8 @@ enum BrowserPictureInPictureScript {
               updateObservation();
               schedule();
             }
-          });
+          };
+          addEventListener('message', handleMessage);
           const settle = (request, succeeded) => {
             request.settled = true;
             if (automatic !== request) {
@@ -331,15 +358,32 @@ enum BrowserPictureInPictureScript {
             discoveryTimer = setTimeout(() => { flushDiscovery(); schedule(); }, 100);
           };
           const attributeObserver = new MutationObserver(schedule);
-          document.addEventListener('DOMContentLoaded', queueDiscovery, { once: true, passive: true });
-          addEventListener('load', queueDiscovery, { once: true, passive: true });
-          if (document.readyState !== 'loading') {
+          if (document.readyState === 'loading') {
+            document.addEventListener('DOMContentLoaded', queueDiscovery, { once: true, passive: true });
+          } else {
             discover(document);
             updateObservation();
           }
+          if (document.readyState !== 'complete') {
+            addEventListener('load', queueDiscovery, { once: true, passive: true });
+          }
           globalThis.__ohmPictureInPicture = Object.freeze({ enter, cancel, retire, snapshot,
             emit() { lastState = ''; queueDiscovery(); publish(true); } });
-          if (window !== top) parent.postMessage({ ohmPiPFrame: 'interest', interested: false }, '*');
+          if (initialMediaEvent) observeMedia(initialMediaEvent);
+          if (initialMessageEvent) handleMessage(initialMessageEvent);
+          else if (!initialMediaEvent && isSubframe) parent.postMessage({ ohmPiPFrame: 'interest', interested: false }, '*');
+          }
+          if (!isSubframe || !isTinyOrHiddenFrame()) {
+            wake();
+            return;
+          }
+          document.addEventListener('playing', onDeferredPlay, { capture: true, passive: true });
+          document.addEventListener('visibilitychange', onDeferredFrameChange, { passive: true });
+          if (document.readyState === 'loading') {
+            document.addEventListener('DOMContentLoaded', onDeferredFrameChange, { once: true, passive: true });
+          }
+          addEventListener('resize', onDeferredFrameChange, { passive: true });
+          addEventListener('message', onDeferredMessage, { passive: true });
         })();
         """#
 }
