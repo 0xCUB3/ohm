@@ -120,7 +120,7 @@ struct OrbitMobileAddressView: View {
             }
             .onDisappear { engine.cancel() }
             .sensoryFeedback(.selection, trigger: switchCount)
-            .animation(reduceMotion ? nil : OrbitMobileTokens.contentMotion, value: isAsking)
+            .animation(OhmMotion.resolved(OrbitMobileTokens.contentMotion, reduceMotion: reduceMotion), value: isAsking)
     }
 
     // MARK: - Actions - iPhone
@@ -190,15 +190,29 @@ struct OrbitMobileAddressView: View {
         let openWidth = presentation.isKeyboardShown ? windowWidth - 16 : OrbitMobileTokens.iphoneBarWidth
         let barWidth = min(OrbitMobileTokens.iphoneBarWidth, windowWidth - 32)
         let fieldWidth = max(120, isExpanded ? openWidth - height - 8 : barWidth - 2 * (height + 8))
+        let otherReturnTab =
+            isAsking ? model.returnWebTab.flatMap { $0.id == model.browser.shownTab?.id ? nil : $0 } : nil
         return VStack(spacing: 8) {
             if isAsking {
                 Group {
                     OrbitMobileAskOfflineNotice(model: model)
                     queuedPrompts
+                    if let otherReturnTab {
+                        OrbitMobileWebTabReturnChip(
+                            tab: otherReturnTab,
+                            favicons: model.browser.core.state.favicons
+                        ) {
+                            model.returnToWebTab(otherReturnTab.id)
+                        }
+                        .padding(.horizontal, 8)
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                        .transition(OhmMotion.inPlaceTransition)
+                    }
                     OrbitMobileAskTabs(model: model).padding(.horizontal, 8)
                     if !model.pairedMacs.isEmpty { OrbitMobilePromptOptions(model: model) }
                 }
                 .opacity(isOpen ? 1 : 0)
+                .transition(.opacity.combined(with: .move(edge: .bottom)))
             }
             GlassEffectContainer(spacing: 8) {
                 HStack(alignment: .bottom, spacing: isExpanded ? 8 : 0) {
@@ -216,7 +230,11 @@ struct OrbitMobileAddressView: View {
             .dynamicTypeSize(OrbitMobileTokens.barTextLimit)
         }
         .padding(.top, 8).padding(.bottom, presentation.isKeyboardShown && isOpen ? 8 : 0).frame(maxWidth: .infinity)
-        .animation(reduceMotion ? nil : OrbitMobileTokens.tabMotion, value: presentation.isKeyboardShown)
+        .animation(
+            OhmMotion.resolved(OrbitMobileTokens.tabMotion, reduceMotion: reduceMotion),
+            value: presentation.isKeyboardShown
+        )
+        .animation(OhmMotion.resolved(OhmMotion.chrome, reduceMotion: reduceMotion), value: otherReturnTab?.id)
     }
 
     // MARK: - Actions - iPad

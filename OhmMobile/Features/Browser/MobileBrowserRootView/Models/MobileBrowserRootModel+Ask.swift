@@ -1,5 +1,6 @@
 import Foundation
 import OhmCore
+import SwiftUI
 import UIKit
 
 // MARK: - Actions - Ask
@@ -147,11 +148,184 @@ extension MobileBrowserRootModel {
         chooseFolder(AskFolder(hostID: folder.hostID ?? askMac?.id, path: folder.path))
     }
     func openAskTab() {
-        guard !browser.isPrivateBrowsing, !selectedSpaceIsLocked else { return }
+        guard OhmAIFeatures.shared.isEnabled, !browser.isPrivateBrowsing, !selectedSpaceIsLocked else { return }
+        let originTabID = browser.shownTab?.surface == .webPage ? browser.shownTab?.id : nil
+        let originSpaceID = browser.shownSpace?.id
+        let originChatID = presentation.threadID
         send(.close)
         guard browser.openAsk() != nil else { return }
+        if let originTabID, let originSpaceID {
+            askPageReturn = MobileAskPageReturn(tabID: originTabID, spaceID: originSpaceID, chatID: originChatID)
+        }
         pages.select()
         followSelection()
+    }
+
+    // MARK: - Actions - Chat <-> Tab Return
+
+    /// The originating chat to return to when viewing a web tab opened or switched from Ask.
+    var returnChat: BrowserAskThread? {
+        guard OhmAIFeatures.shared.isEnabled, !browser.isPrivateBrowsing, !selectedSpaceIsLocked,
+            let info = chatTabReturn, !info.isDismissed,
+            let spaceID = browser.shownSpace?.id, info.spaceID == spaceID,
+            let shownTab = browser.shownTab, shownTab.id == info.openedTabID, shownTab.surface == .webPage,
+            !presentedSplitMembers.contains(where: { $0.nativeView == .ask }),
+            let askStore, let thread = askStore.thread(info.chatID), offers(thread, in: askStore)
+        else { return nil }
+        return thread
+    }
+
+    /// The live web tab to return to from inside Ask (originating tab, bound tab, or first attached tab).
+    var returnWebTab: TabStateModel? {
+        guard OhmAIFeatures.shared.isEnabled, !browser.isPrivateBrowsing, !selectedSpaceIsLocked,
+            let space = browser.shownSpace
+        else { return nil }
+        let splitMembers = presentedSplitMembers
+        let candidate: TabStateModel? =
+            resolveReturnWebTab(in: space, activeChat: shownChat)
+        guard let tab = candidate, tab.surface == .webPage,
+            !splitMembers.contains(where: { $0.id == tab.id })
+        else { return nil }
+        return tab
+    }
+
+    private func resolveReturnWebTab(in space: SpaceModel, activeChat: BrowserAskThread?) -> TabStateModel? {
+        if let saved = askPageReturn, saved.spaceID == space.id,
+            saved.chatID == nil || saved.chatID == activeChat?.id,
+            let tab = space.shownTab(saved.tabID), tab.surface == .webPage
+        {
+            return tab
+        }
+        if let boundID = activeChat?.boundTabID,
+            let tab = space.shownTab(boundID), tab.surface == .webPage
+        {
+            return tab
+        }
+        return attachedTabs.first { $0.surface == .webPage }
+    }
+
+    /// Tracks transitions between Ask chats and web tabs in the same Space so return chips stay accurate.
+    /// Returns `true` when opening a web tab from the Ask composer overlay should dismiss the overlay.
+    func trackChatTabFlow(
+        from previousPlace: BrowserPresentation.Place,
+        wasAsking: Bool,
+        threadID previousThreadID: UUID?,
+        to destination: BrowserPresentation.Place
+    ) -> Bool {
+        guard destination.canAsk, !destination.isLocked, !browser.isPrivateBrowsing else {
+            chatTabReturn = nil
+            askPageReturn = nil
+            return false
+        }
+        guard let spaceID = destination.spaceID else {
+            chatTabReturn = nil
+            askPageReturn = nil
+            return false
+        }
+        if destination.spaceID != previousPlace.spaceID {
+            chatTabReturn = nil
+            askPageReturn = nil
+            return false
+        }
+        guard destination.tabID != previousPlace.tabID else { return false }
+        let space = browser.shownSpace
+        let previousTab = previousPlace.tabID.flatMap { space?.shownTab($0) }
+        let destinationTab = browser.shownTab
+
+        let fromAsk = previousTab?.nativeView == .ask || wasAsking
+        if fromAsk, let nextTab = destinationTab, nextTab.surface == .webPage {
+            if let chatID = previousThreadID, let askStore, let thread = askStore.thread(chatID),
+                offers(thread, in: askStore)
+            {
+                let originTabID = previousTab?.nativeView == .ask ? previousTab?.id : nil
+                chatTabReturn = MobileChatTabReturn(
+                    chatID: chatID, spaceID: spaceID, openedTabID: nextTab.id, originTabID: originTabID)
+                askPageReturn = MobileAskPageReturn(tabID: nextTab.id, spaceID: spaceID, chatID: chatID)
+            }
+            return wasAsking
+        }
+
+        if previousTab?.surface == .webPage, destinationTab?.nativeView == .ask {
+            let linkedChatID =
+                chatTabReturn?.openedTabID == previousTab?.id
+                ? chatTabReturn?.chatID
+                : (askPageReturn?.tabID == previousTab?.id ? askPageReturn?.chatID : nil)
+            if let prevID = previousTab?.id {
+                askPageReturn = MobileAskPageReturn(tabID: prevID, spaceID: spaceID, chatID: linkedChatID)
+            }
+            chatTabReturn = nil
+            return false
+        }
+
+        if destinationTab?.id != chatTabReturn?.openedTabID || destinationTab?.surface != .webPage {
+            chatTabReturn = nil
+        }
+        return false
+    }
+
+    func dismissChatReturn() {
+        guard chatTabReturn != nil else { return }
+        withAnimation(OhmMotion.resolved(OhmMotion.chrome, reduceMotion: UIAccessibility.isReduceMotionEnabled)) {
+            chatTabReturn?.isDismissed = true
+        }
+    }
+
+    func returnToChat() {
+        guard let chat = returnChat, let origin = chatTabReturn else { return }
+        let currentWebTabID = browser.shownTab?.id
+        let motion = OhmMotion.resolved(
+            OrbitMobileTokens.tabMotion, reduceMotion: UIAccessibility.isReduceMotionEnabled)
+        withAnimation(motion) {
+            chatTabReturn = nil
+            if let currentWebTabID {
+                askPageReturn = MobileAskPageReturn(tabID: currentWebTabID, spaceID: origin.spaceID, chatID: chat.id)
+            }
+            if let originTabID = origin.originTabID,
+                browser.shownSpace?.shownTab(originTabID)?.nativeView == .ask
+            {
+                selectTab(originTabID)
+                if shownChat?.id != chat.id {
+                    send(.openThread(.init(id: chat.id, spaceID: origin.spaceID)))
+                    askStore?.show(chat.id)
+                }
+                send(.focusChanged(false))
+            } else if isWide {
+                send(.openThread(.init(id: chat.id, spaceID: origin.spaceID)))
+                askStore?.show(chat.id)
+                openAskTab()
+                send(.focusChanged(false))
+            } else {
+                send(.openThread(.init(id: chat.id, spaceID: origin.spaceID)))
+                askStore?.show(chat.id)
+                send(.ask(attachingPage: nil))
+                send(.focusChanged(false))
+            }
+        }
+    }
+
+    func returnToWebTab(_ tabID: UUID) {
+        guard OhmAIFeatures.shared.isEnabled, !browser.isPrivateBrowsing, !selectedSpaceIsLocked,
+            let space = browser.shownSpace, let tab = space.shownTab(tabID), tab.surface == .webPage
+        else { return }
+        let activeChatID = shownChat?.id ?? presentation.threadID
+        let previousTab = browser.shownTab
+        let wasAskTab = previousTab?.nativeView == .ask
+        let motion = OhmMotion.resolved(
+            OrbitMobileTokens.tabMotion, reduceMotion: UIAccessibility.isReduceMotionEnabled)
+        withAnimation(motion) {
+            if let activeChatID, let askStore, let thread = askStore.thread(activeChatID),
+                offers(thread, in: askStore)
+            {
+                chatTabReturn = MobileChatTabReturn(
+                    chatID: activeChatID, spaceID: space.id, openedTabID: tab.id,
+                    originTabID: wasAskTab ? previousTab?.id : nil)
+                askPageReturn = MobileAskPageReturn(tabID: tab.id, spaceID: space.id, chatID: activeChatID)
+            }
+            if presentation.isAsking { send(.close) }
+            if browser.shownTab?.id != tab.id {
+                selectTab(tab.id)
+            }
+        }
     }
 
     /// Performs `action` on a visible chat; settling the shown chat opens the next one or a new chat.

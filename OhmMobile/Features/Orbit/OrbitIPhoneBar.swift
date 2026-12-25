@@ -39,18 +39,58 @@ struct OrbitIPhoneBar: View {
         isOnTop ? OrbitMobileTokens.landscapeFieldWidth : max(120, width - 2 * (barHeight + Self.spacing))
     }
 
+    private var showsChatReturnChip: Bool {
+        OhmAIFeatures.shared.isEnabled && model.returnChat != nil
+            && bars != .field && bars != .hidden && !drag.hidesBar
+    }
+
     // MARK: - Body
 
     var body: some View {
-        Group { if isOnTop { GlassEffectContainer(spacing: Self.spacing) { topBar } } else { bottomBar } }
-            .dynamicTypeSize(OrbitMobileTokens.barTextLimit)
-            .sensoryFeedback(.selection, trigger: browser.shownTab?.id) { _, _ in drag.isMoving }
-            .animation(OhmMotion.hoverFade) { $0.opacity(drag.hidesBar ? 0 : 1) }
-            .modifier(
-                OrbitIPhoneBarDragGesture(scroll: scroll, bars: bars, isOnTop: isOnTop, gesture: dragGesture)
-            )
-            .onChange(of: isDragging) { _, isDragging in if !isDragging { endDrag() } }
-            .onChange(of: isOnTop) { endDrag() }.onDisappear { endDrag() }
+        let chat = showsChatReturnChip ? model.returnChat : nil
+        Group {
+            if isOnTop {
+                VStack(spacing: 8) {
+                    GlassEffectContainer(spacing: Self.spacing) { topBar }
+                        .modifier(
+                            OrbitIPhoneBarDragGesture(
+                                scroll: scroll, bars: bars, isOnTop: isOnTop, gesture: dragGesture)
+                        )
+                    if let chat { chatReturnChip(chat) }
+                }
+            } else {
+                VStack(spacing: 8) {
+                    if let chat { chatReturnChip(chat) }
+                    bottomBar
+                        .modifier(
+                            OrbitIPhoneBarDragGesture(
+                                scroll: scroll, bars: bars, isOnTop: isOnTop, gesture: dragGesture)
+                        )
+                }
+            }
+        }
+        .dynamicTypeSize(OrbitMobileTokens.barTextLimit)
+        .sensoryFeedback(.selection, trigger: browser.shownTab?.id) { _, _ in drag.isMoving }
+        .animation(OhmMotion.resolved(OrbitMobileTokens.contentMotion, reduceMotion: reduceMotion)) {
+            $0.opacity(drag.hidesBar ? 0 : 1)
+        }
+        .animation(OhmMotion.resolved(OhmMotion.chrome, reduceMotion: reduceMotion), value: chat?.id)
+        .onChange(of: isDragging) { _, isDragging in if !isDragging { endDrag() } }
+        .onChange(of: isOnTop) { endDrag() }.onDisappear { endDrag() }
+    }
+
+    private func chatReturnChip(_ chat: BrowserAskThread) -> some View {
+        let tuck = currentTuck
+        return OrbitMobileChatReturnChip(
+            chat: chat,
+            onReturn: { model.returnToChat() },
+            onDismiss: { model.dismissChatReturn() }
+        )
+        .opacity(Double(1 - min(1, tuck * 2.5)))
+        .scaleEffect(1 - 0.08 * min(1, tuck))
+        .allowsHitTesting(tuck < 0.35)
+        .accessibilityHidden(tuck >= 0.35)
+        .transition(OhmMotion.inPlaceTransition)
     }
 
     /// Each part keeps its own glass so Back and Tabs fade cleanly instead of drawing at full strength.

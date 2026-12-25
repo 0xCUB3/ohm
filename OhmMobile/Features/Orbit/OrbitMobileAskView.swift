@@ -13,6 +13,7 @@ struct OrbitMobileAskView: View {
     var onComposerFocus: (() -> Void)?
 
     @Environment(\.horizontalSizeClass) private var horizontalSizeClass
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @State private var isSearching = false
     @State private var composerHeight: CGFloat = 0
     @State private var scratchpadStore = OrbitAskScratchpadStore.shared
@@ -49,8 +50,10 @@ struct OrbitMobileAskView: View {
                         } action: {
                             composerHeight = $0
                         }
+                        .transition(.opacity.combined(with: .move(edge: .bottom)))
                     }
                 }
+                .animation(OhmMotion.resolved(OhmMotion.chrome, reduceMotion: reduceMotion), value: showsComposer)
             }
         }
         .onChange(of: model.movedChat?.id) { if let chat = model.movedChat { model.openChat(chat) } }
@@ -59,10 +62,21 @@ struct OrbitMobileAskView: View {
     // MARK: - Actions - Subviews
 
     private var composer: some View {
-        VStack(spacing: 8) {
+        let returnTab = horizontalSizeClass != .regular ? model.returnWebTab : nil
+        return VStack(spacing: 8) {
             OrbitMobileAskOfflineNotice(model: model)
             if let ask = model.askStore, let id = model.presentation.threadID {
                 OrbitAskQueuedFollowUpsStrip(ask: ask, threadID: id) { model.shownChat?.id == id }
+            }
+            if let returnTab {
+                OrbitMobileWebTabReturnChip(
+                    tab: returnTab,
+                    favicons: model.browser.core.state.favicons
+                ) {
+                    model.returnToWebTab(returnTab.id)
+                }
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .transition(OhmMotion.inPlaceTransition)
             }
             OrbitMobileAskTabs(model: model)
             if showsPad {
@@ -97,6 +111,7 @@ struct OrbitMobileAskView: View {
                 .glassEffect(.regular.interactive(), in: .rect(cornerRadius: OrbitMobileTokens.iphoneCapsuleHeight / 2))
             }
         }
+        .animation(OhmMotion.resolved(OhmMotion.chrome, reduceMotion: reduceMotion), value: returnTab?.id)
         .frame(maxWidth: OrbitMobileAskConversation.readingWidth)
         .padding(.horizontal, 16)
         .padding(.top, 8)
@@ -199,9 +214,11 @@ struct OrbitMobileAskPane: View {
 
     /// The name of the chat, the way back to the list where it isn't beside, and what can be done with the chat.
     private func header(for shownChat: BrowserAskThread?) -> some View {
-        HStack(spacing: 12) {
+        let returnTab = model.returnWebTab
+        return HStack(spacing: 12) {
             if !showsBeside {
                 Button("Chats", systemImage: "chevron.left") { model.startNewChat() }
+                    .labelStyle(.iconOnly)
                     .frame(width: 44, height: 44)
                     .contentShape(.circle)
                     .glassEffect(.regular.interactive(), in: .circle)
@@ -210,21 +227,32 @@ struct OrbitMobileAskPane: View {
                 .font(.headline)
                 .lineLimit(1)
                 .frame(maxWidth: .infinity, alignment: .leading)
+            if let returnTab {
+                OrbitMobileWebTabReturnChip(
+                    tab: returnTab,
+                    favicons: model.browser.core.state.favicons,
+                    minHeight: 38
+                ) {
+                    model.returnToWebTab(returnTab.id)
+                }
+                .transition(OhmMotion.inPlaceTransition)
+            }
             if let chat = shownChat {
                 Menu {
                     OrbitMobileAskChatMenu(model: model, chat: chat, isOpen: true, opensNext: showsBeside)
                 } label: {
                     Label("More", systemImage: "ellipsis")
+                        .labelStyle(.iconOnly)
                         .frame(width: 44, height: 44)
                         .contentShape(.rect)
                 }
                 .glassEffect(.regular.interactive(), in: .capsule)
             }
         }
-        .labelStyle(.iconOnly)
         .buttonStyle(.plain)
         .frame(minHeight: 44)
         .padding(.horizontal, 16)
         .padding(.vertical, 6)
+        .animation(OhmMotion.resolved(OhmMotion.chrome, reduceMotion: reduceMotion), value: returnTab?.id)
     }
 }

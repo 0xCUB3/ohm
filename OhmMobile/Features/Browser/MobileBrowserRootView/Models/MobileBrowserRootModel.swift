@@ -9,6 +9,20 @@ enum MobileTabsPlace: Hashable {
     case space(UUID)
 }
 
+struct MobileChatTabReturn: Equatable {
+    let chatID: UUID
+    let spaceID: UUID
+    let openedTabID: UUID
+    var originTabID: UUID?
+    var isDismissed = false
+}
+
+struct MobileAskPageReturn: Equatable {
+    let tabID: UUID
+    let spaceID: UUID
+    let chatID: UUID?
+}
+
 struct MobileBrowserWindowContext {
     let spaces: BrowserStore
     let tabPictures: MobileTabPictures
@@ -38,6 +52,8 @@ final class MobileBrowserRootModel {
     let askFinder = OrbitAskFinder()
     let askQuoting = OrbitAskQuoting()
     var isWide = false
+    var chatTabReturn: MobileChatTabReturn?
+    var askPageReturn: MobileAskPageReturn?
     @ObservationIgnored weak var barField: UIView?
     var barScheme: ColorScheme?
     var tabStripHeight: CGFloat = 0
@@ -71,12 +87,17 @@ extension MobileBrowserRootModel {
     }
 
     func followSelection() {
-        apply(
-            .moved(
-                to: .init(
-                    spaceID: browser.shownSpace?.id ?? browser.selectedSpaceID, tabID: browser.shownTab?.id,
-                    isLocked: selectedSpaceIsLocked,
-                    canAsk: !browser.isPrivateBrowsing && OhmAIFeatures.shared.isEnabled)))
+        let previousPlace = presentation.place
+        let wasAsking = presentation.isAsking
+        let previousThreadID = presentation.threadID
+        let destination = BrowserPresentation.Place(
+            spaceID: browser.shownSpace?.id ?? browser.selectedSpaceID, tabID: browser.shownTab?.id,
+            isLocked: selectedSpaceIsLocked,
+            canAsk: !browser.isPrivateBrowsing && OhmAIFeatures.shared.isEnabled)
+        let shouldCloseAsking = trackChatTabFlow(
+            from: previousPlace, wasAsking: wasAsking, threadID: previousThreadID, to: destination)
+        apply(.moved(to: destination))
+        if shouldCloseAsking { apply(.close) }
     }
 
     private var askDraftKey: UUID? {
@@ -198,11 +219,15 @@ extension MobileBrowserRootModel {
     func closeTab(_ id: UUID) {
         guard browser.closeTab(id) else { return }
         tabPictures.forget(tab: id)
+        if chatTabReturn?.openedTabID == id || chatTabReturn?.originTabID == id { chatTabReturn = nil }
+        if askPageReturn?.tabID == id { askPageReturn = nil }
         synchronizeSelection()
     }
 
     func closeAllTabs() {
         guard browser.clearShownSpaceTabs(accessController: spaceAccess, keepingShownTab: false) else { return }
+        chatTabReturn = nil
+        askPageReturn = nil
         synchronizeSelection()
     }
 

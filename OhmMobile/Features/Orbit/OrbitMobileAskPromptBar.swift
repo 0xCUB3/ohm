@@ -321,6 +321,22 @@ struct OrbitMobilePromptOptions: View {
                     kind, left: canLeft, right: canRight,
                     control: {
                         Button(action: { model.setAttachesPage(!attaches) }, label: { label })
+                            .contextMenu {
+                                Group {
+                                    Button(
+                                        attaches ? "Detach Page" : "Attach Page",
+                                        systemImage: attaches ? "text.page.slash" : "text.page"
+                                    ) { model.setAttachesPage(!attaches) }
+                                    if let tabID = page.tabID,
+                                        model.browser.shownSpace?.shownTab(tabID)?.surface == .webPage
+                                    {
+                                        Button("View Page", systemImage: "safari") {
+                                            model.returnToWebTab(tabID)
+                                        }
+                                    }
+                                }
+                                .labelStyle(.titleAndIcon)
+                            }
                             .accessibilityLabel(Text(verbatim: title))
                             .accessibilityValue(attaches ? Text("Attached") : Text("Not attached"))
                     },

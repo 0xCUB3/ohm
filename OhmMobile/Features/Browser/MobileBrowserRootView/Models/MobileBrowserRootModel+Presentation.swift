@@ -48,6 +48,10 @@ extension MobileBrowserRootModel {
     /// Asks about the page when there is one: from the address field, or in a wide window beside the chats, with one
     /// tap to any of them.
     func startAsking() {
+        guard OhmAIFeatures.shared.isEnabled, !browser.isPrivateBrowsing, !selectedSpaceIsLocked else { return }
+        if let space = browser.shownSpace, let shown = browser.shownTab, shown.surface == .webPage {
+            askPageReturn = MobileAskPageReturn(tabID: shown.id, spaceID: space.id, chatID: nil)
+        }
         let page = attachesPageByDefault ? browser.shownTab : nil
         send(.ask(attachingPage: page != nil))
         guard isWide else { return }

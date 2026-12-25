@@ -150,6 +150,8 @@ struct OrbitMobilePageCardView: View {
     var systemSafeAreaBottom: CGFloat = 0
     var onFocusTap: (() -> Void)? = nil
 
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+
     // MARK: - Body
 
     var body: some View {
@@ -164,7 +166,9 @@ struct OrbitMobilePageCardView: View {
                     case .ask? where OhmAIFeatures.shared.isEnabled:
                         OrbitMobileAskView(
                             model: model, bottomOverlayInset: bottomOverlayInset + systemSafeAreaBottom,
-                            onComposerFocus: onFocusTap)
+                            onComposerFocus: onFocusTap
+                        )
+                        .transition(.opacity)
                     case .settings?:
                         OrbitMobileEmptyView(model: model, onTap: onFocusTap ?? { model.openSettings() })
                     default:
@@ -174,6 +178,10 @@ struct OrbitMobilePageCardView: View {
                 .simultaneousGesture(focusTap, including: onFocusTap == nil ? .subviews : .all)
             }
         }
+        .animation(
+            OhmMotion.resolved(OrbitMobileTokens.contentMotion, reduceMotion: reduceMotion),
+            value: tab?.nativeView == .ask && OhmAIFeatures.shared.isEnabled
+        )
         .clipShape(.rect(cornerRadius: cornerRadius, style: .continuous))
     }
 
@@ -242,6 +250,131 @@ struct OrbitMobileCircleIconButton: View {
             Image(systemName: systemImage).font(.system(size: 13, weight: .semibold)).frame(width: size, height: size)
         }
         .buttonStyle(.glass).buttonBorderShape(.circle).accessibilityLabel(Text(label))
+    }
+}
+
+/// Liquid Glass capsule shown over a web tab opened or switched from an Ask chat for 1-tap return.
+struct OrbitMobileChatReturnChip: View {
+    // MARK: - Static Variables
+
+    private static let height: CGFloat = 34
+    private static let maxTitleWidth: CGFloat = 180
+
+    // MARK: - Variables
+
+    let chat: BrowserAskThread
+    let onReturn: () -> Void
+    let onDismiss: () -> Void
+    @State private var hapticCount = 0
+
+    private var title: String {
+        let trimmed = chat.title.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty, trimmed != String(localized: "New Chat") else {
+            return String(localized: "Back to Chat")
+        }
+        return trimmed
+    }
+
+    // MARK: - Body
+
+    var body: some View {
+        HStack(spacing: 2) {
+            Button {
+                hapticCount += 1
+                onReturn()
+            } label: {
+                HStack(spacing: 6) {
+                    Image(systemName: "arrow.uturn.backward")
+                        .font(.caption.weight(.semibold))
+                        .foregroundStyle(.secondary)
+                    Image(systemName: "sparkles")
+                        .font(.caption.weight(.semibold))
+                        .foregroundStyle(Color.accentColor)
+                    Text(verbatim: title)
+                        .font(.subheadline.weight(.medium))
+                        .foregroundStyle(.primary)
+                        .lineLimit(1)
+                        .truncationMode(.tail)
+                        .frame(maxWidth: Self.maxTitleWidth, alignment: .leading)
+                }
+                .padding(.leading, 12)
+                .padding(.trailing, 4)
+                .frame(height: Self.height)
+                .contentShape(.rect)
+            }
+            .buttonStyle(.plain)
+            .hoverEffect(.highlight)
+            .accessibilityLabel(Text("Back to \(title)"))
+
+            Button("Dismiss", systemImage: "xmark") {
+                hapticCount += 1
+                onDismiss()
+            }
+            .labelStyle(.iconOnly)
+            .font(.caption2.weight(.semibold))
+            .foregroundStyle(.secondary)
+            .frame(width: 30, height: Self.height)
+            .contentShape(.circle)
+            .buttonStyle(.plain)
+            .hoverEffect(.highlight)
+        }
+        .padding(.trailing, 3)
+        .glassEffect(.regular.interactive(), in: .capsule)
+        .sensoryFeedback(.selection, trigger: hapticCount)
+        .accessibilityElement(children: .contain)
+    }
+}
+
+/// Liquid Glass capsule shown inside Ask to jump back to the live web tab it came from or is bound to.
+struct OrbitMobileWebTabReturnChip: View {
+    // MARK: - Static Variables
+
+    private static let maxTitleWidth: CGFloat = 156
+
+    // MARK: - Variables
+
+    let tab: TabStateModel
+    let favicons: FaviconAssets
+    var minHeight: CGFloat = 34
+    let action: () -> Void
+    @State private var hapticCount = 0
+
+    private var title: String {
+        if let host = OrbitMobileTokens.displayHost(for: tab.url.flatMap(URL.init(string:))) {
+            return host
+        }
+        let trimmed = tab.displayTitle.trimmingCharacters(in: .whitespacesAndNewlines)
+        return trimmed.isEmpty ? String(localized: "Back to Page") : trimmed
+    }
+
+    // MARK: - Body
+
+    var body: some View {
+        Button {
+            hapticCount += 1
+            action()
+        } label: {
+            HStack(spacing: 6) {
+                OrbitMobileTabFavicon(tab: tab, favicons: favicons, size: 16, cornerRadius: 4)
+                Text(verbatim: title)
+                    .font(.subheadline.weight(.medium))
+                    .foregroundStyle(.primary)
+                    .lineLimit(1)
+                    .truncationMode(.tail)
+                    .frame(maxWidth: Self.maxTitleWidth, alignment: .leading)
+                Image(systemName: "arrow.up.right")
+                    .font(.caption2.weight(.semibold))
+                    .foregroundStyle(.secondary)
+            }
+            .padding(.horizontal, 12)
+            .frame(minHeight: minHeight)
+            .contentShape(.capsule)
+        }
+        .buttonStyle(.plain)
+        .hoverEffect(.highlight)
+        .glassEffect(.regular.interactive(), in: .capsule)
+        .sensoryFeedback(.selection, trigger: hapticCount)
+        .accessibilityLabel(Text("Return to \(title)"))
     }
 }
 

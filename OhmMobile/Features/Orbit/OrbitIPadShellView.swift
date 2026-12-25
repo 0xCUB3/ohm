@@ -119,8 +119,21 @@ struct OrbitIPadShellView: View {
                 OrbitMobileTabOverview(model: model, hasDownloads: hasActiveDownloads)
                     .safeAreaPadding(.top, windowTopInset).ignoresSafeArea(.container, edges: .top)
             }
+            if canUseAsk, !isComposing, !overview.phase.isOpenOrOpening, let chat = model.returnChat {
+                OrbitMobileChatReturnChip(
+                    chat: chat,
+                    onReturn: { model.returnToChat() },
+                    onDismiss: { model.dismissChatReturn() }
+                )
+                .padding(.horizontal, 16)
+                .padding(.bottom, 16)
+                .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .bottom)
+                .transition(OhmMotion.inPlaceTransition)
+                .zIndex(12)
+            }
             OrbitMobileOverviewAnchor { overview.hostView = $0 }.ignoresSafeArea().allowsHitTesting(false).zIndex(15)
         }
+        .animation(OhmMotion.resolved(OhmMotion.chrome, reduceMotion: reduceMotion), value: model.returnChat?.id)
         .onChange(of: stripHeight, initial: true) { _, h in model.tabStripHeight = h }
         .onChange(of: stage.scheme, initial: true) { _, s in model.barScheme = s }
         .task {
