@@ -886,7 +886,7 @@ struct BrowserAskThread: Identifiable, Hashable, Sendable, Codable {
 
     /// Non-nil while this value is an evicted summary stub whose full turns stay on disk. Never encoded.
     var coldSummary: ColdSummary? = nil
-    /// Transient flag set while an ephemeral secret prompt is awaiting the user. Never encoded.
+    /// Nonsecret indicator that an ephemeral secret prompt is awaiting local input on the host.
     var hasPendingSecretPrompt = false
 
     var activeColdSummary: ColdSummary? {
@@ -1052,7 +1052,7 @@ struct BrowserAskThread: Identifiable, Hashable, Sendable, Codable {
             providerID, modelID, effortID, turns, updatedAt, boundTabID, spaceID, isArchived, isPinned, settledAt,
             hasUnread, leaseHeldByUser, awaitsTitle, omitsPage, takenOut, queue, isQueuePaused, parentThreadID,
             delegatedTaskID, delegatedRole, delegatedDepth, delegatedWorktreePath, delegatedBranch,
-            delegatedTrustCeiling, settledOverride, lastVisitedAt
+            delegatedTrustCeiling, settledOverride, lastVisitedAt, hasPendingSecretPrompt
     }
 }
 
@@ -1093,6 +1093,46 @@ extension BrowserAskThread {
         delegatedTrustCeiling = try c.opt(.delegatedTrustCeiling)
         settledOverride = try c.opt(.settledOverride)
         lastVisitedAt = try c.opt(.lastVisitedAt)
+        hasPendingSecretPrompt = try c.val(.hasPendingSecretPrompt, false)
+    }
+
+    func encode(to encoder: any Encoder) throws {
+        var c = encoder.container(keyedBy: CodingKeys.self)
+        try c.encode(id, forKey: .id)
+        try c.encode(title, forKey: .title)
+        try c.encodeIfPresent(hostDeviceID, forKey: .hostDeviceID)
+        try c.encodeIfPresent(remoteSessionID, forKey: .remoteSessionID)
+        try c.encodeIfPresent(remoteVersion, forKey: .remoteVersion)
+        try c.encode(takesUnlocking, forKey: .takesUnlocking)
+        try c.encode(isFolderAgents, forKey: .isFolderAgents)
+        try c.encodeIfPresent(workspacePath, forKey: .workspacePath)
+        try c.encodeIfPresent(providerID, forKey: .providerID)
+        try c.encodeIfPresent(modelID, forKey: .modelID)
+        try c.encodeIfPresent(effortID, forKey: .effortID)
+        try c.encode(turns, forKey: .turns)
+        try c.encode(updatedAt, forKey: .updatedAt)
+        try c.encodeIfPresent(boundTabID, forKey: .boundTabID)
+        try c.encodeIfPresent(spaceID, forKey: .spaceID)
+        try c.encode(isArchived, forKey: .isArchived)
+        try c.encode(isPinned, forKey: .isPinned)
+        try c.encodeIfPresent(settledAt, forKey: .settledAt)
+        try c.encode(hasUnread, forKey: .hasUnread)
+        try c.encode(leaseHeldByUser, forKey: .leaseHeldByUser)
+        try c.encode(awaitsTitle, forKey: .awaitsTitle)
+        try c.encode(omitsPage, forKey: .omitsPage)
+        try c.encode(takenOut, forKey: .takenOut)
+        try c.encode(queue, forKey: .queue)
+        try c.encode(isQueuePaused, forKey: .isQueuePaused)
+        try c.encodeIfPresent(parentThreadID, forKey: .parentThreadID)
+        try c.encodeIfPresent(delegatedTaskID, forKey: .delegatedTaskID)
+        try c.encodeIfPresent(delegatedRole, forKey: .delegatedRole)
+        try c.encode(delegatedDepth, forKey: .delegatedDepth)
+        try c.encodeIfPresent(delegatedWorktreePath, forKey: .delegatedWorktreePath)
+        try c.encodeIfPresent(delegatedBranch, forKey: .delegatedBranch)
+        try c.encodeIfPresent(delegatedTrustCeiling, forKey: .delegatedTrustCeiling)
+        try c.encodeIfPresent(settledOverride, forKey: .settledOverride)
+        try c.encodeIfPresent(lastVisitedAt, forKey: .lastVisitedAt)
+        if hasPendingSecretPrompt { try c.encode(true, forKey: .hasPendingSecretPrompt) }
     }
 }
 

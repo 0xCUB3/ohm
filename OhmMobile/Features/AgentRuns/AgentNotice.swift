@@ -6,11 +6,13 @@ import UserNotifications
 enum AgentNotice {
     // MARK: - Static Variables
 
-    static let questionCategory = "agent.question"
-    static let followUpCategory = "agent.followUp"
-    static let allowAction = "agent.allow"
-    static let denyAction = "agent.deny"
-    static let replyAction = "agent.reply"
+    static let prefix = "agent."
+    static let failurePrefix = "agent-failure."
+    static let questionCategory = "\(prefix)question"
+    static let followUpCategory = "\(prefix)followUp"
+    static let allowAction = "\(prefix)allow"
+    static let denyAction = "\(prefix)deny"
+    static let replyAction = "\(prefix)reply"
     private static let runKey = "agentRun"
 
     /// Quick actions right on notifications: Yes, No, and Reply for questions that take yes or no, and Follow Up for
@@ -127,12 +129,21 @@ enum AgentNotice {
     }
 
     /// The notifications on screen, by identifier, and what each calls for. A push nobody got to word names nothing.
+    /// Failure banners carry `failurePrefix` and no run payload so `clear(_:except:)` removes stale ones too.
     static func delivered() async -> [String: String?] {
         let shown = await UNUserNotificationCenter.current().deliveredNotifications().filter {
-            run(of: $0.request.content) != nil || $0.request.trigger is UNPushNotificationTrigger
+            run(of: $0.request.content) != nil
+                || $0.request.identifier.hasPrefix(failurePrefix)
+                || $0.request.trigger is UNPushNotificationTrigger
         }
         return Dictionary(
-            shown.map { ($0.request.identifier, run(of: $0.request.content).map(deliveryKey(of:))) },
+            shown.map { notification in
+                let id = notification.request.identifier
+                let key =
+                    run(of: notification.request.content).map(deliveryKey(of:))
+                    ?? (id.hasPrefix(failurePrefix) ? id : nil)
+                return (id, key)
+            },
             uniquingKeysWith: { $1 })
     }
 

@@ -548,14 +548,23 @@ final class OhmMacDeviceLinkHost: BrowserDeviceLinkHosting {
             guard Self.isShareableSpace(spaceID, in: core, spaceAccess: application.spaceAccess) else {
                 return refusal(of: request)
             }
-            if let id = request.sessionID, let chat = ask()?.thread(id), let own = chat.spaceID,
-                core.state.space(own) == nil
-            {
-                ask()?.place(id, in: spaceID)
-            }
         }
-        if let existingID = request.sessionID, let existing = ask()?.thread(existingID), !isShareableThread(existing) {
-            return nil
+        if let existingID = request.sessionID, let existing = ask()?.thread(existingID) {
+            guard isShareableThread(existing) else { return nil }
+            if existing.hasPendingSecretPrompt || ask()?.pendingSecretPrompts[existingID] != nil {
+                Self.logger.warning(
+                    "Rejected remote send for chat \(existingID.uuidString, privacy: .public) while waiting for a private secret"
+                )
+                return refusal(
+                    of: request, hasPendingSecretPrompt: true,
+                    message: String(
+                        localized:
+                            "This chat is waiting for a private secret on your Mac. Respond or cancel it on your Mac first."
+                    ))
+            }
+            if let spaceID = request.spaceID, let own = existing.spaceID, core.state.space(own) == nil {
+                ask()?.place(existingID, in: spaceID)
+            }
         }
         var page = page(request.activeTabURL, title: request.activeTabTitle)
         if let quotes = request.quotes, !quotes.isEmpty {
@@ -615,15 +624,20 @@ final class OhmMacDeviceLinkHost: BrowserDeviceLinkHosting {
         return written
     }
 
-    private func refusal(of request: RemoteChatSendRequest) -> RemoteChatSessionDetail {
+    private func refusal(
+        of request: RemoteChatSendRequest, hasPendingSecretPrompt: Bool = false, message: String? = nil
+    ) -> RemoteChatSessionDetail {
         var chat = BrowserAskThread(id: request.sessionID ?? UUID(), title: ChatTitle.local(for: request.prompt))
+        chat.hasPendingSecretPrompt = hasPendingSecretPrompt
         var turn = BrowserAskTurn(
             id: request.turnID.flatMap(UUID.init(uuidString:)) ?? UUID(), prompt: request.prompt,
             host: .init(deviceID: nil))
         turn.state = .failed(
-            String(
-                localized:
-                    "Your Mac can’t use this Space. Unlock it there, or sync Spaces with your Mac, then try again."))
+            message
+                ?? String(
+                    localized:
+                        "Your Mac can’t use this Space. Unlock it there, or sync Spaces with your Mac, then try again."
+                ))
         chat.turns = [turn]
         return detail(chat)
     }
@@ -644,7 +658,13 @@ final class OhmMacDeviceLinkHost: BrowserDeviceLinkHosting {
     }
 
     private func stop(_ id: UUID, turnID: String?) -> Bool {
-        guard let (ask, _) = shareableThread(id) else { return false }
+        guard let (ask, thread) = shareableThread(id) else { return false }
+        guard !thread.hasPendingSecretPrompt && ask.pendingSecretPrompts[id] == nil else {
+            Self.logger.warning(
+                "Rejected remote stop for chat \(id.uuidString, privacy: .public) while waiting for a private secret"
+            )
+            return false
+        }
         if let turnID {
             guard let parsed = UUID(uuidString: turnID) else { return true }
             ask.stop(id, turn: parsed)

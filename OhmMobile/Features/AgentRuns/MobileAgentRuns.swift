@@ -15,26 +15,26 @@ final class MobileAgentRuns {
         let lockedMessage: String
         let secretMessage: String
         let unhydratedMessage: String
-        let unreachableMessage: (String) -> String
+        let unreachableMessage: String
         let needsTurns: (BrowserAskThread) -> Bool
 
         static var reply: ChatAction {
             ChatAction(
                 failureSuffix: "replyFailed",
-                lockedMessage: String(localized: "Unlock the Space in Ohm to reply."),
-                secretMessage: String(localized: "Open Ohm to enter the requested private input."),
+                lockedMessage: String(localized: "Unlock this Space in Ohm to continue."),
+                secretMessage: String(localized: "Open Ohm on your Mac to enter the requested secret."),
                 unhydratedMessage: String(localized: "Open Ohm to reply to this chat."),
-                unreachableMessage: { String(localized: "\($0) couldn’t be reached. Open Ohm to reply.") },
+                unreachableMessage: String(localized: "Couldn’t reach your Mac."),
                 needsTurns: { !$0.hasTurns || $0.isCold })
         }
 
         static var stop: ChatAction {
             ChatAction(
                 failureSuffix: "stopFailed",
-                lockedMessage: String(localized: "Unlock the Space in Ohm to stop this chat."),
-                secretMessage: String(localized: "Open Ohm to respond to the private prompt."),
+                lockedMessage: String(localized: "Unlock this Space in Ohm to continue."),
+                secretMessage: String(localized: "Open Ohm on your Mac to enter the requested secret."),
                 unhydratedMessage: String(localized: "Open Ohm to stop this chat."),
-                unreachableMessage: { String(localized: "\($0) couldn’t be reached. Open Ohm to stop it.") },
+                unreachableMessage: String(localized: "Couldn’t reach your Mac."),
                 needsTurns: { $0.runningTurn == nil })
         }
     }
@@ -260,7 +260,7 @@ final class MobileAgentRuns {
             return await refresh()
         }
         await notifyFailure(
-            for: run, identifier: run.callID,
+            identifier: "\(run.callID)/answerFailed",
             body: String(localized: "\(macLabel(for: run)) didn’t get your answer. Open Ohm to try again."))
     }
 
@@ -278,7 +278,7 @@ final class MobileAgentRuns {
         ask.send(trimmed, in: chat.id)
         guard let sentTurn = ask.threadMetadata(chat.id)?.turns.last, sentTurn.id != previousTurnID else {
             await notifyFailure(
-                for: run, identifier: failureID,
+                identifier: failureID,
                 body: String(localized: "\(macLabel(for: run)) didn’t get your reply. Open Ohm to try again."))
             return
         }
@@ -290,7 +290,7 @@ final class MobileAgentRuns {
             if state != .running {
                 if state.failureMessage != nil || state == .stopped {
                     await notifyFailure(
-                        for: run, identifier: failureID,
+                        identifier: failureID,
                         body: String(localized: "\(macLabel(for: run)) didn’t get your reply. Open Ohm to try again."))
                     return
                 }
@@ -322,11 +322,11 @@ final class MobileAgentRuns {
             chat = ask.chat(of: run.id)
         }
         guard let initial = chat else {
-            await notifyFailure(for: run, identifier: failureID, body: action.unreachableMessage(macLabel(for: run)))
+            await notifyFailure(identifier: failureID, body: action.unreachableMessage)
             return nil
         }
         if let reason = blockedReason(for: initial, in: ask, action: action) {
-            await notifyFailure(for: run, identifier: failureID, body: reason)
+            await notifyFailure(identifier: failureID, body: reason)
             return nil
         }
         if initial.isCold { ask.hydrateInPlace(initial.id) }
@@ -334,11 +334,11 @@ final class MobileAgentRuns {
             await ask.loadTurns(of: current.id)
         }
         guard let hydrated = ask.threadMetadata(initial.id), !hydrated.isCold else {
-            await notifyFailure(for: run, identifier: failureID, body: action.unhydratedMessage)
+            await notifyFailure(identifier: failureID, body: action.unhydratedMessage)
             return nil
         }
         if let reason = blockedReason(for: hydrated, in: ask, action: action) {
-            await notifyFailure(for: run, identifier: failureID, body: reason)
+            await notifyFailure(identifier: failureID, body: reason)
             return nil
         }
         return hydrated
@@ -371,13 +371,15 @@ final class MobileAgentRuns {
         run.macName.isEmpty ? String(localized: "Your Mac") : run.macName
     }
 
-    private func notifyFailure(for run: AgentRun, identifier: String, body: String) async {
+    private func notifyFailure(identifier: String, body: String) async {
         let content = UNMutableNotificationContent()
-        content.title = run.title.isEmpty ? String(localized: "Ask") : run.title
+        content.title = String(localized: "Ohm")
         content.body = body
         content.sound = .default
+        let requestID =
+            identifier.hasPrefix(AgentNotice.failurePrefix) ? identifier : "\(AgentNotice.failurePrefix)\(identifier)"
         try? await UNUserNotificationCenter.current().add(
-            UNNotificationRequest(identifier: identifier, content: content, trigger: nil))
+            UNNotificationRequest(identifier: requestID, content: content, trigger: nil))
     }
 
     // MARK: - Mutators

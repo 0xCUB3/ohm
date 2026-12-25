@@ -182,7 +182,7 @@ struct OrbitIPhoneBar: View {
             model: model, tab: slot.tab, isShown: slot.side == 0, isPlaceholder: isPlaceholder
         )
         .onGeometryChange(for: CGFloat.self, of: \.size.width) { newWidth in
-            if away == 0, currentTuck == 0 { labelWidths[slot.id] = newWidth }
+            if away == 0 { labelWidths[slot.id] = newWidth }
         }
         .frame(
             width: max(40, (away == 0 ? fullWidth : baseWidth) - inset),

@@ -150,13 +150,16 @@ extension AskSessionStore {
 
     /// Lets go of Mac `mac`'s chats, once it is no longer linked. The Mac keeps them.
     func forgetChats(of mac: UUID) {
-        for thread in threads where thread.hostDeviceID == mac {
-            for turn in thread.turns { running.removeValue(forKey: turn.id)?.cancel() }
-        }
         let goneThreads = threads.filter { $0.hostDeviceID == mac }
+        guard !goneThreads.isEmpty else { return }
+        for thread in goneThreads {
+            for turn in thread.turns { running.removeValue(forKey: turn.id)?.cancel() }
+            markDeleted(thread.id)
+        }
         let gone = goneThreads.flatMap(\.turns)
-        for thread in goneThreads { markDeleted(thread.id) }
-        threads.removeAll { $0.hostDeviceID == mac }
+        mutateThreads { threads in
+            threads.removeAll { $0.hostDeviceID == mac }
+        }
         forgetWorks(of: gone)
         save()
     }
@@ -201,31 +204,45 @@ extension AskSessionStore {
         let turns = removed.flatMap(\.turns)
         for gone in removed { markDeleted(gone.id) }
         let removedIDs = Set(removed.map(\.id))
-        threads.removeAll { removedIDs.contains($0.id) }
-        forgetWorks(of: turns)
-        let known = Dictionary(
-            threads.indices.filter { threads[$0].hostDeviceID == mac }.compactMap { index in
-                threads[index].remoteSessionID.map { ($0, index) }
-            }, uniquingKeysWith: { first, _ in first })
-        for chat in chats where !chat.isWithheld {
-            let change = changes[chat.thread.id]
-            guard change?.isDeleted != true else { continue }
-            var thread = known[chat.thread.id].map { threads[$0] } ?? chat.thread
-            if known[chat.thread.id] == nil { thread.remoteVersion = nil }
-            thread.adopt(chat.thread, under: change)
-            if let index = known[chat.thread.id] {
-                threads[index] = thread
-                markDirty(thread.id, content: false)
-            } else {
-                threads.append(thread)
-                markDirty(thread.id, content: true)
+        let hasListedChats = chats.contains(where: { !$0.isWithheld })
+        var dirty: [(id: UUID, content: Bool)] = []
+        if !removedIDs.isEmpty || hasListedChats {
+            mutateThreads { threads in
+                var didMutate = !removedIDs.isEmpty
+                if !removedIDs.isEmpty { threads.removeAll { removedIDs.contains($0.id) } }
+                let known = Dictionary(
+                    threads.indices.filter { threads[$0].hostDeviceID == mac }.compactMap { index in
+                        threads[index].remoteSessionID.map { ($0, index) }
+                    }, uniquingKeysWith: { first, _ in first })
+                for chat in chats where !chat.isWithheld {
+                    let change = changes[chat.thread.id]
+                    guard change?.isDeleted != true else { continue }
+                    if let index = known[chat.thread.id] {
+                        var thread = threads[index]
+                        thread.adopt(chat.thread, under: change)
+                        if threads[index] != thread {
+                            threads[index] = thread
+                            dirty.append((thread.id, false))
+                            didMutate = true
+                        }
+                    } else {
+                        var thread = chat.thread
+                        thread.remoteVersion = nil
+                        thread.adopt(chat.thread, under: change)
+                        threads.append(thread)
+                        dirty.append((thread.id, true))
+                        didMutate = true
+                    }
+                }
+                if didMutate { threads.sort { $0.updatedAt > $1.updatedAt } }
             }
         }
-        threads.sort { $0.updatedAt > $1.updatedAt }
+        for item in dirty { markDirty(item.id, content: item.content) }
+        forgetWorks(of: turns)
         // What the person reads here is read, whatever the Mac thought.
-        for thread in threads where thread.hostDeviceID == mac && thread.hasUnread && isViewedOnScreen(thread.id) {
-            markRead(thread.id)
-        }
+        let unreadViewed =
+            threads.filter { $0.hostDeviceID == mac && $0.hasUnread && isViewedOnScreen($0.id) }.map(\.id)
+        for id in unreadViewed { markRead(id) }
     }
 
     /// Brings chat `id`'s turns up to what its Mac says of them, and follows the one it still runs. Turns only this
@@ -238,14 +255,17 @@ extension AskSessionStore {
         let before = threads[index].turns
         // The Mac names what its steps ran in its own way, and this device's copies go.
         defer { forgetWorks(of: before) }
-        threads[index].turns =
-            (threads[index].turns.filter { !theirs.contains($0.id) }.map { turn in
+        let updatedTurns =
+            (before.filter { !theirs.contains($0.id) }.map { turn in
                 var turn = turn
                 // The Mac doesn't know of it, so it never ran there.
                 if turn.state.isRunning { turn.state = .stopped }
                 return turn
             } + turns.map { own[$0.id]?.updated(from: $0) ?? $0 }).sorted { $0.startedAt < $1.startedAt }
-        threads[index].remoteVersion = version ?? threads[index].remoteVersion
+        mutateThreads { threads in
+            threads[index].turns = updatedTurns
+            threads[index].remoteVersion = version ?? threads[index].remoteVersion
+        }
         markDirty(id, content: true)
         let thread = threads[index]
         guard let turn = thread.runningTurn else { return }
@@ -272,6 +292,7 @@ extension BrowserAskThread {
         updatedAt = chat.updatedAt
         workspacePath = chat.workspacePath
         takesUnlocking = chat.takesUnlocking
+        hasPendingSecretPrompt = chat.hasPendingSecretPrompt
         boundTabID = chat.boundTabID ?? boundTabID
         spaceID = change?.spaceID ?? chat.spaceID ?? spaceID
         providerID = chat.providerID ?? providerID

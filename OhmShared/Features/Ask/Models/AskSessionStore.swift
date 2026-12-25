@@ -117,11 +117,16 @@ final class AskSessionStore {
             return _threads
         }
         set {
-            withMutation(keyPath: \.threads) {
-                _threads = newValue
-            }
-            syncShellStatusIfChanged()
+            mutateThreads { $0 = newValue }
         }
+    }
+
+    /// Batches mutations to `_threads` so shell summaries are rebuilt once after all changes complete.
+    func mutateThreads(_ body: (inout [BrowserAskThread]) -> Void) {
+        withMutation(keyPath: \.threads) {
+            body(&_threads)
+        }
+        syncShellStatusIfChanged()
     }
     private(set) var previewTabIDs: [UUID: [UUID]] = [:]
     var shown: [UUID: Shown] = [:]
@@ -352,6 +357,10 @@ final class AskSessionStore {
             markIndexDirty()
         }
 
+        for idx in _threads.indices where _threads[idx].hostDeviceID == nil && _threads[idx].hasPendingSecretPrompt {
+            _threads[idx].hasPendingSecretPrompt = false
+            markDirty(_threads[idx].id, content: false)
+        }
         // Only hydrate threads whose last turn was still running at quit so cold threads never hit disk on launch.
         for idx in _threads.indices where _threads[idx].activeColdSummary?.lastTurnState?.isRunning == true {
             let id = _threads[idx].id
@@ -436,6 +445,10 @@ final class AskSessionStore {
     @discardableResult
     private func settleLoadedThread(_ thread: inout BrowserAskThread) -> Bool {
         var changed = false
+        if thread.hostDeviceID == nil, thread.hasPendingSecretPrompt {
+            thread.hasPendingSecretPrompt = false
+            changed = true
+        }
         if thread.hostDeviceID != nil {
             let scrubbed = thread.archived
             if scrubbed != thread {
