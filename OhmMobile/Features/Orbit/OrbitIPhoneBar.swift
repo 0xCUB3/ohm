@@ -154,6 +154,7 @@ struct OrbitIPhoneBar: View {
             }
         }
         .glassEffect(barGlass, in: .capsule)
+        .accessibilityElement(children: .contain)
     }
 
     // MARK: - Actions - Buttons
@@ -309,7 +310,7 @@ private struct OrbitIPhoneBackButton: View {
         let page = model.selectedPage
         Button(action: { model.selectedPage?.goBack() }) {
             Image(systemName: "chevron.left").font(.title3.weight(.medium))
-                .frame(width: width, height: height).contentShape(.circle)
+                .frame(width: width, height: height).contentShape(.rect)
         }
         .buttonStyle(.plain).disabled(page?.live.canGoBack != true)
         .accessibilityLabel("Back")
@@ -325,7 +326,7 @@ private struct OrbitIPhoneForwardButton: View {
         let page = model.selectedPage
         Button(action: { model.selectedPage?.goForward() }) {
             Image(systemName: "chevron.right").font(.title3.weight(.medium))
-                .frame(width: width, height: height).contentShape(.circle)
+                .frame(width: width, height: height).contentShape(.rect)
         }
         .buttonStyle(.plain).disabled(page?.live.canGoForward != true)
         .accessibilityLabel("Forward")
@@ -509,7 +510,7 @@ private struct OrbitIPhonePillShell<LabelContent: View, ControlsContent: View, P
             if isShown {
                 controls
                     .opacity(Double(1 - min(1, max(tuck * 2, away * 8))))
-                    .allowsHitTesting(tuck < 0.5).accessibilityHidden(tuck >= 0.5)
+                    .allowsHitTesting(tuck < 0.5).accessibilityHidden(tuck > 0.05 || away > 0.05)
             }
         }
         .frame(width: width, height: barHeight + (OrbitMobileTokens.iphoneTuckedHeight - barHeight) * tuck)
@@ -685,9 +686,12 @@ private struct OrbitIPhonePageMenuButton: View {
                         }
                     }
             }
-            .menuOrder(.fixed).buttonStyle(.plain).background { MobileExtensionAnchor() }
+            .menuOrder(.fixed)
+            .buttonStyle(.plain)
+            .accessibilityLabel("Page Menu")
+            .accessibilityValue(showsMark ? Text("Extensions active") : Text(""))
+            .background { MobileExtensionAnchor().accessibilityHidden(true) }
             .modifier(OrbitMobileExtensionsPreloader(model: model))
-            .accessibilityLabel("Page Menu").accessibilityValue(showsMark ? Text("Extensions active") : Text(""))
         }
     }
 }

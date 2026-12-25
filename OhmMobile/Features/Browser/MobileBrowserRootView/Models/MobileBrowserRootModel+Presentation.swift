@@ -13,7 +13,7 @@ extension MobileBrowserRootModel {
     /// What the address bar calls the shown tab.
     var addressTitle: String {
         if selectedSpaceIsLocked { return String(localized: "Locked Space") }
-        guard let tab = browser.shownTab else { return String(localized: "Search or Go") }
+        guard let tab = browser.shownTab else { return String(localized: "Search or enter website name") }
         if tab.surface == .webPage, let page = selectedPage {
             if let host = OrbitMobileTokens.displayHost(for: page.live.displayURL) { return host }
             if !page.live.title.isEmpty { return page.live.title }
@@ -23,7 +23,7 @@ extension MobileBrowserRootModel {
 
     /// What the address bar calls `tab` before its page is the shown one.
     func addressTitle(for tab: TabStateModel) -> String {
-        if OrbitMobileTokens.isStartSurface(tab) { return String(localized: "Search or Go") }
+        if OrbitMobileTokens.isStartSurface(tab) { return String(localized: "Search or enter website name") }
         if tab.nativeView != .ask, let host = OrbitMobileTokens.displayHost(for: tab.url.flatMap(URL.init(string:))) {
             return host
         }

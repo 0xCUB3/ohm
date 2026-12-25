@@ -175,36 +175,33 @@ struct OrbitIPadShellView: View {
                 .padding(.horizontal, 12).padding(.vertical, 8)
             if let openSpace {
                 OrbitUnboxedTabListView(model: model, space: openSpace)
+                    .frame(maxHeight: .infinity)
             } else {
                 OrbitSpacePicker(model: model)
                 Spacer(minLength: 0)
             }
+            Divider()
+            HStack(spacing: 4) {
+                OrbitSpacePickerButton(model: model, privateBrowsing: privateBrowsing)
+                    .labelStyle(.titleAndIcon)
+                    .lineLimit(1)
+                Spacer(minLength: 4)
+                Group {
+                    if hasActiveDownloads {
+                        Button("Downloads", systemImage: "arrow.down.circle", action: model.presentDownloads)
+                    }
+                    if canUseAsk {
+                        OrbitMobileAgentBeadsPill(model: model)
+                        Button("Ask", systemImage: "sparkles", action: model.startAsking)
+                    }
+                }
+                .labelStyle(.iconOnly)
+            }
+            .buttonStyle(OrbitSidebarBarButtonStyle()).menuStyle(.button)
+            .padding(.horizontal, 10).frame(height: 48)
+            .background(.bar, ignoresSafeAreaEdges: .bottom)
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
-        .safeAreaInset(edge: .bottom, spacing: 0) {
-            VStack(spacing: 0) {
-                Divider()
-                HStack(spacing: 4) {
-                    OrbitSpacePickerButton(model: model, privateBrowsing: privateBrowsing)
-                        .labelStyle(.titleAndIcon)
-                        .lineLimit(1)
-                    Spacer(minLength: 4)
-                    Group {
-                        if hasActiveDownloads {
-                            Button("Downloads", systemImage: "arrow.down.circle", action: model.presentDownloads)
-                        }
-                        if canUseAsk {
-                            OrbitMobileAgentBeadsPill(model: model)
-                            Button("Ask", systemImage: "sparkles", action: model.startAsking)
-                        }
-                    }
-                    .labelStyle(.iconOnly)
-                }
-                .buttonStyle(OrbitSidebarBarButtonStyle()).menuStyle(.button)
-                .padding(.horizontal, 10).frame(minHeight: 48)
-            }
-            .background(.bar)
-        }
     }
 
     private var contentStage: some View {

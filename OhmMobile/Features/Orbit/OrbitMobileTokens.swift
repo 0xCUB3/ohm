@@ -60,6 +60,7 @@ enum OrbitMobileTokens {
     static let cardUprightAspect: CGFloat = 0.71
     static let cardLandscapeAspect: CGFloat = 1.55
     static let cardWideAspect: CGFloat = 0.77
+    static let cardWideLandscapeAspect: CGFloat = 1.24
     static let pageGap: CGFloat = 42
     static let revealBlur: CGFloat = 14
 

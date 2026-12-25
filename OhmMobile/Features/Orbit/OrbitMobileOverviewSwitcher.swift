@@ -91,7 +91,9 @@ struct OrbitMobileOverviewSwitcher: View {
                 .accessibilityElement(children: .ignore)
                 .accessibilityLabel(
                     count > 0
-                        ? Text("\(space.settings.name), \(count) tabs")
+                        ? (count == 1
+                            ? Text("\(space.settings.name), 1 tab")
+                            : Text("\(space.settings.name), \(count) tabs"))
                         : Text(verbatim: space.settings.name)
                 )
             }

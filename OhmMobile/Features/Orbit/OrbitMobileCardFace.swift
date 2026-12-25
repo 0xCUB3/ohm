@@ -108,8 +108,14 @@ final class OrbitMobileCardFace: UIView {
         return takesClose ? closeButton : super.hitTest(point, with: event)
     }
 
+    override func tintColorDidChange() {
+        super.tintColorDidChange()
+        if isSelected { drawRim() }
+    }
+
     private func drawRim() {
-        clip.layer.borderWidth = isSelected ? 1 : 0.5
-        clip.layer.borderColor = UIColor.separator.resolvedColor(with: traitCollection).cgColor
+        clip.layer.borderWidth = isSelected ? 2 : 0.5
+        let color: UIColor = isSelected ? tintColor : .separator
+        clip.layer.borderColor = color.resolvedColor(with: traitCollection).cgColor
     }
 }

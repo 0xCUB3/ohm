@@ -205,9 +205,6 @@ struct OrbitMobileDeviceTabCard: ViewModifier {
 
 /// Rounded Favorites tile grid shown only when pinned favorites exist.
 struct OrbitFavoritesGridView: View {
-    private static let columns = Array(
-        repeating: GridItem(.flexible(minimum: 44, maximum: 88), spacing: 8), count: 4)
-    private static let maxGridWidth: CGFloat = 4 * 88 + 3 * 8
     let model: MobileBrowserRootModel
     let onSelect: (UUID) -> Void
     private var favorites: [TabStateModel] {
@@ -216,7 +213,11 @@ struct OrbitFavoritesGridView: View {
 
     var body: some View {
         if !favorites.isEmpty {
-            LazyVGrid(columns: Self.columns, spacing: 8) {
+            let columnCount = min(4, max(1, favorites.count))
+            let columns = Array(
+                repeating: GridItem(.flexible(minimum: 44, maximum: 88), spacing: 8), count: columnCount)
+            let maxGridWidth = CGFloat(columnCount) * 88 + CGFloat(max(0, columnCount - 1)) * 8
+            LazyVGrid(columns: columns, spacing: 8) {
                 ForEach(favorites) { tab in
                     let isSelected = tab.id == model.browser.shownTab?.id
                     Button(action: { onSelect(tab.id) }) {
@@ -236,7 +237,7 @@ struct OrbitFavoritesGridView: View {
                         .accessibilityAddTraits(isSelected ? .isSelected : [])
                 }
             }
-            .frame(maxWidth: Self.maxGridWidth)
+            .frame(maxWidth: maxGridWidth)
             .frame(maxWidth: .infinity, alignment: .center)
         }
     }

@@ -10,6 +10,7 @@ struct OrbitMobilePromptField: View {
     /// Whether the presentation decides who has the keyboard (as in the address field).
     let followsPresentation: Bool
     @FocusState private var isFocused: Bool
+    @Environment(\.colorScheme) private var colorScheme
     @AppStorage(AskFollowUpBehavior.storageKey) private var followUpBehavior = AskFollowUpBehavior.standard
 
     private var isRunning: Bool { model.shownChat?.isRunning == true }
@@ -18,6 +19,9 @@ struct OrbitMobilePromptField: View {
         return model.shownChat?.turns.isEmpty == false
             ? String(localized: "Follow up…") : String(localized: "Ask anything, @ for tabs")
     }
+    private var promptColor: Color {
+        colorScheme == .dark ? Color(uiColor: .label).opacity(0.74) : Color(uiColor: .secondaryLabel)
+    }
 
     // MARK: - Body
 
@@ -25,7 +29,7 @@ struct OrbitMobilePromptField: View {
         TextField(
             prompt,
             text: Binding(get: { model.presentation.draft }, set: { model.send(.typedPrompt($0)) }),
-            prompt: Text(verbatim: prompt).foregroundStyle(.secondary),
+            prompt: Text(verbatim: prompt).foregroundStyle(promptColor),
             axis: .vertical
         )
         .lineLimit(1...6)
@@ -196,25 +200,29 @@ struct OrbitMobilePromptOptions: View {
             if let page = model.askPageContext {
                 let attaches = model.presentation.conversation?.attachesPage == true
                 let title = page.displayTitle.isEmpty ? String(localized: "This Page") : page.displayTitle
-                Button(action: { model.setAttachesPage(!attaches) }, label: { pageLabel(title, attaches: attaches) })
-                    .contextMenu {
-                        Group {
-                            Button(
-                                attaches ? "Detach Page" : "Attach Page",
-                                systemImage: attaches ? "text.page.slash" : "text.page"
-                            ) { model.setAttachesPage(!attaches) }
-                            if let tabID = page.tabID,
-                                model.browser.shownSpace?.shownTab(tabID)?.surface == .webPage
-                            {
-                                Button("View Page", systemImage: "safari") {
-                                    model.returnToWebTab(tabID)
-                                }
+                let tab = page.tabID.flatMap { model.browser.shownSpace?.shownTab($0) }
+                Button(
+                    action: { model.setAttachesPage(!attaches) },
+                    label: { pageLabel(title, tab: tab, attaches: attaches) }
+                )
+                .contextMenu {
+                    Group {
+                        Button(
+                            attaches ? "Detach Page" : "Attach Page",
+                            systemImage: attaches ? "text.page.slash" : "text.page"
+                        ) { model.setAttachesPage(!attaches) }
+                        if let tabID = page.tabID,
+                            model.browser.shownSpace?.shownTab(tabID)?.surface == .webPage
+                        {
+                            Button("View Page", systemImage: "safari") {
+                                model.returnToWebTab(tabID)
                             }
                         }
-                        .labelStyle(.titleAndIcon)
                     }
-                    .accessibilityLabel(Text(verbatim: title))
-                    .accessibilityValue(attaches ? Text("Attached") : Text("Not attached"))
+                    .labelStyle(.titleAndIcon)
+                }
+                .accessibilityLabel(Text(verbatim: title))
+                .accessibilityValue(attaches ? Text("Attached") : Text("Not attached"))
             }
         case .folder:
             if let ask {
@@ -237,11 +245,18 @@ struct OrbitMobilePromptOptions: View {
         }
     }
 
-    private func pageLabel(_ title: String, attaches: Bool) -> some View {
+    private func pageLabel(_ title: String, tab: TabStateModel?, attaches: Bool) -> some View {
         Label {
             Text(verbatim: title).lineLimit(1).truncationMode(.tail).frame(maxWidth: 140)
         } icon: {
-            Image(systemName: attaches ? "text.page.fill" : "text.page")
+            if let tab {
+                OrbitMobileTabFavicon(
+                    tab: tab, favicons: model.browser.core.state.favicons, size: 15, cornerRadius: 3.5
+                )
+                .opacity(attaches ? 1 : 0.45)
+            } else {
+                Image(systemName: attaches ? "text.page.fill" : "text.page")
+            }
         }
         .foregroundStyle(attaches ? .primary : .secondary)
     }
@@ -404,7 +419,16 @@ struct OrbitMobilePromptOptions: View {
         Label {
             Text(verbatim: selection.model?.title ?? selection.provider.title)
         } icon: {
-            OrbitProviderIcon(providerID: selection.provider.id, fallbackSymbol: selection.provider.symbol, size: 15)
+            if OrbitProviderArtwork.matching(providerID: selection.provider.id) != nil {
+                OrbitProviderIcon(
+                    providerID: selection.provider.id, fallbackSymbol: selection.provider.symbol, size: 15)
+            } else {
+                Image(systemName: selection.provider.symbol == "cpu" ? "terminal" : selection.provider.symbol)
+                    .font(.system(size: 15 * 0.82, weight: .medium))
+                    .foregroundStyle(.primary)
+                    .frame(width: 15, height: 15, alignment: .center)
+                    .accessibilityHidden(true)
+            }
         }
     }
 

@@ -160,7 +160,8 @@ struct OrbitMobileAddressSuggestions {
     }
 
     private func findRow(_ query: String) -> [Row] {
-        guard browser.shownTab?.surface == .webPage,
+        guard !Self.looksLikeAddress(query),
+            browser.shownTab?.surface == .webPage,
             let page = model.selectedPage,
             page.live.displayURL != nil
         else { return [] }
