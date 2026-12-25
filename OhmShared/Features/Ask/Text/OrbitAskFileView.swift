@@ -348,12 +348,12 @@ struct OrbitAskFilePreviewSheet: View {
 
     // MARK: - Static Variables
 
-    private static let maxDisplayBytes = 500 * 1024
-    private static let maxDisplayLines = 10_000
-    private static let maxCopyBytes = 5 * 1024 * 1024
-    private static let maxHighlightBytes = 250 * 1024
-    private static let maxHighlightLines = 5_000
-    private static let sniffSize = 4096
+    nonisolated private static let maxDisplayBytes = 500 * 1024
+    nonisolated private static let maxDisplayLines = 10_000
+    nonisolated private static let maxCopyBytes = 5 * 1024 * 1024
+    nonisolated private static let maxHighlightBytes = 250 * 1024
+    nonisolated private static let maxHighlightLines = 5_000
+    nonisolated private static let sniffSize = 4096
 
     // MARK: - Variables
 
@@ -1051,7 +1051,7 @@ struct OrbitAskFilePreviewSheet: View {
         }.value
     }
 
-    private static func decodeUTF8(_ data: Data, allowTrailingCut: Bool) -> String? {
+    nonisolated private static func decodeUTF8(_ data: Data, allowTrailingCut: Bool) -> String? {
         if let string = String(data: data, encoding: .utf8) {
             return string
         }
@@ -1064,7 +1064,7 @@ struct OrbitAskFilePreviewSheet: View {
         return nil
     }
 
-    private static func partition(spans: [OrbitCodeLanguage.Span], across lines: [String]) -> [[LineSpan]] {
+    nonisolated private static func partition(spans: [OrbitCodeLanguage.Span], across lines: [String]) -> [[LineSpan]] {
         guard !spans.isEmpty else { return Array(repeating: [], count: lines.count) }
         var result: [[LineSpan]] = Array(repeating: [], count: lines.count)
         var spanIndex = 0
