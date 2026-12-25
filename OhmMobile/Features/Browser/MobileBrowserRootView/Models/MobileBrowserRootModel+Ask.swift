@@ -149,6 +149,9 @@ extension MobileBrowserRootModel {
     func openChat(_ thread: BrowserAskThread) {
         guard let askStore, askStore.isVisible(thread), let spaceID = askStore.spaceID(of: thread) else { return }
         ensureLocalProvidersLoaded()
+        if let target = askStore.notificationDestination, askStore.chat(for: target)?.id != thread.id {
+            askStore.notificationDestination = nil
+        }
         if let requested = askStore.requestedChatID, requested != thread.id, requested != thread.remoteSessionID {
             askStore.requestedChatID = nil
         }
@@ -168,26 +171,19 @@ extension MobileBrowserRootModel {
         if goesThere, browser.shownTab?.nativeView != .ask { startAsking() }
     }
 
-    private var requestedThread: BrowserAskThread? {
-        guard let ask = askStore else { return nil }
-        if let target = ask.notificationDestination { return ask.chat(for: target) }
-        return ask.requestedChatID.flatMap(ask.chat)
-    }
-
     var requestedChat: [UUID]? {
-        guard isSceneActive, hasPreparedBrowser, let ask = askStore, let chat = requestedThread,
+        guard isSceneActive, hasPreparedBrowser, let ask = askStore, let chat = ask.requestedThread,
             let spaceID = ask.spaceID(of: chat)
         else { return nil }
-        return [chat.id, spaceID] + [browser.shownSpace?.id].compactMap { $0 }
-            + lockedSpaceIDs.sorted { $0.uuidString < $1.uuidString }
+        return [chat.id, spaceID] + ask.lockedSpaces(of: chat)
     }
 
     func openRequestedChat() {
         guard OhmAIFeatures.shared.isEnabled, isSceneActive, hasPreparedBrowser, !browser.isPrivateBrowsing,
-            let ask = askStore, let chat = requestedThread, let spaceID = ask.spaceID(of: chat)
+            let ask = askStore, let chat = ask.requestedThread, let spaceID = ask.spaceID(of: chat)
         else { return }
         if let locked = ask.lockedSpaces(of: chat).first {
-            selectSpace(locked)
+            if browser.shownSpace?.id != locked { selectSpace(locked) }
             return
         }
         guard ask.isVisible(chat) else { return }
@@ -204,14 +200,12 @@ extension MobileBrowserRootModel {
         // Switching tabs can reset the presentation. Select the local thread after moving.
         openChat(chat)
         guard shownChat?.id == chat.id, presentation.isAsking || browser.shownTab?.nativeView == .ask else { return }
-        ask.notificationDestination = nil
-        ask.requestedChatID = nil
+        ask.clearRequestedChat()
     }
 
     func startNewChat() {
-        guard askStore?.notificationDestination == nil else { return }
+        askStore?.clearRequestedChat()
         ensureLocalProvidersLoaded()
-        askStore?.requestedChatID = nil
         send(.newThread)
         askStore?.showNew(in: browser.shownSpace?.id)
         send(.attachPage(attachesPageByDefault))
@@ -286,6 +280,9 @@ extension MobileBrowserRootModel {
         threadID previousThreadID: UUID?,
         to destination: BrowserPresentation.Place
     ) -> Bool {
+        if previousPlace.spaceID != nil, previousPlace.spaceID != destination.spaceID, !browser.isPrivateBrowsing {
+            askStore?.clearRequestedChatIfLeaving(to: destination.spaceID)
+        }
         guard destination.canAsk, !destination.isLocked, !browser.isPrivateBrowsing else {
             chatTabReturn = nil
             askPageReturn = nil
@@ -438,7 +435,7 @@ extension MobileBrowserRootModel {
     }
 
     func reconcileChat() {
-        guard askStore?.notificationDestination == nil else { return }
+        guard askStore?.notificationDestination == nil, askStore?.requestedChatID == nil else { return }
         if presentation.threadID != nil, askStore != nil, shownChat == nil { startNewChat() }
     }
 
@@ -588,5 +585,31 @@ extension MobileBrowserRootModel {
     }
     private func pageContext(for page: MobileBrowserPage, in space: SpaceModel) -> BrowserAskPageContext? {
         page.linkToCopy.map { .init(link: $0, title: page.live.title, tabID: page.tabID, spaceID: space.id) }
+    }
+}
+
+extension AskSessionStore {
+    // MARK: - Variables
+
+    fileprivate var requestedThread: BrowserAskThread? {
+        if let notificationDestination { return chat(for: notificationDestination) }
+        return requestedChatID.flatMap(chat)
+    }
+
+    // MARK: - Mutators
+
+    func clearRequestedChat() {
+        notificationDestination = nil
+        requestedChatID = nil
+    }
+
+    /// Keep the automatic move to the next unlock prompt or the chat itself. A different selection cancels the tap.
+    func clearRequestedChatIfLeaving(to spaceID: UUID?) {
+        guard notificationDestination != nil || requestedChatID != nil else { return }
+        guard let chat = requestedThread, let spaceID,
+            spaceID == (lockedSpaces(of: chat).first ?? self.spaceID(of: chat))
+        else {
+            return clearRequestedChat()
+        }
     }
 }

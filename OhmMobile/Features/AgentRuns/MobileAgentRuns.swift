@@ -1,4 +1,5 @@
 import BackgroundTasks
+import CloudKit
 import OhmCore
 import SwiftUI
 import UserNotifications
@@ -65,7 +66,8 @@ final class MobileAgentRuns {
     /// The runs on screen now, in whichever of its places.
     private var shown: [AgentRun]?
     private var hasAskedPermission = false
-    private var hasSubscribed = false
+    private var hasSubscribed: Bool?
+    private var subscriptionChange: Task<Void, Never>?
 
     private var ask: AskSessionStore? { ohm.intelligence?.ask }
     private var hasPairedMac: Bool {
@@ -148,9 +150,17 @@ final class MobileAgentRuns {
     /// Follows the Macs directly while Ohm is on screen, and leaves the rest to iCloud's pushes when it isn't.
     func setOnScreen(_ isOnScreen: Bool) {
         self.isOnScreen = isOnScreen
+        following?.cancel()
+        guard OhmAIFeatures.shared.isEnabled else {
+            showing?.cancel()
+            ask?.clearRequestedChat()
+            cloudRuns = nil
+            shown = nil
+            setSubscribed(false)
+            return
+        }
         if isOnScreen { ohm.activateIfLinked() }
         attachNotifications()
-        following?.cancel()
         guard isOnScreen else {
             ohm.intelligence?.deviceLink.bridge.doubtLinks()
             ask?.heardMacs = []
@@ -166,7 +176,7 @@ final class MobileAgentRuns {
             for await _ in changes {
                 let delivered = await AgentNotice.delivered()
                 // What it would see once Ohm left the screen isn't what the Macs say.
-                guard !Task.isCancelled else { return }
+                guard !Task.isCancelled, OhmAIFeatures.shared.isEnabled else { return }
                 let runs = withObservationTracking {
                     self.runs
                 } onChange: {
@@ -190,7 +200,9 @@ final class MobileAgentRuns {
         let backgroundTask = MobileBackgroundTask(named: "Refresh agent runs")
         defer { backgroundTask.end() }
         let delivered = await AgentNotice.delivered()
-        guard OhmAIFeatures.shared.isEnabled, usesCloud(), let cloud, let runs = try? await cloud.runs() else { return }
+        guard OhmAIFeatures.shared.isEnabled, usesCloud(), let cloud, let runs = try? await cloud.runs(),
+            OhmAIFeatures.shared.isEnabled
+        else { return }
         ohm.activateIfLinked()
         cloudRuns = runs
         if let runs = self.runs { await show(runs, over: delivered) }
@@ -210,14 +222,17 @@ final class MobileAgentRuns {
         let earlier = showing
         let next = Task {
             await earlier?.value
+            guard !Task.isCancelled, OhmAIFeatures.shared.isEnabled else { return }
             await AgentNotice.clear(delivered, except: runs)
             let alreadyShown = Set(delivered.values.compactMap { $0?.split(separator: "#").first.map(String.init) })
             let center = UNUserNotificationCenter.current()
             for run in due where !isShowing(run) && !alreadyShown.contains(run.deliveryID) {
+                guard !Task.isCancelled, OhmAIFeatures.shared.isEnabled else { return }
                 let content = UNMutableNotificationContent()
                 AgentNotice.fill(content, with: run, among: runs)
                 try? await center.add(UNNotificationRequest(identifier: run.deliveryID, content: content, trigger: nil))
             }
+            guard !Task.isCancelled, OhmAIFeatures.shared.isEnabled else { return }
             await AgentActivity.show(runs, canStart: isOnScreen)
         }
         showing = next
@@ -226,7 +241,7 @@ final class MobileAgentRuns {
 
     /// Requests notification permission and subscribes to iCloud pushes whenever any paired Mac is linked.
     private func askToNotify() async {
-        guard hasPairedMac else { return }
+        guard OhmAIFeatures.shared.isEnabled, hasPairedMac else { return }
         let granted: Bool
         if hasAskedPermission {
             let settings = await UNUserNotificationCenter.current().notificationSettings()
@@ -238,8 +253,33 @@ final class MobileAgentRuns {
                     .alert, .sound, .badge,
                 ])) == true
         }
-        guard granted, !hasSubscribed, usesCloud(), let cloud else { return }
-        hasSubscribed = (try? await cloud.subscribe()) != nil
+        guard granted, OhmAIFeatures.shared.isEnabled, usesCloud() else { return }
+        setSubscribed(true)
+    }
+
+    /// Serialize changes so a subscription already in flight cannot undo a later opt-out.
+    private func setSubscribed(_ enabled: Bool) {
+        guard let cloud else { return }
+        let previous = subscriptionChange
+        subscriptionChange = Task {
+            await previous?.value
+            guard hasSubscribed != enabled else { return }
+            do {
+                if enabled {
+                    guard OhmAIFeatures.shared.isEnabled, usesCloud() else { return }
+                    try await cloud.subscribe()
+                } else {
+                    let database = CKContainer(identifier: cloud.containerID).privateCloudDatabase
+                    _ = try await database.deleteSubscription(withID: "AgentBells")
+                }
+                hasSubscribed = enabled
+            } catch let error as CKError where !enabled && error.code == .unknownItem {
+                hasSubscribed = false
+            } catch {
+                // Retry on the next scene change, including a launch while AI is still off.
+                hasSubscribed = nil
+            }
+        }
     }
 
     // MARK: - Actions - Answers
@@ -262,12 +302,23 @@ final class MobileAgentRuns {
         }
     }
 
-    /// Keep the request until the scene presents it, including across a failed connection.
+    /// A late sync must not dismiss a newer tap or reopen a chat after the person left.
     func syncMissingChat(_ chatID: UUID, on macID: UUID? = nil) async {
         guard OhmAIFeatures.shared.isEnabled else { return }
         let backgroundTask = MobileBackgroundTask(named: "Sync requested agent chat")
         defer { backgroundTask.end() }
-        await syncChat(chatID, on: macID, in: ohm.activate().ask)
+        let ask = ohm.activate().ask
+        let target = ask.notificationDestination
+        await syncChat(chatID, on: macID, in: ask)
+        guard OhmAIFeatures.shared.isEnabled, target == ask.notificationDestination else { return }
+        if let target {
+            guard target.sessionID == chatID, target.hostDeviceID == macID, ask.chat(for: target) == nil else { return }
+        } else {
+            guard ask.requestedChatID == chatID, ask.chat(of: chatID) == nil else { return }
+        }
+        ask.clearRequestedChat()
+        BrowserNoticeCenter.shared.post(
+            .failure(String(localized: "Couldn’t open this chat. Check your Mac and try again.")))
     }
 
     /// Gives the person's answer to the run's Mac, by iCloud when it can't be reached. One neither can take is said.
@@ -339,6 +390,7 @@ final class MobileAgentRuns {
 
     /// Stops a running chat on its Mac from the Live Activity.
     func stop(_ run: AgentRun) async {
+        guard OhmAIFeatures.shared.isEnabled else { return }
         let backgroundTask = MobileBackgroundTask(named: "Stop agent run")
         defer { backgroundTask.end() }
         let ask = ohm.activate().ask

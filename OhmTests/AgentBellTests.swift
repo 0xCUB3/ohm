@@ -7,6 +7,65 @@ final class AgentBellTests: XCTestCase {
     private let chat = UUID()
     private var bell = AgentBell()
 
+    @MainActor
+    func testLivePageCanOnlyCompleteItsOwnSignIn() {
+        let tab = UUID()
+        let other = UUID()
+        let signIn = "browser_wait_for_sign_in"
+        let unrelated = BrowserAskApproval(id: UUID(), summary: "", site: "", toolName: signIn, tabID: other)
+        let unbound = BrowserAskApproval(id: UUID(), summary: "", site: "", toolName: signIn)
+        let action = BrowserAskApproval(id: UUID(), summary: "", site: "", toolName: "act", tabID: tab)
+        let matching = BrowserAskApproval(id: UUID(), summary: "", site: "", toolName: signIn, tabID: tab)
+        let pending = [unrelated, unbound, action, matching]
+        func completion(_ id: UUID?) -> UUID? {
+            OhmTakeoverHost.signInApprovalID(in: pending, boundID: id, tabID: tab)
+        }
+        XCTAssertEqual(completion(nil), matching.id)
+        XCTAssertEqual(completion(unbound.id), unbound.id)
+        XCTAssertEqual(completion(matching.id), matching.id)
+        XCTAssertNil(completion(action.id))
+        XCTAssertNil(completion(unrelated.id))
+        XCTAssertNil(completion(UUID()))
+        XCTAssertNil(OhmTakeoverHost.signInApprovalID(in: [unbound, unrelated], boundID: nil, tabID: tab))
+    }
+
+    @MainActor
+    func testLeavingNotificationWindowSelectionCancelsOnlyItsOwnRequest() {
+        let intelligence = OhmIntelligence(local: { _, _ in nil }, hosting: { _, _ in nil })
+        let ask = intelligence.ask
+        let window = UUID()
+        let latest = AgentNotificationDestination(hostDeviceID: UUID(), sessionID: chat)
+        ask.notificationWindowID = window
+        ask.notificationDestination = latest
+        ask.clearNotificationDestination(in: UUID())
+        ask.clearNotificationDestination(in: window, matching: .init(hostDeviceID: UUID(), sessionID: chat))
+        XCTAssertEqual(ask.notificationDestination, latest)
+        ask.clearNotificationDestination(in: window)
+        XCTAssertNil(ask.notificationDestination)
+        XCTAssertNil(ask.notificationWindowID)
+    }
+
+    @MainActor
+    func testNoticeExtensionReceivesInitialAndChangedAISetting() throws {
+        let appName = UUID().uuidString
+        let noticeName = UUID().uuidString
+        let app = try XCTUnwrap(UserDefaults(suiteName: appName))
+        let notices = try XCTUnwrap(UserDefaults(suiteName: noticeName))
+        defer {
+            app.removePersistentDomain(forName: appName)
+            notices.removePersistentDomain(forName: noticeName)
+        }
+        let key = OhmAIFeatures.storageKey
+        app.set(false, forKey: key)
+        let features = OhmAIFeatures(defaults: app, noticeDefaults: notices)
+        XCTAssertEqual(notices.object(forKey: key) as? Bool, false)
+        features.setEnabled(true)
+        XCTAssertTrue(notices.bool(forKey: key))
+        features.isEnabled = false
+        XCTAssertFalse(notices.bool(forKey: key))
+        XCTAssertFalse(app.bool(forKey: key))
+    }
+
     func testRoutingHonorsVisibilityAndFallsBackAcrossDevices() {
         typealias Device = AgentNotificationRouter.Device
         let host = Device(

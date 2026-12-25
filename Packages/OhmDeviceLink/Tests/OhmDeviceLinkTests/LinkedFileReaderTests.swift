@@ -350,6 +350,48 @@ struct LinkedFileReaderTests {
         }
     }
 
+    @Test("Explicit text links cannot leave the canonical workspace")
+    func confinesTextLinks() throws {
+        let manager = FileManager.default
+        let root = manager.temporaryDirectory.appending(path: UUID().uuidString)
+        let workspace = root.appending(path: "work")
+        let sibling = root.appending(path: "work-copy")
+        try manager.createDirectory(at: workspace, withIntermediateDirectories: true)
+        defer { try? manager.removeItem(at: root) }
+        try manager.createDirectory(at: sibling, withIntermediateDirectories: true)
+        let alias = workspace.appending(path: "alias")
+        try manager.createSymbolicLink(at: alias, withDestinationURL: sibling)
+        for name in ["notes.txt", "token.json"] {
+            let outside = sibling.appending(path: name)
+            try Data("private".utf8).write(to: outside)
+            for path in [outside.path, "alias/\(name)", "../work-copy/\(name)"] {
+                let request = ChatFileRequest(sessionID: UUID(), path: path)
+                #expect(LinkedFileReader.piece(for: request, shown: [path], workspacePath: workspace.path) == nil)
+                #expect(LinkedFileReader.piece(for: request, shown: [path]) == nil)
+            }
+        }
+    }
+
+    @Test("Peer thumbnail dimensions are bounded before decoding")
+    func boundsThumbnailRequests() throws {
+        let url = FileManager.default.temporaryDirectory.appending(path: "\(UUID()).png")
+        try Self.makePNGData(width: 4400, height: 128, transparentCorner: false, seed: 5).write(to: url)
+        defer { try? FileManager.default.removeItem(at: url) }
+        func read(_ pixels: Int) -> ChatFilePiece? {
+            LinkedFileReader.piece(for: .init(sessionID: UUID(), path: url.path, pixels: pixels), shown: [url.path])
+        }
+        #expect(read(0) == nil)
+        #expect(read(-1) == nil)
+        let piece = try #require(read(Int.max))
+        let source = try #require(CGImageSourceCreateWithData(piece.data as CFData, nil))
+        let image = try #require(CGImageSourceCreateImageAtIndex(source, 0, nil))
+        #expect(image.width == 4096)
+        let handle = try FileHandle(forWritingTo: url)
+        try handle.truncate(atOffset: 51 * 1024 * 1024)
+        try handle.close()
+        #expect(read(480)?.size == 51 * 1024 * 1024)
+    }
+
     // MARK: - Helpers
 
     private static func makeImage(width: Int, height: Int, transparentCorner: Bool, seed: UInt64) throws -> CGImage {

@@ -41,6 +41,9 @@ struct OhmMobileApp: App {
         }
         .onChange(of: followedMacs, initial: true) { _, macs in launch.value?.follow(macs) }
         .onChange(of: scenePhase, initial: true) { _, phase in launch.value?.agentRuns.setOnScreen(phase == .active) }
+        .onChange(of: OhmAIFeatures.shared.isEnabled) {
+            launch.value?.agentRuns.setOnScreen(scenePhase == .active)
+        }
         .backgroundTask(.appRefresh(MobileAgentRuns.refreshTask)) { await MobileAgentRuns.current?.refresh() }
         .commands {
             if let application = launch.value {

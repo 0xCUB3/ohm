@@ -384,19 +384,31 @@ final class OhmTakeoverHost {
         return TakeoverSubmitCodeResponse(accepted: true)
     }
 
+    /// A sign-in that arrived after opening Live Page must name this tab. An expired binding cannot be replaced.
+    static func signInApprovalID(in pending: [BrowserAskApproval], boundID: UUID?, tabID: UUID) -> UUID? {
+        pending.first { approval in
+            guard approval.asksToSignIn else { return false }
+            if let boundID {
+                return approval.id == boundID && (approval.tabID == nil || approval.tabID == tabID)
+            }
+            return approval.tabID == tabID
+        }?.id
+    }
+
     private func stop(_ request: TakeoverStopRequest, peer: PeerContext) async -> Bool {
         guard let session = ownedSession(request.takeoverID, peer: peer) else { return false }
         let store = ask()
         let liveThread = store?.thread(session.chatID)
         let sameTurn = session.turnID != nil && session.turnID == liveThread?.turns.last?.id
-        let pendingApprovalID =
-            session.approvalID
-            ?? liveThread?.turns.last?.pendingApprovals.first(where: \.asksToSignIn)?.id
-        let hasWaitingApproval = session.isWaitingApproval || pendingApprovalID != nil
-        let shouldResume =
-            hasWaitingApproval && session.gate.complete(personDone: request.personDone, sameTurn: sameTurn)
+        let shouldResume = session.gate.complete(personDone: request.personDone, sameTurn: sameTurn)
         await endSession(reason: request.personDone ? .userDone : .userClosed, notifyPeer: false)
-        if shouldResume, let approvalID = pendingApprovalID, let store {
+        if shouldResume, case .tab(let tabID, _, _) = session.target.source,
+            session.approvalID == nil || session.isWaitingApproval,
+            let store, let thread = store.thread(session.chatID), thread.turns.last?.id == session.turnID,
+            isShareable(thread), isTargetStillValid(session),
+            let approvalID = Self.signInApprovalID(
+                in: thread.turns.last?.pendingApprovals ?? [], boundID: session.approvalID, tabID: tabID)
+        {
             resumeApproval(
                 approvalID, in: session.chatID,
                 summary: String(localized: "Completed handoff on \(session.peer.peerName)"),
@@ -537,9 +549,8 @@ final class OhmTakeoverHost {
         }
         let defaultTab = thread.boundTabID ?? store.previewTabIDs[thread.id]?.first
         func matchingSignInApproval(for tabID: UUID?) -> BrowserAskApproval? {
-            thread.turns.last?.pendingApprovals.first {
-                $0.asksToSignIn && ($0.tabID == nil || tabID == nil || $0.tabID == tabID)
-            }
+            guard let tabID else { return nil }
+            return thread.turns.last?.pendingApprovals.first { $0.asksToSignIn && $0.tabID == tabID }
         }
         switch ref {
         case .approval(_, let approvalID):

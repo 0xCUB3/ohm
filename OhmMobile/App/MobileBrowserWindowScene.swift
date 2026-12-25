@@ -119,7 +119,7 @@ struct MobileBrowserWindowScene: View {
             ) { _ in
                 memoryPressure.relieve(.critical)
             }
-            .onChange(of: scenePhase == .active ? ohm.intelligence?.ask.notificationDestination : nil, initial: true) {
+            .onChange(of: ohm.intelligence?.ask.notificationDestination, initial: true) {
                 _, destination in
                 guard destination != nil else { return }
                 startsInOverview = false
@@ -131,7 +131,7 @@ struct MobileBrowserWindowScene: View {
                 workspaceKind = .persistent
             }
             .onChange(of: model.browser.selectedSpaceID) { _, spaceID in
-                clearRequestedChatIfLeaving(to: spaceID)
+                ohm.intelligence?.ask.clearRequestedChatIfLeaving(to: spaceID)
             }
             .onChange(of: scenePhase, initial: true) { _, phase in
                 switch phase {
@@ -189,7 +189,7 @@ struct MobileBrowserWindowScene: View {
     /// same in both, so it stays, and only the tabs in it move.
     private func showTabs(at place: MobileTabsPlace) {
         if case .space(let id) = place {
-            clearRequestedChatIfLeaving(to: id)
+            ohm.intelligence?.ask.clearRequestedChatIfLeaving(to: id)
             model.browser.selectSpace(id)
         }
         var transaction = Transaction()
@@ -197,7 +197,7 @@ struct MobileBrowserWindowScene: View {
         withTransaction(transaction) {
             startsInOverview = true
             let next = model.togglePrivateBrowsing(from: workspaceKind)
-            if next.isPrivate { ohm.intelligence?.ask.requestedChatID = nil }
+            if next.isPrivate { ohm.intelligence?.ask.clearRequestedChat() }
             workspaceKind = next
         }
     }
@@ -211,19 +211,9 @@ struct MobileBrowserWindowScene: View {
     }
 
     private func show(_ kind: WorkspaceKind) {
-        if kind.isPrivate { ohm.intelligence?.ask.requestedChatID = nil }
+        if kind.isPrivate { ohm.intelligence?.ask.clearRequestedChat() }
         startsInOverview = false
         withAnimation(modeAnimation) { workspaceKind = kind }
-    }
-
-    private func clearRequestedChatIfLeaving(to spaceID: UUID) {
-        guard let ask = ohm.intelligence?.ask, let requested = ask.requestedChatID,
-            let chat = ask.chat(of: requested)
-        else { return }
-        let touched = chat.touchedSpaceIDs { model.browser.core.state.spaceID(forTab: $0) }.compactMap(\.self)
-        if ask.spaceID(of: chat) != spaceID, !touched.contains(spaceID) {
-            ask.requestedChatID = nil
-        }
     }
 
     private func openExternalURL(_ url: URL) {
@@ -235,6 +225,7 @@ struct MobileBrowserWindowScene: View {
         if let chatID = AgentRun.chatID(in: url) {
             guard OhmAIFeatures.shared.isEnabled else { return }
             let ask = ohm.activate().ask
+            ask.notificationDestination = nil
             ask.requestedChatID = chatID
             if ask.chat(of: chatID) == nil {
                 Task { await MobileAgentRuns.current?.syncMissingChat(chatID) }

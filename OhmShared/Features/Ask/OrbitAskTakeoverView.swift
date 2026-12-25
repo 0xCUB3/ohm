@@ -22,6 +22,17 @@ struct OrbitAskTakeoverView: View {
     @State private var lastZoomScale: CGFloat = 1.0
 
     private var thread: BrowserAskThread? { ask.thread(request.chatID) }
+    private var hasPendingSignIn: Bool {
+        guard let thread else { return false }
+        let tabID: UUID?
+        switch request.target {
+        case .surface(let id): tabID = id
+        case .chat: tabID = thread.boundTabID
+        case .approval: return false
+        }
+        guard let tabID else { return false }
+        return thread.turns.last?.pendingApprovals.contains { $0.asksToSignIn && $0.tabID == tabID } == true
+    }
     private var showsResume: Bool {
         !controller.isWaitingApproval && (request.isManualTakeover || thread?.leaseHeldByUser == true)
     }
@@ -93,19 +104,10 @@ struct OrbitAskTakeoverView: View {
                 .accessibilityLabel(wantsKeyboard ? "Hide Keyboard" : "Show Keyboard")
             #endif
 
-            let pendingSignIn = ask.thread(request.chatID)?.pendingApproval.flatMap {
-                $0.asksToSignIn ? $0 : nil
-            }
-            if controller.isWaitingApproval || pendingSignIn != nil {
+            if controller.isWaitingApproval || hasPendingSignIn {
                 Button("Done") {
-                    let fallbackApprovalID = pendingSignIn?.id
                     Task {
-                        let stoppedOnHost = await controller.stop(personDone: true)
-                        if !stoppedOnHost, let fallbackApprovalID,
-                            ask.thread(request.chatID)?.pendingApproval?.id == fallbackApprovalID
-                        {
-                            ask.answer(fallbackApprovalID, allowed: true)
-                        }
+                        await controller.stop(personDone: true)
                         onDismiss()
                     }
                 }

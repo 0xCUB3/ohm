@@ -33,6 +33,8 @@ final class OhmAskNotifier {
     private var isLocked = false
     private var isAsleep = false
     private var followScheduled = false
+    private var destinationExpiry: Task<Void, Never>?
+    private var destinationSync: Task<Void, Never>?
     private var presenceObservers: [(NotificationCenter, NSObjectProtocol)] = []
     private var ask: AskSessionStore? { application.intelligence?.ask }
 
@@ -48,6 +50,8 @@ final class OhmAskNotifier {
     }
 
     isolated deinit {
+        destinationExpiry?.cancel()
+        destinationSync?.cancel()
         for (center, observer) in presenceObservers {
             center.removeObserver(observer)
         }
@@ -310,12 +314,32 @@ final class OhmAskNotifier {
                 && (window.chrome.isAskDrawerPresented || window.browser.shownTab?.nativeView == .ask)
         }
         guard let id = matching?.id ?? open.first?.id ?? restoreWindow() else { return }
+        destinationExpiry?.cancel()
+        destinationSync?.cancel()
         ask.notificationWindowID = id
         ask.notificationDestination = destination
         windows.window(for: id)?.deminiaturize(nil)
         windows.bringForward(id)
-        if thread == nil, let host = destination.hostDeviceID {
-            Task { await ask.syncChats(with: host) }
+        destinationExpiry = Task { [weak ask] in
+            guard (try? await Task.sleep(for: .seconds(30))) != nil else { return }
+            ask?.clearNotificationDestination(in: id, matching: destination)
         }
+        if thread == nil {
+            destinationSync = Task {
+                if let host = destination.hostDeviceID { await ask.syncChats(with: host) }
+                guard !Task.isCancelled, ask.chat(for: destination) == nil else { return }
+                ask.clearNotificationDestination(in: id, matching: destination)
+            }
+        }
+    }
+}
+
+extension AskSessionStore {
+    // MARK: - Mutators
+
+    func clearNotificationDestination(in windowID: UUID, matching target: AgentNotificationDestination? = nil) {
+        guard notificationWindowID == windowID, target == nil || notificationDestination == target else { return }
+        notificationDestination = nil
+        notificationWindowID = nil
     }
 }

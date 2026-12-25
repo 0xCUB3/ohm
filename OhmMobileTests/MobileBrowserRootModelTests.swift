@@ -24,7 +24,6 @@ final class MobileBrowserRootModelTests: XCTestCase {
         model.ohm = host
         model.sceneDidChange(to: .active)
         model.reconcileChat()
-        model.startNewChat()
         model.openRequestedChat()
         XCTAssertEqual(ask.notificationDestination, target)
         let local = UUID()
@@ -39,6 +38,61 @@ final class MobileBrowserRootModelTests: XCTestCase {
         model.openRequestedChat()
         XCTAssertEqual(model.shownChat?.id, local)
         XCTAssertNil(ask.notificationDestination)
+        await host.shutdown()
+    }
+
+    func testLeavingALockedNotificationOrStartingANewChatCancelsTheTap() async {
+        var locked = makeSpace(index: 61)
+        locked.settings.accessPolicy = .deviceOwnerAuthentication
+        let home = makeSpace(index: 62)
+        let fixture = makeFixture(spaces: [home, locked], selectedSpaceID: home.id, startupBehavior: .lastActiveTab)
+        let model = fixture.model
+        let host = OhmIntelligenceHost { OhmIntelligence(local: { _, _ in nil }, hosting: { _, _ in nil }) }
+        let ask = host.activate().ask
+        ask.isSpaceLocked = { id in fixture.browser.spaceModel(id).map(model.spaceAccess.isLocked) ?? false }
+        model.ohm = host
+        model.prepareBrowser()
+        model.sceneDidChange(to: .active)
+        let target = AgentNotificationDestination(hostDeviceID: UUID(), sessionID: UUID())
+        ask.notificationDestination = target
+        model.startNewChat()
+        XCTAssertNil(ask.notificationDestination)
+
+        ask.threads = [
+            BrowserAskThread(
+                id: UUID(), title: "", hostDeviceID: target.hostDeviceID,
+                remoteSessionID: target.sessionID, spaceID: locked.id)
+        ]
+        ask.notificationDestination = target
+        model.openRequestedChat()
+        model.followSelection()
+        XCTAssertEqual(fixture.browser.selectedSpaceID, locked.id)
+        XCTAssertEqual(ask.notificationDestination, target)
+        model.selectSpace(home.id)
+        model.followSelection()
+        XCTAssertNil(ask.notificationDestination)
+        model.openRequestedChat()
+        XCTAssertEqual(fixture.browser.selectedSpaceID, home.id)
+        await host.shutdown()
+    }
+
+    func testMissingNotificationChatClearsTheRequestAndShowsANotice() async {
+        let previous = MobileAgentRuns.current
+        let answer = AgentAnswerIntent.answer
+        let stop = AgentStopIntent.stop
+        defer {
+            MobileAgentRuns.current = previous
+            AgentAnswerIntent.answer = answer
+            AgentStopIntent.stop = stop
+        }
+        let host = OhmIntelligenceHost { OhmIntelligence(local: { _, _ in nil }, hosting: { _, _ in nil }) }
+        let ask = host.activate().ask
+        let runs = MobileAgentRuns(ohm: host, isIsolated: true, usesCloud: { false }, requiresUnlocking: { _ in false })
+        let notices = BrowserNotices()
+        BrowserNoticeCenter.shared.register(notices, isFocused: { true })
+        await runs.open(.init(hostDeviceID: nil, sessionID: UUID()))
+        XCTAssertNil(ask.notificationDestination)
+        XCTAssertNotNil(notices.shown)
         await host.shutdown()
     }
 

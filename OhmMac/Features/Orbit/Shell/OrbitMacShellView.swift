@@ -80,7 +80,7 @@ struct OrbitMacShellView: View {
             let target = ask.notificationDestination, let chat = ask.chat(for: target),
             let space = ask.spaceID(of: chat)
         else { return nil }
-        return [target.sessionID, chat.id, space] + shownPlace.compactMap { $0 } + ask.lockedSpaces(of: chat)
+        return [target.sessionID, chat.id, space] + ask.lockedSpaces(of: chat)
     }
 
     /// The chat that works in the agent's tab the person just chose. It shows in the same update as the tab, so the
@@ -283,6 +283,10 @@ struct OrbitMacShellView: View {
             }
             // An agent's tab comes with the chat that works in it, which stays until the person closes it.
             .onChange(of: shownPlace) { left, place in
+                // A notification records its own selection synchronously. Any other move supersedes the tap.
+                if drawerPlace != place {
+                    ohm?.intelligence?.ask.clearNotificationDestination(in: model.windowID)
+                }
                 if left[0] == place[0] { keepChat(besideTab: left[1]) }
                 arrivalWidth = pageWidthOnArrival
                 if let owner = arrivingThreadID { openAskInDrawer(owner, slides: false) }
@@ -721,12 +725,20 @@ struct OrbitMacShellView: View {
             ask.notificationWindowID == model.windowID, let target = ask.notificationDestination,
             let chat = ask.chat(for: target), let space = ask.spaceID(of: chat)
         else { return }
+        // The sync and a manual selection can arrive in the same view update.
+        guard drawerPlace.isEmpty || drawerPlace == shownPlace else {
+            return ask.clearNotificationDestination(in: model.windowID)
+        }
         if let locked = ask.lockedSpaces(of: chat).first {
-            model.browser.selectSpace(locked)
-            model.pages.select()
+            if model.browser.shownSpace?.id != locked {
+                model.browser.selectSpace(locked)
+                model.pages.select()
+            }
+            drawerPlace = shownPlace
             return
         }
         guard ask.isVisible(chat) else { return }
+        defer { drawerPlace = shownPlace }
         if space != model.browser.shownSpace?.id {
             model.browser.selectSpace(space)
             model.pages.select()
@@ -739,7 +751,6 @@ struct OrbitMacShellView: View {
             model.pages.select()
         }
         // The notification chose the chat, even if this tab belongs to another agent.
-        drawerPlace = shownPlace
         openAskInDrawer(chat.id)
         // The visible Ask surface consumes the destination once it shows this chat.
     }
@@ -765,6 +776,9 @@ struct OrbitMacShellView: View {
             let chat = ask.shellVisibleSummary(threadID),
             let spaceID = ask.shellSpaceID(of: chat)
         else { return false }
+        if let target = ask.notificationDestination, ask.chat(for: target)?.id != threadID {
+            ask.clearNotificationDestination(in: model.windowID)
+        }
         ask.show(threadID)
         if spaceID != model.browser.shownSpace?.id {
             model.browser.selectSpace(spaceID)

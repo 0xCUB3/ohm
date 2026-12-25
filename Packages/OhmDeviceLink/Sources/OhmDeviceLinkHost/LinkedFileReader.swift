@@ -12,6 +12,7 @@ public enum LinkedFileReader {
     private static let pieceSize = 512 * 1024
     /// Files smaller than this are already tiny enough to send in one frame without re-encoding.
     private static let thumbnailThreshold = 64 * 1024
+    private static let maxThumbnailSourceSize = 50 * 1024 * 1024
     private static let thumbnailCacheCostLimit = 16 * 1024 * 1024
     private static let thumbnailCacheCountLimit = 48
     private static let thumbnailJPEGQuality = 0.74
@@ -68,6 +69,7 @@ public enum LinkedFileReader {
     public static func piece(
         for request: ChatFileRequest, shown: [String]?, workspacePath: String? = nil
     ) -> ChatFilePiece? {
+        if let pixels = request.pixels, pixels < 1 { return nil }
         let path = resolved(request.path, in: workspacePath)
         let matchedShown =
             path == nil
@@ -78,7 +80,7 @@ public enum LinkedFileReader {
             isSensitiveSecretFile(request.path) || path.map(isSensitiveSecretFile) == true
             || matchedShown.contains(where: isSensitiveSecretFile)
         // Nothing is opened before it is known to be one of them and not a sensitive file.
-        let file = isShown && !isSensitive ? path.flatMap(open) : nil
+        let file = isShown && !isSensitive ? path.flatMap { open($0, workspacePath: workspacePath) } : nil
         defer { try? file?.handle.close() }
         let isAllowedFile =
             file.map { opened in
@@ -136,8 +138,12 @@ public enum LinkedFileReader {
 
     /// `path` resolved against `workspacePath` with every symlink followed, or nil when nothing is there.
     private static func resolved(_ path: String, in workspacePath: String?) -> String? {
-        guard let candidate = ChatFileLink.resolve(path, in: workspacePath),
-            candidate.hasPrefix("/"),
+        guard let candidate = ChatFileLink.resolve(path, in: workspacePath) else { return nil }
+        return canonicalPath(candidate)
+    }
+
+    private static func canonicalPath(_ candidate: String) -> String? {
+        guard candidate.hasPrefix("/"), !candidate.utf8.contains(0),
             let real = realpath(candidate, nil)
         else { return nil }
         defer { free(real) }
@@ -169,7 +175,7 @@ public enum LinkedFileReader {
     }
 
     /// Opens the file at `path`, which is resolved: a symlink put in its way since then is refused.
-    private static func open(_ path: String) -> File? {
+    private static func open(_ path: String, workspacePath: String?) -> File? {
         guard !isSensitiveSecretFile(path) else { return nil }
         let descriptor = Darwin.open(path, O_RDONLY | O_NOFOLLOW_ANY | O_NONBLOCK | O_CLOEXEC)
         guard descriptor >= 0 else { return nil }
@@ -191,6 +197,11 @@ public enum LinkedFileReader {
         let isText =
             fileSize >= 0 && fileSize <= maxTextFileSize && (isKnownTextType || isKnownCodeExtension)
             && !hasNullBytes(descriptor: descriptor)
+        if isText {
+            guard let workspacePath, let workspace = canonicalPath(workspacePath),
+                path == workspace || path.hasPrefix(workspace + "/")
+            else { return nil }
+        }
         let isAudiovisual = type?.conforms(to: .audiovisualContent) == true
         return File(
             handle: handle, size: fileSize,
@@ -219,13 +230,19 @@ public enum LinkedFileReader {
         return Data(buffer.prefix(count)).range(of: pdfHeader) != nil
     }
 
+    // gdp: law Thumbnail requests stay bounded: result <= 4096
+    private static func boundedPixels(_ pixels: Int) -> Int {
+        return min(pixels, 4096)
+    }
+
     /// The picture in `file` no larger than `pixels`, or nil when the file itself is already small or more compact.
     private static func smaller(_ file: File, at path: String, pixels: Int) -> Data? {
-        guard file.isPicture, pixels > 0, file.size > thumbnailThreshold else { return nil }
+        guard file.isPicture, file.size > thumbnailThreshold, file.size <= maxThumbnailSourceSize else { return nil }
+        let pixels = boundedPixels(pixels)
         let key = "\(pixels)|\(file.modified)|\(file.size)|\(path)" as NSString
         if let known = sized.object(forKey: key) { return known as Data }
         let sourceOptions: [CFString: Any] = [kCGImageSourceShouldCache: false]
-        guard let whole = try? file.handle.readToEnd(),
+        guard let whole = try? file.handle.read(upToCount: file.size),
             let source = CGImageSourceCreateWithData(whole as CFData, sourceOptions as CFDictionary)
         else { return nil }
         let properties = CGImageSourceCopyPropertiesAtIndex(source, 0, nil) as? [CFString: Any]
@@ -234,6 +251,7 @@ public enum LinkedFileReader {
         let orientation = properties?[kCGImagePropertyOrientation] as? Int ?? 1
         let isTurned = orientation > 4
         let (width, height) = isTurned ? (rawHeight, rawWidth) : (rawWidth, rawHeight)
+        guard width.isFinite, height.isFinite, width >= 1, height >= 1 else { return nil }
         // Keep tall full-page screenshots readable across their width while capping height.
         let longest = height > 2.6 * width ? min(Double(pixels) * height / width / 2, 16_000) : Double(pixels)
         let options: [CFString: Any] = [

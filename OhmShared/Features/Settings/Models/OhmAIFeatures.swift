@@ -8,7 +8,18 @@ import Observation
 final class OhmAIFeatures {
     // MARK: - Static Variables
 
-    static let shared = OhmAIFeatures()
+    static let shared = OhmAIFeatures(noticeDefaults: noticeSuite)
+    private static var noticeSuite: UserDefaults? {
+        #if os(iOS)
+            let group = "group.app.ohm.browser"
+            guard !BrowserLaunchEnvironment.current.requiresIsolation,
+                FileManager.default.containerURL(forSecurityApplicationGroupIdentifier: group) != nil
+            else { return nil }
+            return UserDefaults(suiteName: group)
+        #else
+            return nil
+        #endif
+    }
     static let storageKey = "ohm.ai.enabled"
 
     // MARK: - Variables
@@ -19,17 +30,21 @@ final class OhmAIFeatures {
             if (defaults.object(forKey: Self.storageKey) as? Bool ?? true) != isEnabled {
                 defaults.set(isEnabled, forKey: Self.storageKey)
             }
+            noticeDefaults?.set(isEnabled, forKey: Self.storageKey)
         }
     }
 
+    @ObservationIgnored private let noticeDefaults: UserDefaults?
     @ObservationIgnored private let defaults: UserDefaults
     @ObservationIgnored nonisolated(unsafe) private var defaultsObserver: (any NSObjectProtocol)?
 
     // MARK: - Initializers
 
-    init(defaults: UserDefaults = .standard) {
+    init(defaults: UserDefaults = .standard, noticeDefaults: UserDefaults? = nil) {
+        self.noticeDefaults = noticeDefaults
         self.defaults = defaults
         self.isEnabled = defaults.object(forKey: Self.storageKey) as? Bool ?? true
+        noticeDefaults?.set(isEnabled, forKey: Self.storageKey)
         defaultsObserver = NotificationCenter.default.addObserver(
             forName: UserDefaults.didChangeNotification, object: nil, queue: .main
         ) { [weak self] _ in
@@ -44,10 +59,11 @@ final class OhmAIFeatures {
     // MARK: - Mutators
 
     func setEnabled(_ enabled: Bool) {
-        if (defaults.object(forKey: Self.storageKey) as? Bool ?? true) != enabled {
-            defaults.set(enabled, forKey: Self.storageKey)
+        if isEnabled == enabled {
+            noticeDefaults?.set(enabled, forKey: Self.storageKey)
+        } else {
+            isEnabled = enabled
         }
-        if isEnabled != enabled { isEnabled = enabled }
     }
 
     private func reload() {
