@@ -312,7 +312,7 @@ public struct AskPermissions: Codable, Sendable, Equatable {
 
     /// Whether agents work in a chat's folder without asking.
     public var worksFreely: Bool {
-        AgentPermissions(mode: dial, editsFreely: editsFiles).folder(true, isPrivateSpace: false).changes
+        AgentPermissions(mode: dial).folder(true, isPrivateSpace: false).changes
     }
 
     public init(dial: TrustDialMode, editsFiles: Bool) {

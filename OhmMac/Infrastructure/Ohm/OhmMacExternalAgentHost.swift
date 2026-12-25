@@ -344,7 +344,7 @@ final class OhmMacExternalAgentHost {
     private func policy() -> AgentPolicyContext {
         guard !isStopped else { return AgentPolicyContext(isPrivateSpace: true, trustDialMode: .look) }
         return AgentPolicyContext(
-            trustDialMode: OhmAskTrust.saved.dial == .look ? .look : .ask,
+            trustDialMode: OhmAskTrust.saved.dial,
             computerUseEnabled: OhmMacComputer.isEnabledForCommandLine,
             approvalHandler: { [weak self] request in await self?.approves(request) ?? false },
             workspaceApprovalHandler: { [weak self] request in
@@ -380,11 +380,14 @@ final class OhmMacExternalAgentHost {
     private func approves(_ request: AgentApprovalRequest) async -> Bool {
         guard !Task.isCancelled else { return false }
         let signsIn = request.toolName == AgentToolDispatcher.signInTool
-        switch OhmAskTrust.saved.decision(on: request) {
-        case _ where signsIn: break
-        case .allow: return true
-        case .block: return false
-        case .ask: break
+        if !signsIn, let question = request.computer {
+            switch ComputerAppGrants.saved.decision(
+                for: question, hasFullAccess: OhmAskTrust.saved.dial == .handsFree)
+            {
+            case .allow: return true
+            case .refuse: return false
+            case .ask: break
+            }
         }
         let action = BrowserAgentAction(
             agentName: askingAgent,
@@ -393,16 +396,7 @@ final class OhmMacExternalAgentHost {
                 .joined(separator: "\n\n"),
             site: request.domain, isUndoable: !signsIn && request.proposedAction.tier < .tier2Irreversible,
             isThePersons: signsIn)
-        let isAllowed = await askApproval(action) { [weak self] in
-            guard let self, action.isUndoable, !action.site.isEmpty else { return }
-            if let ask = self.application.intelligence?.ask {
-                ask.trust.trust(action.site)
-            } else {
-                var trust = OhmAskTrust.saved
-                trust.trust(action.site)
-                trust.save()
-            }
-        }
+        let isAllowed = await askApproval(action)
         if isAllowed, signsIn, let tabID = request.tabID {
             _ = await OhmOhmBrowserBridge(application: application).focusTab(id: tabID)
             while !Task.isCancelled { try? await Task.sleep(for: .seconds(3600)) }

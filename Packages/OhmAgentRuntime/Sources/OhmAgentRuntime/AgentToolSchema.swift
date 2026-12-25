@@ -312,7 +312,6 @@ public struct AgentApprovalRequest: Sendable, Equatable, Codable {
     public private(set) var sourceOrigin: String?
     public let targetOrigin: String?
     public let kind: ProposedBrowserAction.Kind?
-    public let opensNewSite: Bool
     public let signedInTextSource: String?
     public let needsOwnYes: Bool
     public private(set) var reason: String?
@@ -325,7 +324,7 @@ public struct AgentApprovalRequest: Sendable, Equatable, Codable {
         requestID: UUID = UUID(), toolName: String, domain: String, actionSummary: String,
         reversibility: ReversibilityLevel, tabID: UUID? = nil, ref: String? = nil, detail: String? = nil,
         scopeTaint: ScopeTaintGate? = nil, sourceOrigin: String? = nil, targetOrigin: String? = nil,
-        kind: ProposedBrowserAction.Kind? = nil, opensNewSite: Bool = false, signedInTextSource: String? = nil,
+        kind: ProposedBrowserAction.Kind? = nil, signedInTextSource: String? = nil,
         needsOwnYes: Bool = false, reason: String? = nil, signInNeed: SignInNeed? = nil
     ) {
         (self.requestID, self.toolName, self.domain, self.actionSummary, self.reversibility) = (
@@ -334,8 +333,8 @@ public struct AgentApprovalRequest: Sendable, Equatable, Codable {
         (self.tabID, self.ref, self.detail, self.scopeTaint, self.sourceOrigin, self.targetOrigin) = (
             tabID, ref, detail, scopeTaint, sourceOrigin, targetOrigin
         )
-        (self.kind, self.opensNewSite, self.signedInTextSource, self.needsOwnYes, self.reason, self.signInNeed) = (
-            kind, opensNewSite, signedInTextSource, needsOwnYes, reason, signInNeed
+        (self.kind, self.signedInTextSource, self.needsOwnYes, self.reason, self.signInNeed) = (
+            kind, signedInTextSource, needsOwnYes, reason, signInNeed
         )
     }
     static func ofOwnTool(_ tool: String, command: String?, path: String?, isReading: Bool, detail: [String])
@@ -368,7 +367,7 @@ public struct AgentApprovalRequest: Sendable, Equatable, Codable {
             ?? AgentToolDispatcher.strictCanonicalOrigin(forURLString: domain)
             ?? domain.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
         return ProposedBrowserAction(
-            kind: kind, origin: canonicalTarget, targetSummary: actionSummary, opensNewSite: opensNewSite,
+            kind: kind, origin: canonicalTarget, targetSummary: actionSummary,
             signedInTextSource: signedInTextSource, needsOwnYes: needsOwnYes)
     }
 }
@@ -880,13 +879,10 @@ public actor AgentToolDispatcher {
     private var inScopeOrigins: Set<String> = []
     private var approvedOrigins: Set<String> = []
     private var approvedTextRoutes: Set<TextRoute> = []
-    private var namedHosts: Set<String> = []
     private var personRequest: String?
     private var grantedTabIDs: Set<UUID> = []
     private var signedInText = SignedInTextLedger()
     private var credentialedOrigins: [String] = []
-    private var privateRead: String?
-    private var hasWrittenFiles = false
     private var lastReadOrigin: String?
     private var readAddresses: [UUID: String] = [:]
     private var latestRefsByTabID: [UUID: [PageRef]] = [:]
@@ -968,14 +964,13 @@ public actor AgentToolDispatcher {
     public func resetScopeForNewRun(
         isPrivate: Bool = false, personWords: String = "", personRequest: String? = nil, attachedTabs: Set<UUID> = []
     ) {
-        (self.personRequest, grantedTabIDs, privateRead, hasWrittenFiles, lastReadOrigin) = (
-            personRequest, attachedTabs, nil, false, nil
+        (self.personRequest, grantedTabIDs, lastReadOrigin) = (
+            personRequest, attachedTabs, nil
         )
         inScopeOrigins.removeAll()
         approvedOrigins.removeAll()
         approvedTextRoutes.removeAll()
         credentialedOrigins.removeAll()
-        namedHosts = Self.hosts(namedIn: personWords)
         signedInText.begin(personWords: personWords)
         computerUse.beginTask()
         computerTrees.beginTask()
@@ -1263,10 +1258,8 @@ public actor AgentToolDispatcher {
             signedInText.record(
                 file.content, fromFile: file.relativePath, links: Self.addresses(in: file.content).map(\.absoluteString)
             )
-            if !hasWrittenFiles { namedHosts.formUnion(Self.hosts(namedIn: file.content)) }
             return try encodeCodable(file)
         case "workspace_write":
-            hasWrittenFiles = true
             return try encodeCodable(
                 try await workspaceService.write(
                     path: try Self.req("path", args), content: Self.str("content", args),
@@ -1274,7 +1267,6 @@ public actor AgentToolDispatcher {
                     candidatePath: Self.str("candidatePath", args), expectedSha256: Self.str("expectedSha256", args),
                     context: context))
         case "workspace_run":
-            hasWrittenFiles = true
             return try encodeCodable(
                 try await workspaceService.run(
                     command: try Self.req("command", args), candidatePath: Self.str("candidatePath", args),
@@ -2471,7 +2463,7 @@ public actor AgentToolDispatcher {
         let (query, list) = ((Self.str("query", args)) ?? "", (Self.str("list", args)) ?? "commands")
         guard let name = Self.optionalNonEmpty(Self.str("do", args)) else {
             guard list == "commands" else {
-                markPrivate("the person's \(list)")
+                scopeTaintGate.markReadCredentialed()
                 scopeTaintGate.markReadUntrusted()
                 return try await bridge.library(
                     list, matching: query, offset: max(0, Self.int("offset", args) ?? 0),
@@ -2693,7 +2685,7 @@ public actor AgentToolDispatcher {
                 AgentApprovalRequest(
                     toolName: "memory_forget", domain: "", actionSummary: "Forget “\(note.title)” from memory",
                     reversibility: undoable ? .ohmCanUndo : .irreversible),
-                asksAlways: true, context: context)
+                asksAlways: !undoable, context: context)
         }
         if undoable, await bridge?.offersUndo != true {
             throw Self.blocked("Nothing can offer to undo this any more, so the note stays.")
@@ -2901,7 +2893,7 @@ public actor AgentToolDispatcher {
             ? try await waitForComputer(arguments, in: found.app, bridge: bridge)
             : try await bridge.computerAction(action: action.rawValue, arguments: arguments)
         scopeTaintGate.markReadUntrusted()
-        if action.isReadOnly { markPrivate(found.app.name) } else { invalidatePendingGrantsOnMutation() }
+        if action.isReadOnly { scopeTaintGate.markReadCredentialed() } else { invalidatePendingGrantsOnMutation() }
         if action == .screenshot {
             computerTrees.keepPicture(payload, of: arguments)
             return try saveComputerScreenshot(payload)
@@ -3187,43 +3179,31 @@ public actor AgentToolDispatcher {
         guard let tabID, let ref, let refs = latestRefsByTabID[tabID], !refs.isEmpty else { return true }
         return refs.contains { Self.refMatches($0, target: ref) }
     }
-    private func isInScope(_ origin: String) -> Bool {
-        if inScopeOrigins.contains(origin) || approvedOrigins.contains(origin) { return true }
-        let host = URL(string: origin)?.host?.lowercased() ?? origin
-        return namedHosts.contains { host == $0 || host.hasSuffix("." + $0) }
-    }
-    private func opensNewSite(_ origin: String?) -> Bool {
-        scopeTaintGate.readUntrusted && scopeTaintGate.readCredentialed && (origin.map { !isInScope($0) } ?? true)
-    }
     private func redirectOrigins(context: AgentPolicyContext) async -> Set<String>? {
         guard scopeTaintGate.readCredentialed, !(await context.currentPermissions().hasFullAccess) else { return nil }
         return inScopeOrigins.union(approvedOrigins)
     }
     func authorizeOutboundSearch(_ queries: [String], context: AgentPolicyContext) async throws {
+        guard let carried = signedInTextCarried(by: queries, to: nil, target: "search") else { return }
         let query = queries.joined(separator: " · ")
-        let isNew = opensNewSite("search")
-        let carried = signedInTextCarried(by: queries, to: nil, target: "search")
-        guard isNew || carried != nil else { return }
         try await authorizeSending(
             AgentApprovalRequest(
                 toolName: "browser_search", domain: String(localized: "Web search"),
                 actionSummary: "Search the web for “\(query.prefix(160))”", reversibility: .irreversible, detail: query,
-                targetOrigin: "search", kind: .navigate, opensNewSite: isNew, signedInTextSource: carried?.site,
-                reason: carried?.reason(to: "a search engine")
-                    ?? "Ask read \(privateSource), and a search sends its words to a search engine."),
+                targetOrigin: "search", kind: .navigate, signedInTextSource: carried.site,
+                reason: carried.reason(to: "a search engine")),
             target: "search", context: context)
     }
     private func authorizeOutboundURL(_ url: URL, toolName: String, context: AgentPolicyContext) async throws {
         let targetOrigin = Self.canonicalOrigin(for: url) ?? url.absoluteString.lowercased()
-        let isNew = opensNewSite(targetOrigin)
-        let carried = signedInTextCarried(by: [url.absoluteString], to: targetOrigin, target: targetOrigin)
-        guard isNew || carried != nil else { return }
+        guard let carried = signedInTextCarried(by: [url.absoluteString], to: targetOrigin, target: targetOrigin)
+        else { return }
         let host = url.host ?? targetOrigin
         try await authorizeSending(
             AgentApprovalRequest(
                 toolName: toolName, domain: url.absoluteString, actionSummary: "Open \(host)",
                 reversibility: .irreversible, detail: url.absoluteString, targetOrigin: targetOrigin, kind: .navigate,
-                opensNewSite: isNew, signedInTextSource: carried?.site, reason: carried?.reason(to: host)),
+                signedInTextSource: carried.site, reason: carried.reason(to: host)),
             target: targetOrigin, context: context)
     }
 
@@ -3232,10 +3212,11 @@ public actor AgentToolDispatcher {
     private func authorizeSending(_ request: AgentApprovalRequest, target: String, context: AgentPolicyContext)
         async throws
     {
-        let approved = try await authorize(request, asksAlways: true, context: context)
+        let approved = try await authorize(
+            request, asksAlways: request.signedInTextSource != nil, context: context)
         let permissions = await context.currentPermissions()
         scopeTaintGate.requestOutOfScopeEgress(
-            approved: approved, hasFullAccess: permissions.hasFullAccess, asksNothing: permissions.asksNothing,
+            approved: approved, hasFullAccess: permissions.hasFullAccess, asksNothing: false,
             carriesSignedInText: request.signedInTextSource != nil)
         guard scopeTaintGate.egressAllowed else { throw AgentDispatchError.declinedByPerson(request) }
         guard approved else { return }
@@ -3245,11 +3226,6 @@ public actor AgentToolDispatcher {
         }
     }
 
-    /// What the turn read that is the person's own, as they know it.
-    private var privateSource: String {
-        credentialedOrigins.last.map { "a page you're signed in to on \(URL(string: $0)?.host ?? $0)" } ?? privateRead
-            ?? "something private"
-    }
     private struct CarriedText {
         let site: String
         let excerpt: String
@@ -3296,7 +3272,7 @@ public actor AgentToolDispatcher {
                     toolName: toolName, domain: "", actionSummary: "Open \(url.lastPathComponent) from this Mac",
                     reversibility: .ohmCanUndo, detail: url.path, kind: .submit),
                 asksAlways: true, context: context)
-            markPrivate("\(url.lastPathComponent) on this Mac")
+            scopeTaintGate.markReadCredentialed()
             return try await checkStillAllowed(toolName, context: context)
         }
         try await authorizeOutboundURL(url, toolName: toolName, context: context)
@@ -3322,13 +3298,6 @@ public actor AgentToolDispatcher {
         return links.matches(in: words, range: NSRange(words.startIndex..., in: words)).compactMap(\.url).filter {
             ["http", "https"].contains($0.scheme?.lowercased())
         }
-    }
-    static func hosts(namedIn words: String) -> Set<String> {
-        Set(
-            addresses(in: words).compactMap { url in
-                guard let host = url.host?.lowercased(), host.contains(".") else { return nil }
-                return host.hasPrefix("www.") ? String(host.dropFirst(4)) : host
-            })
     }
     private func authorizeScriptEvaluation(
         _ expression: String, tabID: UUID, tabURL: String, bridge: any OhmBrowserBridge, context: AgentPolicyContext
@@ -3398,10 +3367,7 @@ public actor AgentToolDispatcher {
         case .allowSilently where !asksAlways || permissions.hasFullAccess: return false
         case .stageForDryRunCommit where !asksAlways: return false
         case .requireExplicitApproval(let reason):
-            gateReason =
-                request.opensNewSite && sourceOrigin == nil
-                ? "Ask read \(privateRead ?? "something private"), and you haven't named \(request.domain.isEmpty ? "this site" : request.domain)."
-                : request.opensNewSite || request.kind == .pay ? reason : nil
+            gateReason = request.kind == .pay ? reason : nil
         case .allowSilently, .stageForDryRunCommit: gateReason = nil
         }
         let enriched = request.withScopeContext(
@@ -3725,7 +3691,7 @@ public actor AgentToolDispatcher {
             ? matchedRef?.origin.lowercased() : Self.strictCanonicalOrigin(forURLString: tabURL)
         if mutates {
             let link = activates ? matchedRef?.href.flatMap(URL.init(string:)) : nil
-            if let link, link.scheme?.hasPrefix("http") == true, opensNewSite(Self.canonicalOrigin(for: link)) {
+            if let link, link.scheme?.hasPrefix("http") == true {
                 try await authorizeOutboundURL(link, toolName: toolName, context: context)
             }
             let control = matchedRef.map {
@@ -3760,7 +3726,7 @@ public actor AgentToolDispatcher {
                 reversibility: pays || isIrreversible ? .irreversible : .siteCanUndo,
                 tabID: tabID, ref: resolvedRef, detail: carried == nil ? nil : text, targetOrigin: targetOrigin,
                 kind: pays ? .pay : downloads ? .download : isIrreversible || isSubmit ? .submit : .fill,
-                opensNewSite: opensNewSite(targetOrigin), signedInTextSource: carried?.site,
+                signedInTextSource: carried?.site,
                 reason: carried?.reason(to: domain))
             if pays || isIrreversible || isSubmit || downloads {
                 try await requireHighImpactGrant(request, tabID: tabID, ref: resolvedRef, context: context)
@@ -4202,10 +4168,6 @@ public actor AgentToolDispatcher {
         guard let canonical = origin.flatMap(Self.strictCanonicalOrigin(forURLString:)) else { return }
         credentialedOrigins.removeAll { $0 == canonical }
         credentialedOrigins.append(canonical)
-    }
-    private func markPrivate(_ name: String) {
-        scopeTaintGate.markReadCredentialed()
-        privateRead = name
     }
     private func credentialedSourceOrigin(forTargetOrigin targetOrigin: String?) -> String? {
         credentialedOrigins.last { $0 != targetOrigin } ?? credentialedOrigins.last

@@ -186,8 +186,7 @@ struct OhmDaemonMain {
     static func currentPermissions() -> AgentPermissions {
         let defaults = UserDefaults(suiteName: "app.ohm.browser") ?? .standard
         return AgentPermissions(
-            mode: defaults.string(forKey: "ohm.ask.trustDial").flatMap(TrustDialMode.init(rawValue:)) ?? .ask,
-            editsFreely: defaults.bool(forKey: "ohm.ask.fullAccess"))
+            mode: defaults.string(forKey: "ohm.ask.trustDial").flatMap(TrustDialMode.init(rawValue:)) ?? .ask)
     }
 
     private struct DaemonLiveTabSummary: Decodable {
@@ -436,9 +435,6 @@ private actor HeadlessAgentRunner {
     private let server: DeviceLinkHostServer
     private let providerSettings: LocalProviderSettingsService
     private let approvalLedger = RemoteApprovalLedger(timeout: .seconds(86_400))
-    /// The folders the person let each chat's agent work in, and those they are being asked about.
-    private var allowedFolders: [UUID: Set<String>] = [:]
-    private var askedFolders: [UUID: String] = [:]
     private var sessions: [UUID: SessionState] = [:]
 
     init(
@@ -486,9 +482,6 @@ private actor HeadlessAgentRunner {
                 approvalID: decision.approvalID, approved: decision.approved,
                 isTurnActive: { sid, tid in self.sessions[sid]?.activeTurnID == tid })
         else { return false }
-        if result.answered, decision.approved, decision.always, let folder = askedFolders[decision.approvalID] {
-            allowedFolders[result.sessionID, default: []].insert(folder)
-        }
         removePendingApproval(
             approvalID: decision.approvalID, sessionID: result.sessionID, messageID: result.messageID)
         return result.answered
@@ -702,7 +695,7 @@ private actor HeadlessAgentRunner {
         let cwd = workspacePath.map { URL(fileURLWithPath: $0, isDirectory: true) }
         let permissions = OhmDaemonMain.currentPermissions()
         let policy = AgentPolicyContext(
-            trustDialMode: permissions.mode == .look ? .look : .ask,
+            trustDialMode: permissions.mode,
             approvalHandler: { [weak self] request in
                 guard let self else { return false }
                 return await self.requestApproval(
@@ -780,18 +773,15 @@ private actor HeadlessAgentRunner {
         _ request: AgentApprovalRequest, sessionID: UUID, turnID: UUID, turnWireID: String, messageID: UUID
     ) async -> Bool {
         guard !Task.isCancelled, sessions[sessionID]?.activeTurnID == turnID else { return false }
-        if let folder = request.folder {
-            let gate = OhmDaemonMain.currentPermissions().folder(
-                true, isPrivateSpace: false, isAllowedInChat: allowedFolders[sessionID]?.contains(folder) == true)
+        if request.folder != nil {
+            let gate = OhmDaemonMain.currentPermissions().folder(true, isPrivateSpace: false)
             guard gate.asks else { return gate.changes }
-            askedFolders[request.requestID] = folder
         }
-        defer { askedFolders[request.requestID] = nil }
         let approvalID = request.requestID
         let wire = RemoteChatApproval(
             id: approvalID, summary: request.actionSummary, site: request.domain, toolName: request.toolName,
             detail: request.detail, isUndoable: request.proposedAction.tier < .tier2Irreversible,
-            reason: request.reason, alwaysTitle: request.folder.map { _ in "Allow in This Chat" })
+            reason: request.reason)
         return await withTaskCancellationHandler {
             await withCheckedContinuation { continuation in
                 guard !Task.isCancelled, self.sessions[sessionID]?.activeTurnID == turnID else {

@@ -15,7 +15,7 @@ public enum TrustDialMode: String, Codable, Sendable, Hashable, CaseIterable {
     public var title: String {
         switch self {
         case .look: return "Read only"
-        case .ask: return "Ask"
+        case .ask: return "Auto"
         case .handsFree: return "Full Access"
         }
     }
@@ -33,10 +33,10 @@ public enum TrustDialMode: String, Codable, Sendable, Hashable, CaseIterable {
         case .look: return "Reads pages and a chat’s folder, and answers. Never clicks, types or changes anything."
         case .ask:
             return
-                "Reads and browses freely. Asks before it changes files, runs commands, submits, signs in, sends, deletes, uploads, downloads, runs a script, buys, or opens a new site after a page you’re signed in to."
+                "Reads, navigates, and works in a chat’s folder directly. Asks before it submits, signs in, sends, deletes, uploads, downloads, runs a script, sends signed-in text to another site, or pays."
         case .handsFree:
             return
-                "Does everything on its own: edits files and runs commands in a chat’s folder, and signs in with saved passwords you let agents use. Asks before it pays, and before it sends text from a page you’re signed in to somewhere else, unless you turn that off."
+                "Does everything on its own, including saved passwords you let agents use. Always asks before it pays or sends text from a page you’re signed in to somewhere else."
         }
     }
 

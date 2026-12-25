@@ -34,8 +34,6 @@ public struct ProposedBrowserAction: Sendable, Codable, Equatable {
     /// Field name to proposed value, shown on the Tier 1 dry-run diff card.
     public var fieldDiffs: [String: String]
     public var isUndoable: Bool
-    /// The turn read a signed-in page, and the person neither named, attached nor allowed this site in it.
-    public var opensNewSite: Bool
     /// The site another signed-in page belongs to, when the action carries text from it here.
     public var signedInTextSource: String?
     /// The permission mode doesn't cover the action, such as a saved sign-in while only the chat's folder is in Full
@@ -48,7 +46,6 @@ public struct ProposedBrowserAction: Sendable, Codable, Equatable {
         targetSummary: String,
         fieldDiffs: [String: String] = [:],
         isUndoable: Bool = false,
-        opensNewSite: Bool = false,
         signedInTextSource: String? = nil,
         needsOwnYes: Bool = false
     ) {
@@ -57,7 +54,6 @@ public struct ProposedBrowserAction: Sendable, Codable, Equatable {
         self.targetSummary = targetSummary
         self.fieldDiffs = fieldDiffs
         self.isUndoable = isUndoable
-        self.opensNewSite = opensNewSite
         self.signedInTextSource = signedInTextSource
         self.needsOwnYes = needsOwnYes
     }
@@ -91,38 +87,21 @@ public struct BlastRadiusDecision: Sendable, Codable, Equatable {
     }
 }
 
-/// What Full Access still asks the person about on this Mac.
-public enum FullAccessQuestions: String, Sendable, CaseIterable {
-    /// Payments, and text from a signed-in page on its way to another site.
-    case standard
-    /// Everything but payments, as someone chose before one switch turned every question off.
-    case exceptPayments
-    case none
-}
-
-/// What the person lets agents do on their own: the permission mode, what Full Access still asks on this Mac, and
-/// whether Ask edits files and runs commands in a chat's folder without asking. Only the person's settings make one; nothing an agent or a page says changes it.
+/// What the person lets agents do on their own. Only the person's settings make one; nothing an agent or a page says
+/// changes it.
 public struct AgentPermissions: Sendable, Equatable {
     public let mode: TrustDialMode
-    public let questions: FullAccessQuestions
-    public let editsFreely: Bool
 
-    public init(mode: TrustDialMode, questions: FullAccessQuestions = .standard, editsFreely: Bool = false) {
+    public init(mode: TrustDialMode) {
         self.mode = mode
-        self.questions = questions
-        self.editsFreely = editsFreely
     }
 
     public var hasFullAccess: Bool { mode == .handsFree }
-    /// Whether nothing at all waits for the person.
-    public var asksNothing: Bool { hasFullAccess && questions == .none }
 
     /// What an agent's own tools may do in the folder of its chat, when it has one.
-    public func folder(_ hasFolder: Bool, isPrivateSpace: Bool, isAllowedInChat: Bool = false) -> AgentFolderGate {
+    public func folder(_ hasFolder: Bool, isPrivateSpace: Bool) -> AgentFolderGate {
         var gate = AgentFolderGate()
-        gate.propose(
-            isPrivateSpace: isPrivateSpace, hasFolder: hasFolder, isReadOnly: mode == .look,
-            hasFullAccess: hasFullAccess, editsFreely: editsFreely, isAllowedInChat: isAllowedInChat)
+        gate.propose(isPrivateSpace: isPrivateSpace, hasFolder: hasFolder, isReadOnly: mode == .look)
         return gate
     }
 }
@@ -142,11 +121,9 @@ public enum ActionBlastRadiusGate {
         var gate = AgentActionGate()
         gate.propose(
             isPrivateSpace: taint.isPrivateSpace, isReadOnly: permissions.mode == .look,
-            hasFullAccess: permissions.hasFullAccess, paysWithoutAsking: permissions.questions == .exceptPayments,
-            asksNothing: permissions.asksNothing, isPayment: action.kind == .pay,
+            hasFullAccess: permissions.hasFullAccess, isPayment: action.kind == .pay,
             carriesSignedInText: action.signedInTextSource != nil,
-            needsOwnYes: action.needsOwnYes, opensNewSite: action.opensNewSite,
-            changesSomething: tier == .tier2Irreversible)
+            needsOwnYes: action.needsOwnYes, changesSomething: tier == .tier2Irreversible)
 
         if taint.isPrivateSpace {
             let reason =
@@ -173,11 +150,6 @@ public enum ActionBlastRadiusGate {
             }
             if action.kind == .pay {
                 return decision(.requireExplicitApproval(reason: "This is a payment. It may not be refundable."))
-            }
-            if action.opensNewSite {
-                return decision(
-                    .requireExplicitApproval(
-                        reason: "Ask read a page you're signed in to on \(source), and you haven't named \(target)."))
             }
             let undo = action.isUndoable ? "" : " This can't be undone."
             return decision(

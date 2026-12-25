@@ -670,7 +670,7 @@ public enum OhmCLIArgParser {
         }
         if usesCurrentFolder, opts.workingDirectoryPath == nil { opts.workingDirectoryPath = "." }
         opts.permissionMode = HarnessPermissionMode(
-            AgentPermissions(mode: opts.trustDialMode, editsFreely: true).folder(
+            AgentPermissions(mode: opts.trustDialMode).folder(
                 opts.workingDirectoryPath != nil, isPrivateSpace: opts.isPrivate))
         opts.prompt = promptParts.joined(separator: " ")
         return opts

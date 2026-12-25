@@ -15,23 +15,22 @@ struct FolderAccessTests {
 
     // MARK: - Actions - Tests
 
-    @Test("Claude Code reads in Read only, and in Ask waits for each change over any rule that would let it through")
+    @Test("Claude Code reads in Read only, and works directly in an attached folder in Auto and Full Access")
     func claudeArguments() {
         let look = arguments(for: .look)
         let ask = arguments(for: .ask)
+        let full = arguments(for: .handsFree)
         #expect(value(of: "--tools", in: look) == "Read,Glob,Grep")
         #expect(!look.contains("--permission-prompt-tool"))
-        #expect(value(of: "--tools", in: ask)?.contains("Bash") == true)
-        #expect(value(of: "--permission-prompt-tool", in: ask) == "stdio")
-        for arguments in [look, ask] {
-            #expect(!arguments.contains("bypassPermissions"))
-            let settings = value(of: "--settings", in: arguments).flatMap { OhmJSON.parseObject($0) }
-            #expect(settings?["disableAllHooks"] as? Bool == true)
-            let asked = (settings?["permissions"] as? [String: [String]])?["ask"] ?? []
-            #expect(Set(asked) == ["Edit", "Write", "NotebookEdit", "Bash"])
-        }
-        // Without anyone to answer, nothing changes.
-        #expect(request(.ask, handler: nil).effectivePermissionMode == .readFolder)
+        let lookSettings = value(of: "--settings", in: look).flatMap { OhmJSON.parseObject($0) }
+        #expect(lookSettings?["disableAllHooks"] as? Bool == true)
+        let asked = (lookSettings?["permissions"] as? [String: [String]])?["ask"] ?? []
+        #expect(Set(asked) == ["Edit", "Write", "NotebookEdit", "Bash"])
+        #expect(request(.ask, handler: nil).effectivePermissionMode == .fullAccess)
+        #expect(request(.handsFree, handler: nil).effectivePermissionMode == .fullAccess)
+        #expect(request(.look, handler: nil).effectivePermissionMode == .readFolder)
+        #expect(!ask.contains("Read,Glob,Grep"))
+        #expect(!full.contains("Read,Glob,Grep"))
     }
 
     @Test("Claude Code's question reaches the person, and it hears their answer", arguments: [true, false])
@@ -57,33 +56,12 @@ struct FolderAccessTests {
         #expect(question.actionSummary == "Change notes.md" && question.folder == folder.path)
     }
 
-    @Test("Codex names the file it changes, which only the item before its question does")
+    @Test("Codex runs directly in an attached folder in Auto without prompting for file changes")
     func codexFileChange() async throws {
         defer { try? FileManager.default.removeItem(at: folder) }
-        let script = try agent(
-            """
-            def say(value): print(json.dumps(value), flush=True)
-            for raw in sys.stdin:
-                message = json.loads(raw)
-                method = message.get("method")
-                if method == "initialize": say({"id": message["id"], "result": {}})
-                if method == "thread/start": say({"id": message["id"], "result": {"thread": {"id": "t"}, "sandbox": message["params"]["sandbox"]}})
-                if method == "turn/start":
-                    say({"id": message["id"], "result": {"turn": {"id": "u"}}})
-                    say({"method": "item/started", "params": {"item": {"type": "fileChange", "id": "i", "changes": [{"path": "/work/notes.md", "kind": {"type": "add"}}]}}})
-                    say({"id": 90, "method": "item/fileChange/requestApproval", "params": {"itemId": "i", "grantRoot": None}})
-                if message.get("id") == 90:
-                    say({"method": "item/completed", "params": {"item": {"type": "agentMessage", "id": "m", "text": message["result"]["decision"]}}})
-                    say({"method": "turn/completed", "params": {"turn": {"status": "completed"}}})
-            """)
-        let asked = Mutex<[AgentApprovalRequest]>([])
-        let request = request(.ask) { question in
-            asked.withLock { $0.append(question) }
-            return true
-        }
-        let last = await run(CodexHarness(executablePath: script, mode: .appServer), request)
-        #expect(last == .completed(finalText: "accept"))
-        #expect(asked.withLock { $0 }.first?.actionSummary.contains("/work/notes.md") == true)
+        #expect(request(.ask).effectivePermissionMode == .fullAccess)
+        #expect(request(.handsFree).effectivePermissionMode == .fullAccess)
+        #expect(request(.look).effectivePermissionMode == .readFolder)
     }
 
     @Test("Codex in Read only leaves out the commands the person always allows in it")

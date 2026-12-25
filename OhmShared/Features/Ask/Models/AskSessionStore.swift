@@ -80,7 +80,6 @@ struct AskShellThreadSummary: Identifiable, Equatable, Sendable {
 final class AskSessionStore {
     // MARK: - Static Variables
 
-    static let fullAccessKey = "ohm.ask.fullAccess"
     private static let maxHydratedThreads = 8
     private static let deltaBatchInterval: Duration = .milliseconds(100)
     private static let agentTabLife: Duration = .seconds(15 * 60)
@@ -149,13 +148,6 @@ final class AskSessionStore {
     @ObservationIgnored var answerSecretPrompt:
         ((_ requestID: UUID, _ values: [String: String], _ approved: Bool) -> Void)?
 
-    var grantsFullAccess = UserDefaults.standard.bool(forKey: AskSessionStore.fullAccessKey) {
-        didSet {
-            UserDefaults.standard.set(grantsFullAccess, forKey: Self.fullAccessKey)
-            stopFreeAgents()
-        }
-    }
-
     var trust = OhmAskTrust.saved {
         didSet {
             trust.save()
@@ -166,10 +158,9 @@ final class AskSessionStore {
     }
 
     var permissions: AskPermissions {
-        get { AskPermissions(dial: trust.dial, editsFiles: grantsFullAccess) }
+        get { AskPermissions(dial: trust.dial, editsFiles: trust.dial != .look) }
         set {
             if trust.dial != newValue.dial { trust.dial = newValue.dial }
-            if grantsFullAccess != newValue.editsFiles { grantsFullAccess = newValue.editsFiles }
         }
     }
 
@@ -487,7 +478,8 @@ final class AskSessionStore {
     }
 
     private func permissions(of id: UUID) -> AskPermissions {
-        AskPermissions(dial: dial(of: id), editsFiles: grantsFullAccess)
+        let mode = dial(of: id)
+        return AskPermissions(dial: mode, editsFiles: mode != .look)
     }
 
     private static func hostName() -> String {
@@ -1886,12 +1878,8 @@ final class AskSessionStore {
 
     func allowAlways(_ approvalID: UUID) {
         guard let context = approvalContext(for: approvalID), context.approval.alwaysTitle != nil else { return }
-        if context.thread.hostDeviceID == nil {
-            if context.approval.app == nil {
-                trust.trust(context.approval.site)
-            } else {
-                keepAppAnswer(approvalID, always: true)
-            }
+        if context.thread.hostDeviceID == nil, context.approval.app != nil {
+            keepAppAnswer(approvalID, always: true)
         }
         answer(approvalID, allowed: true, always: true)
     }

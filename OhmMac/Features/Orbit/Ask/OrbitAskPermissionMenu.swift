@@ -1,8 +1,8 @@
 import OhmCore
 import SwiftUI
 
-/// How far Ask goes on its own, in sight of the prompt and one click from it. It is the folder's own choice where it has
-/// one, and else Settings', which holds for every chat on this Mac. A task under way follows it from its next action.
+/// How far Ask goes on its own, in sight of the prompt and one click from it. Always edits one unambiguous scope:
+/// the folder override when active, or this Mac's default otherwise.
 struct OrbitAskPermissionMenu: View {
     // MARK: - Variables
 
@@ -13,7 +13,7 @@ struct OrbitAskPermissionMenu: View {
     private var own: TrustDialMode? { folder.path == nil ? nil : ask.entry(of: folder).settings.dial }
     private var dial: Binding<TrustDialMode> {
         Binding(
-            get: { chatID.map(ask.dial) ?? own ?? ask.trust.dial },
+            get: { own ?? ask.trust.dial },
             set: { chosen in
                 guard own != nil, let path = folder.path else {
                     ask.trust.dial = chosen
@@ -39,6 +39,17 @@ struct OrbitAskPermissionMenu: View {
                 .labelsHidden()
             }
             .labelStyle(.titleAndIcon)
+            if own != nil, let path = folder.path {
+                Divider()
+                Button {
+                    var settings = ask.entry(of: folder).settings
+                    settings.dial = nil
+                    ask.keep(settings, for: path)
+                } label: {
+                    Label("Reset to Default", systemImage: "arrow.uturn.backward")
+                }
+                .labelStyle(.titleAndIcon)
+            }
         } label: {
             Label("Agent permissions", systemImage: dial.wrappedValue.symbolName).labelStyle(.iconOnly)
         }

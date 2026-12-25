@@ -2140,12 +2140,12 @@ final class BrowserAskArchiveTests: XCTestCase {
         XCTAssertTrue(store.isPersonHere(for: chat))
     }
 
-    /// An agent already working in its folder without asking stops once it may no longer, and no other does.
+    /// An agent already working in its folder stops once its mode drops to Read only, and stays running in Auto.
     func testAnAgentThatWorksFreelyStopsOnceItMayNot() {
         let store = makeStore(local: StubEventStreamBackend())
-        let (before, editsBefore) = (store.trust, store.grantsFullAccess)
-        defer { (store.trust, store.grantsFullAccess) = (before, editsBefore) }
-        (store.trust.dial, store.grantsFullAccess) = (.handsFree, false)
+        let before = store.trust
+        defer { store.trust = before }
+        store.trust.dial = .handsFree
         func started(in folder: String?) -> UUID {
             let id = store.startThread(in: nil, workspacePath: folder, select: false).id
             store.send("Hi", in: id)
@@ -2159,6 +2159,8 @@ final class BrowserAskArchiveTests: XCTestCase {
         store.keep(settings, for: "/work/own")
         XCTAssertEqual(store.thread(own)?.isRunning, false)
         store.trust.dial = .ask
+        XCTAssertEqual(store.thread(free)?.isRunning, true)
+        store.trust.dial = .look
         XCTAssertEqual(store.thread(free)?.isRunning, false)
         XCTAssertEqual(store.thread(browsing)?.isRunning, true)
     }

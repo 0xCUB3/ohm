@@ -188,67 +188,25 @@ enum OhmAskTrustDecision: Equatable, Sendable {
     case block
 }
 
-/// Saved Trust Dial mode and sorted trusted hosts for Ask agents on this Mac.
+/// Saved Trust Dial mode for Ask agents on this Mac.
 struct OhmAskTrust: Hashable, Sendable {
     // MARK: - Static Variables
 
     private static let dialKey = "ohm.ask.trustDial"
-    private static let sitesKey = "ohm.ask.trustedSites"
     static var saved: OhmAskTrust {
         let d = UserDefaults.standard
-        return .init(
-            dial: d.string(forKey: dialKey).flatMap(TrustDialMode.init(rawValue:)) ?? .ask,
-            trustedSites: d.stringArray(forKey: sitesKey) ?? [])
+        return .init(dial: d.string(forKey: dialKey).flatMap(TrustDialMode.init(rawValue:)) ?? .ask)
     }
 
     // MARK: - Variables
 
     var dial: TrustDialMode
-    private(set) var trustedSites: [String]
 
     // MARK: - Actions
 
-    @MainActor var permissions: AgentPermissions { permissions(asking: OhmAskQuestions.current) }
-    @MainActor func permissions(asking questions: FullAccessQuestions) -> AgentPermissions {
-        .init(
-            mode: dial, questions: questions,
-            editsFreely: UserDefaults.standard.bool(forKey: AskSessionStore.fullAccessKey))
-    }
-    /// Fails closed when `taint` is missing.
-    @MainActor
-    func decision(
-        for action: ProposedBrowserAction, taint: ScopeTaintGate? = nil, sourceOrigin: String? = nil
-    ) -> OhmAskTrustDecision {
-        guard let taint else { return dial == .look && action.tier == .tier2Irreversible ? .block : .ask }
-        let siteHost = URL(string: action.origin)?.host ?? action.origin
-        let gate = ActionBlastRadiusGate.evaluate(
-            action: action, taint: taint, sourceOrigin: sourceOrigin ?? "", permissions: permissions)
-        return switch gate.disposition {
-        case .blockTainted: .block
-        case .requireExplicitApproval: .ask
-        case .allowSilently, .stageForDryRunCommit: dial == .handsFree || trusts(siteHost) ? .allow : .ask
-        }
-    }
-    func trusts(_ host: String) -> Bool {
-        let host = Self.site(host)
-        return !host.isEmpty && trustedSites.contains { host == $0 || host.hasSuffix("." + $0) }
-    }
+    @MainActor var permissions: AgentPermissions { .init(mode: dial) }
     func save() {
         UserDefaults.standard.set(dial.rawValue, forKey: Self.dialKey)
-        UserDefaults.standard.set(trustedSites, forKey: Self.sitesKey)
-    }
-
-    // MARK: - Mutators
-
-    mutating func trust(_ host: String) {
-        let site = Self.site(host)
-        guard !site.isEmpty, !trustedSites.contains(site) else { return }
-        trustedSites = (trustedSites + [site]).sorted()
-    }
-    mutating func distrust(_ site: String) { trustedSites.removeAll { $0 == site } }
-    private static func site(_ host: String) -> String {
-        let host = host.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
-        return host.hasPrefix("www.") ? String(host.dropFirst(4)) : host
     }
 }
 

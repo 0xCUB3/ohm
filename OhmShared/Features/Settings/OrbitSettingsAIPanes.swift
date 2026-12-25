@@ -27,7 +27,6 @@ struct OrbitAIMemorySettingsPane: View {
     #if os(macOS)
         @Binding var focusedProviderID: String?
         @State private var showsMemory = false
-        @State private var showsTrustedSites = false
         @AppStorage("ohm.ask.notifies") private var notifies = true
         @AppStorage("ohm.ask.notifiesOnlyWhenNeeded") private var notifiesOnlyWhenNeeded = false
         @AppStorage("ohm.ask.completionSound") private var completionSound = false
@@ -77,7 +76,6 @@ struct OrbitAIMemorySettingsPane: View {
                 }
                 .onChange(of: macs.scope) { scopeWarning = nil }
                 .onChange(of: focusedProviderID) { _, id in if id != nil { chosenScope = .thisMac } }
-                .sheet(isPresented: $showsTrustedSites) { trustedSitesSheet(ask) }
                 .sheet(isPresented: $showsMemory) {
                     if let memory = ohm?.intelligence?.memory { memorySheet(memory) }
                 }
@@ -132,9 +130,7 @@ struct OrbitAIMemorySettingsPane: View {
                         )
                     ).padding(.top, 4)
                 }
-                editsFilesToggle(permissions, macs)
             }
-            if macs.scope == .thisMac, macs.ask.givesFullAccess { OrbitAskQuestionsRow() }
         }
 
         private func page(under mode: TrustDialMode) -> some View {
@@ -194,18 +190,6 @@ struct OrbitAIMemorySettingsPane: View {
                     }
                 }
                 OrbitActivityWatcherSettingsRows()
-                if !macs.ask.trust.trustedSites.isEmpty {
-                    OrbitSettingsRow("Trusted sites") { Button("Manage Trusted Sites…") { showsTrustedSites = true } }
-                }
-            }
-        }
-
-        private func trustedSitesSheet(_ ask: AskSessionStore) -> some View {
-            OrbitSettingsSheet {
-                List(ask.trust.trustedSites, id: \.self) { site in
-                    removableRow({ Text(verbatim: site) }) { ask.trust.distrust(site) }
-                }
-                .orbitSettingsList(empty: ask.trust.trustedSites.isEmpty ? "No Trusted Sites" : nil)
             }
         }
 
@@ -305,18 +289,6 @@ struct OrbitAIMemorySettingsPane: View {
     private func patchBinding<T>(
         _ get: @escaping () -> T, _ macs: OrbitAskMacScope, _ patch: @escaping (T) -> RemoteProviderSettingsPatch
     ) -> Binding<T> { Binding(get: get, set: { send(patch($0), to: macs) }) }
-
-    @ViewBuilder
-    private func editsFilesToggle(_ permissions: AskPermissions, _ macs: OrbitAskMacScope) -> some View {
-        if permissions.dial == .ask {
-            let binding = patchBinding({ permissions.editsFiles }, macs, { .init(editsFiles: $0) })
-            #if os(macOS)
-                Toggle("Edit files and run commands without asking", isOn: binding).padding(.top, 4)
-            #else
-                Toggle("Edit Files and Run Commands Without Asking", isOn: binding)
-            #endif
-        }
-    }
 
     @ViewBuilder
     private func chatTitlesPicker(
@@ -511,7 +483,6 @@ struct OrbitAIMemorySettingsPane: View {
                             "Agent Permissions",
                             selection: patchBinding({ permissions.dial }, macs, { .init(trustDial: $0) })
                         ) { ForEach(TrustDialMode.allCases, id: \.self) { Text($0.title).tag($0) } }
-                        editsFilesToggle(permissions, macs)
                     }
                     if let choice = snapshot.titleChoice { chatTitlesPicker(choice, snapshot, macs) }
                 }.disabled(disabled)

@@ -258,13 +258,12 @@ struct MemoryRecallToolTests {
             await fixture.vault.rememberNote(
                 "Small note.", kind: .note, scope: .space(id: "space-a"), context: spaceA, id: "growing-note"))
         let growingURL = fixture.root.appendingPathComponent(growing.relativePath)
+        try Data((String(contentsOf: growingURL, encoding: .utf8) + bigBody).utf8).write(to: growingURL)
         let growingCtx = AgentPolicyContext(
             memoryAccess: spaceA,
             approvalHandler: { req in
-                #expect(req.reversibility == .ohmCanUndo)
-                let small = try? String(contentsOf: growingURL, encoding: .utf8)
-                try? Data(((small ?? "") + bigBody).utf8).write(to: growingURL)
-                return true
+                #expect(req.reversibility == .irreversible)
+                return false
             })
         let refusedGrowth = await fixture.dispatcher.dispatch(
             AgentToolCall(name: "memory_forget", argumentsJSON: #"{"id":"growing-note"}"#),
@@ -273,7 +272,7 @@ struct MemoryRecallToolTests {
         #expect(try await fixture.vault.readNote(blockID: "growing-note", context: spaceA) != nil)
     }
 
-    @Test("An agent's memory_remember is a proposal in its Space, and memory_forget waits for the person")
+    @Test("An agent's memory_remember is a proposal in its Space, undoable memory_forget runs, and non-undoable waits")
     func writeGate() async throws {
         let fixture = Fixture()
         defer { try? FileManager.default.removeItem(at: fixture.root) }
@@ -290,49 +289,50 @@ struct MemoryRecallToolTests {
         #expect(try await fixture.vault.recall(query: "invoices", context: a).isEmpty)
         #expect(try await fixture.vault.pendingApprovals(context: a).map(\.metadata.kind) == [.rule])
 
+        let otherSpace = await fixture.dispatcher.dispatch(
+            AgentToolCall(name: "memory_forget", argumentsJSON: #"{"id":"b-thesis"}"#),
+            context: AgentPolicyContext(memoryAccess: a, approvalHandler: { _ in true }))
+        #expect(otherSpace.isError)
+
+        // Undoable memory_forget runs without nagging and offers undo when a window is open.
+        fixture.bridge.hasWindow.withLock { $0 = true }
+        fixture.bridge.bringBack.withLock { $0 = nil }
+        let undoableResult = await fixture.dispatcher.dispatch(
+            AgentToolCall(name: "memory_forget", argumentsJSON: #"{"id":"overleaf-source"}"#),
+            context: AgentPolicyContext(
+                memoryAccess: a,
+                approvalHandler: { _ in
+                    Issue.record("Undoable memory_forget should not prompt")
+                    return false
+                }))
+        #expect(!undoableResult.isError)
+        #expect(undoableResult.contentJSON.contains(#""undoable":true"#))
+        #expect(try await fixture.vault.readNote(blockID: "overleaf-source", context: a) == nil)
+        let bringBack = fixture.bridge.bringBack.withLock { $0 }
+        #expect(bringBack != nil)
+        try await bringBack?()
+        #expect(try await fixture.vault.readNote(blockID: "overleaf-source", context: a)?.isApproved == true)
+
+        // Without a window to offer undo, memory_forget is irreversible and waits for explicit approval.
+        fixture.bridge.hasWindow.withLock { $0 = false }
         let denied = await fixture.dispatcher.dispatch(
             AgentToolCall(name: "memory_forget", argumentsJSON: #"{"id":"overleaf-source"}"#),
             context: AgentPolicyContext(memoryAccess: a, approvalHandler: { _ in false }))
         #expect(denied.isError)
         #expect(try await fixture.vault.readNote(blockID: "overleaf-source", context: a) != nil)
 
-        let otherSpace = await fixture.dispatcher.dispatch(
-            AgentToolCall(name: "memory_forget", argumentsJSON: #"{"id":"b-thesis"}"#),
-            context: AgentPolicyContext(memoryAccess: a, approvalHandler: { _ in true }))
-        #expect(otherSpace.isError)
-
-        let closing = await fixture.dispatcher.dispatch(
+        fixture.bridge.bringBack.withLock { $0 = nil }
+        let allowed = await fixture.dispatcher.dispatch(
             AgentToolCall(name: "memory_forget", argumentsJSON: #"{"id":"overleaf-source"}"#),
             context: AgentPolicyContext(
                 memoryAccess: a,
-                approvalHandler: { _ in
-                    fixture.bridge.hasWindow.withLock { $0 = false }
+                approvalHandler: {
+                    #expect($0.reversibility == .irreversible)
                     return true
                 }))
-        #expect(closing.isError)
-        #expect(try await fixture.vault.readNote(blockID: "overleaf-source", context: a) != nil)
-
-        // What the person is told can be undone is offered back to them; without a window of theirs neither is.
-        for hasWindow in [true, false] {
-            fixture.bridge.hasWindow.withLock { $0 = hasWindow }
-            fixture.bridge.bringBack.withLock { $0 = nil }
-            let allowed = await fixture.dispatcher.dispatch(
-                AgentToolCall(name: "memory_forget", argumentsJSON: #"{"id":"overleaf-source"}"#),
-                context: AgentPolicyContext(
-                    memoryAccess: a,
-                    approvalHandler: {
-                        #expect($0.reversibility == (hasWindow ? .ohmCanUndo : .irreversible))
-                        return true
-                    }))
-            #expect(allowed.contentJSON.contains(#""undoable":\#(hasWindow)"#))
-            #expect(try await fixture.vault.readNote(blockID: "overleaf-source", context: a) == nil)
-            let bringBack = fixture.bridge.bringBack.withLock { $0 }
-            #expect((bringBack != nil) == hasWindow)
-            try await bringBack?()
-            #expect(
-                try await fixture.vault.readNote(blockID: "overleaf-source", context: a)?.isApproved
-                    == (hasWindow ? true : nil))
-        }
+        #expect(allowed.contentJSON.contains(#""undoable":false"#))
+        #expect(try await fixture.vault.readNote(blockID: "overleaf-source", context: a) == nil)
+        #expect(fixture.bridge.bringBack.withLock { $0 } == nil)
     }
 
     @Test("The turn context carries the routed playbook verbatim, before any tool call, and nothing when private")

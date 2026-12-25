@@ -620,38 +620,6 @@ final class OhmAgentVaultControllerTests: XCTestCase {
         XCTAssertEqual(kept, [bob.id])
     }
 
-    func testOhmAskTrustFollowsThePermissionMode() {
-        var trust = OhmAskTrust(dial: .handsFree, trustedSites: ["bank.example"])
-        trust.trust("bank.example")
-        let readAction = ProposedBrowserAction(kind: .read, origin: "https://bank.example", targetSummary: "Read page")
-        let writeAction = ProposedBrowserAction(
-            kind: .submit, origin: "https://bank.example", targetSummary: "Submit transfer")
-
-        // Missing taint fails closed to `.ask`.
-        XCTAssertEqual(trust.decision(for: readAction, taint: nil, sourceOrigin: "https://bank.example"), .ask)
-
-        // Untainted read is allowed under hands-free / trusted site (including canonical URL origin).
-        var cleanTaint = ScopeTaintGate()
-        cleanTaint.configure(attachedTabs: 1, isPrivate: false)
-        XCTAssertEqual(trust.decision(for: readAction, taint: cleanTaint, sourceOrigin: "https://bank.example"), .allow)
-        var askTrusted = OhmAskTrust(dial: .ask, trustedSites: [])
-        askTrusted.trust("bank.example")
-        XCTAssertEqual(
-            askTrusted.decision(for: readAction, taint: cleanTaint, sourceOrigin: "https://bank.example"), .allow)
-
-        // A submit after a signed-in page runs in Full Access, and waits for the person even on a trusted site in Ask.
-        var tainted = ScopeTaintGate()
-        tainted.configure(attachedTabs: 1, isPrivate: false)
-        tainted.markReadUntrusted()
-        tainted.markReadCredentialed()
-        XCTAssertEqual(
-            trust.decision(for: writeAction, taint: tainted, sourceOrigin: "https://evil.example"), .allow)
-        XCTAssertEqual(
-            askTrusted.decision(for: writeAction, taint: tainted, sourceOrigin: "https://evil.example"), .ask)
-        let payment = ProposedBrowserAction(kind: .pay, origin: "https://bank.example", targetSummary: "Pay")
-        XCTAssertEqual(trust.decision(for: payment, taint: tainted, sourceOrigin: "https://bank.example"), .ask)
-    }
-
     func testAChatWithoutAFolderWorksFromHomeInFullAccessAlone() {
         func folder(_ mode: TrustDialMode, chosen: URL? = nil, isPrivate: Bool = false) -> URL? {
             OhmMacAskBackend.folder(
@@ -665,25 +633,12 @@ final class OhmAgentVaultControllerTests: XCTestCase {
         XCTAssertEqual(folder(.handsFree, chosen: project), project)
     }
 
-    func testAnAgentWorksFreelyInItsFolderOnlyAsThePersonSaid() {
+    func testAttachedFoldersAreWritableOutsideReadOnly() {
         for (dial, editsFiles, isFree) in [
-            (TrustDialMode.look, true, false), (.ask, false, false), (.ask, true, true), (.handsFree, false, true),
+            (TrustDialMode.look, true, false), (.ask, false, true), (.ask, true, true), (.handsFree, false, true),
         ] {
             XCTAssertEqual(AskPermissions(dial: dial, editsFiles: editsFiles).worksFreely, isFree)
         }
-    }
-
-    func testNoQuestionsHoldsOnlyInFullAccess() {
-        XCTAssertTrue(OhmAskTrust(dial: .handsFree, trustedSites: []).permissions(asking: .none).asksNothing)
-        XCTAssertFalse(OhmAskTrust(dial: .ask, trustedSites: []).permissions(asking: .none).asksNothing)
-        XCTAssertFalse(OhmAskTrust(dial: .handsFree, trustedSites: []).permissions(asking: .standard).asksNothing)
-    }
-
-    func testPaymentsAllowedBeforeStayExactlyThat() {
-        XCTAssertEqual(OhmAskQuestions.questions(storedAs: Data([1])), .exceptPayments)
-        XCTAssertEqual(OhmAskQuestions.questions(storedAs: Data("none".utf8)), .none)
-        XCTAssertEqual(OhmAskQuestions.questions(storedAs: nil), .standard)
-        XCTAssertEqual(OhmAskQuestions.questions(storedAs: Data("other".utf8)), .standard)
     }
 }
 

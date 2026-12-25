@@ -369,7 +369,7 @@ final class OhmMacAskBackend: BrowserAskBackend {
                 threadID: threadID, requestedProviderID: providerID, workspacePath: workspacePath,
                 access: initialOrigin.access, requireConfiguredHarness: true, isValid: isValid)
         else { return }
-        let trustDialMode: TrustDialMode = browser.trust(of: threadID).dial == .look ? .look : .ask
+        let trustDialMode: TrustDialMode = browser.trust(of: threadID).dial
         // Keep `approvalHandler` presence identical to `run(...)` so Codex's WarmKey.approvalPolicy matches.
         let prewarmHandler: (@Sendable (AgentApprovalRequest) async -> Bool)? =
             trustDialMode == .look ? nil : { @Sendable _ in false }
@@ -1559,12 +1559,6 @@ final class OhmAskApprovalRouter {
         let turnID: UUID
         let answer: CheckedContinuation<Bool, Never>
         let computer: ComputerQuestion?
-        let folder: String?
-    }
-
-    private struct ChatFolder: Hashable {
-        let chatID: UUID
-        let path: String
     }
 
     private struct PendingWorkspace {
@@ -1579,7 +1573,6 @@ final class OhmAskApprovalRouter {
     private let trust: @MainActor (_ threadID: UUID) -> OhmAskTrust
     private var pending: [UUID: Pending] = [:]
     private var pendingWorkspace: [UUID: PendingWorkspace] = [:]
-    private var allowedFolders: Set<ChatFolder> = []
 
     // MARK: - Initializers
 
@@ -1598,7 +1591,7 @@ final class OhmAskApprovalRouter {
     ) -> AgentPolicyContext {
         AgentPolicyContext(
             isPrivateSpace: access.isPrivateSpace,
-            trustDialMode: trust(threadID).dial == .look ? .look : .ask,
+            trustDialMode: trust(threadID).dial,
             computerUseEnabled: OhmMacComputer.isEnabled,
             memoryAccess: access,
             approvalHandler: { [weak self] request in
@@ -1629,9 +1622,6 @@ final class OhmAskApprovalRouter {
 
     func answer(_ approvalID: UUID, allowed: Bool, always: Bool) {
         guard let entry = pending.removeValue(forKey: approvalID) else { return }
-        if allowed, always, let folder = entry.folder {
-            allowedFolders.insert(ChatFolder(chatID: entry.threadID, path: folder))
-        }
         if allowed, let question = entry.computer { ComputerAppGrants.saved.allowInChat(question) }
         entry.answer.resume(returning: allowed)
     }
@@ -1664,14 +1654,14 @@ final class OhmAskApprovalRouter {
     ) async -> Bool {
         guard !Task.isCancelled, isRunning(threadID, turnID) else { return false }
         if let folder = request.folder {
-            let gate = trust(threadID).permissions.folder(
-                true, isPrivateSpace: false,
-                isAllowedInChat: allowedFolders.contains(ChatFolder(chatID: threadID, path: folder)))
+            let gate = trust(threadID).permissions.folder(true, isPrivateSpace: false)
             guard gate.asks else { return gate.changes }
-        } else {
-            switch trust(threadID).decision(on: request) {
+        } else if let question = request.computer {
+            switch ComputerAppGrants.saved.decision(
+                for: question, hasFullAccess: trust(threadID).dial == .handsFree)
+            {
             case .allow: return true
-            case .block: return false
+            case .refuse: return false
             case .ask: break
             }
         }
@@ -1680,7 +1670,7 @@ final class OhmAskApprovalRouter {
             approval: Self.approval(request), cancelled: false,
             store: {
                 pending[request.requestID] = Pending(
-                    threadID: threadID, turnID: turnID, answer: $0, computer: request.computer, folder: request.folder)
+                    threadID: threadID, turnID: turnID, answer: $0, computer: request.computer)
             },
             take: { $0.pending.removeValue(forKey: $1)?.answer })
     }
@@ -1753,11 +1743,6 @@ final class OhmAskApprovalRouter {
             isUndoable: !signsIn && request.proposedAction.tier < .tier2Irreversible
                 && request.signedInTextSource == nil,
             reason: request.reason, tabID: request.tabID, signInNeed: request.signInNeed, canTakeover: canTakeover)
-        if request.folder != nil {
-            approval.alwaysTitle = String(localized: "Allow in This Chat")
-        } else if approval.isUndoable, !approval.site.isEmpty {
-            approval.alwaysTitle = String(localized: "Always Allow on \(approval.site)")
-        }
         return approval
     }
 
