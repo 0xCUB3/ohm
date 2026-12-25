@@ -1,6 +1,7 @@
 (() => {
   "use strict";
   if (globalThis.__ohmCredentialBridge) return;
+  if (!/^https?:$/.test(location.protocol)) return;
 
   const handler = webkit.messageHandlers.ohmCredentials;
   const maximumFields = 40;
@@ -994,6 +995,7 @@
   // the document orbitgether is the person reaching for the prompt
   // itself, which is exactly when it must keep following.
   document.addEventListener("focusout", (event) => {
+    if (!offeredForm && !trackedField) return;
     if (event.relatedTarget instanceof Element) offeredForm = null;
     if (!trackedField || trackedField.input.deref() !== event.target) return;
     if (event.relatedTarget instanceof Element) {
@@ -1007,7 +1009,8 @@
   // isn't a password, again after them in case they reformat what was
   // typed. A password the page rewrites is no longer the person's.
   const noteEntered = (event) => {
-    const input = event.isTrusted ? inputFromEvent(event) : null;
+    if (!event.isTrusted) return;
+    const input = inputFromEvent(event);
     if (!input) return;
     enteredValues.set(input, input.value);
     // Typing in the field closes the popup, or the one still loading,
@@ -1017,7 +1020,8 @@
   };
   document.addEventListener("input", noteEntered, { capture: true, passive: true });
   addEventListener("input", (event) => {
-    const input = event.isTrusted ? inputFromEvent(event) : null;
+    if (!event.isTrusted) return;
+    const input = inputFromEvent(event);
     if (input && !isPassword(input)) noteEntered(event);
   }, { passive: true });
 
@@ -1043,15 +1047,17 @@
     reportFieldGeometry();
     tellFocusedFrame();
   }, { capture: true, passive: true });
-  addEventListener("message", (event) => {
-    if (window === window.top || event.source !== window.parent) return;
-    if (event.data === frameMovedSignal) {
-      reportFieldGeometry(true);
-      tellFocusedFrame();
-    } else if (event.data === pressedOutsideSignal) {
-      pressedOutside();
-    }
-  });
+  if (window !== window.top) {
+    addEventListener("message", (event) => {
+      if (event.source !== window.parent) return;
+      if (event.data === frameMovedSignal) {
+        reportFieldGeometry(true);
+        tellFocusedFrame();
+      } else if (event.data === pressedOutsideSignal) {
+        pressedOutside();
+      }
+    });
+  }
 
   // A press anywhere but the focused field closes its popup, as a
   // menu closes. A frame holding the focus hears of presses around it.
@@ -1064,8 +1070,10 @@
   };
   addEventListener("pointerdown", (event) => {
     if (!event.isTrusted) return;
-    const path = pathOf(event);
     const focused = document.activeElement;
+    const hasActiveFrame = focused instanceof HTMLIFrameElement || focused instanceof HTMLFrameElement;
+    if (!heldForm && !offeredForm && !trackedField && !hasActiveFrame) return;
+    const path = pathOf(event);
     const field = trackedField?.input.deref();
     if ((field && path.includes(field)) || (focused && focused !== document.body && path.includes(focused))) return;
     pressedOutside();
@@ -1101,8 +1109,9 @@
   // the page or the Return capture below.
   const popupKeys = { ArrowDown: "down", ArrowUp: "up", Enter: "choose", Escape: "dismiss" };
   addEventListener("keydown", (event) => {
+    if (!heldForm || !event.isTrusted || event.isComposing || agentInputs.size) return;
     const key = popupKeys[event.key];
-    if (!heldForm || !key || !event.isTrusted || event.isComposing || agentInputs.size) return;
+    if (!key) return;
     const input = inputFromEvent(event);
     if (!input || idsByRoot.get(rootFor(input)) !== heldForm) return;
     event.preventDefault();
