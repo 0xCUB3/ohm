@@ -909,12 +909,7 @@ final class OhmMacAskBackend: BrowserAskBackend {
         Task {
             await evicted?.transport.stop()
             if let host { await Self.close(host) }
-            let activeLeases = await OhmDeviceController.shared.listDevices(
-                forceRefresh: false, includePhysical: false
-            ).activeLeases
-            for (deviceID, owners) in activeLeases where owners.contains(owner) {
-                try? await OhmDeviceController.shared.closeDevice(id: deviceID, owner: owner, forceShutdown: false)
-            }
+            await OhmDeviceController.shared.releaseAllLeases(forOwner: owner)
         }
     }
 
@@ -1173,9 +1168,7 @@ final class OhmMacAskBackend: BrowserAskBackend {
                                 self.prWatchGenerations[existing.id] =
                                     self.prWatchGenerationByThread[threadID] ?? gen
                             }
-                            if self.prWatchGenerationByThread[threadID] == nil {
-                                self.prWatchGenerationByThread[threadID] = gen
-                            }
+                            self.prWatchGenerationByThread[threadID] = gen
                         }
                         return watcher
                     }
@@ -1366,6 +1359,9 @@ final class OhmMacAskBackend: BrowserAskBackend {
             ?? prWatchGenerationByThread[event.watch.threadID]
         let generation: UInt64?
         if let trackedGeneration {
+            if !event.stopped, prWatchGenerations[event.watch.id] == nil {
+                prWatchGenerations[event.watch.id] = trackedGeneration
+            }
             generation = trackedGeneration
         } else if let storeGeneration = currentCancellationGeneration?(event.watch.threadID) {
             // Restored watches without an in-memory generation pin are rejected if the thread was stopped since restore.

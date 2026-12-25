@@ -869,7 +869,24 @@ public actor OhmDeviceController: OhmDeviceSurfaceProvider {
         let targetID = record.deviceID ?? resolved?.id ?? id
         var device = discovered.first(where: Self.deviceMatcher(for: targetID))
         if device == nil { device = try? await requireDevice(id: targetID) }
-        let didShutdown = if let device { await shutdownDevice(device) } else { false }
+        var didShutdown = false
+        if let device {
+            if let lockKey = record.lockKey, lockKey.hasPrefix("avd:"),
+                device.platform == .android, device.id.hasPrefix("emulator-")
+            {
+                let expectedAVD = String(lockKey.dropFirst(4))
+                if let adb = androidToolchain().adbPath,
+                    let nameOut = try? await commandRunner(adb, ["-s", device.id, "emu", "avd", "name"], nil),
+                    nameOut.exitCode == 0,
+                    let actualAVD = Self.parseAdbAVDName(nameOut.stdoutString),
+                    actualAVD != expectedAVD
+                {
+                    try? FileManager.default.removeItem(at: url)
+                    return false
+                }
+            }
+            didShutdown = await shutdownDevice(device)
+        }
         clearDeviceState(id: device?.id ?? targetID, lockKey: record.lockKey ?? id)
         if targetID != id { clearDeviceState(id: id, lockKey: record.lockKey ?? id) }
         try? FileManager.default.removeItem(at: url)
@@ -903,6 +920,15 @@ public actor OhmDeviceController: OhmDeviceSurfaceProvider {
     }
 
     public func hasActiveLease(for deviceID: String) -> Bool { activeLeases[deviceID]?.hasAnyHolder ?? false }
+
+    public func releaseAllLeases(forOwner owner: String) async {
+        let heldIDs = activeLeases.compactMap { id, lease in
+            (lease.owners.contains(owner) || lease.viewerOwners.contains(owner)) ? id : nil
+        }
+        for id in heldIDs {
+            _ = try? await closeDevice(id: id, owner: owner, forceShutdown: false)
+        }
+    }
     public func isOwnedBoot(_ deviceID: String) -> Bool { bootedByOhm.contains(deviceID) }
     public func canShutDown(deviceID: String, owner: String) -> Bool {
         guard let (key, lease) = existingLeaseEntry(matching: deviceID) else { return false }
