@@ -39,6 +39,7 @@ extension OrbitAskTextView {
         writingToolsBehavior = .none
         linkTextAttributes = [.foregroundColor: NSColor.controlAccentColor, .cursor: NSCursor.pointingHand]
         isAutomaticLinkDetectionEnabled = false
+        pressureConfiguration = NSPressureConfiguration(pressureBehavior: .primaryClick)
         delegate = self
         let isBox = shape.isBox
         container.widthTracksTextView = false
@@ -115,6 +116,31 @@ extension OrbitAskTextView {
     override func scrollWheel(with event: NSEvent) {
         OrbitAskLinkCard.shared.hide()
         super.scrollWheel(with: event)
+    }
+
+    override func quickLook(with event: NSEvent) {
+        let point = convert(event.locationInWindow, from: nil)
+        if let (url, _) = link(at: point) {
+            OrbitAskLinkCard.shared.hide()
+            openURL?(url)
+            return
+        }
+        super.quickLook(with: event)
+    }
+
+    override func quickLookPreviewItems(_ sender: Any?) {
+        let range = selectedRange()
+        if range.length > 0, NSMaxRange(range) <= storage.length {
+            var hasLink = false
+            storage.enumerateAttribute(.link, in: range) { value, _, stop in
+                if value != nil {
+                    hasLink = true
+                    stop.pointee = true
+                }
+            }
+            if hasLink { return }
+        }
+        super.quickLookPreviewItems(sender)
     }
 
     override func mouseDown(with event: NSEvent) {

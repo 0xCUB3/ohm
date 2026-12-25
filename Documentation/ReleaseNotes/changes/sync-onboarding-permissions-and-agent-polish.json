@@ -131,6 +131,12 @@
       "category": "improved",
       "message": "Ask notifications now route to the Mac or device you are actively using instead of alerting every paired device at once, dismiss across devices once viewed or answered, and reliably open the exact chat when clicked.",
       "platforms": ["mac", "ios"]
+    },
+    {
+      "id": "ask-sidebar-width-and-timestamp-links",
+      "category": "fixed",
+      "message": "The Ask sidebar on Mac now remembers its resized width across reopens and tab switches, clicking or Force Clicking links in Ask stays inside Ohm instead of opening a system Quick Look mini preview, and clock times or live-stream DVR windows are no longer mislinked as video offsets.",
+      "platforms": ["mac", "ios"]
     }
   ]
 }

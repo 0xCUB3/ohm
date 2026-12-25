@@ -8,6 +8,7 @@ struct OrbitMacShellView: View {
     // MARK: - Static Variables
 
     private static let minimumAskWidth: CGFloat = 270
+    private static let maximumAskWidth: CGFloat = 640
     private static let minimumSidebarWidth: CGFloat = 210
     private static let sidebarWidth: CGFloat = 256
     /// What the line between the page and Ask takes from the page.
@@ -94,11 +95,15 @@ struct OrbitMacShellView: View {
         return owner
     }
 
+    private var clampedAskDrawerWidth: CGFloat {
+        min(Self.maximumAskWidth, max(Self.minimumAskWidth, CGFloat(askDrawerWidth)))
+    }
+
     /// The sidebar takes its room a moment after the page shows. The page is as wide as it ends up from the start, so
     /// nothing on it moves.
     private var pageWidthOnArrival: CGFloat? {
         guard arrivingThreadID != nil, !showsAskDrawer else { return arrivalWidth }
-        return max(minimumPageWidth, detail.frame.width - askDrawerWidth - Self.dividerWidth)
+        return max(minimumPageWidth, detail.frame.width - clampedAskDrawerWidth - Self.dividerWidth)
     }
 
     /// The chat the Space shows, beside its pages or in its Ask tab.
@@ -199,6 +204,7 @@ struct OrbitMacShellView: View {
                 model.isWindowFocusedBinding.wrappedValue = (state == .key)
             }
             .onDisappear {
+                rememberAskDrawerWidth()
                 deferredDownloadsTask?.cancel()
                 deferredDownloadsTask = nil
                 agentBeads.onOpenInDrawer = nil
@@ -581,24 +587,28 @@ struct OrbitMacShellView: View {
             if isVisible { hasAskDrawer = true }
         }
         .inspector(isPresented: inspector) {
-            if canShowAskDrawer, hasAskDrawer || isAskDrawerVisible {
-                OrbitAskTabView(
-                    isDrawerPresented: isAskDrawerVisible,
-                    focusRequest: askFocusRequest,
-                    header: askHeader,
-                    usesWindowToolbar: usesToolbar,
-                    onOpenSettings: openSettingsDestination,
-                    onCloseDrawer: { closeAskDrawer() }
-                )
-                .ignoresSafeArea(.container, edges: layout.showsSidebar ? .top : [])
-                .inspectorColumnWidth(min: Self.minimumAskWidth, ideal: askDrawerWidth, max: 640)
-                .accessibilityIdentifier("orbit-ask-drawer")
-                .background {
-                    OrbitShellDrawerAnchorView { askDrawerAnchor.view = $0 }
+            Group {
+                if canShowAskDrawer, hasAskDrawer || isAskDrawerVisible {
+                    OrbitAskTabView(
+                        isDrawerPresented: isAskDrawerVisible,
+                        focusRequest: askFocusRequest,
+                        header: askHeader,
+                        usesWindowToolbar: usesToolbar,
+                        onOpenSettings: openSettingsDestination,
+                        onCloseDrawer: { closeAskDrawer() }
+                    )
+                    .ignoresSafeArea(.container, edges: layout.showsSidebar ? .top : [])
+                    .accessibilityIdentifier("orbit-ask-drawer")
+                    .background {
+                        OrbitShellDrawerAnchorView(onResize: { rememberAskDrawerWidth($0) }) {
+                            askDrawerAnchor.view = $0
+                        }
                         .allowsHitTesting(false)
                         .accessibilityHidden(true)
+                    }
                 }
             }
+            .inspectorColumnWidth(min: Self.minimumAskWidth, ideal: clampedAskDrawerWidth, max: Self.maximumAskWidth)
         }
         // What comes with a tab is there with it. Sliding in instead has the toolbar make room again and again.
         .transaction { if arrivingThreadID != nil { $0.disablesAnimations = true } }
@@ -686,6 +696,15 @@ struct OrbitMacShellView: View {
         model.chrome.isDownloadsPresented = false
     }
 
+    private func rememberAskDrawerWidth(_ measured: Double? = nil) {
+        guard isAskDrawerVisible, detail.frame.width > minimumPageWidth + 1 else { return }
+        let raw = measured ?? askDrawerAnchor.view.map { Double($0.bounds.width) }
+        guard let raw else { return }
+        let width = raw.rounded()
+        guard width >= Double(Self.minimumAskWidth), width <= Double(Self.maximumAskWidth) else { return }
+        if abs(askDrawerWidth - width) >= 1 { askDrawerWidth = width }
+    }
+
     private func moveAskDrawer(toShown shown: Bool) {
         guard showsAskDrawer != shown else { return }
         let width = detail.frame.width
@@ -693,11 +712,10 @@ struct OrbitMacShellView: View {
             settlePages(
                 insetBy: .init(
                     top: 0, leading: 0, bottom: 0,
-                    trailing: min(width - minimumPageWidth, askDrawerWidth + Self.dividerWidth)))
+                    trailing: min(width - minimumPageWidth, clampedAskDrawerWidth + Self.dividerWidth)))
         } else {
-            let ask = askDrawerAnchor.view.map { Double($0.bounds.width) } ?? askDrawerWidth
-            // A window with no room for Ask's own width says nothing about the width the person wants.
-            if ask >= Self.minimumAskWidth, width > minimumPageWidth + 1 { askDrawerWidth = ask }
+            let ask = askDrawerAnchor.view.map { Double($0.bounds.width) } ?? Double(clampedAskDrawerWidth)
+            rememberAskDrawerWidth(ask)
             settlePages(insetBy: .init(top: 0, leading: 0, bottom: 0, trailing: -ask - Self.dividerWidth))
         }
         showsAskDrawer = shown
@@ -829,6 +847,7 @@ struct OrbitMacShellView: View {
         if restorePageFocus {
             moveAskDrawer(toShown: false)
         } else {
+            rememberAskDrawerWidth()
             // Another surface takes the page's place at once.
             showsAskDrawer = false
         }
@@ -1549,29 +1568,123 @@ private final class OrbitShellDrawerAnchor {
 
 private struct OrbitShellDrawerAnchorView: NSViewRepresentable {
     var onHide: @MainActor () -> Void = {}
+    var onResize: (@MainActor (Double) -> Void)? = nil
     let onAttach: @MainActor (NSView) -> Void
 
     func makeNSView(context: Context) -> AnchorView {
         let view = AnchorView()
+        view.onHide = onHide
+        view.onResize = onResize
         onAttach(view)
         return view
     }
 
     func updateNSView(_ nsView: AnchorView, context: Context) {
         nsView.onHide = onHide
+        nsView.onResize = onResize
         onAttach(nsView)
+        nsView.attachSplitObserver()
     }
 
     @MainActor
     final class AnchorView: NSView {
         var onHide: @MainActor () -> Void = {}
+        var onResize: (@MainActor (Double) -> Void)? {
+            didSet { attachSplitObserver() }
+        }
+        private weak var observedSplit: NSSplitView?
+        private var pendingWidth: Double?
+        private var commitTask: Task<Void, Never>?
+
+        deinit {
+            commitTask?.cancel()
+            NotificationCenter.default.removeObserver(self)
+        }
 
         override func viewDidHide() {
             super.viewDidHide()
+            flushPendingWidth()
             onHide()
         }
 
+        override func viewDidMoveToSuperview() {
+            super.viewDidMoveToSuperview()
+            attachSplitObserver()
+        }
+
+        override func viewWillMove(toWindow newWindow: NSWindow?) {
+            if newWindow == nil { flushPendingWidth() }
+            super.viewWillMove(toWindow: newWindow)
+        }
+
+        override func viewDidMoveToWindow() {
+            super.viewDidMoveToWindow()
+            attachSplitObserver()
+        }
+
         override func hitTest(_ point: NSPoint) -> NSView? { nil }
+
+        func attachSplitObserver() {
+            let split = onResize == nil ? nil : enclosingSplitView()
+            guard split !== observedSplit else { return }
+            if let observedSplit {
+                NotificationCenter.default.removeObserver(
+                    self, name: NSSplitView.didResizeSubviewsNotification, object: observedSplit)
+            }
+            observedSplit = split
+            if let split {
+                NotificationCenter.default.addObserver(
+                    self, selector: #selector(splitDidResize),
+                    name: NSSplitView.didResizeSubviewsNotification, object: split)
+            }
+        }
+
+        private func enclosingSplitView() -> NSSplitView? {
+            var current = superview
+            while let view = current {
+                if let split = view as? NSSplitView { return split }
+                current = view.superview
+            }
+            return nil
+        }
+
+        @objc private func splitDidResize() {
+            guard onResize != nil, let split = observedSplit, let window, !window.inLiveResize,
+                let pane = split.arrangedSubviews.last, !pane.isHidden,
+                (split.delegate as? NSSplitViewController)?.splitViewItems.last?.isCollapsed != true
+            else { return }
+            // Only record user-driven divider adjustments, never collapse/expand animations.
+            let isDividerGesture =
+                (NSEvent.pressedMouseButtons & 1) != 0
+                || NSApp.currentEvent?.type == .leftMouseDragged
+                || NSApp.currentEvent?.type == .leftMouseUp
+            guard isDividerGesture else { return }
+            let width = Double(pane.frame.width)
+            guard width.isFinite, width > 0 else { return }
+            pendingWidth = width
+            scheduleCommit()
+        }
+
+        private func scheduleCommit() {
+            commitTask?.cancel()
+            commitTask = Task { @MainActor [weak self] in
+                try? await Task.sleep(for: .milliseconds(150))
+                guard !Task.isCancelled, let self else { return }
+                if (NSEvent.pressedMouseButtons & 1) != 0 {
+                    self.scheduleCommit()
+                    return
+                }
+                self.flushPendingWidth()
+            }
+        }
+
+        private func flushPendingWidth() {
+            commitTask?.cancel()
+            commitTask = nil
+            guard let width = pendingWidth else { return }
+            pendingWidth = nil
+            onResize?(width)
+        }
     }
 }
 

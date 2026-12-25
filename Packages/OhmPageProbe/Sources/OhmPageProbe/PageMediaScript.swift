@@ -69,7 +69,8 @@ public struct PageTranscript: Codable, Sendable, Hashable {
 public enum PageMediaScript {
     /// The page's media, the one the person most likely means first: playing, then largest on screen.
     static let mainMediaJSHelper = """
-        const mediaEnd = (m) => Number.isFinite(m.duration) ? m.duration : (m.duration === Infinity && m.seekable.length ? m.seekable.end(m.seekable.length - 1) : 0);
+        const mediaStart = (m) => m.seekable && m.seekable.length ? m.seekable.start(0) : 0;
+        const mediaEnd = (m) => Number.isFinite(m.duration) ? m.duration : (m.duration === Infinity && m.seekable && m.seekable.length ? m.seekable.end(m.seekable.length - 1) : 0);
         const pageMedia = () => {
         const found = [];
         const collect = (root) => {
@@ -95,11 +96,11 @@ public enum PageMediaScript {
         }));
         """
 
-    /// How long the page's longest media runs, in seconds, or 0.
+    /// How long the page's longest 0-based finite media runs, in seconds, or 0. Live DVR streams don't map bare prose times.
     public static let longestDurationScript = """
         (() => {
         \(mainMediaJSHelper)
-        return Math.max(0, ...pageMedia().map(mediaEnd));
+        return Math.max(0, ...pageMedia().map((m) => Number.isFinite(m.duration) && mediaStart(m) <= 60 ? m.duration : 0));
         })()
         """
 

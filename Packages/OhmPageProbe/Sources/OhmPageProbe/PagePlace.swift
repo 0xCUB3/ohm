@@ -200,11 +200,14 @@ extension PagePlace {
     }
 
     /// What is already code, a link or an address comes first, so no time inside one is touched; then a bare `#…` link;
-    /// then a time on its own, which `9:30 PM` and a longer number are not.
+    /// then a time on its own, which clock times (`9:30 PM`, `14:30:28 EST`, `14:30:50Z`) and longer numbers are not.
     private static let places = try? NSRegularExpression(
         pattern: #"(`+[^`]*`+|!?\[[^\]]*\]\((?!#)[^)]*\)|<https?:[^>]*>|(?<!\()https?://\S+)"#
             + #"|\]\((#[^)\s]+)\)"#
-            + #"|(?<![\d:./\-\w])((?:\d{1,2}:)?\d{1,3}:[0-5]\d)(?![\d:\w]|\.\d|\s*[AaPp]\.?[Mm]\b)"#)
+            + #"|(?<![\d:./\-\w])((?:\d{1,2}:)?\d{1,3}:[0-5]\d)"#
+            + #"(?![\d:\w]|\.\d|[*_]*\s*(?:[AaPp]\.?[Mm]|"#
+            + #"(?:AC|AE|AK|AW|C|E|H|M|NZ|P)[SD]T|[ECMP]T|UTC|GMT|BST|CEST?|EEST?|IST|JST|KST)\b"#
+            + #"|[+-]\d{2}:?\d{2}\b|Z\b)"#)
 
     private static func linkingLine(_ text: Substring, base: PageBase, mediaSeconds: Double?) -> String {
         let line = String(text)

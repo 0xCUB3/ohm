@@ -89,7 +89,7 @@ public enum PageShowScript {
             }
             const ready = media.filter((m) => mediaEnd(m) > 0);
             if (!ready.length) return answer('no_media');
-            const target = ready.find((m) => mediaEnd(m) >= PLACE.seconds);
+            const target = ready.find((m) => mediaStart(m) <= PLACE.seconds && mediaEnd(m) >= PLACE.seconds);
             if (!target) return answer('past_end');
             target.currentTime = PLACE.seconds;
             const r = target.getBoundingClientRect();
