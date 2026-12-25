@@ -444,14 +444,16 @@ public actor FoundationModelsHarness: HarnessTransport {
         let firstLine = block.prefix { $0 != "\n" }
         guard let colonRange = firstLine.range(of: ": ") else { return false }
         let label = firstLine[..<colonRange.lowerBound]
-        guard !label.isEmpty, label.count <= 48, let first = label.first, first.isLetter || first.isNumber else {
+        guard !label.isEmpty, label.count <= 64, let first = label.first, first.isLetter || first.isNumber else {
             return false
         }
         let lower = label.lowercased()
-        if lower == "http" || lower == "https" || lower == "file" || lower == "note" || lower == "steps" {
+        if lower == "http" || lower == "https" || lower == "file" || lower == "note" || lower == "steps"
+            || lower.contains("://")
+        {
             return false
         }
-        return label.allSatisfy { $0.isLetter || $0.isNumber || " .-+/()_".contains($0) }
+        return label.allSatisfy { $0.isLetter || $0.isNumber || " .-+/()_:·@".contains($0) }
     }
 
     private static func boundedPrefix(_ text: String, limit: Int) -> String {

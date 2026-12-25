@@ -167,7 +167,7 @@ struct FoundationModelsHarnessTests {
                 id: UUID(), role: .user, text: "I am flying to Kyoto next Tuesday. " + longQuestionPadding),
             HarnessHandoffTurn(
                 id: UUID(), role: .assistant, text: "Got it, your flight to Kyoto is next Tuesday.",
-                provider: "Apple Intelligence"),
+                provider: "openrouter/a/b:free"),
         ]
         let packet = try #require(
             OhmContextLayer.buildHandoffContext(

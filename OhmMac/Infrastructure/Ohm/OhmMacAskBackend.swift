@@ -660,7 +660,7 @@ final class OhmMacAskBackend: BrowserAskBackend {
             let targetName = harnesses[providerID]?.displayName ?? providerID
             let handoff = await Self.handoff(
                 from: request.priorTurns, to: targetName, activeURLs: [request.page?.address].compactMap { $0 },
-                isPrivateSpace: origin.access.isPrivateSpace)
+                isPrivateSpace: origin.access.isPrivateSpace, includeProviderNames: !isOnDevice)
             let wrapped = handoff?.wrapping(prompt)
             if isOnDevice {
                 // FoundationModelsHarness seeds history only when constructing a fresh/overflowed/steered session.
@@ -1181,11 +1181,11 @@ final class OhmMacAskBackend: BrowserAskBackend {
     }
 
     @concurrent nonisolated private static func handoff(
-        from priorTurns: [BrowserAskTurn], to harness: String, activeURLs: [String], isPrivateSpace: Bool
+        from priorTurns: [BrowserAskTurn], to harness: String, activeURLs: [String], isPrivateSpace: Bool,
+        includeProviderNames: Bool = true
     ) async -> HarnessHandoffPacket? {
         OhmContextLayer.buildHandoffContext(
-            messages: handoffTurns(
-                from: priorTurns, includeProviderNames: harness != FoundationModelsHarness.providerID),
+            messages: handoffTurns(from: priorTurns, includeProviderNames: includeProviderNames),
             targetHarness: harness, activeURLs: activeURLs, isPrivateSpace: isPrivateSpace)
     }
 
