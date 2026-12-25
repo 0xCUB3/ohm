@@ -204,21 +204,26 @@ public enum OhmMCPProtocol {
         ]
     }
 
-    /// `includeWorkspaceTools` adds the `workspace_*` and orchestration tools that only Ohm's own Ask harnesses may call.
-    public static func toolsListResult(
-        includeWorkspaceTools: Bool = false,
-        excludedTools: Set<String> = [],
-        pack: AskPack = .current
-    ) -> [String: Any] {
-        let baseCatalog = includeWorkspaceTools ? AgentToolCatalog.askMCPTools : AgentToolCatalog.mcpTools
-        let catalog = excludedTools.isEmpty ? baseCatalog : baseCatalog.filter { !excludedTools.contains($0.name) }
-        let tools: [[String: Any]] = catalog.map { def in
+    private struct CachedToolSchema: @unchecked Sendable {
+        let name: String
+        let schema: Any
+        let annotations: [String: Any]
+        let isCore: Bool
+    }
+
+    private struct CachedToolsList: @unchecked Sendable {
+        let descriptions: [String]
+        let full: [[String: Any]]
+        let compact: [[String: Any]]
+    }
+
+    private static let mcpToolSchemas: [CachedToolSchema] = decodeSchemas(AgentToolCatalog.mcpTools)
+    private static let askMCPToolSchemas: [CachedToolSchema] = decodeSchemas(AgentToolCatalog.askMCPTools)
+    private static let toolsListCache = Mutex<[Bool: CachedToolsList]>([:])
+
+    private static func decodeSchemas(_ definitions: [AgentToolDefinition]) -> [CachedToolSchema] {
+        definitions.map { def in
             let schema = (try? JSONSerialization.jsonObject(with: Data(def.inputSchemaJSON.utf8))) ?? ["type": "object"]
-            var tool: [String: Any] = [
-                "name": def.name,
-                "description": pack.description(ofTool: def.name),
-                "inputSchema": schema,
-            ]
             var annotations: [String: Any] = [:]
             if def.isReadOnly {
                 annotations["readOnlyHint"] = true
@@ -230,10 +235,47 @@ public enum OhmMCPProtocol {
                 annotations["openWorldHint"] = false
                 if def.isIdempotent { annotations["idempotentHint"] = true }
             }
-            if !annotations.isEmpty { tool["annotations"] = annotations }
-            return tool
+            return CachedToolSchema(
+                name: def.name, schema: schema, annotations: annotations,
+                isCore: AgentToolCatalog.coreToolNames.contains(def.name))
         }
-        return ["tools": tools]
+    }
+
+    /// `includeWorkspaceTools` adds the `workspace_*` and orchestration tools that only Ohm's own Ask harnesses may call.
+    public static func toolsListResult(
+        includeWorkspaceTools: Bool = false,
+        excludedTools: Set<String> = [],
+        pack: AskPack = .current,
+        compactOnly: Bool = false
+    ) -> [String: Any] {
+        let schemas = includeWorkspaceTools ? askMCPToolSchemas : mcpToolSchemas
+        let descriptions = schemas.map { pack.description(ofTool: $0.name) }
+        let cached = toolsListCache.withLock { cache -> CachedToolsList in
+            if let hit = cache[includeWorkspaceTools], hit.descriptions == descriptions { return hit }
+            let full: [[String: Any]] = zip(schemas, descriptions).map { entry, description in
+                var tool: [String: Any] = [
+                    "name": entry.name,
+                    "description": description,
+                    "inputSchema": entry.schema,
+                ]
+                if !entry.annotations.isEmpty { tool["annotations"] = entry.annotations }
+                return tool
+            }
+            let compact: [[String: Any]] = zip(schemas, full).compactMap { entry, tool in
+                entry.isCore ? tool : nil
+            }
+            let built = CachedToolsList(descriptions: descriptions, full: full, compact: compact)
+            cache[includeWorkspaceTools] = built
+            return built
+        }
+        let base = compactOnly ? cached.compact : cached.full
+        if excludedTools.isEmpty { return ["tools": base] }
+        return [
+            "tools": base.filter {
+                guard let name = $0["name"] as? String else { return false }
+                return !excludedTools.contains(name)
+            }
+        ]
     }
 
     public static func resourcesListResult() -> [String: Any] {

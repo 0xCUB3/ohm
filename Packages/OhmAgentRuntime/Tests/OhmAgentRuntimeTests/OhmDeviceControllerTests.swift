@@ -1207,6 +1207,68 @@ struct OhmDeviceControllerTests {
             #expect(OhmCLIArgParser.routeTopLevel([cmd, "list"]) == .subcommand(cmd, ["list"]))
         }
     }
+
+    @Test("Coalesces concurrent forceRefresh discovery calls and caches verified AVD bindings briefly")
+    func coalescedDiscoveryAndAVDCache() async throws {
+        let dir = tempDir()
+        let probeCount = TestCounter()
+        let avdNameCount = TestCounter()
+        let clock = TestClock()
+        let isBooted = TestFlag()
+        let failTap = TestFlag()
+        let runner: @Sendable (String, [String], Data?) async throws -> OhmCommandOutput = { _, args, _ in
+            if args == ["simctl", "list", "devices", "available", "-j"] {
+                _ = await probeCount.next()
+                try? await Task.sleep(for: .milliseconds(40))
+                return self.output(#"{"devices":{}}"#)
+            }
+            if args == ["devices", "-l"] {
+                let body =
+                    isBooted.value
+                    ? "List of devices attached\nemulator-5554 device model:Alpha\n"
+                    : "List of devices attached\n"
+                return self.output(body)
+            }
+            if args == ["-list-avds"] { return self.output("Alpha\n") }
+            if args == ["-s", "emulator-5554", "emu", "avd", "name"] {
+                _ = await avdNameCount.next()
+                return self.output("Alpha\nOK\n")
+            }
+            if args == ["-s", "emulator-5554", "shell", "getprop", "sys.boot_completed"] { return self.output("1\n") }
+            if args.contains("tap") && failTap.value {
+                return OhmCommandOutput(stdout: Data(), stderr: Data("adb offline".utf8), exitCode: 1)
+            }
+            return self.output()
+        }
+        let controller = OhmDeviceController(
+            runDirectoryURL: dir, commandRunner: runner,
+            detachedLauncher: { _, _ in isBooted.set(true) },
+            fileExists: { $0.hasSuffix("/adb") || $0.hasSuffix("/emulator") },
+            now: { clock.current }, isProcessAlive: { _ in true }, currentPID: getpid())
+
+        await withTaskGroup(of: Void.self) { group in
+            for _ in 0..<10 {
+                group.addTask { _ = await controller.listDevices(forceRefresh: true, includePhysical: false) }
+            }
+        }
+        #expect(await probeCount.current == 1)
+
+        let opened = try await controller.openDevice(id: "avd:Alpha", owner: "owner-a")
+        #expect(opened.device.id == "emulator-5554")
+        let beforeActs = await avdNameCount.current
+        _ = try await controller.act(deviceID: "emulator-5554", action: .tap(x: 10, y: 20), owner: "owner-a")
+        _ = try await controller.act(deviceID: "emulator-5554", action: .tap(x: 10, y: 20), owner: "owner-a")
+        #expect(await avdNameCount.current == beforeActs + 1)
+
+        // An adb error invalidates the cached AVD binding so the next act re-verifies fresh.
+        failTap.set(true)
+        await #expect(throws: OhmDeviceError.self) {
+            _ = try await controller.act(deviceID: "emulator-5554", action: .tap(x: 10, y: 20), owner: "owner-a")
+        }
+        failTap.set(false)
+        _ = try await controller.act(deviceID: "emulator-5554", action: .tap(x: 10, y: 20), owner: "owner-a")
+        #expect(await avdNameCount.current == beforeActs + 2)
+    }
 }
 
 private actor CommandTracker {
@@ -1221,6 +1283,7 @@ private final class TestClock: @unchecked Sendable {
 
 private actor TestCounter {
     private var value = 0
+    var current: Int { value }
     func next() -> Int {
         value += 1
         return value

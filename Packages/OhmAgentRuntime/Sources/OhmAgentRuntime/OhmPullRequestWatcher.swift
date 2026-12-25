@@ -318,6 +318,7 @@ public final class OhmPullRequestWatcher: Sendable {
         var timer: DispatchSourceTimer?
         var armedInterval: TimeInterval?
         var polling = false
+        var pendingRepoll = false
     }
 
     // MARK: - Static Variables
@@ -443,42 +444,84 @@ public final class OhmPullRequestWatcher: Sendable {
     }
 
     public func pollNow() async {
-        let batch: [OhmPRWatch] = state.withLock { current in
+        let shouldStart: Bool = state.withLock { current in
             if !current.loaded { loadLocked(&current) }
-            guard !current.polling, !current.watches.isEmpty else { return [] }
+            guard !current.watches.isEmpty else { return false }
+            if current.polling {
+                current.pendingRepoll = true
+                return false
+            }
             current.polling = true
-            return Array(current.watches.values)
+            return true
         }
-        guard !batch.isEmpty else { return }
+        guard shouldStart else { return }
 
-        var events: [OhmPRWatchEvent] = []
-        for watch in batch {
-            let result: Result<OhmPRSnapshot, Error>
-            do { result = .success(try await runner(watch.repository, watch.prNumber)) } catch {
-                result = .failure(error)
+        let maxConcurrent = 4
+        while true {
+            let batch: [OhmPRWatch] = state.withLock { current in
+                current.pendingRepoll = false
+                return Array(current.watches.values)
             }
-            let emitted: OhmPRWatchEvent? = state.withLock { current in
-                guard let latest = current.watches[watch.id] else { return nil }
-                let outcome =
-                    switch result {
-                    case .success(let snapshot): Self.evaluateSnapshot(snapshot, for: latest)
-                    case .failure: Self.evaluateFailure(for: latest)
+            var events: [OhmPRWatchEvent] = []
+            if !batch.isEmpty {
+                let runner = self.runner
+                let results = await withTaskGroup(
+                    of: (UUID, Result<OhmPRSnapshot, Error>).self,
+                    returning: [(UUID, Result<OhmPRSnapshot, Error>)].self
+                ) { group in
+                    var iterator = batch.makeIterator()
+                    func enqueueNext() -> Bool {
+                        guard let next = iterator.next() else { return false }
+                        group.addTask {
+                            do { return (next.id, .success(try await runner(next.repository, next.prNumber))) } catch {
+                                return (next.id, .failure(error))
+                            }
+                        }
+                        return true
                     }
-                if outcome.shouldRemove {
-                    current.watches.removeValue(forKey: watch.id)
-                } else {
-                    current.watches[watch.id] = outcome.updated
+                    for _ in 0..<min(maxConcurrent, batch.count) where enqueueNext() {}
+                    var collected: [(UUID, Result<OhmPRSnapshot, Error>)] = []
+                    collected.reserveCapacity(batch.count)
+                    for await pair in group {
+                        collected.append(pair)
+                        _ = enqueueNext()
+                    }
+                    return collected
                 }
-                return outcome.event
+                events = state.withLock { current in
+                    var emitted: [OhmPRWatchEvent] = []
+                    for (watchID, result) in results {
+                        guard let latest = current.watches[watchID] else { continue }
+                        let outcome =
+                            switch result {
+                            case .success(let snapshot): Self.evaluateSnapshot(snapshot, for: latest)
+                            case .failure: Self.evaluateFailure(for: latest)
+                            }
+                        if outcome.shouldRemove {
+                            current.watches.removeValue(forKey: watchID)
+                        } else {
+                            current.watches[watchID] = outcome.updated
+                        }
+                        if let event = outcome.event { emitted.append(event) }
+                    }
+                    persistLocked(current.watches)
+                    reconcileTimerLocked(&current)
+                    return emitted
+                }
             }
-            if let emitted { events.append(emitted) }
+            for event in events { onEvent(event) }
+
+            let runAgain: Bool = state.withLock { current in
+                if current.pendingRepoll && !current.watches.isEmpty {
+                    current.pendingRepoll = false
+                    return true
+                }
+                current.pendingRepoll = false
+                current.polling = false
+                return false
+            }
+            if !runAgain { break }
         }
-        state.withLock { current in
-            current.polling = false
-            persistLocked(current.watches)
-            reconcileTimerLocked(&current)
-        }
-        for event in events { onEvent(event) }
     }
 
     // MARK: - Actions - Diffing & Noise Suppression

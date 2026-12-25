@@ -1112,4 +1112,85 @@ struct AgentShellAdmissionTests {
         #expect(client(terminal.processIdentifier) == .allow && client(personsShell) == .allow)
         #expect(client(getpid()) == .allow)
     }
+
+    @Test("Cached tools/list matches full, compact, and excluded tool catalogs")
+    func cachedToolsListParity() {
+        for includeWorkspace in [false, true] {
+            let full = OhmMCPProtocol.toolsListResult(includeWorkspaceTools: includeWorkspace)
+            let fullAgain = OhmMCPProtocol.toolsListResult(includeWorkspaceTools: includeWorkspace)
+            let fullTools = (full["tools"] as? [[String: Any]]) ?? []
+            let fullAgainTools = (fullAgain["tools"] as? [[String: Any]]) ?? []
+            #expect(OhmJSON.string(fullTools) == OhmJSON.string(fullAgainTools))
+
+            let expectedCompact = fullTools.filter {
+                guard let name = $0["name"] as? String else { return false }
+                return AgentToolCatalog.coreToolNames.contains(name)
+            }
+            let compact = OhmMCPProtocol.toolsListResult(includeWorkspaceTools: includeWorkspace, compactOnly: true)
+            let compactTools = (compact["tools"] as? [[String: Any]]) ?? []
+            #expect(OhmJSON.string(compactTools) == OhmJSON.string(expectedCompact))
+
+            let excluded = Set(compactTools.prefix(2).compactMap { $0["name"] as? String })
+            let filtered = OhmMCPProtocol.toolsListResult(
+                includeWorkspaceTools: includeWorkspace, excludedTools: excluded, compactOnly: true)
+            let filteredNames = Set(
+                ((filtered["tools"] as? [[String: Any]]) ?? []).compactMap { $0["name"] as? String })
+            #expect(filteredNames.isDisjoint(with: excluded))
+            #expect(filteredNames.count == compactTools.count - excluded.count)
+        }
+    }
+
+    @Test("32 simultaneous clients connect and authenticate through async auth without ECONNREFUSED")
+    func thirtyTwoClientBurstConnect() async throws {
+        let dir = URL(fileURLWithPath: "/tmp/ohm-burst-\(UUID().uuidString.prefix(8))", isDirectory: true)
+        try FileManager.default.createDirectory(
+            at: dir, withIntermediateDirectories: true, attributes: [.posixPermissions: 0o700])
+        defer { try? FileManager.default.removeItem(at: dir) }
+        let sock = dir.appendingPathComponent("burst.sock")
+        let nonce = OhmUnixMCPServer.generate256BitNonce()
+        let server = OhmUnixMCPServer(
+            socketURL: sock,
+            sessionNonce: nonce,
+            requireNonceHandshake: true,
+            useCompactToolCatalog: true,
+            dispatcherFactory: { _ in AgentToolDispatcher(bridge: MockBrowserBridge()) },
+            clientAuthorizationHandler: { _ in
+                try? await Task.sleep(for: .milliseconds(10))
+                return .allow
+            })
+        try await server.start()
+        defer { Task { await server.stop() } }
+
+        let succeeded = await withTaskGroup(of: Bool.self, returning: Int.self) { group in
+            for idx in 0..<32 {
+                group.addTask {
+                    guard let fd = OhmMCPStdioBridge.connectUnixSocket(path: sock.path) else { return false }
+                    defer { close(fd) }
+                    func send(_ obj: [String: Any]) -> Bool {
+                        guard var data = try? JSONSerialization.data(withJSONObject: obj) else { return false }
+                        data.append(0x0A)
+                        return OhmMCPStdioBridge.writeAll(fd: fd, data: data)
+                    }
+                    guard
+                        send([
+                            "jsonrpc": "2.0", "id": 1, "method": "ohm_auth",
+                            "params": ["nonce": nonce, "clientName": "burst-\(idx)"],
+                        ]),
+                        send(["jsonrpc": "2.0", "id": 2, "method": "tools/list"])
+                    else { return false }
+                    guard let auth = await readLineOffPool(fd).flatMap(OhmJSON.parseObject),
+                        (auth["result"] as? [String: Any])?["authenticated"] as? Bool == true,
+                        let list = await readLineOffPool(fd).flatMap(OhmJSON.parseObject),
+                        let tools = (list["result"] as? [String: Any])?["tools"] as? [[String: Any]],
+                        !tools.isEmpty
+                    else { return false }
+                    return true
+                }
+            }
+            var count = 0
+            for await ok in group where ok { count += 1 }
+            return count
+        }
+        #expect(succeeded == 32)
+    }
 }

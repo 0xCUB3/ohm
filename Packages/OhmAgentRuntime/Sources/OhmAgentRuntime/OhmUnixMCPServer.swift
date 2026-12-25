@@ -406,7 +406,7 @@ public actor OhmUnixMCPServer {
 
         chmod(socketURL.path, 0o600)
 
-        guard Darwin.listen(fd, 16) == 0 else {
+        guard Darwin.listen(fd, 128) == 0 else {
             let err = errno
             close(fd)
             unlinkBoundSocket()
@@ -535,6 +535,7 @@ public actor OhmUnixMCPServer {
 
             let context = ServeContext(
                 registry: registry,
+                acceptQueue: acceptQueue,
                 dispatcherSource: dispatcherSource,
                 allowWorkspaceTools: allowWorkspaceTools,
                 useCompactToolCatalog: useCompactToolCatalog,
@@ -592,7 +593,10 @@ public actor OhmUnixMCPServer {
         return peerPID
     }
 
-    private static func serveClient(session: ClientSession, context: ServeContext) {
+    private static func serveClient(
+        session: ClientSession, context: ServeContext,
+        initialAuthenticated: Bool = false, initialBuffer: Data = Data()
+    ) {
         let clientFD = session.socket.fd
         // Ensure blocking reads on accepted socket; a client that hangs up mid-reply must not SIGPIPE the app.
         let flags = fcntl(clientFD, F_GETFL, 0)
@@ -600,52 +604,59 @@ public actor OhmUnixMCPServer {
             _ = fcntl(clientFD, F_SETFL, flags & ~O_NONBLOCK)
         }
         let inFlight = DispatchGroup()
+        var handedOffToAuth = false
         defer {
-            session.cancelAllInFlight()
-            inFlight.wait()
-            context.registry.close(session)
-            context.notifyClientsChanged()
+            if !handedOffToAuth {
+                session.cancelAllInFlight()
+                inFlight.wait()
+                context.registry.close(session)
+                context.notifyClientsChanged()
+            }
         }
 
-        var isAuthenticated = !context.requireNonceHandshake
-        if isAuthenticated {
+        var isAuthenticated = initialAuthenticated || !context.requireNonceHandshake
+        if isAuthenticated && !initialAuthenticated {
             session.authenticate(MCPClientIdentity(connectionID: session.id, peerPID: session.peerPID))
             context.notifyClientsChanged()
         }
         let authDeadline = Date().addingTimeInterval(context.preAuthTimeoutSeconds)
-        var buffer = Data()
+        var buffer = initialBuffer
         var chunk = [UInt8](repeating: 0, count: 8192)
+        var shouldRead = buffer.isEmpty
 
         while true {
-            if !isAuthenticated {
-                let remainingMs = Int32(max(0, ceil(authDeadline.timeIntervalSinceNow * 1000.0)))
-                if remainingMs <= 0 {
-                    return
+            if shouldRead {
+                if !isAuthenticated {
+                    let remainingMs = Int32(max(0, ceil(authDeadline.timeIntervalSinceNow * 1000.0)))
+                    if remainingMs <= 0 {
+                        return
+                    }
+                    var pfd = pollfd(fd: clientFD, events: Int16(POLLIN), revents: 0)
+                    let pollRes = Darwin.poll(&pfd, 1, remainingMs)
+                    if pollRes < 0 {
+                        if errno == EINTR { continue }
+                        return
+                    }
+                    if pollRes == 0 {
+                        // Pre-auth timeout elapsed before ohm_auth completed.
+                        return
+                    }
                 }
-                var pfd = pollfd(fd: clientFD, events: Int16(POLLIN), revents: 0)
-                let pollRes = Darwin.poll(&pfd, 1, remainingMs)
-                if pollRes < 0 {
-                    if errno == EINTR { continue }
-                    return
-                }
-                if pollRes == 0 {
-                    // Pre-auth timeout elapsed before ohm_auth completed.
-                    return
-                }
-            }
 
-            let n = Darwin.read(clientFD, &chunk, chunk.count)
-            if n == 0 {
-                // A half-close (`OhmMCPStdioBridge` when its stdin ends) still reads replies: let in-flight
-                // requests answer, cancelling them (in the defer) only once the client hangs up fully.
-                while inFlight.wait(timeout: .now() + .milliseconds(200)) == .timedOut, !peerHungUp(clientFD) {}
-                break
+                let n = Darwin.read(clientFD, &chunk, chunk.count)
+                if n == 0 {
+                    // A half-close (`OhmMCPStdioBridge` when its stdin ends) still reads replies: let in-flight
+                    // requests answer, cancelling them (in the defer) only once the client hangs up fully.
+                    while inFlight.wait(timeout: .now() + .milliseconds(200)) == .timedOut, !peerHungUp(clientFD) {}
+                    break
+                }
+                if n < 0 { break }
+                guard n <= MCPJSONRPCFraming.maxBufferBytes - buffer.count else {
+                    return
+                }
+                buffer.append(contentsOf: chunk[0..<n])
             }
-            if n < 0 { break }
-            guard n <= MCPJSONRPCFraming.maxBufferBytes - buffer.count else {
-                return
-            }
-            buffer.append(contentsOf: chunk[0..<n])
+            shouldRead = true
 
             while true {
                 let frame: MCPJSONRPCFraming.Frame?
@@ -694,12 +705,40 @@ public actor OhmUnixMCPServer {
                         peerPID: session.peerPID,
                         chatID: (params?["chatID"] as? String).flatMap(UUID.init(uuidString:)),
                         spaceID: (params?["spaceID"] as? String).flatMap(UUID.init(uuidString:)))
-                    if let handler = context.clientAuthorizationHandler,
-                        case .deny(let reason) = blockingAwait({ await handler(identity) })
-                    {
-                        session.sendError(
-                            id: rpcID.foundationValue, code: -32003, message: reason,
-                            useContentLength: useContentLength)
+                    if let handler = context.clientAuthorizationHandler {
+                        let remainingBuffer = buffer
+                        let replyID = MCPRequestID(raw: rawID)
+                        handedOffToAuth = true
+                        Task {
+                            let decision = await handler(identity)
+                            guard context.registry.contains(session) else {
+                                session.cancelAllInFlight()
+                                context.registry.close(session)
+                                context.notifyClientsChanged()
+                                return
+                            }
+                            if case .deny(let reason) = decision {
+                                session.sendError(
+                                    id: replyID.foundationValue, code: -32003, message: reason,
+                                    useContentLength: useContentLength)
+                                session.cancelAllInFlight()
+                                context.registry.close(session)
+                                context.notifyClientsChanged()
+                                return
+                            }
+                            session.authenticate(identity)
+                            context.notifyClientsChanged()
+                            session.send(
+                                OhmMCPProtocol.result(
+                                    id: replyID.foundationValue,
+                                    ["authenticated": true, "connectionID": session.id.uuidString]),
+                                useContentLength: useContentLength)
+                            context.acceptQueue.async {
+                                Self.serveClient(
+                                    session: session, context: context,
+                                    initialAuthenticated: true, initialBuffer: remainingBuffer)
+                            }
+                        }
                         return
                     }
                     isAuthenticated = true
@@ -785,16 +824,11 @@ public actor OhmUnixMCPServer {
 
         case "tools/list":
             let excluded = await context.excludedToolNamesProvider()
-            var result = OhmMCPProtocol.toolsListResult(
+            let result = OhmMCPProtocol.toolsListResult(
                 includeWorkspaceTools: context.allowWorkspaceTools,
                 excludedTools: excluded,
-                pack: context.pack)
-            if context.useCompactToolCatalog, let tools = result["tools"] as? [[String: Any]] {
-                result["tools"] = tools.filter {
-                    guard let name = $0["name"] as? String else { return false }
-                    return AgentToolCatalog.coreToolNames.contains(name)
-                }
-            }
+                pack: context.pack,
+                compactOnly: context.useCompactToolCatalog)
             return OhmMCPProtocol.result(id: id, result)
 
         case "resources/list":
@@ -874,19 +908,6 @@ public actor OhmUnixMCPServer {
         }
     }
 
-    /// Runs `operation` to completion from a blocking GCD thread (the per-connection reader).
-    private static func blockingAwait<T: Sendable>(_ operation: @escaping @Sendable () async -> T) -> T {
-        let box = Mutex<T?>(nil)
-        let done = DispatchSemaphore(value: 0)
-        Task.detached {
-            let value = await operation()
-            box.withLock { $0 = value }
-            done.signal()
-        }
-        done.wait()
-        return box.withLock { $0! }
-    }
-
     public static func constantTimeEquals(_ lhs: String, _ rhs: String) -> Bool {
         let a = lhs.utf8
         let b = rhs.utf8
@@ -906,6 +927,7 @@ private enum DispatcherSource: Sendable {
 
 private struct ServeContext: Sendable {
     let registry: ClientRegistry
+    let acceptQueue: DispatchQueue
     let dispatcherSource: DispatcherSource
     let allowWorkspaceTools: Bool
     let useCompactToolCatalog: Bool
@@ -1093,6 +1115,10 @@ private final class ClientRegistry: Sendable {
     func close(_ session: ClientSession) {
         state.withLock { _ = $0.sessions.removeValue(forKey: session.id) }
         session.socket.close()
+    }
+
+    func contains(_ session: ClientSession) -> Bool {
+        state.withLock { $0.sessions[session.id] != nil }
     }
 
     /// Shuts live sessions down (a session's descriptor is closed only by `close`, so it can't be recycled under us);

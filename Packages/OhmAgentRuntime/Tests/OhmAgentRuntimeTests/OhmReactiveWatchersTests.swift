@@ -486,6 +486,43 @@ struct OhmReactiveWatchersTests {
             })
     }
 
+    @Test("PR watcher polls concurrently with bounded parallelism and coalesces re-polls")
+    func prWatcherParallelPollingAndRepollCoalescing() async throws {
+        struct Metrics {
+            var active = 0
+            var peak = 0
+            var calls = 0
+        }
+        let metrics = Mutex(Metrics())
+        try await withPRWatcher(
+            runner: { _, _ in
+                metrics.withLock { m in
+                    m.active += 1
+                    m.calls += 1
+                    m.peak = max(m.peak, m.active)
+                }
+                try? await Task.sleep(for: .milliseconds(60))
+                metrics.withLock { $0.active -= 1 }
+                return makeSnapshot()
+            },
+            { watcher, _, _ in
+                let threadID = UUID()
+                for pr in 1...10 {
+                    watcher.watch(
+                        threadID: threadID, repository: "ohm/ohm", prNumber: pr, until: .merged, prime: false)
+                }
+                async let first: Void = watcher.pollNow()
+                try? await Task.sleep(for: .milliseconds(20))
+                await watcher.pollNow()
+                await watcher.pollNow()
+                await first
+                let recorded = metrics.withLock { $0 }
+                #expect(recorded.peak > 1 && recorded.peak <= 4)
+                // 10 initial + 1 coalesced pass (20 total, not 30).
+                #expect(recorded.calls == 20)
+            })
+    }
+
     @Test("watch_job passes bound workspace path and rejects symlink escape via fd check")
     func watchJobAuthorizesBoundWorkspaceLog() async throws {
         try await withTempDir { home in

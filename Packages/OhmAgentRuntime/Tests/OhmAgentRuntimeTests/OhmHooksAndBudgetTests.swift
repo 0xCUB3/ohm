@@ -65,6 +65,31 @@ struct OhmHooksAndBudgetTests {
         }
     }
 
+    @Test("Refreshes cached hooks on same-second, same-byte-length in-place edits")
+    func sameSecondSameSizeReload() async throws {
+        try await withSandbox { _, home, workspace in
+            let engine = OhmHooksEngine(homeDirectory: home)
+            let url = home.appendingPathComponent(".ohm/hooks.json")
+            let v1 = #"{"hooks":{"SessionStart":[{"hooks":[{"command":"echo aaa1"}]}]}}"#
+            let v2 = #"{"hooks":{"SessionStart":[{"hooks":[{"command":"echo bbb2"}]}]}}"#
+            #expect(v1.utf8.count == v2.utf8.count)
+            try write(v1, in: home)
+            let first = engine.matchingHooks(
+                event: .sessionStart, workspacePath: workspace.path, harnessKind: .codex)
+            #expect(first.map(\.command) == ["echo aaa1"])
+
+            // Overwrite in place (preserving inode) within the same second and with identical byte length.
+            let handle = try FileHandle(forWritingTo: url)
+            try handle.truncate(atOffset: 0)
+            try handle.write(contentsOf: Data(v2.utf8))
+            try handle.close()
+
+            let second = engine.matchingHooks(
+                event: .sessionStart, workspacePath: workspace.path, harnessKind: .codex)
+            #expect(second.map(\.command) == ["echo bbb2"])
+        }
+    }
+
     @Test("Exit 0 injects context, exit 2 blocks SessionStart/UserPromptSubmit/Stop, and secrets are redacted")
     func exitCodesBlockingAndRedaction() async throws {
         try await withSandbox { _, home, workspace in

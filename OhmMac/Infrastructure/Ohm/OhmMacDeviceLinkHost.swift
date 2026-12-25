@@ -117,10 +117,22 @@ final class OhmMacDeviceLinkHost: BrowserDeviceLinkHosting {
             bufferingPolicy: .bufferingNewest(256))
         eventContinuation = continuation
         eventBroadcastTask = Task { [weak self] in
+            var lastSequenceByThread: [UUID: (turnID: String?, sequence: Int)] = [:]
+            var needsResync = false
             for await item in stream {
                 guard !Task.isCancelled else { break }
                 guard let self, self.isHosting, self.shareableThread(item.threadID) != nil else { continue }
+                if let seq = item.event.sequence {
+                    let previous = lastSequenceByThread[item.threadID]
+                    let isGap = previous?.turnID == item.event.turnID ? seq > (previous?.sequence ?? 0) + 1 : seq > 1
+                    lastSequenceByThread[item.threadID] = (turnID: item.event.turnID, sequence: seq)
+                    if isGap { needsResync = true }
+                }
                 await server.broadcastEvent(item.event, requiredScope: .approve)
+                if needsResync {
+                    needsResync = false
+                    await server.broadcastChatsChanged()
+                }
             }
         }
     }

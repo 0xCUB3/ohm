@@ -68,13 +68,13 @@ public enum SubprocessLifecycle {
         return Array(candidates.prefix(max(0, candidates.count - max(0, maxIdle))).map(\.key))
     }
 
-    /// Synchronously terminates every tracked subprocess group and removes tracked ephemeral socket directories on shutdown.
+    /// Synchronously terminates every tracked subprocess group in parallel and removes tracked ephemeral socket directories on shutdown.
     public static func terminateAllTrackedProcessGroupsSynchronously() {
         let pids = trackedPIDs.withLock { set -> [pid_t] in
             defer { set.removeAll() }
             return Array(set)
         }
-        for pid in pids { terminateProcessGroup(pid: pid) }
+        terminateProcessGroups(pids: pids)
         let dirs = trackedSocketDirs.withLock { set -> [URL] in
             defer { set.removeAll() }
             return Array(set)
@@ -93,26 +93,42 @@ public enum SubprocessLifecycle {
 
     /// SIGTERMs `pid`'s whole process group, then SIGKILLs whatever is left after ~100 ms.
     static func terminateProcessGroup(pid: pid_t) {
-        guard pid > 0, !reapedPIDs.withLock({ $0.contains(pid) }) else { return }
-        func groupGone() -> Bool {
+        terminateProcessGroups(pids: [pid])
+    }
+
+    /// SIGTERMs all `pids`' process groups together, waits up to ~100 ms total, then SIGKILLs survivors.
+    static func terminateProcessGroups(pids: [pid_t]) {
+        guard !pids.isEmpty else { return }
+        let reaped = reapedPIDs.withLock { $0 }
+        var remaining: [pid_t] = []
+        remaining.reserveCapacity(pids.count)
+        func groupGone(_ pid: pid_t) -> Bool {
             _ = waitPID(pid, blocking: false)
             return kill(-pid, 0) != 0 && errno == ESRCH
         }
-        if groupGone() {
-            markExited(pid)
-            return
-        }
-        _ = kill(-pid, SIGTERM)
-        for _ in 0..<10 {
-            usleep(10_000)
-            if groupGone() {
+        for pid in pids where pid > 0 && !reaped.contains(pid) {
+            if groupGone(pid) {
                 markExited(pid)
-                return
+            } else {
+                _ = kill(-pid, SIGTERM)
+                remaining.append(pid)
             }
         }
-        _ = kill(-pid, SIGKILL)
-        _ = waitPID(pid, blocking: true)
-        markExited(pid)
+        guard !remaining.isEmpty else { return }
+        for _ in 0..<10 {
+            usleep(10_000)
+            remaining.removeAll { pid in
+                guard groupGone(pid) else { return false }
+                markExited(pid)
+                return true
+            }
+            if remaining.isEmpty { return }
+        }
+        for pid in remaining { _ = kill(-pid, SIGKILL) }
+        for pid in remaining {
+            _ = waitPID(pid, blocking: true)
+            markExited(pid)
+        }
     }
 
     static func reap(pid: pid_t, blocking: Bool = false) {
