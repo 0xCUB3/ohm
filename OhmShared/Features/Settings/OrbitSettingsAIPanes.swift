@@ -3,6 +3,7 @@ import OhmMemory
 import SwiftUI
 #if os(macOS)
     import AudioToolbox
+    import OhmAgentRuntime
     import UniformTypeIdentifiers
 #endif
 
@@ -27,6 +28,9 @@ struct OrbitAIMemorySettingsPane: View {
     #if os(macOS)
         @Binding var focusedProviderID: String?
         @State private var showsMemory = false
+        @State private var showsSchedules = false
+        @State private var scheduledTasks: [OhmScheduledTask] = []
+        @State private var scheduleError: String?
         @AppStorage("ohm.ask.notifies") private var notifies = true
         @AppStorage("ohm.ask.notifiesOnlyWhenNeeded") private var notifiesOnlyWhenNeeded = false
         @AppStorage("ohm.ask.completionSound") private var completionSound = false
@@ -76,9 +80,11 @@ struct OrbitAIMemorySettingsPane: View {
                 }
                 .onChange(of: macs.scope) { scopeWarning = nil }
                 .onChange(of: focusedProviderID) { _, id in if id != nil { chosenScope = .thisMac } }
+                .task { refreshSchedules() }
                 .sheet(isPresented: $showsMemory) {
                     if let memory = ohm?.intelligence?.memory { memorySheet(memory) }
                 }
+                .sheet(isPresented: $showsSchedules) { schedulesSheet }
             } else {
                 OrbitSettingsProgressRow("Starting Ohm intelligence…")
                     .padding(OrbitSettingsMetrics.margin).frame(maxWidth: .infinity)
@@ -189,6 +195,15 @@ struct OrbitAIMemorySettingsPane: View {
                         OrbitSettingsCaption(Text("\(waiting) to review"))
                     }
                 }
+                OrbitSettingsRow("Scheduled Tasks") {
+                    HStack(spacing: 8) {
+                        Text(verbatim: scheduleCountLabel).font(.subheadline).foregroundStyle(.secondary)
+                        Button("Manage…") {
+                            refreshSchedules()
+                            showsSchedules = true
+                        }
+                    }
+                }
                 OrbitActivityWatcherSettingsRows()
             }
         }
@@ -206,12 +221,14 @@ struct OrbitAIMemorySettingsPane: View {
                 if !externalFolders.isEmpty {
                     VStack(alignment: .leading, spacing: 4) {
                         ForEach(externalFolders, id: \.self) { folder in
-                            removableRow({
+                            HStack {
                                 Label(URL(fileURLWithPath: folder).lastPathComponent, systemImage: "folder")
                                     .font(.subheadline).help(folder)
-                            }) {
-                                externalFolders.removeAll { $0 == folder }
-                                ExternalMemoryPreferences.save(externalFolders)
+                                Spacer()
+                                Button("Remove") {
+                                    externalFolders.removeAll { $0 == folder }
+                                    ExternalMemoryPreferences.save(externalFolders)
+                                }.buttonStyle(.link)
                             }
                         }
                     }
@@ -233,11 +250,115 @@ struct OrbitAIMemorySettingsPane: View {
             }
         }
 
-        private func removableRow(@ViewBuilder _ label: () -> some View, onRemove: @escaping () -> Void) -> some View {
-            HStack {
-                label()
+        private var scheduleCountLabel: String {
+            let active = scheduledTasks.count(where: \.enabled)
+            if active > 0 { return String(localized: "\(active) active") }
+            return scheduledTasks.isEmpty
+                ? String(localized: "None") : String(localized: "\(scheduledTasks.count) paused")
+        }
+
+        private var schedulesSheet: some View {
+            OrbitSettingsSheet {
+                OrbitSettingsCaption(failure: scheduleError)
+                List { ForEach(scheduledTasks) { scheduleRow($0) } }
+                    .orbitSettingsList(empty: scheduledTasks.isEmpty ? "No scheduled tasks" : nil)
+            } actions: {
+                if !scheduledTasks.isEmpty { OrbitSettingsCaption(Text(verbatim: scheduleCountLabel)) }
+            }
+        }
+
+        private func scheduleRow(_ task: OhmScheduledTask) -> some View {
+            HStack(alignment: .center, spacing: 10) {
+                VStack(alignment: .leading, spacing: 2) {
+                    Text(verbatim: task.title).foregroundStyle(task.enabled ? .primary : .secondary)
+                    Text(verbatim: task.prompt).font(.subheadline).foregroundStyle(.secondary).lineLimit(2)
+                    Text(verbatim: scheduleMeta(task)).font(.caption).foregroundStyle(.secondary)
+                    if let error = task.lastError, !error.isEmpty {
+                        Label(error, systemImage: "exclamationmark.triangle")
+                            .font(.caption).foregroundStyle(OhmStatusTone.danger.color).lineLimit(2)
+                    }
+                }
                 Spacer()
-                Button("Remove", action: onRemove).buttonStyle(.link)
+                let toggleLabel = task.enabled ? String(localized: "Pause") : String(localized: "Resume")
+                Button {
+                    toggleSchedule(task)
+                } label: {
+                    Image(systemName: task.enabled ? "pause.fill" : "play.fill")
+                }
+                .buttonStyle(.borderless).help(toggleLabel).accessibilityLabel(toggleLabel)
+                Button(role: .destructive) {
+                    deleteSchedule(task)
+                } label: {
+                    Image(systemName: "trash")
+                }
+                .buttonStyle(.borderless).foregroundStyle(OhmStatusTone.danger.color)
+                .help(String(localized: "Delete")).accessibilityLabel(String(localized: "Delete"))
+            }
+        }
+
+        private func scheduleMeta(_ task: OhmScheduledTask) -> String {
+            let cadence = scheduleSummary(task.schedule)
+            guard task.enabled else { return String(localized: "\(cadence) · Paused") }
+            guard let next = task.nextRunAt else { return cadence }
+            return String(localized: "\(cadence) · Next \(next.formatted(date: .abbreviated, time: .shortened))")
+        }
+
+        private func scheduleSummary(_ schedule: OhmTaskSchedule) -> String {
+            switch schedule {
+            case .interval(let seconds):
+                if seconds.isMultiple(of: 86_400) {
+                    let n = seconds / 86_400
+                    return n == 1 ? String(localized: "Every day") : String(localized: "Every \(n) days")
+                }
+                if seconds.isMultiple(of: 3_600) {
+                    let n = seconds / 3_600
+                    return n == 1 ? String(localized: "Every hour") : String(localized: "Every \(n) hours")
+                }
+                if seconds.isMultiple(of: 60) {
+                    let n = seconds / 60
+                    return n == 1 ? String(localized: "Every minute") : String(localized: "Every \(n) minutes")
+                }
+                return String(localized: "Every \(seconds) seconds")
+            case .fixedTime(let hour, let minute, let weekdays):
+                let time =
+                    Calendar.current.date(from: DateComponents(hour: hour, minute: minute))?
+                    .formatted(date: .omitted, time: .shortened) ?? String(format: "%02d:%02d", hour, minute)
+                let days = Set((weekdays ?? []).filter { (1...7).contains($0) }).sorted()
+                guard !days.isEmpty, days.count < 7 else { return String(localized: "Daily at \(time)") }
+                let names = days.map { Calendar.current.shortWeekdaySymbols[$0 - 1] }.joined(separator: ", ")
+                return String(localized: "\(names) at \(time)")
+            case .once(let runAt):
+                return String(localized: "Once at \(runAt.formatted(date: .abbreviated, time: .shortened))")
+            }
+        }
+
+        private func withScheduleStore(_ action: (OhmScheduledTaskStore) throws -> Void) {
+            let store = OhmScheduledTaskStore()
+            defer { store.stopTimer() }
+            do {
+                scheduleError = nil
+                try action(store)
+            } catch {
+                scheduleError = error.localizedDescription
+            }
+            scheduledTasks = store.allTasks()
+        }
+
+        private func refreshSchedules() { withScheduleStore { _ in } }
+
+        private func toggleSchedule(_ task: OhmScheduledTask) {
+            withScheduleStore { store in
+                if task.enabled {
+                    try store.pause(id: task.id, ownerThreadID: task.ownerThreadID, ownerSpaceID: task.ownerSpaceID)
+                } else {
+                    try store.resume(id: task.id, ownerThreadID: task.ownerThreadID, ownerSpaceID: task.ownerSpaceID)
+                }
+            }
+        }
+
+        private func deleteSchedule(_ task: OhmScheduledTask) {
+            withScheduleStore { store in
+                try store.delete(id: task.id, ownerThreadID: task.ownerThreadID, ownerSpaceID: task.ownerSpaceID)
             }
         }
     #else
