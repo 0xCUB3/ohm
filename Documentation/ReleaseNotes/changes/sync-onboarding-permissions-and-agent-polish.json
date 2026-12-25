@@ -71,6 +71,18 @@
       "category": "improved",
       "message": "Ask replies start faster with smoother streaming, navigation and content blocking run off the main thread with zero cold-launch network traffic, and animations follow unified critically damped motion across Mac, iPhone, and iPad.",
       "platforms": ["mac", "ios"]
+    },
+    {
+      "id": "live-inline-remote-browser-preview-card",
+      "category": "new",
+      "message": "Ask chats running browser tasks on a paired Mac now show a live inline preview card with the active site, host Mac status, a one-tap Stop control, and an Open browser button for interactive Live Page takeover.",
+      "platforms": ["mac", "ios"]
+    },
+    {
+      "id": "on-device-apple-intelligence-ask",
+      "category": "new",
+      "message": "Ask now supports on-device Apple Intelligence on macOS 26 and iOS 26 with no CLI setup or API keys, keeping on-device chats local and letting iPhone and iPad run Ask even without a paired Mac.",
+      "platforms": ["mac", "ios"]
     }
   ]
 }
