@@ -161,7 +161,10 @@ struct PiHarnessTests {
                     mcpSocketPath: "/x"), ["--tools", "read,grep,find,ls,mcp__ohm_ask__*"]
             ),
             (
-                HarnessRequest(prompt: "a", workingDirectory: folder, permissionMode: .fullAccess, mcpSocketPath: "/x"),
+                HarnessRequest(
+                    prompt: "a", workingDirectory: folder,
+                    policyContext: AgentPolicyContext(trustDialMode: .handsFree), permissionMode: .fullAccess,
+                    mcpSocketPath: "/x"),
                 []
             ),
         ]

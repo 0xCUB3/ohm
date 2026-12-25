@@ -152,7 +152,9 @@ struct ACPLatencyTests {
         let reply = await ACPHarness.reply(
             toAgentRequest: "session/request_permission", id: 9, params: request,
             for: HarnessRequest(
-                prompt: "", workingDirectory: URL(filePath: "/tmp"), permissionMode: .fullAccess, mcpSocketPath: "/x")
+                prompt: "", workingDirectory: URL(filePath: "/tmp"),
+                policyContext: AgentPolicyContext(trustDialMode: .handsFree), permissionMode: .fullAccess,
+                mcpSocketPath: "/x")
         ).payload
         #expect(
             NSDictionary(dictionary: reply["result"] as? [String: Any] ?? [:])
@@ -160,7 +162,9 @@ struct ACPLatencyTests {
         let unknown = await ACPHarness.reply(
             toAgentRequest: "fs/read_text_file", id: "x", params: nil,
             for: HarnessRequest(
-                prompt: "", workingDirectory: URL(filePath: "/tmp"), permissionMode: .fullAccess, mcpSocketPath: "/x")
+                prompt: "", workingDirectory: URL(filePath: "/tmp"),
+                policyContext: AgentPolicyContext(trustDialMode: .handsFree), permissionMode: .fullAccess,
+                mcpSocketPath: "/x")
         ).payload
         #expect((unknown["error"] as? [String: Any])?["code"] as? Int == -32601)
     }
@@ -177,7 +181,9 @@ struct ACPLatencyTests {
             let reply = await ACPHarness.reply(
                 toAgentRequest: "session/request_permission", id: 1, params: params,
                 for: HarnessRequest(
-                    prompt: "", workingDirectory: URL(filePath: "/tmp"), permissionMode: mode, mcpSocketPath: "/x")
+                    prompt: "", workingDirectory: URL(filePath: "/tmp"),
+                    policyContext: AgentPolicyContext(trustDialMode: mode == .fullAccess ? .handsFree : .ask),
+                    permissionMode: mode, mcpSocketPath: "/x")
             ).payload
             return ((reply["result"] as? [String: Any])?["outcome"] as? [String: Any])?["optionId"] as? String
         }

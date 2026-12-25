@@ -36,6 +36,7 @@ private struct RecordedAgent {
     ) -> HarnessRequest {
         HarnessRequest(
             sessionID: session, prompt: prompt, dynamicContextPrompt: "The page", workingDirectory: directory,
+            policyContext: AgentPolicyContext(trustDialMode: access == .fullAccess ? .handsFree : .ask),
             permissionMode: access, resumeSessionID: resuming, persistSession: true, command: command,
             showsSuggestions: true)
     }
