@@ -652,12 +652,19 @@ public actor OhmDeviceController: OhmDeviceSurfaceProvider {
     public func openDevice(id: String, owner: String = "default") async throws -> OhmDeviceOpenResult {
         let device = try await requireDevice(id: id, allowCached: false)
         if Self.isUnsupportedPhysicalApple(device) { throw Self.unsupportedOpen(device) }
+        if let (existingID, existingLease) = existingLeaseEntry(matching: device.id),
+            !(await matchesExpectedAVD(lockKey: existingLease.lockKey, device: device))
+        {
+            clearDeviceState(id: existingID, lockKey: existingLease.lockKey)
+            activeLeases.removeValue(forKey: existingID)
+            releaseLocks(existingID, existingLease.lockKey)
+        }
         let transferredKey = try transferDockLeaseIfSoleOwner(matching: device.id, to: owner)
-        let lockCandidates = Self.lockCandidates(for: device, extra: [id])
+        let persistedKey = await verifiedPersistedLockKey(for: device, extra: [id])
         let canonicalLockKey =
             transferredKey
             ?? existingLeaseEntry(matching: device.id)?.1.lockKey
-            ?? findPersistedLockKey(matching: lockCandidates)
+            ?? persistedKey
             ?? device.id
         let lockPath = try acquireLock(
             for: canonicalLockKey, owner: owner,
@@ -823,7 +830,9 @@ public actor OhmDeviceController: OhmDeviceSurfaceProvider {
         let isOwned = bootedByOhm.contains(key) || bootedByOhm.contains(updated.lockKey)
         if isOwned && (forceShutdown || !updated.hasAnyHolder) {
             let didShutdown: Bool
-            if let device = try? await requireDevice(id: key) {
+            if let device = try? await requireDevice(id: key),
+                await matchesExpectedAVD(lockKey: updated.lockKey, device: device)
+            {
                 didShutdown = await shutdownDevice(device)
             } else {
                 didShutdown = false
@@ -871,18 +880,9 @@ public actor OhmDeviceController: OhmDeviceSurfaceProvider {
         if device == nil { device = try? await requireDevice(id: targetID) }
         var didShutdown = false
         if let device {
-            if let lockKey = record.lockKey, lockKey.hasPrefix("avd:"),
-                device.platform == .android, device.id.hasPrefix("emulator-")
-            {
-                let expectedAVD = String(lockKey.dropFirst(4))
-                guard let adb = androidToolchain().adbPath,
-                    let nameOut = try? await commandRunner(adb, ["-s", device.id, "emu", "avd", "name"], nil),
-                    nameOut.exitCode == 0,
-                    Self.parseAdbAVDName(nameOut.stdoutString) == expectedAVD
-                else {
-                    try? FileManager.default.removeItem(at: url)
-                    return false
-                }
+            if let lockKey = record.lockKey, !(await matchesExpectedAVD(lockKey: lockKey, device: device)) {
+                try? FileManager.default.removeItem(at: url)
+                return false
             }
             didShutdown = await shutdownDevice(device)
         }
@@ -913,7 +913,11 @@ public actor OhmDeviceController: OhmDeviceSurfaceProvider {
             bootedByOhm.contains(id) || bootedByOhm.contains(lockKey)
         else { return }
         cancelIdleShutdown(for: id)
-        if let device = try? await requireDevice(id: id) { await shutdownDevice(device) }
+        if let device = try? await requireDevice(id: id),
+            await matchesExpectedAVD(lockKey: lockKey, device: device)
+        {
+            await shutdownDevice(device)
+        }
         clearDeviceState(id: id, lockKey: lockKey)
         activeLeases.removeValue(forKey: id)
     }
@@ -1002,21 +1006,54 @@ public actor OhmDeviceController: OhmDeviceSurfaceProvider {
             .map { runDirectoryURL.appendingPathComponent($0) }
     }
 
-    private func findPersistedLockURL(matching candidates: Set<String>) -> URL? {
+    private func findPersistedLockURLs(matching candidates: Set<String>) -> [URL] {
         let files = lockFiles()
         let fileNames = Set(candidates.map { lockFileURL(for: $0).lastPathComponent })
-        if let direct = files.first(where: { fileNames.contains($0.lastPathComponent) }) { return direct }
-        return files.first { url in
-            guard let record = readLock(at: url) else { return false }
-            if let devID = record.deviceID, candidates.contains(devID) { return true }
-            if let lockKey = record.lockKey, candidates.contains(lockKey) { return true }
-            return false
+        var ordered: [URL] = []
+        var seen: Set<URL> = []
+        for url in files where fileNames.contains(url.lastPathComponent) {
+            if seen.insert(url).inserted { ordered.append(url) }
         }
+        for url in files where !seen.contains(url) {
+            guard let record = readLock(at: url) else { continue }
+            if let devID = record.deviceID, candidates.contains(devID) {
+                if seen.insert(url).inserted { ordered.append(url) }
+            } else if let lockKey = record.lockKey, candidates.contains(lockKey) {
+                if seen.insert(url).inserted { ordered.append(url) }
+            }
+        }
+        return ordered
     }
 
-    private func findPersistedLockKey(matching candidates: Set<String>) -> String? {
-        guard let url = findPersistedLockURL(matching: candidates) else { return nil }
-        return readLock(at: url)?.lockKey
+    private func findPersistedLockURL(matching candidates: Set<String>) -> URL? {
+        findPersistedLockURLs(matching: candidates).first
+    }
+
+    private func matchesExpectedAVD(lockKey: String, device: OhmDeviceInfo) async -> Bool {
+        guard lockKey.hasPrefix("avd:"), device.platform == .android, device.id.hasPrefix("emulator-") else {
+            return true
+        }
+        let expectedAVD = String(lockKey.dropFirst(4))
+        guard let adb = androidToolchain().adbPath,
+            let nameOut = try? await commandRunner(adb, ["-s", device.id, "emu", "avd", "name"], nil),
+            nameOut.exitCode == 0
+        else { return false }
+        return Self.parseAdbAVDName(nameOut.stdoutString) == expectedAVD
+    }
+
+    private func verifiedPersistedLockKey(for device: OhmDeviceInfo, extra: [String] = []) async -> String? {
+        let candidates = Self.lockCandidates(for: device, extra: extra)
+        for url in findPersistedLockURLs(matching: candidates) {
+            guard let record = readLock(at: url) else { continue }
+            if let lockKey = record.lockKey, !(await matchesExpectedAVD(lockKey: lockKey, device: device)) {
+                if record.pid == currentPID || !isProcessAlive(record.pid) {
+                    try? FileManager.default.removeItem(at: url)
+                }
+                continue
+            }
+            return record.lockKey
+        }
+        return nil
     }
 
     private static func lockCandidates(for device: OhmDeviceInfo?, extra: [String] = []) -> Set<String> {
@@ -1159,7 +1196,7 @@ public actor OhmDeviceController: OhmDeviceSurfaceProvider {
                 action.actionName, device.platform, "Physical Apple device control requires an active CoreDevice tunnel"
             )
         }
-        try ensureLeaseForAction(device: device, owner: owner)
+        try await ensureLeaseForAction(device: device, owner: owner)
         let result: OhmDeviceActionResult
         if device.platform.isAndroid {
             result = try await actAndroid(device: device, action: action)
@@ -1173,7 +1210,14 @@ public actor OhmDeviceController: OhmDeviceSurfaceProvider {
         return result
     }
 
-    private func ensureLeaseForAction(device: OhmDeviceInfo, owner: String) throws {
+    private func ensureLeaseForAction(device: OhmDeviceInfo, owner: String) async throws {
+        if let lease = activeLeases[device.id] {
+            if !(await matchesExpectedAVD(lockKey: lease.lockKey, device: device)) {
+                clearDeviceState(id: device.id, lockKey: lease.lockKey)
+                activeLeases.removeValue(forKey: device.id)
+                releaseLocks(device.id, lease.lockKey)
+            }
+        }
         if let lease = activeLeases[device.id] {
             if lease.owners.contains(owner) || (!lease.owners.isEmpty && lease.viewerOwners.contains(owner)) {
                 cancelIdleShutdown(for: device.id)
@@ -1192,9 +1236,10 @@ public actor OhmDeviceController: OhmDeviceSurfaceProvider {
             activeLeases[device.id]?.lastReleasedAt = nil
             return
         }
+        let persistedKey = await verifiedPersistedLockKey(for: device)
         let canonicalLockKey =
             existingLeaseEntry(matching: device.id)?.1.lockKey
-            ?? findPersistedLockKey(matching: Self.lockCandidates(for: device))
+            ?? persistedKey
             ?? device.id
         let lockPath = try acquireLock(
             for: canonicalLockKey, owner: owner,

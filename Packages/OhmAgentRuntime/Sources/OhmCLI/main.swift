@@ -818,7 +818,8 @@ struct OhmCLI {
                 guard parsed.positional.count > 2 else { fail("ohm device act: missing action.", code: 2) }
                 let action = try parseCLIDeviceAction(
                     parsed.positional[2], extra: Array(parsed.positional.dropFirst(3)), parsed: parsed)
-                let res = try await controller.act(deviceID: id, action: action)
+                let res = try await controller.act(
+                    deviceID: id, action: action, owner: parsed.value("--owner") ?? "cli")
                 if asJSON { return printJSON(res) }
                 print("\(res.ok ? "ok" : "failed") (\(res.method))\(res.note.map { ": \($0)" } ?? "")")
                 if let out = res.output, !out.isEmpty { print(out) }

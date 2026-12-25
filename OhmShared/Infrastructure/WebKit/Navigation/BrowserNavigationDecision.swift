@@ -127,6 +127,10 @@ struct BrowserNavigationDecision: Equatable, Sendable {
         return lhsDomain == rhsDomain
     }
 
+    private static let multiPartCountrySecondLevelLabels: Set<Substring> = [
+        "co", "com", "org", "net", "gov", "edu", "ac",
+    ]
+
     private static func registrableDomain(of url: URL) -> String? {
         guard
             let host = url.host()?.lowercased().trimmingCharacters(in: CharacterSet(charactersIn: ".[]")),
@@ -141,7 +145,15 @@ struct BrowserNavigationDecision: Equatable, Sendable {
         {
             return host
         }
-        return PublicSuffix.etldPlusOne(for: host)
+        let etld = PublicSuffix.etldPlusOne(for: host)
+        if labels.count >= 3,
+            let last = labels.last, last.count == 2,
+            multiPartCountrySecondLevelLabels.contains(labels[labels.count - 2]),
+            etld == labels.suffix(2).joined(separator: ".")
+        {
+            return labels.suffix(3).joined(separator: ".")
+        }
+        return etld
     }
 
     /// Answers WebKit for `navigationAction` on `page`.

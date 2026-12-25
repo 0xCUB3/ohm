@@ -1782,8 +1782,8 @@ public actor AgentToolDispatcher {
             return Self.json(out)
         case "device_close":
             let shutdown = Self.flag("shutdown", args)
-            try await devices.closeDevice(id: id, owner: owner, forceShutdown: shutdown)
-            return Self.json(["ok": true, "deviceId": id, "shutdown": shutdown])
+            let didShutdown = try await devices.closeDevice(id: id, owner: owner, forceShutdown: shutdown)
+            return Self.json(["ok": true, "deviceId": id, "shutdown": didShutdown])
         default: throw AgentDispatchError.unknownTool(name)
         }
     }

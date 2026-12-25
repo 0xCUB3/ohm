@@ -161,6 +161,7 @@ final class BrowserNavigationPolicyTests: XCTestCase {
             ("https://a.s3.amazonaws.com/", "https://b.s3.amazonaws.com/"),
             ("https://a.ne.jp/", "https://b.ne.jp/"),
             ("https://a.co.jp/", "https://b.co.jp/"),
+            ("https://a.co.zw/", "https://b.co.zw/"),
         ]
         for (lhs, rhs) in distinctTenantPairs {
             XCTAssertFalse(

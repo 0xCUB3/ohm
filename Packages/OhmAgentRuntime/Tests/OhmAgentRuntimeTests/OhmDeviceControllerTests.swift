@@ -980,13 +980,61 @@ struct OhmDeviceControllerTests {
             ))
         #expect(!acted.isError)
 
-        // Even when the caller passes a spoofed owner, device_close uses the thread's deterministic owner.
+        // Even when the caller passes a spoofed owner, device_close uses the thread's deterministic owner
+        // and reports the actual shutdown outcome (false for a device Ohm did not boot).
         let closed = await dispatcher.dispatch(
             AgentToolCall(
                 id: "c1", name: "device_close",
-                argumentsJSON: #"{"deviceId":"emulator-5554","owner":"spoofed-owner"}"#))
-        #expect(!closed.isError)
+                argumentsJSON: #"{"deviceId":"emulator-5554","owner":"spoofed-owner","shutdown":true}"#))
+        #expect(!closed.isError && closed.contentJSON.contains("\"shutdown\":false"))
         #expect(await !devices.hasActiveLease(for: "emulator-5554"))
+    }
+
+    @Test("Android reused serial does not inherit bootedByOhm on open or kill foreign AVD on close")
+    func androidReusedSerialDoesNotInheritOwnershipOnOpen() async throws {
+        let dir = tempDir()
+        let tracker = CommandTracker()
+        let isBooted = TestFlag()
+        let currentAVD = TestIDs()
+        currentAVD.append("Alpha")
+        let runner: @Sendable (String, [String], Data?) async throws -> OhmCommandOutput = { exe, args, _ in
+            await tracker.record([exe] + args)
+            let active = currentAVD.values.last ?? "Alpha"
+            if args == ["devices", "-l"] {
+                let body =
+                    isBooted.value
+                    ? "List of devices attached\nemulator-5554 device model:\(active)\n"
+                    : "List of devices attached\n"
+                return self.output(body)
+            }
+            if args == ["-list-avds"] { return self.output("Alpha\nBeta\n") }
+            if args == ["-s", "emulator-5554", "emu", "avd", "name"] { return self.output("\(active)\nOK\n") }
+            if args == ["-s", "emulator-5554", "shell", "getprop", "sys.boot_completed"] { return self.output("1\n") }
+            if args == ["-s", "emulator-5554", "emu", "kill"] {
+                isBooted.set(false)
+                return self.output()
+            }
+            return self.output(exitCode: 1)
+        }
+        do {
+            let c1 = OhmDeviceController(
+                runDirectoryURL: dir, commandRunner: runner,
+                detachedLauncher: { _, _ in isBooted.set(true) },
+                fileExists: { $0.hasSuffix("/adb") || $0.hasSuffix("/emulator") },
+                isProcessAlive: { $0 == 701 }, currentPID: 701)
+            let opened = try await c1.openDevice(id: "avd:Alpha", owner: "cli")
+            #expect(opened.device.id == "emulator-5554" && opened.bootedByOhm)
+        }
+        // User quits Alpha and starts Beta, which reuses emulator-5554.
+        currentAVD.append("Beta")
+        let c2 = makeController(
+            dir: dir, fileExists: { $0.hasSuffix("/adb") || $0.hasSuffix("/emulator") },
+            isProcessAlive: { $0 == 702 }, currentPID: 702, runner: runner)
+        let openedBeta = try await c2.openDevice(id: "emulator-5554", owner: "cli")
+        #expect(openedBeta.wasAlreadyBooted && !openedBeta.bootedByOhm)
+        let didShutdown = try await c2.closeDevice(id: "emulator-5554", owner: "cli")
+        #expect(!didShutdown)
+        #expect(!(await tracker.commands.contains { $0.suffix(2) == ["emu", "kill"] }))
     }
 
     private func makeTestImageData(type uti: String) -> Data {

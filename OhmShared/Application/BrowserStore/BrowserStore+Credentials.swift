@@ -126,10 +126,12 @@ extension BrowserStore {
             descriptor = account
         } else if candidate.username.isEmpty {
             descriptor = nil
-        } else if let matched = try? core.credentialSaveMatch(username: candidate.username, in: descriptors) {
-            descriptor = matched
         } else {
-            throw CredentialVaultError.saveDecisionUnavailable
+            do {
+                descriptor = try core.credentialSaveMatch(username: candidate.username, in: descriptors)
+            } catch {
+                throw CredentialVaultError.saveDecisionUnavailable
+            }
         }
         var stored: CredentialStoredComparison?
         if let descriptor {
