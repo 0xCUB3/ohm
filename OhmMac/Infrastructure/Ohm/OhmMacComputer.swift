@@ -3,21 +3,9 @@ import ApplicationServices
 import Carbon.HIToolbox
 import OhmAgentRuntime
 
-/// Runs the `computer` tool on this Mac's other apps through public macOS
-/// APIs: a `ComputerHand` for each app reads and works its controls, and
-/// `OhmWindowPictures` captures one window.
-///
-/// The dispatcher has already checked that computer use is on and asked the
-/// person. This type checks the app it actually resolved: Ohm itself, password
-/// managers and security prompts are refused, a `pid` or `windowId` must
-/// belong to the named app, and an app that always asks must have been named
-/// as such, so the person's answer covered it. Keys are posted to the app's
-/// process alone and never into a password field; a click goes out only when
-/// the app is what lies under it.
-///
-/// Accessibility calls wait on the other app, so everything runs on a queue
-/// of its own, one action at a time, and never on the main thread. Nothing
-/// runs between actions, and what they leave behind goes after a while.
+/// Runs the `computer` tool on this Mac's other apps via public Accessibility and capture APIs on a dedicated serial
+/// queue. Refuses Ohm itself, password managers, and security prompts; verifies `pid`/`windowId` ownership and
+/// always-ask naming before acting.
 actor OhmMacComputer {
     // MARK: - Types
 
@@ -42,11 +30,9 @@ actor OhmMacComputer {
         let pid: pid_t
         let title: String?
         let bounds: ComputerBounds
-        /// Only given for one that is minimized, hidden or in another desktop Space.
         let isHidden: Bool?
     }
 
-    /// What an action has to say besides that it worked.
     private struct TextReport: Encodable {
         var ok = true
         var text: String?
@@ -59,17 +45,15 @@ actor OhmMacComputer {
         let height: Int
         let windowId: CGWindowID
         let bounds: ComputerBounds
-        /// Image pixels for each point of `bounds`.
         let pixelsPerPoint: Double
     }
 
-    /// The hand that works one app, kept for as long as its refs are good.
     private struct Kept {
         let hand: ComputerHand<OhmMacComputerScreen>
         var lastUse: ContinuousClock.Instant
     }
 
-    /// What the person's clipboard held before Ohm copies something out of an app, to put back after.
+    /// Saves and restores the pasteboard around an implicit copy, refusing concealed clipboard data.
     private struct HeldClipboard: Sendable {
         private let items: [[NSPasteboard.PasteboardType: Data]]
         private let count: Int
@@ -83,7 +67,6 @@ actor OhmMacComputer {
             }
         }
 
-        /// The text that comes, but never one marked secret, with everything the clipboard held back in place.
         @MainActor
         func takeCopied() async -> String? {
             let clipboard = NSPasteboard.general
@@ -107,41 +90,28 @@ actor OhmMacComputer {
     // MARK: - Static Variables
 
     static let shared = OhmMacComputer()
-
-    /// Where Settings keeps whether Ask may use other apps, on until the person
-    /// turns it off, because it asks for each app.
     static let askEnabledKey = "ohm.ask.computerUseEnabled"
-    /// Where Settings keeps whether agents outside Ohm may, off until the
-    /// person turns it on.
     static let commandLineEnabledKey = "ohm.cli.computerUseEnabled"
-
-    /// How long an app's refs stay good after its last action.
     private static let refLifetime: Duration = .seconds(300)
-    /// Large enough to read a window by, and no larger: `region` shows the rest.
     private static let imageSide: CGFloat = 1_280
-
     private static let keyCodes: [String: Int] = [
         "return": kVK_Return, "enter": kVK_Return, "tab": kVK_Tab, "space": kVK_Space, "escape": kVK_Escape,
         "esc": kVK_Escape, "backspace": kVK_Delete, "delete": kVK_Delete, "forwarddelete": kVK_ForwardDelete,
         "up": kVK_UpArrow, "down": kVK_DownArrow, "left": kVK_LeftArrow, "right": kVK_RightArrow,
         "arrowup": kVK_UpArrow, "arrowdown": kVK_DownArrow, "arrowleft": kVK_LeftArrow, "arrowright": kVK_RightArrow,
         "home": kVK_Home, "end": kVK_End, "pageup": kVK_PageUp, "pagedown": kVK_PageDown,
-        "f1": kVK_F1, "f2": kVK_F2, "f3": kVK_F3, "f4": kVK_F4, "f5": kVK_F5, "f6": kVK_F6, "f7": kVK_F7,
-        "f8": kVK_F8, "f9": kVK_F9, "f10": kVK_F10, "f11": kVK_F11, "f12": kVK_F12,
+        "f1": kVK_F1, "f2": kVK_F2, "f3": kVK_F3, "f4": kVK_F4, "f5": kVK_F5, "f6": kVK_F6,
+        "f7": kVK_F7, "f8": kVK_F8, "f9": kVK_F9, "f10": kVK_F10, "f11": kVK_F11, "f12": kVK_F12,
     ]
     private static let modifierFlags: [String: CGEventFlags] = [
         "command": .maskCommand, "shift": .maskShift, "option": .maskAlternate, "control": .maskControl,
         "fn": .maskSecondaryFn,
     ]
 
-    /// Whether Ask may use other apps now.
     static var isEnabled: Bool { isTurnedOn(askEnabledKey, otherwise: true) }
-
-    /// Whether agents outside Ohm may.
     static var isEnabledForCommandLine: Bool { isTurnedOn(commandLineEnabledKey, otherwise: false) }
 
-    /// An isolated launch shares the installed app's preferences, so there only
-    /// the launch itself says so.
+    /// Isolated launches share installed preferences, so only the environment flag enables computer use there.
     private static func isTurnedOn(_ key: String, otherwise unset: Bool) -> Bool {
         if ProcessInfo.processInfo.environment["OHM_ENABLE_COMPUTER_USE"] == "1" { return true }
         return !BrowserLaunchEnvironment.current.requiresIsolation
@@ -152,70 +122,47 @@ actor OhmMacComputer {
 
     private let queue = DispatchSerialQueue(label: "app.ohm.computer-use", qos: .userInitiated)
     nonisolated var unownedExecutor: UnownedSerialExecutor { queue.asUnownedSerialExecutor() }
-
     private var hands: [pid_t: Kept] = [:]
-    /// Never starts over, so an old ref can't come to mean another control.
     private var lastRef = 0
     private var tidying: Task<Void, Never>?
 
     // MARK: - Initializers
 
-    private init() {
-        // For every element: an app that hangs holds an action up briefly.
-        AXUIElementSetMessagingTimeout(AXUIElementCreateSystemWide(), 2)
-    }
+    private init() { AXUIElementSetMessagingTimeout(AXUIElementCreateSystemWide(), 2) }
 
     // MARK: - Actions
 
-    /// Runs `action` with arguments `BrowserComputerAction` validated, and
-    /// answers JSON.
     func execute(action name: String, arguments: [String: JSONValue]) async throws -> String {
         guard let action = BrowserComputerAction(rawValue: name) else {
             throw BrowserBridgeError.unsupportedAction("computer(\(name))")
         }
         try await openIfNeeded(for: action, arguments)
         switch action {
-        case .apps:
-            return try Self.json(NSWorkspace.shared.runningApplications.filter(Self.isForPeople).map(App.init))
-        case .open:
-            return try await open(arguments)
-        case .windows:
-            return try listWindows(arguments)
-        case .tree:
-            return try readTree(arguments)
-        case .click:
-            return try click(arguments)
-        case .type:
-            return try type(arguments)
-        case .key:
-            let stroke = try await Self.stroke(arguments)
-            return try press(stroke, arguments)
-        case .scroll:
-            return try scroll(arguments)
-        case .drag:
-            return try drag(arguments)
+        case .apps: return try Self.json(NSWorkspace.shared.runningApplications.filter(Self.isForPeople).map(App.init))
+        case .open: return try await open(arguments)
+        case .windows: return try listWindows(arguments)
+        case .tree: return try readTree(arguments)
+        case .click: return try click(arguments)
+        case .type: return try type(arguments)
+        case .key: return try press(try await Self.stroke(arguments), arguments)
+        case .scroll: return try scroll(arguments)
+        case .drag: return try drag(arguments)
         case .set:
             let hand = try acting(arguments)
-            return try Self.json(
-                hand.set(
-                    hand.element(arguments["ref"]?.stringValue ?? ""), to: arguments["text"]?.stringValue ?? ""))
+            let ref = arguments["ref"]?.stringValue ?? ""
+            return try Self.json(hand.set(hand.element(ref), to: arguments["text"]?.stringValue ?? ""))
         case .select:
             let (hand, element) = try keyboard(arguments)
             return try Self.json(hand.select(arguments["text"]?.stringValue, in: element))
         case .menu:
             let (outcome, items) = try acting(arguments).choose(Self.path(arguments))
-            return items.isEmpty ? try Self.json(outcome) : try Self.json(TextReport(items: items))
-        case .read:
-            return try await read(arguments)
-        case .screenshot:
-            return try await screenshot(arguments)
-        case .steps, .wait:
-            // The dispatcher runs each step as an action of its own, and waits between two looks.
-            throw BrowserBridgeError.unsupportedAction("computer(\(name))")
+            return try items.isEmpty ? Self.json(outcome) : Self.json(TextReport(items: items))
+        case .read: return try await read(arguments)
+        case .screenshot: return try await screenshot(arguments)
+        case .steps, .wait: throw BrowserBridgeError.unsupportedAction("computer(\(name))")
         }
     }
 
-    /// The hand for `app`, with the refs it gave out before.
     private func hand(for app: NSRunningApplication) -> ComputerHand<OhmMacComputerScreen> {
         let pid = app.processIdentifier
         let hand =
@@ -233,7 +180,6 @@ actor OhmMacComputer {
         return "c\(lastRef)"
     }
 
-    /// Lets go of each app a while after its last action, and ends the extra work it was asked for.
     private func tidyLater() {
         tidying?.cancel()
         tidying = Task { [weak self] in
@@ -252,14 +198,9 @@ actor OhmMacComputer {
 
     // MARK: - Actions - Target
 
-    /// The app the arguments name, as it is now, and what `action` would press
-    /// there. Throws for an app agents never use.
     func target(of action: BrowserComputerAction, arguments: [String: JSONValue]) throws -> ComputerTarget {
         if action == .open { return try installed(arguments).target }
-        // Any action opens an app that isn't.
-        if running(arguments).isEmpty, let target = try? installed(arguments).target {
-            return target
-        }
+        if running(arguments).isEmpty, let target = try? installed(arguments).target { return target }
         let app = try resolve(arguments)
         let target = Self.target(bundleID: app.bundleIdentifier, names: Self.names(of: app))
         guard action != .windows else { return target }
@@ -271,38 +212,35 @@ actor OhmMacComputer {
             app: target.app, protection: target.protection, missing: missing, presses: presses, pays: pays)
     }
 
-    private static func target(bundleID: String?, names: [String]) -> ComputerTarget {
+    private static func protection(bundleID: String?, names: [String]) -> BrowserComputerAppProtection {
         let protections = names.map { BrowserComputerAppProtection(bundleID: bundleID, appName: $0) }
-        return ComputerTarget(
-            app: ComputerApp(name: names.first ?? "", bundleID: bundleID ?? names.first ?? ""),
-            protection: protections.contains(.refused)
-                ? .refused : protections.contains(.alwaysAsk) ? .alwaysAsk : .standard)
+        return protections.contains(.refused) ? .refused : protections.contains(.alwaysAsk) ? .alwaysAsk : .standard
     }
 
-    /// The names of the controls `action` presses, and whether that pays.
+    private static func target(bundleID: String?, names: [String]) -> ComputerTarget {
+        ComputerTarget(
+            app: ComputerApp(name: names.first ?? "", bundleID: bundleID ?? names.first ?? ""),
+            protection: protection(bundleID: bundleID, names: names))
+    }
+
     private func weigh(
         _ action: BrowserComputerAction, _ arguments: Arguments, in app: NSRunningApplication
     ) -> (names: [String], pays: Bool) {
         let hand = hand(for: app)
         switch action {
-        case .click:
+        case .click, .set, .drag:
             if let ref = arguments["ref"]?.stringValue {
-                // One that is gone fails as the click it is.
                 return (try? hand.element(ref)).map { hand.weigh(clicking: $0) } ?? ([], false)
             }
-            guard let point = Self.point(arguments) else { return ([], false) }
+            guard let point = Self.point(arguments) else {
+                return action == .click ? ([], false) : hand.weigh(clicking: nil)
+            }
             return hand.weigh(clicking: hand.screen.element(at: point))
         case .key:
-            let key = arguments["key"]?.stringValue?.lowercased() ?? ""
-            return ["return", "enter", "space", " "].contains(key) ? hand.weighKey() : ([], false)
+            return ["return", "enter", "space", " "].contains(arguments["key"]?.stringValue?.lowercased() ?? "")
+                ? hand.weighKey() : ([], false)
         case .type:
-            let presses = arguments["text"]?.stringValue?.contains(where: \.isNewline) == true
-            return presses ? hand.weighKey() : ([], false)
-        case .set, .drag:
-            guard let ref = arguments["ref"]?.stringValue else {
-                return hand.weigh(clicking: Self.point(arguments).flatMap(hand.screen.element))
-            }
-            return (try? hand.element(ref)).map { hand.weigh(clicking: $0) } ?? ([], false)
+            return arguments["text"]?.stringValue?.contains(where: \.isNewline) == true ? hand.weighKey() : ([], false)
         case .menu:
             return hand.weigh(choosing: Self.path(arguments))
         case .apps, .windows, .tree, .open, .scroll, .select, .read, .wait, .screenshot, .steps:
@@ -312,7 +250,6 @@ actor OhmMacComputer {
 
     // MARK: - Actions - Apps
 
-    /// Whether the person sees `app`: in the Dock, or as an icon in the menu bar.
     private static func isForPeople(_ app: NSRunningApplication) -> Bool {
         app.activationPolicy == .regular
             || app.activationPolicy == .accessory
@@ -321,25 +258,23 @@ actor OhmMacComputer {
                         && app.bundleURL?.path.contains(".app/") == false)
     }
 
-    /// The running apps with every name the arguments give.
-    private func running(_ arguments: Arguments) -> [NSRunningApplication] {
-        let bundleID = arguments["bundleId"]?.stringValue
-        let name = arguments["app"]?.stringValue
-        return NSWorkspace.shared.runningApplications.filter { app in
+    private static func running(bundleID: String?, name: String?) -> [NSRunningApplication] {
+        NSWorkspace.shared.runningApplications.filter { app in
             app.activationPolicy != .prohibited && !app.isTerminated
                 && bundleID.map { app.bundleIdentifier?.caseInsensitiveCompare($0) == .orderedSame } ?? true
-                && name.map { Self.matches($0, bundleID: app.bundleIdentifier, names: Self.names(of: app)) } ?? true
+                && name.map { matches($0, bundleID: app.bundleIdentifier, names: names(of: app)) } ?? true
         }
     }
 
-    /// The running app the arguments name, by every name they give.
+    private func running(_ arguments: Arguments) -> [NSRunningApplication] {
+        Self.running(bundleID: arguments["bundleId"]?.stringValue, name: arguments["app"]?.stringValue)
+    }
+
     private func resolve(_ arguments: Arguments, changes: Bool = false) throws -> NSRunningApplication {
         let named = running(arguments)
         let pid = arguments["pid"]?.intValue
         let shown = arguments["app"]?.stringValue ?? arguments["bundleId"]?.stringValue ?? "The app"
-        guard !named.isEmpty else {
-            throw BrowserBridgeError.scriptError("No app named \(shown) is installed.")
-        }
+        guard !named.isEmpty else { throw BrowserBridgeError.scriptError("No app named \(shown) is installed.") }
         let found = named.filter { app in pid.map { Int(app.processIdentifier) == $0 } ?? true }
         guard let app = found.first(where: { $0.activationPolicy == .regular }) ?? found.first else {
             throw BrowserBridgeError.scriptError("pid \(pid ?? 0) does not belong to \(shown).")
@@ -350,19 +285,17 @@ actor OhmMacComputer {
         return app
     }
 
-    /// Throws unless agents may use the app these names resolved to.
     private static func allow(
         bundleID: String?, names: [String], pid: pid_t? = nil, arguments: Arguments, changes: Bool
     ) throws {
-        let protections = names.map { BrowserComputerAppProtection(bundleID: bundleID, appName: $0) }
-        guard !protections.contains(.refused), pid != getpid() else {
+        let protection = protection(bundleID: bundleID, names: names)
+        guard protection != .refused, pid != getpid() else {
             throw BrowserBridgeError.unsupportedAction(
                 "Computer use never reaches Ohm itself, password managers or system security prompts.")
         }
-        // The dispatcher asked by the name the agent gave. One that hid what the app is skipped that question.
         let asked = BrowserComputerAppProtection(
             bundleID: arguments["bundleId"]?.stringValue, appName: arguments["app"]?.stringValue)
-        guard !changes || !protections.contains(.alwaysAsk) || asked == .alwaysAsk else {
+        guard !changes || protection != .alwaysAsk || asked == .alwaysAsk else {
             throw BrowserBridgeError.unsupportedAction(
                 "That app always needs the user to approve. Name it by bundleId \(bundleID ?? "").")
         }
@@ -373,14 +306,11 @@ actor OhmMacComputer {
             + (app.localizedName == nil && app.bundleURL == nil ? [""] : [])
     }
 
-    /// Whether `given`, a name, path or bundle ID, is the app with `names`.
     private static func matches(_ given: String, bundleID: String?, names: [String]) -> Bool {
         let given = given.lowercased()
-        if given == bundleID?.lowercased() { return true }
-        return names.contains { $0.lowercased() == fileName(given) }
+        return given == bundleID?.lowercased() || names.contains { $0.lowercased() == fileName(given) }
     }
 
-    /// `name` without its folders and `.app`.
     private static func fileName(_ name: String) -> String {
         let last = name.split(separator: "/").last.map(String.init) ?? name
         return last.lowercased().hasSuffix(".app") ? String(last.dropLast(4)) : last
@@ -388,24 +318,23 @@ actor OhmMacComputer {
 
     private func open(_ arguments: Arguments) async throws -> String {
         let (url, target) = try installed(arguments)
-        let configuration = NSWorkspace.OpenConfiguration()
-        configuration.activates = arguments["front"]?.boolValue ?? false
+        let config = NSWorkspace.OpenConfiguration()
+        config.activates = arguments["front"]?.boolValue ?? false
         do {
-            return try Self.json(
-                App(await NSWorkspace.shared.openApplication(at: url, configuration: configuration)))
+            return try Self.json(App(await NSWorkspace.shared.openApplication(at: url, configuration: config)))
         } catch {
             throw BrowserBridgeError.scriptError("\(target.app.name) did not open: \(error.localizedDescription)")
         }
     }
 
-    /// Opens the app for an action on one that isn't open, and waits a moment for its window.
     private func openIfNeeded(for action: BrowserComputerAction, _ arguments: Arguments) async throws {
         guard ![.apps, .open].contains(action), arguments["app"] != nil || arguments["bundleId"] != nil,
             running(arguments).isEmpty, (try? installed(arguments)) != nil
         else { return }
         _ = try await open(arguments)
         for _ in 0..<50 {
-            if let app = running(arguments).first, (try? hand(for: app).read(refsExpireInSeconds: 0))?.hasWindow == true
+            if let app = running(arguments).first,
+                (try? hand(for: app).read(refsExpireInSeconds: 0))?.hasWindow == true
             {
                 return
             }
@@ -413,7 +342,6 @@ actor OhmMacComputer {
         }
     }
 
-    /// The installed app the arguments name, running or not.
     private func installed(_ arguments: Arguments) throws -> (url: URL, target: ComputerTarget) {
         let name = arguments["app"]?.stringValue
         let bundleID = arguments["bundleId"]?.stringValue
@@ -435,15 +363,12 @@ actor OhmMacComputer {
         let workspace = NSWorkspace.shared
         if let bundleID { return workspace.urlForApplication(withBundleIdentifier: bundleID) }
         guard let name else { return nil }
-        let running = workspace.runningApplications.first {
-            $0.activationPolicy == .regular && matches(name, bundleID: $0.bundleIdentifier, names: names(of: $0))
-        }
-        if let url = running?.bundleURL ?? workspace.urlForApplication(withBundleIdentifier: name) { return url }
-        let folders = [
+        let live = running(bundleID: nil, name: name).first { $0.activationPolicy == .regular }
+        if let url = live?.bundleURL ?? workspace.urlForApplication(withBundleIdentifier: name) { return url }
+        return [
             "/Applications", "/Applications/Utilities", "/System/Applications", "/System/Applications/Utilities",
             NSHomeDirectory() + "/Applications",
-        ]
-        return folders.map { URL(filePath: $0).appending(path: fileName(name) + ".app") }
+        ].map { URL(filePath: $0).appending(path: fileName(name) + ".app") }
             .first { FileManager.default.fileExists(atPath: $0.path) }
     }
 
@@ -452,29 +377,27 @@ actor OhmMacComputer {
     private func listWindows(_ arguments: Arguments) throws -> String {
         let target = arguments["app"] == nil && arguments["bundleId"] == nil ? nil : try resolve(arguments)
         let pid = target.map { Int($0.processIdentifier) } ?? arguments["pid"]?.intValue
-        var apps: [pid_t: NSRunningApplication] = [:]
-        for app in NSWorkspace.shared.runningApplications { apps[app.processIdentifier] = app }
-        // One app shows all its windows, and all apps what is in sight.
+        let apps = Dictionary(
+            uniqueKeysWithValues: NSWorkspace.shared.runningApplications.map { ($0.processIdentifier, $0) })
         let windows = pid.map { OhmMacComputerWindow.windows(of: pid_t($0)) } ?? OhmMacComputerWindow.onScreen()
-        let reports = windows.compactMap { window -> WindowReport? in
-            guard window.layer == 0, let app = apps[window.pid],
-                // What a password manager or a private Ohm window is titled stays with the person.
-                (try? Self.allow(
-                    bundleID: app.bundleIdentifier, names: Self.names(of: app), pid: window.pid, arguments: arguments,
-                    changes: false)) != nil
-            else { return nil }
-            return WindowReport(
-                windowId: window.id, app: app.localizedName ?? "", bundleId: app.bundleIdentifier, pid: window.pid,
-                title: window.title, bounds: ComputerBounds(window.bounds), isHidden: window.isOnScreen ? nil : true)
-        }
-        return try Self.json(reports)
+        return try Self.json(
+            windows.compactMap { window -> WindowReport? in
+                guard window.layer == 0, let app = apps[window.pid],
+                    (try? Self.allow(
+                        bundleID: app.bundleIdentifier, names: Self.names(of: app), pid: window.pid,
+                        arguments: arguments, changes: false)) != nil
+                else { return nil }
+                return WindowReport(
+                    windowId: window.id, app: app.localizedName ?? "", bundleId: app.bundleIdentifier,
+                    pid: window.pid, title: window.title, bounds: ComputerBounds(window.bounds),
+                    isHidden: window.isOnScreen ? nil : true)
+            })
     }
 
-    /// The window `windowId` names, or nil when the arguments give none.
     private func window(_ arguments: Arguments, of app: NSRunningApplication) throws -> OhmMacComputerWindow? {
         guard let id = arguments["windowId"]?.intValue else { return nil }
-        let found = OhmMacComputerWindow.windows(of: app.processIdentifier).first { Int($0.id) == id }
-        guard let found else {
+        guard let found = OhmMacComputerWindow.windows(of: app.processIdentifier).first(where: { Int($0.id) == id })
+        else {
             throw BrowserBridgeError.scriptError(
                 "windowId \(id) is not a window \(app.localizedName ?? "the app") shows now. Use computer windows.")
         }
@@ -483,43 +406,46 @@ actor OhmMacComputer {
 
     // MARK: - Actions - Controls
 
-    private func readTree(_ arguments: Arguments) throws -> String {
+    private func accessibleHand(_ arguments: Arguments, changes: Bool = false) throws
+        -> ComputerHand<OhmMacComputerScreen>
+    {
         try Self.requireAccessibility()
-        let app = try resolve(arguments)
-        let hand = hand(for: app)
-        // What the last action opened is what the person sees next.
-        let working = hand.screen.workingWindow
-        DispatchQueue.main.async { OhmUsedApps.shared.attend(to: working) }
-        return try Self.json(
-            hand.read(
-                window: try window(arguments, of: app).map { try element(of: $0, in: hand) },
-                maxDepth: arguments["depth"]?.intValue ?? 40, maxNodes: arguments["maxNodes"]?.intValue ?? 800,
-                refsExpireInSeconds: Int(Self.refLifetime.components.seconds)))
+        return hand(for: try resolve(arguments, changes: changes))
     }
 
-    /// The hand for an action that changes the app the arguments name.
     private func acting(_ arguments: Arguments) throws -> ComputerHand<OhmMacComputerScreen> {
-        try Self.requireAccessibility()
-        let hand = hand(for: try resolve(arguments, changes: true))
+        let hand = try accessibleHand(arguments, changes: true)
         if arguments["front"]?.boolValue == true { hand.worksOnlyInFront() }
         return hand
     }
 
+    private func readTree(_ arguments: Arguments) throws -> String {
+        let hand = try accessibleHand(arguments)
+        let working = hand.screen.workingWindow
+        DispatchQueue.main.async { OhmUsedApps.shared.attend(to: working) }
+        return try Self.json(
+            hand.read(
+                window: try window(arguments, of: hand.screen.app).map { try element(of: $0, in: hand) },
+                maxDepth: arguments["depth"]?.intValue ?? 40, maxNodes: arguments["maxNodes"]?.intValue ?? 800,
+                refsExpireInSeconds: Int(Self.refLifetime.components.seconds)))
+    }
+
     private func click(_ arguments: Arguments) throws -> String {
         let hand = try acting(arguments)
+        let ref = arguments["ref"]?.stringValue
         let click = ComputerClick(
             isRight: arguments["button"]?.stringValue == "right", count: arguments["count"]?.intValue ?? 1,
             flags: Self.flags(arguments).rawValue)
-        if let ref = arguments["ref"]?.stringValue { return try Self.json(hand.click(hand.element(ref), click)) }
-        return try Self.json(hand.click(at: place(arguments, "ref", "x", "y", in: hand), click))
+        return try Self.json(
+            ref.map { try hand.click(hand.element($0), click) }
+                ?? hand.click(at: place(arguments, "ref", "x", "y", in: hand), click))
     }
 
     private func scroll(_ arguments: Arguments) throws -> String {
         let hand = try acting(arguments)
         return try Self.json(
             hand.scroll(
-                arguments["ref"]?.stringValue.map(hand.element)
-                    ?? Self.point(arguments).flatMap(hand.screen.element),
+                arguments["ref"]?.stringValue.map(hand.element) ?? Self.point(arguments).flatMap(hand.screen.element),
                 arguments["direction"]?.stringValue.flatMap(ComputerDirection.init),
                 pages: arguments["pages"]?.intValue ?? 1))
     }
@@ -542,7 +468,6 @@ actor OhmMacComputer {
         arguments["path"]?.arrayValue?.compactMap(\.stringValue) ?? []
     }
 
-    /// The place on screen `ref`, or `x` and `y`, name, which must be inside a window of the app.
     private func place(
         _ arguments: Arguments, _ ref: String, _ x: String, _ y: String, in hand: ComputerHand<OhmMacComputerScreen>
     ) throws -> CGPoint {
@@ -562,16 +487,12 @@ actor OhmMacComputer {
         return point
     }
 
-    /// All the text of a control, or what is selected. An app that doesn't tell copies it, and the person's clipboard
-    /// comes back as it was.
     private func read(_ arguments: Arguments) async throws -> String {
-        try Self.requireAccessibility()
-        let hand = hand(for: try resolve(arguments))
+        let hand = try accessibleHand(arguments)
         let element = try arguments["ref"]?.stringValue.map(hand.element)
         var text = try hand.text(of: element)
         if element == nil, text?.isEmpty != false {
             let clipboard = await HeldClipboard()
-            // A Copy that is off says that nothing is selected, and a read never brings the app forward.
             if hand.screen.pressMenuItem(for: .copy) { text = await clipboard.takeCopied() }
         }
         guard let text, !text.isEmpty else {
@@ -583,19 +504,15 @@ actor OhmMacComputer {
 
     private func type(_ arguments: Arguments) throws -> String {
         let (hand, element) = try keyboard(arguments)
-        return try Self.json(
-            hand.type(
-                arguments["text"]?.stringValue ?? "", into: element, replaces: arguments["replace"]?.boolValue ?? false)
-        )
+        let replaces = arguments["replace"]?.boolValue ?? false
+        return try Self.json(hand.type(arguments["text"]?.stringValue ?? "", into: element, replaces: replaces))
     }
 
     private func press(_ stroke: ComputerStroke, _ arguments: Arguments) throws -> String {
         let (hand, element) = try keyboard(arguments)
-        return try Self.json(
-            hand.press(stroke, on: element))
+        return try Self.json(hand.press(stroke, on: element))
     }
 
-    /// The hand and the control, or window, the keyboard is for.
     private func keyboard(
         _ arguments: Arguments
     ) throws -> (ComputerHand<OhmMacComputerScreen>, OhmMacComputerScreen.Element?) {
@@ -624,8 +541,7 @@ actor OhmMacComputer {
         }
     }
 
-    /// The key the arguments name on the person's keyboard layout, which
-    /// macOS answers only on the main thread.
+    /// Resolves a key on the active keyboard layout (required on the main thread by macOS).
     @MainActor
     private static func stroke(_ arguments: [String: JSONValue]) throws -> ComputerStroke {
         let name = arguments["key"]?.stringValue ?? ""
@@ -669,8 +585,8 @@ actor OhmMacComputer {
     private func screenshot(_ arguments: Arguments) async throws -> String {
         guard CGPreflightScreenCaptureAccess() else {
             throw BrowserBridgeError.scriptError(
-                "Ohm needs Screen Recording access for screenshots. Ask the user to allow Ohm in System Settings, Privacy & Security, Screen & System Audio Recording, then reopen Ohm."
-            )
+                "Ohm needs Screen Recording access for screenshots. Ask the user to allow Ohm in "
+                    + "System Settings, Privacy & Security, Screen & System Audio Recording, then reopen Ohm.")
         }
         let app = try resolve(arguments)
         guard let window = try window(arguments, of: app) ?? OhmMacComputerScreen(app).workingWindow else {
@@ -705,8 +621,8 @@ actor OhmMacComputer {
     private static func requireAccessibility() throws {
         guard AXIsProcessTrusted() else {
             throw BrowserBridgeError.scriptError(
-                "Ohm needs Accessibility access to use other apps. Ask the user to allow Ohm in System Settings, Privacy & Security, Accessibility."
-            )
+                "Ohm needs Accessibility access to use other apps. Ask the user to allow Ohm in "
+                    + "System Settings, Privacy & Security, Accessibility.")
         }
     }
 
