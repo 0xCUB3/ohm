@@ -16,6 +16,26 @@ public enum LinkedFileReader {
     private static let thumbnailCacheCountLimit = 48
     private static let thumbnailJPEGQuality = 0.74
     private static let thumbnailHEICQuality = 0.74
+    /// Maximum size of a UTF-8 text or source code file streamed to a linked device.
+    private static let maxTextFileSize = 2 * 1024 * 1024
+    /// Bytes sniffed from the start of a text/source file to reject binary payloads containing NUL bytes.
+    private static let textSniffSize = 4096
+    /// Sensitive file extensions that must never stream to another device.
+    private static let sensitiveExtensions: Set<String> = [
+        "pem", "key", "p12", "pfx", "jks", "keystore", "kdbx", "mobileprovision", "cer", "der",
+    ]
+    /// Sensitive exact basenames that must never stream to another device.
+    private static let sensitiveBasenames: Set<String> = [
+        "id_rsa", "id_ed25519", "id_ecdsa", "id_dsa", ".netrc", ".npmrc", ".pypirc", ".dockercfg", "credentials",
+        "credentials.json", "secrets.json", "secrets.yml", "secrets.yaml", ".git-credentials", "master.key", "token",
+        "auth.json",
+    ]
+    /// Path directory components whose contents must never stream to another device.
+    private static let sensitiveDirectoryNames: Set<String> = [".ssh", ".aws", ".gnupg"]
+    /// Text and source types a linked device may preview within `maxTextFileSize` when no NUL bytes are present.
+    private static let sendableTextTypes: [UTType] = [
+        .text, .sourceCode, .json, .yaml, .xml, .propertyList, .script, .shellScript,
+    ]
     /// Document types a linked device may preview besides pictures, video and audio.
     private static let previewableDocumentTypes: [UTType] =
         [
@@ -49,16 +69,26 @@ public enum LinkedFileReader {
         for request: ChatFileRequest, shown: [String]?, workspacePath: String? = nil
     ) -> ChatFilePiece? {
         let path = resolved(request.path, in: workspacePath)
-        let isShown =
-            path != nil
-            && shown?.contains { $0 == request.path || resolved($0, in: workspacePath) == path } == true
-        // Nothing is opened before it is known to be one of them.
-        let file = isShown ? path.flatMap(open) : nil
+        let matchedShown =
+            path == nil
+            ? []
+            : shown?.filter { $0 == request.path || resolved($0, in: workspacePath) == path } ?? []
+        let isShown = !matchedShown.isEmpty
+        let isSensitive =
+            isSensitiveSecretFile(request.path) || path.map(isSensitiveSecretFile) == true
+            || matchedShown.contains(where: isSensitiveSecretFile)
+        // Nothing is opened before it is known to be one of them and not a sensitive file.
+        let file = isShown && !isSensitive ? path.flatMap(open) : nil
         defer { try? file?.handle.close() }
+        let isAllowedFile =
+            file.map { opened in
+                isClaimAllowed(request.path, file: opened)
+                    && matchedShown.contains { isClaimAllowed($0, file: opened) }
+            } == true
         var gate = LinkedFileGate()
         guard
             gate.propose(
-                isChatReadable: shown != nil, isShown: isShown, isMedia: file?.isSendable == true,
+                isChatReadable: shown != nil, isShown: isShown, isMedia: isAllowedFile,
                 isSameVersion: file != nil && request.modified == file?.modified, offset: request.offset),
             let path, let file
         else { return nil }
@@ -81,6 +111,27 @@ public enum LinkedFileReader {
         let modified: Int
         let isSendable: Bool
         let isPicture: Bool
+        let isPDF: Bool
+        let isAudiovisual: Bool
+    }
+
+    /// Rejects symlink extension spoofing (for example a `.pdf` link targeting plain text).
+    private static func isClaimAllowed(_ claimedPath: String, file: File) -> Bool {
+        guard file.isSendable else { return false }
+        let filename = ChatFileLink(target: claimedPath)?.filename ?? (claimedPath as NSString).lastPathComponent
+        let ext = (filename as NSString).pathExtension.lowercased()
+        if ext == "pdf" {
+            return file.isPDF
+        }
+        if let type = UTType(filenameExtension: ext) {
+            if type.conforms(to: .image) {
+                return file.isPicture
+            }
+            if type.conforms(to: .audiovisualContent), ext != "ts" {
+                return file.isAudiovisual
+            }
+        }
+        return true
     }
 
     /// `path` resolved against `workspacePath` with every symlink followed, or nil when nothing is there.
@@ -93,13 +144,39 @@ public enum LinkedFileReader {
         return String(cString: real)
     }
 
+    /// Returns true when `path` names a secret, credential, private key, or keychain location that must never stream.
+    private static func isSensitiveSecretFile(_ path: String) -> Bool {
+        let normalized = path.lowercased()
+        let components = normalized.split(separator: "/")
+        if components.contains(where: { sensitiveDirectoryNames.contains(String($0)) }) {
+            return true
+        }
+        if components.count >= 2 {
+            for index in 0..<(components.count - 1)
+            where components[index] == "library" && components[index + 1] == "keychains" {
+                return true
+            }
+        }
+        let basename = (normalized as NSString).lastPathComponent
+        if basename == ".env" || basename.hasPrefix(".env") {
+            return true
+        }
+        if sensitiveBasenames.contains(basename) {
+            return true
+        }
+        let ext = (basename as NSString).pathExtension
+        return !ext.isEmpty && sensitiveExtensions.contains(ext)
+    }
+
     /// Opens the file at `path`, which is resolved: a symlink put in its way since then is refused.
     private static func open(_ path: String) -> File? {
+        guard !isSensitiveSecretFile(path) else { return nil }
         let descriptor = Darwin.open(path, O_RDONLY | O_NOFOLLOW_ANY | O_NONBLOCK | O_CLOEXEC)
         guard descriptor >= 0 else { return nil }
         let handle = FileHandle(fileDescriptor: descriptor, closeOnDealloc: true)
         var about = stat()
         guard fstat(descriptor, &about) == 0, about.st_mode & S_IFMT == S_IFREG else { return nil }
+        let fileSize = Int(about.st_size)
         let type = UTType(filenameExtension: (path as NSString).pathExtension)
         // A picture may have no name that says so.
         let isPicture =
@@ -109,11 +186,27 @@ public enum LinkedFileReader {
         let isPDF = type?.conforms(to: .pdf) == true && hasPDFHeader(descriptor: descriptor)
         let isDocument =
             isPDF || type.map { fileType in previewableDocumentTypes.contains { fileType.conforms(to: $0) } } == true
+        let isKnownTextType = type.map { fileType in sendableTextTypes.contains { fileType.conforms(to: $0) } } == true
+        let isKnownCodeExtension = ChatFileLink(target: path)?.isCodeOrText == true
+        let isText =
+            fileSize >= 0 && fileSize <= maxTextFileSize && (isKnownTextType || isKnownCodeExtension)
+            && !hasNullBytes(descriptor: descriptor)
+        let isAudiovisual = type?.conforms(to: .audiovisualContent) == true
         return File(
-            handle: handle, size: Int(about.st_size),
+            handle: handle, size: fileSize,
             modified: about.st_mtimespec.tv_sec * 1_000_000_000 + about.st_mtimespec.tv_nsec,
-            isSendable: isPicture || type?.conforms(to: .audiovisualContent) == true || isDocument,
-            isPicture: isPicture)
+            isSendable: isPicture || isAudiovisual || isDocument || isText,
+            isPicture: isPicture, isPDF: isPDF, isAudiovisual: isAudiovisual)
+    }
+
+    /// Checks whether the first `textSniffSize` bytes contain any NUL byte without moving the descriptor offset.
+    private static func hasNullBytes(descriptor: Int32) -> Bool {
+        var buffer = [UInt8](repeating: 0, count: textSniffSize)
+        let count = buffer.withUnsafeMutableBytes { pointer in
+            pread(descriptor, pointer.baseAddress, pointer.count, 0)
+        }
+        guard count >= 0 else { return true }
+        return buffer.prefix(count).contains(0)
     }
 
     /// Checks for `%PDF-` within the first 1024 bytes without moving the descriptor's read offset.

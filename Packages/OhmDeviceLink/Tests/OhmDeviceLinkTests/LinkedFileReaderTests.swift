@@ -238,6 +238,118 @@ struct LinkedFileReaderTests {
         #expect(secondProps[kCGImagePropertyPixelHeight] as? Int == 240)
     }
 
+    @Test("ChatFileLink parses #L, #line=, and :line suffixes into clamped lineRange while keeping path clean")
+    func parsesLineRanges() throws {
+        let singleFrag = try #require(ChatFileLink(target: "Sources/OrbitAskTabView.swift#L489"))
+        #expect(singleFrag.path == "Sources/OrbitAskTabView.swift")
+        #expect(singleFrag.lineRange == 489...489)
+        #expect(singleFrag.isCodeOrText)
+        #expect(!singleFrag.isPDF)
+
+        let lowerFrag = try #require(ChatFileLink(target: "Sources/OrbitAskTabView.swift#l42"))
+        #expect(lowerFrag.lineRange == 42...42)
+
+        let rangeFrag = try #require(ChatFileLink(target: "Sources/OrbitAskTabView.swift#L42-L58"))
+        #expect(rangeFrag.path == "Sources/OrbitAskTabView.swift")
+        #expect(rangeFrag.lineRange == 42...58)
+
+        let shortRangeFrag = try #require(ChatFileLink(target: "Sources/OrbitAskTabView.swift#L42-58"))
+        #expect(shortRangeFrag.lineRange == 42...58)
+
+        let namedLineFrag = try #require(ChatFileLink(target: "Sources/OrbitAskTabView.swift#line=15"))
+        #expect(namedLineFrag.lineRange == 15...15)
+
+        let fileURLFrag = try #require(ChatFileLink(target: "file:///tmp/check.mjs#L12-L20"))
+        #expect(fileURLFrag.path == "/tmp/check.mjs")
+        #expect(fileURLFrag.lineRange == 12...20)
+        #expect(fileURLFrag.isCodeOrText)
+
+        let singleSuffix = try #require(ChatFileLink(target: "scripts/check.mjs:42"))
+        #expect(singleSuffix.path == "scripts/check.mjs")
+        #expect(singleSuffix.lineRange == 42...42)
+        #expect(singleSuffix.isCodeOrText)
+
+        let rangeSuffix = try #require(ChatFileLink(target: "scripts/check.mjs:42-58"))
+        #expect(rangeSuffix.path == "scripts/check.mjs")
+        #expect(rangeSuffix.lineRange == 42...58)
+
+        let columnSuffix = try #require(ChatFileLink(target: "scripts/check.mjs:42:10"))
+        #expect(columnSuffix.path == "scripts/check.mjs")
+        #expect(columnSuffix.lineRange == 42...42)
+
+        let invertedFrag = try #require(ChatFileLink(target: "app.swift#L50-L30"))
+        #expect(invertedFrag.lineRange == 50...50)
+
+        let zeroFrag = try #require(ChatFileLink(target: "app.swift#L0"))
+        #expect(zeroFrag.lineRange == 1...1)
+
+        let zeroRange = try #require(ChatFileLink(target: "app.swift:0-5"))
+        #expect(zeroRange.lineRange == 1...5)
+
+        let makefile = try #require(ChatFileLink(target: "build/Makefile"))
+        #expect(makefile.isCodeOrText)
+        let pdf = try #require(ChatFileLink(target: "docs/book.pdf"))
+        #expect(!pdf.isCodeOrText)
+    }
+
+    @Test("LinkedFileReader streams linked code/text files and refuses unlinked, secret, binary, and oversized files")
+    func streamsSafeCodeFilesAndBlocksSecretsAndBinary() throws {
+        let workspace = FileManager.default.temporaryDirectory
+            .appending(path: "ohm-linked-code-\(UUID().uuidString)", directoryHint: .isDirectory)
+        let sshDir = workspace.appending(path: ".ssh", directoryHint: .isDirectory)
+        try FileManager.default.createDirectory(at: sshDir, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: workspace) }
+
+        let root = workspace.path(percentEncoded: false)
+
+        let files: [(String, Data)] = [
+            ("App.swift", Data("import Foundation\nlet x = 1\n".utf8)),
+            ("check.mjs", Data("export function check() { return true; }\n".utf8)),
+            ("README.md", Data("# Hello\nWorld\n".utf8)),
+            ("config.json", Data("{\"ok\": true}\n".utf8)),
+            ("unlinked.swift", Data("let hidden = true\n".utf8)),
+            (".env", Data("SECRET=123\n".utf8)),
+            (".env.local", Data("TOKEN=abc\n".utf8)),
+            ("server.pem", Data("-----BEGIN PRIVATE KEY-----\n".utf8)),
+            ("id_rsa", Data("private key material\n".utf8)),
+            (".ssh/config", Data("Host example\n".utf8)),
+            ("disguised.txt", Data("hello\0world".utf8)),
+            ("huge.txt", Data(repeating: 0x61, count: 2 * 1024 * 1024 + 1)),
+        ]
+        for (name, data) in files {
+            try data.write(to: workspace.appending(path: name))
+        }
+
+        // Everything except unlinked.swift is explicitly listed in shown to verify fail-closed checks.
+        let shown = files.map(\.0).filter { $0 != "unlinked.swift" }
+
+        for allowed in ["App.swift", "check.mjs", "README.md", "config.json"] {
+            let req = ChatFileRequest(sessionID: UUID(), path: "\(allowed)#L1-L2")
+            let piece = try #require(
+                LinkedFileReader.piece(for: req, shown: shown, workspacePath: root),
+                "Expected \(allowed) to stream")
+            #expect(piece.offset == 0)
+            #expect(piece.data.count == piece.size)
+        }
+
+        let refused = [
+            "unlinked.swift",
+            ".env",
+            ".env.local",
+            "server.pem",
+            "id_rsa",
+            ".ssh/config",
+            "disguised.txt",
+            "huge.txt",
+        ]
+        for blocked in refused {
+            let req = ChatFileRequest(sessionID: UUID(), path: blocked)
+            #expect(
+                LinkedFileReader.piece(for: req, shown: shown, workspacePath: root) == nil,
+                "Expected \(blocked) to be refused")
+        }
+    }
+
     // MARK: - Helpers
 
     private static func makeImage(width: Int, height: Int, transparentCorner: Bool, seed: UInt64) throws -> CGImage {

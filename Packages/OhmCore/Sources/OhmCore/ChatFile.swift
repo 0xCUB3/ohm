@@ -1,4 +1,7 @@
 import Foundation
+#if canImport(UniformTypeIdentifiers)
+    import UniformTypeIdentifiers
+#endif
 
 /// Asks a Mac for the next piece of a picture, video or sound that a reply of one of its chats shows.
 public struct ChatFileRequest: Codable, Sendable, Equatable {
@@ -33,17 +36,57 @@ public struct ChatFilePiece: Codable, Sendable, Equatable {
     }
 }
 
-/// A local file referenced in a reply: its path (absolute, `~/`, `file://`, or relative to a chat's folder)
-/// without any `#page=N` fragment or `:line` suffix, plus the 1-based PDF page requested by `#page=N`, if any.
+/// A local file referenced in a reply. Stores its path (absolute, `~/`, `file://`, or relative to a chat's folder)
+/// without any `#page=N`, `#L123`, or `:line` suffix, plus optional PDF page and source line range.
 public struct ChatFileLink: Sendable, Equatable, Hashable {
+    // MARK: - Static Variables
+
+    private static let codeOrTextExtensions: Set<String> = [
+        "swift", "js", "mjs", "cjs", "mts", "cts", "ts", "tsx", "jsx", "py", "pyi", "rb", "rs", "go", "cs", "c", "h",
+        "cc", "cpp", "cxx", "hpp", "m", "mm", "java", "kt", "kts", "json", "jsonc", "json5", "jsonl", "ndjson", "yaml",
+        "yml", "toml", "xml", "html", "htm", "xhtml", "svg", "css", "scss", "sass", "less", "md", "markdown", "mdx",
+        "txt", "text", "sh", "zsh", "bash", "fish", "sql", "diff", "patch", "plist", "xcconfig", "xcstrings",
+        "pbxproj", "entitlements", "ini", "conf", "cfg", "properties", "makefile", "dockerfile", "gitignore", "log",
+        "csv", "tsv", "svelte", "vue", "astro", "lua", "php", "pl", "ex", "exs", "zig", "proto", "graphql", "gql",
+        "metal", "glsl", "wgsl", "gradle", "groovy", "dart", "scala", "r", "jl", "rst", "tex", "bib", "cmake", "nix",
+    ]
+    private static let codeOrTextFilenames: Set<String> = [
+        "makefile", "dockerfile", "podfile", "gemfile", "rakefile", "justfile", "brewfile", ".gitignore",
+        ".gitattributes", ".editorconfig", ".zshrc", ".bashrc", ".bash_profile", ".profile",
+    ]
+    #if canImport(UniformTypeIdentifiers)
+        private static let codeOrTextTypes: [UTType] = [
+            .sourceCode, .text, .json, .yaml, .xml, .script, .shellScript,
+        ]
+    #endif
+
     // MARK: - Variables
 
     public let path: String
     public let page: Int?
+    public let lineRange: ClosedRange<Int>?
     public let filename: String
 
     public var isPDF: Bool {
         (filename as NSString).pathExtension.lowercased() == "pdf"
+    }
+
+    public var isCodeOrText: Bool {
+        let loweredName = filename.lowercased()
+        if Self.codeOrTextFilenames.contains(loweredName) {
+            return true
+        }
+        let ext = (loweredName as NSString).pathExtension
+        guard !ext.isEmpty else { return false }
+        if Self.codeOrTextExtensions.contains(ext) {
+            return true
+        }
+        #if canImport(UniformTypeIdentifiers)
+            if let type = UTType(filenameExtension: ext) {
+                return Self.codeOrTextTypes.contains { type.conforms(to: $0) }
+            }
+        #endif
+        return false
     }
 
     // MARK: - Initializers
@@ -56,7 +99,7 @@ public struct ChatFileLink: Sendable, Equatable, Hashable {
     }
 
     /// Parses a raw Markdown link target such as `pdfs/6s095/book.pdf#page=3`, `~/a.pdf`, `/abs/a.pdf`,
-    /// or `file:///abs/a.pdf#page=2`.
+    /// `OrbitAskTabView.swift#L489`, or `file:///abs/a.pdf#page=2`.
     public init?(target: String) {
         let trimmed = target.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !trimmed.isEmpty else { return nil }
@@ -77,11 +120,13 @@ public struct ChatFileLink: Sendable, Equatable, Hashable {
     }
 
     private init?(rawPath: String, fragment: String?) {
-        let clean = Self.stripLineSuffix(rawPath)
+        let split = Self.splitLineSuffix(rawPath)
+        let clean = split.path
         guard !clean.isEmpty, !clean.hasSuffix("/"), clean.contains("/") || !(clean as NSString).pathExtension.isEmpty
         else { return nil }
         self.path = clean
         self.page = Self.pageNumber(from: fragment)
+        self.lineRange = Self.lineRange(from: fragment) ?? split.lineRange
         self.filename = (clean as NSString).lastPathComponent
     }
 
@@ -119,6 +164,38 @@ public struct ChatFileLink: Sendable, Equatable, Hashable {
             }
         }
         return nil
+    }
+
+    private static func lineRange(from fragment: String?) -> ClosedRange<Int>? {
+        guard let fragment, !fragment.isEmpty else { return nil }
+        for part in fragment.split(separator: "&") {
+            if let match = part.wholeMatch(of: /^[lL](\d+)(?:-[lL]?(\d+))?$/) {
+                return clampedLineRange(start: match.1, end: match.2)
+            }
+            let pair = part.split(separator: "=", maxSplits: 1)
+            if pair.count == 2, pair[0].lowercased() == "line",
+                let match = pair[1].wholeMatch(of: /^(\d+)(?:-[lL]?(\d+))?$/)
+            {
+                return clampedLineRange(start: match.1, end: match.2)
+            }
+        }
+        return nil
+    }
+
+    private static func splitLineSuffix(_ path: String) -> (path: String, lineRange: ClosedRange<Int>?) {
+        guard let match = path.firstMatch(of: /:(\d+)(?:(?:-(\d+))|(?::\d+))?$/) else {
+            return (path, nil)
+        }
+        let stripped = String(path[..<match.range.lowerBound])
+        return (stripped, clampedLineRange(start: match.1, end: match.2))
+    }
+
+    private static func clampedLineRange(start: Substring, end: Substring?) -> ClosedRange<Int>? {
+        guard let rawStart = Int(start) else { return nil }
+        let clampedStart = max(1, rawStart)
+        guard let end else { return clampedStart...clampedStart }
+        guard let rawEnd = Int(end) else { return clampedStart...clampedStart }
+        return clampedStart...max(clampedStart, rawEnd)
     }
 
     private static func stripLineSuffix(_ path: String) -> String {
