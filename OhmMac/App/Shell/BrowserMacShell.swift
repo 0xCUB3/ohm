@@ -1,5 +1,6 @@
 import AppKit
 import OhmCore
+import OhmPageProbe
 import UserNotifications
 
 /// Ohm's Mac application shell, which either engine's product runs: the
@@ -26,6 +27,7 @@ final class BrowserMacShell {
 
     private struct PendingOpen {
         let urls: [URL]
+        let handoff: PageReference?
     }
 
     private struct PendingSignIn {
@@ -162,7 +164,7 @@ final class BrowserMacShell {
         pendingCredentialExchangeTokens = []
         if let running, !opens.isEmpty {
             Task { @MainActor in
-                for open in opens { await running.externalOpening.open(open.urls) }
+                for open in opens { await running.externalOpening.open(open.urls, handoff: open.handoff) }
             }
         }
         for signIn in signIns {
@@ -229,16 +231,16 @@ final class BrowserMacShell {
         return running.dockMenu.menu()
     }
 
-    func openExternal(_ urls: [URL]) -> Bool {
+    func openExternal(_ urls: [URL], handoff: PageReference? = nil) -> Bool {
         let accepted = urls.filter {
             $0.isFileURL ? ExternalLocalDocument.accepts($0) : ExternalWebLink.accepts($0)
         }
         guard !accepted.isEmpty else { return true }
         guard let running else {
-            pendingOpens.append(PendingOpen(urls: accepted))
+            pendingOpens.append(PendingOpen(urls: accepted, handoff: handoff))
             return true
         }
-        Task { @MainActor in await running.externalOpening.open(accepted) }
+        Task { @MainActor in await running.externalOpening.open(accepted, handoff: handoff) }
         return true
     }
 
@@ -247,10 +249,13 @@ final class BrowserMacShell {
             handleCredentialExchange(token: token)
             return true
         }
-        guard activity.activityType == NSUserActivityTypeBrowsingWeb, let url = activity.webpageURL else {
+        guard activity.activityType == NSUserActivityTypeBrowsingWeb, let url = activity.webpageURL,
+            ExternalWebLink.accepts(url)
+        else {
             return false
         }
-        return openExternal([url])
+        let reference = PageReference(handoff: url)
+        return openExternal([reference?.page ?? url], handoff: reference)
     }
 
     private func handleCredentialExchange(token: UUID) {

@@ -1,3 +1,4 @@
+import OhmPageProbe
 import SwiftUI
 import UIKit
 
@@ -84,11 +85,20 @@ struct MobileBrowserWindowScene: View {
             .onAppear { model.activateWindow() }
             .onDisappear { model.closeWindowRuntime() }
             .onOpenURL(perform: openExternalURL)
+            .preference(key: BrowserHandoff.Source.self, value: workspaceKind.isPrivate ? nil : model.pages.activePage)
             .modifier(
-                BrowserHandoff(browser: model.browser, access: model.spaceAccess, isActive: scenePhase == .active)
+                BrowserHandoff(
+                    browser: model.browser, access: model.spaceAccess,
+                    isActive: scenePhase == .active && !workspaceKind.isPrivate)
             )
             .onContinueUserActivity(NSUserActivityTypeBrowsingWeb) { activity in
-                if let url = activity.webpageURL { openExternalURL(url) }
+                guard let url = activity.webpageURL, ExternalWebLink.accepts(url) else { return }
+                let reference = PageReference(handoff: url)
+                Task {
+                    guard await model.routeExternalURL(reference?.page ?? url) else { return }
+                    show(.persistent)
+                    if let reference { BrowserHandoff.resume(reference, in: model.pages, access: model.spaceAccess) }
+                }
             }
             .alert(
                 pendingPairInviteURL.flatMap { OhmDeviceLinkBridge.inviteHostName(from: $0) }

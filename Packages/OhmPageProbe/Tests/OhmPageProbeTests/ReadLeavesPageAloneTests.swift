@@ -91,6 +91,16 @@
                 "return await (\(script));", arguments: [:], in: nil, contentWorld: Self.agentWorld)
         }
 
+        /// WebKit treats the offscreen fixture as hidden. Only the probe's isolated world sees it as active.
+        func simulateVisiblePage() async throws {
+            _ = try await agent("Object.defineProperty(document, 'hidden', { value: false }), true")
+        }
+
+        func capturePlace() async throws -> PagePlace? {
+            let script = PagePlace.captureScript(at: URL(string: "https://watched.test/page")!)
+            return try await PagePlace(captured: agent(script))
+        }
+
         func view() async throws -> View {
             let configuration = WKSnapshotConfiguration()
             configuration.afterScreenUpdates = true
@@ -200,6 +210,7 @@
             ),
             ("transcript", PageMediaScript.transcriptScript(language: nil, offset: 0, maxChars: 20_000)),
             ("media length", PageMediaScript.longestDurationScript),
+            ("reading position", PagePlace.captureScript(at: URL(string: "https://watched.test/page")!)),
         ]
 
         // MARK: - Tests
@@ -208,6 +219,7 @@
             "Scroll, focus, selection, media, DOM, events and pixels are untouched by every read", arguments: fixtures)
         func readsChangeNothing(_ fixture: Fixture) async throws {
             let page = try await WatchedPage(html: fixture.html, using: fixture.using)
+            try await page.simulateVisiblePage()
             // A caret drawn or not between two pictures is not the read's doing.
             page.web.evaluateJavaScript(
                 "document.documentElement.style.caretColor = 'transparent'", completionHandler: nil)
@@ -306,6 +318,31 @@
             #expect(try await page.page("return v.textTracks[0].mode") as? String == "disabled")
         }
 
+        @Test("A reading position never includes editable, masked or form text")
+        func capturePlace() async throws {
+            let page = try await WatchedPage(
+                html: "<main><p style='font-size:24px'>\(String(repeating: Self.words, count: 12))</p></main>")
+            try await page.simulateVisiblePage()
+            guard case .passage(let text, nil) = try await page.capturePlace() else {
+                Issue.record("No reading passage")
+                return
+            }
+            #expect(Self.words.contains(text))
+            #expect(PagePlace(captured: String(repeating: "x", count: 401)) == nil)
+            let other = PagePlace.captureScript(at: URL(string: "https://watched.test/elsewhere")!)
+            #expect(try await PagePlace(captured: page.agent(other)) == nil)
+            let words = String(repeating: Self.words, count: 10)
+            for content in [
+                "<div contenteditable><p>\(words)</p></div>", "<div role='textbox'><p>\(words)</p></div>",
+                "<p style='-webkit-text-security:disc'>\(words)</p>", "<form><p>\(words)</p></form>",
+                "<textarea style='width:100%;height:100vh'>\(words)</textarea>",
+                "<input type=password style='width:100%;height:100vh' value='\(words)'>",
+            ] {
+                _ = try await page.page("document.body.innerHTML = `<main>\(content)</main>`; return true")
+                #expect(try await page.capturePlace() == nil)
+            }
+        }
+
         @Test(
             "A moment seeks media long enough for it, one past the end does not, and a passage is found through markup")
         func showsPlaces() async throws {
@@ -313,6 +350,8 @@
             func show(_ place: PagePlace) async throws -> PageShowOutcome {
                 PageShowOutcome(decoding: try await page.agent(PageShowScript.script(for: place)))
             }
+            try await page.simulateVisiblePage()
+            #expect(try await page.capturePlace() == .moment(seconds: 7))
             #expect(try await show(.moment(seconds: 25)) == .shown)
             #expect(try await page.page("return v.currentTime") as? Double == 25)
             #expect(try await show(.moment(seconds: 1501)) == .pastEnd)

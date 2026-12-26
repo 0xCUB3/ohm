@@ -18,3 +18,16 @@ struct OhmMobilePageScripts: OhmPageScriptRunning {
         try await page.webView.callAsyncJavaScript(body, arguments: [:], in: nil, contentWorld: Self.world)
     }
 }
+
+extension MobileBrowserPage {
+    var handoffProbe: OhmPageProbeExecutor {
+        OhmPageProbeExecutor(page: OhmMobilePageScripts(page: self))
+    }
+
+    func observeHandoffMovement(_ moved: @escaping @MainActor () -> Void) -> () -> Void {
+        let observation = webView.scrollView.observe(\.contentOffset) { _, _ in
+            MainActor.assumeIsolated { moved() }
+        }
+        return { observation.invalidate() }
+    }
+}

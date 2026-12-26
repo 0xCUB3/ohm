@@ -1,4 +1,5 @@
 import AppKit
+import OhmPageProbe
 
 @MainActor
 final class BrowserMacExternalOpening {
@@ -15,19 +16,22 @@ final class BrowserMacExternalOpening {
         self.windows = windows
     }
 
-    func open(_ urls: [URL]) async {
+    func open(_ urls: [URL], handoff: PageReference? = nil) async {
         let documents = urls.filter(\.isFileURL)
         if !documents.isEmpty { await openDocuments(documents) }
-        for url in urls where !url.isFileURL { await openLink(url) }
+        for url in urls where !url.isFileURL { await openLink(url, handoff: handoff) }
     }
 
     @discardableResult
-    func openLink(_ url: URL) async -> Bool {
+    func openLink(_ url: URL, handoff: PageReference? = nil) async -> Bool {
         guard let destination = await destination(for: url),
             let request = preparedWindow(destination.window.windowID, opens: destination.window.opensWindow),
             application.openExternalLink(url, in: destination.assignment, window: request.id)
         else { return false }
         present(request)
+        if let handoff, let model = application.windowCoordinator.existingModel(for: request.id) {
+            BrowserHandoff.resume(handoff, in: model.pages, access: application.spaceAccess)
+        }
         return true
     }
 

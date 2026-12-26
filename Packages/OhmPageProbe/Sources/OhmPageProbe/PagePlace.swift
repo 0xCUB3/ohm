@@ -88,6 +88,14 @@ public struct PageReference: Hashable, Sendable {
         self.place = place
     }
 
+    /// Only explicit time and text fragments travel separately from the opened address.
+    /// Ordinary anchors and query parameters stay with the site.
+    public init?(handoff link: URL) {
+        guard let address = Address(link), let place = address.place else { return nil }
+        if case .anchor = place { return nil }
+        self.init(page: address.page, place: place)
+    }
+
     /// The place `link` names, in the page it names or, for a bare `#…`, in `current`. A time written as the query's
     /// `t`, as many players' share links do, names a moment too. Nil for a link to a page alone.
     public init?(link: URL, in current: URL?) {
@@ -111,8 +119,11 @@ public struct PageReference: Hashable, Sendable {
 
     /// The link's address for a page this reference opens afresh.
     public var url: URL {
-        let separator = page.fragment == nil ? "#" : ""
-        return URL(string: page.absoluteString + separator + place.fragment) ?? page
+        guard let base = Address(page)?.page else { return page }
+        // A text directive can follow an app route. A time would change the route itself.
+        if base.fragment != nil, case .moment = place { return base }
+        let separator = base.fragment == nil ? "#" : ""
+        return URL(string: base.absoluteString + separator + place.fragment) ?? page
     }
 
     /// A web address taken apart into the page and the place in it.
@@ -145,6 +156,55 @@ public struct PageReference: Hashable, Sendable {
 }
 
 extension PagePlace {
+    // MARK: - Actions - Reading position
+
+    /// Only the visible text node at the reading line, never a container's text or a selection.
+    /// Check the address in the document too, in case navigation raced the evaluation.
+    public static func captureScript(at address: URL) -> String {
+        """
+        (() => {
+        if (document.hidden || location.href !== new URL(\(ProbeScript.encodeJSONString(address.absoluteString))).href) return null;
+        const excluded = 'input, textarea, select, form, [contenteditable], [role="textbox"], [role="searchbox"], [aria-hidden="true"], [inert]';
+        const media = Array.from(document.querySelectorAll('video,audio')).filter(m =>
+          !m.ended && m.currentTime > 0 && Number.isFinite(m.duration) && !m.closest(excluded));
+        const playing = media.find(m => !m.paused) || media.find(m => {
+          const r = m.getBoundingClientRect();
+          return r.height > 0 && r.bottom > 0 && r.top < innerHeight;
+        });
+        if (playing) return Math.round(playing.currentTime * 100) / 100;
+        if (document.designMode === 'on') return null;
+        for (const fraction of [0.33, 0.45, 0.57]) {
+          const x = innerWidth / 2, y = innerHeight * fraction;
+          const hit = document.elementFromPoint(x, y);
+          if (!hit || hit.closest(excluded)) continue;
+          const caret = document.caretPositionFromPoint?.(x, y) || document.caretRangeFromPoint?.(x, y);
+          const node = caret?.offsetNode || caret?.startContainer;
+          if (node?.nodeType !== Node.TEXT_NODE || !hit.contains(node)) continue;
+          const el = node.parentElement;
+          if (el.isContentEditable || el.closest(excluded) || !el.closest('p, li, blockquote, article, main, section, pre')) continue;
+          if (getComputedStyle(el).webkitTextSecurity !== 'none') continue;
+          const offset = caret.offset ?? caret.startOffset;
+          let words = node.data.slice(Math.max(0, offset - 32), offset + 80);
+          if (offset > 32) words = words.replace(/^\\S*\\s/, '');
+          if (offset + 80 < node.length) words = words.replace(/\\s\\S*$/, '');
+          words = words.replace(/\\s+/g, ' ').trim();
+          if (words.length >= 16) return words;
+        }
+        return null;
+        })()
+        """
+    }
+
+    public init?(captured value: Any?) {
+        if let seconds = value as? Double, seconds > 0, seconds.isFinite, seconds < Double(Int.max) {
+            self = .moment(seconds: seconds)
+        } else if let text = value as? String, !text.isEmpty, text.count <= Self.maximumText {
+            self = .passage(start: text, end: nil)
+        } else {
+            return nil
+        }
+    }
+
     // MARK: - Actions - Links
 
     /// The place as the fragment of a link, without its `#`.

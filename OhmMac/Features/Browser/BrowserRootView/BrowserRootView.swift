@@ -60,6 +60,7 @@ struct BrowserRootView: View {
         // A report made in a Space goes when the Space locks.
         .onChange(of: model.selectedSpaceIsLocked) { _, isLocked in if isLocked { model.chrome.problemReport = nil } }
         .preferredColorScheme(BrowserDeviceAppearanceStore.shared.colorScheme)
+        .preference(key: BrowserHandoff.Source.self, value: model.pages.activePage)
         .modifier(BrowserRootLifecycleModifier(model: model))
         .environment(model.extensionSidePanel)
         .onChange(of: model.isPrepared && !model.pages.showsOnlyNativeContent) { _, showsWeb in
