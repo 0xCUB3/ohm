@@ -272,11 +272,89 @@ final class OrbitAskTextView: OrbitAskPlatformTextView {
         Self.plainText(of: sanitizedSelection(in: range))
     }
 
-    /// Explicit web URLs embedded in plain or unattributed text, allowing balanced bracket groups for IPv6 hosts
-    /// and query parameters without merging adjacent Markdown URLs joined by `](`.
-    private static let explicitWebURLPattern = try? NSRegularExpression(
-        pattern: "https?://(?:[^\\s<>\"{}|\\\\^`\\[\\]\u{2060}]|\\[[^\\s<>\"{}|\\\\^`\\[\\]\u{2060}]*\\])+",
-        options: [.caseInsensitive])
+    /// Finds explicit `http://` and `https://` URL ranges in `text`, tracking balanced `[]` and `()`
+    /// so IPv6 hosts, nested query brackets (`bbox=[[1,2],[3,4]]`), and parenthesized paths stay intact
+    /// without merging adjacent Markdown URLs joined by `](`.
+    private static func explicitWebURLRanges(in text: NSString) -> [NSRange] {
+        let length = text.length
+        guard length >= 7 else { return [] }
+        var ranges: [NSRange] = []
+        var searchStart = 0
+        while searchStart < length {
+            let searchRange = NSRange(location: searchStart, length: length - searchStart)
+            let httpRange = text.range(of: "http://", options: [.caseInsensitive], range: searchRange)
+            let httpsRange = text.range(of: "https://", options: [.caseInsensitive], range: searchRange)
+            let schemeRange: NSRange
+            switch (httpRange.location != NSNotFound, httpsRange.location != NSNotFound) {
+            case (true, true):
+                schemeRange = httpRange.location < httpsRange.location ? httpRange : httpsRange
+            case (true, false):
+                schemeRange = httpRange
+            case (false, true):
+                schemeRange = httpsRange
+            case (false, false):
+                return ranges
+            }
+            var cursor = NSMaxRange(schemeRange)
+            var bracketDepth = 0
+            var parenDepth = 0
+            while cursor < length {
+                let unit = text.character(at: cursor)
+                if unit == 0x2060 || Self.isExplicitURLStopUnit(unit) { break }
+                if unit == 0x5B {  // '['
+                    bracketDepth += 1
+                } else if unit == 0x5D {  // ']'
+                    if bracketDepth > 0 {
+                        bracketDepth -= 1
+                    } else if cursor + 1 >= length || Self.isMarkdownAfterBracketUnit(text.character(at: cursor + 1)) {
+                        break
+                    }
+                } else if unit == 0x28 {  // '('
+                    parenDepth += 1
+                } else if unit == 0x29 {  // ')'
+                    if parenDepth > 0 {
+                        parenDepth -= 1
+                    } else {
+                        break
+                    }
+                }
+                cursor += 1
+            }
+            var end = cursor
+            while end > NSMaxRange(schemeRange), Self.isTrailingSentenceUnit(text.character(at: end - 1)) {
+                end -= 1
+            }
+            if end > NSMaxRange(schemeRange) {
+                ranges.append(NSRange(location: schemeRange.location, length: end - schemeRange.location))
+            }
+            searchStart = max(cursor, NSMaxRange(schemeRange))
+        }
+        return ranges
+    }
+
+    private static func isExplicitURLStopUnit(_ unit: unichar) -> Bool {
+        if let scalar = UnicodeScalar(unit), CharacterSet.whitespacesAndNewlines.contains(scalar) { return true }
+        switch unit {
+        case 0x22, 0x3C, 0x3E, 0x5C, 0x5E, 0x60, 0x7B, 0x7C, 0x7D:  // " < > \ ^ ` { | }
+            return true
+        default:
+            return false
+        }
+    }
+
+    private static func isMarkdownAfterBracketUnit(_ unit: unichar) -> Bool {
+        if isExplicitURLStopUnit(unit) || isTrailingSentenceUnit(unit) { return true }
+        return unit == 0x28 || unit == 0x5B || unit == 0x29 || unit == 0x5D  // ( [ ) ]
+    }
+
+    private static func isTrailingSentenceUnit(_ unit: unichar) -> Bool {
+        switch unit {
+        case 0x21, 0x2C, 0x2E, 0x3A, 0x3B, 0x3F:  // ! , . : ; ?
+            return true
+        default:
+            return false
+        }
+    }
 
     /// Cleans every HTTP(S) `.link` attribute, `.orbitSource` URL, and bare URL text through
     /// `prepareLink`, failing closed when preparation fails so neither RTF nor plain text leaks
@@ -392,29 +470,15 @@ final class OrbitAskTextView: OrbitAskPlatformTextView {
         }
         // Also sanitize explicit HTTP(S) URLs appearing directly in visible text (such as unattributed code/prose
         // or URLs embedded inside a Markdown link's label).
-        if let pattern = Self.explicitWebURLPattern {
-            let nsString = mutable.string as NSString
-            let matches = pattern.matches(in: mutable.string, range: NSRange(location: 0, length: nsString.length))
-            for match in matches.reversed() {
-                var range = match.range
-                while range.length > 0 {
-                    let candidate = nsString.substring(with: range)
-                    guard let last = candidate.last else { break }
-                    let isTrailingPunctuation = ".,;:!?".contains(last)
-                    let isUnmatchedParen =
-                        last == ")" && candidate.count(where: { $0 == ")" }) > candidate.count(where: { $0 == "(" })
-                    guard isTrailingPunctuation || isUnmatchedParen else { break }
-                    range.length -= 1
-                }
-                guard range.length > 0 else { continue }
-                let candidate = nsString.substring(with: range)
-                guard let rawURL = URL(string: candidate, encodingInvalidCharacters: true),
-                    rawURL.webScheme != nil
-                else { continue }
-                let replacement = prepareLink(rawURL)?.url?.absoluteString ?? (rawURL.host() ?? "")
-                if replacement != candidate {
-                    mutable.replaceCharacters(in: range, with: replacement)
-                }
+        let visibleText = mutable.string as NSString
+        for range in Self.explicitWebURLRanges(in: visibleText).reversed() {
+            let candidate = visibleText.substring(with: range)
+            guard let rawURL = URL(string: candidate, encodingInvalidCharacters: true),
+                rawURL.webScheme != nil
+            else { continue }
+            let replacement = prepareLink(rawURL)?.url?.absoluteString ?? (rawURL.host() ?? "")
+            if replacement != candidate {
+                mutable.replaceCharacters(in: range, with: replacement)
             }
         }
         return mutable

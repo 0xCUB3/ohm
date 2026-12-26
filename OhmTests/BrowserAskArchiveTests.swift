@@ -2630,7 +2630,8 @@ final class BrowserAskArchiveTests: XCTestCase {
         let unattributedText =
             "Visit https://plain.example/item?utm_source=plain&id=14. IPv6 https://[2001:db8::1]/?utm_source=v6&id=15 "
             + "[https://a.example/#ref](https://b.example/?utm_source=md&id=16) "
-            + "[https://a.example](https://c.example/?utm_source=md2&id=17)"
+            + "[https://a.example](https://c.example/?utm_source=md2&id=17) "
+            + "https://maps.example/?bbox=[[1,2],[3,4]]&utm_source=map&id=18"
         let nextJSURL = try XCTUnwrap(URL(string: "https://nextjs.org"))
         let reutersURL = try XCTUnwrap(URL(string: "https://reuters.com"))
         let siteMark = OrbitAskSiteMark.letter
@@ -2690,6 +2691,9 @@ final class BrowserAskArchiveTests: XCTestCase {
         XCTAssertTrue(plain.contains("IPv6 https://[2001:db8::1]/?id=15"), plain)
         XCTAssertTrue(plain.contains("[https://a.example/#ref](https://b.example/?id=16)"), plain)
         XCTAssertTrue(plain.contains("[https://a.example](https://c.example/?id=17)"), plain)
+        XCTAssertTrue(
+            plain.contains("https://maps.example/?bbox=%5B%5B1,2%5D,%5B3,4%5D%5D&id=18")
+                || plain.contains("https://maps.example/?bbox=[[1,2],[3,4]]&id=18"), plain)
         XCTAssertTrue(plain.contains("$x=1.5$"), plain)
 
         pasteboard.clearContents()
@@ -2726,6 +2730,7 @@ final class BrowserAskArchiveTests: XCTestCase {
         XCTAssertFalse(strippedPlain.contains("https://reuters.com"), strippedPlain)
         XCTAssertTrue(strippedPlain.contains("[a.example](b.example)"), strippedPlain)
         XCTAssertTrue(strippedPlain.contains("[a.example](c.example)"), strippedPlain)
+        XCTAssertTrue(strippedPlain.contains("maps.example"), strippedPlain)
         XCTAssertTrue(strippedPlain.hasPrefix("1. "), strippedPlain)
         XCTAssertTrue(strippedPlain.contains("$x=1.5$"), strippedPlain)
 
