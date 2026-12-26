@@ -12,6 +12,7 @@ final class OrbitMobileOverviewCell: UICollectionViewCell {
     private static let iconCornerRadius: CGFloat = 4
     private static let iconTextSpacing: CGFloat = 5
     private static let labelHorizontalPadding: CGFloat = 4
+    private static let speakerWidth: CGFloat = 18
     private static let placeholderIconSize: CGFloat = 44
     private static let placeholderIconCornerRadius: CGFloat = 10
     /// How far ahead of the finger its speed counts, in seconds, and the share
@@ -27,6 +28,8 @@ final class OrbitMobileOverviewCell: UICollectionViewCell {
     private let labelFavicon = OrbitMobileFaviconView(
         size: iconSize, cornerRadius: iconCornerRadius, fetchesMissingIcon: true)
     private let titleLabel = UILabel()
+    /// Shows after the name while the tab plays sound, or is muted.
+    private let speaker = UIImageView()
     private let placeholderFavicon = OrbitMobileFaviconView(
         size: placeholderIconSize, cornerRadius: placeholderIconCornerRadius)
     private let askPreview = OrbitMobileAskCardPreview()
@@ -46,6 +49,11 @@ final class OrbitMobileOverviewCell: UICollectionViewCell {
         card.addSubview(face)
         card.addSubview(labelFavicon)
         card.addSubview(titleLabel)
+        card.addSubview(speaker)
+        speaker.contentMode = .center
+        speaker.tintColor = .secondaryLabel
+        speaker.preferredSymbolConfiguration = UIImage.SymbolConfiguration(textStyle: .caption2, scale: .medium)
+        speaker.isHidden = true
         titleLabel.textColor = .label
         titleLabel.lineBreakMode = .byTruncatingTail
         updateTitleMetrics()
@@ -90,6 +98,7 @@ final class OrbitMobileOverviewCell: UICollectionViewCell {
         guard let tab, let model else {
             labelFavicon.isHidden = true
             titleLabel.isHidden = true
+            speaker.isHidden = true
             return
         }
         let favicons = model.browser.core.state.favicons
@@ -120,13 +129,30 @@ final class OrbitMobileOverviewCell: UICollectionViewCell {
             titleLabel.text = title
             setNeedsLayout()
         }
+        let audio = audio(of: tab, in: model)
+        if speaker.isHidden != (audio == nil) {
+            speaker.isHidden = audio == nil
+            setNeedsLayout()
+        }
+        if let audio {
+            speaker.image = UIImage(systemName: audio.isMuted ? "speaker.slash.fill" : "speaker.wave.2.fill")
+        }
 
         accessibilityLabel = title
+        accessibilityValue = audio.map {
+            $0.isMuted ? String(localized: "Muted") : String(localized: "Playing Audio")
+        }
         accessibilityTraits = isShown ? [.button, .selected] : .button
         accessibilityCustomActions = [
             canClose ? (String(localized: "Close \(title)"), close) : nil,
             move(-1).map { (String(localized: "Move Earlier"), $0) },
             move(1).map { (String(localized: "Move Later"), $0) },
+            audio.map { audio in
+                (
+                    audio.isMuted ? String(localized: "Unmute Tab") : String(localized: "Mute Tab"),
+                    { [weak model] in model?.pages.setMuted(!audio.isMuted, matching: audio.owner) }
+                )
+            },
         ].compactMap { action in
             action.map { name, perform in
                 UIAccessibilityCustomAction(name: name) { _ in
@@ -135,6 +161,12 @@ final class OrbitMobileOverviewCell: UICollectionViewCell {
                 }
             }
         }
+    }
+
+    private func audio(of tab: TabStateModel, in model: MobileBrowserRootModel) -> BrowserMediaSessionSnapshot? {
+        guard let space = model.browser.shownSpace else { return nil }
+        let assignment = BrowserTabRuntimeAssignment(tabID: tab.id, spaceID: space.id, profileID: space.profileID)
+        return model.pages.mediaSession(matching: assignment).flatMap { $0.isAudible || $0.isMuted ? $0 : nil }
     }
 
     // MARK: - Actions - Layout
@@ -166,20 +198,23 @@ final class OrbitMobileOverviewCell: UICollectionViewCell {
         let areaTop = face.frame.maxY + Self.labelSpacing
         let areaWidth = max(0, size.width - Self.labelHorizontalPadding * 2)
         let areaHeight = max(0, labelHeight - Self.labelSpacing)
-        let maxTextWidth = max(0, areaWidth - Self.iconSize - Self.iconTextSpacing)
+        let speakerWidth = speaker.isHidden ? 0 : Self.speakerWidth
+        let maxTextWidth = max(0, areaWidth - Self.iconSize - Self.iconTextSpacing - speakerWidth)
         let textSize = titleLabel.sizeThatFits(CGSize(width: maxTextWidth, height: areaHeight))
         let textWidth = min(maxTextWidth, ceil(textSize.width))
         let textHeight = min(areaHeight, ceil(textSize.height))
-        let rowWidth = Self.iconSize + Self.iconTextSpacing + textWidth
+        let rowWidth = Self.iconSize + Self.iconTextSpacing + textWidth + speakerWidth
         let rowStartX = Self.labelHorizontalPadding + (areaWidth - rowWidth) / 2
         let rowHeight = max(Self.iconSize, textHeight)
         let isRTL = effectiveUserInterfaceLayoutDirection == .rightToLeft
-        let iconX = isRTL ? rowStartX + textWidth + Self.iconTextSpacing : rowStartX
-        let textX = isRTL ? rowStartX : rowStartX + Self.iconSize + Self.iconTextSpacing
+        let iconX = isRTL ? rowStartX + speakerWidth + textWidth + Self.iconTextSpacing : rowStartX
+        let textX = isRTL ? rowStartX + speakerWidth : rowStartX + Self.iconSize + Self.iconTextSpacing
         labelFavicon.frame = CGRect(
             x: iconX, y: areaTop + (rowHeight - Self.iconSize) / 2, width: Self.iconSize, height: Self.iconSize)
         titleLabel.frame = CGRect(
             x: textX, y: areaTop + (rowHeight - textHeight) / 2, width: textWidth, height: textHeight)
+        speaker.frame = CGRect(
+            x: isRTL ? rowStartX : textX + textWidth, y: areaTop, width: speakerWidth, height: rowHeight)
     }
 
     // MARK: - Actions - Closing

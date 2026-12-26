@@ -588,6 +588,7 @@ struct BrowserLocationButton: View {
                             String(localized: reader.actionTitle),
                             systemImage: ShortcutCommand.toggleReaderMode.symbol
                         ) { actions.perform(.toggleReaderMode) }
+                        if reader.isActive { BrowserReaderAppearanceMenu() }
                     }
                     Button("Copy Link", systemImage: "link", action: actions.copyPageLink)
                     Button("Share…", systemImage: "square.and.arrow.up") { actions.perform(.sharePage) }

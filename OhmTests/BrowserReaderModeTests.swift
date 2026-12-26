@@ -77,7 +77,51 @@ final class BrowserReaderModeTests: XCTestCase {
         XCTAssertEqual(restoredState?["sheetCount"] as? Int, 0)
     }
 
-    private func fixture() async throws -> WKWebView {
+    func testActivateKeepsDeferredImagesDropsHiddenContentAndTakesTheKeyboard() async throws {
+        let web = try await fixture(
+            extra: """
+                <nav><p>Navigation clutter</p></nav>
+                <p hidden>Hidden clutter</p>
+                <p style="display: none">Undisplayed clutter</p>
+                <p hidden="until-found">Folded section</p>
+                <img id="shown" data-src="/unused.jpg">
+                <script>
+                const drawing = "<svg xmlns='http://www.w3.org/2000/svg' width='300' height='80'/>";
+                shown.src = URL.createObjectURL(new Blob([drawing], { type: "image/svg+xml" }));
+                </script>
+                <img src="data:image/gif;base64,R0lGODlhAQABAAAAACw=" data-src="/deferred.jpg">
+                <img data-srcset="/small,1.jpg 320w, /large,1.jpg 1280w,/medium,1.jpg 640w">
+                """)
+        let document = BrowserContentReaderModeDocument(webView: web, translation: BrowserPageTranslation())
+        // Reader's shadow root is closed, so the test keeps hold of it as it is made.
+        _ = try await evaluate(
+            """
+            const attachShadow = Element.prototype.attachShadow;
+            Element.prototype.attachShadow = function (options) {
+              return globalThis.readerRoot = attachShadow.call(this, options);
+            };
+            """, in: web)
+
+        try await document.activateReaderMode()
+
+        let sources = "return Array.from(readerRoot.querySelectorAll('img'), (image) => image.src)"
+        let images = try await evaluate(sources, in: web) as? [String] ?? []
+        XCTAssertEqual(images.first?.hasPrefix("blob:"), true)
+        XCTAssertEqual(
+            images.dropFirst(), ["https://reader.ohm.test/deferred.jpg", "https://reader.ohm.test/large,1.jpg"])
+        let text = try await evaluate("return readerRoot.querySelector('.article').textContent", in: web) as? String
+        XCTAssertEqual(text?.contains("clutter"), false)
+        XCTAssertEqual(text?.contains("Folded section"), true)
+        let focused = try await evaluate("return document.activeElement.id", in: web)
+        XCTAssertEqual(focused as? String, "ohm-reader-mode-host")
+    }
+
+    private func evaluate(_ body: String, in web: WKWebView) async throws -> Any? {
+        try await web.callAsyncJavaScript(
+            body, arguments: [:], in: nil, contentWorld: BrowserReaderModeController.contentWorld)
+    }
+
+    private func fixture(extra: String = "") async throws -> WKWebView {
         let configuration = WKWebViewConfiguration()
         configuration.websiteDataStore = .nonPersistent()
         let web = WKWebView(frame: CGRect(x: 0, y: 0, width: 800, height: 600), configuration: configuration)
@@ -88,6 +132,7 @@ final class BrowserReaderModeTests: XCTestCase {
             <p>This first paragraph contains enough prose for the Reader Mode article extractor to recognize the page as a readable article document across both WebKit and Chromium hosts.</p>
             <p>This second paragraph continues the article with additional body text so that the combined character count and paragraph count comfortably satisfy the Reader Mode thresholds.</p>
             <p>This third paragraph finishes the fixture article and verifies that print layout rules apply while active and that navigating away into bfcache restores the original page state cleanly.</p>
+            \(extra)
             </article></body></html>
             """,
             baseURL: URL(string: "https://reader.ohm.test")

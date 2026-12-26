@@ -1060,6 +1060,11 @@ private struct OrbitShellEventBridge: View {
         return page
     }
 
+    private var activeReaderPage: BrowserPage? {
+        guard let page = model.pages.activePage, page.readerModeState.isActive else { return nil }
+        return page
+    }
+
     private var hasEscapeDismissTarget: Bool {
         paletteController.isPresented
             || activePicker != nil
@@ -1068,6 +1073,7 @@ private struct OrbitShellEventBridge: View {
             || activePeekRequest != nil
             || isAskDrawerVisible
             || isReaderFocusMode
+            || activeReaderPage != nil
     }
 
     var body: some View {
@@ -1177,7 +1183,7 @@ private struct OrbitShellEventBridge: View {
         if activePicker != nil || elementPage != nil || canDismissAskDrawerOnEscape() {
             return true
         }
-        return isReaderFocusMode || activeFindPage != nil
+        return isReaderFocusMode || activeFindPage != nil || activeReaderPage != nil
     }
 
     private func handleOrderedEscape() {
@@ -1191,10 +1197,12 @@ private struct OrbitShellEventBridge: View {
             elementPage.cancelElementPicking()
         } else if canDismissAskDrawerOnEscape() {
             onCloseAskDrawer()
-        } else if isReaderFocusMode {
-            onExitReaderFocus()
         } else if let findPage = activeFindPage {
             findPage.dismissFind()
+        } else if isReaderFocusMode {
+            onExitReaderFocus()
+        } else if let activeReaderPage {
+            activeReaderPage.toggleReaderMode()
         }
     }
 

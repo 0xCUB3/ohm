@@ -99,6 +99,14 @@ extension OrbitMobileOverviewGridController {
         let browser = model.browser
         let isShown = tab.id == browser.shownTab?.id
         var items: [UIMenuElement] = []
+        let assignment = BrowserTabRuntimeAssignment(tabID: tab.id, spaceID: space.id, profileID: space.profileID)
+        if let audio = model.pages.mediaSession(matching: assignment), audio.isAudible || audio.isMuted {
+            items.append(
+                item(
+                    audio.isMuted ? String(localized: "Unmute Tab") : String(localized: "Mute Tab"),
+                    audio.isMuted ? "speaker.wave.2" : "speaker.slash"
+                ) { [model] in model.pages.setMuted(!audio.isMuted, matching: assignment) })
+        }
         if tab.surface == .webPage {
             items.append(
                 item(String(localized: "Duplicate Tab"), "plus.square.on.square") { [model] in

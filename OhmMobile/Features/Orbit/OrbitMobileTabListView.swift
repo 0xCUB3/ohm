@@ -171,7 +171,9 @@ struct OrbitMobileTabMenu: View {
                     Button(action: page.toggleReaderMode) {
                         Label(page.readerModeState.actionTitle, systemImage: "text.page")
                     }
+                    if page.readerModeState.isActive { BrowserReaderAppearanceMenu() }
                 }
+                .labelStyle(.titleAndIcon)
             }
             Section {
                 if tab.surface == .webPage, let url = page?.live.displayURL ?? savedURL {
@@ -228,6 +230,14 @@ struct OrbitMobileTabMenu: View {
 
     @ViewBuilder private func tabItems(in space: SpaceModel) -> some View {
         let isShown = tab.id == browser.shownTab?.id
+        let assignment = BrowserTabRuntimeAssignment(tabID: tab.id, spaceID: space.id, profileID: space.profileID)
+        if let audio = model.pages.mediaSession(matching: assignment), audio.isAudible || audio.isMuted {
+            Button(
+                audio.isMuted ? "Unmute Tab" : "Mute Tab",
+                systemImage: audio.isMuted ? "speaker.wave.2" : "speaker.slash"
+            ) { model.pages.setMuted(!audio.isMuted, matching: assignment) }
+            .labelStyle(.titleAndIcon)
+        }
         if tab.surface == .webPage {
             Button("Duplicate Tab", systemImage: "plus.square.on.square") {
                 _ = browser.duplicateTab(tab.id, in: space.id)
