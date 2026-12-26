@@ -14,9 +14,16 @@ final class BrowserPermissionGuide {
     struct Permission: Identifiable, Sendable {
         // MARK: - Static Variables
 
+        private static var accessibilitySettingsPath: String {
+            if #available(macOS 27, *) {
+                return String(localized: "System Settings > Privacy & Security > Device Control and Data Access")
+            }
+            return String(localized: "System Settings > Privacy & Security > Accessibility")
+        }
+
         static let accessibility = Permission(
             id: "Privacy_Accessibility", service: "Accessibility", title: String(localized: "Accessibility"),
-            settingsPath: String(localized: "System Settings > Privacy & Security > Accessibility"),
+            settingsPath: accessibilitySettingsPath,
             settingsURL: URL(string: "x-apple.systempreferences:com.apple.preference.security?Privacy_Accessibility"),
             requiresRelaunch: false,
             isAllowed: { AXIsProcessTrusted() })

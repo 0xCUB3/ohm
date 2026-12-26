@@ -425,6 +425,23 @@
       "platforms": [
         "mac"
       ]
+    },
+    {
+      "id": "apple-passwords-autofill-and-csv-password-import",
+      "category": "new",
+      "message": "Ohm is now in Apple Passwords export data to another app and macOS AutoFill, and you can import passwords from a CSV file on Mac, iPhone and iPad.",
+      "platforms": [
+        "mac",
+        "ios"
+      ]
+    },
+    {
+      "id": "vertical-sidebar-liquid-glass-and-macos-27-permission-guide",
+      "category": "improved",
+      "message": "Updated the vertical sidebar's top controls and address bar to match the macOS Liquid Glass toolbar, removed the vertical divider line next to the rounded page card, and updated the macOS 27 permission guide to dock next to System Settings with new instructions.",
+      "platforms": [
+        "mac"
+      ]
     }
   ]
 }

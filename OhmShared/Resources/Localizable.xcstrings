@@ -4898,6 +4898,8 @@
       }
     },
     "From Another Device" : {},
+    "From CSV…" : {},
+    "From Passwords…" : {},
     "Frond" : {
       "localizations" : {
         "ar" : {
@@ -5319,6 +5321,7 @@
     "Import from %@" : {},
     "Import from Another Browser…" : {},
     "Import from Browser…" : {},
+    "Import from CSV…" : {},
     "Import from Passwords…" : {},
     "Import, export, and runtime" : {
       "localizations" : {
@@ -6775,6 +6778,7 @@
         }
       }
     },
+    "Ohm couldn’t read this file." : {},
     "Ohm couldn’t read your addresses." : {},
     "Ohm couldn’t read your payment cards." : {},
     "Ohm couldn’t read your saved session. Check that your storage is available and try again." : {},
@@ -8698,6 +8702,7 @@
       }
     },
     "Row %lld" : {},
+    "Row %lld of this file is damaged. Export your passwords again, then try again." : {},
     "Rules" : {},
     "Rules for Agents" : {},
     "Run" : {},
@@ -10250,6 +10255,7 @@
     "Syncing…" : {},
     "System" : {},
     "System Settings > Privacy & Security > Accessibility" : {},
+    "System Settings > Privacy & Security > Device Control and Data Access" : {},
     "System Settings > Privacy & Security > Full Disk Access" : {},
     "System Settings > Privacy & Security > Screen & System Audio Recording" : {},
     "System permissions" : {},
@@ -10611,8 +10617,10 @@
         }
       }
     },
+    "This file has no website and password columns." : {},
     "This file is larger than Ohm’s 50 MB import limit." : {},
     "This file is not commonly downloaded. The engine could not confirm that it is safe." : {},
+    "This file is too large to be a password export." : {},
     "This file may change your browser or computer settings without your permission." : {},
     "This file type can install or run software." : {
       "localizations" : {
@@ -11040,6 +11048,7 @@
     "Turn blocking off for a site from its Site Controls. Ad blocking settings stay on this device." : {},
     "Turn blocking off for a site from its page menu. Ad blocking settings stay on this device." : {},
     "Turn off Sync on this Mac" : {},
+    "Turn on %@ in System Settings, or click + and choose %@ from Applications." : {},
     "Turn on Apple Intelligence in Settings to use on-device Ask." : {},
     "Turn on Ask in Settings to use on-device Apple Intelligence." : {},
     "Turn on Location for Ohm in Settings, then return to continue." : {},
