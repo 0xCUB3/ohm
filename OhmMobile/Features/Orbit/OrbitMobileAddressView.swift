@@ -286,15 +286,20 @@ struct OrbitMobileAddressView: View {
                     handoverField(
                         offer, openWidth: fieldWidth, frameWidth: fieldWidth,
                         minHeight: height, titlePadding: 46, titleFont: .body)
-                    Button("Close", systemImage: "xmark") { model.send(.close) }
-                        .labelStyle(.iconOnly).font(.title3).frame(width: height, height: height).contentShape(.circle)
-                        .buttonStyle(.plain).glassEffect(.regular.interactive(), in: .circle)
-                        .scaleEffect(isExpanded ? 1 : OrbitMobileTokens.entranceScale)
-                        .opacity(isOpen ? 1 : 0).frame(width: isExpanded ? height : 0)
-                        .allowsHitTesting(isOpen)
-                        .accessibilityHidden(!isOpen)
+                    Button {
+                        model.send(.close)
+                    } label: {
+                        Image(systemName: "xmark").font(.title3).frame(width: height, height: height)
+                            .contentShape(.circle)
+                    }
+                    .buttonStyle(.plain).accessibilityLabel("Close").glassEffect(.regular.interactive(), in: .circle)
+                    .scaleEffect(isExpanded ? 1 : OrbitMobileTokens.entranceScale)
+                    .opacity(isOpen ? 1 : 0).frame(width: isExpanded ? height : 0)
+                    .allowsHitTesting(isOpen)
+                    .accessibilityHidden(!isOpen)
                 }
             }
+            .accessibilityElement(children: .contain)
             .modifier(OrbitMobileFieldHandover(progress: isOpen ? 1 : 0, isArrival: true))
             .dynamicTypeSize(OrbitMobileTokens.barTextLimit)
         }

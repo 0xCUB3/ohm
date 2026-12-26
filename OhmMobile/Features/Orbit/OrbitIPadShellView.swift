@@ -114,7 +114,8 @@ struct OrbitIPadShellView: View {
                 }
                 .gesture(OrbitMobilePagePinch(page: model.selectedPage, drag: overview.drag))
                 .opacity(overview.phase.hidesPage ? 0 : 1).allowsHitTesting(!overview.phase.hidesPage)
-                .accessibilityHidden(overview.phase.hidesPage || (isComposing && !model.showsSidebar)).zIndex(1)
+                .accessibilityHidden(overview.phase.hidesPage || (isComposing && !model.showsSidebar))
+                .environment(\.orbitPageIsCovered, overview.phase.hidesPage || isComposing).zIndex(1)
             ZStack {
                 if stripHeight > 0, overview.phase == .closed {
                     OrbitIPadTabStrip(model: model, entries: entries, pins: pins)
@@ -542,6 +543,8 @@ private struct OrbitIPadLocationField: View {
                     .labelStyle(.titleAndIcon)
                 } label: {
                     icon(page.readerModeState.canToggle ? "line.3.horizontal" : "text.page")
+                        // The symbol calls itself "Drag", in automation even while hidden.
+                        .accessibilityLabel(Text(verbatim: "")).accessibilityHidden(true)
                 }
                 .background { MobileExtensionAnchor() }.accessibilityLabel(Text("Page Menu"))
             }

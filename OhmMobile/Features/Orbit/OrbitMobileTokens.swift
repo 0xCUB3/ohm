@@ -88,6 +88,11 @@ enum OrbitMobileTokens {
 
 typealias OrbitMobileTabFavicon = OrbitTabFaviconView
 
+extension EnvironmentValues {
+    /// Whether the tab overview or the address field covers the page.
+    @Entry var orbitPageIsCovered = false
+}
+
 struct OrbitMobileWebHostRepresentable: UIViewRepresentable {
     // MARK: - Variables
 
@@ -96,6 +101,7 @@ struct OrbitMobileWebHostRepresentable: UIViewRepresentable {
     var systemSafeAreaTop: CGFloat = 0
     var systemSafeAreaBottom: CGFloat = 0
     var onFocusTap: (() -> Void)? = nil
+    @Environment(\.orbitPageIsCovered) private var isCovered
 
     // MARK: - Actions
 
@@ -122,6 +128,10 @@ struct OrbitMobileWebHostRepresentable: UIViewRepresentable {
                     bottomChromeHeight: bottomOverlayInset)
                 : .inline)
         host.attach(page.webView)
+        // The page's content comes from WebKit's own process, which SwiftUI's
+        // modifiers and the host's flags don't reach. Only the web view's do.
+        page.webView.accessibilityElementsHidden = isCovered
+        page.webView.isUserInteractionEnabled = !isCovered
         coordinator.onFocusTap = onFocusTap
         if onFocusTap != nil, coordinator.tapRecognizer.view == nil {
             host.addGestureRecognizer(coordinator.tapRecognizer)

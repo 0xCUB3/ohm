@@ -726,6 +726,8 @@ private struct OrbitIPhonePageMenuButton: View {
                     height: height,
                     tint: isReaderActive ? .accentColor : .primary
                 )
+                // The symbol calls itself "Drag", in automation even while hidden.
+                .accessibilityLabel(Text(verbatim: "")).accessibilityHidden(true)
                 .overlay {
                     if showsMark {
                         Circle().fill(Color.accentColor).frame(width: 7, height: 7).offset(x: 9, y: -7)

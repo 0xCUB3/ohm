@@ -62,9 +62,7 @@ final class OrbitMobileOverviewGridController: UIViewController {
 
     override func viewDidLoad() {
         super.viewDidLoad()
-        collectionView.frame = view.bounds
         collectionView.autoresizingMask = [.flexibleWidth, .flexibleHeight]
-        view.addSubview(collectionView)
         collectionView.backgroundColor = .clear
         collectionView.alwaysBounceVertical = true
         collectionView.keyboardDismissMode = .interactive
@@ -99,18 +97,25 @@ final class OrbitMobileOverviewGridController: UIViewController {
 
     // MARK: - Actions - Tabs
 
+    /// Keeps the tabs in the window only while the overview shows them. A
+    /// hidden view stays in the accessibility tree that automation reads, so
+    /// a closed overview's tabs, or a locked Space's, leave the window.
     func applyVisibility(for phase: OrbitMobileOverviewTransition.Phase) {
         guard isViewLoaded else { return }
-        let isClosed = phase == .closed
-        let isLocked = model.selectedSpaceIsLocked
-        let hidesAX = isClosed || phase == .closing || isLocked
-        view.isHidden = isClosed
-        collectionView.isHidden = isClosed
+        guard phase != .closed, !model.selectedSpaceIsLocked else {
+            clearSnapshot()
+            collectionView.removeFromSuperview()
+            return
+        }
+        if collectionView.superview == nil {
+            // Placed by bounds and centre, as the overview's motion may have it scaled.
+            collectionView.bounds.size = view.bounds.size
+            collectionView.center = CGPoint(x: view.bounds.midX, y: view.bounds.midY)
+            view.addSubview(collectionView)
+        }
+        let hidesAX = phase == .closing
         view.isUserInteractionEnabled = !hidesAX
-        collectionView.isUserInteractionEnabled = !hidesAX
         view.accessibilityElementsHidden = hidesAX
-        collectionView.accessibilityElementsHidden = hidesAX
-        collectionView.accessibilityElements = hidesAX ? [] : nil
         for cell in collectionView.visibleCells {
             if let card = cell as? OrbitMobileOverviewCell {
                 card.setPrivacyHidden(hidesAX)
@@ -119,7 +124,6 @@ final class OrbitMobileOverviewGridController: UIViewController {
                 if hidesAX { cell.accessibilityLabel = nil }
             }
         }
-        if isClosed || isLocked { clearSnapshot() }
     }
 
     private func clearSnapshot() {

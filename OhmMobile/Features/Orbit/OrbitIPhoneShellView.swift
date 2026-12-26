@@ -98,6 +98,7 @@ struct OrbitIPhoneShellView: View {
             .opacity(overview.phase.hidesPage ? 0 : 1)
             .allowsHitTesting(!overview.phase.hidesPage)
             .accessibilityHidden(overview.phase.hidesPage)
+            .environment(\.orbitPageIsCovered, overview.phase.hidesPage || bars == .field)
             .zIndex(2)
 
             if showsBar {
