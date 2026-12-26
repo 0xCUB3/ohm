@@ -146,12 +146,24 @@ struct OrbitAskWorkTimelineView: View, Equatable {
 
     private static func sections(of turn: BrowserAskTurn) -> [Section] {
         var sections: [Section] = []
+        // The section still growing, of work or of chats, which any other kind ends.
+        var (work, chats) = ([Entry](), [BrowserAskStep]())
+        func flush() {
+            if !work.isEmpty { sections.append(.work(work)) }
+            if !chats.isEmpty { sections.append(.chats(chats)) }
+            (work, chats) = ([], [])
+        }
         func add(_ entry: Entry) {
-            if case .work(let entries)? = sections.last {
-                sections[sections.count - 1] = .work(entries + [entry])
-            } else {
-                sections.append(.work([entry]))
-            }
+            if !chats.isEmpty { flush() }
+            work.append(entry)
+        }
+        func add(chat step: BrowserAskStep) {
+            if !work.isEmpty { flush() }
+            chats.append(step)
+        }
+        func add(_ section: Section) {
+            flush()
+            sections.append(section)
         }
         func think(_ text: Substring, at offset: Int) {
             let thoughts = OrbitAskWorkSummary.thoughtBlocks(from: String(text)).reduce(into: [String]()) {
@@ -178,24 +190,21 @@ struct OrbitAskWorkTimelineView: View, Equatable {
                 let start = offset
                 think(advance(to: min(end, max(offset, step.narrationStart ?? end))), at: start)
                 let message = advance(to: end)
-                if !message.isEmpty { sections.append(.message(id: "message-\(end)", text: String(message))) }
+                if !message.isEmpty { add(.message(id: "message-\(end)", text: String(message))) }
             }
             let isTaskCall =
                 step.delegated == nil && OrbitAskWorkSummary.normalizedToolName(step.toolName) == "delegate_task"
             if isTaskCall, hasTasks, !step.isError { continue }
             if OrbitAskWorkSummary.isCompaction(step) {
-                sections.append(.compaction(step))
+                add(.compaction(step))
             } else if step.delegated != nil || step.chatID != nil {
-                if case .chats(let steps)? = sections.last {
-                    sections[sections.count - 1] = .chats(steps + [step])
-                } else {
-                    sections.append(.chats([step]))
-                }
+                add(chat: step)
             } else {
                 add(.step(step))
             }
         }
         if hasPlaces { think(reasoning[cursor...], at: offset) }
+        flush()
         return sections
     }
     private static func viewedImages(in steps: [BrowserAskStep], folder: String?) -> [OrbitAskViewedImage] {
@@ -247,6 +256,8 @@ struct OrbitAskWorkTimelineView: View, Equatable {
         let isRunning = turn.state.isRunning
         let showBody = isRunning || isExpanded
         let sections = showBody ? Self.sections(of: turn) : []
+        let lastSectionID = sections.last?.id
+        let workSectionCount = sections.count(where: \.isWork)
         let tasks = showBody ? [] : turn.steps.filter(showsFolded)
         let compaction = showBody ? nil : turn.steps.last(where: OrbitAskWorkSummary.isCompaction)
         let shownInReply = showBody ? Set<String>() : Set(OrbitAskMarkdown.files(in: turn.reply))
@@ -260,8 +271,8 @@ struct OrbitAskWorkTimelineView: View, Equatable {
                 VStack(alignment: .leading, spacing: 8) {
                     ForEach(sections) { section in
                         view(
-                            of: section, isLatest: isRunning && (section.id == sections.last?.id || section.isActive),
-                            isAlone: !isRunning && sections.count(where: \.isWork) == 1
+                            of: section, isLatest: isRunning && (section.id == lastSectionID || section.isActive),
+                            isAlone: !isRunning && workSectionCount == 1
                         ).transition(.opacity)
                     }
                 }

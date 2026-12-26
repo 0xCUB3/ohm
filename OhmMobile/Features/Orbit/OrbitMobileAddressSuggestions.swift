@@ -83,8 +83,7 @@ struct OrbitMobileAddressSuggestions {
         {
             return AddressCompletion(typed: text, suffix: found.suffix, accepted: found.accepted)
         }
-        return OrbitPaletteCompletionHelper.inlineCompletion(
-            for: text, historyURLs: space.groupHistory.map(\.url), tabURLs: space.tabs.models.compactMap(\.url))
+        return engine.knownCompletion(for: text, in: space, access: model.spaceAccess)
     }
 
     func sections(with completion: AddressCompletion?) -> [Section] {
@@ -109,17 +108,20 @@ struct OrbitMobileAddressSuggestions {
         }
     }
 
+    private var access: OrbitPaletteSpaceAccess {
+        OrbitPaletteSpaceAccess(
+            spaces: browser.spaceModels, shownSpace: browser.shownSpace, isSpaceLocked: model.spaceAccess.isLocked)
+    }
+
     private func searchSections(with completion: AddressCompletion?) -> [Section] {
         guard let origin else { return [] }
         let raw = trimmedText
-        let (spaces, shownSpace) = (browser.spaceModels, browser.shownSpace)
         let items = engine.mappedNavigationItems(
             for: autocompleteText, origin: origin, favicons: browser.core.state.favicons, includeFolders: false,
             limit: 12)
         var library: [OrbitPaletteNavigationItem] = []
         var guesses: [OrbitPaletteNavigationItem] = []
-        for item in items
-        where item.isAllowed(spaces: spaces, shownSpace: shownSpace, isSpaceLocked: model.spaceAccess.isLocked) {
+        for item in access.allowed(items) {
             if item.isInLibrary {
                 library.append(item)
             } else if item.kind != .search && item.kind != .openAddress {
@@ -127,18 +129,10 @@ struct OrbitMobileAddressSuggestions {
             }
         }
         let isAddress = Self.looksLikeAddress(raw)
-        let typedAction = OrbitPaletteNavigationAction.openAddress(raw)
         var suggestions = [
             Row(
                 id: "typed", symbol: isAddress ? "globe" : "magnifyingglass", title: raw,
-                canOpenInSplit: canOpenInSplit(typedAction)
-            ) { opening in
-                if opening == .here {
-                    model.send(.submit)
-                } else {
-                    perform(typedAction, opening: opening)
-                }
-            }
+                canOpenInSplit: canOpenInSplit(.openAddress(raw)), action: openTyped(opening:))
         ]
         if let completion {
             let address = completion.typed + completion.suffix
@@ -223,12 +217,20 @@ struct OrbitMobileAddressSuggestions {
 
     // MARK: - Actions - Rows
 
+    /// A row for `item`, which can stay on screen while the results for a later edit are ranked. Choosing it runs what
+    /// the live text's results hold under its ID, and nothing when they hold none or its Space has locked.
     private func row(from item: OrbitPaletteNavigationItem) -> Row {
         Row(
             id: item.id, symbol: item.symbol, title: item.title, subtitle: item.subtitle,
             faviconData: item.faviconData, canOpenInSplit: canOpenInSplit(item.action)
         ) { opening in
-            perform(item.action, opening: opening)
+            guard let origin,
+                let live = engine.item(
+                    item.id, for: autocompleteText, origin: origin, favicons: browser.core.state.favicons,
+                    includeFolders: false),
+                !access.allowed([live]).isEmpty
+            else { return }
+            perform(live.action, opening: opening)
         }
     }
 

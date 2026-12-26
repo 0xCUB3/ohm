@@ -1,3 +1,4 @@
+import Combine
 import SwiftUI
 
 /// The Space's history, newest first and grouped by day.
@@ -16,6 +17,7 @@ struct OrbitMobileHistoryList: View {
     var query = ""
     var showsClearInToolbar = true
 
+    @State private var cache = OrbitMobileLibraryCache()
     @State private var isConfirmingClearAll = false
 
     private var isPrivate: Bool { model.browser.isPrivateBrowsing }
@@ -23,57 +25,36 @@ struct OrbitMobileHistoryList: View {
         model.browser.shownSpace != nil && !model.selectedSpaceIsLocked && !isPrivate
     }
 
-    private var days: [OrbitMobileLibraryDay<HistoryEntryState>] {
-        guard canInspectHistory, let space = model.browser.shownSpace else { return [] }
-        let terms = query.trimmingCharacters(in: .whitespacesAndNewlines)
-            .split(whereSeparator: \.isWhitespace)
-            .map(String.init)
-        var seenDayURLs = Set<String>()
-        let calendar = Calendar.current
-
-        let sorted = space.groupHistory.sorted { $0.lastVisitedAt > $1.lastVisitedAt }
-        let filtered = sorted.filter { entry in
-            guard let url = URL(string: entry.url), url.webScheme != nil else { return false }
-            let day = calendar.startOfDay(for: entry.lastVisitedAt)
-            let dedupKey = "\(day.timeIntervalSinceReferenceDate)|\(Self.deduplicationKey(for: entry.url))"
-            guard seenDayURLs.insert(dedupKey).inserted else { return false }
-
-            guard !terms.isEmpty else { return true }
-            let host = OrbitMobileTokens.displayHost(for: url) ?? ""
-            return terms.allSatisfy { term in
-                entry.title.localizedCaseInsensitiveContains(term)
-                    || host.localizedCaseInsensitiveContains(term)
-                    || entry.url.localizedCaseInsensitiveContains(term)
-            }
+    /// The shown Space's history, or nil while it may not show.
+    private var history: [OrbitMobileLibraryDay]? {
+        guard canInspectHistory, let space = model.browser.shownSpace else { return nil }
+        return cache.days(of: space) { assignment in
+            canInspectHistory
+                ? space.groupHistory.compactMap { OrbitMobileLibraryPage($0, in: assignment) } : []
         }
-
-        return OrbitMobileLibraryRow.groupByDay(filtered, date: \.lastVisitedAt)
     }
 
     // MARK: - Body
 
     var body: some View {
-        let days = days
-        let favicons = canInspectHistory ? OrbitMobileLibraryRow.hostFavicons(in: model) : [:]
+        let history = history
+        let days = history?.matching(query) ?? []
+        let canClear = history?.isEmpty == false
+        let favicons = history == nil ? [:] : cache.hostFavicons(in: model)
         List {
             ForEach(days) { day in
                 Section {
-                    ForEach(day.entries) { entry in
-                        let hostKey = OrbitMobileTokens.displayHost(for: URL(string: entry.url))?.lowercased()
+                    ForEach(day.pages) { page in
                         Button {
-                            open(entry)
+                            open(page, inNewTab: !model.opensInShownTab)
                         } label: {
                             OrbitMobileLibraryRow(
-                                title: entry.title,
-                                address: entry.url,
-                                favicon: hostKey.flatMap { favicons[$0] },
-                                timestamp: entry.lastVisitedAt
-                            )
+                                page: page, favicon: page.faviconKey.flatMap { favicons[$0] }, time: page.time)
                         }
                         .tint(.primary)
                         .swipeActions(edge: .trailing, allowsFullSwipe: true) {
                             Button(role: .destructive) {
-                                remove(entry)
+                                remove(page)
                             } label: {
                                 Label("Delete", systemImage: "trash")
                             }
@@ -81,18 +62,18 @@ struct OrbitMobileHistoryList: View {
                         .contextMenu {
                             Group {
                                 Button {
-                                    openInNewTab(entry)
+                                    open(page, inNewTab: true)
                                 } label: {
                                     Label("Open in New Tab", systemImage: "plus.square.on.square")
                                 }
                                 Button {
-                                    copyLink(entry)
+                                    copyLink(page)
                                 } label: {
                                     Label("Copy Link", systemImage: "link")
                                 }
                                 Divider()
                                 Button(role: .destructive) {
-                                    remove(entry)
+                                    remove(page)
                                 } label: {
                                     Label("Delete", systemImage: "trash")
                                 }
@@ -101,16 +82,16 @@ struct OrbitMobileHistoryList: View {
                         }
                     }
                 } header: {
-                    if !showsClearInToolbar, day.id == days.first?.id, canClearAnyHistory {
+                    if !showsClearInToolbar, day.id == days.first?.id, canClear {
                         HStack {
-                            Text(OrbitMobileLibraryRow.dayFormatter.string(from: day.id))
+                            Text(verbatim: day.title)
                             Spacer()
                             clearHistoryMenu
                                 .font(.subheadline.weight(.medium))
                                 .textCase(nil)
                         }
                     } else {
-                        Text(OrbitMobileLibraryRow.dayFormatter.string(from: day.id))
+                        Text(verbatim: day.title)
                     }
                 }
                 .headerProminence(.increased)
@@ -133,11 +114,12 @@ struct OrbitMobileHistoryList: View {
                 }
             }
         }
+        .onReceive(OrbitMobileLibraryCache.clockChanges) { _ in cache.clear() }
         .toolbar {
             if showsClearInToolbar {
                 ToolbarItem(placement: .topBarLeading) {
                     clearHistoryMenu
-                        .disabled(!canClearAnyHistory)
+                        .disabled(!canClear)
                 }
             }
         }
@@ -182,50 +164,39 @@ struct OrbitMobileHistoryList: View {
         }
     }
 
-    private var canClearAnyHistory: Bool {
-        guard canInspectHistory, let space = model.browser.shownSpace else { return false }
-        return space.groupHistory.contains { URL(string: $0.url)?.webScheme != nil }
-    }
-
     // MARK: - Actions
 
-    private func open(_ entry: HistoryEntryState) {
-        guard canInspectHistory else { return }
-        model.send(.close)
-        model.open(entry.url, inNewTab: !model.opensInShownTab)
+    /// The shown Space, while it may show and is still the one that listed `page`.
+    private func space(listing page: OrbitMobileLibraryPage) -> SpaceModel? {
+        guard canInspectHistory, let space = model.browser.shownSpace,
+            BrowserSpaceRuntimeAssignment(space: space) == page.assignment
+        else { return nil }
+        return space
     }
 
-    private func openInNewTab(_ entry: HistoryEntryState) {
-        guard canInspectHistory else { return }
+    private func open(_ page: OrbitMobileLibraryPage, inNewTab: Bool) {
+        guard space(listing: page) != nil else { return }
         model.send(.close)
-        model.open(entry.url, inNewTab: true)
+        model.open(page.address, inNewTab: inNewTab)
     }
 
-    private func copyLink(_ entry: HistoryEntryState) {
-        guard canInspectHistory, let url = URL(string: entry.url) else { return }
-        let title = entry.title.trimmingCharacters(in: .whitespacesAndNewlines)
+    private func copyLink(_ page: OrbitMobileLibraryPage) {
+        guard space(listing: page) != nil, let url = page.webURL else { return }
+        let title = page.title.trimmingCharacters(in: .whitespacesAndNewlines)
         let link = model.browser.core.linkToCopy(url, title: title.isEmpty ? nil : title)
         if BrowserPageLinkClipboard.copy(link) {
             model.pages.notices.show(.urlCopied)
         }
     }
 
-    private func remove(_ entry: HistoryEntryState) {
-        guard canInspectHistory, let space = model.browser.shownSpace else { return }
-        _ = model.browser.removeHistoryAddress(entry.url, in: space.id)
+    private func remove(_ page: OrbitMobileLibraryPage) {
+        guard let space = space(listing: page) else { return }
+        _ = model.browser.removeHistoryAddress(page.address, in: space.id)
     }
 
     private func clearHistory(_ range: BrowsingDataRange) {
         guard canInspectHistory, let space = model.browser.shownSpace else { return }
         _ = model.browser.clearHistory(in: space.id, range: range)
-    }
-
-    private static func deduplicationKey(for urlString: String) -> String {
-        let trimmed = urlString.trimmingCharacters(in: .whitespacesAndNewlines)
-        if let hash = trimmed.firstIndex(of: "#") {
-            return String(trimmed[..<hash])
-        }
-        return trimmed
     }
 }
 
@@ -236,62 +207,50 @@ struct OrbitMobileArchiveList: View {
     let model: MobileBrowserRootModel
     var query = ""
 
+    @State private var cache = OrbitMobileLibraryCache()
+
     private var canInspectArchive: Bool {
         model.browser.shownSpace != nil && !model.selectedSpaceIsLocked
     }
 
-    private var days: [OrbitMobileLibraryDay<ArchivedTabState>] {
-        guard canInspectArchive, let space = model.browser.shownSpace else { return [] }
-        let terms = query.trimmingCharacters(in: .whitespacesAndNewlines)
-            .split(whereSeparator: \.isWhitespace)
-            .map(String.init)
-        let sorted = space.archive.entries.sorted { $0.archivedAt > $1.archivedAt }
-        let filtered = sorted.filter { entry in
-            guard !terms.isEmpty else { return true }
-            let host = entry.tab.url.flatMap { OrbitMobileTokens.displayHost(for: URL(string: $0)) } ?? ""
-            return terms.allSatisfy { term in
-                entry.tab.title.localizedCaseInsensitiveContains(term)
-                    || host.localizedCaseInsensitiveContains(term)
-                    || entry.tab.url?.localizedCaseInsensitiveContains(term) == true
-            }
+    /// The shown Space's archive, or nil while it may not show.
+    private var archive: [OrbitMobileLibraryDay]? {
+        guard canInspectArchive, let space = model.browser.shownSpace else { return nil }
+        return cache.days(of: space) { assignment in
+            canInspectArchive ? space.archive.entries.map { OrbitMobileLibraryPage($0, in: assignment) } : []
         }
-        return OrbitMobileLibraryRow.groupByDay(filtered, date: \.archivedAt)
     }
 
     // MARK: - Body
 
     var body: some View {
-        let days = days
-        let favicons = canInspectArchive ? OrbitMobileLibraryRow.hostFavicons(in: model) : [:]
+        let archive = archive
+        let days = archive?.matching(query) ?? []
+        let favicons = archive == nil ? [:] : cache.hostFavicons(in: model)
         let tabFavicons = model.browser.core.state.favicons
         List {
             ForEach(days) { day in
                 Section {
-                    ForEach(day.entries, id: \.tab.id) { entry in
-                        let address = entry.tab.url ?? ""
-                        let hostKey = OrbitMobileTokens.displayHost(for: URL(string: address))?.lowercased()
-                        let favicon = tabFavicons.icon(of: entry.tab.id) ?? hostKey.flatMap { favicons[$0] }
+                    ForEach(day.pages) { page in
                         Button {
-                            restore(entry)
+                            restore(page)
                         } label: {
                             OrbitMobileLibraryRow(
-                                title: entry.tab.displayTitle,
-                                address: address,
-                                favicon: favicon,
-                                timestamp: entry.archivedAt
-                            )
+                                page: page,
+                                favicon: tabFavicons.icon(of: page.id) ?? page.faviconKey.flatMap { favicons[$0] },
+                                time: page.time)
                         }
                         .tint(.primary)
                         .contextMenu {
                             Group {
                                 Button {
-                                    restore(entry)
+                                    restore(page)
                                 } label: {
                                     Label("Restore Tab", systemImage: "arrow.uturn.backward")
                                 }
-                                if copyableURL(for: entry) != nil {
+                                if page.webURL != nil {
                                     Button {
-                                        copyLink(entry)
+                                        copyLink(page)
                                     } label: {
                                         Label("Copy Link", systemImage: "link")
                                     }
@@ -301,7 +260,7 @@ struct OrbitMobileArchiveList: View {
                         }
                     }
                 } header: {
-                    Text(OrbitMobileLibraryRow.dayFormatter.string(from: day.id))
+                    Text(verbatim: day.title)
                 }
                 .headerProminence(.increased)
             }
@@ -321,29 +280,30 @@ struct OrbitMobileArchiveList: View {
                 }
             }
         }
+        .onReceive(OrbitMobileLibraryCache.clockChanges) { _ in cache.clear() }
     }
 
     // MARK: - Actions
 
-    private func restore(_ entry: ArchivedTabState) {
-        guard canInspectArchive, let space = model.browser.shownSpace else { return }
+    /// The shown Space, while it may show and is still the one that listed `page`.
+    private func space(listing page: OrbitMobileLibraryPage) -> SpaceModel? {
+        guard canInspectArchive, let space = model.browser.shownSpace,
+            BrowserSpaceRuntimeAssignment(space: space) == page.assignment
+        else { return nil }
+        return space
+    }
+
+    private func restore(_ page: OrbitMobileLibraryPage) {
+        guard let space = space(listing: page) else { return }
         model.send(.close)
-        guard model.browser.restoreArchivedTab(entry.tab.id, matching: BrowserSpaceRuntimeAssignment(space: space))
+        guard model.browser.restoreArchivedTab(page.id, matching: BrowserSpaceRuntimeAssignment(space: space))
         else { return }
         model.pages.select()
     }
 
-    private func copyableURL(for entry: ArchivedTabState) -> URL? {
-        guard let urlString = entry.tab.url,
-            let url = URL(string: urlString),
-            url.webScheme != nil
-        else { return nil }
-        return url
-    }
-
-    private func copyLink(_ entry: ArchivedTabState) {
-        guard canInspectArchive, let url = copyableURL(for: entry) else { return }
-        let title = entry.tab.title.trimmingCharacters(in: .whitespacesAndNewlines)
+    private func copyLink(_ page: OrbitMobileLibraryPage) {
+        guard space(listing: page) != nil, let url = page.webURL else { return }
+        let title = page.title.trimmingCharacters(in: .whitespacesAndNewlines)
         let link = model.browser.core.linkToCopy(url, title: title.isEmpty ? nil : title)
         if BrowserPageLinkClipboard.copy(link) {
             model.pages.notices.show(.urlCopied)
@@ -378,84 +338,186 @@ struct OrbitMobileLibrarySheet<Content: View>: View {
     }
 }
 
-private struct OrbitMobileLibraryDay<Entry>: Identifiable {
+/// A page of a history or an archive, read once from its record.
+private struct OrbitMobileLibraryPage: Identifiable {
+    // MARK: - Variables
+
+    let id: UUID
+    /// The Space that listed it. Its actions reach no other.
+    let assignment: BrowserSpaceRuntimeAssignment
+    let title: String
+    let shownTitle: String
+    let address: String
+    /// The address, when a browser opens it.
+    let webURL: URL?
+    let host: String?
+    let faviconKey: String?
+    let date: Date
+    /// What a day lists once, or nil for a page it lists every time.
+    let repeatKey: String?
+
+    var time: String { date.formatted(date: .omitted, time: .shortened) }
+
+    // MARK: - Initializers
+
+    private init(
+        id: UUID, assignment: BrowserSpaceRuntimeAssignment, title: String, displayTitle: String, address: String,
+        date: Date, repeatKey: String?
+    ) {
+        let url = URL(string: address)
+        let host = OrbitMobileTokens.displayHost(for: url)
+        let trimmed = displayTitle.trimmingCharacters(in: .whitespacesAndNewlines)
+        self.id = id
+        self.assignment = assignment
+        self.title = title
+        shownTitle = trimmed.isEmpty ? host ?? address : trimmed
+        self.address = address
+        webURL = url?.webScheme == nil ? nil : url
+        self.host = host
+        faviconKey = host?.lowercased()
+        self.date = date
+        self.repeatKey = repeatKey
+    }
+
+    init?(_ entry: HistoryEntryState, in assignment: BrowserSpaceRuntimeAssignment) {
+        let address = entry.url.trimmingCharacters(in: .whitespacesAndNewlines)
+        self.init(
+            id: entry.id, assignment: assignment, title: entry.title, displayTitle: entry.title, address: entry.url,
+            date: entry.lastVisitedAt, repeatKey: String(address.prefix { $0 != "#" }))
+        guard webURL != nil else { return nil }
+    }
+
+    init(_ entry: ArchivedTabState, in assignment: BrowserSpaceRuntimeAssignment) {
+        self.init(
+            id: entry.tab.id, assignment: assignment, title: entry.tab.title, displayTitle: entry.tab.displayTitle,
+            address: entry.tab.url ?? "", date: entry.archivedAt, repeatKey: nil)
+    }
+
+    // MARK: - Actions
+
+    func matches(_ terms: [String]) -> Bool {
+        terms.allSatisfy { term in
+            title.localizedCaseInsensitiveContains(term)
+                || host?.localizedCaseInsensitiveContains(term) == true
+                || address.localizedCaseInsensitiveContains(term)
+        }
+    }
+}
+
+private struct OrbitMobileLibraryDay: Identifiable {
     let id: Date
-    let entries: [Entry]
+    let title: String
+    var pages: [OrbitMobileLibraryPage]
+}
+
+extension [OrbitMobileLibraryDay] {
+    /// The days with a page that has every word of `query`, each with those pages alone.
+    fileprivate func matching(_ query: String) -> Self {
+        let terms = query.split(whereSeparator: \.isWhitespace).map(String.init)
+        guard !terms.isEmpty else { return self }
+        return compactMap { day in
+            let pages = day.pages.filter { $0.matches(terms) }
+            return pages.isEmpty ? nil : OrbitMobileLibraryDay(id: day.id, title: day.title, pages: pages)
+        }
+    }
+}
+
+/// A Space's history or archive by day, and its sites' favicons, prepared once and kept while a search narrows them.
+/// What they came from drops them as it changes, a lock included, so whether they may show is always asked live.
+@MainActor
+private final class OrbitMobileLibraryCache {
+    // MARK: - Types
+
+    private struct Key: Equatable {
+        let assignment: BrowserSpaceRuntimeAssignment
+        let calendar: Calendar
+        let today: Date
+    }
+
+    // MARK: - Static Variables
+
+    /// Another day, time zone, or way to write dates, which regroup and rename the days.
+    static let clockChanges = Publishers.MergeMany(
+        [
+            UIApplication.significantTimeChangeNotification, .NSSystemTimeZoneDidChange,
+            NSLocale.currentLocaleDidChangeNotification,
+        ].map { NotificationCenter.default.publisher(for: $0) }
+    ).receive(on: DispatchQueue.main)
+
+    // MARK: - Variables
+
+    private let days = OrbitObservedCache<Key, [OrbitMobileLibraryDay]>()
+    private let favicons = OrbitObservedCache<UUID?, [String: FaviconAssets.Image]>()
+
+    // MARK: - Actions
+
+    func clear() {
+        days.clear()
+    }
+
+    /// The pages `list` gives for `space`, newest first and grouped by day.
+    func days(
+        of space: SpaceModel, _ list: (BrowserSpaceRuntimeAssignment) -> [OrbitMobileLibraryPage]
+    ) -> [OrbitMobileLibraryDay] {
+        let assignment = BrowserSpaceRuntimeAssignment(space: space)
+        let calendar = Calendar.current
+        let key = Key(assignment: assignment, calendar: calendar, today: calendar.startOfDay(for: .now))
+        return days.value(for: key) { Self.grouped(list(assignment), by: calendar) }
+    }
+
+    /// The favicons the unlocked Spaces' tabs wear, by site.
+    func hostFavicons(in model: MobileBrowserRootModel) -> [String: FaviconAssets.Image] {
+        favicons.value(for: model.browser.shownSpace?.id) {
+            var map: [String: FaviconAssets.Image] = [:]
+            let icons = model.browser.core.state.favicons
+            @MainActor func add(_ tabID: UUID, _ address: String?) {
+                guard let icon = icons.icon(of: tabID),
+                    let host = OrbitMobileTokens.displayHost(for: address.flatMap(URL.init(string:)))?.lowercased(),
+                    map[host] == nil
+                else { return }
+                map[host] = icon
+            }
+            for space in model.browser.spaceModels where !model.spaceAccess.isLocked(space) {
+                for tab in space.tabs.models { add(tab.id, tab.url) }
+                for entry in space.archive.entries { add(entry.tab.id, entry.tab.url) }
+            }
+            return map
+        }
+    }
+
+    private static func grouped(_ pages: [OrbitMobileLibraryPage], by calendar: Calendar) -> [OrbitMobileLibraryDay] {
+        let formatter = DateFormatter()
+        formatter.calendar = calendar
+        formatter.timeZone = calendar.timeZone
+        formatter.dateStyle = .full
+        formatter.timeStyle = .none
+        formatter.doesRelativeDateFormatting = true
+        var days: [OrbitMobileLibraryDay] = []
+        var listed = Set<String>()
+        for page in pages.sorted(by: { $0.date > $1.date }) {
+            // Pages come newest first, so one from before the day being filled starts another.
+            if days.last.map({ page.date < $0.id }) ?? true {
+                let day = calendar.startOfDay(for: page.date)
+                days.append(OrbitMobileLibraryDay(id: day, title: formatter.string(from: day), pages: []))
+                listed.removeAll(keepingCapacity: true)
+            }
+            if let key = page.repeatKey, !listed.insert(key).inserted { continue }
+            days[days.count - 1].pages.append(page)
+        }
+        return days
+    }
 }
 
 /// A page by its title and address.
 private struct OrbitMobileLibraryRow: View {
-    // MARK: - Static Variables
-
-    static let dayFormatter: DateFormatter = {
-        let formatter = DateFormatter()
-        formatter.dateStyle = .full
-        formatter.timeStyle = .none
-        formatter.doesRelativeDateFormatting = true
-        return formatter
-    }()
-
-    private static let timeFormatter: DateFormatter = {
-        let formatter = DateFormatter()
-        formatter.dateStyle = .none
-        formatter.timeStyle = .short
-        return formatter
-    }()
-
-    static func groupByDay<Entry>(_ entries: [Entry], date: (Entry) -> Date) -> [OrbitMobileLibraryDay<Entry>] {
-        let calendar = Calendar.current
-        var grouped: [Date: [Entry]] = [:]
-        for entry in entries {
-            let day = calendar.startOfDay(for: date(entry))
-            grouped[day, default: []].append(entry)
-        }
-        return
-            grouped
-            .map { OrbitMobileLibraryDay(id: $0.key, entries: $0.value) }
-            .sorted { $0.id > $1.id }
-    }
-
-    @MainActor
-    static func hostFavicons(in model: MobileBrowserRootModel) -> [String: FaviconAssets.Image] {
-        var map: [String: FaviconAssets.Image] = [:]
-        let favicons = model.browser.core.state.favicons
-        for space in model.browser.spaceModels where !model.spaceAccess.isLocked(space) {
-            for tab in space.tabs.models {
-                guard let urlString = tab.url,
-                    let host = OrbitMobileTokens.displayHost(for: URL(string: urlString))?.lowercased(),
-                    map[host] == nil,
-                    let icon = favicons.icon(of: tab.id)
-                else { continue }
-                map[host] = icon
-            }
-            for archived in space.archive.entries {
-                guard let urlString = archived.tab.url,
-                    let host = OrbitMobileTokens.displayHost(for: URL(string: urlString))?.lowercased(),
-                    map[host] == nil,
-                    let icon = favicons.icon(of: archived.tab.id)
-                else { continue }
-                map[host] = icon
-            }
-        }
-        return map
-    }
-
     // MARK: - Variables
 
-    let title: String
-    let address: String
-    var favicon: FaviconAssets.Image? = nil
-    var timestamp: Date? = nil
+    let page: OrbitMobileLibraryPage
+    let favicon: FaviconAssets.Image?
+    let time: String
 
     @Environment(\.colorScheme) private var colorScheme
     @Environment(\.displayScale) private var displayScale
-
-    private var host: String? { OrbitMobileTokens.displayHost(for: URL(string: address)) }
-
-    private var shownTitle: String {
-        let trimmed = title.trimmingCharacters(in: .whitespacesAndNewlines)
-        return trimmed.isEmpty ? host ?? address : trimmed
-    }
 
     // MARK: - Body
 
@@ -463,20 +525,18 @@ private struct OrbitMobileLibraryRow: View {
         HStack(spacing: 14) {
             faviconView
             VStack(alignment: .leading, spacing: 2) {
-                Text(verbatim: shownTitle)
+                Text(verbatim: page.shownTitle)
                     .foregroundStyle(.primary)
-                Text(verbatim: host ?? address)
+                Text(verbatim: page.host ?? page.address)
                     .font(.subheadline)
                     .foregroundStyle(.secondary)
             }
             .lineLimit(1)
             .frame(maxWidth: .infinity, alignment: .leading)
-            if let timestamp {
-                Text(verbatim: Self.timeFormatter.string(from: timestamp))
-                    .font(.caption)
-                    .monospacedDigit()
-                    .foregroundStyle(.secondary)
-            }
+            Text(verbatim: time)
+                .font(.caption)
+                .monospacedDigit()
+                .foregroundStyle(.secondary)
         }
         .padding(.vertical, 6)
         .contentShape(.rect)
@@ -505,7 +565,7 @@ private struct OrbitMobileLibraryRow: View {
     }
 
     private var fallbackBadge: some View {
-        Text(verbatim: String((host ?? shownTitle).prefix(1)).uppercased())
+        Text(verbatim: String((page.host ?? page.shownTitle).prefix(1)).uppercased())
             .font(.subheadline.weight(.semibold))
             .foregroundStyle(.white)
             .frame(width: 28, height: 28)

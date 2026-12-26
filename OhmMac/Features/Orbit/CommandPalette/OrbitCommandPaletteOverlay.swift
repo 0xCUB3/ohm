@@ -153,9 +153,9 @@ struct OrbitCommandPaletteOverlay: View {
         {
             return completion
         }
-        return OrbitPaletteCompletionHelper.inlineCompletion(
-            for: query, historyURLs: space?.groupHistory.map(\.url) ?? [],
-            tabURLs: space?.tabs.models.compactMap(\.url) ?? [])
+        return space.flatMap {
+            controller.searchEngine.knownCompletion(for: query, in: $0, access: model.spaceAccess)
+        }
     }
 
     private var resultOverlay: some View {
@@ -752,10 +752,15 @@ struct OrbitCommandPaletteOverlay: View {
         return commands.filter { $0.id != "cmd-device-simulator" }
     }
 
-    static func isNavigationItemAllowed(_ item: OrbitPaletteNavigationItem, in model: BrowserRootModel) -> Bool {
-        item.isAllowed(
+    /// The items no locked Space hides, as the Spaces are locked now. Choosing a row builds the rows again, and so asks
+    /// again.
+    static func allowedItems(
+        _ items: [OrbitPaletteNavigationItem], in model: BrowserRootModel
+    ) -> [OrbitPaletteNavigationItem] {
+        OrbitPaletteSpaceAccess(
             spaces: model.browser.spaceModels, shownSpace: model.browser.shownSpace,
-            isSpaceLocked: model.spaceAccess.isLocked)
+            isSpaceLocked: model.spaceAccess.isLocked
+        ).allowed(items)
     }
 
     /// A ranked tab and an inline completion of the current page have different row IDs.
@@ -824,8 +829,9 @@ struct OrbitCommandPaletteOverlay: View {
         } else {
             ranked = controller.searchEngine.rows(for: controller.query)
         }
-        let allowed = ranked.compactMap { OrbitPaletteNavigationItem.map($0, favicons: favicons, includeFolders: true) }
-            .filter { Self.isNavigationItemAllowed($0, in: model) }
+        let allowed = Self.allowedItems(
+            ranked.compactMap { OrbitPaletteNavigationItem.map($0, favicons: favicons, includeFolders: true) },
+            in: model)
 
         var (top, suggestions, tabs, closed, spaces) = (
             [DropdownRow](), [DropdownRow](), [DropdownRow](), [DropdownRow](), [DropdownRow]()

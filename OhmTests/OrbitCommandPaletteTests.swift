@@ -118,31 +118,58 @@ final class OrbitCommandPaletteTests: XCTestCase {
         ]
 
         // Strips www. and auto-completes recently visited host.
-        let reddit = OrbitPaletteCompletionHelper.inlineCompletion(for: "red", historyURLs: history, tabURLs: [])
+        let index = OrbitPaletteCompletionHelper.AddressIndex(history)
+        let reddit = index.completion(for: "red")
         XCTAssertEqual(reddit?.typed, "red")
         XCTAssertEqual(reddit?.suffix, "dit.com")
         XCTAssertEqual(reddit?.accepted, "https://www.reddit.com")
 
         // Matches host + path when the user types a slash.
-        let repo = OrbitPaletteCompletionHelper.inlineCompletion(
-            for: "github.com/0x", historyURLs: history, tabURLs: [])
+        let repo = index.completion(for: "github.com/0x")
         XCTAssertEqual(repo?.suffix, "CUB3/ohm")
         XCTAssertEqual(repo?.accepted, "https://github.com/0xCUB3/ohm")
 
-        // Prefers open tabs over older history entries.
-        let tabPreferred = OrbitPaletteCompletionHelper.inlineCompletion(
-            for: "gi",
-            historyURLs: ["https://gist.github.com/test"],
-            tabURLs: ["https://github.com/0xCUB3/ohm"]
-        )
-        XCTAssertEqual(tabPreferred?.suffix, "thub.com")
-
         // One letter is enough, as in Safari. Nothing and several words complete nothing.
-        XCTAssertEqual(
-            OrbitPaletteCompletionHelper.inlineCompletion(for: "r", historyURLs: history, tabURLs: [])?.suffix,
-            "eddit.com")
-        XCTAssertNil(OrbitPaletteCompletionHelper.inlineCompletion(for: "", historyURLs: history, tabURLs: []))
-        XCTAssertNil(OrbitPaletteCompletionHelper.inlineCompletion(for: "red swift", historyURLs: history, tabURLs: []))
+        XCTAssertEqual(index.completion(for: "r")?.suffix, "eddit.com")
+        XCTAssertNil(index.completion(for: ""))
+        XCTAssertNil(index.completion(for: "red swift"))
+    }
+
+    /// What was prepared for typing never outlives a visit, a tab's move to another page, a Space switch or a lock.
+    func testKnownCompletionFollowsTabsHistoryAndTheSpacesLock() async throws {
+        let tab = TabState.Seed(title: "Repo", url: URL(string: "https://github.com/ohm"), placement: .current)
+        let work = SpaceState.Seed(
+            name: "Work", symbol: "briefcase", accent: .indigo, folders: [], tabs: [tab],
+            history: [visit("https://gist.example/a"), visit("https://reddit.com/r/swift")])
+        let vault = SpaceState.Seed(
+            name: "Vault", symbol: "lock", accent: .teal, folders: [], tabs: [.startPage()],
+            history: [visit("https://vault.example")], accessPolicy: .deviceOwnerAuthentication)
+        let model = makeModel([work, vault])
+        let browser = model.browser
+        let engine = OrbitPaletteSearchEngine()
+        func completed(_ text: String, in id: UUID) throws -> String? {
+            let space = try XCTUnwrap(browser.spaceModel(id))
+            return engine.knownCompletion(for: text, in: space, access: model.spaceAccess).map { $0.typed + $0.suffix }
+        }
+
+        // An open tab comes before the history.
+        XCTAssertEqual(try completed("g", in: work.id), "github.com")
+        XCTAssertEqual(try completed("r", in: work.id), "reddit.com")
+
+        XCTAssertTrue(browser.removeHistoryAddress("https://reddit.com/r/swift", in: work.id))
+        XCTAssertNil(try completed("r", in: work.id))
+        XCTAssertTrue(browser.closeTab(tab.id, in: work.id))
+        XCTAssertEqual(try completed("g", in: work.id), "gist.example")
+
+        XCTAssertNil(try completed("v", in: vault.id))
+        let vaultSpace = try XCTUnwrap(browser.spaceModel(vault.id))
+        let unlocked = await model.spaceAccess.unlock(vaultSpace)
+        XCTAssertTrue(unlocked)
+        XCTAssertEqual(try completed("v", in: vault.id), "vault.example")
+        XCTAssertNil(try completed("v", in: work.id))
+        XCTAssertEqual(try completed("v", in: vault.id), "vault.example")
+        model.spaceAccess.lock(vault.id)
+        XCTAssertNil(try completed("v", in: vault.id))
     }
 
     /// Any insertion may complete, even one letter typed over a whole address, and nothing that takes text away does.
@@ -247,8 +274,7 @@ final class OrbitCommandPaletteTests: XCTestCase {
         let current = try XCTUnwrap(model.browser.shownTab)
         let tab = item(.tab, .switchToTab(current.id))
         let other = item(.tab, .switchToTab(UUID()))
-        let completion = OrbitPaletteCompletionHelper.inlineCompletion(
-            for: "w", historyURLs: [], tabURLs: ["https://webkit.org/"])
+        let completion = OrbitPaletteCompletionHelper.AddressIndex(["https://webkit.org/"]).completion(for: "w")
         let below = OrbitCommandPaletteOverlay.itemsBelowTopHit(
             [tab, other], hit: nil, completion: completion, currentTab: current)
         XCTAssertEqual(below.map(\.id), [other.id])
@@ -395,7 +421,13 @@ final class OrbitCommandPaletteTests: XCTestCase {
         rank(address)
         XCTAssertFalse(engine.displayRows(for: address, origin: origin).isEmpty)
         XCTAssertTrue(engine.displayRows(for: "different", origin: origin).isEmpty)
+        // A row kept on screen from the prefix names nothing to run, and nor does one from another origin.
+        let favicons = browser.core.state.favicons
+        let kept = try XCTUnwrap(engine.displayRows(for: address, origin: origin).first).id
+        XCTAssertNotNil(engine.item(kept, for: "ht", origin: origin, favicons: favicons, includeFolders: true))
+        XCTAssertNil(engine.item(kept, for: address, origin: origin, favicons: favicons, includeFolders: true))
         origin.spaceID = UUID()
+        XCTAssertNil(engine.item(kept, for: "ht", origin: origin, favicons: favicons, includeFolders: true))
         XCTAssertTrue(engine.displayRows(for: address, origin: origin).isEmpty)
         XCTAssertTrue(engine.rows(for: address).isEmpty)
         try await waitUntil("the full address to be ranked") { !engine.rows(for: address).isEmpty }
@@ -726,7 +758,7 @@ final class OrbitCommandPaletteTests: XCTestCase {
         }
         let here = origin(openSpace, openTab)
         XCTAssertTrue(
-            OrbitCommandPaletteOverlay.isNavigationItemAllowed(visited("https://shared.example", from: here), in: model)
+            paletteAllows(visited("https://shared.example", from: here), in: model)
         )
         let blocked = [
             item(.tab, .switchToTab(lockedTab.id)),
@@ -742,7 +774,7 @@ final class OrbitCommandPaletteTests: XCTestCase {
                     lockedSpace.id, pick(here, .paletteSpaceTarget(PaletteSpaceTarget(spaceID: lockedSpace.id))))),
         ]
         for item in blocked {
-            XCTAssertFalse(OrbitCommandPaletteOverlay.isNavigationItemAllowed(item, in: model), "\(item.kind)")
+            XCTAssertFalse(paletteAllows(item, in: model), "\(item.kind)")
         }
     }
 
@@ -775,20 +807,22 @@ final class OrbitCommandPaletteTests: XCTestCase {
         // The group's history and pins stay in reach even while the Space they come from is locked itself.
         let shown = try XCTUnwrap(browser.spaceModel(subSpace.id))
         func isAllowed(_ item: OrbitPaletteNavigationItem) -> Bool {
-            item.isAllowed(spaces: browser.spaceModels, shownSpace: shown) { [primary.id, locked.id].contains($0.id) }
+            !OrbitPaletteSpaceAccess(spaces: browser.spaceModels, shownSpace: shown) {
+                [primary.id, locked.id].contains($0.id)
+            }.allowed([item]).isEmpty
         }
         for item in [
             visited("https://group-visit.example", from: here),
             item(.tab, .switchToTab(sharedPin.id)),
             item(.tab, .commitDirect(pick(here, .paletteTabTarget(PaletteTabTarget(tabID: sharedPin.id))))),
         ] {
-            XCTAssertTrue(OrbitCommandPaletteOverlay.isNavigationItemAllowed(item, in: model))
+            XCTAssertTrue(paletteAllows(item, in: model))
             XCTAssertTrue(isAllowed(item))
         }
         for item in [
             item(.tab, .switchToTab(lockedTab.id)), visited("https://vault-only.example", from: here),
         ] {
-            XCTAssertFalse(OrbitCommandPaletteOverlay.isNavigationItemAllowed(item, in: model))
+            XCTAssertFalse(paletteAllows(item, in: model))
             XCTAssertFalse(isAllowed(item))
         }
         XCTAssertFalse(isAllowed(item(.tab, .switchToTab(primaryTab.id))))
@@ -807,6 +841,11 @@ private func item(_ kind: PaletteRowKind, _ action: OrbitPaletteNavigationAction
     OrbitPaletteNavigationItem(
         id: UUID().uuidString, title: "Item", subtitle: nil, symbol: "globe", faviconData: nil, kind: kind,
         action: action)
+}
+
+@MainActor
+private func paletteAllows(_ item: OrbitPaletteNavigationItem, in model: BrowserRootModel) -> Bool {
+    !OrbitCommandPaletteOverlay.allowedItems([item], in: model).isEmpty
 }
 
 /// A row of the history for `address`.
