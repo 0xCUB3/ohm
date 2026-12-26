@@ -108,18 +108,39 @@ final class OrbitTabDragTracker {
 
 // MARK: - Tab Audio Speaker
 
-private struct OrbitTabAudioButton: View {
+struct OrbitTabAudioButton: View {
+    // MARK: - Variables
+
     let isMuted: Bool
+    private let isBadge: Bool
     let action: () -> Void
 
-    static func label(isMuted: Bool) -> LocalizedStringKey { isMuted ? "Unmute Tab" : "Mute Tab" }
+    var title: LocalizedStringKey { isMuted ? "Unmute Tab" : "Mute Tab" }
+
+    // MARK: - Initializers
+
+    init?(pages: BrowserPagePool, matching assignment: BrowserTabRuntimeAssignment, isBadge: Bool = false) {
+        guard let audio = pages.mediaSession(matching: assignment), audio.isAudible || audio.isMuted else { return nil }
+        let muted = audio.isMuted
+        isMuted = muted
+        self.isBadge = isBadge
+        action = { pages.setMuted(!muted, matching: assignment) }
+    }
+
+    // MARK: - Body
+
     var body: some View {
+        let size: CGFloat = isBadge ? 15 : 18
         Button(action: action) {
             Image(systemName: isMuted ? "speaker.slash.fill" : "speaker.wave.2.fill")
-                .font(.system(size: 10, weight: .semibold)).foregroundStyle(.secondary).frame(width: 18, height: 18)
+                .font(.system(size: isBadge ? 8 : 10, weight: .semibold)).foregroundStyle(.secondary)
+                .frame(width: size, height: size)
         }
-        .buttonStyle(OrbitPressButtonStyle(pressedScale: 0.92, cornerRadius: 4, showsHoverFill: true))
-        .help(Self.label(isMuted: isMuted)).accessibilityLabel(Self.label(isMuted: isMuted))
+        .buttonStyle(
+            OrbitPressButtonStyle(pressedScale: 0.92, cornerRadius: isBadge ? size / 2 : 4, showsHoverFill: true)
+        )
+        .background { if isBadge { Circle().fill(.background) } }
+        .help(title).accessibilityLabel(title)
     }
 }
 
@@ -193,7 +214,7 @@ private struct OrbitTabCellView: View {
         let assignment = BrowserTabRuntimeAssignment(tabID: tab.id, spaceID: space.id, profileID: space.profileID)
         let state = model.browser.core.state
         let favicons = state.favicons
-        let audio = model.pages.mediaSession(matching: assignment).flatMap { $0.isAudible || $0.isMuted ? $0 : nil }
+        let audio = OrbitTabAudioButton(pages: model.pages, matching: assignment)
         let isLoading = model.pages.residentPage(matching: assignment)?.showsLoading == true
         let resolvedTitle = tab.shownTitle(in: state)
         let title = resolvedTitle.isEmpty ? String(localized: "Untitled") : resolvedTitle
@@ -231,21 +252,12 @@ private struct OrbitTabCellView: View {
         .help(OrbitTabActions.tooltip(title: title, engineBadge: badge))
         .accessibilityAddTraits(isActive ? .isSelected : [])
         .accessibilityActions {
-            if let audio {
-                Button(OrbitTabAudioButton.label(isMuted: audio.isMuted)) {
-                    model.pages.setMuted(!audio.isMuted, matching: assignment)
-                }
-            }
+            if let audio { Button(audio.title, action: audio.action) }
             Button("Close Tab") { OrbitTabActions.close(tab: tab, in: space, model: model) }
         }
         .draggable(OrbitTabDragTracker.shared.beginDrag(dragItem))
         .overlay(alignment: .trailing) {
-            if let audio {
-                OrbitTabAudioButton(isMuted: audio.isMuted) {
-                    model.pages.setMuted(!audio.isMuted, matching: assignment)
-                }
-                .padding(.trailing, !centered && isHovered ? 25 : 5)
-            }
+            if let audio { audio.padding(.trailing, !centered && isHovered ? 25 : 5) }
         }
         .overlay(alignment: centered ? .leading : .trailing) {
             if isHovered {
@@ -582,6 +594,12 @@ struct OrbitPinnedTab: View {
         .frame(width: 37).buttonStyle(.plain).onHover { hovered = $0 }
         .help(title).accessibilityLabel(title).accessibilityAddTraits(selected ? .isSelected : [])
         .draggable(OrbitTabDragTracker.shared.beginDrag(dragItem))
+        .overlay(alignment: .bottomTrailing) {
+            // An open pin already has a speaker in its address pill.
+            if !isOpen, let audio = OrbitTabAudioButton(pages: model.pages, matching: assignment, isBadge: true) {
+                audio.padding(.trailing, 3).padding(.bottom, 2)
+            }
+        }
         .contextMenu { OrbitTabContextMenuContent(tab: tab, space: space, model: model, isInStrip: true) }
         .orbitTabReorderDrop(
             axis: .horizontal, edge: $dropEdge, gap: 0, resolveEdge: { $0.x < 18.5 ? .before : .after },
@@ -732,8 +750,7 @@ struct OrbitTabContextMenuContent: View {
             let tabAssignment = BrowserTabRuntimeAssignment(
                 tabID: tab.id, spaceID: space.id, profileID: space.profileID)
             let residentPage = model.pages.residentPage(matching: tabAssignment)
-            let audioSession = model.pages.mediaSession(matching: tabAssignment)
-                .flatMap { $0.isAudible || $0.isMuted ? $0 : nil }
+            let audio = OrbitTabAudioButton(pages: model.pages, matching: tabAssignment)
             let tabURL = residentPage?.live.documentURL ?? tab.address
             let copiedLink = tabURL.flatMap { url -> BrowserCopiedLink? in
                 let link = model.browser.core.linkToCopy(url, title: tab.displayTitle)
@@ -755,11 +772,8 @@ struct OrbitTabContextMenuContent: View {
                     }
                 }
                 if let residentPage { BrowserEngineMenuRows(page: residentPage) }
-                if let audioSession {
-                    item(
-                        OrbitTabAudioButton.label(isMuted: audioSession.isMuted),
-                        symbol: audioSession.isMuted ? "speaker.wave.2" : "speaker.slash"
-                    ) { model.pages.setMuted(!audioSession.isMuted, matching: tabAssignment) }
+                if let audio {
+                    item(audio.title, symbol: audio.isMuted ? "speaker.wave.2" : "speaker.slash", action: audio.action)
                 }
                 if let link = copiedLink {
                     item("Copy Link", symbol: "link") {

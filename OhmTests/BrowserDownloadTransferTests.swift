@@ -9,6 +9,51 @@ import XCTest
 @testable import Ohm
 
 final class BrowserDownloadTransferTests: XCTestCase {
+    // MARK: - Types
+
+    @MainActor
+    private final class DownloadEngine: EngineBinding {
+        let integration = BrowserEngineRegistration.webKit
+        var approvals: [ApproveEngineDownload] = []
+
+        func attach(to engines: Engines) {}
+        func run(_ command: EngineCommand) {
+            if case .approveEngineDownload(let approval) = command { approvals.append(approval) }
+        }
+    }
+
+    // MARK: - Actions - Transfers
+
+    @MainActor
+    func testAllowDownloadApprovesOnlyTheSelectedBlockedTransferOnce() throws {
+        let core = OhmKernel()
+        let engine = DownloadEngine()
+        core.engines.register(engine, isDefault: true)
+        let center = BrowserDownloadCenter(core: core)
+        let seed = SessionState.Seed.preview
+        try core.send(OpenWorkspace(kind: .persistent, seed: seed))
+        let profileID = try XCTUnwrap(seed.spaces.first?.profileID)
+        for id in ["first", "second"] {
+            let transfer = EngineDownload(
+                downloadID: id, profileID: profileID, sourcePageID: nil, filename: "\(id).pdf", path: nil,
+                received: 0, total: 0, startedAt: .now, restored: false, paused: false, state: .blocked,
+                warning: nil, interruption: nil, failureDetail: nil, approvalToken: "retry-\(id)",
+                canPause: false, canResume: false)
+            core.engines.report(EngineDownloadChanged(download: transfer), from: engine)
+        }
+        core.drain()
+        let selected = try XCTUnwrap(center.items.first { $0.filename == "first.pdf" })
+        XCTAssertTrue(selected.phase.canRetry)
+        center.restart(selected.id)
+        center.restart(selected.id)
+
+        XCTAssertEqual(center.item(selected.id)?.phase, .preparing)
+        XCTAssertEqual(center.items.first { $0.filename == "second.pdf" }?.phase, .blockedAutomaticDownload)
+        XCTAssertEqual(
+            engine.approvals,
+            [ApproveEngineDownload(profileID: profileID, downloadID: "first", approvalToken: "retry-first")])
+    }
+
     @MainActor
     func testNativeSaveRequiresApprovalForDeceptiveFilenameBeforeSelectingDestination() async throws {
         var approvalRequests = 0

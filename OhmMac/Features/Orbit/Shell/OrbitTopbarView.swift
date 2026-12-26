@@ -502,9 +502,14 @@ private struct OrbitCompactAddressPill: View {
     var body: some View {
         let showsClose = tab.placement != .pinned && isHovered
         let dragItem = BrowserTabDragItem(tabID: tab.id, spaceID: space.id, profileID: space.profileID)
-        return BrowserLocationButton(
-            model: model, compact: true, showsCloseButton: showsClose, followsPin: tab.placement == .pinned
-        )
+        let assignment = BrowserTabRuntimeAssignment(tabID: tab.id, spaceID: space.id, profileID: space.profileID)
+        HStack(spacing: 0) {
+            BrowserLocationButton(
+                model: model, compact: true, showsCloseButton: showsClose, followsPin: tab.placement == .pinned)
+            if let audio = OrbitTabAudioButton(pages: model.pages, matching: assignment) {
+                audio.padding(.trailing, 8)
+            }
+        }
         .draggable(OrbitTabDragTracker.shared.beginDrag(dragItem))
         .overlay(alignment: .leading) {
             if showsClose {
@@ -607,9 +612,17 @@ struct OrbitDownloadsButton: View {
                 ) {
                     model.chrome.isDownloadsPresented = !model.chrome.isDownloadsPresented && unlockedSpace != nil
                 }
-                .labelStyle(.iconOnly).help("Downloads").ohmPopover(isPresented: isPresented, arrowEdge: arrowEdge) {
-                    popover
+                .labelStyle(.iconOnly)
+                .overlay {
+                    if let progress = items.notificationProgress {
+                        Circle().trim(from: 0, to: min(max(progress, 0), 1))
+                            .stroke(.tint, style: StrokeStyle(lineWidth: 1.5, lineCap: .round))
+                            .rotationEffect(.degrees(-90))
+                            .frame(width: 22, height: 22)
+                            .allowsHitTesting(false).accessibilityHidden(true)
+                    }
                 }
+                .help("Downloads").ohmPopover(isPresented: isPresented, arrowEdge: arrowEdge) { popover }
             }
         }
     }
@@ -761,10 +774,11 @@ private struct OrbitDownloadRow: View {
                     VStack(alignment: .leading, spacing: 1) {
                         Text(verbatim: item.filename).lineLimit(1).truncationMode(.middle)
                         if item.phase.isLive {
-                            ProgressView(value: item.progress).progressViewStyle(.linear).controlSize(.small)
+                            ProgressView(value: item.progressFraction).progressViewStyle(.linear).controlSize(.small)
                         }
                         if let summary = item.phase.isLive ? item.liveStatusSummary : item.statusSummary {
-                            Text(verbatim: summary).font(.system(size: 11)).foregroundStyle(.secondary).lineLimit(1)
+                            Text(verbatim: summary).font(.system(size: 11)).foregroundStyle(.secondary)
+                                .lineLimit(item.phase.canRetry ? 2 : 1)
                         }
                     }
                     .frame(maxWidth: .infinity, alignment: .leading)
@@ -775,6 +789,10 @@ private struct OrbitDownloadRow: View {
             if item.phase.isLive {
                 PopoverRowButton(title: "Cancel Download", symbol: "xmark.circle.fill") {
                     if canAccessFiles() { downloadCenter.cancel(item.id) }
+                }
+            } else if item.phase.canRetry {
+                PopoverRowButton(title: "Allow Download", symbol: "arrow.clockwise.circle.fill") {
+                    if canAccessFiles() { downloadCenter.restart(item.id) }
                 }
             } else if knownFileURL != nil {
                 PopoverRowButton(title: "Show in Finder", symbol: "magnifyingglass.circle.fill", action: reveal)
@@ -792,11 +810,16 @@ private struct OrbitDownloadRow: View {
                 }
                 if item.canPause { menuItem("Pause", symbol: "pause.circle") { downloadCenter.pause(item.id) } }
                 if item.canResume { menuItem("Resume", symbol: "play.circle") { downloadCenter.resume(item.id) } }
+                if item.phase.canRetry {
+                    menuItem("Allow Download", symbol: "arrow.clockwise.circle.fill") {
+                        downloadCenter.restart(item.id)
+                    }
+                }
                 if item.phase.isLive {
                     menuItem("Cancel", symbol: "xmark.circle", role: .destructive) { downloadCenter.cancel(item.id) }
                 } else {
                     if hasFile { menuItem("Show in Finder", symbol: "folder", action: reveal) }
-                    if item.canPause || item.canResume || hasFile { Divider() }
+                    if item.canPause || item.canResume || item.phase.canRetry || hasFile { Divider() }
                     menuItem("Remove from List", symbol: "xmark.circle") { downloadCenter.clear(item.id) }
                 }
             }

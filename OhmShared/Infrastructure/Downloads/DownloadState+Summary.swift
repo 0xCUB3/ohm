@@ -1,6 +1,14 @@
 import Foundation
 
 extension DownloadState {
+    // MARK: - Variables
+
+    /// Zero is determinate only when the transfer has a known size.
+    var progressFraction: Double? {
+        guard (telemetry.totalBytes ?? 0) > 0 || progress > 0 else { return nil }
+        return min(max(progress, 0), 1)
+    }
+
     // MARK: - Actions - Summaries
 
     /// Progress, size, and time remaining for an in-flight download, or `nil`

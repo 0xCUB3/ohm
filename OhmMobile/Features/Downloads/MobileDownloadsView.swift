@@ -83,7 +83,9 @@ struct MobileDownloadsView: View {
             trailingControls(for: item, canOpen: canOpen)
         }
         .contextMenu {
-            if canOpen {
+            if item.phase.canRetry {
+                allowDownloadButton(for: item).labelStyle(.titleAndIcon)
+            } else if canOpen {
                 destinationMenuItems(for: item)
             }
         }
@@ -106,8 +108,8 @@ struct MobileDownloadsView: View {
                 .truncationMode(.middle)
 
             if item.phase.isLive {
-                if (item.telemetry.totalBytes ?? 0) > 0 || item.progress > 0 {
-                    ProgressView(value: min(max(item.progress, 0), 1))
+                if let progress = item.progressFraction {
+                    ProgressView(value: progress)
                         .progressViewStyle(.linear)
                 } else {
                     ProgressView()
@@ -142,6 +144,12 @@ struct MobileDownloadsView: View {
             }
             .buttonStyle(.borderless)
             .accessibilityLabel("Cancel Download")
+        } else if item.phase.canRetry {
+            allowDownloadButton(for: item)
+                .labelStyle(.iconOnly)
+                .buttonStyle(.borderless)
+                .imageScale(.large)
+                .frame(width: 32, height: 32)
         } else if canOpen {
             Menu {
                 destinationMenuItems(for: item)
@@ -153,6 +161,13 @@ struct MobileDownloadsView: View {
             }
             .buttonStyle(.borderless)
             .accessibilityLabel("More Actions")
+        }
+    }
+
+    private func allowDownloadButton(for item: DownloadState) -> some View {
+        Button("Allow Download", systemImage: "arrow.clockwise.circle.fill") {
+            guard space != nil else { return }
+            pages.downloadCenter.restart(item.id)
         }
     }
 
