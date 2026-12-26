@@ -1938,6 +1938,10 @@
     "Allow Live Page" : {},
     "Allow Ohm in Privacy & Security > Files and Folders, then choose the files again." : {},
     "Allow Ohm in Screen & System Audio Recording to capture your screen" : {},
+    "Allow Ohm in System Settings > Privacy & Security > Accessibility, then try again." : {},
+    "Allow Ohm in System Settings > Privacy & Security > Automation, then try again." : {},
+    "Allow Ohm in System Settings > Privacy & Security > Full Disk Access, then try again." : {},
+    "Allow Ohm in System Settings > Privacy & Security > Screen & System Audio Recording, then quit and reopen Ohm." : {},
     "Allow Ohm to use the system’s passkey providers for the website in the active page." : {
       "localizations" : {
         "ar" : {
@@ -2261,6 +2265,7 @@
     },
     "Authentication didn’t complete. Try again." : {},
     "Authentication failed. Try again." : {},
+    "Authentication isn’t available on this device." : {},
     "Authentication tokens and other secrets cannot be stored in a search template. Sign in on the search engine website instead." : {},
     "Auto" : {},
     "Auto-archive" : {
@@ -2498,6 +2503,9 @@
     },
     "Best Match" : {},
     "Billing address" : {},
+    "Biometrics are locked after too many failed attempts. Unlock with your passcode, then try again." : {},
+    "Biometrics are locked after too many failed attempts. Unlock with your passcode." : {},
+    "Biometrics are locked. Unlock with your passcode, then try again." : {},
     "Bird" : {
       "localizations" : {
         "ar" : {
@@ -3357,6 +3365,7 @@
       }
     },
     "Confirm" : {},
+    "Confirm Reset" : {},
     "Connect" : {},
     "Connect AI" : {},
     "Connect All Detected" : {},
@@ -3410,6 +3419,7 @@
     "Continue “%@”" : {},
     "Continued for %@" : {},
     "Continuing for %@" : {},
+    "Control requires permission in System Settings > Privacy & Security > Accessibility." : {},
     "Controlling" : {},
     "Convert to Folder" : {},
     "Convert to Group" : {},
@@ -3502,6 +3512,7 @@
     "Couldn’t Open Device" : {},
     "Couldn’t Open Ohm" : {},
     "Couldn’t Sync" : {},
+    "Couldn’t change the default browser. %@" : {},
     "Couldn’t change the lock on “%@”" : {},
     "Couldn’t clear everything" : {},
     "Couldn’t download this extension." : {},
@@ -3519,6 +3530,7 @@
     "Couldn’t reach your Mac." : {},
     "Couldn’t read the selected text." : {},
     "Couldn’t refresh the source list. Try again." : {},
+    "Couldn’t relaunch Ohm. %@" : {},
     "Couldn’t save simulator screenshot." : {},
     "Couldn’t save the key. Try again." : {},
     "Couldn’t save the password." : {},
@@ -3527,6 +3539,7 @@
     "Couldn’t switch to that Space." : {},
     "Couldn’t update" : {},
     "Couldn’t update blocking on this page" : {},
+    "Couldn’t verify your identity on this device. Try again." : {},
     "Country" : {},
     "Country or region" : {},
     "Cream" : {},
@@ -4894,6 +4907,7 @@
     "Full" : {},
     "Full Desktop" : {},
     "Full Desktop shows this Mac’s screen as it is." : {},
+    "Full Disk Access" : {},
     "Full Size" : {},
     "Full Swipe" : {},
     "Full URL" : {},
@@ -4924,6 +4938,7 @@
         }
       }
     },
+    "GitHub CLI isn’t signed in. Run gh auth login in Terminal, then try again." : {},
     "GitHub issues are public. Leave out private details." : {},
     "Give the shape an edge to color it" : {},
     "Glow" : {},
@@ -6717,6 +6732,8 @@
     },
     "Ohm couldn't open your session" : {},
     "Ohm couldn’t apply the latest changes from iCloud." : {},
+    "Ohm couldn’t ask for verification right now. Unlock this Mac and try again." : {},
+    "Ohm couldn’t ask for verification right now. Unlock this device and try again." : {},
     "Ohm couldn’t complete that. Try again." : {},
     "Ohm couldn’t find another browser. Not every browser can be found." : {},
     "Ohm couldn’t find the server for %@." : {
@@ -6736,6 +6753,7 @@
     "Ohm couldn’t reach the Keychain. Nothing was changed." : {},
     "Ohm couldn’t read that card." : {},
     "Ohm couldn’t read that password file." : {},
+    "Ohm couldn’t read the Keychain. Nothing was exported." : {},
     "Ohm couldn’t read the Spaces to import." : {},
     "Ohm couldn’t read the iCloud sync state an earlier version saved." : {},
     "Ohm couldn’t read this Space’s passwords." : {
@@ -6783,6 +6801,7 @@
         }
       }
     },
+    "Ohm couldn’t verify your identity. Try again." : {},
     "Ohm does not save this session or use Ohm Passwords. Website data stays in memory only." : {
       "localizations" : {
         "ar" : {
@@ -6853,6 +6872,9 @@
       }
     },
     "On %@" : {},
+    "On %@, open Ohm Settings > Devices and turn on Allow Screen Sharing for this device." : {},
+    "On %@, open System Settings > Privacy & Security > Accessibility and allow Ohm." : {},
+    "On %@, open System Settings > Privacy & Security > Screen & System Audio Recording and allow Ohm." : {},
     "On This Mac" : {},
     "On This Page" : {},
     "On another device, choose this Mac in Ohm Settings > Devices." : {},
@@ -6924,6 +6946,7 @@
     "Open Audio in New Quick Window" : {},
     "Open Audio in New Tab" : {},
     "Open Chat" : {},
+    "Open Desktop & Dock Settings" : {},
     "Open Devices Settings" : {},
     "Open File" : {},
     "Open Files and Folders Settings" : {},
@@ -6939,6 +6962,7 @@
       }
     },
     "Open Frame in New Tab" : {},
+    "Open Full Disk Access Settings" : {},
     "Open Image in New Quick Window" : {},
     "Open Image in New Tab" : {},
     "Open Last Active Tab" : {},
@@ -7170,6 +7194,7 @@
       }
     },
     "Opens Settings so you can choose Ohm as your default browser app." : {},
+    "Opens System Settings on %@. Allow Ohm there, then reopen Ohm if prompted." : {},
     "Opens in" : {},
     "Opens in %@" : {},
     "Opens search" : {},
@@ -8117,6 +8142,7 @@
     },
     "Reject" : {},
     "Related site" : {},
+    "Relaunch Ohm" : {},
     "Relaxed" : {},
     "Relevance" : {},
     "Reload" : {
@@ -8455,6 +8481,7 @@
     "Reset Ohm Shortcuts" : {},
     "Reset Order" : {},
     "Reset Overrides" : {},
+    "Reset Permission…" : {},
     "Reset Swipe Actions" : {},
     "Reset all Look and Feel settings?" : {},
     "Reset all Ohm shortcuts?" : {},
@@ -9242,8 +9269,16 @@
     "Set Up Code" : {},
     "Set Up Code…" : {},
     "Set Up Space" : {},
+    "Set a login password in System Settings > Touch ID & Password to export passwords." : {},
+    "Set a login password in System Settings > Touch ID & Password to import passwords." : {},
+    "Set a login password in System Settings > Touch ID & Password to unlock saved passwords." : {},
+    "Set a passcode in Settings > Face ID & Passcode to export passwords." : {},
+    "Set a passcode in Settings > Face ID & Passcode to import passwords." : {},
+    "Set a passcode in Settings > Face ID & Passcode to unlock saved passwords." : {},
+    "Set a passcode on this device to approve sign-ins." : {},
     "Set a password for this device to unlock Spaces." : {},
     "Set as Default Browser" : {},
+    "Set up Face ID or Touch ID in Settings to approve sign-ins." : {},
     "Set up Windows Hello or a PIN in Windows Settings under Accounts → Sign-in options." : {},
     "Set up from Sync" : {},
     "Set up your Spaces, then make Ohm home." : {},
@@ -9329,6 +9364,7 @@
     "Sharing a Tab" : {
       "comment" : "A tab's mark while its page shares another tab."
     },
+    "Sharing a display or window requires permission in System Settings > Privacy & Security > Screen & System Audio Recording." : {},
     "Sheen" : {
       "extractionState" : "manual"
     },
@@ -10199,6 +10235,9 @@
     "Syncing your Spaces…" : {},
     "Syncing…" : {},
     "System" : {},
+    "System Settings > Privacy & Security > Accessibility" : {},
+    "System Settings > Privacy & Security > Full Disk Access" : {},
+    "System Settings > Privacy & Security > Screen & System Audio Recording" : {},
     "System permissions" : {},
     "System update" : {},
     "TEST" : {},
@@ -10296,6 +10335,14 @@
     "That time is past the end" : {},
     "That took longer than two minutes. Try again." : {},
     "That’s too much text to send at once." : {},
+    "The Keychain is locked. Unlock this Mac and try again." : {},
+    "The Keychain is locked. Unlock this Mac, then try again." : {},
+    "The Keychain is locked. Unlock this Mac, then try again. What was imported so far is kept." : {},
+    "The Keychain is locked. Unlock this device and try again." : {},
+    "The Keychain is locked. Unlock this device, then try again." : {},
+    "The Keychain is locked. Unlock this device, then try again. What was imported so far is kept." : {},
+    "The Keychain rejected authorization. Try again." : {},
+    "The Keychain rejected authorization. What was imported so far is kept." : {},
     "The Ohm on that Mac can’t share its screen yet." : {},
     "The Space is locked or no longer active. Unlock it and select the tabs again." : {},
     "The Space is no longer available." : {},
@@ -10343,6 +10390,7 @@
     "The document couldn’t be printed." : {},
     "The download folder is unavailable. Choose another folder in Space settings." : {},
     "The download folder is unavailable. Open Ohm Settings > General > System Permissions to check folder access or choose another folder." : {},
+    "The download folder is unavailable. Open Ohm Settings > Spaces to choose another download folder, or allow Ohm in System Settings > Privacy & Security > Files and Folders." : {},
     "The download stopped because of a network problem." : {},
     "The download was interrupted." : {},
     "The engine blocked this download because of its safety or organization policy verdict." : {},
@@ -10505,6 +10553,7 @@
     "This build of Ohm does not include permission to request browser passkey access." : {},
     "This chat is waiting for a private secret on your Mac. Respond or cancel it on your Mac first." : {},
     "This clears the history %@ and its Sub-Spaces share." : {},
+    "This copy of Ohm doesn’t have Keychain permission." : {},
     "This device" : {
       "localizations" : {
         "ar" : {
@@ -10814,6 +10863,10 @@
         }
       }
     },
+    "Touch ID is locked after too many failed attempts. Unlock with your password, then try again." : {},
+    "Touch ID is locked after too many failed attempts. Unlock with your password." : {},
+    "Touch ID is locked. Unlock your Mac with your password, then try again." : {},
+    "Touch ID isn’t set up. Use your password or set up Touch ID in System Settings." : {},
     "Touch and hold Gmail, then choose Pin Tab. Pinned tabs stay at the top for your everyday apps." : {},
     "Tower" : {
       "localizations" : {
@@ -11332,6 +11385,7 @@
     "Using verification code" : {},
     "Verification Code" : {},
     "Verification code" : {},
+    "Verification didn’t match. Try again." : {},
     "Verified Chrome Web Store package" : {},
     "Verify you’re human" : {},
     "Version" : {},
@@ -12027,8 +12081,11 @@
     },
     "look and feel theme accent color transparency page zoom percentage sidebar left right borderless window fullscreen layout interface animation motion page cards folder groups highlights counts borders preview density spacing padding scale icons space size fit automatic" : {},
     "looked through tabs" : {},
+    "macOS blocked access. Check System Settings > Privacy & Security (Files & Folders or Full Disk Access), then try again." : {},
     "macOS is blocking Ohm from receiving a location, even when this site is allowed. Turn on Ohm in Privacy & Security > Location Services. This request will continue when you return." : {},
     "macOS is blocking Ohm notifications, even when this site is allowed. Turn on Allow notifications for Ohm. This request will continue when you return." : {},
+    "macOS requires Full Disk Access to read this browser’s data. Turn on Ohm in System Settings > Privacy & Security > Full Disk Access, then return here." : {},
+    "macOS requires Quit & Reopen %@ after turning on %@." : {},
     "macOS will quarantine the completed file. Open it only if you trust its source." : {},
     "mcp.key missing" : {},
     "more" : {},
