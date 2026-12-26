@@ -50,7 +50,10 @@ struct OrbitMacShellView: View {
     /// closing jump open.
     @State private var reopensSidebar = false
     /// The hidden sidebar over the page, while the pointer is there for it.
-    @State private var sidebarPeek = SidebarPeek.away
+    @State private var sidebarPeek = EdgePeek.away
+    /// Ask over the page while its sidebar is closed, for as long as the pointer or the keyboard is in it.
+    @State private var askPeek = EdgePeek.away
+    @State private var askPeekHeader = OrbitAskHeader()
     @State private var paletteController = OrbitCommandPaletteController()
     /// Counts the times the person opened Ask's sidebar, each of which focuses its field. One that comes with an
     /// agent's tab leaves the keyboard where it is.
@@ -73,6 +76,11 @@ struct OrbitMacShellView: View {
     /// Whether the pointer can bring a hidden vertical sidebar over the page.
     private var canPeekSidebar: Bool {
         layout.showsSidebar && !showsSidebar && !isReaderFocusMode && !isContentFullscreen
+    }
+
+    /// Whether the pointer can bring Ask over the page.
+    private var canPeekAsk: Bool {
+        canShowAskDrawer && !isAskDrawerVisible && !isReaderFocusMode && !isContentFullscreen
     }
 
     private var aiEnabled: Bool {
@@ -214,11 +222,13 @@ struct OrbitMacShellView: View {
                     agentBeads: agentBeads,
                     canUseAsk: canUseAsk,
                     isAskDrawerVisible: isAskDrawerVisible,
+                    isAskPeekShown: askPeek == .shown,
                     isReaderFocusMode: isReaderFocusMode,
                     isContentFullscreen: isContentFullscreen,
                     onPutAwayDownloads: putAwayDownloads,
                     onExitReaderFocus: { setReaderFocusMode(false) },
                     onCloseAskDrawer: { closeAskDrawer() },
+                    onCloseAskPeek: closeAskPeek,
                     onAskAboutElement: askAboutElement,
                     onAskAboutSelection: askAboutSelection,
                     canDismissAskDrawerOnEscape: canDismissAskDrawerOnEscape
@@ -266,6 +276,7 @@ struct OrbitMacShellView: View {
             .modifier(minimumWidth)
             // The split is wider than the window while its sidebar opens, and carries what lies with it to the left.
             .overlay(alignment: .topLeading) { sidebarPeekHost }
+            .overlay(alignment: .topTrailing) { askPeekHost }
             .environment(model)
             .environment(\.liveSessionWindowID, model.windowID)
             .background {
@@ -524,15 +535,52 @@ struct OrbitMacShellView: View {
     }
 
     private var sidebarPeekHost: some View {
-        SidebarPeekHost(
-            peek: $sidebarPeek, isAvailable: canPeekSidebar, width: clampedSidebarWidth,
-            paletteController: paletteController
+        EdgePeekHost(
+            edge: .leading, peek: $sidebarPeek, isAvailable: canPeekSidebar, width: clampedSidebarWidth,
+            // The window's buttons have the corner.
+            topInset: OrbitTokens.titlebarHeight, paletteController: paletteController
         ) { margin in
             sidebarNavigation(margin: margin)
             OrbitSidebarView(model: model, paletteController: paletteController)
             sidebarActions(isFloating: margin > 0)
         }
         .ignoresSafeArea(.container, edges: .top)
+    }
+
+    private var askPeekHost: some View {
+        EdgePeekHost(
+            edge: .trailing, peek: Binding(get: { askPeek }, set: moveAskPeek), isAvailable: canPeekAsk,
+            width: clampedAskDrawerWidth, paletteController: paletteController,
+            closesOnClick: {
+                // Ask's own buttons are outside the page, and a click that picks an element is for Ask.
+                (detail.frame.minX...detail.frame.maxX).contains($0.x)
+                    && model.pages.activePage?.isPickingElement != true
+            }
+        ) { margin in
+            askPeekControls.padding(.top, -margin)
+            OrbitAskTabView(
+                header: askPeekHeader,
+                // The row above stands in for the header, whose sidebar button would close Ask.
+                usesWindowToolbar: true,
+                onOpenSettings: openSettingsDestination,
+                onMove: { openAskTab() },
+                onCloseDrawer: closeAskPeek
+            )
+            .accessibilityIdentifier("orbit-ask-peek")
+        }
+        .ignoresSafeArea(.container, edges: layout.showsSidebar ? .top : [])
+    }
+
+    private var askPeekControls: some View {
+        HStack(spacing: 0) {
+            Button("New Chat", systemImage: "square.and.pencil") { askPeekHeader.content?.newThread() }
+                .help("New Chat")
+            Spacer(minLength: 8)
+            OrbitAskPlaceButtons(shown: nil, offersSidebar: true, toggle: toggleAsk)
+        }
+        .labelStyle(.iconOnly).buttonStyle(BrowserFieldButtonStyle.titlebar)
+        .padding(.horizontal, 8)
+        .frame(height: OrbitTokens.titlebarHeight)
     }
 
     /// The row beside the window's buttons, which stay where they are when the sidebar floats `margin` from the
@@ -785,12 +833,6 @@ struct OrbitMacShellView: View {
             sidebarPeek = pins ? .pinning : .away
             model.chrome.columnVisibility = opens ? .all : .detailOnly
         }
-        guard pins else { return }
-        // AppKit moves the split in its own time and doesn't say when it is done.
-        Task {
-            try? await Task.sleep(for: .milliseconds(400))
-            if sidebarPeek == .pinning { sidebarPeek = .away }
-        }
     }
 
     private func sidebarClosed() {
@@ -891,15 +933,37 @@ struct OrbitMacShellView: View {
         if isAskDrawerVisible {
             closeAskDrawer()
         } else {
-            ohm?.activate().ask.showChat(besideTab: model.browser.shownTab?.id, in: model.browser.shownSpace?.id)
+            if askPeek != .shown { showChatBesidePage() }
             moveAskDrawer(toShown: true)
             askFocusRequest &+= 1
             agentBeads.close()
         }
     }
 
+    private func showChatBesidePage() {
+        ohm?.activate().ask.showChat(besideTab: model.browser.shownTab?.id, in: model.browser.shownSpace?.id)
+    }
+
+    /// Ask leaves the edge into its sidebar when that is what opened.
+    private func moveAskPeek(to place: EdgePeek) {
+        if place == .shown {
+            showChatBesidePage()
+            agentBeads.close()
+        } else if canPeekAsk {
+            keepChat(besideTab: model.browser.shownTab?.id)
+        }
+        askPeek = askPeek == .shown && isAskDrawerVisible ? .pinning : place
+    }
+
+    private func closeAskPeek() {
+        let page = model.pages.activePage
+        let hasKeyboard = page?.nativeView.window?.firstResponder is NSTextView
+        moveAskPeek(to: .away)
+        if hasKeyboard { page?.focusRestoration.requestPageFocus() }
+    }
+
     private func keepChat(besideTab tabID: UUID?) {
-        if showsAskDrawer {
+        if showsAskDrawer || askPeek == .shown {
             ohm?.intelligence?.ask.keepChat(besideTab: tabID, in: model.browser.shownSpace?.id)
         }
     }
@@ -1050,6 +1114,7 @@ struct OrbitMacShellView: View {
         guard canUseAsk else { return }
         model.chrome.dismissCommandPalette()
         if showsAskDrawer { closeAskDrawer(restorePageFocus: false) }
+        if askPeek == .shown { moveAskPeek(to: .away) }
         model.browser.openAsk()
         model.pages.select()
     }
@@ -1164,11 +1229,13 @@ private struct OrbitShellEventBridge: View {
     let agentBeads: OrbitAgentBeadsController
     let canUseAsk: Bool
     let isAskDrawerVisible: Bool
+    let isAskPeekShown: Bool
     let isReaderFocusMode: Bool
     let isContentFullscreen: Bool
     let onPutAwayDownloads: () -> Void
     let onExitReaderFocus: () -> Void
     let onCloseAskDrawer: () -> Void
+    let onCloseAskPeek: () -> Void
     let onAskAboutElement: (BrowserPage.ElementForAsk) -> Void
     let onAskAboutSelection: (BrowserAskPageContext) -> Void
     let canDismissAskDrawerOnEscape: () -> Bool
@@ -1214,6 +1281,7 @@ private struct OrbitShellEventBridge: View {
             || activeFindPage != nil
             || activePeekRequest != nil
             || isAskDrawerVisible
+            || isAskPeekShown
             || isReaderFocusMode
             || activeReaderPage != nil
     }
@@ -1321,13 +1389,13 @@ private struct OrbitShellEventBridge: View {
     private func canHandleOrderedEscape() -> Bool {
         let responder = NSApp.keyWindow?.firstResponder
         // The live viewer closes with Escape itself, or sends it to the other Mac.
-        if isContentFullscreen || responder is NSTextView || responder is TakeoverNSView {
-            return false
-        }
+        if isContentFullscreen || responder is TakeoverNSView { return false }
+        // Words selected in a chat leave Escape to the peek around them. A field has its own use for it.
+        if responder is NSTextView, !(isAskPeekShown && responder is OrbitAskTextView) { return false }
         if paletteController.isPresented || activePeekRequest != nil {
             return true
         }
-        if activePicker != nil || elementPage != nil || canDismissAskDrawerOnEscape() {
+        if activePicker != nil || elementPage != nil || isAskPeekShown || canDismissAskDrawerOnEscape() {
             return true
         }
         return isReaderFocusMode || activeFindPage != nil || activeReaderPage != nil
@@ -1342,6 +1410,8 @@ private struct OrbitShellEventBridge: View {
             activePicker.escape()
         } else if let elementPage {
             elementPage.cancelElementPicking()
+        } else if isAskPeekShown {
+            onCloseAskPeek()
         } else if canDismissAskDrawerOnEscape() {
             onCloseAskDrawer()
         } else if let findPage = activeFindPage {
@@ -2145,46 +2215,52 @@ private struct SidebarPageCard: ViewModifier {
     }
 }
 
-/// Where a hidden vertical sidebar is while the pointer can bring it over the page.
-private enum SidebarPeek {
+/// Where a hidden pane is while the pointer can bring it over the page.
+private enum EdgePeek {
     case away
     /// Over the page until the pointer leaves it.
     case shown
-    /// Over the sidebar that opens in its place, until that one is there.
+    /// Over the pane that opens in its place, until that one is there.
     case pinning
 }
 
-/// Floats the hidden sidebar over the page once the pointer rests at the window's leading edge.
-private struct SidebarPeekHost<Panel: View>: View {
+/// Floats a hidden pane over the page once the pointer rests at its edge of the window.
+private struct EdgePeekHost<Panel: View>: View {
     // MARK: - Static Variables
 
-    /// How near the edge the pointer comes for the sidebar.
+    /// How near the edge the pointer comes for the pane.
     private static var edgeWidth: CGFloat { 8 }
 
     // MARK: - Variables
 
-    @Binding var peek: SidebarPeek
+    let edge: HorizontalEdge
+    @Binding var peek: EdgePeek
     let isAvailable: Bool
     let width: CGFloat
+    /// How much of the edge, from the top, brings nothing.
+    var topInset: CGFloat = 0
     let paletteController: OrbitCommandPaletteController
-    /// The sidebar's rows, given how far the panel is from the window's edges.
+    /// Whether a click outside the panel, at a point in the window, puts it away at once.
+    var closesOnClick: (NSPoint) -> Bool = { _ in false }
+    /// The pane's rows, given how far the panel is from the window's edges.
     @ViewBuilder let panel: (CGFloat) -> Panel
 
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
     private var canShow: Bool { isAvailable && !paletteController.isPresented }
+    private var alignment: Alignment { edge == .leading ? .topLeading : .topTrailing }
 
     // MARK: - Body
 
     var body: some View {
         let isShown = peek == .shown
-        ZStack(alignment: .topLeading) {
+        ZStack(alignment: alignment) {
             if peek != .away {
-                // It goes to the sidebar's own place as that one opens, and fades once nothing moves between them.
+                // It goes to the pane's own place as that one opens, and fades once nothing moves between them.
                 let margin = isShown ? SidebarPageCard.margin : 0
                 let shape = RoundedRectangle(cornerRadius: isShown ? 16 : 0, style: .continuous)
                 VStack(spacing: 0) { panel(margin) }
-                    .frame(width: width)
+                    .frame(maxWidth: width)
                     .frame(maxHeight: .infinity)
                     .clipShape(shape)
                     .orbitFloatingSurface(in: shape)
@@ -2192,42 +2268,67 @@ private struct SidebarPeekHost<Panel: View>: View {
                     .animation(
                         OhmMotion.resolved(OhmMotion.hoverFade.delay(0.25), reduceMotion: reduceMotion)
                     ) { $0.opacity(isShown ? 1 : 0) }
-                    .transition(reduceMotion ? .opacity : .move(edge: .leading).combined(with: .opacity))
+                    .transition(
+                        reduceMotion
+                            ? .opacity : .move(edge: edge == .leading ? .leading : .trailing).combined(with: .opacity))
             }
         }
-        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
+        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: alignment)
         .animation(OhmMotion.resolved(OhmMotion.chrome, reduceMotion: reduceMotion), value: peek)
-        .background(alignment: .topLeading) {
+        .background(alignment: alignment) {
             if canShow {
-                SidebarPeekPointerArea(isShown: isShown) { peek = $0 ? .shown : .away }
-                    .frame(width: isShown ? width + 2 * SidebarPageCard.margin : Self.edgeWidth)
-                    // The window's buttons have the corner.
-                    .padding(.top, isShown ? 0 : OrbitTokens.titlebarHeight)
-                    .transaction { $0.animation = nil }
+                EdgePeekPointerArea(
+                    isShown: isShown,
+                    // A page's scroll bar is at its trailing edge, and a pointer on its way there is moving.
+                    waitsForStillness: edge == .trailing, closesOnClick: closesOnClick
+                ) { peek = $0 ? .shown : .away }
+                .frame(width: isShown ? width + 2 * SidebarPageCard.margin : Self.edgeWidth)
+                .padding(.top, isShown ? 0 : topInset)
+                .transaction { $0.animation = nil }
             }
         }
         .onChange(of: canShow) { _, canShow in
             if !canShow, peek == .shown { peek = .away }
         }
+        .task(id: peek) {
+            guard peek == .pinning else { return }
+            // AppKit moves the split in its own time and doesn't say when it is done.
+            try? await Task.sleep(for: .milliseconds(400))
+            if !Task.isCancelled { peek = .away }
+        }
     }
 }
 
-/// Follows the pointer at the edge, or over the sidebar once it shows, and takes no clicks itself.
-private struct SidebarPeekPointerArea: NSViewRepresentable {
+/// Follows the pointer at the edge, or over the pane once it shows, and takes no clicks itself.
+private struct EdgePeekPointerArea: NSViewRepresentable {
     let isShown: Bool
+    let waitsForStillness: Bool
+    let closesOnClick: (NSPoint) -> Bool
     let show: (Bool) -> Void
 
     func makeNSView(context: Context) -> AreaView { AreaView() }
-    func updateNSView(_ view: AreaView, context: Context) { (view.isShown, view.show) = (isShown, show) }
-    static func dismantleNSView(_ view: AreaView, coordinator: ()) { view.wait?.cancel() }
+    func updateNSView(_ view: AreaView, context: Context) {
+        view.isShown = isShown
+        view.waitsForStillness = waitsForStillness
+        view.closesOnClick = closesOnClick
+        view.show = show
+    }
+    static func dismantleNSView(_ view: AreaView, coordinator: ()) {
+        view.wait?.cancel()
+        view.stop()
+    }
 
-    final class AreaView: NSView {
+    final class AreaView: OrbitEventMonitorView {
         /// How long the pointer rests at the edge first, so that one passing by brings nothing.
-        private static let dwell = Duration.milliseconds(100)
-        /// How long the sidebar waits for a pointer that left it to come back.
+        private static let dwell = Duration.milliseconds(120)
+        /// How long the pane waits for a pointer that left it to come back.
         private static let grace = Duration.milliseconds(250)
 
-        var isShown = false
+        /// The pane watches for itself while it shows. A pointer that leaves while a popover has the keyboard isn't
+        /// heard of.
+        var isShown = false { didSet { if isShown, !oldValue { follow() } } }
+        var waitsForStillness = false
+        var closesOnClick: (NSPoint) -> Bool = { _ in false }
         var show: (Bool) -> Void = { _ in }
         private(set) var wait: Task<Void, Never>?
 
@@ -2236,14 +2337,15 @@ private struct SidebarPeekPointerArea: NSViewRepresentable {
             return bounds.contains(convert(window.convertPoint(fromScreen: NSEvent.mouseLocation), from: nil))
         }
 
-        /// Whether something the sidebar opened still needs it: a menu, a popover, a sheet, a drag or a name
-        /// being typed.
+        override var events: NSEvent.EventTypeMask { [.leftMouseDown, .rightMouseDown] }
+
+        /// Whether the pane is still needed: for a menu, a popover, a sheet, a drag, or the keyboard in its text.
         private var isInUse: Bool {
             guard let window else { return false }
             if NSEvent.pressedMouseButtons != 0 || RunLoop.main.currentMode == .eventTracking { return true }
             if window.attachedSheet != nil { return true }
-            if let text = window.firstResponder as? NSTextView, text.isFieldEditor,
-                bounds.contains(convert(text.bounds, from: text))
+            if let text = window.firstResponder as? NSTextView,
+                bounds.contains(convert(text.visibleRect, from: text))
             {
                 return true
             }
@@ -2251,7 +2353,16 @@ private struct SidebarPeekPointerArea: NSViewRepresentable {
             return window.childWindows?.contains { $0.isVisible && $0.frame.intersects(frame) } == true
         }
 
-        override func hitTest(_ point: NSPoint) -> NSView? { nil }
+        override func handle(_ event: NSEvent) -> Bool {
+            let point = event.locationInWindow
+            if isShown, let window, event.window === window, window.contentLayoutRect.contains(point),
+                !bounds.contains(convert(point, from: nil)), closesOnClick(point)
+            {
+                wait?.cancel()
+                show(false)
+            }
+            return false
+        }
 
         override func updateTrackingAreas() {
             super.updateTrackingAreas()
@@ -2267,12 +2378,14 @@ private struct SidebarPeekPointerArea: NSViewRepresentable {
         private func follow() {
             wait?.cancel()
             let shows = !isShown
-            guard hasPointer == shows else { return }
+            guard !shows || hasPointer else { return }
             wait = Task { [weak self] in
                 repeat {
+                    let place = NSEvent.mouseLocation
                     try? await Task.sleep(for: shows ? Self.dwell : Self.grace)
                     guard !Task.isCancelled else { return }
-                    if shows { break }
+                    guard let self else { return }
+                    if shows, !waitsForStillness || isInUse || NSEvent.mouseLocation == place { break }
                 } while self?.isInUse == true || self?.hasPointer == true
                 guard let self, !shows || (hasPointer && !isInUse) else { return }
                 show(shows)
