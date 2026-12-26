@@ -51,12 +51,66 @@ extension OrbitAskTextView {
 
     override func copy(_ sender: Any?) {
         let range = selectedRange
-        let rich = try? storage.attributedSubstring(from: range).data(
-            from: NSRange(location: 0, length: range.length),
+        guard range.length > 0, NSMaxRange(range) <= storage.length else { return }
+        let sanitized = Self.sanitizedRichText(storage.attributedSubstring(from: range)) { [weak self] url in
+            self?.links?.sites.linkToCopy(url)
+        }
+        let rich = try? sanitized.data(
+            from: NSRange(location: 0, length: sanitized.length),
             documentAttributes: [.documentType: NSAttributedString.DocumentType.rtf])
         var item: [String: Any] = ["public.utf8-plain-text": plainText(in: range)]
         item["public.rtf"] = rich
         UIPasteboard.general.setItems([item])
+    }
+
+    /// Cleans every HTTP(S) `.link` attribute through `prepareLink`, removing the attribute
+    /// when preparation fails so exported RTF never leaks raw tracking parameters.
+    static func sanitizedRichText(
+        _ source: NSAttributedString,
+        prepareLink: (URL) -> BrowserCopiedLink?
+    ) -> NSAttributedString {
+        guard source.length > 0 else { return source }
+        let mutable = NSMutableAttributedString(attributedString: source)
+        let fullRange = NSRange(location: 0, length: mutable.length)
+        mutable.enumerateAttribute(.link, in: fullRange) { value, range, _ in
+            guard let rawURL = value as? URL ?? (value as? String).flatMap(URL.init(string:)),
+                rawURL.webScheme != nil
+            else { return }
+            if let cleanedURL = prepareLink(rawURL)?.url {
+                mutable.addAttribute(.link, value: cleanedURL, range: range)
+            } else {
+                mutable.removeAttribute(.link, range: range)
+            }
+        }
+        return mutable
+    }
+
+    /// Builds the context menu for an HTTP(S) link in Ask prose. Open preserves the
+    /// original navigation target, while Copy Link and Share use Super Copy and are
+    /// omitted when link preparation fails.
+    static func webLinkMenu(
+        for url: URL,
+        copied: BrowserCopiedLink?,
+        onOpen: @escaping (URL) -> Void,
+        onCopy: @escaping (BrowserCopiedLink) -> Void,
+        onShare: @escaping (URL) -> Void
+    ) -> UIMenu {
+        var actions: [UIMenuElement] = [
+            UIAction(title: String(localized: "Open"), image: UIImage(systemName: "safari")) { _ in
+                onOpen(url)
+            }
+        ]
+        if let copied, let cleanedURL = copied.url {
+            actions.append(
+                UIAction(title: String(localized: "Copy Link"), image: UIImage(systemName: "doc.on.doc")) { _ in
+                    onCopy(copied)
+                })
+            actions.append(
+                UIAction(title: String(localized: "Share…"), image: UIImage(systemName: "square.and.arrow.up")) { _ in
+                    onShare(cleanedURL)
+                })
+        }
+        return UIMenu(children: actions)
     }
 
     private static func item(_ action: OrbitAskTextAction) -> UIAction {
@@ -157,16 +211,34 @@ extension OrbitAskTextView: UITextViewDelegate {
     func textView(_ textView: UITextView, menuConfigurationFor item: UITextItem, defaultMenu: UIMenu)
         -> UITextItem.MenuConfiguration?
     {
-        guard case .link(let url) = item.content, ChatFileLink(url: url) != nil else {
+        guard case .link(let url) = item.content else {
             return UITextItem.MenuConfiguration(menu: defaultMenu)
         }
-        let open = UIAction(title: String(localized: "Open"), image: UIImage(systemName: "doc")) { [weak self] _ in
-            self?.openURL?(url)
+        if ChatFileLink(url: url) != nil {
+            let open = UIAction(title: String(localized: "Open"), image: UIImage(systemName: "doc")) { [weak self] _ in
+                self?.openURL?(url)
+            }
+            let copy = UIAction(title: String(localized: "Copy Link"), image: UIImage(systemName: "doc.on.doc")) { _ in
+                UIPasteboard.general.string = url.absoluteString
+            }
+            return UITextItem.MenuConfiguration(menu: UIMenu(children: [open, copy]))
         }
-        let copy = UIAction(title: String(localized: "Copy Link"), image: UIImage(systemName: "doc.on.doc")) { _ in
-            UIPasteboard.general.string = url.absoluteString
+        guard url.webScheme != nil else {
+            return UITextItem.MenuConfiguration(menu: defaultMenu)
         }
-        return UITextItem.MenuConfiguration(menu: UIMenu(children: [open, copy]))
+        let menu = Self.webLinkMenu(
+            for: url,
+            copied: links?.sites.linkToCopy(url),
+            onOpen: { [weak self] target in self?.openURL?(target) },
+            onCopy: { link in
+                if BrowserPageLinkClipboard.copy(link) { BrowserNoticeCenter.shared.post(.urlCopied) }
+            },
+            onShare: { cleanedURL in
+                MobileBrowserDialogPresenter.present(
+                    UIActivityViewController(activityItems: [cleanedURL], applicationActivities: nil))
+            }
+        )
+        return UITextItem.MenuConfiguration(menu: menu)
     }
 
     func scrollViewDidScroll(_ scrollView: UIScrollView) { tellCut() }

@@ -160,8 +160,10 @@ struct OrbitMobileAddressView: View {
     // MARK: - Actions - iPhone
 
     private func compactBody(_ offer: Offer) -> some View {
-        compactStack(offer)
-            .scrollEdgeEffectStyle(.soft, for: .bottom)
+        let showsBottomScrollEdge = isAsking || !offer.sections.isEmpty || library != .startPage
+        return compactStack(offer)
+            .scrollEdgeEffectStyle(showsBottomScrollEdge ? .soft : nil, for: .bottom)
+            .scrollEdgeEffectHidden(!showsBottomScrollEdge, for: .bottom)
             .safeAreaBar(edge: .bottom, spacing: 0) {
                 if !isFindingChat {
                     compactBar(offer)
@@ -176,7 +178,7 @@ struct OrbitMobileAddressView: View {
 
     private func compactStack(_ offer: Offer) -> some View {
         ZStack {
-            Color(uiColor: .systemBackground)
+            Color(uiColor: isAsking || !offer.sections.isEmpty ? .systemBackground : .systemGroupedBackground)
             if isAsking {
                 let hasChats = !model.chats().isEmpty
                 if model.openedChatID == nil, !isSearchingChats, !showsChatList || !hasChats {
@@ -293,7 +295,8 @@ struct OrbitMobileAddressView: View {
                         Image(systemName: "xmark").font(.title3).frame(width: height, height: height)
                             .contentShape(.circle)
                     }
-                    .buttonStyle(.plain).accessibilityLabel("Close").glassEffect(.regular.interactive(), in: .circle)
+                    .buttonStyle(.plain).accessibilityLabel("Close")
+                    .glassEffect(OrbitMobileTokens.barGlass(for: colorScheme), in: .circle)
                     .scaleEffect(isExpanded ? 1 : OrbitMobileTokens.entranceScale)
                     .opacity(isOpen ? 1 : 0).frame(width: isExpanded ? height : 0)
                     .allowsHitTesting(isOpen)
@@ -411,7 +414,10 @@ struct OrbitMobileAddressView: View {
                     .modifier(OrbitMobileFieldHandover(progress: isOpen ? 1 : 0)).accessibilityHidden(true)
             }
             .frame(height: minHeight).frame(width: frameWidth).clipShape(.rect(cornerRadius: minHeight / 2))
-            .glassEffect(.regular.interactive(), in: .rect(cornerRadius: minHeight / 2))
+            .glassEffect(
+                isCompact ? OrbitMobileTokens.barGlass(for: colorScheme) : .regular.interactive(),
+                in: .rect(cornerRadius: minHeight / 2)
+            )
             .allowsHitTesting(isOpen)
             .accessibilityElement(children: .contain)
             .accessibilityHidden(!isOpen)

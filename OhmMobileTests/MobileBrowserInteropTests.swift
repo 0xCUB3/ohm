@@ -228,6 +228,77 @@ final class MobileBrowserInteropTests: XCTestCase {
         XCTAssertEqual(failClosed.count, 1)
         let onlyOpen = try XCTUnwrap(failClosed[0] as? UIAction)
         XCTAssertEqual(onlyOpen.identifier, UIAction.Identifier("WKElementActionTypeOpen"))
+
+        let saveImage = UIAction(
+            title: "Save to Photos", identifier: UIAction.Identifier("WKElementActionTypeSaveImage")
+        ) { _ in }
+        let copyImage = UIAction(
+            title: "Copy Image", identifier: UIAction.Identifier("WKElementActionTypeCopyImage")
+        ) { _ in }
+        let imageActions = MobileBrowserPage.superCopyLinkActions(
+            [copyAction, shareAction, saveImage, copyImage],
+            link: nil,
+            onCopy: { _ in XCTFail("Copy link must be dropped when link URL is nil") },
+            onShare: { _ in XCTFail("Share link must be dropped when link URL is nil") }
+        )
+        XCTAssertEqual(
+            imageActions.compactMap { ($0 as? UIAction)?.identifier },
+            [
+                UIAction.Identifier("WKElementActionTypeSaveImage"),
+                UIAction.Identifier("WKElementActionTypeCopyImage"),
+            ]
+        )
+    }
+
+    func testAskWebLinkMenuAndSelectionCopyUseSuperCopy() throws {
+        let core = OhmKernel.hostingPages()
+        let rawURL = try XCTUnwrap(URL(string: "https://example.com/article?utm_source=x&id=7"))
+        let cleanedLink = core.linkToCopy(rawURL)
+        let expectedURL = try XCTUnwrap(cleanedLink.url)
+        XCTAssertEqual(expectedURL.absoluteString, "https://example.com/article?id=7")
+
+        var openedURL: URL?
+        var copiedLink: BrowserCopiedLink?
+        var sharedURL: URL?
+        let menu = OrbitAskTextView.webLinkMenu(
+            for: rawURL,
+            copied: cleanedLink,
+            onOpen: { openedURL = $0 },
+            onCopy: { copiedLink = $0 },
+            onShare: { sharedURL = $0 }
+        )
+        XCTAssertEqual(menu.children.count, 3)
+        for child in menu.children {
+            (child as? UIAction)?.performWithSender(nil, target: nil)
+        }
+        XCTAssertEqual(openedURL, rawURL)
+        XCTAssertEqual(copiedLink?.url, expectedURL)
+        XCTAssertEqual(sharedURL, expectedURL)
+
+        let failClosedMenu = OrbitAskTextView.webLinkMenu(
+            for: rawURL,
+            copied: nil,
+            onOpen: { openedURL = $0 },
+            onCopy: { _ in XCTFail("Copy must be omitted when link preparation fails") },
+            onShare: { _ in XCTFail("Share must be omitted when link preparation fails") }
+        )
+        XCTAssertEqual(failClosedMenu.children.count, 1)
+
+        let fileURL = try XCTUnwrap(URL(string: "ohm-file:///tmp/report.pdf"))
+        let rich = NSMutableAttributedString(string: "web str file")
+        rich.addAttribute(.link, value: rawURL, range: NSRange(location: 0, length: 3))
+        rich.addAttribute(.link, value: rawURL.absoluteString, range: NSRange(location: 4, length: 3))
+        rich.addAttribute(.link, value: fileURL, range: NSRange(location: 8, length: 4))
+
+        let cleaned = OrbitAskTextView.sanitizedRichText(rich) { core.linkToCopy($0) }
+        XCTAssertEqual(cleaned.attribute(.link, at: 0, effectiveRange: nil) as? URL, expectedURL)
+        XCTAssertEqual(cleaned.attribute(.link, at: 4, effectiveRange: nil) as? URL, expectedURL)
+        XCTAssertEqual(cleaned.attribute(.link, at: 8, effectiveRange: nil) as? URL, fileURL)
+
+        let stripped = OrbitAskTextView.sanitizedRichText(rich) { _ in nil }
+        XCTAssertNil(stripped.attribute(.link, at: 0, effectiveRange: nil))
+        XCTAssertNil(stripped.attribute(.link, at: 4, effectiveRange: nil))
+        XCTAssertEqual(stripped.attribute(.link, at: 8, effectiveRange: nil) as? URL, fileURL)
     }
 
 }

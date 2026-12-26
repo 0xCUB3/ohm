@@ -288,6 +288,50 @@ struct OrbitIPhoneBar: View {
 
 // MARK: - Parts
 
+/// Subtle dark-appearance backing gradient behind the bottom bar capsules so
+/// bright webpage content softens before crossing the liquid glass edge.
+/// Isolated as its own view so scroll fraction updates skip shell layout.
+struct OrbitIPhoneBottomBarScrim: View {
+    private static let expandedHeight: CGFloat = OrbitMobileTokens.iphoneCapsuleHeight + 44
+    private static let collapseReduction: CGFloat = 48
+    private static let gradient = LinearGradient(
+        stops: [
+            .init(color: .clear, location: 0),
+            .init(color: .black.opacity(0.16), location: 0.36),
+            .init(color: .black.opacity(0.42), location: 0.72),
+            .init(color: .black.opacity(0.68), location: 1),
+        ],
+        startPoint: .top,
+        endPoint: .bottom
+    )
+
+    let model: MobileBrowserRootModel
+    let scroll: OrbitWebViewScrollObserver
+    let bars: BrowserPresentation.Bars
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+
+    var body: some View {
+        let tuck = scroll.fraction ?? (bars == .collapsed ? 1 : 0)
+        let height = max(0, Self.expandedHeight - Self.collapseReduction * tuck)
+        let hidesForDrag = model.overview.drag.hidesBar
+        Color.clear
+            .frame(maxWidth: .infinity)
+            .frame(height: height)
+            .background {
+                Self.gradient
+                    .ignoresSafeArea(edges: [.horizontal, .bottom])
+            }
+            .opacity(Double(1 - 0.55 * tuck))
+            .modifier(OrbitMobileFieldHandover(progress: bars == .field ? 1 : 0))
+            .animation(OhmMotion.resolved(OhmMotion.tabs, reduceMotion: reduceMotion), value: bars == .field)
+            .animation(OhmMotion.resolved(OrbitMobileTokens.contentMotion, reduceMotion: reduceMotion)) {
+                $0.opacity(hidesForDrag ? 0 : 1)
+            }
+            .allowsHitTesting(false)
+            .accessibilityHidden(true)
+    }
+}
+
 private func barIcon(
     _ symbol: String, font: Font, width: CGFloat = 36, height: CGFloat, tint: Color = .primary
 ) -> some View {

@@ -14,6 +14,7 @@ struct OrbitIPhoneShellView: View {
     let privateBrowsing: MobilePrivateBrowsingSwitch
 
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @Environment(\.colorScheme) private var colorScheme
     @Environment(\.verticalSizeClass) private var verticalSizeClass
 
     @State private var scrollObserver = OrbitWebViewScrollObserver()
@@ -102,22 +103,29 @@ struct OrbitIPhoneShellView: View {
             .zIndex(2)
 
             if showsBar {
-                OrbitIPhoneBar(
-                    model: model,
-                    tabs: tabs,
-                    canAddTab: canAddTab,
-                    canAsk: canAsk,
-                    scroll: scrollObserver,
-                    bars: bars,
-                    isOnTop: barIsOnTop,
-                    privateBrowsing: privateBrowsing
-                )
-                .frame(maxWidth: barIsOnTop ? .infinity : OrbitMobileTokens.iphoneBarWidth)
-                .padding(.horizontal, barIsOnTop ? 8 : 12)
-                .padding(.vertical, barIsOnTop ? 10 : 0)
-                .background {
-                    if barIsOnTop, activePage != nil, browser.shownTab?.surface == .webPage {
-                        Rectangle().fill(.bar).ignoresSafeArea()
+                ZStack(alignment: barIsOnTop ? .top : .bottom) {
+                    if !barIsOnTop, colorScheme == .dark, !model.selectedSpaceIsLocked,
+                        let page = activePage, page.live.failure == nil, browser.shownTab?.surface == .webPage
+                    {
+                        OrbitIPhoneBottomBarScrim(model: model, scroll: scrollObserver, bars: bars)
+                    }
+                    OrbitIPhoneBar(
+                        model: model,
+                        tabs: tabs,
+                        canAddTab: canAddTab,
+                        canAsk: canAsk,
+                        scroll: scrollObserver,
+                        bars: bars,
+                        isOnTop: barIsOnTop,
+                        privateBrowsing: privateBrowsing
+                    )
+                    .frame(maxWidth: barIsOnTop ? .infinity : OrbitMobileTokens.iphoneBarWidth)
+                    .padding(.horizontal, barIsOnTop ? 8 : 12)
+                    .padding(.vertical, barIsOnTop ? 10 : 0)
+                    .background {
+                        if barIsOnTop, activePage != nil, browser.shownTab?.surface == .webPage {
+                            Rectangle().fill(.bar).ignoresSafeArea()
+                        }
                     }
                 }
                 .allowsHitTesting(!overview.phase.hidesPage)

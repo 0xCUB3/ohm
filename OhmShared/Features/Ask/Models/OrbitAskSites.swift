@@ -143,6 +143,11 @@ final class OrbitAskSites {
 
     // MARK: - Actions - Pages
 
+    /// Prepares an address leaving Ask prose through Super Copy.
+    func linkToCopy(_ url: URL) -> BrowserCopiedLink? {
+        core?.linkToCopy(url)
+    }
+
     /// What the page at `url` was called when the person last saw it in Space `spaceID`.
     func title(of url: URL, in spaceID: UUID?) -> String? {
         guard let space = spaces.first(where: { $0.id == spaceID }) else { return nil }
