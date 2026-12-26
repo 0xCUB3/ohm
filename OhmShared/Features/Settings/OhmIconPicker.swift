@@ -137,4 +137,140 @@ struct OhmIconPicker: View {
                     color: SIMD3(picked.redComponent, picked.greenComponent, picked.blueComponent)))
         }
     }
+#else
+    /// The app-wide highlight color on iOS and iPadOS. `.ohm` leaves the tint
+    /// unset so the system uses Ohm's asset-catalog `AccentColor`.
+    struct OhmMobileAccentColor: RawRepresentable, Hashable, Identifiable, Sendable {
+        // MARK: - Static Variables
+
+        static let storageKey = "ohm.mobile.accentColor"
+
+        static let ohm = OhmMobileAccentColor(
+            rawValue: "ohm",
+            title: "Ohm",
+            tintColor: nil,
+            lightSwatch: Color(red: 190 / 255, green: 78 / 255, blue: 32 / 255),
+            darkSwatch: Color(red: 255 / 255, green: 162 / 255, blue: 102 / 255)
+        )
+        static let blue = OhmMobileAccentColor(rawValue: "blue", title: "Blue", color: .blue)
+        static let indigo = OhmMobileAccentColor(rawValue: "indigo", title: "Indigo", color: .indigo)
+        static let purple = OhmMobileAccentColor(rawValue: "purple", title: "Purple", color: .purple)
+        static let pink = OhmMobileAccentColor(rawValue: "pink", title: "Pink", color: .pink)
+        static let red = OhmMobileAccentColor(rawValue: "red", title: "Red", color: .red)
+        static let orange = OhmMobileAccentColor(rawValue: "orange", title: "Orange", color: .orange)
+        static let green = OhmMobileAccentColor(rawValue: "green", title: "Green", color: .green)
+        static let teal = OhmMobileAccentColor(rawValue: "teal", title: "Teal", color: .teal)
+        static let graphite = OhmMobileAccentColor(rawValue: "graphite", title: "Graphite", color: .gray)
+
+        static let all: [OhmMobileAccentColor] = [
+            .ohm, .blue, .indigo, .purple, .pink, .red, .orange, .green, .teal, .graphite,
+        ]
+
+        // MARK: - Variables
+
+        let rawValue: String
+        let title: LocalizedStringResource
+        let tintColor: Color?
+        private let lightSwatch: Color
+        private let darkSwatch: Color
+
+        var id: String { rawValue }
+
+        // MARK: - Initializers
+
+        init?(rawValue: String) {
+            guard let match = Self.all.first(where: { $0.rawValue == rawValue }) else { return nil }
+            self = match
+        }
+
+        private init(rawValue: String, title: LocalizedStringResource, color: Color) {
+            self.init(rawValue: rawValue, title: title, tintColor: color, lightSwatch: color, darkSwatch: color)
+        }
+
+        private init(
+            rawValue: String,
+            title: LocalizedStringResource,
+            tintColor: Color?,
+            lightSwatch: Color,
+            darkSwatch: Color
+        ) {
+            self.rawValue = rawValue
+            self.title = title
+            self.tintColor = tintColor
+            self.lightSwatch = lightSwatch
+            self.darkSwatch = darkSwatch
+        }
+
+        // MARK: - Actions - Appearance
+
+        func swatchColor(in colorScheme: ColorScheme) -> Color {
+            colorScheme == .dark ? darkSwatch : lightSwatch
+        }
+    }
+
+    // MARK: - Hashable
+
+    extension OhmMobileAccentColor {
+        static func == (lhs: OhmMobileAccentColor, rhs: OhmMobileAccentColor) -> Bool {
+            lhs.rawValue == rhs.rawValue
+        }
+
+        func hash(into hasher: inout Hasher) {
+            hasher.combine(rawValue)
+        }
+    }
+
+    /// Circular swatch picker for choosing Ohm's highlight color on iOS and iPadOS.
+    struct OhmAccentColorPicker: View {
+        // MARK: - Static Variables
+
+        private static let swatchSize: CGFloat = 26
+        private static let ringSize: CGFloat = 33
+        private static let hitSize: CGFloat = 34
+        private static let gridColumns = Array(repeating: GridItem(.flexible(), spacing: 8), count: 5)
+
+        // MARK: - Variables
+
+        @Binding var selection: OhmMobileAccentColor
+        @Environment(\.colorScheme) private var colorScheme
+
+        var body: some View {
+            ViewThatFits(in: .horizontal) {
+                HStack(spacing: 10) { swatches }
+                LazyVGrid(columns: Self.gridColumns, spacing: 12) { swatches }
+            }
+            .padding(.vertical, 2)
+        }
+
+        // MARK: - Actions - Drawing
+
+        private var swatches: some View {
+            ForEach(OhmMobileAccentColor.all) { option in
+                let isSelected = selection == option
+                let swatch = option.swatchColor(in: colorScheme)
+                Button {
+                    selection = option
+                } label: {
+                    Circle()
+                        .fill(swatch)
+                        .frame(width: Self.swatchSize, height: Self.swatchSize)
+                        .overlay {
+                            Circle()
+                                .strokeBorder(
+                                    Color.primary.opacity(colorScheme == .dark ? 0.22 : 0.14), lineWidth: 0.5)
+                        }
+                        .overlay {
+                            Circle()
+                                .strokeBorder(swatch, lineWidth: isSelected ? 2 : 0)
+                                .frame(width: Self.ringSize, height: Self.ringSize)
+                        }
+                        .frame(width: Self.hitSize, height: Self.hitSize)
+                        .contentShape(Circle())
+                }
+                .buttonStyle(.plain)
+                .accessibilityLabel(Text(option.title))
+                .accessibilityAddTraits(isSelected ? .isSelected : [])
+            }
+        }
+    }
 #endif

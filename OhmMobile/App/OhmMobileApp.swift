@@ -7,6 +7,7 @@ import UIKit
 struct OhmMobileApp: App {
     @UIApplicationDelegateAdaptor private var delegate: OhmMobileDelegate
     @State private var launch = BrowserApplicationLaunch { try BrowserMobileApplication() }
+    @AppStorage(OhmMobileAccentColor.storageKey) private var accentColor = OhmMobileAccentColor.ohm
     @Environment(\.scenePhase) private var scenePhase
 
     /// The Macs whose chats to keep up to date: all of them while Ohm is on screen.
@@ -25,11 +26,16 @@ struct OhmMobileApp: App {
                     EmptyView()
                 }
             }
+            .tint(accentColor.tintColor)
         } defaultValue: {
             MobileWindowRequest()
         }
+        .onChange(of: accentColor, initial: true) { _, next in Self.applyWindowTint(next) }
         .onChange(of: followedMacs, initial: true) { _, macs in launch.value?.follow(macs) }
-        .onChange(of: scenePhase, initial: true) { _, phase in launch.value?.agentRuns.setOnScreen(phase == .active) }
+        .onChange(of: scenePhase, initial: true) { _, phase in
+            if phase == .active { Self.applyWindowTint(accentColor) }
+            launch.value?.agentRuns.setOnScreen(phase == .active)
+        }
         .onChange(of: OhmAIFeatures.shared.isEnabled) {
             launch.value?.agentRuns.setOnScreen(scenePhase == .active)
         }
@@ -37,6 +43,17 @@ struct OhmMobileApp: App {
         .commands {
             if let application = launch.value {
                 MobileBrowserCommands(shortcuts: application.shortcuts)
+            }
+        }
+    }
+
+    @MainActor
+    private static func applyWindowTint(_ accent: OhmMobileAccentColor) {
+        let color = accent.tintColor.map(UIColor.init) ?? UIColor(named: "AccentColor")
+        for scene in UIApplication.shared.connectedScenes {
+            guard let windowScene = scene as? UIWindowScene else { continue }
+            for window in windowScene.windows {
+                window.tintColor = color
             }
         }
     }

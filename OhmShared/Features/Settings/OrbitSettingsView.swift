@@ -123,8 +123,9 @@ struct OrbitSettingsView: View {
                 switch self {
                 case .general:
                     [
-                        "appearance", "theme", "dark", "light", "search", "search engine", "suggestions", "working",
-                        "thread rows", "startup", "new tab", "private", "icon",
+                        "appearance", "theme", "dark", "light", "accent", "highlight", "color", "colour", "search",
+                        "search engine", "suggestions", "working", "thread rows", "startup", "new tab", "private",
+                        "icon",
                     ]
                 case .adBlocker:
                     [
@@ -198,6 +199,7 @@ struct OrbitSettingsView: View {
         @State private var paneHeight: CGFloat = 0
     #else
         var initialSection: SectionID = .general
+        @AppStorage(OhmMobileAccentColor.storageKey) private var accentColor = OhmMobileAccentColor.ohm
         @State private var searchQuery = ""
         @State private var splitSelection: SectionID?
         @Environment(\.horizontalSizeClass) private var horizontalSizeClass
@@ -281,7 +283,11 @@ struct OrbitSettingsView: View {
                     }
                     if offersWhatsNew { Section { whatsNewButton } }
                 }
-                .tint(colorScheme == .dark ? Self.darkSelectionTint : nil)
+                .tint(
+                    accentColor == .ohm
+                        ? (colorScheme == .dark ? Self.darkSelectionTint : nil)
+                        : accentColor.tintColor
+                )
                 .overlay {
                     if filteredGroups.isEmpty, !offersWhatsNew { ContentUnavailableView.search(text: searchQuery) }
                 }
@@ -297,8 +303,10 @@ struct OrbitSettingsView: View {
                         .navigationBarTitleDisplayMode(.inline)
                         .toolbar { doneToolbar }
                 }
+                .tint(accentColor.tintColor)
                 .id(activeSection)
             }
+            .tint(accentColor.tintColor)
             .orbitWhatsNew(isPresented: $showsWhatsNew)
             .onAppear { if horizontalSizeClass == .regular, splitSelection == nil { splitSelection = .general } }
             .onChange(of: initialSection) { _, newValue in

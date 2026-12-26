@@ -193,6 +193,7 @@ private struct OrbitMobileShellSheets: ViewModifier {
 
     @Environment(OhmIntelligenceHost.self) private var ohm: OhmIntelligenceHost?
     @Environment(\.scenePhase) private var scenePhase
+    @AppStorage(OhmMobileAccentColor.storageKey) private var accentColor = OhmMobileAccentColor.ohm
     /// Whether a sheet is up or still on its way out. Nothing else can be presented until it is gone.
     @State private var hasSheet = false
 
@@ -214,13 +215,16 @@ private struct OrbitMobileShellSheets: ViewModifier {
 
     func body(content: Content) -> some View {
         content
-            .sheet(item: sheet, onDismiss: { hasSheet = model.presentation.sheet != nil }) { sheetContent(for: $0) }
+            .sheet(item: sheet, onDismiss: { hasSheet = model.presentation.sheet != nil }) {
+                sheetContent(for: $0).tint(accentColor.tintColor)
+            }
             .fullScreenCover(item: liveSession) { session in
                 if let ask {
                     OrbitAskTakeoverView(
                         session: session, controller: ask.takeover, ask: ask, browser: browser,
                         spaceAccess: spaceAccess
                     ) { ask.dismiss(session) }
+                    .tint(accentColor.tintColor)
                     .statusBarHidden()
                     .persistentSystemOverlays(.hidden)
                 }

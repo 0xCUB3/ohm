@@ -21,6 +21,7 @@ struct OrbitGeneralSettingsPane: View {
     #else
         let core: OhmKernel
         @AppStorage(BrowserTabLayout.storageKey) private var tabLayout = BrowserTabLayout.standard
+        @AppStorage(OhmMobileAccentColor.storageKey) private var accentColor = OhmMobileAccentColor.ohm
         @State private var isDefaultBrowser = Self.checkMobileDefaultBrowser()
     #endif
     @Bindable private var zoom = BrowserDefaultPageZoomStore.shared
@@ -108,6 +109,11 @@ struct OrbitGeneralSettingsPane: View {
                     OhmIconPicker(selection: $appearance.iconBackground)
                 } header: {
                     Text(SettingsItem.appIcon.title)
+                }
+                Section {
+                    OhmAccentColorPicker(selection: $accentColor)
+                } header: {
+                    Text("Accent Color")
                 }
                 Section("Tabs") {
                     if UIDevice.current.userInterfaceIdiom == .pad {
