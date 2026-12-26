@@ -30,6 +30,7 @@ struct OrbitIPhoneShellView: View {
     private var spaceAccess: BrowserSpaceAccessController { model.spaceAccess }
     private var activePage: MobileBrowserPage? { model.selectedPage }
     private var isShowingEmptyState: Bool { browser.shownTab.map(OrbitMobileTokens.isStartSurface) ?? true }
+    private var hidesStartPageForField: Bool { bars == .field && isShowingEmptyState }
     private var overview: OrbitMobileOverviewTransition { model.overview }
     /// The bar over the page. It collapses only over a page that scrolls.
     private var bars: BrowserPresentation.Bars {
@@ -96,9 +97,10 @@ struct OrbitIPhoneShellView: View {
             )
             .background { OrbitMobileOverviewAnchor { overview.pageView = $0 } }
             .ignoresSafeArea(.container)
-            .opacity(overview.phase.hidesPage ? 0 : 1)
-            .allowsHitTesting(!overview.phase.hidesPage)
-            .accessibilityHidden(overview.phase.hidesPage)
+            .opacity(overview.phase.hidesPage || hidesStartPageForField ? 0 : 1)
+            .allowsHitTesting(!overview.phase.hidesPage && !hidesStartPageForField)
+            .accessibilityHidden(overview.phase.hidesPage || hidesStartPageForField)
+            .animation(reduceMotion ? nil : OrbitMobileTokens.tabMotion, value: hidesStartPageForField)
             .environment(\.orbitPageIsCovered, overview.phase.hidesPage || bars == .field)
             .zIndex(2)
 

@@ -237,7 +237,10 @@ struct OrbitMobileAddressView: View {
 
     @ViewBuilder private var libraryContent: some View {
         switch library {
-        case .startPage: OrbitMobileEmptyView(model: model) { model.send(.close) }
+        case .startPage:
+            OrbitMobileEmptyView(model: model, bottomOverlayInset: OrbitMobileTokens.iphoneCapsuleHeight + 24) {
+                model.send(.close)
+            }
         case .history: OrbitMobileHistoryList(model: model, showsClearInToolbar: false)
         case .archive: OrbitMobileArchiveList(model: model)
         }
@@ -308,6 +311,13 @@ struct OrbitMobileAddressView: View {
             .dynamicTypeSize(OrbitMobileTokens.barTextLimit)
         }
         .padding(.top, 8).padding(.bottom, presentation.isKeyboardShown && isOpen ? 8 : 0).frame(maxWidth: .infinity)
+        .background {
+            if !isAsking, offer.sections.isEmpty, library == .startPage {
+                Color(uiColor: .systemGroupedBackground)
+                    .opacity(isOpen ? 1 : 0)
+                    .ignoresSafeArea(edges: .bottom)
+            }
+        }
         .animation(
             OhmMotion.resolved(OrbitMobileTokens.tabMotion, reduceMotion: reduceMotion),
             value: presentation.isKeyboardShown

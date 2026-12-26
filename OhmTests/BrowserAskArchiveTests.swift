@@ -2610,6 +2610,113 @@ final class BrowserAskArchiveTests: XCTestCase {
             "the docs, example.com")
     }
 
+    func testMacAskSuperCopySanitizesRTFAndPlainTextAndFailsClosed() throws {
+        let core = OhmKernel.hostingPages()
+        let store = makeStore()
+        let sites = OrbitAskSites(core: core) { _ in false }
+        let links = OrbitAskLinks(
+            sites: sites, ask: store, turn: BrowserAskTurn(id: UUID(), prompt: "Links?"), threadID: UUID(),
+            spaceID: nil)
+        let rawURL = try XCTUnwrap(URL(string: "https://example.com/article?utm_source=x&id=7"))
+        let expectedURL = try XCTUnwrap(core.linkToCopy(rawURL).url)
+        XCTAssertEqual(expectedURL.absoluteString, "https://example.com/article?id=7")
+        let fileURL = try XCTUnwrap(URL(string: "ohm-file:///tmp/report.pdf"))
+        let schemelessText = "www.example.com/?utm_source=x&id=9"
+        let schemelessURL = try XCTUnwrap(URL(string: "http://\(schemelessText)"))
+        let encodedDisplay = "https://example.com/café?utm_source=x&id=11"
+        let encodedURL = try XCTUnwrap(URL(string: encodedDisplay, encodingInvalidCharacters: true))
+        let siteMark = OrbitAskSiteMark.letter
+
+        let rich = NSMutableAttributedString()
+        rich.append(NSAttributedString(string: "\t1.\t", attributes: [.orbitSource: "1. "]))
+        rich.append(
+            NSAttributedString(string: "web", attributes: [.link: rawURL, .orbitSource: rawURL.absoluteString]))
+        rich.append(NSAttributedString(string: " "))
+        rich.append(NSAttributedString(string: "file", attributes: [.link: fileURL]))
+        rich.append(NSAttributedString(string: " "))
+        rich.append(
+            NSAttributedString(
+                string: siteMark, attributes: [.link: schemelessURL, .orbitSite: "example.com", .orbitSource: ""]))
+        rich.append(
+            NSAttributedString(
+                string: "example.com", attributes: [.link: schemelessURL, .orbitSource: schemelessText]))
+        rich.append(NSAttributedString(string: " "))
+        rich.append(
+            NSAttributedString(
+                string: siteMark, attributes: [.link: encodedURL, .orbitSite: "example.com", .orbitSource: ""]))
+        rich.append(NSAttributedString(string: encodedDisplay, attributes: [.link: encodedURL]))
+        rich.append(NSAttributedString(string: " "))
+        rich.append(NSAttributedString(string: "x=1.5", attributes: [.orbitSource: "$x=1.5$"]))
+
+        let view = OrbitAskTextView(shape: .flow)
+        view.links = links
+        view.show([rich])
+        let fullRange = NSRange(location: 0, length: view.storage.length)
+        view.setSelectedRange(fullRange)
+
+        let pasteboard = NSPasteboard.withUniqueName()
+        defer { pasteboard.releaseGlobally() }
+
+        pasteboard.clearContents()
+        XCTAssertTrue(view.writeSelection(to: pasteboard, type: .string))
+        let plain = try XCTUnwrap(pasteboard.string(forType: .string))
+        XCTAssertFalse(plain.contains("utm_source"), plain)
+        XCTAssertTrue(plain.hasPrefix("1. "), plain)
+        XCTAssertTrue(plain.contains(expectedURL.absoluteString), plain)
+        XCTAssertTrue(plain.contains("http://www.example.com/?id=9"), plain)
+        XCTAssertTrue(plain.contains("id=11"), plain)
+        XCTAssertTrue(plain.contains("$x=1.5$"), plain)
+
+        pasteboard.clearContents()
+        XCTAssertTrue(view.writeSelection(to: pasteboard, type: .rtf))
+        let rtfData = try XCTUnwrap(pasteboard.data(forType: .rtf))
+        let decodedRTF = try NSAttributedString(
+            data: rtfData,
+            options: [.documentType: NSAttributedString.DocumentType.rtf],
+            documentAttributes: nil)
+        XCTAssertFalse(decodedRTF.string.contains("utm_source"), decodedRTF.string)
+        var rtfWebLinks: [URL] = []
+        var rtfFileLinks: [URL] = []
+        decodedRTF.enumerateAttribute(.link, in: NSRange(location: 0, length: decodedRTF.length)) { value, _, _ in
+            guard let url = value as? URL else { return }
+            if url.webScheme != nil { rtfWebLinks.append(url) } else { rtfFileLinks.append(url) }
+        }
+        XCTAssertTrue(rtfWebLinks.contains(expectedURL))
+        XCTAssertTrue(rtfWebLinks.allSatisfy { $0.absoluteString.contains("utm_source") == false })
+        XCTAssertEqual(rtfFileLinks, [fileURL])
+
+        // Fail closed when `links` is unavailable: neither plain text nor RTF leaks tracking parameters or web links.
+        view.links = nil
+        pasteboard.clearContents()
+        XCTAssertTrue(view.writeSelection(to: pasteboard, type: .string))
+        let strippedPlain = try XCTUnwrap(pasteboard.string(forType: .string))
+        XCTAssertFalse(strippedPlain.contains("utm_source"), strippedPlain)
+        XCTAssertTrue(strippedPlain.hasPrefix("1. "), strippedPlain)
+        XCTAssertTrue(strippedPlain.contains("$x=1.5$"), strippedPlain)
+
+        pasteboard.clearContents()
+        XCTAssertTrue(view.writeSelection(to: pasteboard, type: .rtf))
+        let strippedRTFData = try XCTUnwrap(pasteboard.data(forType: .rtf))
+        let strippedRTF = try NSAttributedString(
+            data: strippedRTFData,
+            options: [.documentType: NSAttributedString.DocumentType.rtf],
+            documentAttributes: nil)
+        XCTAssertFalse(strippedRTF.string.contains("utm_source"), strippedRTF.string)
+        var strippedWebLinks: [URL] = []
+        var strippedFileLinks: [URL] = []
+        strippedRTF.enumerateAttribute(.link, in: NSRange(location: 0, length: strippedRTF.length)) { value, _, _ in
+            guard let url = value as? URL else { return }
+            if url.webScheme != nil { strippedWebLinks.append(url) } else { strippedFileLinks.append(url) }
+        }
+        XCTAssertTrue(strippedWebLinks.isEmpty)
+        XCTAssertEqual(strippedFileLinks, [fileURL])
+
+        // Empty selection returns false without touching the pasteboard.
+        view.setSelectedRange(NSRange(location: 0, length: 0))
+        XCTAssertFalse(view.writeSelection(to: pasteboard, type: .string))
+        XCTAssertFalse(view.writeSelection(to: pasteboard, type: .rtf))
+    }
+
     func testDeviceLinkHostReceiveSharedTabRejectsNonWebPrivateAndLocked() {
         let fixture = makeDeviceLinkFixture()
         let initialCount = fixture.browser.spaceModel(fixture.openSpaceID)?.tabs.models.count ?? 0

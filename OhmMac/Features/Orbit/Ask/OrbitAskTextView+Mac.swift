@@ -92,8 +92,23 @@ extension OrbitAskTextView {
     override var writablePasteboardTypes: [NSPasteboard.PasteboardType] { [.string, .rtf] }
 
     override func writeSelection(to pasteboard: NSPasteboard, type: NSPasteboard.PasteboardType) -> Bool {
-        guard type == .string else { return super.writeSelection(to: pasteboard, type: type) }
-        return pasteboard.setString(quoting?.words(in: self) ?? plainText(in: selectedRange()), forType: .string)
+        let range = selectedRange()
+        guard range.length > 0, NSMaxRange(range) <= storage.length else { return false }
+        switch type {
+        case .string:
+            return pasteboard.setString(
+                quoting?.copiedWords(in: self) ?? sanitizedPlainText(in: range), forType: .string)
+        case .rtf:
+            let sanitized = sanitizedSelection(in: range)
+            guard
+                let data = try? sanitized.data(
+                    from: NSRange(location: 0, length: sanitized.length),
+                    documentAttributes: [.documentType: NSAttributedString.DocumentType.rtf])
+            else { return false }
+            return pasteboard.setData(data, forType: .rtf)
+        default:
+            return super.writeSelection(to: pasteboard, type: type)
+        }
     }
 
     override func menu(for event: NSEvent) -> NSMenu? {

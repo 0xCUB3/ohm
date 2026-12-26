@@ -172,12 +172,17 @@ final class OrbitAskQuoting {
     /// Joins selected fragments with tabs across same-row table cells and newlines across rows.
     func words(in text: OrbitAskTextView) -> String { words(from: selection(in: text, views: views(with: text))) }
 
-    private func words(from parts: [(view: OrbitAskTextView, range: NSRange)]) -> String {
+    /// Joins selected fragments with Super Copy applied to each cell for pasteboard output.
+    func copiedWords(in text: OrbitAskTextView) -> String {
+        words(from: selection(in: text, views: views(with: text)), sanitized: true)
+    }
+
+    private func words(from parts: [(view: OrbitAskTextView, range: NSRange)], sanitized: Bool = false) -> String {
         var (text, row) = ("", CGRect.null)
         for part in parts {
             let place = part.view.place
             if !text.isEmpty { text += abs(place.minY - row.minY) < 2 ? "\t" : "\n" }
-            text += part.view.plainText(in: part.range)
+            text += sanitized ? part.view.sanitizedPlainText(in: part.range) : part.view.plainText(in: part.range)
             row = place
         }
         return text
