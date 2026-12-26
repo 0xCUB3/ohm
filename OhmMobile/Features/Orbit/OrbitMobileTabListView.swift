@@ -243,7 +243,7 @@ struct OrbitMobileTabMenu: View {
             Button("Ask about Page", systemImage: "sparkles") {
                 if let onAskAboutPage { return onAskAboutPage() }
                 model.selectTab(tab.id)
-                model.send(.ask(attachingPage: true))
+                model.startAsking(attachingPage: true)
             }
         }
     }

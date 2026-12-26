@@ -216,6 +216,7 @@ extension MobileBrowserRootModel {
     }
     func openAskTab() {
         guard OhmAIFeatures.shared.isEnabled, !browser.isPrivateBrowsing, !selectedSpaceIsLocked else { return }
+        _ = ohm?.activate()
         ensureLocalProvidersLoaded()
         let originTabID = browser.shownTab?.surface == .webPage ? browser.shownTab?.id : nil
         let originSpaceID = browser.shownSpace?.id
@@ -582,7 +583,10 @@ extension MobileBrowserRootModel {
     }
 
     func ensureLocalProvidersLoaded() {
-        guard let askStore, canAskLocally, askStore.providers.isEmpty, !askStore.isRefreshingProviders else { return }
+        guard OhmAIFeatures.shared.isEnabled, !browser.isPrivateBrowsing, !selectedSpaceIsLocked,
+            let askStore = ohm?.activate().ask, canAskLocally, askStore.providers.isEmpty,
+            !askStore.isRefreshingProviders
+        else { return }
         Task { await askStore.refreshProviders() }
     }
     private func withChatID(in askStore: AskSessionStore, on macID: UUID?, _ update: (UUID) -> Void) {

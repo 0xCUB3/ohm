@@ -83,7 +83,7 @@ extension OrbitMobileOverviewGridController {
             items.append(
                 item(String(localized: "Ask about Page"), "sparkles") { [model] in
                     model.selectTab(tab.id)
-                    model.send(.ask(attachingPage: true))
+                    model.startAsking(attachingPage: true)
                 })
         }
         return items
