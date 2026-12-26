@@ -184,6 +184,8 @@ extension MobileBrowserPage: WKNavigationDelegate {
     func webViewWebContentProcessDidTerminate(_ webView: WKWebView) {
         webKitPage.engine.cancelPendingRestoreReload()
         webKitPage.engine.clearAppInitiatedRedirect()
+        sitePermissionSession.resetMediaGrants()
+        sitePermissionRequests.cancelAll()
         faviconSession.invalidate()
         translation.reset()
         readerModeSession.invalidate()

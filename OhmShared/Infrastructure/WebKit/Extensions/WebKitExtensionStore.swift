@@ -38,7 +38,7 @@ final class WebKitExtensionStore: NSObject, WebKitExtensionHosting {
     private var questions: [UUID: Question] = [:]
     private var icons: [String: BrowserExtensionImage] = [:]
     private var held: [UUID: Set<String>] = [:]
-    private var updates: Task<Void, Never>?
+    nonisolated(unsafe) private var updates: Task<Void, Never>?
     private lazy var storefront = WebKitExtensionStorefront(store: self)
     private lazy var pages = WebKitExtensionPages(store: self)
     private let popup = WebKitExtensionPopup()
@@ -58,6 +58,10 @@ final class WebKitExtensionStore: NSObject, WebKitExtensionHosting {
         packages = WebKitExtensionPackages(folder: self.folder.appendingPathComponent(Self.packagesName))
         self.windows = windows
         self.isLocked = isLocked
+    }
+
+    deinit {
+        updates?.cancel()
     }
 
     // MARK: - Actions - Profiles
@@ -296,7 +300,11 @@ final class WebKitExtensionStore: NSObject, WebKitExtensionHosting {
         guard updates == nil else { return }
         updates = Task { [weak self] in
             while !Task.isCancelled {
-                await self?.update()
+                do {
+                    guard let self else { break }
+                    await self.update()
+                }
+                guard self != nil else { break }
                 try? await Task.sleep(for: Self.updateInterval)
             }
         }

@@ -263,6 +263,8 @@ extension BrowserPage: WKNavigationDelegate {
     func webViewWebContentProcessDidTerminate(_ webView: WKWebView) {
         webKitAdapter?.webKitPage.engine.cancelPendingRestoreReload()
         webKitAdapter?.webKitPage.engine.clearAppInitiatedRedirect()
+        sitePermissionSession.resetMediaGrants()
+        sitePermissionRequests.cancelAll()
         faviconSession?.invalidate()
         invalidateFindDocument()
         translation.reset()

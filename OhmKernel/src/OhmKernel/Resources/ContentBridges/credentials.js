@@ -36,8 +36,15 @@
     // Keep reading IDs strictly positive Int32 values for both Swift and core decoders.
     return 1 + (value[0] & 0x3fffffff);
   };
-  const documentToken = makeDocumentToken();
-  let nextReadingID = makeInitialReadingID();
+  let documentToken = null;
+  const getDocumentToken = () => (documentToken ??= makeDocumentToken());
+  let nextReadingID = null;
+  const takeReadingID = () => {
+    if (nextReadingID === null) nextReadingID = makeInitialReadingID();
+    const readingID = nextReadingID;
+    nextReadingID = nextReadingID < 0x7fffffff ? nextReadingID + 1 : 1;
+    return readingID;
+  };
   // The value the person last typed, pasted or dictated into each
   // input, or took from a password Ohm made for them. A value the
   // page put there afterwards is not theirs.
@@ -187,7 +194,7 @@
   const idFor = (root) => {
     let id = idsByRoot?.get(root);
     if (!id) {
-      id = `form-${documentToken}-${nextID++}`;
+      id = `form-${getDocumentToken()}-${nextID++}`;
       (idsByRoot ??= new WeakMap()).set(root, id);
       if (root.getRootNode() !== document) {
         (outerRoots ??= new Set()).add(new WeakRef(root));
@@ -293,8 +300,7 @@
       if (inputs.length === maximumFields) break;
     }
     const formID = idFor(root);
-    const readingID = nextReadingID;
-    nextReadingID = nextReadingID < 0x7fffffff ? nextReadingID + 1 : 1;
+    const readingID = takeReadingID();
     const fields = inputs.map((input, index) => describe(input, index, input === focused ? rect : undefined));
     (readings ??= new Map()).set(readingID, { formID, inputs: inputs.map((input) => new WeakRef(input)), fields });
     if (readings.size > maximumReadings) readings.delete(readings.keys().next().value);
@@ -649,26 +655,28 @@
       reportDocumentState();
     }
     if (!isWatching()) {
-      observer.disconnect();
+      observer?.disconnect();
       watching = false;
     }
   };
 
-  const observer = new MutationObserver(mutationDidOccur);
+  let observer = null;
+  const ensureObserver = () => (observer ??= new MutationObserver(mutationDidOccur));
 
   // Starts watching the document and the roots it can't see into, or
   // adds `root` to a watch already on.
   watchDocument = (root) => {
     if (watching) {
-      if (root) observer.observe(root, mutationOptions);
+      if (root) ensureObserver().observe(root, mutationOptions);
       return;
     }
     if (!isWatching()) return;
     watching = true;
-    observer.observe(document, mutationOptions);
+    const activeObserver = ensureObserver();
+    activeObserver.observe(document, mutationOptions);
     for (const reference of outerRoots ?? []) {
       const outer = reference.deref();
-      if (outer) observer.observe(outer, mutationOptions); else outerRoots?.delete(reference);
+      if (outer) activeObserver.observe(outer, mutationOptions); else outerRoots?.delete(reference);
     }
   };
 

@@ -17,17 +17,33 @@ struct OhmCLI {
         func has(_ flag: String) -> Bool { flags.contains(flag) }
         func value(_ flag: String) -> String? { values[flag]?.last }
         func all(_ flag: String) -> [String] { values[flag] ?? [] }
-        func int(_ flag: String) -> Int? { value(flag).flatMap(Int.init) }
-        func double(_ flag: String) -> Double? { value(flag).flatMap(Double.init) }
+        func requireInt(_ flag: String, context: String? = nil) -> Int? {
+            guard let raw = value(flag) else { return nil }
+            guard let parsed = Int(raw) else {
+                let prefix = context.map { "\($0): " } ?? ""
+                fail("\(prefix)invalid integer for \(flag): '\(raw)'", code: 2)
+            }
+            return parsed
+        }
+
+        func requireDouble(_ flag: String, context: String? = nil) -> Double? {
+            guard let raw = value(flag) else { return nil }
+            guard let parsed = Double(raw), parsed.isFinite else {
+                let prefix = context.map { "\($0): " } ?? ""
+                fail("\(prefix)invalid number for \(flag): '\(raw)'", code: 2)
+            }
+            return parsed
+        }
 
         func copy(
             strings: KeyValuePairs<String, String> = [:],
             ints: KeyValuePairs<String, String> = [:],
             bools: KeyValuePairs<String, String> = [:],
-            to dict: inout [String: Any]
+            to dict: inout [String: Any],
+            context: String? = nil
         ) {
             for (flag, key) in strings { if let v = value(flag) { dict[key] = v } }
-            for (flag, key) in ints { if let v = int(flag) { dict[key] = v } }
+            for (flag, key) in ints { if let v = requireInt(flag, context: context) { dict[key] = v } }
             for (flag, key) in bools { if has(flag) { dict[key] = true } }
         }
     }
@@ -404,7 +420,7 @@ struct OhmCLI {
         var arguments: [String: Any] = [:]
         parsed.copy(
             strings: ["--tab": "tabID"], ints: ["--max-chars": "maxChars", "--offset": "offset"],
-            bools: ["--hidden": "hidden", "--from-top": "fromTop"], to: &arguments)
+            bools: ["--hidden": "hidden", "--from-top": "fromTop"], to: &arguments, context: "ohm read")
         callToolObject(
             "browser_read", command: "read", arguments: arguments, target: target,
             asJSON: parsed.has("--json")
@@ -458,11 +474,11 @@ struct OhmCLI {
         case "list":
             parsed.copy(
                 strings: ["--query": "query"], ints: ["--limit": "limit"],
-                bools: ["--include-subagents": "includeSubagents"], to: &payload)
+                bools: ["--include-subagents": "includeSubagents"], to: &payload, context: "ohm thread list")
         case "read":
             guard parsed.positional.count >= 2 else { fail("ohm thread read: missing thread ID.", code: 2) }
             payload["threadId"] = parsed.positional[1]
-            parsed.copy(ints: ["--max-turns": "maxTurns"], to: &payload)
+            parsed.copy(ints: ["--max-turns": "maxTurns"], to: &payload, context: "ohm thread read")
         case "send":
             guard parsed.positional.count >= 3 else {
                 fail("ohm thread send: requires <threadId> <message>.", code: 2)
@@ -590,7 +606,7 @@ struct OhmCLI {
         var arguments: [String: Any] = [:]
         parsed.copy(
             strings: ["--tab": "tabID", "--level": "level"], ints: ["--limit": "limit"],
-            bools: ["--clear": "clear"], to: &arguments)
+            bools: ["--clear": "clear"], to: &arguments, context: "ohm console")
         callToolObject(
             "browser_console", command: "console", arguments: arguments, target: target, asJSON: parsed.has("--json")
         ) { obj in
@@ -616,7 +632,7 @@ struct OhmCLI {
         parsed.copy(
             strings: ["--tab": "tabID", "--url-contains": "urlContains"],
             ints: ["--status": "statusMin", "--limit": "limit"],
-            bools: ["--verbose": "verbose", "--clear": "clear"], to: &arguments)
+            bools: ["--verbose": "verbose", "--clear": "clear"], to: &arguments, context: "ohm network")
         callToolObject(
             "browser_network", command: "network", arguments: arguments, target: target, asJSON: parsed.has("--json")
         ) { obj in
@@ -640,11 +656,11 @@ struct OhmCLI {
         var arguments: [String: Any] = [:]
         parsed.copy(strings: ["--tab": "tabID", "--ref": "ref", "--selector": "selector"], to: &arguments)
         if let rawX = parsed.value("--x") {
-            guard let x = Double(rawX) else { fail("ohm inspect: invalid --x '\(rawX)'", code: 2) }
+            guard let x = Double(rawX), x.isFinite else { fail("ohm inspect: invalid --x '\(rawX)'", code: 2) }
             arguments["x"] = x
         }
         if let rawY = parsed.value("--y") {
-            guard let y = Double(rawY) else { fail("ohm inspect: invalid --y '\(rawY)'", code: 2) }
+            guard let y = Double(rawY), y.isFinite else { fail("ohm inspect: invalid --y '\(rawY)'", code: 2) }
             arguments["y"] = y
         }
         guard (arguments["x"] == nil) == (arguments["y"] == nil),
@@ -1179,7 +1195,8 @@ struct OhmCLI {
             case "snapshot":
                 let snap = try await controller.snapshot(
                     deviceID: requireID(), interactiveOnly: parsed.has("--interactive"),
-                    diffFromPrevious: !parsed.has("--no-diff"), maxDepth: parsed.int("--depth"))
+                    diffFromPrevious: !parsed.has("--no-diff"),
+                    maxDepth: parsed.requireInt("--depth", context: "ohm device snapshot"))
                 if asJSON { return printJSON(snap) }
                 print(snap.text)
             case "act":
@@ -1194,15 +1211,19 @@ struct OhmCLI {
                 if let out = res.output, !out.isEmpty { print(out) }
             case "logs":
                 let entries = try await controller.logs(
-                    deviceID: requireID(), lastSeconds: parsed.int("--last") ?? 30,
-                    maxLines: parsed.int("--lines") ?? 120, maxChars: parsed.int("--max-chars") ?? 8_000,
+                    deviceID: requireID(),
+                    lastSeconds: parsed.requireInt("--last", context: "ohm device logs") ?? 30,
+                    maxLines: parsed.requireInt("--lines", context: "ohm device logs") ?? 120,
+                    maxChars: parsed.requireInt("--max-chars", context: "ohm device logs") ?? 8_000,
                     filter: parsed.value("--filter"))
                 if asJSON { return printJSON(entries) }
                 for e in entries { print(e.line) }
             case "screenshot":
                 let format: ScreenshotFormat = parsed.value("--format")?.lowercased() == "png" ? .png : .jpeg
                 let shot = try await controller.screenshot(
-                    deviceID: requireID(), maxWidth: parsed.int("--max-width") ?? 1_024, format: format)
+                    deviceID: requireID(),
+                    maxWidth: parsed.requireInt("--max-width", context: "ohm device screenshot") ?? 1_024,
+                    format: format)
                 let outPath =
                     parsed.value("--out")
                     ?? FileManager.default.temporaryDirectory.appendingPathComponent(
@@ -1235,7 +1256,11 @@ struct OhmCLI {
     private static func parseCLIDeviceAction(_ kind: String, extra: [String], parsed: ParsedFlags) throws
         -> OhmDeviceAction
     {
-        let (x, y, ref) = (parsed.double("--x"), parsed.double("--y"), parsed.value("--ref"))
+        let (x, y, ref) = (
+            parsed.requireDouble("--x", context: "ohm device act"),
+            parsed.requireDouble("--y", context: "ohm device act"),
+            parsed.value("--ref")
+        )
         let arg: (String) -> String = { parsed.value($0) ?? extra.first ?? "" }
         let text: (String) -> String = { parsed.value($0) ?? extra.joined(separator: " ") }
         func requireEnum<T: RawRepresentable>(_ raw: String?, _ message: String) throws -> T
@@ -1247,12 +1272,19 @@ struct OhmCLI {
         case "tap": return .tap(x: x, y: y, ref: ref)
         case "doubleTap", "doubletap": return .doubleTap(x: x, y: y, ref: ref)
         case "longPress", "longpress":
-            return .longPress(x: x, y: y, ref: ref, durationMs: parsed.int("--duration") ?? 800)
+            return .longPress(
+                x: x, y: y, ref: ref,
+                durationMs: parsed.requireInt("--duration", context: "ohm device act") ?? 800)
         case "swipe":
-            guard let x, let y, let x2 = parsed.double("--x2"), let y2 = parsed.double("--y2") else {
+            guard let x, let y,
+                let x2 = parsed.requireDouble("--x2", context: "ohm device act"),
+                let y2 = parsed.requireDouble("--y2", context: "ohm device act")
+            else {
                 throw AgentSessionRegistryError.invalidInput("swipe requires --x, --y, --x2, --y2")
             }
-            return .swipe(x1: x, y1: y, x2: x2, y2: y2, durationMs: parsed.int("--duration") ?? 300)
+            return .swipe(
+                x1: x, y1: y, x2: x2, y2: y2,
+                durationMs: parsed.requireInt("--duration", context: "ohm device act") ?? 300)
         case "type": return .type(text: text("--text"))
         case "fill":
             guard let ref else { throw AgentSessionRegistryError.invalidInput("fill requires --ref") }
@@ -1267,7 +1299,9 @@ struct OhmCLI {
         case "appearance":
             return .setAppearance(try requireEnum(arg("--appearance"), "appearance requires light or dark"))
         case "location":
-            guard let lat = parsed.double("--lat"), let lon = parsed.double("--lon") else {
+            guard let lat = parsed.requireDouble("--lat", context: "ohm device act"),
+                let lon = parsed.requireDouble("--lon", context: "ohm device act")
+            else {
                 throw AgentSessionRegistryError.invalidInput("location requires --lat and --lon")
             }
             return .setLocation(latitude: lat, longitude: lon)
@@ -1303,7 +1337,7 @@ struct OhmCLI {
             }
             payload["title"] = title
             payload["prompt"] = prompt
-            if let secs = parsed.int("--every") {
+            if let secs = parsed.requireInt("--every", context: "ohm schedule create") {
                 guard secs >= OhmTaskSchedule.minimumIntervalSeconds else {
                     fail(
                         "ohm schedule create: --every must be at least \(OhmTaskSchedule.minimumIntervalSeconds)s.",
@@ -1317,9 +1351,12 @@ struct OhmCLI {
                 payload["scheduleType"] = "fixed_time"
                 payload["hour"] = parts[0]
                 payload["minute"] = parts[1]
-                if let days = parsed.value("--weekdays")?.split(separator: ",").compactMap({
-                    Int($0.trimmingCharacters(in: .whitespaces))
-                }), !days.isEmpty {
+                if let rawDays = parsed.value("--weekdays") {
+                    let tokens = rawDays.split(separator: ",").map { $0.trimmingCharacters(in: .whitespaces) }
+                    let days = tokens.compactMap(Int.init)
+                    guard !tokens.isEmpty, days.count == tokens.count else {
+                        fail("ohm schedule create: invalid integer list for --weekdays: '\(rawDays)'", code: 2)
+                    }
                     payload["weekdays"] = days
                 }
             } else if let iso = parsed.value("--once"), ISO8601DateFormatter().date(from: iso) != nil {
@@ -1915,7 +1952,12 @@ struct OhmCLI {
                     if let ctx = missingValueContext { fail("\(ctx): \(arg) requires a value", code: 2) }
                     fail(usage, code: 2)
                 }
-                parsed.values[aliases[arg] ?? arg, default: []].append(args[i + 1])
+                let next = args[i + 1]
+                if bools.contains(next) || valued.contains(next) {
+                    if let ctx = missingValueContext { fail("\(ctx): \(arg) requires a value", code: 2) }
+                    fail("\(arg) requires a value\n\(usage)", code: 2)
+                }
+                parsed.values[aliases[arg] ?? arg, default: []].append(next)
                 i += 2
             } else if strict {
                 fail(usage, code: 2)
