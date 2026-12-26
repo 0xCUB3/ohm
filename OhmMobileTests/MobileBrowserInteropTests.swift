@@ -285,14 +285,25 @@ final class MobileBrowserInteropTests: XCTestCase {
         XCTAssertEqual(failClosedMenu.children.count, 1)
 
         let fileURL = try XCTUnwrap(URL(string: "ohm-file:///tmp/report.pdf"))
-        let rich = NSMutableAttributedString(string: "web str file \(rawURL.absoluteString)")
+        let schemelessText = "www.example.com/?utm_source=x&id=9"
+        let schemelessURL = try XCTUnwrap(URL(string: "http://\(schemelessText)"))
+        let encodedDisplay = "https://example.com/café?utm_source=x&id=11"
+        let encodedURL = try XCTUnwrap(URL(string: encodedDisplay, encodingInvalidCharacters: true))
+        let rich = NSMutableAttributedString(
+            string: "web str file \(rawURL.absoluteString) \(schemelessText) \(encodedDisplay)")
         let bareRange = NSRange(location: 13, length: rawURL.absoluteString.utf16.count)
+        let schemelessRange = NSRange(location: NSMaxRange(bareRange) + 1, length: schemelessText.utf16.count)
+        let encodedRange = NSRange(location: NSMaxRange(schemelessRange) + 1, length: encodedDisplay.utf16.count)
         rich.addAttribute(.link, value: rawURL, range: NSRange(location: 0, length: 3))
         rich.addAttribute(.orbitSource, value: rawURL.absoluteString, range: NSRange(location: 0, length: 3))
         rich.addAttribute(.link, value: rawURL.absoluteString, range: NSRange(location: 4, length: 3))
         rich.addAttribute(.link, value: fileURL, range: NSRange(location: 8, length: 4))
         rich.addAttribute(.link, value: rawURL, range: bareRange)
         rich.addAttribute(.orbitSource, value: rawURL.absoluteString, range: bareRange)
+        rich.addAttribute(.link, value: schemelessURL, range: schemelessRange)
+        rich.addAttribute(.orbitSource, value: schemelessText, range: schemelessRange)
+        rich.addAttribute(.link, value: encodedURL, range: encodedRange)
+        rich.addAttribute(.orbitSource, value: encodedDisplay, range: encodedRange)
 
         let cleaned = OrbitAskTextView.sanitizedRichText(rich) { core.linkToCopy($0) }
         XCTAssertEqual(cleaned.attribute(.link, at: 0, effectiveRange: nil) as? URL, expectedURL)
@@ -301,6 +312,8 @@ final class MobileBrowserInteropTests: XCTestCase {
         let cleanedPlain = OrbitAskTextView.plainText(of: cleaned)
         XCTAssertFalse(cleanedPlain.contains("utm_source"), cleanedPlain)
         XCTAssertTrue(cleanedPlain.contains(expectedURL.absoluteString), cleanedPlain)
+        XCTAssertTrue(cleanedPlain.contains("http://www.example.com/?id=9"), cleanedPlain)
+        XCTAssertTrue(cleanedPlain.contains("id=11"), cleanedPlain)
 
         let stripped = OrbitAskTextView.sanitizedRichText(rich) { _ in nil }
         XCTAssertNil(stripped.attribute(.link, at: 0, effectiveRange: nil))

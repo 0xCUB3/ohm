@@ -86,9 +86,10 @@ extension OrbitAskTextView {
             if let cleanedURL = entry.cleanedURL {
                 let cleanedString = cleanedURL.absoluteString
                 mutable.addAttribute(.link, value: cleanedURL, range: range)
-                if let sourceValue = mutable.attribute(.orbitSource, at: range.location, effectiveRange: nil) as? String
+                if let sourceValue = mutable.attribute(.orbitSource, at: range.location, effectiveRange: nil)
+                    as? String
                 {
-                    if sourceValue == rawString || URL(string: sourceValue) == entry.rawURL {
+                    if Self.matchesWebURL(sourceValue, rawURL: entry.rawURL) {
                         mutable.addAttribute(.orbitSource, value: cleanedString, range: range)
                     } else if sourceValue.contains(rawString) {
                         mutable.addAttribute(
@@ -96,7 +97,7 @@ extension OrbitAskTextView {
                     }
                 }
                 let shown = (mutable.string as NSString).substring(with: range)
-                if shown == rawString {
+                if Self.matchesWebURL(shown, rawURL: entry.rawURL) {
                     mutable.replaceCharacters(in: range, with: cleanedString)
                 }
             } else {
@@ -104,21 +105,21 @@ extension OrbitAskTextView {
                 let fallbackLabel = entry.rawURL.host() ?? ""
                 if let sourceValue = mutable.attribute(.orbitSource, at: range.location, effectiveRange: nil)
                     as? String,
-                    sourceValue == rawString || URL(string: sourceValue)?.webScheme != nil
+                    Self.matchesWebURL(sourceValue, rawURL: entry.rawURL) || Self.parseWebURL(sourceValue) != nil
                         || sourceValue.contains(rawString)
                 {
                     mutable.removeAttribute(.orbitSource, range: range)
                 }
                 let shown = (mutable.string as NSString).substring(with: range)
-                if shown == rawString {
+                if Self.matchesWebURL(shown, rawURL: entry.rawURL) {
                     mutable.replaceCharacters(in: range, with: fallbackLabel)
                 }
             }
         }
-        // Also clean any standalone `.orbitSource` bare web URLs outside `.link` runs.
+        // Also clean any standalone `.orbitSource` bare web URLs outside `.link` runs (including schemeless hosts).
         var sourceReplacements: [(range: NSRange, cleaned: String?)] = []
         mutable.enumerateAttribute(.orbitSource, in: NSRange(location: 0, length: mutable.length)) { value, range, _ in
-            guard let text = value as? String, let rawURL = URL(string: text), rawURL.webScheme != nil else { return }
+            guard let text = value as? String, let rawURL = Self.parseWebURL(text) else { return }
             sourceReplacements.append((range, prepareLink(rawURL)?.url?.absoluteString))
         }
         for entry in sourceReplacements.reversed() {
@@ -129,6 +130,35 @@ extension OrbitAskTextView {
             }
         }
         return mutable
+    }
+
+    private static func parseWebURL(_ candidate: String) -> URL? {
+        let trimmed = candidate.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty, !trimmed.contains(where: \.isWhitespace) else { return nil }
+        if let direct = URL(string: trimmed, encodingInvalidCharacters: true), direct.webScheme != nil {
+            return direct
+        }
+        if !trimmed.contains("://"), trimmed.contains("."),
+            let inferred = URL(string: "http://\(trimmed)", encodingInvalidCharacters: true),
+            inferred.host()?.contains(".") == true
+        {
+            return inferred
+        }
+        return nil
+    }
+
+    private static func matchesWebURL(_ candidate: String, rawURL: URL) -> Bool {
+        let trimmed = candidate.trimmingCharacters(in: .whitespacesAndNewlines)
+        if trimmed == rawURL.absoluteString || trimmed == rawURL.absoluteString.removingPercentEncoding { return true }
+        guard let parsed = parseWebURL(trimmed) else { return false }
+        if parsed == rawURL { return true }
+        if rawURL.scheme?.lowercased() == "https",
+            let httpsCandidate = URL(string: "https://\(trimmed)", encodingInvalidCharacters: true),
+            httpsCandidate == rawURL
+        {
+            return true
+        }
+        return false
     }
 
     /// Builds the context menu for an HTTP(S) link in Ask prose. Open preserves the
