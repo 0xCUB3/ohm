@@ -71,6 +71,7 @@ struct OrbitMobileAddressView: View {
     @State private var completes = false
     @State private var switchCount = 0
     @State private var isSearchingChats = false
+    @State private var showsChatList = false
     @State private var width: CGFloat = 0
     @State private var compactBarHeight = OrbitMobileTokens.iphoneCapsuleHeight + 16
     @State private var wasAsking = false
@@ -118,6 +119,12 @@ struct OrbitMobileAddressView: View {
             .onChange(of: presentation.isAsking, initial: true) { _, isAsking in
                 if presentation.isComposing { wasAsking = isAsking }
             }
+            .onChange(of: presentation.isComposing) { _, composing in
+                if !composing { showsChatList = false }
+            }
+            .onChange(of: model.openedChatID) { _, id in
+                if id != nil { showsChatList = false }
+            }
             .onDisappear { engine.cancel() }
             .sensoryFeedback(.selection, trigger: switchCount)
             .animation(OhmMotion.resolved(OrbitMobileTokens.contentMotion, reduceMotion: reduceMotion), value: isAsking)
@@ -138,9 +145,38 @@ struct OrbitMobileAddressView: View {
         ZStack {
             Color(uiColor: .systemBackground)
             if isAsking {
-                OrbitMobileAskStack(
-                    model: model, isSearching: $isSearchingChats, bottomInset: isFindingChat ? 0 : compactBarHeight,
-                    expand: model.openAskTab)
+                let hasChats = !model.chats().isEmpty
+                if model.openedChatID == nil, !isSearchingChats, !showsChatList || !hasChats {
+                    NavigationStack {
+                        OrbitMobileAskConversation(model: model, chatID: model.shownChat?.id)
+                            .safeAreaInset(edge: .bottom, spacing: 0) {
+                                Color.clear.frame(height: isFindingChat ? 0 : compactBarHeight)
+                                    .allowsHitTesting(false)
+                            }
+                            .containerBackground(Color(uiColor: .systemBackground), for: .navigation)
+                            .navigationBarTitleDisplayMode(.inline)
+                            .toolbar {
+                                if hasChats {
+                                    ToolbarItem(placement: .topBarLeading) {
+                                        Button("Chats", systemImage: "bubble.left.and.text.bubble.right") {
+                                            showsChatList = true
+                                        }
+                                    }
+                                }
+                                if model.canChat {
+                                    ToolbarItem(placement: .topBarTrailing) {
+                                        Button(
+                                            "Open as Tab", systemImage: "arrow.up.left.and.arrow.down.right",
+                                            action: model.openAskTab)
+                                    }
+                                }
+                            }
+                    }
+                } else {
+                    OrbitMobileAskStack(
+                        model: model, isSearching: $isSearchingChats, bottomInset: isFindingChat ? 0 : compactBarHeight,
+                        expand: model.openAskTab)
+                }
             } else {
                 NavigationStack {
                     compactContent(offer)
@@ -209,8 +245,9 @@ struct OrbitMobileAddressView: View {
                         .transition(OhmMotion.inPlaceTransition)
                     }
                     OrbitMobileAskTabs(model: model).padding(.horizontal, 8)
+                    OrbitMobileAskDraftAttachments(model: model, edgeInset: 16)
                     if !model.pairedMacs.isEmpty || model.canAskLocally {
-                        OrbitMobilePromptOptions(model: model, edgeInset: 8)
+                        OrbitMobilePromptOptions(model: model, edgeInset: 0)
                     }
                 }
                 .opacity(isOpen ? 1 : 0)
@@ -485,8 +522,9 @@ private struct OrbitMobileSearchField: View {
             }
             if !text.isEmpty {
                 Button("Clear", systemImage: "xmark.circle.fill") { model.send(.typedSearch("")) }
-                    .labelStyle(.iconOnly).font(.body).frame(width: 36, height: 36)
-                    .contentShape(.rect).buttonStyle(.plain)
+                    .labelStyle(.iconOnly).font(.body).foregroundStyle(.secondary)
+                    .frame(width: 32, height: 32)
+                    .contentShape(.circle).buttonStyle(.plain)
             }
         }
         .onChange(of: model.presentation.search?.text, initial: true) { _, text in if let text { lastText = text } }

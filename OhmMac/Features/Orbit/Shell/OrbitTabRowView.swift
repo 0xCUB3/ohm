@@ -648,7 +648,7 @@ private struct OrbitSplitMemberCell: View {
         OrbitTabCellView(
             tab: tab, space: space, model: model, centered: layoutMode == .topbar, isActive: isActive,
             isHovered: isHovered, rowWidth: rowWidth, minWidth: layoutMode == .topbar ? 76 : nil,
-            maxWidth: layoutMode == .topbar ? 132 : .infinity, maxHeight: .infinity
+            maxWidth: .infinity, maxHeight: .infinity
         )
         .background {
             if isHovered {

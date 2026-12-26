@@ -15,6 +15,7 @@ struct OrbitMobileAskView: View {
     @Environment(\.horizontalSizeClass) private var horizontalSizeClass
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @State private var isSearching = false
+    @State private var showsChatList = false
     @State private var composerHeight: CGFloat = 0
     @State private var scratchpadStore = OrbitAskScratchpadStore.shared
 
@@ -41,8 +42,31 @@ struct OrbitMobileAskView: View {
                         OrbitMobileAskPane(model: model, showsBeside: showsBeside)
                             .safeAreaBar(edge: .bottom, spacing: 0) { Color.clear.frame(height: composerHeight) }
                     } else {
-                        OrbitMobileAskStack(
-                            model: model, isSearching: $isSearching, bottomInset: showsComposer ? composerHeight : 0)
+                        let hasChats = !model.chats().isEmpty
+                        if model.openedChatID == nil, !isSearching, !showsChatList || !hasChats {
+                            NavigationStack {
+                                OrbitMobileAskConversation(model: model, chatID: model.shownChat?.id)
+                                    .safeAreaInset(edge: .bottom, spacing: 0) {
+                                        Color.clear.frame(height: showsComposer ? composerHeight : 0)
+                                            .allowsHitTesting(false)
+                                    }
+                                    .containerBackground(Color(uiColor: .systemBackground), for: .navigation)
+                                    .navigationBarTitleDisplayMode(.inline)
+                                    .toolbar {
+                                        if hasChats {
+                                            ToolbarItem(placement: .topBarLeading) {
+                                                Button("Chats", systemImage: "bubble.left.and.text.bubble.right") {
+                                                    showsChatList = true
+                                                }
+                                            }
+                                        }
+                                    }
+                            }
+                        } else {
+                            OrbitMobileAskStack(
+                                model: model, isSearching: $isSearching,
+                                bottomInset: showsComposer ? composerHeight : 0)
+                        }
                     }
                     if showsComposer {
                         composer.onGeometryChange(for: CGFloat.self) {
@@ -57,6 +81,8 @@ struct OrbitMobileAskView: View {
             }
         }
         .onChange(of: model.movedChat?.id) { if let chat = model.movedChat { model.openChat(chat) } }
+        .onChange(of: model.openedChatID) { _, id in if id != nil { showsChatList = false } }
+        .onChange(of: horizontalSizeClass) { _, size in if size == .regular { showsChatList = false } }
     }
 
     // MARK: - Actions - Subviews
@@ -79,6 +105,7 @@ struct OrbitMobileAskView: View {
                 .transition(OhmMotion.inPlaceTransition)
             }
             OrbitMobileAskTabs(model: model)
+            OrbitMobileAskDraftAttachments(model: model)
             if showsPad {
                 OrbitAskScratchpadView(
                     key: composerScratchpadKey,
@@ -185,21 +212,30 @@ struct OrbitMobileAskPane: View {
     var showsBeside = false
 
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @State private var showsChatList = false
 
     // MARK: - Body
 
     var body: some View {
         let shownChat = model.shownChat
         let openedChatID = shownChat.flatMap { $0.turns.isEmpty && $0.remoteSessionID == nil ? nil : $0.id }
+        let hasChats = !model.chats().isEmpty
         ZStack {
-            if model.canChat, !showsBeside, openedChatID == nil {
+            if model.canChat, !showsBeside, openedChatID == nil, hasChats, showsChatList {
                 OrbitMobileAskChatList(model: model).transition(.move(edge: .leading))
             } else {
                 OrbitMobileAskConversation(model: model, chatID: shownChat?.id)
-                    .safeAreaBar(edge: .top, spacing: 0) { if model.canChat { header(for: shownChat) } }
+                    .safeAreaBar(edge: .top, spacing: 0) {
+                        if model.canChat, hasChats || openedChatID != nil {
+                            header(for: shownChat, openedChatID: openedChatID)
+                        }
+                    }
                     .gesture(
                         DragGesture(minimumDistance: 20).onEnded {
-                            if $0.startLocation.x < 30, $0.predictedEndTranslation.width > 120 { model.startNewChat() }
+                            if $0.startLocation.x < 30, $0.predictedEndTranslation.width > 120 {
+                                if openedChatID != nil { model.startNewChat() }
+                                if hasChats { showsChatList = true }
+                            }
                         }, including: showsBeside ? .subviews : .all
                     )
                     .transition(.move(edge: .trailing))
@@ -207,21 +243,31 @@ struct OrbitMobileAskPane: View {
         }
         .clipped()
         .animation(
-            OhmMotion.resolved(OhmMotion.morph, reduceMotion: reduceMotion), value: showsBeside ? nil : openedChatID)
+            OhmMotion.resolved(OhmMotion.morph, reduceMotion: reduceMotion),
+            value: showsBeside ? nil : openedChatID
+        )
+        .onChange(of: showsBeside) { _, beside in if beside { showsChatList = false } }
+        .onChange(of: openedChatID) { _, id in if id != nil { showsChatList = false } }
     }
 
     // MARK: - Actions - Subviews
 
     /// The name of the chat, the way back to the list where it isn't beside, and what can be done with the chat.
-    private func header(for shownChat: BrowserAskThread?) -> some View {
+    private func header(for shownChat: BrowserAskThread?, openedChatID: UUID?) -> some View {
         let returnTab = model.returnWebTab
         return HStack(spacing: 12) {
             if !showsBeside {
-                Button("Chats", systemImage: "chevron.left") { model.startNewChat() }
-                    .labelStyle(.iconOnly)
-                    .frame(width: 44, height: 44)
-                    .contentShape(.circle)
-                    .glassEffect(.regular.interactive(), in: .circle)
+                Button(
+                    "Chats",
+                    systemImage: openedChatID == nil ? "bubble.left.and.text.bubble.right" : "chevron.left"
+                ) {
+                    if openedChatID != nil { model.startNewChat() }
+                    showsChatList = true
+                }
+                .labelStyle(.iconOnly)
+                .frame(width: 44, height: 44)
+                .contentShape(.circle)
+                .glassEffect(.regular.interactive(), in: .circle)
             }
             Text(verbatim: shownChat?.title ?? String(localized: "Ask"))
                 .font(.headline)

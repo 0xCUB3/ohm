@@ -1182,11 +1182,12 @@ final class AskSessionStore {
         composer.elements = turn.elements
         composer.files = turn.attachments
         #if os(iOS)
-            // The field there has no page of its own, and shows this one among the open tabs.
-            if let page = composer.page, page.selection == nil, let tabID = page.tabID {
-                composer.tabs.insert(tabID, at: 0)
+            // The field there has no page chip of its own, so a whole open tab moves into tabs; preserve any
+            // selection, excerpt, or address that cannot be represented by a tab ID.
+            if let page = composer.page, page.selection == nil, page.excerpts.isEmpty, let tabID = page.tabID {
+                if !composer.tabs.contains(tabID) { composer.tabs.insert(tabID, at: 0) }
+                composer.page = nil
             }
-            composer.page = nil
         #endif
         composers[threadID] = composer
         lastEdit = (threadID, composer, displaced)

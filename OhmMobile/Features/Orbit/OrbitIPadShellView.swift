@@ -202,6 +202,7 @@ struct OrbitIPadShellView: View {
             .background(.bar, ignoresSafeAreaEdges: .bottom)
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
+        .ignoresSafeArea(.keyboard, edges: .bottom)
     }
 
     private var contentStage: some View {

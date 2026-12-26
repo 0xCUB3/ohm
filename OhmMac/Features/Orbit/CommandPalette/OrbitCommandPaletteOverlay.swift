@@ -322,7 +322,7 @@ struct OrbitCommandPaletteOverlay: View {
     private func dropdownFrame(for field: CGRect, in size: CGSize) -> CGRect {
         let available = max(0, size.width - Self.margin * 2)
         let center = layoutDirection == .rightToLeft ? size.width - field.midX : field.midX
-        let desiredWidth = max(min(784, available), field.width)
+        let desiredWidth = max(min(560, available), field.width)
         let maxCentered = 2 * (min(center, size.width - center) - Self.margin)
         let width = min(available, desiredWidth, max(480, maxCentered))
         let x = Self.margin + min(max(0, center - Self.margin - width / 2), available - width)

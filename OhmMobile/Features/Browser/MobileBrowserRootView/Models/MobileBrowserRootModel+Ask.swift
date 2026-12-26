@@ -570,7 +570,7 @@ extension MobileBrowserRootModel {
         else { return false }
         askStore.setQuotes([], for: thread.id)
         askStore.setElements([], for: thread.id)
-        if attachments.isEmpty { askStore.setAttachments([], for: thread.id) }
+        askStore.setAttachments([], for: thread.id)
         if page == nil { askStore.setAttachedPage(nil, for: thread.id) }
         afterSubmit()
         askStore.show(thread.id)

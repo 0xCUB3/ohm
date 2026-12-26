@@ -541,7 +541,7 @@ struct OrbitMacShellView: View {
         let offersDock = canDockAsk
         return VStack(spacing: 0) {
             if !isReaderFocusMode && !layout.showsSidebar {
-                OrbitSeparateStripHost(model: model, layout: layout)
+                OrbitSeparateStripHost(model: model, layout: layout, usesToolbar: usesToolbar)
             }
             HStack(spacing: 0) {
                 OrbitWebContentSurface(
@@ -1610,11 +1610,20 @@ private struct OrbitDeviceDockHost: View {
 private struct OrbitSeparateStripHost: View {
     let model: BrowserRootModel
     let layout: BrowserTabLayout
+    let usesToolbar: Bool
+
+    @Environment(\.colorScheme) private var colorScheme
 
     var body: some View {
         if OrbitTopbarView.showsSeparateStrip(in: model, layout: layout) {
-            OrbitTopbarView(model: model, compact: false)
-            Divider()
+            let scheme =
+                OrbitToolbarAccentBackground.accent(in: model, enabled: usesToolbar && layout.inline)?.toolbarScheme
+                ?? colorScheme
+            VStack(spacing: 0) {
+                OrbitTopbarView(model: model, compact: false)
+                Divider()
+            }
+            .environment(\.colorScheme, scheme)
         }
     }
 }

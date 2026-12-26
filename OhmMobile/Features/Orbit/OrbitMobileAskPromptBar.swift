@@ -131,6 +131,7 @@ struct OrbitMobilePromptOptions: View {
     @State private var showsModels = false
     @State private var editedFolder: AskFolder?
     @State private var browsedMac: BrowserAskHost?
+    @State private var isPairingMac = false
 
     private var ask: AskSessionStore? { model.askStore }
     private var isCompact: Bool { horizontalSizeClass != .regular }
@@ -181,7 +182,7 @@ struct OrbitMobilePromptOptions: View {
             .buttonStyle(OrbitMobilePromptOptionStyle(isPlain: isInCard))
             .menuStyle(.button)
         }
-        .contentMargins(.horizontal, edgeInset, for: .scrollContent)
+        .contentMargins(.horizontal, isInCard ? edgeInset : max(16, edgeInset), for: .scrollContent)
         .contentMargins(.vertical, 2, for: .scrollContent)
         .padding(.horizontal, -edgeInset)
         .padding(.vertical, -2)
@@ -293,9 +294,18 @@ struct OrbitMobilePromptOptions: View {
         let mac = model.askMac
         let localHost = ask.hosts.first(where: { $0.id == nil })
         let hostName = mac?.name ?? localHost?.name ?? String(localized: "This Device")
+        let deviceLink = model.ohm?.intelligence?.deviceLink
         return Menu {
             mobileHostChoices(ask: ask, selected: folder)
                 .labelStyle(.titleAndIcon)
+            if model.pairedMacs.isEmpty, let deviceLink {
+                Divider()
+                Button("Connect to a Mac", systemImage: "desktopcomputer") {
+                    isPairingMac = true
+                    deviceLink.startLinking()
+                }
+                .labelStyle(.titleAndIcon)
+            }
             if isCompact, let mac, let permissions {
                 Divider()
                 Section("Agent permissions") {
@@ -322,6 +332,14 @@ struct OrbitMobilePromptOptions: View {
         }
         .sheet(item: $editedFolder) { OrbitAskFolderSettings($0, ask: ask) }
         .sheet(item: $browsedMac) { OrbitAskFolderBrowser(ask: ask, mac: $0, onChoose: model.chooseFolder) }
+        .sheet(
+            isPresented: Binding(
+                get: { isPairingMac && deviceLink?.linking != .idle && deviceLink != nil },
+                set: { if !$0 { deviceLink?.stopLinking() } })
+        ) {
+            if let deviceLink { BrowserDeviceLinkingView(deviceLink: deviceLink) }
+        }
+        .onChange(of: deviceLink?.linking == .idle) { _, isIdle in if isIdle { isPairingMac = false } }
         .accessibilityLabel(Text("Folder"))
         .accessibilityValue(
             Text(
@@ -540,6 +558,72 @@ private struct OrbitMobilePromptOptionStyle: ButtonStyle {
             .background(.fill.tertiary.opacity(isPlain && configuration.isPressed ? 1 : 0), in: .capsule)
             .glassEffect(isPlain ? .identity : .regular.interactive(isEnabled), in: .capsule)
             .hoverEffect(.highlight, isEnabled: isPlain)
+    }
+}
+
+/// Compact removable chips for restored files and picked elements in the mobile Ask composer draft.
+struct OrbitMobileAskDraftAttachments: View {
+    // MARK: - Variables
+
+    let model: MobileBrowserRootModel
+    var edgeInset: CGFloat = 0
+
+    // MARK: - Body
+
+    var body: some View {
+        if let ask = model.askStore {
+            let id = model.shownChat?.id
+            let elements = ask.elements(for: id)
+            let files = ask.attachments(for: id)
+            if !elements.isEmpty || !files.isEmpty {
+                ScrollView(.horizontal, showsIndicators: false) {
+                    HStack(spacing: 8) {
+                        ForEach(elements) { element in
+                            chip(
+                                title: element.title,
+                                symbol: "chevron.left.forwardslash.chevron.right"
+                            ) {
+                                ask.setElements(elements.filter { $0.id != element.id }, for: id)
+                            }
+                        }
+                        ForEach(files) { file in
+                            chip(title: file.filename, symbol: file.symbolName) {
+                                ask.setAttachments(files.filter { $0.id != file.id }, for: id)
+                            }
+                        }
+                    }
+                }
+                .contentMargins(.horizontal, edgeInset, for: .scrollContent)
+                .scrollClipDisabled()
+            }
+        }
+    }
+
+    // MARK: - Actions - Subviews
+
+    private func chip(title: String, symbol: String, onRemove: @escaping () -> Void) -> some View {
+        HStack(spacing: 6) {
+            Image(systemName: symbol)
+                .font(.caption)
+                .foregroundStyle(.secondary)
+            Text(verbatim: title)
+                .lineLimit(1)
+                .truncationMode(.middle)
+                .frame(maxWidth: 160)
+                .fixedSize(horizontal: true, vertical: false)
+            Button("Remove \(title)", systemImage: "xmark", action: onRemove)
+                .labelStyle(.iconOnly)
+                .font(.caption.weight(.semibold))
+                .frame(width: 28, height: 34)
+                .contentShape(.rect)
+                .buttonStyle(.plain)
+        }
+        .font(.subheadline)
+        .padding(.leading, 12)
+        .padding(.trailing, 4)
+        .frame(minHeight: 34)
+        .glassEffect(.regular.interactive(), in: .capsule)
+        .accessibilityElement(children: .contain)
     }
 }
 

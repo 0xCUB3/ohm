@@ -147,20 +147,80 @@ struct OrbitMobileAskConversation: View {
 
     /// Ways to begin, right above the message field and over its own words.
     private func starters(in ask: AskSessionStore) -> some View {
-        OrbitAskStarters(
-            ask: ask, composerID: chatID ?? model.browser.shownSpace?.id, spaceID: model.browser.shownSpace?.id,
-            hasPage: { model.presentation.conversation?.attachesPage == true && model.askPageContext != nil },
-            hasTabs: {
-                model.browser.askTabs(matching: "", lockedSpaceIDs: model.spaceAccess.lockedSpaceIDs).count > 1
-            },
-            onWrite: write,
-            onOpenChat: model.openChat
-        )
+        let composerID = chatID ?? model.browser.shownSpace?.id
+        let spaceID = model.browser.shownSpace?.id
+        let hasPage = model.presentation.conversation?.attachesPage == true && model.askPageContext != nil
+        let openTabs = model.browser.askTabs(matching: "", lockedSpaceIDs: model.spaceAccess.lockedSpaceIDs)
+        let hasTabs = openTabs.count > 1
+        let hasRecentChat = spaceID.flatMap(ask.chats)?.first(where: { $0.id != composerID }) != nil
+        let showsFallback = !hasPage && !hasTabs && !hasRecentChat && isComposerUntouched(in: ask, id: composerID)
+        return VStack(alignment: .leading, spacing: 0) {
+            OrbitAskStarters(
+                ask: ask, composerID: composerID, spaceID: spaceID,
+                hasPage: { hasPage },
+                hasTabs: { hasTabs },
+                onWrite: write,
+                onOpenChat: model.openChat
+            )
+            if showsFallback {
+                fallbackStarters(openTabs: openTabs)
+            }
+        }
         .padding(.leading, 18)
         .frame(maxWidth: Self.readingWidth, alignment: .leading)
         .padding(.horizontal, 16)
         .padding(.bottom, 12)
         .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .bottom)
+    }
+
+    private func isComposerUntouched(in ask: AskSessionStore, id: UUID?) -> Bool {
+        var composer = ask.composers[id] ?? .init()
+        guard composer.draft.isEmpty else { return false }
+        if composer.page?.selection == nil { composer.page = nil }
+        return composer.isEmpty
+    }
+
+    @ViewBuilder
+    private func fallbackStarters(openTabs: [OrbitPaletteNavigationItem]) -> some View {
+        let targetTab =
+            model.returnWebTab
+            ?? openTabs.lazy.compactMap { item -> TabStateModel? in
+                guard case .switchToTab(let id) = item.action else { return nil }
+                return model.browser.shownSpace?.shownTab(id)
+            }.first
+        VStack(alignment: .leading, spacing: 0) {
+            if let targetTab {
+                starterRow(String(localized: "Summarize “\(targetTab.displayTitle)”")) {
+                    model.attachTab(targetTab.id)
+                    write(String(localized: "Summarize this page"))
+                }
+            }
+            starterRow(String(localized: "Explain a concept")) {
+                write(String(localized: "Explain a concept"))
+            }
+            starterRow(String(localized: "Draft a note")) {
+                write(String(localized: "Draft a note"))
+            }
+            if targetTab == nil {
+                starterRow(String(localized: "Help me plan something")) {
+                    write(String(localized: "Help me plan something"))
+                }
+            }
+        }
+        .buttonStyle(.plain)
+        .fixedSize(horizontal: false, vertical: true)
+    }
+
+    private func starterRow(_ title: String, action: @escaping () -> Void) -> some View {
+        Button(action: action) {
+            Text(verbatim: title)
+                .font(.footnote)
+                .foregroundStyle(.secondary)
+                .lineLimit(1)
+                .truncationMode(.tail)
+                .frame(minHeight: 32)
+                .contentShape(Rectangle())
+        }
     }
 
     private func transcript(of chat: BrowserAskThread, in ask: AskSessionStore) -> some View {
