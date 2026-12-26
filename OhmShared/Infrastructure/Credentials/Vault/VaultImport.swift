@@ -105,16 +105,38 @@ final class VaultImport {
         }
     }
 
+    /// Reads the passwords in a CSV file the person chose, once a running import is done.
+    func importCSV(from file: URL, browser: BrowserStore) {
+        perform {
+            self.run = nil
+            self.state = .reading
+            let batch = try await Task.detached(priority: .userInitiated) { try Self.batch(from: file) }.value
+            try await self.compare(batch, browser: browser)
+        }
+    }
+
     /// Compares `batch` with what is saved, once a running import is done, and waits for the
     /// person. Saves nothing.
     func prepare(_ batch: CXFImportBatch, browser: BrowserStore) {
-        perform {
-            guard let spaceID = browser.credentialHome else { throw CredentialVaultError.missingSpace }
-            self.run = Run(
-                batch: batch, spaceID: spaceID, browser: browser,
-                report: CXFImportReport(exporterDisplayName: batch.exporterDisplayName, total: batch.items.count))
-            try await self.preview()
-        }
+        perform { try await self.compare(batch, browser: browser) }
+    }
+
+    private func compare(_ batch: CXFImportBatch, browser: BrowserStore) async throws {
+        guard let spaceID = browser.credentialHome else { throw CredentialVaultError.missingSpace }
+        run = Run(
+            batch: batch, spaceID: spaceID, browser: browser,
+            report: CXFImportReport(exporterDisplayName: batch.exporterDisplayName, total: batch.items.count))
+        try await preview()
+    }
+
+    /// Reads no more of `file` than one byte past the most an import takes, whatever size it claims to be.
+    private nonisolated static func batch(from file: URL) throws -> CXFImportBatch {
+        let isScoped = file.startAccessingSecurityScopedResource()
+        defer { if isScoped { file.stopAccessingSecurityScopedResource() } }
+        guard let handle = try? FileHandle(forReadingFrom: file),
+            let data = try? handle.read(upToCount: VaultCSVImporter.maximumBytes + 1) ?? Data()
+        else { throw VaultCSVImporter.Failure.unreadable }
+        return try VaultCSVImporter.decode(data, named: file.lastPathComponent)
     }
 
     // MARK: - Actions - Importing
@@ -329,6 +351,8 @@ final class VaultImport {
         let defaultMessage =
             fallback ?? String(localized: "Ohm couldn’t save to the Keychain. What was imported so far is kept.")
         switch error {
+        case let failure as VaultCSVImporter.Failure:
+            return failure.localizedDescription
         case OhmVaultError.lockedSpaceBlocked:
             return String(localized: "This Space is locked. Unlock it, then try again.")
         case OhmVaultError.privateSpaceBlocked, CredentialVaultError.unavailableInPrivateBrowsing:
