@@ -286,9 +286,12 @@
   // other scope reads the inputs inside it.
   const read = (root, focused, rect) => {
     const controls = root instanceof HTMLFormElement ? root.elements : root.querySelectorAll("input, select, textarea");
-    const inputs = Array.from(controls)
-      .filter((input) => isReadable(input) && rootFor(input) === root)
-      .slice(0, maximumFields);
+    const inputs = [];
+    for (const input of controls) {
+      if (!isReadable(input) || rootFor(input) !== root) continue;
+      inputs.push(input);
+      if (inputs.length === maximumFields) break;
+    }
     const formID = idFor(root);
     const readingID = nextReadingID;
     nextReadingID = nextReadingID < 0x7fffffff ? nextReadingID + 1 : 1;
@@ -487,8 +490,7 @@
     return emails.size === 1 ? [...emails][0] : null;
   };
 
-  const signInSight = (pressed) => {
-    const roots = everyRoot();
+  const signInSight = (pressed, roots = everyRoot()) => {
     const controls = queryRoots(roots, `${pressable}, form[action]`);
     const offersWayOut = controls.some((element) => wayOutAddress.test(element.getAttribute("href") || element.getAttribute("action") || ""));
     const asks = !offersWayOut && (queryRoots(roots, "input").some(isSignInField)
@@ -586,25 +588,27 @@
       && /(^|[^a-z])(otp|mfa|totp|2fa)([^a-z]|$)|one.?time|two.?factor|authenticator|passcode|(verification|verify|auth|security).?code/i.test(
         [input.name, input.id, input.placeholder, labelOf(input)].join(" ")));
 
-  const passkeyButton = () => everywhere(pressable).find((element) => isShown(element) && passkeyNames.test(nameOf(element)));
+  const passkeyButton = (roots = everyRoot()) => queryRoots(roots, pressable).find((element) => isShown(element) && passkeyNames.test(nameOf(element)));
 
   // What the page asks for to sign in, one thing or several.
   const signInStep = () => {
-    const { asks, offersWayOut } = signInSight(null);
-    const inputs = everywhere("input").filter(isVisible);
+    const roots = everyRoot();
+    const { asks, offersWayOut } = signInSight(null, roots);
+    const inputs = queryRoots(roots, "input").filter(isVisible);
     const password = inputs.some((input) => isPassword(input) && isSignInField(input));
     const code = inputs.some(isCodeField);
     const username = inputs.some((input) => !isPassword(input) && !isCodeField(input) && (isSignInField(input)
       || asks && (input.type === "email" || /user|email|login|account|identifier/i.test([input.name, input.id].join(" ")))));
     return { asks: asks || username && password, offersWayOut, username, password, code,
-      check: Boolean(activeCheck()),
-      passkey: Boolean(passkeyButton()) };
+      check: Boolean(activeCheck(roots)),
+      passkey: Boolean(passkeyButton(roots)) };
   };
 
   // The button that sends the sign-in form the page shows.
   const submitButton = () => {
-    const field = everywhere("input").find((input) => isCodeField(input) || isSignInField(input))
-      || everywhere("input").find((input) => isVisible(input) && input.type === "email");
+    const inputs = everywhere("input");
+    const field = inputs.find((input) => isCodeField(input) || isSignInField(input))
+      || inputs.find((input) => isVisible(input) && input.type === "email");
     const root = field && rootFor(field);
     if (!root) return null;
     const controls = Array.from(root.querySelectorAll("button, input[type='submit'], input[type='image'], [role='button']"))

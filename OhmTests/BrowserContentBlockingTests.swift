@@ -282,6 +282,99 @@ final class BrowserContentBlockingTests: XCTestCase {
         XCTAssertEqual(Set(available), [kept, foreign])
     }
 
+    func testCosmeticSurveyCoversNestedAdditionsAndKeepsBackoffAcrossRoutes() async throws {
+        let configuration = WKWebViewConfiguration()
+        configuration.websiteDataStore = .nonPersistent()
+        let web = WKWebView(frame: .zero, configuration: configuration)
+        web.loadSimulatedRequest(
+            URLRequest(url: URL(string: "https://survey.ohm.test/")!),
+            responseHTML: "<!doctype html><main id='start'></main>")
+        for _ in 0..<100 {
+            if !web.isLoading, web.url != nil { break }
+            try await Task.sleep(for: .milliseconds(30))
+        }
+
+        // Advance the bridge clock without waiting for real observer rests or idle periods.
+        let result = try await web.callAsyncJavaScript(
+            """
+            let now = 0, serial = 0;
+            const performance = { now: () => now };
+            const timers = new Map(), asks = [], walks = [];
+            const setTimeout = (run, delay = 0) => {
+              timers.set(++serial, { run, at: now + delay });
+              return serial;
+            };
+            const clearTimeout = id => timers.delete(id);
+            const cancelIdleCallback = clearTimeout;
+            const globalThis = {
+              navigation: window.navigation,
+              requestIdleCallback: run => setTimeout(run),
+              webkit: { messageHandlers: { ohmCosmetics: { postMessage: message => asks.push(message) } } }
+            };
+            globalThis.top = globalThis;
+            const advance = async duration => {
+              await Promise.resolve();
+              const until = now + duration;
+              for (;;) {
+                const [id, task] = [...timers].sort((a, b) => a[1].at - b[1].at)[0] || [];
+                if (!task || task.at > until) break;
+                timers.delete(id);
+                now = task.at;
+                task.run();
+                await Promise.resolve();
+              }
+              now = until;
+            };
+            const iterator = document.createNodeIterator.bind(document);
+            document.createNodeIterator = (root, ...args) => {
+              walks.push(root.tagName);
+              return iterator(root, ...args);
+            };
+            \(BrowserCosmeticFilterContentBridge.source)
+            const immediate = asks.length === 1 && asks[0].first;
+            await advance(250);
+            const retried = asks.length === 2 && asks[1].first && asks[1].retry;
+            globalThis.__ohmCosmetics.apply({ blocks: true });
+            const deferred = walks.length === 0;
+            await advance(0);
+            walks.length = 0;
+            const parent = document.createElement("section"), child = document.createElement("article");
+            document.body.append(parent);
+            parent.append(child);
+            child.innerHTML = '<div class="nested"></div>';
+            await advance(1000);
+            const nested = walks.join() === "SECTION" && asks.at(-1).classes.includes("nested");
+            for (let i = 0; i < 16; i++) {
+              child.className = "name" + i;
+              await advance(2000);
+            }
+            walks.length = 0;
+            history.pushState({}, "", "/next");
+            history.replaceState({}, "", "/last");
+            if (!window.navigation) window.dispatchEvent(new Event("hashchange"));
+            await advance(200);
+            const before = asks.length;
+            child.className = "route";
+            await advance(300);
+            const backedOff = walks.length === 0 && asks.length === before;
+            await advance(2000);
+            const refreshed = walks.join() === "HTML" && asks.at(-1).classes.includes("route");
+            for (let i = 0; i < 10; i++) child.id = "burst" + i;
+            await advance(100);
+            child.className = "late-ad";
+            await advance(4000);
+            const trailing = asks.at(-1).classes.includes("late-ad");
+            child.id = "later-ad";
+            await advance(2000);
+            const late = asks.at(-1).ids.includes("later-ad");
+            return { immediate, retried, deferred, nested, backedOff, refreshed, trailing, late };
+            """, arguments: [:], in: nil, contentWorld: .defaultClient)
+        let checks = try XCTUnwrap(result as? [String: Bool])
+        for key in ["immediate", "retried", "deferred", "nested", "backedOff", "refreshed", "trailing", "late"] {
+            XCTAssertEqual(checks[key], true, key)
+        }
+    }
+
     func testCosmeticSessionReadsBridgeMessagesAndSkipsEmptyBatches() async {
         let picker = BrowserElementPicker()
         var answered: [ObjectIdentifier] = []

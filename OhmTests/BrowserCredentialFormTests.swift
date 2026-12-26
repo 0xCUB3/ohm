@@ -145,6 +145,49 @@ final class BrowserCredentialFormTests: XCTestCase {
         XCTAssertFalse(staleReading)
     }
 
+    func testReadingStopsAtFortyOwnedFieldsInDocumentOrder() async throws {
+        let inside = (1...38).map { "<input id='field-\($0)'>" }.joined()
+        let webView = try await credentialBridgeWebView(
+            html: """
+                <!doctype html>
+                <input form="login" id="user" autocomplete="username">
+                <form id="login"><input disabled><input type="search">\(inside)</form>
+                <input form="login" id="secret" type="password">
+                <input form="login" id="overflow">
+                """)
+        _ = try await webView.callAsyncJavaScript(
+            """
+            Object.defineProperty(document.querySelector("#overflow"), "form", {
+              get() { throw new Error("Read beyond the field limit"); }
+            });
+            """, arguments: [:], in: nil, contentWorld: BrowserCredentialContentBridge.contentWorld)
+        let reading = try await inspect("#login", in: webView)
+        let fields = try XCTUnwrap(reading?["fields"] as? [[String: Any]])
+        let expected = ["user"] + (1...38).map { "field-\($0)" } + ["secret"]
+        XCTAssertEqual(fields.compactMap { $0["id"] as? String }, expected)
+    }
+
+    func testSignInStepDiscoversShadowControlsOnceAndSeesNewRootsOnNextCall() async throws {
+        let webView = try await credentialBridgeWebView(html: "<!doctype html><main></main>")
+        let before = try await signInStep(in: webView)
+        XCTAssertEqual(before?["password"] as? Bool, false)
+        let result = try await webView.callAsyncJavaScript(
+            """
+            const root = document.querySelector("main").attachShadow({ mode: "open" });
+            root.innerHTML = '<input autocomplete="username"><input type="password"><button>Passkey</button>';
+            const walk = document.createTreeWalker.bind(document);
+            let walks = 0;
+            document.createTreeWalker = (...args) => { walks++; return walk(...args); };
+            const step = globalThis.__ohmCredentialBridge.signInStep();
+            return { ...step, walks };
+            """, arguments: [:], in: nil, contentWorld: BrowserCredentialContentBridge.contentWorld)
+        let step = try XCTUnwrap(result as? [String: Any])
+        XCTAssertEqual(step["walks"] as? Int, 1)
+        for key in ["asks", "username", "password", "passkey"] {
+            XCTAssertEqual(step[key] as? Bool, true, key)
+        }
+    }
+
     func testIsolatedBridgeRejectsOriginMismatchAndClearsOnPagehide() async throws {
         var received: [[String: Any]] = []
         let webView = try await credentialBridgeWebView(

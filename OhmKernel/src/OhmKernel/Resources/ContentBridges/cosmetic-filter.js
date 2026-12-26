@@ -36,7 +36,6 @@
   // calm this long starts again from the shortest rest.
   const rest = { first: 1500, limit: 8000, calm: 8000 };
   const watched = { childList: true, subtree: true, attributes: true, attributeFilter: ["class", "id", "src", "data"] };
-  const childListOnly = { childList: true, subtree: true };
   // Elements that never carry anything the lists hide.
   const quiet = new Set(["SCRIPT", "STYLE", "LINK", "META", "NOSCRIPT", "TEMPLATE", "BR", "HEAD", "TITLE", "BASE"]);
   const kinds = { IFRAME: "frame", FRAME: "frame", IMG: "image", EMBED: "object", OBJECT: "object" };
@@ -51,7 +50,7 @@
     try { return globalThis.top.location.origin === location.origin; } catch (_) { return false; }
   })();
   let stopped = false, first = true, blocking = false, surveying = false;
-  let matchedAny = false, currentWatch = watched;
+  let matchedAny = false;
   // Until when the page opens: what it shows first is asked about at once, so
   // it is hidden before it is seen, and later names are gathered for a moment.
   const openingTime = 1000;
@@ -70,15 +69,15 @@
   // What the survey still has to look at: the observer's batches of
   // records, the subtrees that appeared, the elements of the current
   // one, and the elements whose names or sources changed.
-  let batches = [], batchHead = 0, recordHead = 0, roots = [], walk = null, walked = 0;
+  let batches = [], batchHead = 0, recordHead = 0, nextRoot = null, walk = null, walked = 0;
   // How far the survey got through the current record's added and
   // removed nodes, and whether text other than an ad label arrived.
   let nodeHead = 0, removedHead = 0, textArrived = false;
-  const changed = new Set();
+  const roots = new Set(), changed = new Set();
   // Asks about names since something was last hidden, and when that was.
   let fruitless = 0, lastHidden = performance.now();
-  // The survey's next turn: an idle callback, a frame or a timer.
-  let turn = 0, turnKind = "", fallbackTurn = 0;
+  // The survey's next turn: an idle callback or a timer.
+  let turn = 0, turnKind = "";
   // When the latest burst of changes started, and how many records it
   // brought so far.
   let burstStart = -Infinity, burst = 0;
@@ -163,35 +162,33 @@
     fruitless = 0;
     emptySweeps = 0;
     lastHidden = performance.now();
-    if (observer && !stopped) {
-      if (resurvey && !lastOutrunIsRecent()) {
-        resurvey = false;
-        queued = 0;
-        currentWatch = watched;
-        observer.observe(document, currentWatch);
-        // Nothing recorded what changed while the observer waited.
-        const root = document.documentElement;
-        if (root) roots.push(root);
-      } else if (currentWatch !== watched) {
-        observeDocument();
-      }
+    // A real match ends the initial wait in a same-origin frame, but
+    // never interrupts a rest caused by a burst of mutations.
+    if (resurvey && lastOutrun === -Infinity) {
+      resumeAt = lastHidden;
+      cancelWake();
+      wake();
     }
   }
 
-  function lastOutrunIsRecent() {
-    return lastOutrun !== -Infinity && performance.now() < resumeAt;
+  // A full pass supersedes unfinished walks. Changes behind its cursor
+  // arrive in later observer batches, including attribute-only changes.
+  function queueDocument() {
+    roots.clear();
+    walk = null;
+    const root = document.documentElement;
+    if (root) roots.add(root);
+    nextRoot = roots.values();
   }
 
-  function watchOptions() {
-    return sameOriginSubframe && !matchedAny && fruitless >= maximumFruitless ? childListOnly : watched;
-  }
-
-  function observeDocument() {
-    if (!observer || resurvey || stopped) return;
-    const next = watchOptions();
-    if (currentWatch === next) return;
-    currentWatch = next;
-    observer.observe(document, currentWatch);
+  // Keep the whole batch until traversal ends, even when a parent was
+  // visited before its children or was added after them.
+  function covered(root) {
+    if (roots.size < 2) return false;
+    for (let parent = parentOf.call(root); parent; parent = parentOf.call(parent)) {
+      if (roots.has(parent)) return true;
+    }
+    return false;
   }
 
   function pace() {
@@ -207,15 +204,12 @@
   // The survey. The page's own work comes first: the observer only
   // queues what changed, and the elements are looked at once the page
   // is idle, a few milliseconds at a time, so a page that changes its
-  // document never waits for the survey. Where the engine has no idle
-  // callbacks, the survey runs just after the next frame: a frame
-  // callback of a frame's document runs in the middle of the frame,
-  // after the top document's, which may still be working on it. A page
-  // that has slowed down is looked at a while later, and one that
-  // outran the observer once its rest is over.
+  // document never waits for the survey. A short timer stands in for
+  // idle callbacks where unavailable. A page that outran the observer
+  // gets a full survey once its rest is over.
   function wake() {
     if (turn || !surveying) return;
-    const resting = resurvey && !walk && !roots.length && batchHead >= batches.length && !changed.size
+    const resting = resurvey && !walk && !roots.size && batchHead >= batches.length && !changed.size
       ? resumeAt - performance.now() : 0;
     if (resting > 0) {
       turnKind = "timer";
@@ -247,11 +241,8 @@
 
   function cancelWake() {
     if (turnKind === "idle") cancelIdleCallback(turn);
-    else if (turnKind === "frame") cancelAnimationFrame(turn);
     else clearTimeout(turn);
-    clearTimeout(fallbackTurn);
     turn = 0;
-    fallbackTurn = 0;
   }
 
   // Runs `task` when the page is idle, or at once where the engine
@@ -270,10 +261,8 @@
     if (resurvey && performance.now() >= resumeAt) {
       resurvey = false;
       queued = 0;
-      currentWatch = watchOptions();
-      observer.observe(document, currentWatch);
-      const root = document.documentElement;
-      if (root) roots.push(root);
+      observer.observe(document, watched);
+      queueDocument();
     }
     slice: while (true) {
       if (walk) {
@@ -286,18 +275,29 @@
         if (walk.root === document.documentElement) documentSize = walked;
         walk = null;
       }
-      if (roots.length) {
-        const root = roots.pop();
-        if (connected.call(root)) {
-          walk = document.createNodeIterator(root, NodeFilter.SHOW_ELEMENT);
-          walked = 0;
+      if (nextRoot) {
+        const root = nextRoot.next().value;
+        if (!root) {
+          roots.clear();
+          nextRoot = null;
+        } else if (connected.call(root) && !covered(root)) {
+          if (root.firstElementChild) {
+            walk = document.createNodeIterator(root, NodeFilter.SHOW_ELEMENT);
+            walked = 0;
+          } else {
+            look(root);
+          }
         }
       } else if (batchHead < batches.length) {
         const batch = batches[batchHead];
         if (!take(batch[recordHead], end)) break;
         nodeHead = 0; removedHead = 0; textArrived = false;
         queued--;
-        if (++recordHead >= batch.length) { batchHead++; recordHead = 0; }
+        if (++recordHead >= batch.length) {
+          batchHead++;
+          recordHead = 0;
+          if (roots.size) nextRoot = roots.values();
+        }
       } else if (changed.size) {
         for (const element of changed) {
           changed.delete(element);
@@ -316,7 +316,7 @@
     // slot child, or an ad label may have left a slot empty.
     if (sweepDue) { sweepDue = false; scheduleSweep(sweepDelay(), true); }
     adopt();
-    if (walk || roots.length || batchHead < batches.length || changed.size || resurvey) wake();
+    if (walk || roots.size || batchHead < batches.length || changed.size || resurvey) wake();
   }
 
   // One of the observer's records: an element that appeared is looked
@@ -341,7 +341,7 @@
         try {
           if (node.nodeType === 1) {
             if (node.isConnected && !quiet.has(tagOf.call(node))) {
-              if (node.firstElementChild) roots.push(node); else look(node);
+              roots.add(node);
             }
           } else if (node.nodeType === 3) {
             if (node.data.length <= 120) {
@@ -396,6 +396,11 @@
       burstStart = -Infinity;
       batches = []; batchHead = 0; recordHead = 0; nodeHead = 0; removedHead = 0; textArrived = false;
       changed.clear();
+      roots.clear();
+      nextRoot = null;
+      // Let an active document pass finish so repeated bursts cannot
+      // starve the tail of a large page. Discard stale subtree walks.
+      if (walk?.root !== document.documentElement) walk = null;
     } else {
       batches.push(records);
     }
@@ -413,9 +418,7 @@
     waitingForDOM = false;
     if (surveying || stopped) return;
     surveying = true;
-    const root = document.documentElement;
-    if (root) roots.push(root);
-    currentWatch = watchOptions();
+    queueDocument();
     observer = new MutationObserver(observed);
     if (sameOriginSubframe && !matchedAny) {
       // Defer attaching the observer in same-origin subframes until either a
@@ -424,21 +427,26 @@
       resurvey = true;
       resumeAt = performance.now() + rest.first;
     } else {
-      observer.observe(document, currentWatch);
+      observer.observe(document, watched);
     }
-    // A page that moves within itself starts afresh; coalesce back-to-back
-    // popstate and currententrychange events into one survey.
+    // currententrychange covers pushState and replaceState. A route
+    // change can expose new candidates without hiding anything.
     const fresh = () => {
       if (freshTimer || stopped) return;
       freshTimer = setTimeout(() => {
         freshTimer = 0;
-        if (!stopped) { pendingTextSweep = true; sawHidden(); wake(); }
+        if (stopped) return;
+        pendingTextSweep = true;
+        scheduleSweep(textSweepQuietMs);
+        if (!resurvey && walk?.root !== document.documentElement) queueDocument();
+        wake();
       }, 50);
     };
     addEventListener("popstate", fresh);
+    addEventListener("hashchange", fresh);
     try { globalThis.navigation?.addEventListener("currententrychange", fresh); } catch (_) {}
     if (isTop) openUntil = performance.now() + openingTime;
-    survey();
+    if (matchedAny) survey(); else wake();
   }
 
   function startSurvey() {
@@ -453,7 +461,12 @@
 
   function schedule() {
     if (sendTimer || stopped) return;
-    if (performance.now() < openUntil && fruitless < maximumFruitless) { send(); return; }
+    // Gather opening slices until the next task, including overflow
+    // from a full message. Resource requests use the same short delay.
+    if (pending.resources.length || (performance.now() < openUntil && fruitless < maximumFruitless)) {
+      sendTimer = setTimeout(send, 0);
+      return;
+    }
     const gather = pace().gather;
     sendTimer = setTimeout(() => whenIdle(send, gather), gather);
   }
@@ -471,10 +484,7 @@
     // Only an ask about names counts toward slowing down: the app
     // answers only an ask that hides something, and most images are
     // never blocked.
-    if (!first && names) {
-      fruitless++;
-      if (sameOriginSubframe && !matchedAny && fruitless === maximumFruitless) observeDocument();
-    }
+    if (!first && names) fruitless++;
     if (first) {
       clearTimeout(firstRetry);
       const delay = firstRetryDelays[Math.min(firstAsks, firstRetryDelays.length - 1)];
@@ -827,7 +837,7 @@
     for (const element of document.body.querySelectorAll("[id],[class]")) {
       try { if (namedAsSlot(element) && collapseIfEmpty(element)) collapsedCount++; } catch (_) {}
     }
-    const busy = resurvey || walk || roots.length || batchHead < batches.length;
+    const busy = resurvey || walk || roots.size || batchHead < batches.length;
     const quiet = performance.now() - lastMutationAt >= textSweepQuietMs;
     if (loaded && pendingTextSweep && !busy && quiet) {
       pendingTextSweep = false;
@@ -910,7 +920,7 @@
     observer = null;
     contextTarget = null;
     cancelWake();
-    batches = []; batchHead = 0; recordHead = 0; roots = []; walk = null; walked = 0;
+    batches = []; batchHead = 0; recordHead = 0; roots.clear(); nextRoot = null; walk = null; walked = 0;
     nodeHead = 0; removedHead = 0; textArrived = false; queued = 0; resurvey = false;
     changed.clear();
     slotObserver?.disconnect();
@@ -929,8 +939,7 @@
     seenClasses.clear();
     seenIds.clear();
     seenResources.clear();
-    const root = document.documentElement;
-    if (root) roots.push(root);
+    queueDocument();
     wake();
   }
 
