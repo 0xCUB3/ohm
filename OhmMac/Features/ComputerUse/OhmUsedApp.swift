@@ -71,7 +71,11 @@ final class OhmUsedApp: Identifiable {
     /// Pictures the window for as long as a card shows it: often while the agent acts, now and then while it thinks, and
     /// once after.
     func follow() async {
-        guard let window, CGPreflightScreenCaptureAccess(), var pictures = try? await OhmWindowPictures(window) else {
+        guard let window, CGPreflightScreenCaptureAccess() else { return }
+        guard var pictures = try? await OhmWindowPictures(window) else {
+            if !Task.isCancelled && self.window?.id == window.id && !OhmUsedApps.shared.isWindowAlive(window) {
+                OhmUsedApps.shared.handleDeadWindow(of: self, window: window)
+            }
             return
         }
         repeat {
@@ -79,8 +83,16 @@ final class OhmUsedApp: Identifiable {
             let image = try? await pictures.next()
             // An app the person no longer allows is seen no more.
             let answer = ComputerAppGrants.saved.entries.first { $0.app.bundleID == app.bundleID }?.answer
-            guard !Task.isCancelled else { return }
-            picture = answer == .never ? nil : image.map { NSImage(cgImage: $0, size: .zero) }
+            guard !Task.isCancelled, self.window?.id == window.id else { return }
+            if image == nil && !OhmUsedApps.shared.isWindowAlive(window) {
+                OhmUsedApps.shared.handleDeadWindow(of: self, window: window)
+                return
+            }
+            if answer == .never {
+                picture = nil
+            } else if let image {
+                picture = NSImage(cgImage: image, size: .zero)
+            }
             let acts = lastAct + Self.busy > .now
             // A slow app has the agent to answer first.
             let pause = max(acts ? .milliseconds(250) : .milliseconds(1_200), (ContinuousClock.now - began) * 4)
@@ -92,6 +104,11 @@ final class OhmUsedApp: Identifiable {
     fileprivate func act(in window: OhmMacComputerWindow? = nil) {
         if let window, window != self.window { self.window = window }
         if !remoteStreamActive, let window = self.window, CGPreflightScreenCaptureAccess() { share.show(window) }
+    }
+
+    fileprivate func clearDeadWindow() {
+        share.end()
+        (window, picture, mark) = (nil, nil, nil)
     }
 
     fileprivate func rest() {
@@ -128,15 +145,25 @@ final class OhmUsedApps {
         let bundleID: String?
     }
 
+    private struct GroupKey: Hashable {
+        let bundleID: String
+        let agentID: UUID
+    }
+
     // MARK: - Static Variables
 
     static let shared = OhmUsedApps()
+    private static let minimumCardSize = CGSize(width: 120, height: 80)
 
     // MARK: - Variables
 
     private var apps: [OhmUsedApp] = []
     private var windowLeases: [CGWindowID: WindowLease] = [:]
     @ObservationIgnored private var pointers: [CGWindowID: OhmPointerPanel] = [:]
+    @ObservationIgnored private var scheduledPruneAgents: Set<UUID> = []
+    @ObservationIgnored var isWindowAlive: @MainActor (OhmMacComputerWindow) -> Bool = {
+        OhmUsedApps.isWindowAliveInWindowServer($0)
+    }
 
     // MARK: - Initializers
 
@@ -157,14 +184,39 @@ final class OhmUsedApps {
 
     // MARK: - Actions
 
+    /// Whether `window` still exists in the window server with positive alpha and the same owning process.
+    static func isWindowAliveInWindowServer(_ window: OhmMacComputerWindow) -> Bool {
+        let list = CGWindowListCopyWindowInfo([.optionIncludingWindow], window.id) as? [[String: Any]] ?? []
+        return list.contains { info in
+            let number = info[kCGWindowNumber as String] as? CGWindowID
+            let pid = info[kCGWindowOwnerPID as String] as? pid_t
+            let alpha = info[kCGWindowAlpha as String] as? Double ?? 1
+            return number == window.id && pid == window.pid && alpha > 0
+        }
+    }
+
+    /// Whether `window` is a standard window large enough to warrant its own card.
+    static func isCardEligible(_ window: OhmMacComputerWindow) -> Bool {
+        window.layer == 0
+            && window.bounds.width >= minimumCardSize.width
+            && window.bounds.height >= minimumCardSize.height
+    }
+
     /// The apps of the chat `agentID`, newest first.
+    /// Excludes dead-window duplicates immediately and defers state pruning outside SwiftUI view updates.
     func apps(of agentID: UUID) -> [OhmUsedApp] {
-        apps.filter { $0.agentID == agentID }.sorted { $0.since > $1.since }
+        let candidates = apps.filter { $0.agentID == agentID }
+        let (visible, deadToPrune, deadToClear) = partitionDeadWindows(in: candidates, excluding: nil)
+        if !deadToPrune.isEmpty || !deadToClear.isEmpty {
+            schedulePrune(of: agentID)
+        }
+        return visible.sorted { $0.since > $1.since }
     }
 
     /// The person allowed `app`, and the agent is about to act on it.
     /// Keeps sibling apps and windows active so multiple sharing pills stay live concurrently.
     func use(_ app: ComputerApp, by agentID: UUID, stop: @escaping @MainActor () -> Void) {
+        pruneDeadWindows(of: agentID, bundleID: app.bundleID)
         let matching = apps.filter { $0.app == app && $0.agentID == agentID }
         if !matching.isEmpty {
             for used in matching {
@@ -183,13 +235,27 @@ final class OhmUsedApps {
     /// The app of `window` works in it now, spawning a per-window owner when a sibling window is already bound.
     func attend(to window: OhmMacComputerWindow?, by agentID: UUID? = nil) {
         guard let window else { return }
-        let matched = used(in: window, by: agentID)
-        if !matched.isEmpty {
-            for used in matched { used.act(in: window) }
+        let bundleID = NSRunningApplication(processIdentifier: window.pid)?.bundleIdentifier
+        if let bundleID {
+            pruneDeadWindows(of: agentID, bundleID: bundleID, excluding: window.id)
+        }
+        let exact = apps.filter {
+            $0.phase == .working && $0.window?.id == window.id && (agentID == nil || $0.agentID == agentID)
+        }
+        if !exact.isEmpty {
+            for used in exact { used.act(in: window) }
             return
         }
-        let bundleID = NSRunningApplication(processIdentifier: window.pid)?.bundleIdentifier
-        guard let bundleID,
+        guard Self.isCardEligible(window), let bundleID else { return }
+        let unbound = apps.filter {
+            $0.phase == .working && $0.window == nil && $0.app.bundleID == bundleID
+                && (agentID == nil || $0.agentID == agentID)
+        }
+        if !unbound.isEmpty {
+            for used in unbound { used.act(in: window) }
+            return
+        }
+        guard
             let sibling = apps.first(where: {
                 $0.phase == .working && $0.app.bundleID == bundleID && (agentID == nil || $0.agentID == agentID)
             })
@@ -198,6 +264,24 @@ final class OhmUsedApps {
         owner.stop = sibling.stop
         apps.append(owner)
         owner.act(in: window)
+    }
+
+    /// Prunes `used` when `window` has closed, or clears its dead window if it is the sole card for that app.
+    func handleDeadWindow(of used: OhmUsedApp, window: OhmMacComputerWindow) {
+        guard apps.contains(where: { $0 === used }), used.window?.id == window.id else { return }
+        pruneDeadWindows(of: used.agentID, bundleID: used.app.bundleID)
+    }
+
+    /// Removes dead-window duplicate cards and clears dead windows on sole remaining cards.
+    func pruneDeadWindows(
+        of agentID: UUID? = nil, bundleID: String? = nil, excluding excludedWindowID: CGWindowID? = nil
+    ) {
+        let candidates = apps.filter {
+            (agentID == nil || $0.agentID == agentID) && (bundleID == nil || $0.app.bundleID == bundleID)
+        }
+        let (_, deadToPrune, deadToClear) = partitionDeadWindows(in: candidates, excluding: excludedWindowID)
+        for used in deadToPrune { prune(used) }
+        for used in deadToClear { clearDeadWindow(of: used) }
     }
 
     /// The hand works at `frame`, a place on screen, in `window`.
@@ -215,11 +299,9 @@ final class OhmUsedApps {
 
     private func used(in window: OhmMacComputerWindow?, by agentID: UUID? = nil) -> [OhmUsedApp] {
         guard let window else { return [] }
-        let working = apps.filter { $0.phase == .working && (agentID == nil || $0.agentID == agentID) }
-        let byWindow = working.filter { $0.window?.id == window.id }
-        if !byWindow.isEmpty { return byWindow }
-        let bundleID = NSRunningApplication(processIdentifier: window.pid)?.bundleIdentifier
-        return working.filter { $0.window == nil && $0.app.bundleID == bundleID }
+        return apps.filter {
+            $0.phase == .working && $0.window?.id == window.id && (agentID == nil || $0.agentID == agentID)
+        }
     }
 
     /// The chat's task ended, or went on in a page.
@@ -233,13 +315,72 @@ final class OhmUsedApps {
 
     /// Takes the card away, and the app from the agent that is using it.
     func remove(_ used: OhmUsedApp) {
+        releaseResources(for: used)
+        used.stop?()
+        used.rest()
+        apps.removeAll { $0 === used }
+    }
+
+    private func prune(_ used: OhmUsedApp) {
+        releaseResources(for: used)
+        used.rest()
+        apps.removeAll { $0 === used }
+    }
+
+    private func clearDeadWindow(of used: OhmUsedApp) {
+        releaseResources(for: used)
+        used.clearDeadWindow()
+    }
+
+    private func releaseResources(for used: OhmUsedApp) {
         if let windowID = used.window?.id {
             release(by: used.agentID, windowID: windowID)
             pointers.removeValue(forKey: windowID)?.close()
         }
-        used.stop?()
-        used.rest()
-        apps.removeAll { $0 === used }
+    }
+
+    private func schedulePrune(of agentID: UUID) {
+        guard scheduledPruneAgents.insert(agentID).inserted else { return }
+        Task { @MainActor [weak self] in
+            guard let self else { return }
+            self.scheduledPruneAgents.remove(agentID)
+            self.pruneDeadWindows(of: agentID)
+        }
+    }
+
+    private func partitionDeadWindows(in candidates: [OhmUsedApp], excluding excludedWindowID: CGWindowID?)
+        -> (visible: [OhmUsedApp], deadToPrune: [OhmUsedApp], deadToClear: [OhmUsedApp])
+    {
+        var grouped: [GroupKey: [OhmUsedApp]] = [:]
+        for used in candidates {
+            grouped[GroupKey(bundleID: used.app.bundleID, agentID: used.agentID), default: []].append(used)
+        }
+        var visible: [OhmUsedApp] = []
+        var deadToPrune: [OhmUsedApp] = []
+        var deadToClear: [OhmUsedApp] = []
+        for group in grouped.values {
+            var alive: [OhmUsedApp] = []
+            var dead: [OhmUsedApp] = []
+            for used in group {
+                if let window = used.window, window.id != excludedWindowID, !isWindowAlive(window) {
+                    dead.append(used)
+                } else {
+                    alive.append(used)
+                }
+            }
+            if !alive.isEmpty {
+                visible.append(contentsOf: alive)
+                deadToPrune.append(contentsOf: dead)
+            } else if let keeper = dead.max(by: { lhs, rhs in
+                if lhs.phase != rhs.phase { return rhs.phase == .working }
+                return lhs.since < rhs.since
+            }) {
+                visible.append(keeper)
+                deadToClear.append(keeper)
+                deadToPrune.append(contentsOf: dead.filter { $0 !== keeper })
+            }
+        }
+        return (visible, deadToPrune, deadToClear)
     }
 
     private func handleTerminated(pid: pid_t, bundleID: String?) {
