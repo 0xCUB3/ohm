@@ -2,7 +2,7 @@ import AppKit
 
 /// The Dock icon's menu, as the core answers it: Ohm's window commands,
 /// then the Spaces a window can show, each drawn as the Space switcher draws
-/// it and checked when the frontmost window shows it. macOS adds the window
+/// it, with a lock while it is locked, and checked when the frontmost window shows it. macOS adds the window
 /// list and its own items around it.
 ///
 /// A command runs as the menu bar runs it, from the window the core names. A
@@ -57,7 +57,9 @@ final class BrowserMacDockMenu: NSObject {
         if !content.spaces.isEmpty { menu.addItem(.separator()) }
         for space in content.spaces {
             let item = NSMenuItem(title: space.name, action: #selector(showSpace(_:)), keyEquivalent: "")
-            item.image = NSImage(systemSymbolName: space.symbol, accessibilityDescription: nil)
+            item.image = NSImage(
+                systemSymbolName: space.isLocked ? "lock.fill" : space.symbol,
+                accessibilityDescription: space.isLocked ? String(localized: "Locked") : nil)
             item.state = space.isShown ? .on : .off
             item.representedObject = SpaceChoice(space: space, windowID: content.windowID)
             item.target = self

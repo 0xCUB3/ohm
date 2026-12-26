@@ -133,6 +133,18 @@ extension OrbitMobileOverviewGridController {
                     model.separateSplit(containing: tab.id)
                 })
         }
+        let destinations = model.moveDestinations(for: tab)
+        if !destinations.isEmpty {
+            items.append(
+                UIMenu(
+                    title: String(localized: "Move to Space"), image: UIImage(systemName: "arrow.right.square"),
+                    children: destinations.map { destination in
+                        item(
+                            destination.settings.name,
+                            OrbitSpacePicker.symbolName(for: destination, isLocked: false)
+                        ) { [model] in model.moveTab(tab.id, to: destination) }
+                    }))
+        }
         if !tab.placement.isDurable {
             items.append(
                 item(String(localized: "Close Tab"), "xmark", attributes: .destructive) { [model] in

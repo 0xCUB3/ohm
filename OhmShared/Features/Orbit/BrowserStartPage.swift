@@ -21,7 +21,11 @@ struct BrowserStartPage<Favorites: View>: View {
     var openChat: ((BrowserAskThread) -> Void)? = nil
     /// Opens a page another device has open.
     let open: (URL) -> Void
+    /// Answers a tap where the page has nothing to press.
+    let tapBackground: () -> Void
     var bottomOverlayInset: CGFloat = 0
+    /// Which pinned tabs the host lists among the favorites.
+    var showsPin: (TabStateModel) -> Bool = { _ in true }
     @ViewBuilder let favorites: () -> Favorites
 
     @Environment(OhmIntelligenceHost.self) private var ohm: OhmIntelligenceHost?
@@ -36,9 +40,8 @@ struct BrowserStartPage<Favorites: View>: View {
     /// The other devices whose tabs are all listed.
     @State private var expandedDevices: Set<UUID> = []
 
-    private var showsFavorites: Bool {
-        storedShowsFavorites ?? !space.shownPins.isEmpty
-    }
+    private var hasPins: Bool { space.shownPins.contains(where: showsPin) }
+    private var showsFavorites: Bool { storedShowsFavorites ?? hasPins }
 
     private var showsFavoritesBinding: Binding<Bool> {
         Binding(
@@ -72,7 +75,7 @@ struct BrowserStartPage<Favorites: View>: View {
             let tabs = closed
             let threads = chats
             let devices = devices
-            let hasFavorites = showsFavorites && !space.shownPins.isEmpty
+            let hasFavorites = showsFavorites && hasPins
             let hasDevices = sync != nil && !devices.isEmpty
             let isEmpty = !hasFavorites && !hasDevices && tabs.isEmpty && threads.isEmpty
             ScrollView {
@@ -138,15 +141,18 @@ struct BrowserStartPage<Favorites: View>: View {
                 #if os(macOS)
                     .padding(.top, Self.topRoom(in: size.size.height))
                 #endif
-                .frame(maxWidth: .infinity, alignment: .top)
+                .frame(
+                    maxWidth: .infinity, minHeight: max(0, size.size.height - bottomOverlayInset), alignment: .top
+                )
+                .contentShape(.rect)
+                .onTapGesture(perform: tapBackground)
             }
+            .background(BrowserStartPageCard.ground)
             #if os(macOS)
-                .background(Color(nsColor: .underPageBackgroundColor))
                 .overlay(alignment: .bottomLeading) { syncPill.padding(16) }
                 .overlay(alignment: .bottomTrailing) { editButton.padding(16) }
             #else
                 .safeAreaPadding(.bottom, bottomOverlayInset)
-                .background(Color(uiColor: .systemGroupedBackground))
             #endif
         }
         .animation(OhmMotion.resolved(OhmMotion.chrome, reduceMotion: reduceMotion), value: sync?.state)
@@ -203,7 +209,9 @@ struct BrowserStartPage<Favorites: View>: View {
         #if os(macOS)
             return button.ohmPopover(isPresented: $editing, arrowEdge: .top) { content }
         #else
-            return button.popover(isPresented: $editing) { content.presentationCompactAdaptation(.popover) }
+            return button.popover(isPresented: $editing) {
+                content.presentationCompactAdaptation(.popover).presentationBackground(BrowserStartPageCard.surface)
+            }
         #endif
     }
 
@@ -251,7 +259,8 @@ struct BrowserStartPage<Favorites: View>: View {
             LazyVGrid(columns: BrowserStartPageCard.gridColumns[columns - 1]) {
                 ForEach(device.tabs.prefix(isExpanded ? device.tabs.count : few), id: \.id) { tab in
                     BrowserDeviceTabRow(
-                        tab: tab, deviceName: device.device.name, sync: sync, card: BrowserStartPageCard(), open: open)
+                        tab: tab, deviceName: device.device.name, sync: sync, card: BrowserStartPageCardStyle(),
+                        open: open)
                 }
             }
         }
@@ -275,7 +284,7 @@ struct BrowserStartPage<Favorites: View>: View {
 }
 
 /// Lays a button on a start page's card, which darkens while it is pressed.
-private struct BrowserStartPageCardStyle: ButtonStyle {
+struct BrowserStartPageCardStyle: ButtonStyle {
     func makeBody(configuration: Configuration) -> some View {
         configuration.label.modifier(BrowserStartPageCard(isPressed: configuration.isPressed))
     }
@@ -283,11 +292,26 @@ private struct BrowserStartPageCardStyle: ButtonStyle {
 
 /// What everything to click on a start page lies on.
 struct BrowserStartPageCard: ViewModifier {
+    // MARK: - Static Variables
+
     static let gridColumns = (1...3).map { Array(repeating: GridItem(.flexible()), count: $0) }
+    #if os(macOS)
+        /// The page itself: the system's in the light, and the brand's warm near-black in the dark.
+        static let ground = color(light: .underPageBackgroundColor, dark: (24, 22, 18))
+        /// What is raised on it, charcoal in the dark.
+        static let surface = color(light: .controlBackgroundColor, dark: (40, 37, 31))
+    #else
+        static let ground = Color(uiColor: OrbitMobileTokens.canvas)
+        static let surface = Color(uiColor: OrbitMobileTokens.cardSurface)
+    #endif
+
+    // MARK: - Variables
+
     var isPressed = false
-    @Environment(\.colorScheme) private var colorScheme
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @State private var isHovered = false
+
+    // MARK: - Body
 
     func body(content: Content) -> some View {
         // Half a one-line row, so that one is a capsule and a taller one keeps its corners.
@@ -296,18 +320,24 @@ struct BrowserStartPageCard: ViewModifier {
             .padding(.horizontal, 16)
             .frame(maxWidth: .infinity, minHeight: 40, alignment: .leading)
             .background(.primary.opacity(isPressed ? 0.1 : isHovered ? 0.05 : 0), in: shape)
-            #if os(macOS)
-                .background(
-                    Color(nsColor: colorScheme == .dark ? .quaternaryLabelColor : .controlBackgroundColor),
-                    in: shape)
-            #else
-                .background(Color(uiColor: .secondarySystemGroupedBackground), in: shape)
-            #endif
+            .background(Self.surface, in: shape)
             .contentShape(shape)
+            .scaleEffect(isPressed && !reduceMotion ? 0.98 : 1)
+            .animation(OhmMotion.resolved(OhmMotion.micro, reduceMotion: reduceMotion), value: isPressed)
             .onHover { hovering in
                 withAnimation(OhmMotion.resolved(OhmMotion.hoverFade, reduceMotion: reduceMotion)) {
                     isHovered = hovering
                 }
             }
     }
+
+    // MARK: - Actions - Colors
+
+    #if os(macOS)
+        private static func color(light: NSColor, dark: (red: CGFloat, green: CGFloat, blue: CGFloat)) -> Color {
+            let raised = NSColor(srgbRed: dark.red / 255, green: dark.green / 255, blue: dark.blue / 255, alpha: 1)
+            return Color(
+                nsColor: NSColor(name: nil) { $0.bestMatch(from: [.aqua, .darkAqua]) == .darkAqua ? raised : light })
+        }
+    #endif
 }

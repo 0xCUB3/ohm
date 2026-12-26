@@ -15,7 +15,7 @@ struct OrbitSpacePicker: View {
 
     var body: some View {
         Picker("Spaces", selection: selection) {
-            ForEach(model.browser.spaceModels) { space in
+            ForEach(model.browser.availableSpaces) { space in
                 Label(
                     space.settings.name,
                     systemImage: Self.symbolName(for: space, isLocked: model.spaceAccess.isLocked(space))
@@ -36,6 +36,10 @@ struct OrbitSpacePickerButton: View {
     var body: some View {
         Menu {
             OrbitSpacePicker(model: model)
+            if let currentSpace, model.spaceAccess.canLock(currentSpace) {
+                Section { OrbitLockSpaceButton(space: currentSpace, access: model.spaceAccess) }
+                    .labelStyle(.titleAndIcon)
+            }
             Section {
                 Button("History", systemImage: "clock") { model.send(.present(.history)) }
                 Button("Archive", systemImage: "archivebox") { model.send(.present(.archive)) }
@@ -58,6 +62,16 @@ struct OrbitSpacePickerButton: View {
             .accessibilityValue(
                 model.browser.isPrivateBrowsing
                     ? Text("Private Browsing") : Text(currentSpace?.settings.name ?? String(localized: "Space")))
+    }
+}
+
+/// Locks an open Space again before the person leaves it.
+struct OrbitLockSpaceButton: View {
+    let space: SpaceModel
+    let access: BrowserSpaceAccessController
+
+    var body: some View {
+        Button("Lock Space", systemImage: "lock.fill") { access.lock(space.id) }
     }
 }
 
@@ -255,6 +269,18 @@ struct OrbitMobileTabMenu: View {
                 model.separateSplit(containing: tab.id)
             }
         }
+        let destinations = model.moveDestinations(for: tab)
+        if !destinations.isEmpty {
+            Menu("Move to Space", systemImage: "arrow.right.square") {
+                ForEach(destinations) { destination in
+                    Button(
+                        destination.settings.name,
+                        systemImage: OrbitSpacePicker.symbolName(for: destination, isLocked: false)
+                    ) { model.moveTab(tab.id, to: destination) }
+                }
+                .labelStyle(.titleAndIcon)
+            }
+        }
         if !tab.placement.isDurable {
             Button("Close Tab", systemImage: "xmark", role: .destructive) { model.closeTab(tab.id) }
         }
@@ -262,10 +288,12 @@ struct OrbitMobileTabMenu: View {
 }
 
 /// A row of another device's tabs in the tab overview, as tall as a saved tab's.
-struct OrbitMobileDeviceTabCard: ViewModifier {
-    func body(content: Content) -> some View {
-        content.font(.subheadline).padding(.horizontal, 10)
-            .frame(maxWidth: .infinity, minHeight: 44, alignment: .leading).contentShape(.rect)
+struct OrbitMobileDeviceTabCard: ButtonStyle {
+    func makeBody(configuration: Configuration) -> some View {
+        configuration.label.font(.subheadline).padding(.horizontal, 10)
+            .frame(maxWidth: .infinity, minHeight: 44, alignment: .leading)
+            .background(.primary.opacity(configuration.isPressed ? 0.08 : 0), in: .rect(cornerRadius: 8))
+            .contentShape(.rect)
     }
 }
 
@@ -601,6 +629,29 @@ struct OrbitMobileTabListRow: View, Equatable {
 }
 
 extension MobileBrowserRootModel {
+    // MARK: - Actions - Moving Tabs
+
+    /// The open Spaces that `tab`, which the shown one holds, can move to.
+    func moveDestinations(for tab: TabStateModel) -> [SpaceModel] {
+        guard !browser.isPrivateBrowsing, let space = browser.shownSpace else { return [] }
+        let source = BrowserSpaceRuntimeAssignment(space: space)
+        return browser.availableTabMoveDestinationSpaces(from: source, accessController: spaceAccess).filter {
+            browser.canMoveTab(tab.id, matching: source, into: BrowserSpaceRuntimeAssignment(space: $0))
+        }
+    }
+
+    /// Moves a tab of the shown Space to `destination`, unless either locked while the menu was open.
+    func moveTab(_ tabID: UUID, to destination: SpaceModel) {
+        guard let space = browser.shownSpace, !selectedSpaceIsLocked, !spaceAccess.isLocked(destination),
+            browser.moveTab(
+                tabID, matching: BrowserSpaceRuntimeAssignment(space: space),
+                into: BrowserSpaceRuntimeAssignment(space: destination))
+        else { return }
+        synchronizeSelection()
+    }
+
+    // MARK: - Actions - Titles
+
     /// Tab title backed by `AskSessionStore.shellOfferedTitle` so streaming deltas never invalidate shell rows or overview cells.
     func shellTabTitle(for tab: TabStateModel) -> String {
         guard tab.nativeView == .ask else { return OrbitMobileTokens.title(for: tab, chat: nil) }

@@ -271,14 +271,19 @@ struct OrbitSettingsSheet<Content: View, Actions: View>: View {
 
     /// Nil lets content determine sheet height.
     let height: CGFloat?
+    /// Whether Return closes the sheet. A sheet with an action of its own gives Return to that, and Escape closes it.
+    let closesOnReturn: Bool
     @ViewBuilder let content: Content
     @ViewBuilder let actions: Actions
     @Environment(\.dismiss) private var dismiss
 
     // MARK: - Initializers
 
-    init(height: CGFloat? = 420, @ViewBuilder content: () -> Content, @ViewBuilder actions: () -> Actions) {
-        (self.height, self.content, self.actions) = (height, content(), actions())
+    init(
+        height: CGFloat? = 420, closesOnReturn: Bool = true, @ViewBuilder content: () -> Content,
+        @ViewBuilder actions: () -> Actions
+    ) {
+        (self.height, self.closesOnReturn, self.content, self.actions) = (height, closesOnReturn, content(), actions())
     }
     var body: some View {
         VStack(alignment: .leading, spacing: 12) {
@@ -286,7 +291,7 @@ struct OrbitSettingsSheet<Content: View, Actions: View>: View {
             HStack {
                 actions
                 Spacer()
-                Button("Done") { dismiss() }.keyboardShortcut(.defaultAction)
+                Button("Done") { dismiss() }.keyboardShortcut(closesOnReturn ? .defaultAction : .cancelAction)
             }
         }
         .padding(OrbitSettingsMetrics.margin)

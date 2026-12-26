@@ -15,6 +15,13 @@ struct OrbitMobileOverviewSwitcher: View {
     @Namespace private var selection
     @State private var editedSpace: SpaceSheet.Subject?
 
+    /// Every place but a Space on its way out.
+    private var places: [MobileTabsPlace] {
+        model.places.filter { place in
+            if case .space(let id) = place { !model.browser.isDeleting(id) } else { true }
+        }
+    }
+
     private var motion: Animation? { reduceMotion ? nil : OrbitMobileTokens.tabMotion }
 
     // MARK: - Body
@@ -41,7 +48,7 @@ struct OrbitMobileOverviewSwitcher: View {
 
     private var row: some View {
         HStack(spacing: 0) {
-            ForEach(model.places, id: \.self) { place in
+            ForEach(places, id: \.self) { place in
                 let isSelected = place == model.place
                 Button {
                     model.go(to: place)
@@ -106,6 +113,9 @@ struct OrbitMobileOverviewSwitcher: View {
         if !model.browser.isPrivateBrowsing, case .space(let id) = place, let space = model.space(id) {
             if !model.spaceAccess.isLocked(space) {
                 Button("Edit Space…", systemImage: "pencil") { editedSpace = .edit(id) }
+            }
+            if model.spaceAccess.canLock(space) {
+                OrbitLockSpaceButton(space: space, access: model.spaceAccess)
             }
             Button("New Space…", systemImage: "plus") { editedSpace = .new }
         }

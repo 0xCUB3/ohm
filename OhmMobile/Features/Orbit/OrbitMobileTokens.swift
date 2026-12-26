@@ -177,9 +177,13 @@ struct OrbitMobilePageCardView: View {
                         )
                         .transition(.opacity)
                     case .settings?:
-                        OrbitMobileEmptyView(model: model, onTap: onFocusTap ?? { model.openSettings() })
+                        OrbitMobileEmptyView(
+                            model: model, bottomOverlayInset: bottomOverlayInset + systemSafeAreaBottom,
+                            onTap: onFocusTap ?? { model.openSettings() })
                     default:
-                        OrbitMobileEmptyView(model: model, onTap: onFocusTap ?? model.editAddress)
+                        OrbitMobileEmptyView(
+                            model: model, bottomOverlayInset: bottomOverlayInset + systemSafeAreaBottom,
+                            onTap: onFocusTap ?? model.editAddress)
                     }
                 }
                 .simultaneousGesture(focusTap, including: onFocusTap == nil ? .subviews : .all)
@@ -197,7 +201,7 @@ struct OrbitMobilePageCardView: View {
     private var focusTap: some Gesture { TapGesture().onEnded { onFocusTap?() } }
 
     @ViewBuilder private func webSurface(for page: MobileBrowserPage) -> some View {
-        if let failure = page.live.failure, page.committedNavigationCount == 0 {
+        if let failure = page.live.failure {
             OrbitPageFailureCardView(
                 failure: failure, onRetry: { page.retryAfterNavigationFailure() },
                 onGoBack: page.canReturnFromNavigationFailure ? { page.returnFromNavigationFailure() } : nil,
@@ -230,8 +234,7 @@ struct OrbitMobileLockedSpaceView: View {
 
     var body: some View {
         ZStack {
-            Color(uiColor: .systemGroupedBackground)
-                .onTapGesture { Task { await spaceAccess.unlock(space) } }.opacity(0.35)
+            Color(uiColor: OrbitMobileTokens.canvas).ignoresSafeArea()
             ContentUnavailableView {
                 Label(space.settings.name, systemImage: "lock.fill")
             } actions: {

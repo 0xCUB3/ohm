@@ -1,6 +1,7 @@
 import OhmCore
 import OhmMemory
 import SwiftUI
+
 #if os(macOS)
     import OhmAgentRuntime
     import UniformTypeIdentifiers
@@ -8,13 +9,14 @@ import SwiftUI
 
 /// The ink paper behind onboarding in both light and dark appearance.
 struct BrowserSetupPaper: View {
+    // MARK: - Static Variables
+
+    /// The paper's own color, for what is written on the white controls that lie on it.
+    static let ink = Color(red: BrandColor.ink.red, green: BrandColor.ink.green, blue: BrandColor.ink.blue)
+
     // MARK: - Body
 
-    var body: some View {
-        let ink = BrandColor.ink
-        Color(red: ink.red, green: ink.green, blue: ink.blue)
-            .ignoresSafeArea()
-    }
+    var body: some View { Self.ink.ignoresSafeArea() }
 }
 
 extension View {
@@ -23,9 +25,13 @@ extension View {
         environment(\.colorScheme, .dark).tint(.white)
     }
 
-    /// Presents onboarding inside the existing window until setup completes.
-    func browserSetupOverlay(browser: BrowserStore, sync: BrowserSync, ohm: OhmIntelligenceHost) -> some View {
-        modifier(BrowserSetupOverlayModifier(browser: browser, sync: sync, ohm: ohm))
+    /// Presents onboarding inside the existing window until setup completes. Of several windows, only the one that
+    /// `isOwner` answers for shows it.
+    func browserSetupOverlay(
+        browser: BrowserStore, sync: BrowserSync, ohm: OhmIntelligenceHost,
+        isOwner: @escaping @MainActor () -> Bool = { true }
+    ) -> some View {
+        modifier(BrowserSetupOverlayModifier(browser: browser, sync: sync, ohm: ohm, isOwner: isOwner))
     }
 }
 
@@ -33,26 +39,35 @@ private struct BrowserSetupOverlayModifier: ViewModifier {
     let browser: BrowserStore
     let sync: BrowserSync
     let ohm: OhmIntelligenceHost
+    let isOwner: @MainActor () -> Bool
 
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
     func body(content: Content) -> some View {
+        let isSetup = browser.core.state.setupCompleted == false && isOwner()
         content
+            .disabled(isSetup)
+            .allowsHitTesting(!isSetup)
+            .accessibilityHidden(isSetup)
             .overlay {
-                if browser.core.state.setupCompleted == false {
-                    BrowserSetupView(browser: browser, sync: sync, ohm: ohm) {
-                        _ = try? browser.core.send(
-                            StartSetup(workspaceID: browser.family.workspaceID, entry: .manualSetup)
-                        )
-                        _ = try? browser.core.send(FinishSetup(windowID: browser.windowID))
+                ZStack {
+                    if isSetup {
+                        BrowserSetupView(browser: browser, sync: sync, ohm: ohm) {
+                            _ = try? browser.core.send(
+                                StartSetup(workspaceID: browser.family.workspaceID, entry: .manualSetup)
+                            )
+                            _ = try? browser.core.send(FinishSetup(windowID: browser.windowID))
+                        }
+                        .accessibilityElement(children: .contain)
+                        .accessibilityAddTraits(.isModal)
+                        .transition(.opacity)
                     }
-                    .transition(.opacity)
                 }
+                // Out here it also covers the setup that is still fading out.
+                .allowsHitTesting(isSetup)
+                .accessibilityHidden(!isSetup)
             }
-            .animation(
-                OhmMotion.resolved(.easeInOut(duration: 0.25), reduceMotion: reduceMotion),
-                value: browser.core.state.setupCompleted
-            )
+            .animation(OhmMotion.resolved(.easeInOut(duration: 0.25), reduceMotion: reduceMotion), value: isSetup)
     }
 }
 
@@ -92,7 +107,6 @@ struct BrowserSetupView: View {
     // MARK: - Static Variables
 
     private static let ohmMark = OhmIconBackground.ember.image(side: 192)
-    private static let inkColor = Color(red: BrandColor.ink.red, green: BrandColor.ink.green, blue: BrandColor.ink.blue)
     #if os(macOS)
         private static let cardWidth: CGFloat = 480
         private static let agenticSourceNames: Set<String> = ["aside", "dia", "comet"]
@@ -100,8 +114,8 @@ struct BrowserSetupView: View {
     #else
         private static let cardWidth: CGFloat = 420
     #endif
-    private static let stepTransition: AnyTransition =
-        .opacity.combined(with: .scale(scale: CGFloat(DesignMotion.entranceScale)))
+
+    private static let cardShape = RoundedRectangle(cornerRadius: 20, style: .continuous)
 
     // MARK: - Variables
 
@@ -111,6 +125,9 @@ struct BrowserSetupView: View {
     let onComplete: () -> Void
 
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    #if os(iOS)
+        @Environment(\.horizontalSizeClass) private var horizontalSizeClass
+    #endif
     @State private var step: Step = .welcome
     @State private var isCheckingCloud = false
     @State private var starterSpaceID: UUID?
@@ -119,6 +136,7 @@ struct BrowserSetupView: View {
     @State private var didImportBrowser = false
     @State private var importedSummary: ImportedBrowserSummary?
     @State private var spaceName = ""
+    @FocusState private var isNamingSpace: Bool
     @State private var spaceSymbol = "house"
     @State private var spaceAccent: SpaceAccent = .indigo
     @State private var aiEnabled: Bool = OhmAIFeatures.shared.isEnabled
@@ -150,12 +168,21 @@ struct BrowserSetupView: View {
         private let isIsolated = BrowserLaunchEnvironment.current.requiresIsolation
     #endif
 
+    /// Whether the window is as narrow as an iPhone, where cards need the width.
+    private var isCompact: Bool {
+        #if os(iOS)
+            horizontalSizeClass == .compact
+        #else
+            false
+        #endif
+    }
+
     private var stepAnimation: Animation? {
         OhmMotion.resolved(.easeInOut(duration: 0.2), reduceMotion: reduceMotion)
     }
 
     private var stepTransition: AnyTransition {
-        reduceMotion ? .opacity : Self.stepTransition
+        reduceMotion ? .opacity : OhmMotion.inPlaceTransition
     }
 
     private var progressSteps: [Step] {
@@ -209,20 +236,31 @@ struct BrowserSetupView: View {
     private var setupContent: some View {
         ZStack {
             BrowserSetupPaper()
-            Group {
-                switch step {
-                case .welcome: welcomeStep.transition(stepTransition)
-                case .linking: linkingStep.transition(stepTransition)
-                case .space: spaceStep.transition(stepTransition)
-                case .importData: importStep.transition(stepTransition)
-                case .aiChoice: aiChoiceStep.transition(stepTransition)
-                #if os(macOS)
-                    case .connectAI: connectAIStep.transition(stepTransition)
-                #endif
-                case .home: homeStep.transition(stepTransition)
+            GeometryReader { proxy in
+                ScrollView {
+                    Group {
+                        switch step {
+                        case .welcome: welcomeStep.transition(stepTransition)
+                        case .linking: linkingStep.transition(stepTransition)
+                        case .space: spaceStep.transition(stepTransition)
+                        case .importData: importStep.transition(stepTransition)
+                        case .aiChoice: aiChoiceStep.transition(stepTransition)
+                        #if os(macOS)
+                            case .connectAI: connectAIStep.transition(stepTransition)
+                        #endif
+                        case .home: homeStep.transition(stepTransition)
+                        }
+                    }
+                    .padding(.vertical, 24)
+                    .padding(.horizontal, isCompact ? 16 : 24)
+                    // In the middle while it fits, and scrolling once large text or the keyboard leaves too little room.
+                    .frame(maxWidth: .infinity, minHeight: proxy.size.height)
                 }
+                .scrollBounceBehavior(.basedOnSize)
+                #if os(iOS)
+                    .scrollDismissesKeyboard(.interactively)
+                #endif
             }
-            .padding(24)
         }
         .browserSetupPaperContent()
         .onChange(of: ohm.intelligence?.deviceLink.linking) { _, next in
@@ -248,7 +286,7 @@ struct BrowserSetupView: View {
                 Button(action: beginFresh) {
                     Text("Start Fresh")
                         .fontWeight(.semibold)
-                        .foregroundStyle(Self.inkColor)
+                        .foregroundStyle(BrowserSetupPaper.ink)
                         .frame(maxWidth: .infinity)
                 }
                 .buttonStyle(.borderedProminent)
@@ -279,10 +317,13 @@ struct BrowserSetupView: View {
         if let syncExchangeError {
             syncFailureCard(message: syncExchangeError)
         } else {
-            BrowserDeviceLinkingView(deviceLink: ohm.activate().deviceLink, onLinked: finishAfterLink)
-                .environment(\.colorScheme, .dark)
-                .clipShape(RoundedRectangle(cornerRadius: 16, style: .continuous))
-                .frame(maxWidth: Self.cardWidth, maxHeight: 380)
+            BrowserDeviceLinkingView(
+                deviceLink: ohm.activate().deviceLink, onLinked: finishAfterLink, liesOnSetupPaper: true
+            )
+            .frame(height: 460)
+            .frame(maxWidth: Self.cardWidth)
+            .background(.ultraThinMaterial, in: Self.cardShape)
+            .clipShape(Self.cardShape)
         }
     }
 
@@ -301,17 +342,18 @@ struct BrowserSetupView: View {
                 Button(action: retrySyncExchange) {
                     Group {
                         if isRetryingSync {
-                            ProgressView().controlSize(.small).tint(Self.inkColor)
+                            ProgressView().controlSize(.small).tint(BrowserSetupPaper.ink)
                         } else {
                             Text("Retry")
                                 .fontWeight(.semibold)
-                                .foregroundStyle(Self.inkColor)
+                                .foregroundStyle(BrowserSetupPaper.ink)
                         }
                     }
                     .frame(maxWidth: .infinity)
                 }
                 .buttonStyle(.borderedProminent)
                 .controlSize(.large)
+                .keyboardShortcut(.defaultAction)
                 .disabled(isRetryingSync)
 
                 Button("Start Fresh", action: beginFresh)
@@ -338,29 +380,22 @@ struct BrowserSetupView: View {
                     RoundedRectangle(cornerRadius: 10, style: .continuous)
                         .strokeBorder(Color.white.opacity(0.18), lineWidth: 1)
                 }
-            HStack(spacing: 12) {
-                ForEach(SpaceAccent.all, id: \.self) { accent in
-                    let isSelected = accent == spaceAccent
-                    Button {
-                        spaceAccent = accent
-                    } label: {
-                        Circle()
-                            .fill(Self.swatchColor(for: accent))
-                            .frame(width: 28, height: 28)
-                            .overlay {
-                                if isSelected { Circle().stroke(.white, lineWidth: 2.5).padding(-3) }
-                            }
+                .focused($isNamingSpace)
+                .submitLabel(.continue)
+                .onSubmit { advance(from: .space, to: .importData) }
+                #if os(macOS)
+                    // The icons after it, which take the arrow keys, would have the focus otherwise. On iPhone the
+                    // keyboard would cover the colors and icons before anyone saw them.
+                    .defaultFocus($isNamingSpace, true, priority: .userInitiated)
+                    .task {
+                        // The step it replaces gives up the focus only once it has left.
+                        try? await Task.sleep(for: .milliseconds(300))
+                        if !Task.isCancelled { isNamingSpace = true }
                     }
-                    .buttonStyle(.plain)
-                    .accessibilityLabel(Text(verbatim: accent.name.capitalized))
-                    .accessibilityAddTraits(isSelected ? .isSelected : [])
-                }
-            }
-            OrbitSymbolGrid(selection: $spaceSymbol)
-                .tint(Self.swatchColor(for: spaceAccent))
-            stepButtons(back: .welcome, primary: "Continue") {
-                withAnimation(stepAnimation) { step = .importData }
-            }
+                #endif
+            SpaceAccentPicker(selection: $spaceAccent)
+            OrbitSymbolGrid(selection: $spaceSymbol, fill: spaceAccent.color)
+            stepButtons(back: .welcome, primary: "Continue") { advance(from: .space, to: .importData) }
         }
     }
 
@@ -374,7 +409,7 @@ struct BrowserSetupView: View {
                 passwordImportSection
             }
             stepButtons(back: .space, primary: "Continue") {
-                withAnimation(stepAnimation) { step = .aiChoice }
+                advance(from: .importData, to: .aiChoice)
             }
         }
         #if os(macOS)
@@ -579,9 +614,10 @@ struct BrowserSetupView: View {
                 }
                 .scrollBounceBehavior(.basedOnSize)
                 .frame(maxHeight: 390)
-                stepButtons(back: .aiChoice, primary: "Continue") {
+                // Return belongs to the code being typed while a sign-in waits for one.
+                stepButtons(back: .aiChoice, primary: "Continue", takesReturn: !authController.acceptsInput) {
                     authController.cancel()
-                    withAnimation(stepAnimation) { step = .home }
+                    advance(from: .connectAI, to: .home)
                 }
             }
             .task { await loadAISetup() }
@@ -729,7 +765,7 @@ struct BrowserSetupView: View {
                             Button {
                                 submitAuthInput()
                             } label: {
-                                Text("Connect").foregroundStyle(Self.inkColor)
+                                Text("Connect").foregroundStyle(BrowserSetupPaper.ink)
                             }
                             .buttonStyle(.borderedProminent)
                             .controlSize(.small)
@@ -876,7 +912,7 @@ struct BrowserSetupView: View {
                 Toggle("Passwords", isOn: $syncsPasswords)
             }
             .toggleStyle(.switch)
-            .tint(.green)
+            .tint(OhmStatusTone.success.color)
             #if !os(macOS)
                 if aiEnabled {
                     Text("Link a Mac in Settings anytime to use local AI providers.")
@@ -909,9 +945,9 @@ struct BrowserSetupView: View {
             }
             content()
         }
-        .padding(28)
+        .padding(isCompact ? 20 : 28)
         .frame(maxWidth: Self.cardWidth)
-        .background(.ultraThinMaterial, in: RoundedRectangle(cornerRadius: 20, style: .continuous))
+        .background(.ultraThinMaterial, in: Self.cardShape)
     }
 
     private var progressIndicator: some View {
@@ -939,7 +975,9 @@ struct BrowserSetupView: View {
             }
     }
 
-    private func stepButtons(back: Step, primary: LocalizedStringKey, action: @escaping () -> Void) -> some View {
+    private func stepButtons(
+        back: Step, primary: LocalizedStringKey, takesReturn: Bool = true, action: @escaping () -> Void
+    ) -> some View {
         HStack(spacing: 12) {
             Button("Back") {
                 #if os(macOS)
@@ -949,15 +987,23 @@ struct BrowserSetupView: View {
             }
             .buttonStyle(.bordered)
             .controlSize(.large)
+            .keyboardShortcut(.cancelAction)
             Button(action: action) {
                 Text(primary)
                     .fontWeight(.semibold)
-                    .foregroundStyle(Self.inkColor)
+                    .foregroundStyle(BrowserSetupPaper.ink)
                     .frame(maxWidth: .infinity)
             }
             .buttonStyle(.borderedProminent)
             .controlSize(.large)
+            .keyboardShortcut(takesReturn ? .defaultAction : nil)
         }
+    }
+
+    /// Goes on to `next`, once: Return in a field answers both the field and the step's button.
+    private func advance(from current: Step, to next: Step) {
+        guard step == current else { return }
+        withAnimation(stepAnimation) { step = next }
     }
 
     // MARK: - Actions - Sync
@@ -1265,11 +1311,6 @@ struct BrowserSetupView: View {
             }
         }
     #endif
-
-    private static func swatchColor(for accent: SpaceAccent) -> Color {
-        let swatch = accent.legacyColors.first { !$0.matches(.ink) } ?? accent.legacyColors.first ?? .indigo
-        return Color(red: swatch.red, green: swatch.green, blue: swatch.blue)
-    }
 
     private static var activeNotification: Notification.Name {
         #if os(macOS)

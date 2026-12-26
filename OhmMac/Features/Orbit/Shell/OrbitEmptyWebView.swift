@@ -9,7 +9,8 @@ struct OrbitEmptyWebView: View {
     // MARK: - Body
 
     var body: some View {
-        Color(nsColor: .windowBackgroundColor)
+        // Private Browsing has nothing to press; a Start Page answers taps on its own blank parts.
+        BrowserStartPageCard.ground
             .onTapGesture(perform: onOpenCommandPalette)
             .overlay {
                 if let model {
@@ -32,7 +33,8 @@ struct OrbitEmptyWebView: View {
                                 },
                                 open: { url in
                                     if model.browser.openAddress(url, in: space.id) { model.pages.select() }
-                                }
+                                },
+                                tapBackground: onOpenCommandPalette
                             ) {
                                 OrbitStartFavoritesGrid(tabs: space.shownPins, model: model)
                             }
@@ -65,7 +67,7 @@ struct OrbitStartFavoritesGrid: View {
                 OrbitStartFavoriteTileView(
                     title: title,
                     cornerRadius: OrbitTokens.favoriteTileRadius,
-                    fill: Color(nsColor: .controlBackgroundColor),
+                    fill: BrowserStartPageCard.surface,
                     borderColor: Color(nsColor: .separatorColor).opacity(0.45),
                     hoveredBorderColor: Color(nsColor: .separatorColor).opacity(0.8),
                     action: {

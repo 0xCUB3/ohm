@@ -140,7 +140,8 @@ extension OrbitSpaceBrowsingRows: SettingsCommitPerformer {
 
 // MARK: - Name
 
-/// A Space's name, saved as the field gives up focus or goes away.
+/// A Space's name, saved as the field gives up focus or goes away. A Space keeps the name it has when the field is
+/// left empty.
 struct OrbitSpaceNameField: View {
     // MARK: - Variables
 
@@ -155,9 +156,19 @@ struct OrbitSpaceNameField: View {
             .labelsHidden()
             .frame(width: OrbitSpaceBrowsingRows.controlWidth)
             .focused($isFocused)
-            .onSubmit { save(draft) }
-            .onChange(of: isFocused) { if !isFocused { save(draft) } }
+            .onSubmit(commit)
+            .onChange(of: isFocused) { if !isFocused { commit() } }
             .onChange(of: name, initial: true) { draft = name }
-            .onDisappear { save(draft) }
+            .onDisappear(perform: commit)
+    }
+
+    // MARK: - Actions
+
+    private func commit() {
+        if draft.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+            draft = name
+        } else {
+            save(draft)
+        }
     }
 }

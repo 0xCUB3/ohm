@@ -73,6 +73,8 @@ final class BrowserMacApplication {
     let startupBehavior: StartupBehavior
     var startupWindowID: UUID? = BrowserMacWindowRequest.initial.id
     var startPageWindowIDs: Set<UUID> = []
+    /// The one window that shows setup.
+    private let setupWindow = BrowserMacSetupWindow()
     let presentsInstalledApplicationUI: Bool
     let launchesInBackground: Bool
     let launchEnvironment: LaunchEnvironment
@@ -417,6 +419,7 @@ final class BrowserMacApplication {
         if windowStartupBehavior == .showStartPage {
             model.browser.presentStartPageForLaunch()
         }
+        if !model.isTemporary { setupWindow.claim(model, in: windowCoordinator) }
         return BrowserMacWindowScene(
             model: model, coordinator: windowCoordinator, pagePoolRegistry: pagePoolRegistry, spaceAccess: spaceAccess,
             startupBehavior: .lastActiveTab,
@@ -424,7 +427,14 @@ final class BrowserMacApplication {
         )
         .environment(softwareUpdates).environment(vault).environment(ohm).environment(browser.core)
         .environment(browser.core.engines).environment(sync).environment(\.filterListUpdater, filterLists)
-        .browserSetupOverlay(browser: browser, sync: sync, ohm: ohm)
+        .browserSetupOverlay(browser: browser, sync: sync, ohm: ohm) { [setupWindow, id = model.id] in
+            setupWindow.id == id
+        }
+        .onReceive(NotificationCenter.default.publisher(for: NSWindow.willCloseNotification)) {
+            [setupWindow, windowCoordinator] note in
+            guard !model.isTemporary, let closing = note.object as? NSWindow else { return }
+            setupWindow.handOver(from: closing, to: model, in: windowCoordinator)
+        }
     }
 
     var privateWindowContent: some View {
@@ -460,5 +470,32 @@ final class BrowserMacApplication {
         privateBrowser.resetPrivateBrowsingSession()
         privateChrome.dismissCommandPalette()
         privateTransientBrowsing.dismissPeek()
+    }
+}
+
+/// The browser window that shows setup, which is one however many are open. Another takes it over as it closes.
+@Observable
+@MainActor
+private final class BrowserMacSetupWindow {
+    // MARK: - Variables
+
+    private(set) var id: UUID?
+
+    // MARK: - Actions
+
+    /// Gives setup to `model`'s window, unless one that is open has it.
+    func claim(_ model: BrowserMacWindowModel, in coordinator: BrowserMacWindowCoordinator) {
+        guard id.flatMap(coordinator.existingModel) == nil else { return }
+        id = model.id
+    }
+
+    /// Gives setup to `model`'s window when the one that has it is `closing`.
+    func handOver(
+        from closing: NSWindow, to model: BrowserMacWindowModel, in coordinator: BrowserMacWindowCoordinator
+    ) {
+        guard let id, id != model.id else { return }
+        // The coordinator may have let the window go before the notice of its closing gets here.
+        let owner = coordinator.existingModel(for: id)
+        if owner == nil || owner?.window === closing { self.id = model.id }
     }
 }

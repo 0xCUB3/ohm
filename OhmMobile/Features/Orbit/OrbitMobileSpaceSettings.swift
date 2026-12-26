@@ -9,6 +9,7 @@ struct OrbitMobileSpaceSettings: View {
     let space: SpaceModel
     let spaceAccess: BrowserSpaceAccessController
 
+    @Environment(\.dismiss) private var dismiss
     @State private var pendingChange: SettingsConfirmedCommit?
 
     // MARK: - Body
@@ -30,6 +31,9 @@ struct OrbitMobileSpaceSettings: View {
                 }
                 Section {
                     SpaceLockToggle(browser: browser, space: space)
+                    if spaceAccess.canLock(space) {
+                        Button("Lock Space", systemImage: "lock.fill") { spaceAccess.lock(space.id) }
+                    }
                 } footer: {
                     Text("Ohm locks this Space whenever you leave the app.")
                 }
@@ -39,6 +43,8 @@ struct OrbitMobileSpaceSettings: View {
         .navigationTitle(space.settings.name)
         .navigationBarTitleDisplayMode(.inline)
         .confirms($pendingChange) { browser.sendSpaceSettings($0.intent) }
+        // A Space on its way out has nothing left to set.
+        .onChange(of: browser.isDeleting(space.id), initial: true) { _, isDeleting in if isDeleting { dismiss() } }
     }
 
     // MARK: - Actions - Core Menus

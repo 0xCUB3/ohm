@@ -53,17 +53,37 @@ final class BrowserSpaceAccessController {
     /// while the system asks ends the request, so a late yes opens nothing.
     @discardableResult
     func unlock(_ space: some BrowserSpaceIdentifying) async -> Bool {
+        (try? await requestUnlock(of: space)) ?? false
+    }
+
+    /// Unlocks as `unlock` does, and throws what kept the system from telling
+    /// the owner, an owner who canceled included.
+    func requestUnlock(of space: some BrowserSpaceIdentifying) async throws -> Bool {
         let request = UUID()
         guard lock(of: space) == .locked,
             let workspace = core.state.workspaces.values.first(where: { $0.spaces.model(space.id) != nil }),
             (try? core.send(
                 BeginUnlockingSpace(workspaceID: workspace.id, spaceID: space.id, requestID: request))) != nil
         else { return !isLocked(space) }
-        let isOwner = try? await authenticator.authenticate(
-            reason: String(localized: "Authenticate to unlock the \(space.identity.name) Space in Ohm."))
-        _ = try? core.send(
-            FinishUnlockingSpace(spaceID: space.id, requestID: request, authenticated: isOwner == true))
+        var isOwner = false
+        var failure: (any Error)?
+        do {
+            isOwner = try await authenticator.authenticate(
+                reason: String(localized: "Authenticate to unlock the \(space.identity.name) Space in Ohm."))
+        } catch {
+            failure = error
+        }
+        _ = try? core.send(FinishUnlockingSpace(spaceID: space.id, requestID: request, authenticated: isOwner))
+        if let failure { throw failure }
         return !isLocked(space)
+    }
+
+    /// Whether a Space that asks for its owner is open now, so there is something to lock again.
+    func canLock(_ space: some BrowserSpaceIdentifying) -> Bool {
+        switch lock(of: space) {
+        case .unlocked: true
+        case .open, .locked, .asking: false
+        }
     }
 
     func lock(_ spaceID: UUID) {

@@ -217,15 +217,26 @@ enum OrbitPaletteBrowserCommands {
         }
 
         let currentSpaceID = model.browser.shownSpace?.id
-        for candidate in model.browser.spaceModels
-        where candidate.id != currentSpaceID && !model.spaceAccess.isLocked(candidate) {
+        if let space = model.browser.shownSpace, model.spaceAccess.canLock(space) {
+            appendUnique(
+                OrbitPaletteBrowserCommand(
+                    id: "cmd-lock-space",
+                    title: String(localized: "Lock Space"),
+                    symbol: "lock.fill",
+                    keywords: ["space", "protect", space.settings.name.lowercased()],
+                    action: { [model] in model.spaceAccess.lock(space.id) }
+                )
+            )
+        }
+        // A locked Space shows locked in the window, where the person unlocks it.
+        for candidate in model.browser.availableSpaces where candidate.id != currentSpaceID {
             let spaceID = candidate.id
             let name = candidate.settings.name
             appendUnique(
                 OrbitPaletteBrowserCommand(
                     id: "cmd-switch-space-\(spaceID.uuidString)",
                     title: String(localized: "Switch to \(name)"),
-                    symbol: "square.stack",
+                    symbol: model.spaceAccess.isLocked(candidate) ? "lock.fill" : "square.stack",
                     keywords: ["space", "switch space", name.lowercased()],
                     action: { actions.selectSpace(spaceID) }
                 )

@@ -7,7 +7,7 @@ extension DeviceTabs {
 
 /// A tab open on another device: its site's icon and its title. Choosing it
 /// opens the page here and leaves it open there.
-struct BrowserDeviceTabRow<Card: ViewModifier>: View {
+struct BrowserDeviceTabRow<Card: ButtonStyle>: View {
     // MARK: - Variables
 
     let tab: TabElsewhere
@@ -30,9 +30,8 @@ struct BrowserDeviceTabRow<Card: ViewModifier>: View {
                     size: 18)
                 Text(verbatim: tab.title.isEmpty ? tab.url : tab.title).lineLimit(1)
             }
-            .modifier(card)
         }
-        .buttonStyle(.plain)
+        .buttonStyle(card)
         .contextMenu {
             Group {
                 if let url {

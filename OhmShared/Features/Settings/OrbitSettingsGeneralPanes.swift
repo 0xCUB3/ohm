@@ -233,6 +233,14 @@ struct OrbitGeneralSettingsPane: View {
 // MARK: - Spaces
 
 struct OrbitSpacesSettingsPane: View {
+    // MARK: - Types
+
+    /// A deletion the person has been asked to confirm.
+    private struct Deletion {
+        let space: SpaceModel
+        let includesSubSpaces: Bool
+    }
+
     // MARK: - Variables
 
     let browser: BrowserStore
@@ -243,7 +251,7 @@ struct OrbitSpacesSettingsPane: View {
         @State private var renameError: String?
     #endif
     @State private var editedSpace: SpaceSheet.Subject?
-    @State private var deletingSpace: SpaceModel?
+    @State private var deletion: Deletion?
     @State private var errorMessage: String?
 
     // MARK: - Body
@@ -252,37 +260,49 @@ struct OrbitSpacesSettingsPane: View {
         content
             .sheet(item: $editedSpace) { SpaceSheet($0, browser: browser, access: spaceAccess) }
             .confirmationDialog(
-                "Delete “\(deletingSpace?.settings.name ?? "")”?", isPresented: .isPresent($deletingSpace),
-                titleVisibility: .visible
-            ) {
-                if let space = deletingSpace { Button("Delete Space", role: .destructive) { delete(space) } }
-                Button("Cancel", role: .cancel) { deletingSpace = nil }
+                deletion.map(title(of:)) ?? "", isPresented: .isPresent($deletion), titleVisibility: .visible,
+                presenting: deletion
+            ) { asked in
+                if handsGroupOver(asked) {
+                    ForEach(subSpaces(of: asked.space)) { heir in
+                        Button("Keep in \(heir.settings.name)", role: .destructive) {
+                            delete(asked.space, newPrimaryID: heir.id)
+                        }
+                    }
+                } else {
+                    Button(confirmation(of: asked), role: .destructive) {
+                        if asked.includesSubSpaces { deleteGroup(asked.space) } else { delete(asked.space) }
+                    }
+                }
+                Button("Cancel", role: .cancel) {}
             } message: {
-                Text(
-                    deletingSpace?.settings.requiresAuthentication == true
-                        ? "Everything in it is deleted, with its chats, passwords and passkeys."
-                        : "Its tabs, history and website data are deleted. Your chats, passwords and passkeys are kept."
-                )
+                Text(verbatim: message(of: $0))
             }
     }
 
     #if os(macOS)
         private var selectedSpace: SpaceModel? {
-            browser.spaceModel(selectedSpaceID ?? browser.selectedSpaceID) ?? browser.spaceModels.first
+            let spaces = browser.availableSpaces
+            return spaces.first { $0.id == selectedSpaceID ?? browser.selectedSpaceID } ?? spaces.first
         }
 
         private var content: some View {
             OrbitSettingsListDetail {
                 List(selection: Binding(get: { selectedSpace?.id }, set: { selectedSpaceID = $0 ?? selectedSpaceID })) {
-                    ForEach(browser.spaceModels) { space in
+                    ForEach(browser.availableSpaces) { space in
                         HStack {
-                            Label(space.settings.name, systemImage: space.settings.symbol)
+                            Label {
+                                Text(verbatim: space.settings.name)
+                            } icon: {
+                                SpaceAccentIcon(space: space)
+                            }
                             Spacer()
                             if spaceAccess.isLocked(space) {
                                 Image(systemName: "lock.fill").accessibilityLabel("Space Locked")
                             }
                         }
-                        .frame(height: 32).listRowSeparator(.hidden).listItemTint(.monochrome)
+                        .frame(height: 32).listRowSeparator(.hidden)
+                        .contextMenu { spaceActionMenuItems(for: space) }
                     }
                 }
             } detail: {
@@ -297,7 +317,12 @@ struct OrbitSpacesSettingsPane: View {
                                 OrbitSpaceNameField(name: space.settings.name) { rename(space, to: $0) }
                             }
                             OrbitSettingsCaption(failure: renameError)
-                            Button("Edit Space…") { editedSpace = .edit(space.id) }
+                            HStack {
+                                Button("Edit Space…") { editedSpace = .edit(space.id) }
+                                if spaceAccess.canLock(space) {
+                                    Button("Lock Space", systemImage: "lock.fill") { spaceAccess.lock(space.id) }
+                                }
+                            }
                             OrbitSpaceBrowsingRows(browser: browser, space: space)
                         }
                     }
@@ -306,8 +331,19 @@ struct OrbitSpacesSettingsPane: View {
             } footer: {
                 Button("New Space…", systemImage: "plus") { editedSpace = .new }
                     .orbitSettingsListButton().help("New Space")
-                Button("Delete Space", systemImage: "minus") { deletingSpace = selectedSpace }
-                    .orbitSettingsListButton().help("Delete Space").disabled(browser.spaceModels.count < 2)
+                if let space = selectedSpace {
+                    if subSpaces(of: space).isEmpty {
+                        Button("Delete Space", systemImage: "minus") { askToDelete(space) }
+                            .orbitSettingsListButton().help("Delete Space").disabled(!canDelete(space))
+                    } else {
+                        Menu {
+                            deletionMenuItems(for: space).labelStyle(.titleAndIcon)
+                        } label: {
+                            Label("Delete Space", systemImage: "minus").orbitSettingsListButton()
+                        }
+                        .menuStyle(.button).menuIndicator(.hidden).fixedSize().help("Delete Space")
+                    }
+                }
                 OrbitSettingsCaption(failure: errorMessage)
             }
         }
@@ -315,7 +351,7 @@ struct OrbitSpacesSettingsPane: View {
         private var content: some View {
             Form {
                 Section {
-                    ForEach(browser.spaceModels) { space in
+                    ForEach(browser.availableSpaces) { space in
                         let isLocked = spaceAccess.isLocked(space)
                         Group {
                             if browser.isPrivateBrowsing {
@@ -328,10 +364,10 @@ struct OrbitSpacesSettingsPane: View {
                                 }
                             }
                         }
-                        .contextMenu { spaceActionMenuItems(for: space, isLocked: isLocked) }
+                        .contextMenu { spaceActionMenuItems(for: space) }
                         .swipeActions(edge: .trailing, allowsFullSwipe: false) {
-                            if browser.spaceModels.count > 1 {
-                                Button("Delete", systemImage: "trash") { deletingSpace = space }.tint(.red)
+                            if canDelete(space) {
+                                Button("Delete", systemImage: "trash") { askToDelete(space) }.tint(.red)
                             }
                             if !isLocked {
                                 Button("Edit", systemImage: "pencil") { editedSpace = .edit(space.id) }
@@ -340,7 +376,9 @@ struct OrbitSpacesSettingsPane: View {
                         }
                     }
                     Button("New Space…", systemImage: "plus") { editedSpace = .new }
-                    if let errorMessage { Text(errorMessage).font(.caption).foregroundStyle(.red) }
+                    if let errorMessage {
+                        Text(verbatim: errorMessage).font(.caption).foregroundStyle(OhmStatusTone.danger.color)
+                    }
                 } header: {
                     Text("Spaces")
                 } footer: {
@@ -352,9 +390,12 @@ struct OrbitSpacesSettingsPane: View {
 
         private func spaceRow(_ space: SpaceModel, isLocked: Bool) -> some View {
             HStack(spacing: 10) {
-                Image(systemName: space.settings.symbol).frame(width: 20).foregroundStyle(.secondary)
+                SpaceAccentIcon(space: space, size: 26)
                 Text(space.settings.name).fontWeight(.medium)
-                if isLocked { Image(systemName: "lock.fill").font(.caption).foregroundStyle(.secondary) }
+                if isLocked {
+                    Image(systemName: "lock.fill").font(.caption).foregroundStyle(.secondary)
+                        .accessibilityLabel("Space Locked")
+                }
                 if browser.selectedSpaceID == space.id {
                     Text("Active").font(.caption2).padding(.horizontal, 6).padding(.vertical, 1)
                         .background(.secondary.opacity(0.16), in: Capsule())
@@ -363,28 +404,140 @@ struct OrbitSpacesSettingsPane: View {
             }
             .contentShape(Rectangle())
         }
-
-        @ViewBuilder
-        private func spaceActionMenuItems(for space: SpaceModel, isLocked: Bool) -> some View {
-            Group {
-                if !isLocked { Button("Edit Space…", systemImage: "pencil") { editedSpace = .edit(space.id) } }
-                if browser.spaceModels.count > 1 {
-                    if !isLocked { Divider() }
-                    Button("Delete Space", systemImage: "trash", role: .destructive) { deletingSpace = space }
-                }
-            }
-            .labelStyle(.titleAndIcon)
-        }
     #endif
 
-    // MARK: - Actions - Spaces
+    // MARK: - Actions - Menus
 
-    private func delete(_ space: SpaceModel) {
-        deletingSpace = nil
+    @ViewBuilder
+    private func spaceActionMenuItems(for space: SpaceModel) -> some View {
+        Group {
+            if !spaceAccess.isLocked(space) {
+                Button("Edit Space…", systemImage: "pencil") { editedSpace = .edit(space.id) }
+            }
+            if spaceAccess.canLock(space) {
+                Button("Lock Space", systemImage: "lock.fill") { spaceAccess.lock(space.id) }
+            }
+            Divider()
+            deletionMenuItems(for: space)
+        }
+        .labelStyle(.titleAndIcon)
+    }
+
+    @ViewBuilder
+    private func deletionMenuItems(for space: SpaceModel) -> some View {
+        Button("Delete Space…", systemImage: "trash", role: .destructive) { askToDelete(space) }
+            .disabled(!canDelete(space))
+        if !subSpaces(of: space).isEmpty {
+            Button(
+                "Delete “\(space.settings.name)” and Its Sub-Spaces…", systemImage: "trash", role: .destructive
+            ) {
+                askToDelete(space, includingSubSpaces: true)
+            }
+            .disabled(!canDelete(space, includingSubSpaces: true))
+        }
+    }
+
+    // MARK: - Actions - Deleting
+
+    /// The Sub-Spaces that `space` leads and that stay.
+    private func subSpaces(of space: SpaceModel) -> [SpaceModel] {
+        browser.availableSpaces.filter { $0 !== space && browser.primary(of: $0) === space }
+    }
+
+    /// Whether a Space would be left once `space` is gone.
+    private func canDelete(_ space: SpaceModel, includingSubSpaces: Bool = false) -> Bool {
+        browser.availableSpaces.count > 1 + (includingSubSpaces ? subSpaces(of: space).count : 0)
+    }
+
+    /// Whether `deletion` leaves Sub-Spaces, one of which takes over what they share.
+    private func handsGroupOver(_ deletion: Deletion) -> Bool {
+        !deletion.includesSubSpaces && !subSpaces(of: deletion.space).isEmpty
+    }
+
+    /// Asks before deleting. A locked Space that leads Sub-Spaces is unlocked first, since what its group shares
+    /// passes on or goes with it.
+    private func askToDelete(_ space: SpaceModel, includingSubSpaces: Bool = false) {
+        errorMessage = nil
+        let asked = Deletion(space: space, includesSubSpaces: includingSubSpaces)
+        guard !subSpaces(of: space).isEmpty, spaceAccess.isLocked(space) else {
+            deletion = asked
+            return
+        }
         Task {
             do {
-                try await browser.deleteSpace(space.id, dataDeleter: dataDeleter)
+                if try await spaceAccess.unlockUnlessCanceled(space) { deletion = asked }
+            } catch { errorMessage = error.localizedDescription }
+        }
+    }
+
+    private func title(of deletion: Deletion) -> String {
+        let name = deletion.space.settings.name
+        let title =
+            if deletion.includesSubSpaces {
+                try? SpaceQuestionLabel.deleteGroupTitle.localizedText(
+                    argument: name, count: subSpaces(of: deletion.space).count)
+            } else {
+                try? SpaceQuestionLabel.deleteSpaceTitle.localizedText(argument: name)
+            }
+        return title ?? name
+    }
+
+    private func confirmation(of deletion: Deletion) -> String {
+        let label: SpaceQuestionLabel =
+            deletion.includesSubSpaces
+            ? .deleteGroupConfirm
+            : browser.primary(of: deletion.space) === deletion.space ? .deleteStandaloneConfirm : .deleteSubSpaceConfirm
+        return (try? label.localizedPlainText()) ?? String(localized: "Delete Space")
+    }
+
+    /// What goes, in the core's words, then what becomes of the chats, passwords and passkeys, which it leaves out.
+    private func message(of deletion: Deletion) -> String {
+        let space = deletion.space
+        let primary = browser.primary(of: space)
+        let handsOver = handsGroupOver(deletion)
+        let goes =
+            if deletion.includesSubSpaces {
+                try? SpaceQuestionLabel.deleteGroupMessage.localizedPlainText()
+            } else if handsOver {
+                try? SpaceQuestionLabel.deletePrimaryMessage.localizedText(argument: space.settings.name)
+            } else if primary !== space {
+                try? SpaceQuestionLabel.deleteSubSpaceMessage.localizedText(argument: primary.settings.name)
+            } else {
+                try? SpaceQuestionLabel.deleteStandaloneMessage.localizedPlainText()
+            }
+        // A protected Space takes its chats along, unless a Sub-Space takes over; see `BrowserStore.deleteSpace`.
+        let kept =
+            space.settings.requiresAuthentication && !handsOver
+            ? String(localized: "Chats are deleted too. Passwords and passkeys are kept.")
+            : String(localized: "Chats, passwords and passkeys are kept.")
+        return [goes, kept].compactMap(\.self).joined(separator: "\n\n")
+    }
+
+    private func delete(_ space: SpaceModel, newPrimaryID: UUID? = nil) {
+        Task {
+            do {
+                try await browser.deleteSpace(space.id, newPrimaryID: newPrimaryID, dataDeleter: dataDeleter)
                 errorMessage = nil
+            } catch { errorMessage = error.localizedDescription }
+        }
+    }
+
+    private func deleteGroup(_ space: SpaceModel) {
+        // The core deletes a locked group too, so a lock that closed while the person was asked is minded here.
+        guard !spaceAccess.isLocked(space) else {
+            errorMessage = String(localized: "Unlock this Space before deleting it.")
+            return
+        }
+        let leaving = Set(subSpaces(of: space).map(\.id) + [space.id])
+        Task {
+            do {
+                try browser.family.commit(
+                    BeginDeletingSpaceGroup(
+                        workspaceID: browser.family.workspaceID, windowID: browser.windowID, spaceID: space.id),
+                    from: browser)
+                await browser.resumePendingSpaceDeletions(dataDeleter: dataDeleter)
+                let remains = browser.spaceModels.contains { leaving.contains($0.id) }
+                errorMessage = remains ? browser.localSyncErrorDescription : nil
             } catch { errorMessage = error.localizedDescription }
         }
     }

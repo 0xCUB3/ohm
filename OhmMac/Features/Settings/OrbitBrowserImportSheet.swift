@@ -47,10 +47,18 @@ struct OrbitBrowserImportSheet: View {
         phase == .ready && !isLoadingProfiles && selectedSource != nil && selectedProfile != nil
     }
 
+    /// Whether nothing is left to do here but close the sheet.
+    private var isOver: Bool {
+        switch phase {
+        case .empty, .completed: true
+        case .loading, .ready, .importing: false
+        }
+    }
+
     // MARK: - Body
 
     var body: some View {
-        OrbitSettingsSheet(height: nil) {
+        OrbitSettingsSheet(height: nil, closesOnReturn: isOver) {
             VStack(alignment: .leading, spacing: 12) {
                 switch phase {
                 case .completed(let summary):
@@ -68,6 +76,7 @@ struct OrbitBrowserImportSheet: View {
             } else {
                 Button("Import", action: startImport)
                     .buttonStyle(.borderedProminent)
+                    .keyboardShortcut(isOver ? nil : .defaultAction)
                     .disabled(!canImport)
                 if phase == .loading || phase == .importing || isLoadingProfiles {
                     ProgressView().controlSize(.small)
