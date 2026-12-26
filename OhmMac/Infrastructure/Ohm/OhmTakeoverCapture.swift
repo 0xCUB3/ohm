@@ -426,7 +426,8 @@ final class OhmTakeoverCapture {
     var onFailure: (@MainActor () -> Void)?
     private var maxWidth: CGFloat
     private var prefersH264: Bool
-    private var didHoldRendering = false
+    private var residency: CorePage.ResidencyHold?
+    private var rendering: EnginePage.RenderingHold?
     private var windowPictures: OhmWindowPictures?
     private var keepAliveStream: SCStream?
     private var streamDelegate: StreamDelegate?
@@ -444,6 +445,10 @@ final class OhmTakeoverCapture {
         self.source = source
         self.maxWidth = max(320, min(2560, maxWidth))
         self.prefersH264 = prefersH264
+        if case .browserPage(let page) = source {
+            residency = page.corePage.acquireResidencyHold()
+            isStopped = residency == nil
+        }
     }
 
     // MARK: - Actions - Lifecycle
@@ -452,13 +457,17 @@ final class OhmTakeoverCapture {
         hasCredit: @escaping @MainActor () -> Bool = { true },
         onFrame: @escaping @MainActor (OhmTakeoverEncoder.EncodedFrame, Bool) async -> Bool
     ) {
-        guard captureTask == nil, !isStopped else { return }
+        guard !isStopped else {
+            onFailure?()
+            return
+        }
+        guard captureTask == nil else { return }
         switch source {
         case .browserPage(let page):
             let size =
                 page.viewportSize.width >= 320 && page.viewportSize.height >= 240
                 ? page.viewportSize : Self.fallbackViewport
-            if Self.shouldHold(page) { didHoldRendering = page.enginePage.holdRendering(true, size: size) }
+            if Self.shouldHold(page) { rendering = page.enginePage.acquireRenderingHold(size: size) }
         case .desktop(let filter):
             let output = DesktopOutput { [weak self] in Task { @MainActor in self?.streamFailed() } }
             startDesktop(filter, output: output, hasCredit: hasCredit, onFrame: onFrame)
@@ -622,10 +631,9 @@ final class OhmTakeoverCapture {
         }
         switch source {
         case .browserPage(let page):
-            if didHoldRendering {
-                _ = page.enginePage.holdRendering(false, size: .zero)
-                didHoldRendering = false
-            }
+            if let rendering { page.enginePage.releaseRendering(rendering) }
+            rendering = nil
+            residency = nil
         case .desktop: break
         case .appWindow(let usedApp, let window):
             guard let usedApp else {

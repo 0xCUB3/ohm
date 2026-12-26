@@ -507,9 +507,19 @@ internal sealed partial class Pages(Device device, Engines engines, IClock clock
     private bool CanUnload(Page page) => MayUnload(page) && page.Live.Url is not null;
 
     private bool MayUnload(Page page) =>
-        page.TabId is not null && page.Phase == PagePhase.Live && page.HiddenSince is not null
-        && !page.RunsMedia && page.Engine.Supports(EngineCapability.PageResidency)
-        && Tab(page) is { KeepsPageLoaded: false, AgentId: null };
+        page.Phase == PagePhase.Live && page.Engine.Supports(EngineCapability.PageResidency)
+        && Tab(page) is { } tab && EligibleForUnload(page.HasResidencyHolds, page.HiddenSince is null,
+            page.RunsMedia, tab.KeepsPageLoaded, tab.AgentId is not null);
+
+    // gdp: law Held pages stay: held implies !result
+    // gdp: law Visible pages stay: visible implies !result
+    // gdp: law Media pages stay: media implies !result
+    // gdp: law Kept pages stay: kept implies !result
+    // gdp: law Agent pages stay: agentOwned implies !result
+    // gdp: law Unprotected pages qualify: (!held && !visible && !media && !kept && !agentOwned) implies result
+    private static bool EligibleForUnload(bool held, bool visible, bool media, bool kept, bool agentOwned) {
+        return !held && !visible && !media && !kept && !agentOwned;
+    }
 
     /// Unloads a tab's page, which closes keeping its state for its tab.
     internal void Unload(Page page, PageTurn turn) {

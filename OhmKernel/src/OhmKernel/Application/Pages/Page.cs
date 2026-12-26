@@ -26,6 +26,9 @@ internal sealed class Page {
 
     #region Variables
 
+    private readonly HashSet<Guid> residencyHolds = [];
+    internal bool HasResidencyHolds => residencyHolds.Count != 0;
+
     public Guid Id { get; }
     public Engine Engine { get; private set; }
     public Guid ProfileId { get; }
@@ -308,6 +311,11 @@ internal sealed class Page {
     #endregion
 
     #region Actions - Lifecycle
+
+    internal void AcquireResidency(Guid token) => residencyHolds.Add(token);
+
+    /// Only the last consumer leaving makes the page eligible again.
+    internal bool ReleaseResidency(Guid token) => residencyHolds.Remove(token) && !HasResidencyHolds;
 
     /// Moves the page to `next` when it may follow the phase the page is in,
     /// and answers whether it did.

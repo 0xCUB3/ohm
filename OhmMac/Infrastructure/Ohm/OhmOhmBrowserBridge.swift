@@ -78,6 +78,8 @@ final class OhmOhmBrowserBridge: OhmBrowserBridge {
     private var refs: [UUID: [PageRef]] = [:]
     private var trees: [UUID: String] = [:]
     var renderingHoldIdleTimeout: Duration = OhmOhmBrowserBridge.renderingHoldIdleTimeout
+    /// A turn can outlast its rendering timers, including when reading a visible page.
+    private var residency: [UUID: CorePage.ResidencyHold] = [:]
     private var held: [UUID: EnginePage.RenderingHold] = [:]
     private var holdIdleTasks: [UUID: Task<Void, Never>] = [:]
     var observed: [UUID: UUID] = [:]
@@ -164,6 +166,7 @@ final class OhmOhmBrowserBridge: OhmBrowserBridge {
         for tabID in marked { OhmPageMarks.shared.marks[tabID] = nil }
         marked.removeAll()
         onWork = nil
+        residency.removeAll()
     }
 
     /// Re-arms idle release timers for all active rendering holds (e.g. when a REPL script finishes).
@@ -264,6 +267,7 @@ final class OhmOhmBrowserBridge: OhmBrowserBridge {
                 guard !isFresh, aggressively || isExpired || idx < overflow else { continue }
                 if store?.closeSessionTab(tab.id, in: targetSpace.id) == true {
                     Self.lastTouchedByTab.removeValue(forKey: tab.id)
+                    residency[tab.id] = nil
                     releaseRenderingHold(for: tab.id)
                     forget(tab.id)
                     application.vault.clearTrackedSecrets(forTab: tab.id)
@@ -275,7 +279,8 @@ final class OhmOhmBrowserBridge: OhmBrowserBridge {
     }
 
     private func isUsing(_ tabID: UUID) -> Bool {
-        held[tabID] != nil || opening.contains(tabID) || desks[tabID]?.question != nil || observed[tabID] != nil
+        residency[tabID] != nil || held[tabID] != nil || opening.contains(tabID) || desks[tabID]?.question != nil
+            || observed[tabID] != nil
             || (!isReleased && lastMoved[tabID] != nil)
     }
 
@@ -374,6 +379,7 @@ final class OhmOhmBrowserBridge: OhmBrowserBridge {
             tab.agentID == agentID ? target.closeSessionTab(id, in: space.id) : target.closeTab(id, in: space.id)
         else { return false }
         application.pages.reconcile()
+        residency[id] = nil
         releaseRenderingHold(for: id)
         forget(id)
         clearDevToolsCursors(for: id)
@@ -1797,7 +1803,15 @@ final class OhmOhmBrowserBridge: OhmBrowserBridge {
             throw BrowserBridgeError.scriptError("This is one of Ohm's own pages, which agents can't use.")
         }
         if let question = desk(tabID, page).question { throw BrowserBridgeError.scriptError(question.agentPrompt) }
-        if hiddenCopies.page(tabID) == nil { onWork?(tabID) }
+        if hiddenCopies.page(tabID) == nil {
+            if residency[tabID]?.page !== page.corePage {
+                guard let hold = page.corePage.acquireResidencyHold() else {
+                    throw BrowserBridgeError.tabNotFound(tabID)
+                }
+                residency[tabID] = hold
+            }
+            onWork?(tabID)
+        }
         OhmUsedApps.shared.rest(agentID)
         let enginePage = page.enginePage
         if held[tabID]?.pageID != enginePage.id, !(reading && Self.isOnScreen(page)),

@@ -28,6 +28,33 @@ final class OhmBrowserBridgeBoundaryTests: XCTestCase {
 
     // MARK: - Actions - Targets
 
+    func testAgentAndTabCaptureIndependentlyKeepAnOrdinaryPageResident() async throws {
+        let app = try BrowserMacApplication()
+        let bridge = OhmOhmBrowserBridge(application: app)
+        defer { bridge.release() }
+        let server = try await OhmHiddenCopyTests.Server(html: "<title>Shared</title>")
+        defer { server.listener.cancel() }
+        let space = try XCTUnwrap(app.browser.shownSpace)
+        let id = try Self.openTab(server.url.absoluteString, in: space, of: app.browser)
+        let page = try bridge.page(id, reading: true)
+        await bridge.settle(page)
+        let other = try Self.openTab(server.url.absoluteString, in: space, of: app.browser)
+        func unloaded() throws -> Bool {
+            try app.browser.core.send(ReportMemoryPressure(level: .critical)).contains { $0.pageUnloaded?.tabID == id }
+        }
+        bridge.releaseRenderingHolds()
+        XCTAssertFalse(try unloaded())
+        app.browser.selectTab(id)
+        let capture = OhmTakeoverCapture(source: .browserPage(page), maxWidth: 640, prefersH264: false)
+        capture.start(hasCredit: { false }, onFrame: { _, _ in false })
+        defer { capture.stop() }
+        app.browser.selectTab(other)
+        bridge.release()
+        XCTAssertFalse(try unloaded())
+        capture.stop()
+        XCTAssertTrue(try unloaded())
+    }
+
     func testAskBridgeTargetsActiveNormalWindowAndRespectsExplicitPageAndLocks() async throws {
         let app = try BrowserMacApplication()
         let bridge = OhmOhmBrowserBridge(application: app)

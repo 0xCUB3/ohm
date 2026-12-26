@@ -53,6 +53,58 @@ public sealed partial class BrowserContractsTests {
         [.. binding.Commands.OfType<ClosePage>().Where(closing => closing.KeepsState).Select(closing => closing.PageId)];
 
     [Fact]
+    public void OrdinaryTabStaysResidentAfterHidingUntilItsLastConsumerLeaves() {
+        var (app, engine, binding, clock, workspace, window, space, _) = ResidentHost();
+        using var disposal = app;
+        var (_, page) = ShowNewTab(app, engine, clock, workspace, window, space, "https://shared.example/");
+        var (share, agent) = (Guid.NewGuid(), Guid.NewGuid());
+        app.Send(new AcquirePageResidency(page, share));
+        app.Send(new AcquirePageResidency(page, share));
+        ShowNewTab(app, engine, clock, workspace, window, space, "https://shown.example/");
+        app.Send(new AcquirePageResidency(page, agent));
+        clock.Now += TimeSpan.FromMinutes(30);
+        Assert.Empty(Unloaded(app.Drain()));
+        app.Send(new ReleasePageResidency(page, share));
+        app.Send(new ReleasePageResidency(page, share));
+        app.Send(new ReportMemoryPressure(MemoryPressureLevel.Critical));
+        Assert.Empty(UnloadedPages(binding));
+        Assert.Equal([page], Unloaded(app.Send(new ReleasePageResidency(page, agent))));
+        Assert.Equal(new ClosePage(page, KeepsState: true), binding.Commands[^1]);
+    }
+
+    [Fact]
+    public void LastReleasePaysBackBudgetOverflowBeforeTheIdleDeadline() {
+        var (app, engine, binding, clock, workspace, window, space, _) = ResidentHost();
+        using var disposal = app;
+        var (_, first) = ShowNewTab(app, engine, clock, workspace, window, space, "https://first.example/");
+        var token = Guid.NewGuid();
+        app.Send(new AcquirePageResidency(first, token));
+        int budget = DevicePlatform.Desktop.Tabs.LivePageBudget!.Value;
+        for (int index = 0; index < budget; index++) {
+            var (_, page) = ShowNewTab(app, engine, clock, workspace, window, space, $"https://page{index}.example/");
+            app.Send(new AcquirePageResidency(page, Guid.NewGuid()));
+        }
+        Assert.Empty(UnloadedPages(binding));
+        Assert.Equal([first], Unloaded(app.Send(new ReleasePageResidency(first, token))));
+    }
+
+    [Fact]
+    public void ClosingAHeldTabDiscardsItsHoldsAndRejectsLateConsumers() {
+        var (app, engine, binding, clock, workspace, window, space, _) = ResidentHost();
+        using var disposal = app;
+        var (tab, page) = ShowNewTab(app, engine, clock, workspace, window, space, "https://shared.example/");
+        var token = Guid.NewGuid();
+        app.Send(new AcquirePageResidency(page, token));
+        app.Send(new CloseTab(workspace, window, space, tab));
+        Assert.DoesNotContain(app.Workspace(workspace).Current.KnownSpace(space).Tabs, item => item.Id == tab);
+        // On the Mac the page pool releases the archived tab's page.
+        app.Send(new ReleasePage(page, KeepsState: true));
+        Assert.Equal(new ClosePage(page, KeepsState: true), binding.Commands[^1]);
+        Assert.Equal(new UnknownPage(page), Refusal(app, new ReleasePageResidency(page, token)));
+        Assert.Equal(new UnknownPage(page), Refusal(app, new AcquirePageResidency(page, token)));
+    }
+
+    [Fact]
     public void PressureLeavesAnAgentsOwnPagesUntilThePersonTakesThem() {
         var (app, engine, binding, clock, workspace, window, space, _) = ResidentHost();
         using var disposal = app;
@@ -177,9 +229,11 @@ public sealed partial class BrowserContractsTests {
         var (_, blank) = ShowNewTab(app, engine, clock, workspace, window, space, "https://blank.example/", blank: true);
         var (_, playing) = ShowNewTab(app, engine, clock, workspace, window, space, "https://playing.example/");
         app.Report(engine, new PageStateChanged(playing, Showing("https://playing.example/") with { Media = PageMediaActivity.Playing }));
-        var protectedPages = new[] { kept, blank, playing };
+        var (_, shared) = ShowNewTab(app, engine, clock, workspace, window, space, "https://shared.example/");
+        app.Send(new AcquirePageResidency(shared, Guid.NewGuid()));
+        var protectedPages = new[] { kept, blank, playing, shared };
 
-        // However many tabs open, the desktop keeps to its budget: the three
+        // However many tabs open, the desktop keeps to its budget: the four
         // pages it may not take, the one on screen, and those off screen the
         // shortest.
         int budget = DevicePlatform.Desktop.Tabs.LivePageBudget!.Value;
@@ -220,17 +274,22 @@ public sealed partial class BrowserContractsTests {
         Assert.Empty(Unloaded(app.Drain()));
     }
 
-    [Fact]
-    public async Task EndingPlaybackRearmsTheHostWakeForTheRemainingIdleTime() {
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task EndingPlaybackOrTheLastHoldRearmsTheHostWakeForTheRemainingIdleTime(bool held) {
         var (app, engine, binding, clock, workspace, window, space, _) = ResidentHost();
         using var disposal = app;
         var snapshot = Showing("https://playing.example/");
         var (_, playing) = ShowNewTab(app, engine, clock, workspace, window, space, snapshot.Url!);
-        app.Report(engine, new PageStateChanged(playing, snapshot with { Media = PageMediaActivity.Playing }));
+        var token = Guid.NewGuid();
+        if (held) app.Send(new AcquirePageResidency(playing, token));
+        else app.Report(engine, new PageStateChanged(playing, snapshot with { Media = PageMediaActivity.Playing }));
         ShowNewTab(app, engine, clock, workspace, window, space, "https://shown.example/");
         var remaining = TimeSpan.FromMilliseconds(50);
         clock.Now += TimeSpan.FromMinutes(30) - remaining;
-        app.Report(engine, new PageStateChanged(playing, snapshot));
+        if (held) app.Send(new ReleasePageResidency(playing, token));
+        else app.Report(engine, new PageStateChanged(playing, snapshot));
         app.Drain();
         var woke = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
         app.SetWake(() => woke.TrySetResult());

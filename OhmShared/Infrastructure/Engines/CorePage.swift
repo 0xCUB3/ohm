@@ -16,6 +16,26 @@ final class CorePage {
     /// the command the core hands its engine, for Instruments.
     static let historySignposter = DiagnosticLog.pageHistory.signposter
 
+    // MARK: - Types
+
+    /// Each consumer owns a separate token, independent of engine rendering.
+    @MainActor
+    final class ResidencyHold {
+        // MARK: - Variables
+
+        let page: CorePage
+        private let token: UUID
+
+        // MARK: - Initializers
+
+        fileprivate init(page: CorePage, token: UUID) {
+            self.page = page
+            self.token = token
+        }
+
+        isolated deinit { page.releaseResidencyHold(token) }
+    }
+
     // MARK: - Variables
 
     let id: UUID
@@ -59,6 +79,18 @@ final class CorePage {
     init(id: UUID = UUID(), core: OhmKernel) {
         self.id = id
         self.core = core
+    }
+
+    // MARK: - Actions - Residency
+
+    func acquireResidencyHold() -> ResidencyHold? {
+        let token = UUID()
+        guard send(AcquirePageResidency(pageID: id, token: token), refusal: "holding page \(id)") else { return nil }
+        return ResidencyHold(page: self, token: token)
+    }
+
+    private func releaseResidencyHold(_ token: UUID) {
+        send(ReleasePageResidency(pageID: id, token: token), refusal: "releasing the hold on page \(id)")
     }
 
     // MARK: - Actions - Zoom

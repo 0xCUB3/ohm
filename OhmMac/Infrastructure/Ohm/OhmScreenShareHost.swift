@@ -121,8 +121,8 @@ final class OhmScreenShareHost: NSObject, ScreenShareHosting {
         }
 
         func close() {
-            capture.stop()
             input.releaseHeldInputs(on: target)
+            capture.stop()
         }
     }
 
@@ -483,8 +483,10 @@ final class OhmScreenShareHost: NSObject, ScreenShareHosting {
                 request.target, peer: peer, grantID: owner.id, catalogID: request.catalogID,
                 sameProcess: sameProcess), eligible()
         else { throw ScreenShareAvailability.staleCatalog }
-        previous?.close()
+        // Releasing the previous hold can immediately evict an overdue tab.
         let capture = OhmTakeoverCapture(source: source, maxWidth: CGFloat(request.viewportWidth), prefersH264: true)
+        guard capture.isActive else { throw ScreenShareAvailability.targetUnavailable }
+        previous?.close()
         let stream = Stream(
             id: previous?.id ?? UUID(), generation: (oldGeneration ?? 0) + 1, target: target,
             capture: capture, eligible: eligible)

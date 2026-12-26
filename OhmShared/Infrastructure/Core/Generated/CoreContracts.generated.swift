@@ -2885,6 +2885,11 @@ struct AcknowledgeUploads: Intent, CloudSyncIntent, Equatable, Sendable {
     let removed: [SyncRecordReference]
 }
 
+struct AcquirePageResidency: Intent, PageIntent, Equatable, Sendable {
+    let pageID: UUID
+    let token: UUID
+}
+
 struct ActivateMediaSession: PageRequest, Equatable, Sendable {
     typealias Answer = Bool
 
@@ -9099,6 +9104,11 @@ struct ReleaseNotesDue: CoreChange, Equatable, Sendable {
 struct ReleasePage: Intent, PageIntent, Equatable, Sendable {
     let pageID: UUID
     let keepsState: Bool
+}
+
+struct ReleasePageResidency: Intent, PageIntent, Equatable, Sendable {
+    let pageID: UUID
+    let token: UUID
 }
 
 struct ReleaseQuickWindowPage: Intent, PageIntent, Equatable, Sendable {
