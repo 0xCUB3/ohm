@@ -81,7 +81,7 @@ struct OrbitGeneralSettingsPane: View {
                     }
                     VStack(alignment: .leading, spacing: 2) {
                         Toggle("AI features", isOn: aiFeaturesBinding)
-                        OrbitSettingsCaption(Text("Ask, agents, and memory"), underCheckbox: true)
+                        OrbitSettingsCaption(Text("Agents and memory"), underCheckbox: true)
                     }
                     .orbitSettingsGroup()
                     if let softwareUpdates { OrbitSoftwareUpdateRows(updates: softwareUpdates) }
@@ -146,7 +146,7 @@ struct OrbitGeneralSettingsPane: View {
                     Toggle(isOn: aiFeaturesBinding) {
                         VStack(alignment: .leading, spacing: 2) {
                             Text("AI features")
-                            Text("Ask, agents, and memory").font(.footnote).foregroundStyle(.secondary)
+                            Text("Agents and memory").font(.footnote).foregroundStyle(.secondary)
                         }
                     }
                 }

@@ -220,7 +220,7 @@ struct OrbitIPadShellView: View {
                     }
                     if canUseAsk {
                         OrbitMobileAgentBeadsPill(model: model)
-                        Button("Ask", systemImage: "sparkles", action: model.startAsking)
+                        Button("Agents", systemImage: "sparkles", action: model.startAsking)
                     }
                 }
                 .labelStyle(.iconOnly)

@@ -125,7 +125,7 @@ struct OrbitAskComposerView: View {
         /// All of what the chip has no room for.
         var fullTitle: String {
             guard case .tab = icon else { return help ?? quote?.text ?? title }
-            return title + "\n" + String(localized: "Ask can see this page")
+            return title + "\n" + String(localized: "Agents can see this page")
         }
     }
 
@@ -235,7 +235,7 @@ struct OrbitAskComposerView: View {
             ask.provider(pid, for: targetHostID) ?? hostProviders.first(where: \.isReady) ?? hostProviders.first
         let model = provider?.models.first { $0.id == mid } ?? provider?.defaultModel
         return (
-            provider?.id ?? pid, provider, model, provider?.symbol ?? "cpu", model?.title ?? provider?.title ?? "Ask"
+            provider?.id ?? pid, provider, model, provider?.symbol ?? "cpu", model?.title ?? provider?.title ?? "Agents"
         )
     }
     /// What the message asks in a side chat, and nothing while there is no chat to ask it beside.

@@ -15,7 +15,7 @@ struct AgentActivityTitle: View {
     let run: AgentRun
 
     var body: some View {
-        Text(verbatim: run.title.isEmpty ? String(localized: "Ask") : run.title).lineLimit(1)
+        Text(verbatim: run.title.isEmpty ? String(localized: "Agents") : run.title).lineLimit(1)
     }
 }
 

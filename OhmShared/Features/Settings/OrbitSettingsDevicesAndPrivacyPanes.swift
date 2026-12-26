@@ -192,7 +192,7 @@ struct OrbitDevicesSettingsPane: View {
                     }
                 ) {
                     Label("Allow Live Page", systemImage: "macwindow.on.rectangle")
-                    Text("Ask can hand over the page or app it works in.")
+                    Text("Agents can hand over the page or app they work in.")
                 }
             }
             .disabled(!runsAsk)
@@ -238,7 +238,7 @@ struct OrbitDevicesSettingsPane: View {
                         if let problem = deviceLink.problem {
                             Text(verbatim: problem).foregroundStyle(.red)
                         } else {
-                            Text("A Mac you connect to can also run Ask for this device.")
+                            Text("A Mac you connect to can also run Agents for this device.")
                         }
                     }
                 }

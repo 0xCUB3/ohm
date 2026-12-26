@@ -145,7 +145,7 @@ struct OrbitCommandLineSettings: View {
         OrbitSettingsRow("Computer use") {
             VStack(alignment: .leading, spacing: 6) {
                 HStack {
-                    Toggle("Let Ask use other apps", isOn: $askUsesComputer).disabled(isIsolated)
+                    Toggle("Let Agents use other apps", isOn: $askUsesComputer).disabled(isIsolated)
                     Button("Manage Apps…") { sheet = .apps }
                 }
                 Toggle("Let command line agents use other apps", isOn: $agentsUseComputer).disabled(isIsolated)

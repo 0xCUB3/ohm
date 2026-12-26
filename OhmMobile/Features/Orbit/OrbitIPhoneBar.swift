@@ -662,7 +662,7 @@ private struct OrbitIPhoneAddressControls: ViewModifier {
             )
             .accessibilityActions {
                 if canAsk {
-                    Button("Switch to Ask") {
+                    Button("Switch to Agents") {
                         hapticCount += 1
                         model.startAsking()
                     }
@@ -749,6 +749,7 @@ private struct OrbitIPhonePageMenuButton: View {
     let model: MobileBrowserRootModel
     let canAsk: Bool
     let height: CGFloat
+    @AppStorage(OhmMobileAccentColor.storageKey) private var accentColor = OhmMobileAccentColor.ohm
     private var browser: BrowserStore { model.browser }
 
     private func showsMark(over page: MobileBrowserPage) -> Bool {
@@ -779,13 +780,14 @@ private struct OrbitIPhonePageMenuButton: View {
                         ? "text.page.fill" : (page.readerModeState.canToggle ? "line.3.horizontal" : "text.page"),
                     font: .body,
                     height: height,
-                    tint: isReaderActive ? .accentColor : .primary
+                    tint: isReaderActive ? (accentColor.tintColor ?? .accentColor) : .primary
                 )
                 // The symbol calls itself "Drag", in automation even while hidden.
                 .accessibilityLabel(Text(verbatim: "")).accessibilityHidden(true)
                 .overlay {
                     if showsMark {
-                        Circle().fill(Color.accentColor).frame(width: 7, height: 7).offset(x: 9, y: -7)
+                        Circle().fill(accentColor.tintColor ?? .accentColor)
+                            .frame(width: 7, height: 7).offset(x: 9, y: -7)
                             .allowsHitTesting(false).accessibilityHidden(true)
                     }
                 }

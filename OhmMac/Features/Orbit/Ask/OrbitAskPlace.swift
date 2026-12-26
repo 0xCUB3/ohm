@@ -6,11 +6,11 @@ struct OrbitAskPlace: Hashable, Identifiable {
     // MARK: - Static Variables
 
     static let tab = Self(
-        id: "tab", title: String(localized: "Open Ask in Tab"), symbol: "sparkles",
-        help: "\(String(localized: "Open Ask in Tab")) (⇧⌘A)")
+        id: "tab", title: String(localized: "Open Agents in Tab"), symbol: "sparkles",
+        help: "\(String(localized: "Open Agents in Tab")) (⇧⌘A)")
     static let sidebar = Self(
         id: "sidebar", title: String(localized: "Open in Sidebar"), symbol: "sidebar.right",
-        help: String(localized: "Toggle Ask Sidebar (⌥⌘A)"))
+        help: String(localized: "Toggle Agents Sidebar (⌥⌘A)"))
     static let all = [tab, sidebar]
 
     // MARK: - Variables
@@ -33,7 +33,7 @@ struct OrbitAskPlaceButtons: View {
     var body: some View {
         ForEach(OrbitAskPlace.all) { place in
             let isShown = place == shown
-            let title = isShown ? String(localized: "Hide Ask") : place.title
+            let title = isShown ? String(localized: "Hide Agents") : place.title
             Button(title, systemImage: place.symbol) { toggle(place) }
                 // The sidebar's shortcut does nothing from a full Ask tab.
                 .help(isShown || shown == .tab ? title : place.help)

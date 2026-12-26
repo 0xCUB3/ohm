@@ -18,6 +18,7 @@ struct OrbitMobileTabOverview: View {
 
     @Environment(BrowserSync.self) private var sync: BrowserSync?
     @Environment(\.verticalSizeClass) private var verticalSizeClass
+    @AppStorage(OhmMobileAccentColor.storageKey) private var accentColor = OhmMobileAccentColor.ohm
     @State private var isSearching = false
     @State private var query = ""
     @FocusState private var isFieldFocused: Bool
@@ -181,7 +182,7 @@ struct OrbitMobileTabOverview: View {
     }
 
     private var doneButton: some View {
-        control("Done", "checkmark", glass: .regular.tint(.accentColor)) { overview.close() }
+        control("Done", "checkmark", glass: .regular.tint(accentColor.tintColor ?? .accentColor)) { overview.close() }
             .foregroundStyle(.white)
             .contextMenu {
                 if !model.selectedSpaceIsLocked {

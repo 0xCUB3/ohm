@@ -31,9 +31,9 @@ final class OrbitAgentBeadsController {
 
     /// Consistent thread title used uniformly across status popovers and approvals.
     static func taskTag(for thread: BrowserAskThread) -> String {
-        let raw = (thread.title.isEmpty ? (thread.turns.last?.prompt ?? "Ask") : thread.title)
+        let raw = (thread.title.isEmpty ? (thread.turns.last?.prompt ?? "Agents") : thread.title)
             .trimmingCharacters(in: .whitespacesAndNewlines)
-        return raw.isEmpty ? "Ask" : raw
+        return raw.isEmpty ? "Agents" : raw
     }
 }
 

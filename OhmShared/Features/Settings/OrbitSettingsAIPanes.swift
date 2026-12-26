@@ -154,7 +154,7 @@ struct OrbitAIMemorySettingsPane: View {
                 if permissions.dial == .handsFree {
                     OrbitSettingsCaption(
                         Text(
-                            "After one check with Touch ID or your password, Ask signs in with the passwords, codes and passkeys saved in Ohm, on the websites they belong to, until you choose another mode. Logins you set to Never or Ask keep that."
+                            "After one check with Touch ID or your password, Agents sign in with the passwords, codes and passkeys saved in Ohm, on the websites they belong to, until you choose another mode. Logins you set to Never or Ask keep that."
                         )
                     ).padding(.top, 4)
                 }
@@ -472,7 +472,7 @@ struct OrbitAIMemorySettingsPane: View {
                                 fallback: .linkedMac(mac.id), baseID: mac.id))
                     }
                 } else {
-                    Section("Ask") { OrbitSettingsProgressRow("Starting Ohm intelligence…") }
+                    Section("Agents") { OrbitSettingsProgressRow("Starting Ohm intelligence…") }
                 }
                 if let memory = ohm?.intelligence?.memory { memorySections(memory) }
             }
@@ -699,7 +699,7 @@ struct OrbitAIMemorySettingsPane: View {
                 }
                 if deviceLink.pairedMacs.isEmpty { Button("Open Devices Settings", action: onOpenDevices) }
             } header: {
-                Text(runsOnDevice ? "Ask on This Device" : "Ask on Your Mac")
+                Text(runsOnDevice ? "Agents on This Device" : "Agents on Your Mac")
             } footer: {
                 if runsOnDevice {
                     Text(
@@ -708,8 +708,8 @@ struct OrbitAIMemorySettingsPane: View {
                 } else {
                     Text(
                         deviceLink.pairedMacs.isEmpty
-                            ? "Ask runs on your Mac. Connect to one in Settings > Devices."
-                            : "Ask runs on your Mac and follows the permissions you set there.")
+                            ? "Agents run on your Mac. Connect to one in Settings > Devices."
+                            : "Agents run on your Mac and follow the permissions you set there.")
                 }
             }
         }

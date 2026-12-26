@@ -62,7 +62,7 @@ struct BrowserToolbarItem {
         },
         perform: { $0.commandActions.perform(.sharePage) })
     static let activity = BrowserToolbarItem(
-        name: "activity", title: String(localized: "Ask Activity"), symbol: "circle.dotted",
+        name: "activity", title: String(localized: "Agent Activity"), symbol: "circle.dotted",
         isShown: { $0.canShowAsk && $0.activityButton.isShown },
         view: { $0.host(BrowserToolbarActivity(state: $0)) },
         popover: Popover(
@@ -74,12 +74,12 @@ struct BrowserToolbarItem {
             closed: { $0.agentBeads.close() })
     )
     static let askTab = BrowserToolbarItem(
-        name: "askTab", title: String(localized: "Open Ask in Tab"), symbol: askExpand.symbol,
-        help: String(localized: "Open Ask in Tab"),
+        name: "askTab", title: String(localized: "Open Agents in Tab"), symbol: askExpand.symbol,
+        help: String(localized: "Open Agents in Tab"),
         isShown: { $0.hasAsk && !$0.model.isShowingAskSurface }, isEnabled: { $0.canShowAsk },
         perform: { $0.actions?.askTab() })
     static let ask = BrowserToolbarItem(
-        name: BrowserToolbarArrangement.askToggle, title: String(localized: "Ask"), symbol: "sparkles",
+        name: BrowserToolbarArrangement.askToggle, title: String(localized: "Agents"), symbol: "sparkles",
         showsViewInPalette: true, isShown: { $0.hasAsk }, isEnabled: { $0.canUseAsk },
         view: { $0.host(BrowserToolbarAsk(state: $0)) },
         menu: { $0.menu(BrowserAskCommands(state: $0).labelStyle(.titleAndIcon)) })

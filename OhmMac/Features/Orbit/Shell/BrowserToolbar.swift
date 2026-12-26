@@ -539,7 +539,7 @@ struct BrowserLocationButton: View {
         isLocked: Bool, isAsk: Bool, isPrivate: Bool, tab: TabStateModel?, page: BrowserPage?, location: String
     ) -> String {
         if isLocked { return String(localized: "Locked") }
-        if isAsk { return String(localized: "Ask") }
+        if isAsk { return String(localized: "Agents") }
         if location.isEmpty {
             if compact, let view = tab?.nativeView, tab?.surface != .startPage { return String(localized: view.title) }
             if inSidebar && !isPrivate {

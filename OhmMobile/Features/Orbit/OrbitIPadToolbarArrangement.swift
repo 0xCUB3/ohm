@@ -24,7 +24,7 @@ final class OrbitIPadToolbarArrangement {
 
         var title: String {
             switch self {
-            case .ask: String(localized: "Ask")
+            case .ask: String(localized: "Agents")
             case .newTab: String(localized: "New Tab")
             case .spaces: String(localized: "Spaces")
             case .share: String(localized: "Share")

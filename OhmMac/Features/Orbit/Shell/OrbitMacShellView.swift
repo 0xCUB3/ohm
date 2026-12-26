@@ -1164,7 +1164,7 @@ struct OrbitMacShellView: View {
         guard canUseAsk, let ask = ohm?.activate().ask else {
             model.chrome.showNotice(
                 BrowserNotice(
-                    message: String(localized: "Ask isn’t available in this Space."),
+                    message: String(localized: "Agents aren’t available in this Space."),
                     systemImage: "exclamationmark.triangle"
                 )
             )

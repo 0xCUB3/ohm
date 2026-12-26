@@ -157,7 +157,7 @@ struct OrbitMobileAgentsSheet: View {
             .navigationTitle("Agents")
             .toolbar {
                 ToolbarItem(placement: .topBarLeading) {
-                    Button("Open Ask", action: model.openAskTab)
+                    Button("Open Agents", action: model.openAskTab)
                         .disabled(isBlocked)
                 }
                 ToolbarItem(placement: .confirmationAction) {

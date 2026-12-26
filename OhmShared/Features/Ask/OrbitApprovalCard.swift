@@ -98,7 +98,7 @@ struct OrbitApprovalCard: View {
         }
         guard let raw = trimmedNonEmpty(approval.reason) else { return nil }
         return isRemoteHost && raw.contains("Click the page to open it")
-            ? String(localized: "Ask carries on automatically once you’re done.") : raw
+            ? String(localized: "Agents carry on automatically once you’re done.") : raw
     }
     private var folder: String? {
         trimmedNonEmpty(approval.candidatePath ?? thread.workspacePath).map {

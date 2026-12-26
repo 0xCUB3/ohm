@@ -519,7 +519,7 @@ struct BrowserSetupView: View {
             VStack(spacing: 12) {
                 aiChoiceCard(
                     title: "Ohm with AI",
-                    subtitle: "Ask, browser agents, memory, and your AI providers.",
+                    subtitle: "Agents, memory, and your AI providers.",
                     symbol: "sparkles",
                     isSelected: aiEnabled
                 ) {
@@ -528,7 +528,7 @@ struct BrowserSetupView: View {
                 aiChoiceCard(
                     title: "Browser Only (No AI)",
                     subtitle:
-                        "Pure fast browser. Hides Ask and all AI settings; keeps Ohm lighter. Turn on anytime in Settings.",
+                        "Pure fast browser. Hides Agents and all AI settings; keeps Ohm lighter. Turn on anytime in Settings.",
                     symbol: "globe",
                     isSelected: !aiEnabled
                 ) {

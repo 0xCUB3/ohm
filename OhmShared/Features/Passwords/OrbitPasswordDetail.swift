@@ -100,7 +100,7 @@ private struct OrbitPasswordDetail: View {
                     ForEach(VaultAgentPolicy.allCases, id: \.self) { Text($0.title).tag(Optional($0)) }
                 }
                 if let lastAgentUse {
-                    LabeledContent("Used by Ask") {
+                    LabeledContent("Used by Agents") {
                         Text(lastAgentUse, format: .dateTime.month().day().hour().minute())
                     }
                 }

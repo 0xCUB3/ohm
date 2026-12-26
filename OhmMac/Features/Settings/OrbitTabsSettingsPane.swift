@@ -47,7 +47,7 @@ struct OrbitTabsSettingsPane: View {
             }
             .orbitSettingsGroup()
 
-            OrbitSettingsRow("Ask") {
+            OrbitSettingsRow("Agents") {
                 Toggle("Group background chats in Working", isOn: $workingShelfEnabled)
             }
             .orbitSettingsGroup()

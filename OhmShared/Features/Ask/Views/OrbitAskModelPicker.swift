@@ -140,14 +140,14 @@ struct OrbitAskModelPicker: View {
                 }
             }
             if let onOpenSettings {
-                Button("Ask Settings…", systemImage: "gearshape") {
+                Button("Agents Settings…", systemImage: "gearshape") {
                     close()
                     onOpenSettings(nil)
                 }
                 .labelStyle(.iconOnly)
                 .buttonStyle(.borderless)
                 .frame(height: Self.rowHeight)
-                .help("Ask Settings…")
+                .help("Agents Settings…")
             }
         }
         .padding(.vertical, Self.railInset)

@@ -75,6 +75,8 @@ struct OrbitMobileAskTabs: View {
 
     let model: MobileBrowserRootModel
 
+    @AppStorage(OhmMobileAccentColor.storageKey) private var accentColor = OhmMobileAccentColor.ohm
+
     private var favicons: FaviconAssets { model.browser.core.state.favicons }
 
     // MARK: - Body
@@ -106,7 +108,7 @@ struct OrbitMobileAskTabs: View {
                         .padding(.horizontal, 14)
                         .frame(minHeight: 44)
                         .background(
-                            isSelected ? Color.accentColor.opacity(0.15) : .clear,
+                            isSelected ? (accentColor.tintColor ?? .accentColor).opacity(0.15) : .clear,
                             in: .rect(cornerRadius: 16)
                         )
                         .contentShape(.rect)

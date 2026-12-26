@@ -44,7 +44,7 @@ final class AgentNoticeTests: XCTestCase {
     }
 
     func testAChatThatTakesUnlockingOrIsWatchedGivesNothingAway() {
-        XCTAssertEqual(notice(for: [run("", .finished)]).title, String(localized: "Ask"))
+        XCTAssertEqual(notice(for: [run("", .finished)]).title, String(localized: "Agents"))
         var watched = run("Watched", .finished)
         watched.isWatched = true
         XCTAssertNil(AgentNotice.run(of: notice(for: [watched])))

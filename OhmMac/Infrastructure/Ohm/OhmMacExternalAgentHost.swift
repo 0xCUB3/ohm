@@ -608,7 +608,7 @@ final class OhmMacExternalAgentHost {
             guard let rawID = params["threadId"] as? String, let threadID = UUID(uuidString: rawID) else {
                 return fail("Missing or invalid threadId.")
             }
-            guard let ask = application.intelligence?.ask else { return fail("Ask is unavailable.") }
+            guard let ask = application.intelligence?.ask else { return fail("Agents are unavailable.") }
             do {
                 let res = try ask.orchestratorThreadRead(threadID: threadID, maxTurns: params["maxTurns"] as? Int)
                 return ["ok": true, "thread": OhmJSON.object(res)]
@@ -620,7 +620,7 @@ final class OhmMacExternalAgentHost {
             guard let message = params["message"] as? String,
                 !message.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
             else { return fail("Message cannot be empty.") }
-            guard let ask = application.intelligence?.ask else { return fail("Ask is unavailable.") }
+            guard let ask = application.intelligence?.ask else { return fail("Agents are unavailable.") }
             let mode = (params["mode"] as? String).flatMap(AgentThreadSendMode.init(rawValue:)) ?? .auto
             do {
                 let res = try ask.orchestratorThreadSend(
@@ -777,7 +777,7 @@ final class OhmMacExternalAgentHost {
                     URL(string: raw).flatMap { OhmDeviceLinkBridge.inviteHostName(from: $0) }
                     ?? String(localized: "another Mac")
                 let msg = String(
-                    localized: "Connect to “\(host)”, sync, and give each full access to the other’s tabs and Ask")
+                    localized: "Connect to “\(host)”, sync, and give each full access to the other’s tabs and Agents")
                 if let err = await confirm(msg, isUndoable: false, opensMac: true) { return err }
                 do {
                     let device = try await deviceLink.link(using: raw)
@@ -827,8 +827,8 @@ final class OhmMacExternalAgentHost {
             if access != peer.access {
                 let summary =
                     access == .askAndTabs
-                    ? String(localized: "Let “\(peer.name)” run Ask on this Mac and answer for you")
-                    : String(localized: "Let “\(peer.name)” only see tabs and read Ask")
+                    ? String(localized: "Let “\(peer.name)” run Agents on this Mac and answer for you")
+                    : String(localized: "Let “\(peer.name)” only see tabs and read Agents")
                 if let err = await confirm(summary, opensMac: access == .askAndTabs) { return err }
                 guard await deviceLink.setAccess(access, for: peer.id) else {
                     return fail(deviceLink.problem ?? "Failed to save Device Link change.")

@@ -1046,7 +1046,7 @@ final class AskSessionStore {
         if hasLockedAttachedPage(for: thread?.id) || thread.map(isVisible) == false {
             return String(localized: "Unlock the Space this chat uses to go on.")
         }
-        guard let host = host(of: thread) else { return String(localized: "Pair a Mac to use Ask on this device.") }
+        guard let host = host(of: thread) else { return String(localized: "Pair a Mac to use Agents on this device.") }
         return host.isReachable ? nil : String(localized: "\(host.name) is offline.")
     }
 

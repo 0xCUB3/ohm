@@ -82,7 +82,7 @@ final class OhmMacAskBackend: BrowserAskBackend {
     private static let maxOnDevicePageExcerptCharacters = 2_400
 
     private static var missingAgentMessage: String {
-        String(localized: "Install Claude Code or Codex to use Ask on this Mac.")
+        String(localized: "Install Claude Code or Codex to use Agents on this Mac.")
     }
     private static var onDeviceUnavailableMessage: String {
         String(localized: "On-device Apple Intelligence isn’t available on this Mac right now.")

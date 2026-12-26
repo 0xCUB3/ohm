@@ -9,16 +9,16 @@ public sealed partial class ShortcutCommand {
     #region Static Variables
 
     public static readonly ShortcutCommand ToggleAskPanel = new(Kinds.ToggleAskPanel, name: "toggleAskPanel",
-        ShortcutSection.View, title: "Show or Hide Ask", symbol: "bubble.left.and.text.bubble.right",
+        ShortcutSection.View, title: "Show or Hide Agents", symbol: "bubble.left.and.text.bubble.right",
         shortcuts: [new(DevicePlatform.Desktop, Character("a", Command | Option), YieldsToOverrides: true)],
-        menuTitle: "Show Ask", searchTerms: "Ask AI assistant chat panel Claude Codex",
+        menuTitle: "Show Agents", searchTerms: "Agents Ask AI assistant chat panel Claude Codex",
         supportedOn: platform => platform.OffersAsk, availableWhen: ShowingSpace,
         perform: run => run.Request(new ToggleAskPanel()));
 
     public static readonly ShortcutCommand OpenAsk = new(Kinds.OpenAsk, name: "openAsk", ShortcutSection.View,
-        title: "Open Ask", symbol: "bubble.left.and.text.bubble.right.fill",
+        title: "Open Agents", symbol: "bubble.left.and.text.bubble.right.fill",
         shortcuts: [new(DevicePlatform.Desktop, Character("a", Command | Shift), YieldsToOverrides: true)],
-        searchTerms: "Ask AI assistant chat threads projects workbench", supportedOn: platform => platform.OffersAsk,
+        searchTerms: "Agents Ask AI assistant chat threads projects workbench", supportedOn: platform => platform.OffersAsk,
         availableWhen: ShowingSpace, perform: run => run.Request(new OpenAsk()));
 
     public static readonly ShortcutCommand AskAboutPage = new(Kinds.AskAboutPage, name: "askAboutPage",

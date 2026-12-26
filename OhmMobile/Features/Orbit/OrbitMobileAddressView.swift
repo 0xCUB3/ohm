@@ -467,7 +467,7 @@ struct OrbitMobileAddressView: View {
                 )
                 .frame(height: fieldHeight)
                 if canSwitchMode {
-                    Button("Switch to Ask", systemImage: "sparkles") {
+                    Button("Switch to Agents", systemImage: "sparkles") {
                         switchCount += 1
                         model.startAsking()
                     }

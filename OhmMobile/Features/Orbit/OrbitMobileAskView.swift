@@ -276,7 +276,7 @@ struct OrbitMobileAskPane: View {
                 .contentShape(.circle)
                 .glassEffect(.regular.interactive(), in: .circle)
             }
-            Text(verbatim: shownChat?.title ?? String(localized: "Ask"))
+            Text(verbatim: shownChat?.title ?? String(localized: "Agents"))
                 .font(.headline)
                 .lineLimit(1)
                 .frame(maxWidth: .infinity, alignment: .leading)

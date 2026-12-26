@@ -57,9 +57,9 @@ struct OrbitSettingsView: View {
                 case .shortcuts: (String(localized: "Shortcuts"), "keyboard")
                 case .advanced: (String(localized: "Advanced"), "gearshape.2")
                 case .featureFlags: (String(localized: "Feature Flags"), "flag.2.crossed")
-                case .aiAndMemory: (String(localized: "Ask"), "bubble.left.and.text.bubble.right")
+                case .aiAndMemory: (String(localized: "Agents"), "bubble.left.and.text.bubble.right")
             #else
-                case .aiAndMemory: (String(localized: "Ask & Memory"), "cpu")
+                case .aiAndMemory: (String(localized: "Agents"), "cpu")
             #endif
             }
         }
@@ -137,7 +137,7 @@ struct OrbitSettingsView: View {
                 case .extensions:
                     ["extension", "extensions", "add-on", "addon", "chrome", "web store", "plugin", "plugins"]
                 case .aiAndMemory:
-                    ["ai", "ask", "agent", "agents", "memory", "vault", "notes", "mac", "default mac"]
+                    ["ai", "ask", "agent", "agents", "ohm agent", "memory", "vault", "notes", "mac", "default mac"]
                 case .devices:
                     [
                         "device", "devices", "sync", "icloud", "cloud", "conflict", "link", "device link", "pair",

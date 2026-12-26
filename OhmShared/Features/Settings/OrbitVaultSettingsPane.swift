@@ -142,7 +142,7 @@ struct OrbitVaultSettingsPane: View {
     /// What the choice means, or what happens while there is none.
     private func policySummary(of vault: OhmAgentVaultController) -> Text {
         if let choice = vault.defaultPolicy { return Text(verbatim: choice.summary) }
-        return Text("Only Ask can sign in, and asks first unless \(TrustDialMode.handsFree.title) is on.")
+        return Text("Only Agents can sign in, and ask first unless \(TrustDialMode.handsFree.title) is on.")
     }
 
     private var activityRows: some View {

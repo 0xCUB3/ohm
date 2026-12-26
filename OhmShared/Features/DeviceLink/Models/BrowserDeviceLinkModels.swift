@@ -9,7 +9,7 @@ enum BrowserDeviceLinkAccess: String, CaseIterable, Identifiable, Hashable, Send
 
     /// What connecting two devices means for both, said before either one agrees to it.
     static let linkingGrants = String(
-        localized: "Both sync and get full access to tabs and Ask.")
+        localized: "Both sync and get full access to tabs and Agents.")
 
     var id: String { rawValue }
 

@@ -28,7 +28,7 @@ extension ComputerQuestion {
         switch subject {
         case .permission(.accessibility): String(localized: "To use \(app.name), Ohm needs Accessibility.")
         case .permission(.screenRecording): String(localized: "To see \(app.name), Ohm needs Screen Recording.")
-        case .use: String(localized: "Let Ask use \(app.name)?")
+        case .use: String(localized: "Let Agents use \(app.name)?")
         }
     }
 }

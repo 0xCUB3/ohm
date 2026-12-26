@@ -74,7 +74,7 @@ enum OrbitMobileTokens {
     /// Reads `chat` only for Ask tabs so unrelated tabs skip streaming observation updates.
     @MainActor static func title(for tab: TabStateModel, chat: @autoclosure () -> BrowserAskThread?) -> String {
         if isStartSurface(tab) { return String(localized: "Start Page") }
-        if tab.nativeView == .ask { return chat()?.title ?? String(localized: "Ask") }
+        if tab.nativeView == .ask { return chat()?.title ?? String(localized: "Agents") }
         if tab.nativeView == .settings { return String(localized: "Settings") }
         if !tab.displayTitle.isEmpty { return tab.displayTitle }
         return displayHost(for: tab.url.flatMap(URL.init(string:))) ?? String(localized: "New Tab")
@@ -302,6 +302,7 @@ struct OrbitMobileChatReturnChip: View {
     let onReturn: () -> Void
     let onDismiss: () -> Void
     @Environment(\.colorScheme) private var colorScheme
+    @AppStorage(OhmMobileAccentColor.storageKey) private var accentColor = OhmMobileAccentColor.ohm
     @State private var hapticCount = 0
 
     private var namedTitle: String? {
@@ -323,7 +324,7 @@ struct OrbitMobileChatReturnChip: View {
                     HStack(spacing: 6) {
                         Image(systemName: "sparkles")
                             .font(.caption.weight(.semibold))
-                            .foregroundStyle(Color.accentColor)
+                            .foregroundStyle(accentColor.tintColor ?? .accentColor)
                         Text(verbatim: title)
                             .font(.subheadline.weight(.medium))
                             .foregroundStyle(.primary)

@@ -24,7 +24,7 @@ private struct WhatsNewCard: Identifiable {
             summary: "Type /btw to ask on the side. Interrupted chats on your Mac pick up where they left off.",
             needsAI: true),
         WhatsNewCard(
-            symbol: "apple.intelligence", badge: new, title: "Ask on Your Device",
+            symbol: "apple.intelligence", badge: new, title: "Agents on Your Device",
             summary: "Chat with Apple Intelligence without an account or API key. The chat stays on this device.",
             needsAI: true),
         WhatsNewCard(

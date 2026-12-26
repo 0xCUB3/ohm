@@ -105,7 +105,7 @@ final class VaultFullAccess {
 
     private func answer(to question: UUID) async -> Standing {
         let reason = String(
-            localized: "let Ask sign in for you with your saved passwords and passkeys, without asking each time")
+            localized: "let Agents sign in for you with your saved passwords and passkeys, without asking each time")
         do {
             guard try await authenticator.authenticate(reason: reason) else { return .declined }
         } catch {

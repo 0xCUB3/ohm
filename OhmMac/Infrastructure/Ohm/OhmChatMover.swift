@@ -142,7 +142,7 @@ final class OhmChatMover {
     /// Makes the chat that came one of this Mac's.
     func take(_ arrival: ChatMoveArrival) async -> ChatMoveAnswer {
         guard let ask = ask(), let scratch = try? Self.scratch(for: arrival.moveID) else {
-            return .refused(String(localized: "Ask isn’t in use there."))
+            return .refused(String(localized: "Agents aren’t in use there."))
         }
         defer { try? FileManager.default.removeItem(at: scratch) }
         guard let data = try? Data(contentsOf: scratch.appending(path: Self.chatName)),

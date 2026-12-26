@@ -89,8 +89,8 @@ struct OrbitAskTabView: View {
                     onMove: onMove, onCloseDrawer: onCloseDrawer)
             } else {
                 ContentUnavailableView(
-                    "Ask Unavailable", systemImage: "sparkles",
-                    description: Text("Ask isn’t available in a private window."))
+                    "Agents Unavailable", systemImage: "sparkles",
+                    description: Text("Agents aren’t available in a private window."))
             }
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity)

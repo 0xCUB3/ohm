@@ -53,9 +53,9 @@ final class OhmFoundationModelsAskBackend: BrowserAskBackend, LocalAskAvailabili
     private static let unsupportedOSMessage = String(
         localized: "On-device Apple Intelligence requires iOS 26 or later.")
     private static let aiDisabledMessage = String(
-        localized: "Turn on Ask in Settings to use on-device Apple Intelligence.")
+        localized: "Turn on Agents in Settings to use on-device Apple Intelligence.")
     private static let privateSpaceMessage = String(
-        localized: "Ask isn’t available in Private Browsing.")
+        localized: "Agents aren’t available in Private Browsing.")
     private static let attachmentsUnsupportedMessage = String(
         localized:
             "On-device Apple Intelligence doesn’t support file or image attachments. Pair a Mac to attach files.")
@@ -589,7 +589,7 @@ final class OhmFoundationModelsAskBackend: BrowserAskBackend, LocalAskAvailabili
             case .deviceNotEligible:
                 return String(localized: "This device doesn’t support on-device Apple Intelligence.")
             case .appleIntelligenceNotEnabled:
-                return String(localized: "Turn on Apple Intelligence in Settings to use on-device Ask.")
+                return String(localized: "Turn on Apple Intelligence in Settings to use on-device Agents.")
             case .modelNotReady:
                 return assetsUnavailableMessage
             @unknown default:

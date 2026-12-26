@@ -133,7 +133,8 @@ struct BrowserMacCommand {
     static let toggleAskPanel = cmd(
         .toggleAskPanel,
         { $0.offersAsk && $0.browser.shownTab?.nativeView != .ask && !$0.chrome.isCommandPalettePresented },
-        title: { $0.chrome.isAskDrawerPresented ? "Hide Ask" : "Show Ask" }, { $0.chrome.askDrawerRequest = .toggle })
+        title: { $0.chrome.isAskDrawerPresented ? "Hide Agents" : "Show Agents" },
+        { $0.chrome.askDrawerRequest = .toggle })
     static let openAsk = cmd(.openAsk, { $0.offersAsk }, { $0.browser.openAsk() })
     static let askAboutPage = page(
         .askAboutPage, { $0.offersAsk && BrowserAskPageContext(page: $0.commandPage) != nil }, palette: true,

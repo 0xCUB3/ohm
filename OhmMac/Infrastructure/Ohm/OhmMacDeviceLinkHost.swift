@@ -329,7 +329,7 @@ final class OhmMacDeviceLinkHost: BrowserDeviceLinkHosting {
                     return await self.requestAskAccess(from: peer)
                 },
                 onRunRemoteAsk: { [weak self] req, _ in
-                    await self?.run(req) ?? .init(accepted: false, threadLabel: "", summary: "Ask is unavailable")
+                    await self?.run(req) ?? .init(accepted: false, threadLabel: "", summary: "Agents are unavailable")
                 }))
         await server.register(ApprovalsLinkCapability { [weak self] dec, _ in await self?.answer(dec) ?? false })
         await server.register(takeover.attach(server: server))
@@ -1183,7 +1183,8 @@ final class OhmMacDeviceLinkHost: BrowserDeviceLinkHosting {
         defer { pendingAccessRequests.remove(existing.publicKeyFingerprint) }
 
         let allowed = await ownerAllows(
-            String(localized: "Allow “\(existing.name)” to run Ask and approve actions on this Mac"), for: existing.name
+            String(localized: "Allow “\(existing.name)” to run Agents and approve actions on this Mac"),
+            for: existing.name
         )
         guard allowed, let current = bridge.device(fingerprint: existing.publicKeyFingerprint) else {
             return deny(

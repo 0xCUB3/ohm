@@ -420,6 +420,7 @@ private struct OrbitMobileChatObservers: ViewModifier {
 
 struct OrbitMobileNoticeToastView: View {
     let notice: BrowserNotice
+    @AppStorage(OhmMobileAccentColor.storageKey) private var accentColor = OhmMobileAccentColor.ohm
 
     var body: some View {
         HStack(spacing: 8) {
@@ -435,7 +436,7 @@ struct OrbitMobileNoticeToastView: View {
                 Button(action.title, action: action.perform)
                     .font(.system(size: 12.5, weight: .semibold))
                     .buttonStyle(.plain)
-                    .foregroundStyle(Color.accentColor)
+                    .foregroundStyle(accentColor.tintColor ?? .accentColor)
             }
         }
         .padding(.horizontal, 14)

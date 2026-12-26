@@ -256,6 +256,7 @@ private struct OrbitIPadSplitCard: View {
     let tab: TabStateModel
     let space: SpaceModel
     @Environment(\.colorScheme) private var colorScheme
+    @AppStorage(OhmMobileAccentColor.storageKey) private var accentColor = OhmMobileAccentColor.ohm
 
     var body: some View {
         let isFocused = tab.id == model.browser.shownTab?.id
@@ -269,7 +270,10 @@ private struct OrbitIPadSplitCard: View {
         .overlay {
             if isFocused {
                 RoundedRectangle(cornerRadius: OrbitMobileTokens.ipadWebViewCornerRadius, style: .continuous)
-                    .strokeBorder(Color.accentColor.opacity(colorScheme == .dark ? 0.65 : 0.45), lineWidth: 1.5)
+                    .strokeBorder(
+                        (accentColor.tintColor ?? .accentColor).opacity(colorScheme == .dark ? 0.65 : 0.45),
+                        lineWidth: 1.5
+                    )
                     .allowsHitTesting(false)
                     .accessibilityHidden(true)
             }

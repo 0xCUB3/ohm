@@ -182,7 +182,7 @@ extension OhmIntelligenceHost {
                 return application.stackedWindowIDs.first
             }
             intelligence.ask.sendChat = { [weak host] in
-                await host?.send($0) ?? .refused(String(localized: "Ask is closing."))
+                await host?.send($0) ?? .refused(String(localized: "Agents are closing."))
             }
             intelligence.ask.openLink = {
                 browser.openLink($0, from: $1, inBackground: NSEvent.modifierFlags.contains(.command))

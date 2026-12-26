@@ -125,7 +125,7 @@ struct OrbitDeviceDockView: View {
                 if let id = activeDevice?.id { appearanceByDevice[id] = next }
                 runAction(.setAppearance(next))
             }
-            dockButton("camera.viewfinder", "Send Screenshot to Ask", hasBootedDevice && !isCapturing, captureToAsk)
+            dockButton("camera.viewfinder", "Send Screenshot to Agents", hasBootedDevice && !isCapturing, captureToAsk)
             if let onCollapse {
                 dockButton("arrow.down.right.and.arrow.up.left", "Collapse to Chat", true, onCollapse)
             }

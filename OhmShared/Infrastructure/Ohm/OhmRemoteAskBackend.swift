@@ -37,7 +37,7 @@ final class OhmRemoteAskBackend: BrowserAskBackend {
     func run(_ request: BrowserAskTurnRequest) -> AsyncStream<BrowserAskEvent> {
         guard let host = request.hostDeviceID else {
             return AsyncStream { continuation in
-                continuation.yield(.failed(String(localized: "Pair a Mac to use Ask on this device.")))
+                continuation.yield(.failed(String(localized: "Pair a Mac to use Agents on this device.")))
                 continuation.finish()
             }
         }

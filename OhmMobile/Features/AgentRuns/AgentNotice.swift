@@ -70,7 +70,7 @@ enum AgentNotice {
 
     /// Puts what `run` says into `content`, including workspace, Mac (when several are linked), and duration.
     static func fill(_ content: UNMutableNotificationContent, with run: AgentRun, among runs: [AgentRun]) {
-        content.title = run.title.isEmpty ? String(localized: "Ask") : run.title
+        content.title = run.title.isEmpty ? String(localized: "Agents") : run.title
         content.subtitle = subtitle(for: run, among: runs)
         content.body = run.words.isEmpty ? words(for: run.state) : run.words
         content.threadIdentifier = run.macID.uuidString + "/" + run.id.uuidString
