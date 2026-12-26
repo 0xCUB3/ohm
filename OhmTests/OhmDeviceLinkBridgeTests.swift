@@ -391,6 +391,58 @@ final class OhmDeviceLinkBridgeTests: XCTestCase {
         XCTAssertNil(queue.takeBatch(desktop: true))
     }
 
+    func testTypingShipsTogetherAndASavedSecretShipsApart() {
+        var queue = AskTakeoverController.InputQueue()
+        for letter in ["h", "é", "y"] { queue.append(.init(kind: .text, text: letter)) }
+        queue.append(.init(kind: .keyDown, keyCode: 51))
+        queue.append(.init(kind: .text, text: "a"))
+        for secret in ["one", "two"] {
+            queue.append(.init(kind: .text, text: secret, secretOrigin: "https://example.com"))
+        }
+        queue.append(.init(kind: .text, text: "b"))
+        XCTAssertEqual(
+            queue.takeBatch(desktop: false),
+            [
+                .init(kind: .text, text: "héy"), .init(kind: .keyDown, keyCode: 51), .init(kind: .text, text: "a"),
+                .init(kind: .text, text: "one", secretOrigin: "https://example.com"),
+                .init(kind: .text, text: "two", secretOrigin: "https://example.com"), .init(kind: .text, text: "b"),
+            ])
+        queue.append(.init(kind: .text, text: String(repeating: "a", count: 3_999)))
+        queue.append(.init(kind: .text, text: "é!"))
+        XCTAssertEqual(queue.takeBatch(desktop: false)?.map { $0.text?.utf16.count }, [3_999])
+        XCTAssertEqual(queue.takeBatch(desktop: false)?.map(\.text), ["é!"])
+    }
+
+    /// Typing and frames read the last answer at once, however long the page takes to give the next.
+    func testFocusAnswersWithoutWaitingAndLooksAgainAfterAMove() async throws {
+        var asked: [CheckedContinuation<TakeoverPoint?, Never>] = []
+        var document = 1
+        var changes = 0
+        let focus = OhmTakeoverFocus(
+            document: { document }, look: { await withCheckedContinuation { asked.append($0) } })
+        focus.onChange = { changes += 1 }
+        func settle(_ count: Int) async throws {
+            for _ in 0..<200 where asked.count < count { try await Task.sleep(for: .milliseconds(5)) }
+            XCTAssertEqual(asked.count, count)
+        }
+        XCTAssertNil(focus.current)
+        try await settle(1)
+        // The input came while the page was being asked, so that answer may be older than it.
+        focus.inputMovedFocus()
+        asked[0].resume(returning: nil)
+        try await settle(2)
+        let field = TakeoverPoint(u: 0.4, v: 0.3)
+        asked[1].resume(returning: field)
+        for _ in 0..<200 where focus.current == nil { try await Task.sleep(for: .milliseconds(5)) }
+        XCTAssertEqual(focus.current, field)
+        XCTAssertEqual(changes, 1)
+        // A new document has no focused field until it says so.
+        document = 2
+        XCTAssertNil(focus.current)
+        focus.stop()
+        for waiting in asked.dropFirst(2) { waiting.resume(returning: nil) }
+    }
+
     func testDesktopIgnoresWindowServerOverlaysButBlocksOhmAndUnapprovedWindows() {
         let protection = OhmScreenShareHost.DesktopProtection(approved: [:])
         let point = CGPoint(x: 20, y: 20)

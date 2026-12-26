@@ -259,6 +259,140 @@ final class WebKitAgentStageTests: XCTestCase {
         XCTAssertGreaterThan(second, first)
     }
 
+    /// A person signing in from afar types into a page no window shows. It goes in at once and in order, and a saved
+    /// password only while the page is where it was chosen for.
+    func testLiveSignInTypesInOrderWithoutPausesAndKeepsSecretsToTheirSite() async throws {
+        let app = try BrowserMacApplication()
+        let bridge = OhmOhmBrowserBridge(application: app)
+        defer { bridge.release() }
+        let server = try await OhmHiddenCopyTests.Server(
+            html: """
+                <!doctype html>
+                <style>body { margin: 0 } input { position: absolute; left: 0; width: 50vw; height: 20vh }</style>
+                <input id=name style="top: 0"><input id=pass type=password style="top: 50vh">
+                """)
+        defer { server.listener.cancel() }
+        let space = try XCTUnwrap(app.browser.shownSpace)
+        let id = try XCTUnwrap(app.browser.openNewTab(url: server.url, in: space.id, selecting: false))
+        let page = try bridge.page(id, reading: true)
+        await bridge.settle(page)
+        bridge.releaseRenderingHolds()
+        XCTAssertNil(page.nativeView.window)
+        let input = OhmTakeoverInput()
+        let target = OhmTakeoverInput.Target.browserPage(page)
+        func click(_ v: Double) async {
+            await input.apply(
+                [.init(kind: .pointerDown, u: 0.2, v: v), .init(kind: .pointerUp, u: 0.2, v: v)], to: target)
+        }
+        func value(_ field: String, is expected: String) async throws -> String? {
+            var found: String?
+            for _ in 0..<60 where found != expected {
+                try await Task.sleep(for: .milliseconds(20))
+                found =
+                    try await page.webView.callAsyncJavaScript(
+                        "return document.getElementById(field).value", arguments: ["field": field],
+                        contentWorld: .page) as? String
+            }
+            return found
+        }
+        await click(0.1)
+        for _ in 0..<60 {
+            if await input.isTextInputFocused(on: target) { break }
+            try await Task.sleep(for: .milliseconds(20))
+        }
+        let place = await input.focusedField(on: target)
+        XCTAssertEqual(try XCTUnwrap(place).v, 0.1, accuracy: 0.05)
+
+        var events: [TakeoverInputEvent] = []
+        for letter in "aB3@'zażółć漢🙂mnopqr" {
+            events += [
+                .init(kind: .text, text: "\(letter)x"), .init(kind: .keyDown, keyCode: 51),
+                .init(kind: .keyUp, keyCode: 51),
+            ]
+        }
+        let started = ContinuousClock.now
+        await input.apply(events, to: target)
+        // As many presses with an agent's pauses take at least 280 ms.
+        XCTAssertLessThan(ContinuousClock.now - started, .milliseconds(250))
+        let typed = try await value("name", is: "aB3@'zażółć漢🙂mnopqr")
+        XCTAssertEqual(typed, "aB3@'zażółć漢🙂mnopqr")
+
+        let origin = try XCTUnwrap(CredentialOrigin(url: server.url)).description
+        await click(0.6)
+        let password = TakeoverInputEvent(kind: .text, text: "hunter2!", secretOrigin: origin)
+        var accepted = false
+        for _ in 0..<60 where !accepted { accepted = await input.apply([password], to: target) }
+        XCTAssertTrue(accepted)
+        let elsewhere = await input.apply(
+            [.init(kind: .text, text: "leak", secretOrigin: "https://example.com")], to: target)
+        XCTAssertFalse(elsewhere)
+        let filled = try await value("pass", is: "hunter2!")
+        XCTAssertEqual(filled, "hunter2!")
+        _ = try await page.webView.callAsyncJavaScript("document.activeElement.blur()", contentWorld: .page)
+        let blind = await input.apply([password], to: target)
+        XCTAssertFalse(blind)
+    }
+
+    func testCoveredPicturesKeepEveryPixelAndCoverCardsFromThePersonSigningInToo() async throws {
+        let app = try BrowserMacApplication()
+        let bridge = OhmOhmBrowserBridge(application: app)
+        defer { bridge.release() }
+        let server = try await OhmHiddenCopyTests.Server(
+            html: """
+                <!doctype html>
+                <style>
+                  body { margin: 0; background: rgb(200, 30, 60) }
+                  input { position: absolute; left: 0; width: 100vw; height: 40vh; border: 0; background: #0f0 }
+                </style>
+                <input type=password value=secret style="top: 0">
+                <input autocomplete=cc-number value=4242424242424242 style="top: 50vh">
+                """)
+        defer { server.listener.cancel() }
+        let space = try XCTUnwrap(app.browser.shownSpace)
+        let id = try XCTUnwrap(app.browser.openNewTab(url: server.url, in: space.id, selecting: false))
+        let page = try bridge.page(id)
+        await bridge.settle(page)
+        _ = try await page.webView.callAsyncJavaScript(
+            "await new Promise(requestAnimationFrame); await new Promise(requestAnimationFrame);", contentWorld: .page)
+        func colors(_ picture: CoveredPicture) -> [[Int]] {
+            let bitmap = NSBitmapImageRep(cgImage: picture.image)
+            return [0.35, 0.45, 0.85].map { v in
+                var pixel = [0, 0, 0, 0]
+                let (x, y) = (bitmap.pixelsWide - 20, Int(Double(bitmap.pixelsHigh) * v))
+                bitmap.getPixel(&pixel, atX: x, y: y)
+                return pixel
+            }
+        }
+        let uncovered = await withCheckedContinuation { done in
+            page.takePicture(area: nil, width: 600) { done.resume(returning: $0) }
+        }
+        let native = try XCTUnwrap(uncovered?.cgImage(forProposedRect: nil, context: nil, hints: nil))
+        let anyone = await page.coveredPicture(width: 600, for: .anyone, fingerprints: true)
+        let person = await page.coveredPicture(width: 600, for: .personSigningIn, fingerprints: true)
+        let (all, own) = (try XCTUnwrap(anyone), try XCTUnwrap(person))
+        for picture in [all, own] {
+            XCTAssertEqual([picture.image.width, picture.image.height], [native.width, native.height])
+            XCTAssertEqual(picture.image.colorSpace, native.colorSpace)
+        }
+        let seen = colors(CoveredPicture(image: native, size: all.size, fingerprint: nil))
+        XCTAssertEqual(colors(all)[1], seen[1], "What isn't covered keeps its color")
+        XCTAssertNotEqual(colors(all)[0], seen[0])
+        XCTAssertNotEqual(colors(all)[2], seen[2])
+        XCTAssertEqual(colors(own)[0], seen[0])
+        XCTAssertNotEqual(colors(own)[2], seen[2])
+        XCTAssertNotNil(all.fingerprint)
+        XCTAssertEqual(all.fingerprint, own.fingerprint)
+        let still = await page.pictureFingerprint(width: 600)
+        XCTAssertEqual(still, all.fingerprint)
+        _ = try await page.webView.callAsyncJavaScript(
+            """
+            document.body.style.background = 'blue';
+            await new Promise(requestAnimationFrame); await new Promise(requestAnimationFrame);
+            """, contentWorld: .page)
+        let changed = await page.pictureFingerprint(width: 600)
+        XCTAssertNotEqual(changed, all.fingerprint)
+    }
+
     func testDisplayScrollRejectsMalformedPointsAndPreservesTheHeldButton() async {
         var posted = [CGEvent]()
         let input = OhmTakeoverInput(desktop: .init(isTrusted: { true }, post: { event, _ in posted.append(event) }))
@@ -390,6 +524,16 @@ final class WebKitAgentStageTests: XCTestCase {
             XCTAssertEqual(frames.count, count)
             XCTAssertTrue(try XCTUnwrap(frames.last).isKeyFrame)
         }
+        // A page at rest sends nothing more, and what changes on it afterwards still goes out.
+        credit = true
+        capture.creditAvailable()
+        try await Task.sleep(for: .milliseconds(300))
+        XCTAssertEqual(frames.count, 2)
+        _ = try await page.webView.callAsyncJavaScript(
+            "document.body.style.background = 'blue'", contentWorld: .page)
+        let deadline = ContinuousClock.now + .seconds(5)
+        while frames.count < 3 && ContinuousClock.now < deadline { try await Task.sleep(for: .milliseconds(10)) }
+        XCTAssertEqual(frames.count, 3)
     }
 
     func testCaptureComparesEveryChannelAndIgnoresRowPadding() throws {

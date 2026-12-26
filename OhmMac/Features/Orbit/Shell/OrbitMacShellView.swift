@@ -1365,13 +1365,16 @@ private struct OrbitLiveSessionHost: View {
         let shown = shownSession
         ZStack {
             if let ask, let shown {
-                OrbitAskTakeoverView(session: shown, controller: ask.takeover, ask: ask) { ask.dismiss(shown) }
-                    .id(shown.id)
-                    .clipShape(Self.shape)
-                    .orbitHairlineRim(in: Self.shape)
-                    .padding(Self.margin)
-                    .onDisappear { ask.dismiss(shown) }
-                    .transition(reduceMotion ? .opacity : OhmMotion.inPlaceTransition)
+                OrbitAskTakeoverView(
+                    session: shown, controller: ask.takeover, ask: ask, browser: model.browser,
+                    spaceAccess: model.spaceAccess
+                ) { ask.dismiss(shown) }
+                .id(shown.id)
+                .clipShape(Self.shape)
+                .orbitHairlineRim(in: Self.shape)
+                .padding(Self.margin)
+                .onDisappear { ask.dismiss(shown) }
+                .transition(reduceMotion ? .opacity : OhmMotion.inPlaceTransition)
             }
         }
         .animation(OhmMotion.resolved(OhmMotion.morph, reduceMotion: reduceMotion), value: shown?.id)

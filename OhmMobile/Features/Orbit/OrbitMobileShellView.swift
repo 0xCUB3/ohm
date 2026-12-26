@@ -215,9 +215,12 @@ private struct OrbitMobileShellSheets: ViewModifier {
             .sheet(item: sheet, onDismiss: { hasSheet = model.presentation.sheet != nil }) { sheetContent(for: $0) }
             .fullScreenCover(item: liveSession) { session in
                 if let ask {
-                    OrbitAskTakeoverView(session: session, controller: ask.takeover, ask: ask) { ask.dismiss(session) }
-                        .statusBarHidden()
-                        .persistentSystemOverlays(.hidden)
+                    OrbitAskTakeoverView(
+                        session: session, controller: ask.takeover, ask: ask, browser: browser,
+                        spaceAccess: spaceAccess
+                    ) { ask.dismiss(session) }
+                    .statusBarHidden()
+                    .persistentSystemOverlays(.hidden)
                 }
             }
             .onChange(of: model.presentation.sheet != nil, initial: true) { _, isUp in if isUp { hasSheet = true } }

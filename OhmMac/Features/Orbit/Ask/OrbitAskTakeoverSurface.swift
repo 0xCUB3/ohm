@@ -167,6 +167,7 @@ final class TakeoverNSView: NSView, @preconcurrency NSTextInputClient {
     private func place() {
         guard let state, !bounds.isEmpty else { return restoreCursor() }
         (canvas.view, canvas.picture) = (bounds.size, state.picture)
+        canvas.cover.top = state.controlsHeight
         // A point there is a point here at its actual size.
         if showsActualSize && !isPinching {
             canvas.show(at: state.remote.width / max(1, canvas.fitted.width))

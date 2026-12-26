@@ -135,6 +135,62 @@ final class VaultSecretsTests: XCTestCase {
         func shutdown() async {}
     }
 
+    // MARK: - Actions - Live Page
+
+    func testLivePageOffersOnlyTheSitesLoginsAndReadsOneAfterApproval() async throws {
+        let fixture = try Fixture()
+        let id = try await fixture.add("login.example.com", password: "one")
+        _ = try await fixture.add("other.example.org", password: "two")
+        let access = BrowserSpaceAccessController(core: fixture.browser.core, authenticator: fixture.authenticator)
+        let passwords = OrbitLivePasswords(
+            browser: fixture.browser, spaceAccess: access, secrets: fixture.secrets)
+        await passwords.load(for: "https://login.example.com")
+        XCTAssertEqual(passwords.logins.map(\.id), [id])
+        XCTAssertEqual(passwords.logins.first?.hasCode, true)
+        XCTAssertEqual(fixture.authenticator.asked, 0, "Names need no approval")
+        for elsewhere in ["https://unknown.example.net", "http://login.example.com", "login.example.com"] {
+            await passwords.load(for: elsewhere)
+            XCTAssertEqual(passwords.logins, [], elsewhere)
+        }
+
+        func read(_ origin: String) async -> String? {
+            try? await passwords.read(.password, of: id, for: origin)
+        }
+        fixture.authenticator.approves = false
+        let denied = await read("https://login.example.com")
+        XCTAssertNil(denied)
+        fixture.authenticator.approves = true
+        let approved = await read("https://login.example.com")
+        XCTAssertEqual(approved, "one")
+        let movedOn = await read("https://other.example.org")
+        XCTAssertNil(movedOn)
+        XCTAssertEqual(fixture.authenticator.asked, 2)
+    }
+
+    func testLivePageLeavesOutALoginOnceItsSpaceLocks() async throws {
+        @MainActor
+        final class Lock {
+            var isLocked = false
+            func evaluate(_ ids: Set<UUID>) -> [UUID: CredentialSpaceLock] {
+                Dictionary(uniqueKeysWithValues: ids.map { ($0, isLocked ? .locked : .open) })
+            }
+        }
+        let lock = Lock()
+        let fixture = try Fixture { await lock.evaluate($0) }
+        let id = try await fixture.add()
+        let access = BrowserSpaceAccessController(core: fixture.browser.core, authenticator: fixture.authenticator)
+        let passwords = OrbitLivePasswords(
+            browser: fixture.browser, spaceAccess: access, secrets: fixture.secrets)
+        await passwords.load(for: "https://example.com")
+        XCTAssertEqual(passwords.logins.map(\.id), [id])
+        // It locks while the owner is asked, after the login was listed.
+        fixture.authenticator.meanwhile = { lock.isLocked = true }
+        let read = try? await passwords.read(.password, of: id, for: "https://example.com")
+        XCTAssertNil(read)
+        await passwords.load(for: "https://example.com")
+        XCTAssertEqual(passwords.logins, [])
+    }
+
     // MARK: - Actions - Access
 
     func testLockWhileAuthenticatingRequiresFreshApproval() async throws {

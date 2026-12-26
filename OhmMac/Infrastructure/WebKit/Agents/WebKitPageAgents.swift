@@ -561,21 +561,27 @@ final class WebKitPageAgents {
     private func dispatchVirtualKey(
         _ key: VirtualKey, modifiers: NSEvent.ModifierFlags, in webView: WKWebView, window: NSWindow
     ) async -> Bool {
-        guard
-            let down = Self.keyEvent(
-                type: .keyDown, in: window, keyCode: key.keyCode, characters: key.characters,
-                charactersIgnoringModifiers: key.charactersIgnoringModifiers, modifierFlags: modifiers)
-        else { return false }
-        if !modifiers.contains(.command) || !webView.performKeyEquivalent(with: down) {
-            webView.keyDown(with: down)
-        }
+        guard send(.keyDown, key, modifiers: modifiers, to: webView, in: window) else { return false }
         try? await Task.sleep(for: Self.keyHoldDelay())
         guard let upWindow = webView.window else { return false }
-        if let up = Self.keyEvent(
-            type: .keyUp, in: upWindow, keyCode: key.keyCode, characters: key.characters,
-            charactersIgnoringModifiers: key.charactersIgnoringModifiers, modifierFlags: modifiers)
-        {
-            webView.keyUp(with: up)
+        _ = send(.keyUp, key, modifiers: modifiers, to: webView, in: upWindow)
+        return true
+    }
+
+    private func send(
+        _ type: NSEvent.EventType, _ key: VirtualKey, modifiers: NSEvent.ModifierFlags, isRepeat: Bool = false,
+        to webView: WKWebView, in window: NSWindow
+    ) -> Bool {
+        guard
+            let event = Self.keyEvent(
+                type: type, in: window, keyCode: key.keyCode, characters: key.characters,
+                charactersIgnoringModifiers: key.charactersIgnoringModifiers, modifierFlags: modifiers,
+                isARepeat: isRepeat)
+        else { return false }
+        if type == .keyUp {
+            webView.keyUp(with: event)
+        } else if !modifiers.contains(.command) || !webView.performKeyEquivalent(with: event) {
+            webView.keyDown(with: event)
         }
         return true
     }
@@ -606,6 +612,60 @@ final class WebKitPageAgents {
         if let named = namedKeys[key.key] { return named }
         guard key.key.count == 1, let character = key.key.first else { return nil }
         return characterKeys[character]
+    }
+
+    // MARK: - Actions - Live Input
+
+    /// The window a person's own input reaches page `pageID` in from afar, staged first when none of theirs shows it.
+    func liveInputWindow(for pageID: UUID) -> NSWindow? {
+        pages.page(pageID).flatMap(ensureStagedWindow)
+    }
+
+    /// Sends one edge of a key a person presses from afar. An agent's press is held for a moment, but theirs took its
+    /// own time already, so nothing waits here.
+    func sendLiveKey(
+        _ type: NSEvent.EventType, _ key: PageKey, modifiers: KeyModifiers, isRepeat: Bool = false, to pageID: UUID
+    ) -> Bool {
+        guard let page = pages.page(pageID), let window = ensureStagedWindow(for: page),
+            let virtual = Self.virtualKey(for: key)
+        else { return false }
+        beginActing(in: pageID)
+        defer { endActing(in: pageID) }
+        return send(
+            type, virtual, modifiers: Self.nsModifiers(from: modifiers).union(virtual.extraModifiers),
+            isRepeat: isRepeat, to: page.webView, in: window)
+    }
+
+    /// Types what a person typed from afar as keys, or answers false for what only goes in as text.
+    ///
+    /// WebKit puts keys in a queue and text in at once, so text sent as text would pass the Delete pressed before it.
+    /// An input method on this Mac would compose the keys anew, so text stays text while one is in use.
+    func typeLive(_ text: String, to pageID: UUID) -> Bool {
+        guard text.count <= Self.maxPerKeystrokeTypeLength, !text.contains(where: Self.isControl),
+            Self.usesPlainKeyboardLayout, let page = pages.page(pageID), let window = ensureStagedWindow(for: page)
+        else { return false }
+        beginActing(in: pageID)
+        defer { endActing(in: pageID) }
+        for character in text {
+            // Only letters, digits and spaces have the same key on every layout, and never a dead one.
+            let isPlain = character.isASCII && (character.isLetter || character.isNumber || character == " ")
+            let key = (isPlain ? Self.characterKeys[character] : nil) ?? VirtualKey(0, String(character))
+            for type in [NSEvent.EventType.keyDown, .keyUp] {
+                _ = send(type, key, modifiers: key.extraModifiers, to: page.webView, in: window)
+            }
+        }
+        return true
+    }
+
+    private static func isControl(_ character: Character) -> Bool {
+        character.unicodeScalars.contains { $0.properties.generalCategory == .control }
+    }
+
+    private static var usesPlainKeyboardLayout: Bool {
+        guard let source = TISCopyCurrentKeyboardInputSource()?.takeRetainedValue(),
+            let type = TISGetInputSourceProperty(source, kTISPropertyInputSourceType)
+        else { return false }
+        return Unmanaged<CFString>.fromOpaque(type).takeUnretainedValue() == kTISTypeKeyboardLayout
     }
 
     // MARK: - Actions - Activity

@@ -37,17 +37,31 @@ final class OhmTakeoverInput {
     private static let mouseUp: [CGEventType] = [.leftMouseUp, .rightMouseUp, .otherMouseUp]
     private static let mouseDrag: [CGEventType] = [.leftMouseDragged, .rightMouseDragged, .otherMouseDragged]
     private static let inputTimeout: Duration = .seconds(2)
+    /// Where the text field with the focus is, through shadow roots and the site's own frames, or null for none. A long
+    /// field answers with where its text starts.
     private static let focusQueryScript = """
-        const el = document.activeElement;
-        if (!el) return false;
-        const tag = (el.tagName || '').toUpperCase();
-        if (tag === 'TEXTAREA') return !el.disabled && !el.readOnly;
-        if (tag === 'INPUT') {
-          const t = (el.type || 'text').toLowerCase();
-          return !['button','submit','reset','checkbox','radio','file','image','range','color','hidden'].includes(t)
-            && !el.disabled && !el.readOnly;
+        let el = document.activeElement, x = 0, y = 0;
+        while (el) {
+          let inner = el.shadowRoot?.activeElement;
+          if (!inner && (el.tagName === 'IFRAME' || el.tagName === 'FRAME')) {
+            try { inner = el.contentDocument?.activeElement; } catch {}
+            const frame = el.getBoundingClientRect();
+            x += frame.x + el.clientLeft;
+            y += frame.y + el.clientTop;
+          }
+          if (!inner) break;
+          el = inner;
         }
-        return Boolean(el.isContentEditable);
+        if (!el) return null;
+        const tag = (el.tagName || '').toUpperCase();
+        const types = !el.disabled && !el.readOnly && (tag === 'TEXTAREA' || tag === 'INPUT'
+          && !['button','submit','reset','checkbox','radio','file','image','range','color','hidden']
+            .includes((el.type || 'text').toLowerCase()));
+        if (!types && !el.isContentEditable) return null;
+        const box = el.getBoundingClientRect();
+        const part = (at, size) => Math.min(1, Math.max(0, at / Math.max(1, size)));
+        return [part(x + box.x + Math.min(box.width / 2, 160), innerWidth),
+          part(y + box.y + Math.min(box.height / 2, 60), innerHeight)];
         """
 
     private static let submitCodeScript = """
@@ -139,7 +153,14 @@ final class OhmTakeoverInput {
                 let destination = desktop.frontmostApplication()
                 guard permitsDesktopEvent?(event, destination) == true else { return false }
                 applyToDisplay(event, display: id, destination: destination)
-            case .browserPage(let page): await applyToBrowserPage(event, page: page)
+            case .browserPage(let page):
+                if let origin = event.secretOrigin {
+                    guard event.kind == .text, await takesSecret(for: origin, on: page), await authorized(),
+                        !released, !Task.isCancelled
+                    else { return false }
+                    keepFromAgents(event.text, typedInto: page)
+                }
+                await applyToBrowserPage(event, page: page)
             case .appWindow(let window): applyToAppWindow(event, window: window)
             }
         }
@@ -187,10 +208,43 @@ final class OhmTakeoverInput {
         return false
     }
 
-    func isTextInputFocused(on target: Target) async -> Bool {
-        guard case .browserPage(let page) = target else { return false }
+    func isTextInputFocused(on target: Target) async -> Bool { await focusedField(on: target) != nil }
+
+    /// Where the text field with the focus is on the page, or nil when none has it.
+    func focusedField(on target: Target) async -> TakeoverPoint? {
+        guard case .browserPage(let page) = target else { return nil }
         let scripts = OhmEnginePageScripts(page: page.enginePage, timeout: .milliseconds(400))
-        return (try? await scripts.runProbe(Self.focusQueryScript)) as? Bool ?? false
+        guard let place = try? await scripts.runProbe(Self.focusQueryScript) as? [Double], place.count == 2 else {
+            return nil
+        }
+        return TakeoverPoint(u: place[0], v: place[1])
+    }
+
+    // MARK: - Actions - Saved Secrets
+
+    // gdp: law Another site gets no secret: result implies sameOrigin
+    // gdp: law A page that moved on gets no secret: result implies sameDocument
+    // gdp: law Nothing is typed blindly: result implies fieldFocused
+    // gdp: law The chosen site gets it: (sameOrigin && sameDocument && fieldFocused) implies result
+    static func permitsSecret(sameOrigin: Bool, sameDocument: Bool, fieldFocused: Bool) -> Bool {
+        return sameOrigin && sameDocument && fieldFocused
+    }
+
+    /// Whether the page is still at `origin`, where the person chose the secret, with a text field to take it.
+    private func takesSecret(for origin: String, on page: BrowserPage) async -> Bool {
+        let document = page.committedNavigationCount
+        let focused = await isTextInputFocused(on: .browserPage(page))
+        return Self.permitsSecret(
+            sameOrigin: page.live.documentURL.flatMap(CredentialOrigin.init(url:))?.description == origin,
+            sameDocument: page.committedNavigationCount == document, fieldFocused: focused)
+    }
+
+    /// Hides a saved secret from the agents that go on reading the page, as AutoFill on this Mac does.
+    private func keepFromAgents(_ secret: String?, typedInto page: BrowserPage) {
+        guard let secret, let tabID = page.navigationContext?.tabID, let vault = OhmAgentVaultController.active
+        else { return }
+        vault.markVaultFilled(forTab: tabID, documentToken: page.committedNavigationCount)
+        vault.trackFilledSecret(secret, forTab: tabID)
     }
 
     /// Releases any currently pressed mouse buttons and keys without ending future input on this session.
@@ -372,7 +426,11 @@ final class OhmTakeoverInput {
 
     // MARK: - Actions - Browser Page
 
+    /// A person's input goes in at once. An agent's has pauses between its keys and clicks, which theirs never needs.
     private func applyToBrowserPage(_ event: TakeoverInputEvent, page: BrowserPage) async {
+        let agents = page.webKitEnginePage?.binding?.enginePages.agents
+        // A page that lost its window since the last event takes native input only once it is staged again.
+        _ = agents?.liveInputWindow(for: page.enginePage.id)
         let view = page.nativeView
         let size =
             view.bounds.width > 0 && view.bounds.height > 0 ? view.bounds.size : CGSize(width: 1280, height: 800)
@@ -439,20 +497,32 @@ final class OhmTakeoverInput {
 
         case .keyDown:
             guard let keyCode = event.keyCode else { return }
-            heldKeyCodes.insert(keyCode)
+            let isRepeat = !heldKeyCodes.insert(keyCode).inserted
             if let pageKey = Self.pageKey(for: keyCode) {
-                _ = await page.enginePage.deliver(
-                    .press(pageKey, modifiers: Self.pageModifiers(event.modifierSet)), timeout: Self.inputTimeout)
+                let pageMods = Self.pageModifiers(event.modifierSet)
+                if agents?.sendLiveKey(
+                    .keyDown, pageKey, modifiers: pageMods, isRepeat: isRepeat, to: page.enginePage.id) != true
+                {
+                    _ = await page.enginePage.deliver(
+                        .press(pageKey, modifiers: pageMods), timeout: Self.inputTimeout)
+                }
             } else {
                 dispatchKey(.keyDown, keyCode: keyCode, characters: event.text ?? "", modifiers: mods, in: view)
             }
 
         case .keyUp:
             guard let keyCode = event.keyCode, heldKeyCodes.remove(keyCode) != nil else { return }
+            if let pageKey = Self.pageKey(for: keyCode),
+                agents?.sendLiveKey(
+                    .keyUp, pageKey, modifiers: Self.pageModifiers(event.modifierSet), to: page.enginePage.id) == true
+            {
+                return
+            }
             dispatchKey(.keyUp, keyCode: keyCode, characters: "", modifiers: mods, in: view)
 
         case .text:
             guard let text = event.text, !text.isEmpty, text.count <= 4096 else { return }
+            if agents?.typeLive(text, to: page.enginePage.id) == true { return }
             if let inputClient = view as? NSTextInputClient, view.window != nil {
                 inputClient.insertText(text, replacementRange: NSRange(location: NSNotFound, length: 0))
             } else {
@@ -600,6 +670,17 @@ final class OhmTakeoverInput {
     }
 
     // MARK: - Actions - Mapping
+
+    /// Whether `event` can give another field the focus. Typing in one never does.
+    static func canMoveFocus(_ event: TakeoverInputEvent) -> Bool {
+        switch event.kind {
+        case .pointerDown, .pointerUp: true
+        case .keyDown: event.modifiers != 0 || event.keyCode.map { focusKeys.contains(Int($0)) } == true
+        case .pointerMove, .scroll, .keyUp, .text: false
+        }
+    }
+
+    private static let focusKeys: Set<Int> = [kVK_Return, kVK_ANSI_KeypadEnter, kVK_Tab, kVK_Escape, kVK_Space]
 
     private func prepareScroll(_ event: TakeoverInputEvent, at point: CGPoint?) -> (Double, Double)? {
         let dx = event.deltaX ?? 0

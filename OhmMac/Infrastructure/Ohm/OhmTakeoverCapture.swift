@@ -1,10 +1,12 @@
 import AppKit
 import CoreMedia
 import CoreVideo
+import CryptoKit
 import Foundation
 import OSLog
 import OhmAgentRuntime
 import OhmDeviceLink
+import OhmPageProbe
 @preconcurrency import ScreenCaptureKit
 import VideoToolbox
 
@@ -341,6 +343,13 @@ final class OhmTakeoverCapture {
         case desktop(SCContentFilter)
     }
 
+    private enum Capture {
+        case picture(CGImage)
+        /// It looks as it did in the last picture.
+        case unchanged
+        case unavailable
+    }
+
     /// Only the newest dirty surface waits behind the encoder or the peer's three credits.
     final class DesktopOutput: NSObject, SCStreamOutput, SCStreamDelegate, @unchecked Sendable {
         let wake = AsyncStream<Void>.makeStream(bufferingPolicy: .bufferingNewest(1))
@@ -467,6 +476,12 @@ final class OhmTakeoverCapture {
     // MARK: - Variables
 
     private let source: Source
+    /// Who watches, which decides what a page's pictures keep covered.
+    private let audience: SecretFieldCover.Audience
+    /// How the page looked in the last picture, before anything was covered.
+    private var shownFingerprint: SHA256Digest?
+    /// Whether the last picture differed from the one before, so the next one likely does too.
+    private var isChanging = true
     private let encoder = OhmTakeoverEncoder()
     private let sampleQueue = DispatchQueue(label: "app.ohm.takeover-capture.stream", qos: .utility)
     private var desktopOutput: DesktopOutput?
@@ -509,8 +524,11 @@ final class OhmTakeoverCapture {
 
     // MARK: - Initializers
 
-    init(source: Source, maxWidth: CGFloat, prefersH264: Bool) {
+    init(
+        source: Source, maxWidth: CGFloat, prefersH264: Bool, audience: SecretFieldCover.Audience = .anyone
+    ) {
         self.source = source
+        self.audience = audience
         self.maxWidth = max(320, min(2560, maxWidth))
         self.prefersH264 = prefersH264
         if case .browserPage(let page) = source {
@@ -535,7 +553,8 @@ final class OhmTakeoverCapture {
             let size =
                 page.viewportSize.width >= 320 && page.viewportSize.height >= 240
                 ? page.viewportSize : Self.fallbackViewport
-            if Self.shouldHold(page) { rendering = page.enginePage.acquireRenderingHold(size: size) }
+            // An agent that waits for the person lets its own hold go, and the page has to go on rendering then.
+            rendering = page.enginePage.acquireRenderingHold(size: size)
         case .desktop(let filter):
             let output = DesktopOutput { [weak self] in Task { @MainActor in self?.streamFailed() } }
             startDesktop(filter, output: output, hasCredit: hasCredit, onFrame: onFrame)
@@ -684,6 +703,7 @@ final class OhmTakeoverCapture {
         isStopped = true
         creditAvailable()
         lastPicture = nil
+        shownFingerprint = nil
         streamTask?.cancel()
         streamTask = nil
         sleepTask?.cancel()
@@ -772,7 +792,8 @@ final class OhmTakeoverCapture {
             capturedDocument = document
             let refresh = forceNextKeyFrame
             forceNextKeyFrame = false
-            if let image = await captureFrame(), frameIsCurrent, hasCredit() {
+            let capture = await captureFrame(refresh: refresh)
+            if case .picture(let image) = capture, frameIsCurrent, hasCredit() {
                 let previous = refresh ? nil : lastPicture
                 let useH264 = sentFirst && prefersH264
                 let force = refresh || needsIDR
@@ -796,8 +817,10 @@ final class OhmTakeoverCapture {
                         forceNextKeyFrame = true
                     }
                 }
-            } else if refresh {
-                forceNextKeyFrame = true
+            } else {
+                // A picture that couldn't go out was never seen, so the next one can't count as the same.
+                if case .picture = capture { shownFingerprint = nil }
+                if refresh { forceNextKeyFrame = true }
             }
             guard !isStopped, !Task.isCancelled else { return }
             let quiet = ContinuousClock.now - lastActivity
@@ -827,28 +850,43 @@ final class OhmTakeoverCapture {
         }
     }
 
-    private func captureFrame() async -> CGImage? {
+    private func captureFrame(refresh: Bool) async -> Capture {
         switch source {
-        case .browserPage(let page):
-            return await Self.browserCGImage(from: page, width: maxWidth)
-        case .desktop: return nil
+        case .browserPage(let page): return await capturePage(page, refresh: refresh)
+        case .desktop: return .unavailable
         case .appWindow(_, let window):
-            guard CGPreflightScreenCaptureAccess() else { return nil }
+            guard CGPreflightScreenCaptureAccess() else { return .unavailable }
             let width = maxWidth
             var pictures =
                 windowPictures != nil ? windowPictures : try? await OhmWindowPictures(window, side: width)
-            guard !isStopped else { return nil }
+            guard !isStopped else { return .unavailable }
             let image = try? await pictures?.next()
-            guard !isStopped, width == maxWidth else { return nil }
+            guard !isStopped, width == maxWidth else { return .unavailable }
             windowPictures = pictures
-            return image
+            return image.map(Capture.picture) ?? .unavailable
         }
     }
 
+    /// Finding a page's secrets reads its whole document, twice for each picture. While the page looks the same, the
+    /// last picture still covers them, so a page at rest is only looked at and never asked.
+    private func capturePage(_ page: BrowserPage, refresh: Bool) async -> Capture {
+        // The viewer asks for pixels, and an engine takes points.
+        let width = maxWidth / max(1, page.nativeView.window?.backingScaleFactor ?? 1)
+        if !refresh, !isChanging, let shownFingerprint,
+            await page.pictureFingerprint(width: width) == shownFingerprint
+        {
+            return .unchanged
+        }
+        guard !isStopped, let covered = await page.coveredPicture(width: width, for: audience, fingerprints: true),
+            !isStopped
+        else { return .unavailable }
+        isChanging = covered.fingerprint == nil || covered.fingerprint != shownFingerprint
+        shownFingerprint = covered.fingerprint
+        return .picture(covered.image)
+    }
+
     private static func browserCGImage(from page: BrowserPage, width: CGFloat) async -> CGImage? {
-        guard let image = await page.coveredPicture(width: width) else { return nil }
-        var rect = CGRect(origin: .zero, size: image.size)
-        return image.cgImage(forProposedRect: &rect, context: nil, hints: nil)
+        await page.coveredPicture(width: width, for: .anyone)?.image
     }
     private static func shouldHold(_ page: BrowserPage) -> Bool {
         page.nativeView.window == nil || page.nativeView.isHiddenOrHasHiddenAncestor

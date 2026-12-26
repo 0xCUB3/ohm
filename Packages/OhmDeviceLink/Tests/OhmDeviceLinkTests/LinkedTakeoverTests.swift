@@ -341,6 +341,26 @@ struct LinkedTakeoverTests {
                 == ["revoke:\(targetSessionID.uuidString)", "restore:\(targetSessionID.uuidString)"])
     }
 
+    @Test("Updates from a Mac that names no site or field still decode, and an older Mac still reads new typing")
+    func updatesDecodeAcrossVersions() throws {
+        let old = #"{"accepted":true,"geometryGeneration":3,"textInputFocused":true,"rejectedStaleGeometry":false}"#
+        let response = try JSONDecoder().decode(TakeoverUpdateResponse.self, from: Data(old.utf8))
+        #expect(response == TakeoverUpdateResponse(accepted: true, geometryGeneration: 3, textInputFocused: true))
+        #expect(response.siteOrigin == nil)
+
+        struct OlderEvent: Decodable {
+            let kind: TakeoverInputEvent.Kind
+            let modifiers: UInt64
+            let text: String?
+        }
+        let event = TakeoverInputEvent(kind: .text, text: "a", secretOrigin: "https://example.com")
+        #expect(try JSONDecoder().decode(OlderEvent.self, from: JSONEncoder().encode(event)).text == "a")
+        let typed = #"{"kind":"text","modifiers":0,"text":"a"}"#
+        #expect(
+            try JSONDecoder().decode(TakeoverInputEvent.self, from: Data(typed.utf8))
+                == TakeoverInputEvent(kind: .text, text: "a"))
+    }
+
     @Test("Credit backpressure bounds unacked frames and validates normalized coordinates and approval SignInNeed")
     func creditWindowAndDTOValidation() throws {
         var credits = TakeoverCreditWindow(maxInFlight: 3)

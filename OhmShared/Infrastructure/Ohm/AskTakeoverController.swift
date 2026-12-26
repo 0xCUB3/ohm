@@ -281,9 +281,11 @@ struct AskTakeoverInput: Sendable {
     var keyCode: UInt16?
     var modifiers: UInt64 = 0
     var text: String?
+    /// The origin a saved secret in `text` was chosen for. The other Mac types it nowhere else.
+    var secretOrigin: String?
 
-    /// This event and the `earlier` one as one, when nothing is lost by it: only the last of several moves counts, and
-    /// scrolling adds up.
+    /// This event and the `earlier` one as one, when nothing is lost by it: only the last of several moves counts,
+    /// scrolling adds up, and typing goes on.
     fileprivate func merged(after earlier: Self) -> Self? {
         guard kind == earlier.kind, modifiers == earlier.modifiers, button == earlier.button else { return nil }
         switch kind {
@@ -294,6 +296,13 @@ struct AskTakeoverInput: Sendable {
             sum.deltaX = (deltaX ?? 0) + (earlier.deltaX ?? 0)
             sum.deltaY = (deltaY ?? 0) + (earlier.deltaY ?? 0)
             return sum
+        case .text:
+            guard secretOrigin == nil, earlier.secretOrigin == nil, let text, let before = earlier.text,
+                before.utf16.count + text.utf16.count <= AskTakeoverController.batchText
+            else { return nil }
+            var typed = self
+            typed.text = before + text
+            return typed
         default: return nil
         }
     }
@@ -311,7 +320,8 @@ struct AskTakeoverInput: Sendable {
             }
         return TakeoverInputEvent(
             kind: k, u: u, v: v, button: button, clickCount: clickCount, deltaX: deltaX, deltaY: deltaY,
-            keyCode: keyCode, modifiers: TakeoverModifiers(rawValue: modifiers), text: text)
+            keyCode: keyCode, modifiers: TakeoverModifiers(rawValue: modifiers), text: text,
+            secretOrigin: secretOrigin)
     }
 }
 
@@ -344,6 +354,10 @@ enum AskTakeoverDecoder {
 /// decodes it and the window server composites it: no pixel is copied, converted or handed to SwiftUI.
 @MainActor
 final class AskLivePicture {
+    // MARK: - Static Variables
+
+    private static let moveKey = "move"
+
     // MARK: - Variables
 
     let layer = CALayer()
@@ -366,14 +380,25 @@ final class AskLivePicture {
 
     // MARK: - Actions
 
-    /// Lays the picture out at `rect` of its view, at once.
-    func place(in rect: CGRect) {
+    /// Lays the picture out at `rect` of its view, at once or over `duration`.
+    func place(in rect: CGRect, over duration: TimeInterval = 0) {
         guard layer.frame != rect else { return }
+        let shown = layer.presentation()?.frame ?? layer.frame
         CATransaction.begin()
         CATransaction.setDisableActions(true)
+        layer.removeAnimation(forKey: Self.moveKey)
         layer.frame = rect
         (still.frame, video.frame) = (layer.bounds, layer.bounds)
         CATransaction.commit()
+        guard duration > 0, shown.width > 0, shown.height > 0, rect.width > 0, rect.height > 0 else { return }
+        // The video has its new size already and only its layer moves, since a video resized as it plays jumps.
+        let move = CABasicAnimation(keyPath: "transform")
+        move.fromValue = CATransform3DConcat(
+            CATransform3DMakeScale(shown.width / rect.width, shown.height / rect.height, 1),
+            CATransform3DMakeTranslation(shown.midX - rect.midX, shown.midY - rect.midY, 0))
+        move.duration = duration
+        move.timingFunction = CAMediaTimingFunction(name: .easeInEaseOut)
+        layer.add(move, forKey: Self.moveKey)
     }
 
     /// Admit stills and video in wire order, including while a still is being decoded.
@@ -579,7 +604,7 @@ final class AskTakeoverController {
 
     /// What the host takes in one update.
     nonisolated private static let batchEvents = 64
-    nonisolated private static let batchText = 4_000
+    nonisolated fileprivate static let batchText = 4_000
     /// More than this would keep the other Mac typing for a long time.
     private static let longestText = 20_000
     /// The largest picture a host sends.
@@ -605,6 +630,12 @@ final class AskTakeoverController {
     private(set) var isReconnecting = false
     private(set) var isWaitingApproval = false
     private(set) var textInputFocused = false
+    /// Where the field with the focus is on the picture, from 0 to 1 each way.
+    private(set) var textInputPoint: CGPoint?
+    /// The site a handed over page is on now, which moves on as a sign-in does.
+    private(set) var siteHost: String?
+    /// Its whole origin, or nil when the other Mac's Ohm is too old to say.
+    private(set) var siteOrigin: String?
     private(set) var hasPicture = false
     /// The picture's own size, in pixels.
     private(set) var pictureSize = CGSize(width: 1280, height: 800)
@@ -919,6 +950,7 @@ final class AskTakeoverController {
             return
         }
         isWaitingApproval = response.isWaitingApproval
+        siteHost = response.siteHost.nilIfEmpty
         opened(
             response.takeoverID, generation: response.geometryGeneration, width: response.contentWidth,
             height: response.contentHeight, credits: response.initialCredits)
@@ -1077,6 +1109,7 @@ final class AskTakeoverController {
         (awaitedGeneration, sentSize) = (nil, nil)
         (isReconnecting, lastPictureAt) = (false, nil)
         (pending, held, textInputFocused, hasPicture) = (InputQueue(), HeldInputs(), false, false)
+        (textInputPoint, siteHost, siteOrigin) = (nil, nil, nil)
         frameCount &+= 1
         latestStill = nil
         picture.clear()
@@ -1148,7 +1181,8 @@ final class AskTakeoverController {
         tell(String(localized: "Only watching. Choose Take Control to use this Mac."))
     }
 
-    private func tell(_ message: String) {
+    /// Tells the person `message` for a moment.
+    func tell(_ message: String) {
         notice = message
         noticing?.cancel()
         noticing = Task { [weak self] in
@@ -1157,7 +1191,7 @@ final class AskTakeoverController {
     }
 
     private func wireSize(for session: AskLiveSession) -> WireSize {
-        let most = session.isHandoff ? CGSize(width: 1_440, height: 1_200) : Self.largestPicture
+        let most = Self.largestPicture
         return WireSize(
             width: Int(max(360, min(most.width, viewport.width)).rounded()),
             height: Int(max(360, min(most.height, viewport.height)).rounded()))
@@ -1407,6 +1441,16 @@ final class AskTakeoverController {
         queue(AskTakeoverInput(kind: .text, text: part))
     }
 
+    /// Types a saved secret, as the person asked with a click, and only while the page is still at `origin`.
+    func sendSecret(_ secret: String, for origin: String) {
+        guard acceptsInput, origin == siteOrigin, !secret.isEmpty, secret.utf16.count <= Self.batchText else {
+            return tell(Self.secretRefusal)
+        }
+        queue(AskTakeoverInput(kind: .text, text: secret, secretOrigin: origin))
+    }
+
+    private static var secretRefusal: String { String(localized: "Tap the field on the page, then choose again.") }
+
     /// Lets go of every key and button, as when the view loses the keyboard.
     func releaseInputs(discardPending: Bool = false) {
         inputGeneration &+= 1
@@ -1470,6 +1514,7 @@ final class AskTakeoverController {
         if !response.accepted, response.geometryGeneration == 0 {
             return fail(AskLiveProblem(.disconnected, session: session), in: session)
         }
+        if !response.accepted, events.contains(where: { $0.secretOrigin != nil }) { tell(Self.secretRefusal) }
         if !response.accepted && !response.rejectedStaleGeometry && !events.isEmpty {
             // A protected window can reject a single batch while the picture and grant stay live.
             if events.contains(where: { $0.kind != .pointerMove }) { releaseInputs(discardPending: true) }
@@ -1479,7 +1524,7 @@ final class AskTakeoverController {
             generation = response.geometryGeneration
             if phase == .live { interruptPicture() }
         }
-        if textInputFocused != response.textInputFocused { textInputFocused = response.textInputFocused }
+        if response.accepted { take(response) }
         guard response.geometryGeneration > request.geometryGeneration else { return }
         guard response.rejectedStaleGeometry, phase == .live else { return }
         // What it showed changed size, and it took nothing from this update. It waits for the acknowledgment, and a
@@ -1488,6 +1533,16 @@ final class AskTakeoverController {
         if !releases.isEmpty || needsKeyFrame {
             await send(events: releases, needsKeyFrame: needsKeyFrame)
         }
+    }
+
+    /// What the other Mac says of the page. Each changes rarely, so a view follows none that stayed the same.
+    private func take(_ page: TakeoverUpdateResponse) {
+        // Where the field is comes first, since the keyboard opens for it as the focus does.
+        let point = page.textInputPoint.map { CGPoint(x: $0.u, y: $0.v) }
+        if textInputPoint != point { textInputPoint = point }
+        if textInputFocused != page.textInputFocused { textInputFocused = page.textInputFocused }
+        if let host = page.siteHost?.nilIfEmpty, siteHost != host { siteHost = host }
+        if siteOrigin != page.siteOrigin { siteOrigin = page.siteOrigin }
     }
 }
 

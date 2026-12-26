@@ -9,36 +9,59 @@ extension EnvironmentValues {
 
 /// Where the picture lies in the view that shows it, measured from the view's top left.
 struct OrbitLiveCanvas: Equatable {
-    enum ZoomMode { case fit, actual, manual }
+    enum ZoomMode {
+        case fit
+        case actual
+        case manual
+        /// On the field being typed in, until the keyboard goes.
+        case typing
+    }
+
+    /// How much of the view's top and bottom something else lies over: the pill that stays, and the keyboard.
+    struct Cover: Equatable {
+        var top: CGFloat = 0
+        var bottom: CGFloat = 0
+    }
 
     // MARK: - Static Variables
 
     static let zooms: ClosedRange<CGFloat> = 1...4
+    /// How large a point of the other Mac has to be here for its text to read well.
+    private static let legibleScale: CGFloat = 0.8
+    /// More than this shows too little of a form around its field.
+    private static let largestTypingZoom: CGFloat = 2.6
 
     // MARK: - Variables
 
     var view = CGSize.zero
     var picture = CGSize(width: 1280, height: 800)
+    var cover = Cover()
     /// How many times the size that fits the whole picture it is shown at.
     private(set) var zoom: CGFloat = 1
-    /// How far its middle is from the view's.
+    /// How far its middle is from the open part's.
     private(set) var pan = CGSize.zero
 
+    /// The part of the view nothing lies over.
+    private var open: CGRect {
+        CGRect(x: 0, y: cover.top, width: view.width, height: max(1, view.height - cover.top - cover.bottom))
+    }
+    /// The keyboard comes and goes, so it moves the picture and never makes the whole of it smaller.
     var fitted: CGSize {
-        let scale = min(view.width / max(1, picture.width), view.height / max(1, picture.height))
+        let height = max(1, view.height - cover.top)
+        let scale = min(view.width / max(1, picture.width), height / max(1, picture.height))
         return CGSize(width: picture.width * scale, height: picture.height * scale)
     }
     var rect: CGRect {
         let size = CGSize(width: fitted.width * zoom, height: fitted.height * zoom)
         return CGRect(
-            x: (view.width - size.width) / 2 + pan.width, y: (view.height - size.height) / 2 + pan.height,
+            x: open.midX - size.width / 2 + pan.width, y: open.midY - size.height / 2 + pan.height,
             width: size.width, height: size.height)
     }
     /// How far it can move each way before its edge comes into the view.
     private var room: CGSize {
         CGSize(
-            width: max(0, (fitted.width * zoom - view.width) / 2),
-            height: max(0, (fitted.height * zoom - view.height) / 2))
+            width: max(0, (fitted.width * zoom - open.width) / 2),
+            height: max(0, (fitted.height * zoom - open.height) / 2))
     }
 
     // MARK: - Actions
@@ -61,7 +84,7 @@ struct OrbitLiveCanvas: Equatable {
     /// Keeps what lies under `location` there while the picture grows or shrinks.
     mutating func zoom(by factor: CGFloat, around location: CGPoint) {
         let next = min(Self.zooms.upperBound, max(Self.zooms.lowerBound, zoom * factor))
-        let from = CGPoint(x: location.x - view.width / 2, y: location.y - view.height / 2)
+        let from = CGPoint(x: location.x - open.midX, y: location.y - open.midY)
         pan.width = from.x - (from.x - pan.width) * next / zoom
         pan.height = from.y - (from.y - pan.height) * next / zoom
         zoom = next
@@ -71,6 +94,19 @@ struct OrbitLiveCanvas: Equatable {
     mutating func show(at zoom: CGFloat) {
         self.zoom = max(0.05, zoom)
         settle()
+    }
+
+    /// Shows `point` of the picture, from 0 to 1 each way, at `zoom` and in the middle of what is open.
+    mutating func show(_ point: CGPoint, at zoom: CGFloat) {
+        self.zoom = min(Self.zooms.upperBound, max(Self.zooms.lowerBound, zoom))
+        pan = CGSize(
+            width: fitted.width * self.zoom * (0.5 - point.x), height: fitted.height * self.zoom * (0.5 - point.y))
+        settle()
+    }
+
+    /// The zoom that makes text legible of a picture that is `remote` points large on the other Mac.
+    func typingZoom(of remote: CGSize) -> CGFloat {
+        min(Self.largestTypingZoom, max(1, Self.legibleScale * remote.width / max(1, fitted.width)))
     }
 
     /// Moves the picture, and answers what is left once its edge is reached.
@@ -88,7 +124,7 @@ struct OrbitLiveCanvas: Equatable {
         let room = room
         pan = CGSize(
             width: room.width * (1 - 2 * pointer.x / view.width),
-            height: room.height * (1 - 2 * pointer.y / view.height))
+            height: room.height * (1 - 2 * (pointer.y - open.minY) / open.height))
         settle()
     }
 
@@ -112,6 +148,12 @@ struct OrbitLiveSurfaceState: Equatable {
     let hasPicture: Bool
     let showsRemoteCursor: Bool
     let isPillHovered: Bool
+    /// Whether it is a page Ask handed over, which a finger scrolls as it would any page once it is zoomed.
+    var isHandoff = false
+    /// Where the field being typed in is on the picture, when the other Mac says.
+    var field: CGPoint?
+    /// How much of the top, below the safe area, the controls that stay take up.
+    var controlsHeight: CGFloat = 0
     let mac: String
 }
 
@@ -119,7 +161,8 @@ struct OrbitLiveSurfaceState: Equatable {
 
 /// A page Ask handed over, or another Mac's screen, over the whole room it is given.
 ///
-/// The picture has it all. One small pill holds the controls and goes away on its own.
+/// The picture has it all. One small pill holds the controls. It goes away on its own over a screen, and stays over a
+/// page Ask handed over, where the person has to find Done.
 struct OrbitAskTakeoverView: View {
     // MARK: - Types
 
@@ -143,8 +186,11 @@ struct OrbitAskTakeoverView: View {
     let session: AskLiveSession
     let controller: AskTakeoverController
     let ask: AskSessionStore
+    let browser: BrowserStore
+    let spaceAccess: BrowserSpaceAccessController
     let onDismiss: () -> Void
 
+    @Environment(OhmAgentVaultController.self) private var vault: OhmAgentVaultController?
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @Environment(\.accessibilityVoiceOverEnabled) private var voiceOver
     @Environment(\.horizontalSizeClass) private var horizontalSizeClass
@@ -160,6 +206,7 @@ struct OrbitAskTakeoverView: View {
     private var request: AskTakeoverRequest? { if case .handoff(let request) = session { request } else { nil } }
     private var isLive: Bool { controller.phase == .live || controller.phase == .switching }
     private var mac: String { session.hostName }
+    private var showsPill: Bool { isPillShown || session.isHandoff }
 
     private var isConfirmingSignIn: Bool {
         guard let request else { return false }
@@ -183,10 +230,11 @@ struct OrbitAskTakeoverView: View {
     // MARK: - Initializers
 
     init(
-        session: AskLiveSession, controller: AskTakeoverController, ask: AskSessionStore,
-        onDismiss: @escaping () -> Void
+        session: AskLiveSession, controller: AskTakeoverController, ask: AskSessionStore, browser: BrowserStore,
+        spaceAccess: BrowserSpaceAccessController, onDismiss: @escaping () -> Void
     ) {
         (self.session, self.controller, self.ask, self.onDismiss) = (session, controller, ask, onDismiss)
+        (self.browser, self.spaceAccess) = (browser, spaceAccess)
     }
 
     // MARK: - Body
@@ -201,7 +249,8 @@ struct OrbitAskTakeoverView: View {
                     isControlling: controller.isControlling, acceptsInput: controller.acceptsInput, isShown: isLive,
                     hasPicture: controller.hasPicture && controller.phase == .live,
                     showsRemoteCursor: controller.source?.kind == .display && !controller.isReconnecting,
-                    isPillHovered: isPillHovered, mac: mac),
+                    isPillHovered: isPillHovered, isHandoff: session.isHandoff, field: controller.textInputPoint,
+                    controlsHeight: session.isHandoff ? Self.pillInset + Self.pillHeight + Self.pillGap : 0, mac: mac),
                 wantsKeyboard: $wantsKeyboard, zoomMode: $zoomMode,
                 onTopEdge: { isAtTopEdge = $0 },
                 onTap: {
@@ -209,7 +258,8 @@ struct OrbitAskTakeoverView: View {
                     controller.showWatchOnlyHint()
                 }, onEscape: close
             )
-            .ignoresSafeArea(.container)
+            // It lays itself out around the keyboard, which it zooms in above.
+            .ignoresSafeArea()
             .opacity(controller.isReconnecting ? 0.65 : 1)
             .animation(
                 OhmMotion.resolved(OhmMotion.chrome, reduceMotion: reduceMotion), value: controller.isReconnecting
@@ -248,12 +298,12 @@ struct OrbitAskTakeoverView: View {
     private var controls: some View {
         ZStack(alignment: .top) {
             pill
-                .opacity(isPillShown ? 1 : 0)
-                .scaleEffect(isPillShown || reduceMotion ? 1 : OhmMotion.entranceScale, anchor: .top)
-                .allowsHitTesting(isPillShown)
-                .accessibilityHidden(!isPillShown)
+                .opacity(showsPill ? 1 : 0)
+                .scaleEffect(showsPill || reduceMotion ? 1 : OhmMotion.entranceScale, anchor: .top)
+                .allowsHitTesting(showsPill)
+                .accessibilityHidden(!showsPill)
             #if os(iOS)
-                if !isPillShown {
+                if !showsPill {
                     Button(action: wake) {
                         Capsule().fill(.white.opacity(0.55))
                             .overlay { Capsule().strokeBorder(.black.opacity(0.25), lineWidth: 0.5) }
@@ -300,20 +350,37 @@ struct OrbitAskTakeoverView: View {
     }
 
     private var pill: some View {
-        HStack(spacing: Self.pillGap) {
+        // On an iPhone every point goes to the site's name.
+        HStack(spacing: session.isHandoff && horizontalSizeClass == .compact ? 1 : Self.pillGap) {
+            if isConfirmingSignIn || offersResume { control("Close", symbol: "xmark", action: close) }
             if controller.isReconnecting {
-                Text("Reconnecting…").font(.callout).foregroundStyle(.secondary).padding(.horizontal, 6)
+                Text("Reconnecting…").font(.callout).foregroundStyle(.secondary).lineLimit(1).padding(.horizontal, 6)
             } else if !session.isHandoff {
                 sourceMenu
+            } else if let site = controller.siteHost {
+                // The end of a site's name says whose it is.
+                Text(verbatim: site)
+                    .font(.callout.weight(.medium)).lineLimit(1).truncationMode(.head).padding(.horizontal, 4)
+                    .accessibilityLabel("Site").accessibilityValue(Text(verbatim: site))
+                    .accessibilityIdentifier("orbit-live-site")
             }
-            control(
-                controller.isControlling ? "Only Watch" : "Take Control",
-                symbol: controller.isControlling ? "cursorarrow.motionlines" : "eye",
-                isOn: controller.isControlling, showsTitle: horizontalSizeClass != .compact
-            ) { controller.setControlling(!controller.isControlling) }
-            .accessibilityValue(controller.isControlling ? Text("Controlling") : Text("Watching"))
+            // On an iPhone the room goes to what signs the person in. A page is theirs to control from the start.
+            if !session.isHandoff || horizontalSizeClass != .compact || !controller.isControlling {
+                control(
+                    controller.isControlling ? "Only Watch" : "Take Control",
+                    symbol: controller.isControlling ? "cursorarrow.motionlines" : "eye",
+                    isOn: controller.isControlling, showsTitle: horizontalSizeClass != .compact
+                ) { controller.setControlling(!controller.isControlling) }
+                .accessibilityValue(controller.isControlling ? Text("Controlling") : Text("Watching"))
+            }
+            if session.isHandoff, controller.siteOrigin != nil, let vault, !browser.isPrivateBrowsing {
+                OrbitLivePasswordsMenu(
+                    controller: controller, browser: browser, spaceAccess: spaceAccess, vault: vault
+                )
+                .buttonStyle(OrbitLivePillButtonStyle(height: Self.pillHeight - 8))
+            }
             #if os(iOS)
-                if horizontalSizeClass == .regular { sizeControl }
+                if horizontalSizeClass == .regular || zoomMode != .fit { sizeControl }
                 // The system's own button, since any other way to the clipboard asks the person first.
                 PasteButton(payloadType: String.self) { texts in
                     if let text = texts.first { controller.sendText(text) }
@@ -334,13 +401,14 @@ struct OrbitAskTakeoverView: View {
                 }
                 .disabled(!controller.acceptsInput)
             #endif
-            if isConfirmingSignIn || offersResume { control("Close", symbol: "xmark", action: close) }
             doneButton
         }
         .padding(.horizontal, 4)
         .frame(height: Self.pillHeight)
-        .fixedSize()
-        .modifier(OrbitLiveGlass(shape: .capsule))
+        // A long site gives way so the rest of the pill keeps its size.
+        .fixedSize(horizontal: !session.isHandoff, vertical: true)
+        .modifier(OrbitLiveGlass(shape: .capsule, isOverPage: session.isHandoff))
+        .padding(.horizontal, session.isHandoff ? Self.pillInset : 0)
         .onHover { isPillHovered = $0 }
         .accessibilityElement(children: .contain)
         .accessibilityIdentifier("orbit-live-pill")
@@ -527,12 +595,16 @@ extension AskScreenSource.Kind {
 /// The glass the viewer's controls lie on.
 private struct OrbitLiveGlass<S: InsettableShape>: ViewModifier {
     let shape: S
+    /// Whether a page moves under it, which is often white and would wash the controls out.
+    var isOverPage = false
 
     func body(content: Content) -> some View {
         #if os(macOS)
             content.orbitFloatingSurface(in: shape, prominence: .pill, interactive: true)
         #else
-            content.glassEffect(.regular.interactive(), in: shape)
+            content.glassEffect(
+                isOverPage ? .regular.tint(.black.opacity(0.5)).interactive() : .regular.interactive(),
+                in: shape)
         #endif
     }
 }

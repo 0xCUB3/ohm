@@ -45,6 +45,15 @@ final class OhmTakeoverHost {
                 return s.width >= 100 && s.height >= 100 ? s : CGSize(width: 1024, height: 700)
             }
         }
+        /// The site shown now. A sign-in often moves on from the one it opened with.
+        var currentSiteHost: String {
+            guard case .tab(_, _, let page) = source else { return siteHost }
+            return page.live.documentURL?.host() ?? siteHost
+        }
+        var currentSiteOrigin: String? {
+            guard case .tab(_, _, let page) = source else { return nil }
+            return page.live.documentURL.flatMap(CredentialOrigin.init(url:))?.description
+        }
         var captureSource: OhmTakeoverCapture.Source {
             switch source {
             case .tab(_, _, let page): .browserPage(page)
@@ -76,10 +85,7 @@ final class OhmTakeoverHost {
         let capture: OhmTakeoverCapture
         let input = OhmTakeoverInput()
         var applying = false
-        private var focusProbe: Task<Bool, Never>?
-        private var focusDocument = -1
-        private weak var focusResponder: NSResponder?
-        private var focusExpiry = ContinuousClock.now
+        private(set) var focus: OhmTakeoverFocus?
         var watchdogTask: Task<Void, Never>?
 
         init(
@@ -96,6 +102,13 @@ final class OhmTakeoverHost {
             self.lastContentSize = target.contentSize
             self.target = target
             self.capture = capture
+            guard case .tab(_, _, let page) = target.source else { return }
+            let focus = OhmTakeoverFocus(
+                document: { page.committedNavigationCount },
+                look: { [input] in await input.focusedField(on: .browserPage(page)) })
+            // The viewer opens its keyboard for a field, so the news doesn't wait for the page to look different.
+            focus.onChange = { [weak capture] in capture?.requestKeyFrame() }
+            self.focus = focus
         }
 
         func checkSize() {
@@ -107,27 +120,12 @@ final class OhmTakeoverHost {
             capture.requestKeyFrame()
         }
 
-        func invalidateFocus() {
-            focusProbe?.cancel()
-            focusProbe = nil
-        }
-
-        func textFocus() async -> Bool {
-            guard case .tab(_, _, let page) = target.source else { return false }
-            let responder = page.nativeView.window?.firstResponder
-            // DOM focus can also change without an AppKit responder change.
-            if focusDocument != page.committedNavigationCount || focusResponder !== responder || .now >= focusExpiry {
-                invalidateFocus()
-            }
-            if focusProbe == nil {
-                focusDocument = page.committedNavigationCount
-                focusResponder = responder
-                focusExpiry = .now + .milliseconds(750)
-                focusProbe = Task { [input, target] in await input.isTextInputFocused(on: target.inputTarget) }
-            }
-            guard let probe = focusProbe else { return false }
-            let result = await probe.value
-            return focusProbe == probe && focusDocument == page.committedNavigationCount && result
+        /// What an update that was taken answers, without asking the page anything.
+        func accepted() -> TakeoverUpdateResponse {
+            let field = focus?.current
+            return TakeoverUpdateResponse(
+                accepted: true, geometryGeneration: geometryGeneration, textInputFocused: field != nil,
+                textInputPoint: field, siteHost: target.currentSiteHost, siteOrigin: target.currentSiteOrigin)
         }
     }
 
@@ -336,7 +334,7 @@ final class OhmTakeoverHost {
         let takeoverID = UUID()
         let capture = OhmTakeoverCapture(
             source: resolved.target.captureSource, maxWidth: CGFloat(request.viewportWidth),
-            prefersH264: request.prefersH264)
+            prefersH264: request.prefersH264, audience: .personSigningIn)
         if let previous { await endSession(previous, reason: .sessionReplaced) }
         guard await isSessionCurrent(for: peer), active == nil,
             shareableThread(thread.id, for: peer) != nil
@@ -413,14 +411,11 @@ final class OhmTakeoverHost {
                     accepted: false, geometryGeneration: session.geometryGeneration,
                     rejectedStaleGeometry: request.geometryGeneration != session.geometryGeneration)
             }
-            if request.events.contains(where: { $0.kind != .pointerMove && $0.kind != .scroll }) {
-                session.invalidateFocus()
-            }
+            if request.events.contains(where: OhmTakeoverInput.canMoveFocus) { session.focus?.inputMovedFocus() }
             session.capture.nudge()
+            guard await authorize(session, peer: peer) else { return denied }
         }
-        let focused = await session.textFocus()
-        guard await authorize(session, peer: peer) else { return denied }
-        return .init(accepted: true, geometryGeneration: session.geometryGeneration, textInputFocused: focused)
+        return session.accepted()
     }
 
     private func authorize(_ session: ActiveSession, peer: PeerContext) async -> Bool {
@@ -537,7 +532,7 @@ final class OhmTakeoverHost {
             resumeApproval(
                 approvalID, in: session.chatID,
                 summary: String(localized: "Completed handoff on \(session.peer.peerName)"),
-                detail: session.target.siteHost, store: store)
+                detail: session.target.currentSiteHost, store: store)
         }
         return true
     }
@@ -566,8 +561,6 @@ final class OhmTakeoverHost {
             session.credits.requestKeyFrame()
             return false
         }
-        let focused = await session.textFocus()
-        guard active === session else { return false }
         let status = await livePeerStatus(
             fingerprint: session.peer.publicKeyFingerprint, sessionID: session.peer.sessionID, on: server)
         guard active === session, self.server === server, session.capture.isActive else { return false }
@@ -594,7 +587,7 @@ final class OhmTakeoverHost {
             takeoverID: session.takeoverID, sequence: sequence, geometryGeneration: session.geometryGeneration,
             encoding: encoded.encoding, isKeyFrame: encoded.isKeyFrame, width: encoded.width, height: encoded.height,
             sps: encoded.sps, pps: encoded.pps, payload: encoded.payload,
-            textInputFocused: focused)
+            textInputFocused: session.focus?.current != nil)
         guard let wire = try? TakeoverWire.encodeFrame(frameEvent) else { return false }
         // Strict unicast — never broadcastEvent.
         let sent = await unicast(wire, to: session, requiresTakeover: true)
@@ -630,7 +623,7 @@ final class OhmTakeoverHost {
     private func endSession(_ session: ActiveSession, reason: TakeoverEndReason, notifyPeer: Bool = true) async {
         guard active === session else { return }
         active = nil
-        session.invalidateFocus()
+        session.focus?.stop()
         session.watchdogTask?.cancel()
         session.watchdogTask = nil
         session.capture.stop()

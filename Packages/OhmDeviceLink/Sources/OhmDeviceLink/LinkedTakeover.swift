@@ -143,6 +143,8 @@ public struct TakeoverInputEvent: Codable, Sendable, Equatable {
     public let keyCode: UInt16?
     public let modifiers: UInt64
     public let text: String?
+    /// The origin a saved secret in `text` was chosen for. The host types it only while the page is still there.
+    public let secretOrigin: String?
 
     public var modifierSet: TakeoverModifiers { TakeoverModifiers(rawValue: modifiers) }
 
@@ -154,12 +156,12 @@ public struct TakeoverInputEvent: Codable, Sendable, Equatable {
     public init(
         kind: Kind, u: Double? = nil, v: Double? = nil, button: Int? = nil, clickCount: Int? = nil,
         deltaX: Double? = nil, deltaY: Double? = nil, keyCode: UInt16? = nil, modifiers: TakeoverModifiers = [],
-        text: String? = nil
+        text: String? = nil, secretOrigin: String? = nil
     ) {
         (self.kind, self.u, self.v, self.button, self.clickCount, self.deltaX, self.deltaY, self.keyCode) = (
             kind, u, v, button, clickCount, deltaX, deltaY, keyCode
         )
-        (self.modifiers, self.text) = (modifiers.rawValue, text)
+        (self.modifiers, self.text, self.secretOrigin) = (modifiers.rawValue, text, secretOrigin)
     }
 }
 
@@ -183,18 +185,33 @@ public struct TakeoverUpdateRequest: Codable, Sendable, Equatable {
     }
 }
 
+/// A place on the streamed target, from its top left in `[0, 1]` each way.
+public struct TakeoverPoint: Codable, Sendable, Equatable {
+    public let u: Double
+    public let v: Double
+
+    public init(u: Double, v: Double) { (self.u, self.v) = (u, v) }
+}
+
 public struct TakeoverUpdateResponse: Codable, Sendable, Equatable {
     public let accepted: Bool
     public let geometryGeneration: Int
     public let textInputFocused: Bool
     public let rejectedStaleGeometry: Bool
+    /// Where the focused text field was when it took the focus. An older host sends none.
+    public let textInputPoint: TakeoverPoint?
+    /// The site the page is on now, which a sign-in moves on from. An older host sends neither.
+    public let siteHost: String?
+    public let siteOrigin: String?
 
     public init(
-        accepted: Bool, geometryGeneration: Int, textInputFocused: Bool = false, rejectedStaleGeometry: Bool = false
+        accepted: Bool, geometryGeneration: Int, textInputFocused: Bool = false, rejectedStaleGeometry: Bool = false,
+        textInputPoint: TakeoverPoint? = nil, siteHost: String? = nil, siteOrigin: String? = nil
     ) {
         (self.accepted, self.geometryGeneration, self.textInputFocused, self.rejectedStaleGeometry) = (
             accepted, geometryGeneration, textInputFocused, rejectedStaleGeometry
         )
+        (self.textInputPoint, self.siteHost, self.siteOrigin) = (textInputPoint, siteHost, siteOrigin)
     }
 }
 

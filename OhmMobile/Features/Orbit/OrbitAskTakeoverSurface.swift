@@ -25,8 +25,8 @@ struct OrbitAskTakeoverSurface: UIViewRepresentable {
     func updateUIView(_ view: TakeoverUIView, context: Context) {
         view.onTap = onTap
         view.onKeyboardDismissed = { if wantsKeyboard { wantsKeyboard = false } }
-        view.onZoomed = { zoomMode = $0 ? .manual : .fit }
-        view.update(state, showsActualSize: zoomMode == .actual, manual: zoomMode == .manual)
+        view.onZoomed = { zoomMode = $0 }
+        view.update(state, zoom: zoomMode)
         view.updateKeyboard(isShown: wantsKeyboard)
     }
 }
@@ -66,22 +66,31 @@ final class TakeoverUIView: UIView, UIKeyInput, UIGestureRecognizerDelegate {
     private static let doubleTapTime: TimeInterval = 0.35
     private static let doubleTapDistance: CGFloat = 24
     private static let scrollSpeed: CGFloat = 1.5
+    private static let zoomTime: TimeInterval = 0.3
 
     // MARK: - Variables
 
     var onTap: (() -> Void)?
     var onKeyboardDismissed: (() -> Void)?
-    /// Called once the person zooms by hand.
-    var onZoomed: ((Bool) -> Void)?
+    /// Called once the picture is zoomed here, by hand or for a field.
+    var onZoomed: ((OrbitLiveCanvas.ZoomMode) -> Void)?
 
     private let controller: AskTakeoverController
     private var state: OrbitLiveSurfaceState?
     private var canvas = OrbitLiveCanvas()
+    private var zoom = OrbitLiveCanvas.ZoomMode.fit
+    /// The zoom the view around this last asked for, which only counts as news once it changes.
+    private var askedZoom = OrbitLiveCanvas.ZoomMode.fit
+    /// Where the last tap was on the picture, for a Mac that doesn't say where its field is.
+    private var tappedAt: CGPoint?
     private var isPinching = false
     private var localScroll = false
     private var lastTap: (time: TimeInterval, place: CGPoint)?
     private let drag = UIPanGestureRecognizer()
     private var touchedAt = CGPoint.zero
+    private var isFinger = false
+    /// Whether the drag under way moves the picture here, as it does for its whole length.
+    private var dragsPicture = false
     private var showsKeyboard = false
     private let noKeyboard = UIView()
     private var repeating: (keyCode: UInt16, task: Task<Void, Never>)?
@@ -94,6 +103,9 @@ final class TakeoverUIView: UIView, UIKeyInput, UIGestureRecognizerDelegate {
     var autocapitalizationType: UITextAutocapitalizationType = .none
     var smartQuotesType: UITextSmartQuotesType = .no
     var smartDashesType: UITextSmartDashesType = .no
+    var smartInsertDeleteType: UITextSmartInsertDeleteType = .no
+    var spellCheckingType: UITextSpellCheckingType = .no
+    var inlinePredictionType: UITextInlinePredictionType = .no
 
     // MARK: - Initializers
 
@@ -123,6 +135,10 @@ final class TakeoverUIView: UIView, UIKeyInput, UIGestureRecognizerDelegate {
         for recognizer in [tap, secondaryTap, longPress, drag, scroll, pinch, hover] {
             addGestureRecognizer(recognizer)
         }
+        for name in [UIResponder.keyboardWillChangeFrameNotification, UIResponder.keyboardWillHideNotification] {
+            NotificationCenter.default.addObserver(
+                self, selector: #selector(keyboardMoved), name: name, object: nil)
+        }
     }
 
     @available(*, unavailable)
@@ -130,16 +146,31 @@ final class TakeoverUIView: UIView, UIKeyInput, UIGestureRecognizerDelegate {
 
     // MARK: - Actions - Layout
 
-    func update(_ state: OrbitLiveSurfaceState, showsActualSize: Bool, manual: Bool = false) {
+    func update(_ state: OrbitLiveSurfaceState, zoom asked: OrbitLiveCanvas.ZoomMode) {
+        let field = self.state?.field
         self.state = state
         accessibilityLabel = String(localized: "\(state.mac)’s screen")
         canvas.picture = state.picture
-        if !manual && !isPinching {
-            let actual = state.remote.width / max(1, canvas.fitted.width)
-            canvas.show(
-                at: showsActualSize ? min(OrbitLiveCanvas.zooms.upperBound, max(1, actual)) : 1)
+        measure()
+        let isAsked = asked != askedZoom && asked != zoom
+        askedZoom = asked
+        if isAsked { zoom = asked }
+        // The next field, as after Tab. One the person moved away from by hand stays where they left it.
+        let isNextField = zoom == .typing && state.field != nil && state.field != field
+        if isNextField { showField() } else { showWhole() }
+        place(over: isAsked || isNextField ? Self.zoomTime : 0)
+    }
+
+    /// Keeps a picture that isn't zoomed by hand at the size it is shown at, whatever changed around it.
+    private func showWhole() {
+        guard !isPinching else { return }
+        switch zoom {
+        case .fit: canvas.show(at: 1)
+        case .actual:
+            let actual = (state?.remote.width ?? 0) / max(1, canvas.fitted.width)
+            canvas.show(at: min(OrbitLiveCanvas.zooms.upperBound, max(1, actual)))
+        case .manual, .typing: break
         }
-        place()
     }
 
     override func layoutSubviews() {
@@ -147,11 +178,17 @@ final class TakeoverUIView: UIView, UIKeyInput, UIGestureRecognizerDelegate {
         place()
     }
 
-    private func place() {
-        guard !bounds.isEmpty else { return }
+    private func measure() {
         canvas.view = bounds.size
+        let controls = state?.controlsHeight ?? 0
+        canvas.cover.top = controls > 0 ? safeAreaInsets.top + controls : 0
+    }
+
+    private func place(over duration: TimeInterval = 0) {
+        guard !bounds.isEmpty else { return }
+        measure()
         canvas.settle()
-        controller.picture.place(in: canvas.rect)
+        controller.picture.place(in: canvas.rect, over: UIAccessibility.isReduceMotionEnabled ? 0 : duration)
         guard !isPinching else { return }
         controller.setViewport(canvas.pixelSize(scale: traitCollection.displayScale))
     }
@@ -163,12 +200,63 @@ final class TakeoverUIView: UIView, UIKeyInput, UIGestureRecognizerDelegate {
         if isShown != showsKeyboard {
             showsKeyboard = isShown
             if isFirstResponder { reloadInputViews() }
+            // Nothing says where the keyboard went when an empty one takes its place.
+            if !isShown { makeRoom(forKeyboard: 0, over: Self.zoomTime) }
         }
         let holds = isShown || state?.isControlling == true
         if holds, !isFirstResponder {
             becomeFirstResponder()
         } else if !holds, isFirstResponder {
             resignFirstResponder()
+        }
+    }
+
+    @objc private func keyboardMoved(_ notification: Notification) {
+        guard let window, let end = notification.userInfo?[UIResponder.keyboardFrameEndUserInfoKey] as? CGRect else {
+            return
+        }
+        let frame = convert(end, from: window.screen.coordinateSpace)
+        // A keyboard that floats or is split covers no whole edge, so there is nothing to make room above.
+        let isDocked = frame.maxY >= bounds.maxY - 1 && frame.width >= bounds.width - 1
+        let isGone = notification.name == UIResponder.keyboardWillHideNotification
+        let covered = showsKeyboard && isDocked && !isGone ? max(0, bounds.maxY - max(0, frame.minY)) : 0
+        let duration = notification.userInfo?[UIResponder.keyboardAnimationDurationUserInfoKey] as? TimeInterval
+        makeRoom(forKeyboard: covered, over: duration.flatMap { $0 > 0 ? $0 : nil } ?? Self.zoomTime)
+    }
+
+    /// Zooms in on the field as the keyboard comes, and back out as it goes, unless the person zoomed by hand.
+    private func makeRoom(forKeyboard covered: CGFloat, over duration: TimeInterval) {
+        guard covered != canvas.cover.bottom else { return }
+        let comes = canvas.cover.bottom == 0
+        measure()
+        canvas.cover.bottom = covered
+        if comes {
+            showField()
+        } else if covered == 0, zoom == .typing {
+            setZoom(.fit)
+            canvas.show(at: 1)
+        }
+        place(over: duration)
+    }
+
+    /// Puts the field in the middle of what the keyboard leaves open, large enough to read what is typed.
+    private func showField() {
+        guard !isPinching, let state else { return }
+        let field = state.field ?? tappedAt ?? CGPoint(x: 0.5, y: 0.5)
+        guard zoom == .fit || zoom == .typing else { return canvas.show(field, at: canvas.zoom) }
+        let legible = canvas.typingZoom(of: state.remote)
+        canvas.show(field, at: legible)
+        // An iPad shows the page large enough already, and then it only moves.
+        setZoom(legible > 1 ? .typing : .fit)
+    }
+
+    /// Tells the view around this once it is done updating, since a keyboard can come up as it does.
+    private func setZoom(_ mode: OrbitLiveCanvas.ZoomMode) {
+        guard mode != zoom else { return }
+        zoom = mode
+        Task { [weak self] in
+            guard let self, zoom == mode else { return }
+            onZoomed?(mode)
         }
     }
 
@@ -297,6 +385,7 @@ final class TakeoverUIView: UIView, UIKeyInput, UIGestureRecognizerDelegate {
                     && hypot($0.place.x - place.x, $0.place.y - place.y) < Self.doubleTapDistance
             } ?? false
         lastTap = isSecond ? nil : (now, place)
+        tappedAt = canvas.point(at: place).map { CGPoint(x: $0.u, y: $0.v) }
         click(at: place, button: 0, count: isSecond ? 2 : 1)
     }
 
@@ -309,13 +398,17 @@ final class TakeoverUIView: UIView, UIKeyInput, UIGestureRecognizerDelegate {
         if gesture.state == .changed { send(.pointerMove, at: gesture.location(in: self)) }
     }
 
-    /// Drags on the other Mac, or moves a magnified picture while only watching.
+    /// Drags on the other Mac, or moves a magnified picture while only watching. One finger also moves a handed over
+    /// page once it is zoomed, and scrolls it from there, as on any page.
     @objc private func dragged(_ gesture: UIPanGestureRecognizer) {
-        let (place, moved) = (gesture.location(in: self), gesture.translation(in: self))
-        guard state?.acceptsInput == true else {
-            if gesture.state == .changed { _ = move(by: moved) }
-            return gesture.setTranslation(.zero, in: self)
+        if gesture.state == .began {
+            dragsPicture = isFinger && state?.isHandoff == true && canvas.zoom > 1
         }
+        guard state?.acceptsInput == true, !dragsPicture else {
+            guard gesture.state == .changed else { return }
+            return moveOrScroll(gesture)
+        }
+        let place = gesture.location(in: self)
         switch gesture.state {
         case .began:
             // It began where the finger came down, not where it was first known to drag.
@@ -346,11 +439,13 @@ final class TakeoverUIView: UIView, UIKeyInput, UIGestureRecognizerDelegate {
     @objc private func scrolled(_ gesture: UIPanGestureRecognizer) {
         if gesture.state == .began { localScroll = isPinching }
         guard gesture.state == .changed else { return }
+        moveOrScroll(gesture, scrolls: !localScroll && !isPinching)
+    }
+
+    private func moveOrScroll(_ gesture: UIPanGestureRecognizer, scrolls: Bool = true) {
         let left = move(by: gesture.translation(in: self))
         gesture.setTranslation(.zero, in: self)
-        guard !localScroll, !isPinching, left != .zero, let point = canvas.point(at: gesture.location(in: self)) else {
-            return
-        }
+        guard scrolls, left != .zero, let point = canvas.point(at: gesture.location(in: self)) else { return }
         controller.sendInput(
             AskTakeoverInput(
                 kind: .scroll, u: point.u, v: point.v, deltaX: Double(left.width * Self.scrollSpeed),
@@ -371,7 +466,8 @@ final class TakeoverUIView: UIView, UIKeyInput, UIGestureRecognizerDelegate {
             place()
         case .ended, .cancelled, .failed:
             isPinching = false
-            onZoomed?(canvas.zoom != 1)
+            zoom = canvas.zoom == 1 ? .fit : .manual
+            onZoomed?(zoom)
             place()
         default: break
         }
@@ -384,7 +480,7 @@ final class TakeoverUIView: UIView, UIKeyInput, UIGestureRecognizerDelegate {
     }
 
     func gestureRecognizer(_ gestureRecognizer: UIGestureRecognizer, shouldReceive touch: UITouch) -> Bool {
-        if gestureRecognizer === drag { touchedAt = touch.location(in: self) }
+        if gestureRecognizer === drag { (touchedAt, isFinger) = (touch.location(in: self), touch.type == .direct) }
         return true
     }
 
