@@ -4,7 +4,7 @@ import SwiftUI
 
 // MARK: - Inline Remote Surface Deck
 
-/// Shows the live remote browser tabs and app windows driven by a paired Mac for one Ask chat.
+/// Shows the live remote browser tabs, app windows and simulators driven by a paired Mac for one Ask chat.
 /// Actively working surfaces come first; when multiple surfaces exist, a compact pill switcher lets the user flip.
 struct OrbitAskRemoteSurfaceDeck: View {
     // MARK: - Variables
@@ -113,7 +113,7 @@ struct OrbitAskRemoteSurfaceDeck: View {
                             if surface.isWorking {
                                 OrbitQuietProgressRing(size: 10)
                             } else {
-                                Image(systemName: surface.kind == .app ? "macwindow" : "globe")
+                                Image(systemName: surface.symbol)
                                     .font(.system(size: 10, weight: .medium))
                             }
                             Text(verbatim: surface.title)
@@ -135,12 +135,14 @@ struct OrbitAskRemoteSurfaceDeck: View {
 
 // MARK: - Inline Remote Surface Card
 
-/// Native inline card previewing one remote browser tab or app window inside an Ask conversation.
+/// Native inline card previewing one remote browser tab, app window or simulator inside an Ask conversation.
 struct OrbitAskRemoteSurfaceInlineCard: View {
     // MARK: - Static Variables
 
     private static let cardShape = RoundedRectangle(cornerRadius: 12, style: .continuous)
     private static let previewShape = RoundedRectangle(cornerRadius: 8, style: .continuous)
+    /// A phone as wide as the card would push the chat off the screen.
+    private static let tallestPreview: CGFloat = 320
 
     // MARK: - Variables
 
@@ -152,21 +154,19 @@ struct OrbitAskRemoteSurfaceInlineCard: View {
 
     @State private var isPreviewHovered = false
 
-    private var canClose: Bool {
-        surface.isAgentTab || surface.kind == .app
-    }
-
     private var openTitle: LocalizedStringKey {
-        surface.kind == .app ? "Open Window" : "Open Page"
+        switch surface.kind {
+        case .tab: "Open Page"
+        case .app: "Open Window"
+        case .device: "Open \(surface.title)"
+        }
     }
 
     private var closeTitle: LocalizedStringKey {
-        surface.kind == .app ? "Stop Using \(surface.title)" : "Close Tab"
+        surface.kind == .tab ? "Close Tab" : "Stop Using \(surface.title)"
     }
 
-    private var surfaceSymbol: String {
-        surface.kind == .app ? "macwindow" : "globe"
-    }
+    private var openSymbol: String { surface.kind == .device ? surface.symbol : "macwindow" }
 
     private var isLiveExpanded: Bool {
         thread.isRunning || surface.isWorking
@@ -195,8 +195,8 @@ struct OrbitAskRemoteSurfaceInlineCard: View {
         .background(.fill.quaternary, in: Self.cardShape)
         .contextMenu {
             Group {
-                Button(openTitle, systemImage: "macwindow") { openSurface() }
-                if canClose {
+                Button(openTitle, systemImage: openSymbol) { openSurface() }
+                if surface.canClose {
                     Divider()
                     Button(closeTitle, systemImage: "xmark") { closeSurface() }
                 }
@@ -210,7 +210,7 @@ struct OrbitAskRemoteSurfaceInlineCard: View {
 
     private var headerRow: some View {
         HStack(spacing: 10) {
-            Image(systemName: surfaceSymbol)
+            Image(systemName: surface.symbol)
                 .font(.orbitAsk(14, weight: .medium, iOS: .subheadline))
                 .foregroundStyle(.secondary)
                 .frame(width: OrbitAskStepMetrics.iconWidth)
@@ -245,7 +245,7 @@ struct OrbitAskRemoteSurfaceInlineCard: View {
 
             Spacer(minLength: 4)
 
-            if !thread.isRunning, canClose {
+            if !thread.isRunning, surface.canClose {
                 Button {
                     closeSurface()
                 } label: {
@@ -268,7 +268,8 @@ struct OrbitAskRemoteSurfaceInlineCard: View {
         } label: {
             OrbitAskRemotePreviewImage(surface: surface, symbolSize: 28, placeholderRingSize: 18)
                 .frame(maxWidth: .infinity)
-                .aspectRatio(16 / 10, contentMode: .fit)
+                .aspectRatio(surface.aspect ?? 16 / 10, contentMode: .fit)
+                .frame(maxWidth: surface.aspect.map { $0 * Self.tallestPreview } ?? .infinity)
                 .background(.background)
                 .clipShape(Self.previewShape)
                 .overlay {
@@ -277,6 +278,7 @@ struct OrbitAskRemoteSurfaceInlineCard: View {
                 .contentShape(Self.previewShape)
         }
         .buttonStyle(OrbitFavoriteTileButtonStyle(pressedScale: 0.985))
+        .frame(maxWidth: .infinity)
         #if os(macOS)
             .onHover { inside in
                 withAnimation(OhmMotion.hoverFade) { isPreviewHovered = inside }
@@ -350,7 +352,7 @@ struct OrbitAskRemotePreviewImage: View {
                 } else if surface.isWorking {
                     OrbitQuietProgressRing(size: placeholderRingSize)
                 } else {
-                    Image(systemName: surface.kind == .app ? "macwindow" : "globe")
+                    Image(systemName: surface.symbol)
                         .font(.system(size: symbolSize))
                         .foregroundStyle(.secondary)
                         .opacity(0.55)

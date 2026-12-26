@@ -1,8 +1,10 @@
 import AppKit
+import CoreImage
 import CoreMedia
 import CoreVideo
 import CryptoKit
 import Foundation
+import IOSurface
 import OSLog
 import OhmAgentRuntime
 import OhmDeviceLink
@@ -332,7 +334,40 @@ final class OhmTakeoverEncoder: @unchecked Sendable {
 
 // MARK: - Live Target Capture
 
-/// Captures redacted frames from a `BrowserPage` or native Mac app window. Holds zero resources when stopped.
+/// A simulator or emulator a chat works in, as one viewer sees it.
+struct OhmTakeoverDevice: Sendable {
+    let id: String
+    let name: String
+    let isAppleSimulator: Bool
+    /// The lease the viewer holds, so the chat's own stays the chat's.
+    let viewer: String
+    /// Its screen, in points.
+    let size: CGSize
+
+    init(_ device: OhmDeviceInfo, viewer: String) {
+        (id, name, isAppleSimulator, self.viewer) = (device.id, device.name, device.platform.isAppleSimulator, viewer)
+        let surface = isAppleSimulator ? OhmDeviceController.shared.captureIOSurface(for: id) : nil
+        let pixels =
+            surface.map { CGSize(width: IOSurfaceGetWidth($0), height: IOSurfaceGetHeight($0)) }
+            ?? device.screenSize ?? CGSize(width: 1080, height: 2400)
+        size = Self.points(pixels)
+    }
+
+    /// The screen's size once the device lies `isWide`, or as it opened while that isn't known.
+    func size(isWide: Bool?) -> CGSize {
+        guard let isWide, isWide != (size.width > size.height) else { return size }
+        return CGSize(width: size.height, height: size.width)
+    }
+
+    /// Phones have three pixels to a point, and what is less tall has two.
+    static func points(_ pixels: CGSize) -> CGSize {
+        let isPhone = min(pixels.width, pixels.height) < 0.6 * max(pixels.width, pixels.height)
+        let scale: CGFloat = isPhone ? 3 : 2
+        return CGSize(width: max(1, pixels.width / scale), height: max(1, pixels.height / scale))
+    }
+}
+
+/// Captures redacted frames from a `BrowserPage`, native Mac app window or simulator. Holds zero resources when stopped.
 @MainActor
 final class OhmTakeoverCapture {
     // MARK: - Types
@@ -341,6 +376,18 @@ final class OhmTakeoverCapture {
         case browserPage(BrowserPage)
         case appWindow(OhmUsedApp?, OhmMacComputerWindow)
         case desktop(SCContentFilter)
+        case device(OhmTakeoverDevice)
+    }
+
+    /// Which framebuffer a simulator's last picture came from, and how often it had been drawn to.
+    private struct DeviceFrame: Equatable {
+        let surface: IOSurfaceID
+        let seed: UInt32
+    }
+
+    /// Only read from, and kept alive while a picture is made of it.
+    private struct DeviceSurface: @unchecked Sendable {
+        let surface: IOSurfaceRef
     }
 
     private enum Capture {
@@ -472,6 +519,9 @@ final class OhmTakeoverCapture {
     private nonisolated static let logger = Logger(subsystem: "app.ohm.browser", category: "TakeoverCapture")
     private static let activeInterval: Duration = .nanoseconds(33_333_334)
     private static let fallbackViewport = CGSize(width: 1280, height: 800)
+    /// How wide a simulator's preview is, which a card shows no larger than a phone.
+    private static let devicePreviewWidth: CGFloat = 400
+    private nonisolated static let imageContext = CIContext(options: [.cacheIntermediates: false])
 
     // MARK: - Variables
 
@@ -480,6 +530,9 @@ final class OhmTakeoverCapture {
     private let audience: SecretFieldCover.Audience
     /// How the page looked in the last picture, before anything was covered.
     private var shownFingerprint: SHA256Digest?
+    private var shownDeviceFrame: DeviceFrame?
+    /// Which way the simulator's screen lay in the last picture.
+    private(set) var deviceIsWide: Bool?
     /// Whether the last picture differed from the one before, so the next one likely does too.
     private var isChanging = true
     private let encoder = OhmTakeoverEncoder()
@@ -507,7 +560,7 @@ final class OhmTakeoverCapture {
         switch source {
         case .appWindow(_, let window): window.boundsNow
         case .browserPage(let page): CGRect(origin: .zero, size: page.viewportSize)
-        case .desktop: nil
+        case .desktop, .device: nil
         }
     }
     private var document: Int? {
@@ -561,6 +614,7 @@ final class OhmTakeoverCapture {
             return
         case .appWindow(let usedApp, let window):
             startKeepAliveStream(for: window, usedApp: usedApp)
+        case .device: break
         }
         captureTask = Task { [weak self] in await self?.runLoop(hasCredit: hasCredit, onFrame: onFrame) }
     }
@@ -704,6 +758,7 @@ final class OhmTakeoverCapture {
         creditAvailable()
         lastPicture = nil
         shownFingerprint = nil
+        shownDeviceFrame = nil
         streamTask?.cancel()
         streamTask = nil
         sleepTask?.cancel()
@@ -732,7 +787,7 @@ final class OhmTakeoverCapture {
             rendering = nil
             residency?.release()
             residency = nil
-        case .desktop: break
+        case .desktop, .device: break
         case .appWindow(let usedApp, let window):
             guard let usedApp else {
                 OhmWindowPictures.removeQueue(for: window.pid)
@@ -768,7 +823,32 @@ final class OhmTakeoverCapture {
                 var pictures = try? await OhmWindowPictures(window, side: width)
             else { return nil }
             return try? await pictures.next()
+        case .device(let device): return await devicePicture(of: device, width: min(width, devicePreviewWidth))
         }
+    }
+
+    /// A simulator's framebuffer is read where it is. An emulator has to be asked for a picture.
+    private static func devicePicture(of device: OhmTakeoverDevice, width: CGFloat) async -> CGImage? {
+        let controller = OhmDeviceController.shared
+        if device.isAppleSimulator, let surface = controller.captureIOSurface(for: device.id) {
+            let source = DeviceSurface(surface: surface)
+            return await Task.detached(priority: .userInitiated) {
+                picture(of: CIImage(ioSurface: source.surface), width: width)
+            }.value
+        }
+        guard let image = try? await controller.captureFrame(for: device.id) else { return nil }
+        return await Task.detached(priority: .userInitiated) { picture(of: CIImage(cgImage: image), width: width) }
+            .value
+    }
+
+    private nonisolated static func picture(of image: CIImage, width: CGFloat) -> CGImage? {
+        let scale = min(1, width / max(1, image.extent.width))
+        let scaled = image.transformed(by: CGAffineTransform(scaleX: scale, y: scale), highQualityDownsample: true)
+        let size = CGSize(
+            width: max(1, scaled.extent.width.rounded(.down)), height: max(1, scaled.extent.height.rounded(.down)))
+        return imageContext.createCGImage(
+            scaled, from: CGRect(origin: scaled.extent.origin, size: size), format: .BGRA8,
+            colorSpace: CGColorSpace(name: CGColorSpace.sRGB))
     }
 
     private func runLoop(
@@ -819,17 +899,12 @@ final class OhmTakeoverCapture {
                 }
             } else {
                 // A picture that couldn't go out was never seen, so the next one can't count as the same.
-                if case .picture = capture { shownFingerprint = nil }
+                if case .picture = capture { (shownFingerprint, shownDeviceFrame) = (nil, nil) }
                 if refresh { forceNextKeyFrame = true }
             }
             guard !isStopped, !Task.isCancelled else { return }
             let quiet = ContinuousClock.now - lastActivity
-            let interval: Duration =
-                quiet < .milliseconds(500)
-                ? Self.activeInterval
-                : quiet < .seconds(1)
-                    ? .milliseconds(80)
-                    : quiet < .seconds(2) ? .milliseconds(200) : .milliseconds(650)
+            let interval = pace(after: quiet)
             let nextDeadline = started + interval
             if nextDeadline > .now {
                 if interval == Self.activeInterval {
@@ -850,6 +925,18 @@ final class OhmTakeoverCapture {
         }
     }
 
+    private func pace(after quiet: Duration) -> Duration {
+        let pace: Duration =
+            quiet < .milliseconds(500)
+            ? Self.activeInterval
+            : quiet < .seconds(1)
+                ? .milliseconds(80)
+                : quiet < .seconds(2) ? .milliseconds(200) : .milliseconds(650)
+        guard case .device(let device) = source else { return pace }
+        // A simulator's framebuffer says for nothing whether it changed. Each look at an emulator runs a command.
+        return device.isAppleSimulator ? min(pace, .milliseconds(80)) : max(pace, .milliseconds(150))
+    }
+
     private func captureFrame(refresh: Bool) async -> Capture {
         switch source {
         case .browserPage(let page): return await capturePage(page, refresh: refresh)
@@ -864,7 +951,22 @@ final class OhmTakeoverCapture {
             guard !isStopped, width == maxWidth else { return .unavailable }
             windowPictures = pictures
             return image.map(Capture.picture) ?? .unavailable
+        case .device(let device): return await captureDevice(device, refresh: refresh)
         }
+    }
+
+    private func captureDevice(_ device: OhmTakeoverDevice, refresh: Bool) async -> Capture {
+        let surface = device.isAppleSimulator ? OhmDeviceController.shared.captureIOSurface(for: device.id) : nil
+        // Read before the picture is made, so what is drawn meanwhile counts as new.
+        let frame = surface.map { DeviceFrame(surface: IOSurfaceGetID($0), seed: IOSurfaceGetSeed($0)) }
+        if !refresh, let frame, frame == shownDeviceFrame { return .unchanged }
+        let width = maxWidth
+        guard let image = await Self.devicePicture(of: device, width: width), !isStopped, width == maxWidth else {
+            return .unavailable
+        }
+        shownDeviceFrame = frame
+        deviceIsWide = image.width > image.height
+        return .picture(image)
     }
 
     /// Finding a page's secrets reads its whole document, twice for each picture. While the page looks the same, the

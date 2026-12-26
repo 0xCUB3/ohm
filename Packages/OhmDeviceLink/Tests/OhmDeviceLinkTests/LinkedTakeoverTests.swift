@@ -361,6 +361,22 @@ struct LinkedTakeoverTests {
                 == TakeoverInputEvent(kind: .text, text: "a"))
     }
 
+    @Test("A simulator travels as its own kind, and only to a device that says it knows the kind")
+    func simulatorsTravelOnlyToDevicesThatKnowThem() throws {
+        let surface = RemoteAgentSurface(
+            id: UUID(), kind: .device, title: "iPhone 17", siteHost: "iOS 27.2", bundleID: "ios", isWorking: true)
+        let response = RemoteAgentSurfacesResponse(surfaces: [surface])
+        let wire = try JSONEncoder().encode(response)
+        #expect(String(decoding: wire, as: UTF8.self).contains(#""kind":"device""#))
+        #expect(try JSONDecoder().decode(RemoteAgentSurfacesResponse.self, from: wire) == response)
+
+        let asked = try JSONEncoder().encode(RemoteAgentSurfacesRequest(chatID: UUID()))
+        #expect(try JSONDecoder().decode(RemoteAgentSurfacesRequest.self, from: asked).acceptsDevices == true)
+        let older = #"{"chatID":"\#(UUID().uuidString)","includePreviews":true}"#
+        #expect(
+            try JSONDecoder().decode(RemoteAgentSurfacesRequest.self, from: Data(older.utf8)).acceptsDevices == nil)
+    }
+
     @Test("Credit backpressure bounds unacked frames and validates normalized coordinates and approval SignInNeed")
     func creditWindowAndDTOValidation() throws {
         var credits = TakeoverCreditWindow(maxInFlight: 3)

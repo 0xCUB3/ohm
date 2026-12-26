@@ -15,6 +15,14 @@ final class OhmTakeoverInput {
         case browserPage(BrowserPage)
         case appWindow(OhmMacComputerWindow)
         case display(CGDirectDisplayID)
+        case device(OhmTakeoverDevice)
+    }
+
+    /// Where a press on a simulator began. It counts as a tap, a hold or a swipe only once it ends.
+    private struct DevicePress {
+        let point: CGPoint
+        let button: Int
+        let since: ContinuousClock.Instant
     }
 
     @MainActor
@@ -129,18 +137,33 @@ final class OhmTakeoverInput {
     private var heldKeyCodes: Set<UInt16> = []
     private var heldMouseButtons: Set<Int> = []
     private(set) var lastPointerPoint: CGPoint = .zero
+    private let actOnDevice: @MainActor (OhmTakeoverDevice, OhmDeviceAction) async -> Void
+    private var devicePress: DevicePress?
+    /// Scrolling too short to swipe for yet.
+    private var deviceScroll = CGSize.zero
+    private var deviceActions: [OhmDeviceAction] = []
+    private var deviceWorker: Task<Void, Never>?
 
     // MARK: - Initializers
 
-    init(desktop: Desktop = Desktop()) {
+    init(
+        desktop: Desktop = Desktop(),
+        actOnDevice: (@MainActor (OhmTakeoverDevice, OhmDeviceAction) async -> Void)? = nil
+    ) {
         self.desktop = desktop
+        self.actOnDevice =
+            actOnDevice ?? { device, action in
+                _ = try? await OhmDeviceController.shared.act(
+                    deviceID: device.id, action: action, owner: device.viewer)
+            }
     }
 
     // MARK: - Actions - Input Dispatch
 
     @discardableResult
     func apply(
-        _ events: [TakeoverInputEvent], to target: Target, authorized: @MainActor () async -> Bool = { true }
+        _ events: [TakeoverInputEvent], to target: Target,
+        authorized: @escaping @MainActor () async -> Bool = { true }
     ) async -> Bool {
         // Reject a batch with a focus-changing prefix before posting even its first press.
         if case .display = target, events.dropLast().contains(where: \.endsDesktopBatch) { return false }
@@ -162,9 +185,15 @@ final class OhmTakeoverInput {
                 }
                 await applyToBrowserPage(event, page: page)
             case .appWindow(let window): applyToAppWindow(event, window: window)
+            case .device(let device):
+                // No device says which app its text goes to, so a saved secret never goes there.
+                guard event.secretOrigin == nil else { return false }
+                deviceActions += actions(for: event, on: device)
+                actOnQueued(device, authorized: authorized)
             }
         }
-        return true
+        if case .device = target { await waitForDevice(atMost: Self.inputTimeout) }
+        return !released
     }
 
     func submitCode(
@@ -257,6 +286,10 @@ final class OhmTakeoverInput {
 
         switch target {
         case .display: break
+        case .device:
+            // A press reaches a simulator only as a whole gesture, so nothing is ever held down there.
+            (devicePress, deviceScroll) = (nil, .zero)
+            deviceActions.removeAll()
         case .browserPage(let page):
             let view = page.nativeView
             for button in buttons {
@@ -668,6 +701,124 @@ final class OhmTakeoverInput {
         cg.flags = flags
         desktop.post(cg, window.pid)
     }
+
+    // MARK: - Actions - Simulator
+
+    /// Works through what is queued in order, and asks again before each action whether the viewer still may. Typing a
+    /// long text takes longer than the viewer waits for an answer, so it goes on after one.
+    private func actOnQueued(_ device: OhmTakeoverDevice, authorized: @escaping @MainActor () async -> Bool) {
+        guard deviceWorker == nil, !deviceActions.isEmpty else { return }
+        deviceWorker = Task { [weak self] in
+            while let self, !released, !deviceActions.isEmpty {
+                guard await authorized(), !released else {
+                    deviceActions.removeAll()
+                    break
+                }
+                guard !deviceActions.isEmpty else { break }
+                await actOnDevice(device, deviceActions.removeFirst())
+            }
+            self?.deviceWorker = nil
+        }
+    }
+
+    /// Holds the viewer's next batch back while the device catches up, so scrolling adds up there meanwhile.
+    private func waitForDevice(atMost limit: Duration) async {
+        let deadline = ContinuousClock.now + limit
+        while deviceWorker != nil, !released, .now < deadline, !Task.isCancelled {
+            try? await Task.sleep(for: .milliseconds(10))
+        }
+    }
+
+    /// Returns once no action is under way, so the viewer's lease can go without one taking it again.
+    func finishDeviceActions() async { await deviceWorker?.value }
+
+    private func actions(for event: TakeoverInputEvent, on device: OhmTakeoverDevice) -> [OhmDeviceAction] {
+        let unit = CGSize(width: 1, height: 1)
+        switch event.kind {
+        case .pointerMove, .keyUp: return []
+        case .pointerDown:
+            guard let point = Self.clampedPoint(u: event.u, v: event.v, size: unit) else { return [] }
+            devicePress = DevicePress(point: point, button: event.button ?? 0, since: .now)
+            return []
+        case .pointerUp:
+            guard let press = devicePress, press.button == event.button ?? 0 else { return [] }
+            devicePress = nil
+            let end = Self.clampedPoint(u: event.u, v: event.v, size: unit) ?? press.point
+            return [
+                Self.gesture(from: press.point, to: end, held: .now - press.since, button: press.button, on: device)
+            ]
+        case .scroll:
+            guard let anchor = Self.clampedPoint(u: event.u, v: event.v, size: unit),
+                let (dx, dy) = prepareScroll(event, at: anchor)
+            else { return [] }
+            deviceScroll.width += dx
+            deviceScroll.height += dy
+            let distance = hypot(deviceScroll.width, deviceScroll.height)
+            guard distance >= Self.shortestDeviceSwipe else { return [] }
+            defer { deviceScroll = .zero }
+            return [
+                .swipe(
+                    durationMs: max(140, min(350, Int(distance * 0.9))), xNorm: anchor.x, yNorm: anchor.y,
+                    endXNorm: min(1, max(0, anchor.x + deviceScroll.width / device.size.width)),
+                    endYNorm: min(1, max(0, anchor.y + deviceScroll.height / device.size.height)))
+            ]
+        case .keyDown:
+            guard let keyCode = event.keyCode else { return [] }
+            if event.modifierSet.contains(.command) {
+                return Self.deviceShortcuts[Int(keyCode)].map { [.button($0)] } ?? []
+            }
+            if keyCode == kVK_Home { return [.button(.home)] }
+            if let key = Self.deviceKeys[Int(keyCode)] { return [.key(code: key)] }
+            // AppKit gives the function keys characters of their own, from U+F700 on, that nobody can type.
+            guard !event.modifierSet.contains(.control), let text = event.text,
+                text.unicodeScalars.allSatisfy({ $0.value >= 32 && !(0xF700...0xF8FF).contains($0.value) })
+            else { return [] }
+            return Self.typing(text)
+        case .text:
+            guard let text = event.text, text.count <= 4096 else { return [] }
+            return Self.typing(text)
+        }
+    }
+
+    static func gesture(
+        from start: CGPoint, to end: CGPoint, held: Duration, button: Int, on device: OhmTakeoverDevice
+    ) -> OhmDeviceAction {
+        let ms = Int(min(3_000, held / .milliseconds(1)))
+        let distance = hypot((end.x - start.x) * device.size.width, (end.y - start.y) * device.size.height)
+        guard distance < shortestDeviceSwipe else {
+            return .swipe(
+                durationMs: max(80, min(1_500, ms)), xNorm: start.x, yNorm: start.y, endXNorm: end.x, endYNorm: end.y)
+        }
+        // A device has no second button, and what one opens elsewhere, a hold opens there.
+        guard ms >= longestDeviceTap || button != 0 else { return .tap(xNorm: start.x, yNorm: start.y) }
+        return .longPress(durationMs: max(600, ms), xNorm: start.x, yNorm: start.y)
+    }
+
+    /// Short enough parts that losing permission stops a long text midway. A line break is a key, which every device
+    /// has, while an emulator refuses one in its text.
+    private static func typing(_ text: String) -> [OhmDeviceAction] {
+        var actions: [OhmDeviceAction] = []
+        for (index, line) in text.split(separator: /\r\n|\r|\n/, omittingEmptySubsequences: false).enumerated() {
+            if index > 0 { actions.append(.key(code: "return")) }
+            var rest = line[...]
+            while !rest.isEmpty {
+                actions.append(.type(text: String(rest.prefix(40))))
+                rest = rest.dropFirst(40)
+            }
+        }
+        return actions
+    }
+
+    /// In points of the device.
+    private static let shortestDeviceSwipe: CGFloat = 8
+    private static let longestDeviceTap = 450
+    private static let deviceKeys: [Int: String] = [
+        kVK_Return: "return", kVK_ANSI_KeypadEnter: "enter", kVK_Tab: "tab", kVK_Space: "space",
+        kVK_Delete: "delete", kVK_ForwardDelete: "forwarddelete", kVK_Escape: "escape",
+        kVK_LeftArrow: "left", kVK_RightArrow: "right", kVK_DownArrow: "down", kVK_UpArrow: "up",
+    ]
+    /// ⌘H and ⌘⌫, as in Simulator and the Android Emulator.
+    private static let deviceShortcuts: [Int: OhmDeviceButton] = [kVK_ANSI_H: .home, kVK_Delete: .back]
 
     // MARK: - Actions - Mapping
 

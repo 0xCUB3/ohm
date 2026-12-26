@@ -106,6 +106,7 @@ final class OhmScreenShareHost: NSObject, ScreenShareHosting {
             switch target {
             case .display(let display): return CGDisplayBounds(display).size
             case .appWindow(let window): return window.boundsNow.size
+            case .device(let device): return device.size
             case .browserPage(let page):
                 let size = page.viewportSize
                 return size.width > 0 && size.height > 0 ? size : CGSize(width: 1280, height: 800)

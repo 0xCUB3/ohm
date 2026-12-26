@@ -3,11 +3,13 @@ import OhmCore
 
 // MARK: - Remote Agent Surfaces & Live Page Takeover DTOs
 
-/// Descriptor of a browser tab or native app window owned by a hosted Ask thread.
+/// Descriptor of a browser tab, native app window, or simulator owned by a hosted Ask thread.
 public struct RemoteAgentSurface: Identifiable, Codable, Sendable, Equatable, Hashable {
     public enum Kind: String, Codable, Sendable, Hashable {
         case tab
         case app
+        /// An iOS Simulator or Android Emulator. `bundleID` names its platform and `siteHost` its system version.
+        case device
     }
 
     public let id: UUID
@@ -34,9 +36,12 @@ public struct RemoteAgentSurface: Identifiable, Codable, Sendable, Equatable, Ha
 public struct RemoteAgentSurfacesRequest: Codable, Sendable, Equatable {
     public let chatID: UUID
     public let includePreviews: Bool
+    /// Whether the asking device knows `RemoteAgentSurface.Kind.device`. An older one sends nothing, and a kind it
+    /// can't read would cost it the whole list.
+    public let acceptsDevices: Bool?
 
-    public init(chatID: UUID, includePreviews: Bool = true) {
-        (self.chatID, self.includePreviews) = (chatID, includePreviews)
+    public init(chatID: UUID, includePreviews: Bool = true, acceptsDevices: Bool? = true) {
+        (self.chatID, self.includePreviews, self.acceptsDevices) = (chatID, includePreviews, acceptsDevices)
     }
 }
 

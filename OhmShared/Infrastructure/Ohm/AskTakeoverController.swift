@@ -10,12 +10,15 @@ import QuartzCore
 
 // MARK: - App-Level Remote Takeover & Surface Models
 
-/// App-level descriptor of an agent tab or used app running on a paired Mac for a hosted Ask thread.
+/// App-level descriptor of an agent tab, used app or simulator running on a paired Mac for a hosted Ask thread.
 struct AskRemoteSurface: Identifiable, Hashable, Sendable {
     enum Kind: String, Hashable, Sendable {
         case tab
         case app
+        case device
     }
+
+    private static let phoneAspect: CGFloat = 9 / 19.5
 
     let id: UUID
     let kind: Kind
@@ -26,11 +29,43 @@ struct AskRemoteSurface: Identifiable, Hashable, Sendable {
     let isWorking: Bool
     let isAgentTab: Bool
     let previewJPEG: Data?
+    let symbol: String
+    /// A simulator's width over its height, which its card takes the shape of. A tab or window fills any card.
+    let aspect: CGFloat?
+
+    /// Whether the system there has a Back button, as only Android does.
+    var hasBackButton: Bool { kind == .device && bundleID == "android" }
+    /// Whether the chat can let go of it from here.
+    var canClose: Bool { isAgentTab || kind != .tab }
 
     init(_ wire: RemoteAgentSurface) {
-        (id, kind, title, siteHost) = (wire.id, wire.kind == .app ? .app : .tab, wire.title, wire.siteHost)
-        (urlString, bundleID, isWorking) = (wire.urlString, wire.bundleID, wire.isWorking)
-        (isAgentTab, previewJPEG) = (wire.isAgentTab, wire.previewJPEG)
+        (id, title, urlString, bundleID) = (wire.id, wire.title, wire.urlString, wire.bundleID)
+        (isWorking, isAgentTab, previewJPEG) = (wire.isWorking, wire.isAgentTab, wire.previewJPEG)
+        switch wire.kind {
+        case .tab: (kind, symbol, siteHost, aspect) = (.tab, "globe", wire.siteHost, nil)
+        case .app: (kind, symbol, siteHost, aspect) = (.app, "macwindow", wire.siteHost, nil)
+        case .device:
+            // The viewer names a site or else the title, and a simulator is known by its name.
+            (kind, symbol, siteHost) = (.device, Self.deviceSymbol(platform: wire.bundleID, name: wire.title), nil)
+            aspect = wire.previewJPEG.flatMap(AskTakeoverDecoder.aspect) ?? Self.phoneAspect
+        }
+    }
+
+    /// The largest size its picture has in `room`.
+    func pictureSize(in room: CGSize) -> CGSize {
+        guard let aspect else { return room }
+        let width = min(room.width, room.height * aspect)
+        return CGSize(width: width, height: width / aspect)
+    }
+
+    private static func deviceSymbol(platform: String?, name: String) -> String {
+        switch platform {
+        case "android": "candybarphone"
+        case "watchOS": "applewatch"
+        case "tvOS": "appletv"
+        case "visionOS": "visionpro"
+        default: name.localizedCaseInsensitiveContains("iPad") ? "ipad" : "iphone"
+        }
     }
 }
 
@@ -284,6 +319,14 @@ struct AskTakeoverInput: Sendable {
     /// The origin a saved secret in `text` was chosen for. The other Mac types it nowhere else.
     var secretOrigin: String?
 
+    /// The other Mac takes the Home key for a simulator's Home button, and ⌘⌫ for an emulator's Back.
+    static let deviceHome = press(115)
+    static let deviceBack = press(51, modifiers: 8)
+
+    private static func press(_ keyCode: UInt16, modifiers: UInt64 = 0) -> [Self] {
+        [.keyDown, .keyUp].map { Self(kind: $0, keyCode: keyCode, modifiers: modifiers) }
+    }
+
     /// This event and the `earlier` one as one, when nothing is lost by it: only the last of several moves counts,
     /// scrolling adds up, and typing goes on.
     fileprivate func merged(after earlier: Self) -> Self? {
@@ -335,6 +378,16 @@ enum AskTakeoverDecoder {
 
     @concurrent static func decodeStill(_ frame: TakeoverFrameEvent) async -> CGImage? {
         decodeJPEG(frame.payload, frame: frame)
+    }
+
+    /// A still's width over its height, read without decoding it.
+    static func aspect(of data: Data) -> CGFloat? {
+        guard let source = CGImageSourceCreateWithData(data as CFData, nil),
+            let properties = CGImageSourceCopyPropertiesAtIndex(source, 0, nil) as? [CFString: Any],
+            let width = properties[kCGImagePropertyPixelWidth] as? Int, (1...8192).contains(width),
+            let height = properties[kCGImagePropertyPixelHeight] as? Int, (1...8192).contains(height)
+        else { return nil }
+        return CGFloat(width) / CGFloat(height)
     }
 
     private static func decodeJPEG(_ data: Data, frame: TakeoverFrameEvent?) -> CGImage? {
@@ -1423,6 +1476,8 @@ final class AskTakeoverController {
         queue(input)
         return true
     }
+
+    func sendInputs(_ inputs: [AskTakeoverInput]) { for input in inputs { sendInput(input) } }
 
     /// Types `text` on the other Mac, as the person asked with a click.
     func sendText(_ text: String) {

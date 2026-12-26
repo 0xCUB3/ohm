@@ -219,6 +219,8 @@ private func posixFlock(_ fd: Int32, _ operation: Int32) -> Int32
         private let ioSel = NSSelectorFromString("io")
         private let ioPortsSel = NSSelectorFromString("ioPorts")
         private let surfaceSel = NSSelectorFromString("unmaskedSurface")
+        private let descriptorSel = NSSelectorFromString("descriptor")
+        private let framebufferSel = NSSelectorFromString("framebufferSurface")
         func surface(for udid: String) -> IOSurfaceRef? {
             let key = udid.lowercased()
             if let cached = lock.withLock({ portsByUDID[key] }), let ref = extractSurface(cached) { return ref }
@@ -234,8 +236,16 @@ private func posixFlock(_ fd: Int32, _ operation: Int32) -> Int32
             return hit.1
         }
         func invalidate(for udid: String) { lock.withLock { _ = portsByUDID.removeValue(forKey: udid.lowercased()) } }
+        /// Xcode 27 moved a display's framebuffer from its port to the port's descriptor.
         private func extractSurface(_ port: AnyObject) -> IOSurfaceRef? {
-            guard port.responds(to: surfaceSel), let val = port.perform(surfaceSel)?.takeUnretainedValue(),
+            if let surface = surface(of: port, surfaceSel) { return surface }
+            guard port.responds(to: descriptorSel),
+                let descriptor = port.perform(descriptorSel)?.takeUnretainedValue()
+            else { return nil }
+            return surface(of: descriptor, framebufferSel)
+        }
+        private func surface(of owner: AnyObject, _ selector: Selector) -> IOSurfaceRef? {
+            guard owner.responds(to: selector), let val = owner.perform(selector)?.takeUnretainedValue(),
                 CFGetTypeID(val as CFTypeRef) == IOSurfaceGetTypeID()
             else { return nil }
             return unsafeDowncast(val as CFTypeRef, to: IOSurfaceRef.self)
@@ -1068,6 +1078,16 @@ public actor OhmDeviceController: OhmDeviceSurfaceProvider {
     }
 
     public func hasActiveLease(for deviceID: String) -> Bool { activeLeases[deviceID]?.hasAnyHolder ?? false }
+
+    /// The booted devices `owner` works in, by name. It runs no command, so it can be asked often.
+    public func leasedDevices(by owner: String) -> [OhmDeviceInfo] {
+        activeLeases.compactMap { id, lease in
+            guard lease.owners.contains(owner), !lease.isClosing, let device = cachedDevicesByID[id], device.isBooted
+            else { return nil }
+            return device
+        }
+        .sorted { ($0.name, $0.id) < ($1.name, $1.id) }
+    }
 
     public func releaseAllLeases(forOwner owner: String) async {
         let heldIDs = activeLeases.compactMap { id, lease in

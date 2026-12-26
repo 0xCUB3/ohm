@@ -111,10 +111,22 @@ private struct OrbitAskRemoteSurfaceCard: View {
     let thread: BrowserAskThread
     let ask: AskSessionStore
 
-    private var canClose: Bool { surface.isAgentTab || surface.kind == .app }
-    private var openLabel: LocalizedStringKey { surface.kind == .app ? "Open window" : "Open browser" }
+    /// A phone gets more height than a page, or nothing on it could be made out.
+    private static let deviceRoom = CGSize(width: OrbitAskPageCards.width - 24, height: 240)
+
+    private var pictureSize: CGSize {
+        surface.kind == .device
+            ? surface.pictureSize(in: Self.deviceRoom) : CGSize(width: OrbitAskPageCards.width - 24, height: 115)
+    }
+    private var openLabel: LocalizedStringKey {
+        switch surface.kind {
+        case .tab: "Open browser"
+        case .app: "Open window"
+        case .device: "Open \(surface.title)"
+        }
+    }
     private var closeLabel: LocalizedStringKey {
-        if surface.kind == .app { "Stop Using \(surface.title)" } else { "Close Tab" }
+        if surface.kind == .tab { "Close Tab" } else { "Stop Using \(surface.title)" }
     }
     private var hostName: String { ask.hostName(for: thread.hostDeviceID) }
     private var hostSymbol: String { ask.hosts.first { $0.id == thread.hostDeviceID }?.symbol ?? "desktopcomputer" }
@@ -123,15 +135,15 @@ private struct OrbitAskRemoteSurfaceCard: View {
         VStack(spacing: 4) {
             OrbitAskCard(
                 title: surface.title, openLabel: "Open \(surface.title)",
-                close: canClose ? (closeLabel, { closeSurface() }) : nil, open: { openSurface() }
+                close: surface.canClose ? (closeLabel, { closeSurface() }) : nil, open: { openSurface() }
             ) {
                 OrbitAskRemotePreviewImage(surface: surface, symbolSize: 24, placeholderRingSize: 16)
-                    .frame(width: OrbitAskPageCards.width - 24, height: 115)
+                    .frame(width: pictureSize.width, height: pictureSize.height)
             } icon: {
                 if surface.isWorking {
                     OrbitQuietProgressRing(size: 12)
                 } else {
-                    Image(systemName: surface.kind == .app ? "macwindow" : "globe").font(.system(size: 12))
+                    Image(systemName: surface.symbol).font(.system(size: 12))
                 }
             }
             HStack(spacing: 4) {
@@ -154,8 +166,10 @@ private struct OrbitAskRemoteSurfaceCard: View {
         }
         .contextMenu {
             Group {
-                Button(openLabel, systemImage: "macwindow") { openSurface() }
-                if canClose {
+                Button(openLabel, systemImage: surface.kind == .device ? surface.symbol : "macwindow") {
+                    openSurface()
+                }
+                if surface.canClose {
                     Divider()
                     Button(closeLabel, systemImage: "xmark") { closeSurface() }
                 }
@@ -351,8 +365,9 @@ struct OrbitAskWorkingCard: View {
                     case .app(let app):
                         OrbitAskAppPicture(app: app, room: CGSize(width: 84, height: 52), pointerSize: 11)
                     case .remote(let surface):
+                        let size = surface.pictureSize(in: CGSize(width: 84, height: 52))
                         OrbitAskRemotePreviewImage(surface: surface, symbolSize: 13, placeholderRingSize: 12)
-                            .frame(width: 84, height: 52)
+                            .frame(width: size.width, height: size.height)
                     }
                 }
                 .background(.background).clipShape(.rect(cornerRadius: 5))
@@ -363,7 +378,7 @@ struct OrbitAskWorkingCard: View {
                         tab: page.tab, favicons: model.browser.core.state.favicons, size: 16, cornerRadius: 3)
                 case .app(let app): OrbitAskAppIcon(app: app, size: 18)
                 case .remote(let surface):
-                    Image(systemName: surface.kind == .app ? "macwindow" : "globe")
+                    Image(systemName: surface.symbol)
                         .font(.system(size: 13)).foregroundStyle(.secondary)
                 }
                 Text(verbatim: title).lineLimit(1)

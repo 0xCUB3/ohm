@@ -269,6 +269,11 @@ struct OrbitAskTakeoverView: View {
             return thread.turns.last?.pendingApprovals.contains { $0.waitsForPerson && $0.tabID == tabID } == true
         }
     }
+    /// The simulator it shows, when it shows one.
+    private var device: AskRemoteSurface? {
+        guard let request, case .surface(let id) = request.target else { return nil }
+        return controller.surfaces(for: request.chatID).first { $0.id == id && $0.kind == .device }
+    }
     private var offersResume: Bool {
         guard let request, !controller.isWaitingApproval else { return false }
         return request.isManualTakeover || ask.thread(request.chatID)?.leaseHeldByUser == true
@@ -420,6 +425,7 @@ struct OrbitAskTakeoverView: View {
                 ) { controller.setControlling(!controller.isControlling) }
                 .accessibilityValue(controller.isControlling ? Text("Controlling") : Text("Watching"))
             }
+            if let device { deviceButtons(for: device) }
             if session.isHandoff, controller.siteOrigin != nil, let vault, !browser.isPrivateBrowsing {
                 OrbitLivePasswordsMenu(
                     controller: controller, browser: browser, spaceAccess: spaceAccess, vault: vault
@@ -459,6 +465,17 @@ struct OrbitAskTakeoverView: View {
         .onHover { isPillHovered = $0 }
         .accessibilityElement(children: .contain)
         .accessibilityIdentifier("orbit-live-pill")
+    }
+
+    /// What a phone has beside its screen, which no click on the picture reaches.
+    @ViewBuilder private func deviceButtons(for device: AskRemoteSurface) -> some View {
+        Group {
+            if device.hasBackButton {
+                control("Back", symbol: "chevron.backward") { controller.sendInputs(AskTakeoverInput.deviceBack) }
+            }
+            control("Home", symbol: "house") { controller.sendInputs(AskTakeoverInput.deviceHome) }
+        }
+        .disabled(!controller.acceptsInput)
     }
 
     private var sizeControl: some View {

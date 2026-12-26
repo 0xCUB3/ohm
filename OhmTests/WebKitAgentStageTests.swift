@@ -259,6 +259,46 @@ final class WebKitAgentStageTests: XCTestCase {
         XCTAssertGreaterThan(second, first)
     }
 
+    /// What a viewer does to another Mac's simulator arrives as whole gestures, in order, and only while it may.
+    func testSimulatorTakesGesturesInOrderAndNothingOnceTheViewerMayNot() async {
+        var acted: [OhmDeviceAction] = []
+        let input = OhmTakeoverInput(actOnDevice: { _, action in acted.append(action) })
+        let info = OhmDeviceInfo(
+            id: "emulator-0", name: "Pixel", platform: .android, state: .booted,
+            screenSize: CGSize(width: 1200, height: 2400))
+        let target = OhmTakeoverInput.Target.device(OhmTakeoverDevice(info, viewer: "viewer"))
+        let applied = await input.apply(
+            [
+                .init(kind: .pointerDown, u: 0.5, v: 0.5), .init(kind: .pointerUp, u: 0.5, v: 0.5),
+                .init(kind: .pointerDown, u: 0.5, v: 0.75), .init(kind: .pointerMove, u: 0.5, v: 0.5),
+                .init(kind: .pointerUp, u: 0.5, v: 0.25), .init(kind: .text, text: "hi\nyou"),
+                .init(kind: .keyDown, keyCode: 51), .init(kind: .keyDown, keyCode: 115),
+                .init(kind: .keyDown, keyCode: 51, modifiers: .command),
+            ], to: target)
+        XCTAssertTrue(applied)
+        XCTAssertEqual(
+            acted,
+            [
+                .tap(xNorm: 0.5, yNorm: 0.5),
+                .swipe(durationMs: 80, xNorm: 0.5, yNorm: 0.75, endXNorm: 0.5, endYNorm: 0.25),
+                .type(text: "hi"), .key(code: "return"), .type(text: "you"), .key(code: "delete"), .button(.home),
+                .button(.back),
+            ])
+
+        acted = []
+        let secret = await input.apply(
+            [.init(kind: .text, text: "hunter2!", secretOrigin: "https://example.com")], to: target)
+        XCTAssertFalse(secret)
+        // Permission that goes while a long text is typed stops the rest of it.
+        let long = String(repeating: "a", count: 400)
+        await input.apply([.init(kind: .text, text: long)], to: target) { acted.count < 3 }
+        XCTAssertEqual(acted.count, 3)
+        input.releaseHeldInputs(on: target)
+        let late = await input.apply([.init(kind: .keyDown, keyCode: 115)], to: target)
+        XCTAssertFalse(late)
+        XCTAssertEqual(acted.count, 3)
+    }
+
     /// A person signing in from afar types into a page no window shows. It goes in at once and in order, and a saved
     /// password only while the page is where it was chosen for.
     func testLiveSignInTypesInOrderWithoutPausesAndKeepsSecretsToTheirSite() async throws {
