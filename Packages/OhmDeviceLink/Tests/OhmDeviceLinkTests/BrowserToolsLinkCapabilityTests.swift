@@ -164,6 +164,27 @@ struct BrowserToolsLinkCapabilityTests {
         await host.close()
     }
 
+    @Test("Remote browser_act upload is refused over Device Link")
+    func remoteUploadIsRefused() async throws {
+        let invoked = Mutex(0)
+        let cap = BrowserToolsLinkCapability { _, _ in
+            invoked.withLock { $0 += 1 }
+            return BrowserToolReply(isError: false, contentJSON: "{\"ok\":true}")
+        }
+        let (host, client) = try await Self.makeSessionPair(hostScope: .fullControl, capability: cap)
+        let payload = try DeviceLinkCodec.encode(
+            BrowserToolRequest(
+                tool: "browser_act",
+                arguments: ["action": .string(" upload "), "ref": .string("e1"), "text": .string("/etc/passwd")]))
+        let reply = try await client.invoke(
+            capability: BrowserToolsLinkCapability.capabilityID, method: "browser_act", payload: payload)
+        #expect(!reply.ok)
+        #expect(reply.errorMessage?.contains("Uploading local files") == true)
+        #expect(invoked.withLock { $0 } == 0)
+        await client.close()
+        await host.close()
+    }
+
     @Test("Peer without browser capability (ohmd) returns unsupported capability error")
     func missingCapabilityReportsUnsupported() async throws {
         let (host, client) = try await Self.makeSessionPair(hostScope: .approve, capability: nil)

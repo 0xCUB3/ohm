@@ -150,6 +150,14 @@ public final class BrowserToolsLinkCapability: LinkCapability {
             return .failure(
                 callID: call.callID, message: "Pass at most \(Self.maxBatchItems) `\(name)` in one call.")
         }
+        if request.tool == "browser_act",
+            let rawAction = request.arguments["action"]?.stringValue?.trimmingCharacters(in: .whitespacesAndNewlines),
+            rawAction.lowercased() == "upload"
+        {
+            return .failure(
+                callID: call.callID,
+                message: "Uploading local files from this Mac isn’t allowed over Device Link.")
+        }
         guard !(await isTargetRestricted(request)) else {
             return .failure(callID: call.callID, message: Self.restrictedSpaceMessage)
         }
