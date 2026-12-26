@@ -134,6 +134,8 @@ internal sealed partial class FilterLibrary {
 
     /// How the person's own filters are named among the lists' inputs.
     private const string CustomFiltersName = "my-filters";
+    /// How the name of every list the person added begins on the device.
+    private const string AddedPrefix = "custom-";
 
     /// The uBlock Origin release whose scriptlets and redirect resources the
     /// filter loads, as Ohm publishes them for download, and how they are
@@ -298,6 +300,9 @@ internal sealed partial class FilterLibrary {
     /// that finds a load under way waits for it rather than finding no filter.
     private readonly Lock engineLoadGate = new();
     private bool engineLoading;
+    /// When an ask compiles the filter again after a compile that left none in
+    /// force, or null while one is or none failed.
+    private DateTimeOffset? engineRetryAt;
     /// The workers converting the rules or compiling the engine filter that
     /// may still run, including one a newer worker replaced while it
     /// announced its rules; whether the library stopped, after which none
@@ -359,7 +364,7 @@ internal sealed partial class FilterLibrary {
     /// How a list the person added is named on the device.
     private static string NameOf(CustomFilterList list) => NameOf(list.Id);
 
-    private static string NameOf(Guid id) => "custom-" + id.ToString("N");
+    private static string NameOf(Guid id) => AddedPrefix + id.ToString("N");
 
     private static string HostOf(string url) => Uri.TryCreate(url, UriKind.Absolute, out var address) ? address.Host : url;
 
@@ -665,7 +670,7 @@ internal sealed partial class FilterLibrary {
         lock (gate) {
             List<string>? removed = null;
             foreach (var name in copies.Keys)
-                if (name.StartsWith("custom-", StringComparison.Ordinal) && !kept.Contains(name))
+                if (IsAdded(name) && !kept.Contains(name))
                     (removed ??= []).Add(name);
             if (removed is not null) {
                 foreach (var gone in removed) {

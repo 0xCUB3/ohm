@@ -87,7 +87,7 @@ internal sealed class AdBlockerSettings(OhmApp app, SettingTexts texts) : Settin
             if (list.Name is { } called) value[Called] = called;
             if (list.Summary is { } summary) value[Summary] = summary;
             if (list.Url is null) {
-                if (app.Filters.Kept(list.Id) is not var (mark, title)) {
+                if (Kept(list) is not var (mark, title)) {
                     // Its rules are lost here, which removes them nowhere else.
                     withheld.Add(NameOf(list));
                     continue;
@@ -104,6 +104,18 @@ internal sealed class AdBlockerSettings(OhmApp app, SettingTexts texts) : Settin
             if (app.Device.Settings(site.SpaceId)?.RequiresAuthentication == true) withheld.Add(name);
             else values[name] = new() { [Space] = site.SpaceId.ToString("D") };
         }
+    }
+
+    /// What tells the text of `list`, one added as text, from another, and what
+    /// it is titled: taken back from what sync last said of it when the device
+    /// lost its copy, or null when neither has it.
+    private (string Mark, string? Title)? Kept(CustomFilterList list) {
+        if (app.Filters.Kept(list.Id) is { } kept) return kept;
+        if (app.Device.SettingsLedger[SettingEntry.IdOf(NameOf(list))]?.Entry?.Value is not { } value
+            || value[SettingEntry.Text] is not JsonArray pieces || texts.Read(pieces) is not { Length: > 0 } text) return null;
+        app.Filters.Keep(list.Id, value[Title]?.GetValue<string>() ?? "", text);
+        app.Filters.SubscriptionsChanged();
+        return app.Filters.Kept(list.Id);
     }
 
     /// What a catalog list and an added one both have: whether it stays as it

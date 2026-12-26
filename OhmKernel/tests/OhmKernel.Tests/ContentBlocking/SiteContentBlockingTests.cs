@@ -41,6 +41,36 @@ public sealed partial class BrowserContractsTests {
         }
     }
 
+    /// A list added as text is nowhere else, so neither a state that does not
+    /// read nor an edit the device kept half of loses its rules.
+    [Theory]
+    [InlineData("state")]
+    [InlineData("entry")]
+    [InlineData("edit")]
+    public void AListAddedAsTextOutlivesWhatTheDeviceKeptOfIt(string damaged) {
+        using var directory = new StorageDirectory();
+        var id = Guid.NewGuid();
+        string folder = Path.Combine(directory.Path, "ContentFilter"), state = Path.Combine(folder, "state.json");
+        const string rules = "news.example##.feed", edited = "news.example##.feed\nnews.example##.stories";
+        {
+            var (app, _, _) = DeviceApp(directory);
+            using var disposal = app;
+            app.Send(new AddFilterListText(id, "Mine", rules));
+        }
+        if (damaged == "edit") File.WriteAllText(Path.Combine(folder, "lists", $"custom-{id:N}.txt"), edited);
+        else File.WriteAllText(state, damaged == "state" ? "{" : File.ReadAllText(state).Replace("\"digest\":\"", "\"digest\":0,\"was\":\"", StringComparison.Ordinal));
+        {
+            var (app, _, spaces) = DeviceApp(directory);
+            using var disposal = app;
+            // The device lacks the catalog's lists, so only the person's own say what hides.
+            foreach (var kind in ContentBlockKind.Switches) app.Send(new SetFilterKind(kind, IsOn: false));
+            string Hidden() => app.Query(new DocumentCosmetics(SpaceId(spaces[0]!), "https://news.example/", "https://news.example/", First: true, [], [], [])).Style;
+            Assert.True(SpinWait.SpinUntil(() => Hidden().Contains(damaged == "edit" ? ".stories" : ".feed", StringComparison.Ordinal), TimeSpan.FromSeconds(30)));
+            Assert.Equal(damaged == "edit" ? edited : rules, app.Query(new GetFilterListText(id)));
+            Assert.Equal(FilterListHealth.Current, Assert.Single(app.Query(new GetFilterLists()).CustomLists).Health);
+        }
+    }
+
     [Fact]
     public void ASiteTurnedOffHoldsInEverySpaceAndTheDeviceKeepsIt() {
         using var directory = new StorageDirectory();

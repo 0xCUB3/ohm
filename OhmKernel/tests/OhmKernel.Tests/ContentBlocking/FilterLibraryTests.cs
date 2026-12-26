@@ -763,6 +763,41 @@ public sealed partial class FilterLibraryTests {
         }
     }
 
+    /// A device that can neither read back nor save the compiled filter, as
+    /// with a damaged file or a full disk, still blocks and hides by its lists.
+    [Fact]
+    public void ACompiledFilterThatCannotBeKeptStillApplies() {
+        const string page = "https://news.example/";
+        string folder = Directory.CreateTempSubdirectory("ohm-filters-").FullName;
+        var saved = Path.Combine(folder, "ContentFilter", "engine");
+        FilterLibrary Launched() => new(folder, DevicePlatform.Desktop, ["en-US"], () => Chosen(), _ => { }, new TestClock(Start));
+        try {
+            Directory.CreateDirectory(Path.GetDirectoryName(saved)!);
+            File.WriteAllText(saved, "A file where the folder of saved filters goes.");
+            var filters = Launched();
+            filters.Fetched(FilterLibrary.IdOf(FilterList.EasyList), "news.example##.site-ad\n||ads.example^", null, null);
+            CompiledEngine(filters);
+            Assert.Contains(".site-ad", filters.Cosmetics(page, first: true, [], [], []).Style, StringComparison.Ordinal);
+            Assert.True(SlotBlocks(filters.SlotAddress(), "https://ads.example/tag.js", page));
+            filters.Stop();
+
+            File.Delete(saved);
+            filters = Launched();
+            CompiledEngine(filters);
+            filters.Stop();
+            var file = Assert.Single(Directory.EnumerateFiles(saved, "*.dat"));
+            var bytes = File.ReadAllBytes(file);
+            Random.Shared.NextBytes(bytes.AsSpan(bytes.Length / 4));
+            File.WriteAllBytes(file, bytes);
+            filters = Launched();
+            CompiledEngine(filters);
+            Assert.Contains(".site-ad", filters.Cosmetics(page, first: true, [], [], []).Style, StringComparison.Ordinal);
+            filters.Stop();
+        } finally {
+            Directory.Delete(folder, recursive: true);
+        }
+    }
+
     /// A compile for lists switched away from before it ends neither goes in
     /// force nor replaces the saved filter the lists in force load back from.
     [Fact]

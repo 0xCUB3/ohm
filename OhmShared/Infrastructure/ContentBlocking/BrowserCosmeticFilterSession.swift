@@ -162,6 +162,25 @@ final class BrowserCosmeticFilterSession {
         }
     }
 
+    /// What decides what the page's documents hide: the core's filter, and
+    /// where Ohm blocks.
+    private struct FilterState: Equatable {
+        // MARK: - Variables
+
+        let revision: Int
+        let blocks: Bool
+        let sites: [SiteContentBlocking]
+
+        // MARK: - Initializers
+
+        @MainActor
+        init(_ state: CoreState) {
+            revision = state.cosmeticFilterRevision
+            blocks = state.contentBlockingPolicy.blocksContent
+            sites = state.blockingSites
+        }
+    }
+
     /// Pending non-first mutation batch accumulated while a frame query runs.
     private struct PendingBatch {
         // MARK: - Variables
@@ -209,8 +228,9 @@ final class BrowserCosmeticFilterSession {
     private var documents: [FrameKey: BrowserContentFrame] = [:]
     private var refreshPending: Set<FrameKey> = []
     private var refreshing = false
-    /// Whether the session follows the core's filter.
-    private var followsFilter = false
+    /// The filter the documents last asked under, once the session follows
+    /// the core's.
+    private var followedFilter: FilterState?
     /// Incremented when a new top document replaces the previous one so stale
     /// off-main query results never inject CSS into the new document.
     private var documentGeneration: UInt64 = 0
@@ -271,7 +291,7 @@ final class BrowserCosmeticFilterSession {
                 pendingBatches.removeAll()
             }
             documents[frameKey] = frame
-            if !followsFilter { followFilter() }
+            if followedFilter == nil { followFilter() }
         }
         if frame.isMainFrame {
             mainFrame = frame
@@ -303,7 +323,9 @@ final class BrowserCosmeticFilterSession {
             dispatchQuery(query, for: frame, siteURL: siteString, generation: generation, frameKey: frameKey)
             return
         }
-        if pendingBatches[frameKey]?.siteURL != siteString { pendingBatches.removeValue(forKey: frameKey) }
+        if let waiting = pendingBatches[frameKey], !Self.sameSite(waiting.siteURL, siteString) {
+            pendingBatches.removeValue(forKey: frameKey)
+        }
         var batch =
             pendingBatches.removeValue(forKey: frameKey)
             ?? PendingBatch(frame: frame, siteURL: siteString, documentURL: message.url)
@@ -325,8 +347,10 @@ final class BrowserCosmeticFilterSession {
     }
 
     /// Runs `DocumentCosmetics` off `@MainActor` (the core answers outside its
-    /// lock) and verifies generation and site URL before injecting CSS back on
-    /// `@MainActor`.
+    /// lock) and verifies generation and site before injecting CSS back on
+    /// `@MainActor`. The bridge names each class once, so an answer is dropped
+    /// only when its document went: a page that moves within itself, as Reddit
+    /// does from post to post, changes its address and keeps its document.
     private func dispatchQuery(
         _ query: DocumentCosmetics,
         for frame: BrowserContentFrame,
@@ -343,20 +367,28 @@ final class BrowserCosmeticFilterSession {
             // A later generation may already be using the same main-frame key.
             guard let self, documentGeneration == generation else { return }
             guard !tracked || documents[frameKey] != nil else { return }
-            let currentSite = siteURL()?.absoluteString
+            let currentSite = siteURL()?.absoluteString ?? ""
             if !query.first {
                 inFlightFrames.remove(frameKey)
-                if let next = pendingBatches.removeValue(forKey: frameKey), next.siteURL == currentSite {
+                if let next = pendingBatches.removeValue(forKey: frameKey), Self.sameSite(next.siteURL, currentSite) {
                     flushBatch(next, for: frameKey, generation: generation)
                 }
             }
-            guard currentSite == expectedSite, let answer, let reply = Self.reply(to: answer, first: query.first) else {
-                return
-            }
+            guard Self.sameSite(currentSite, expectedSite), let answer,
+                let reply = Self.reply(to: answer, first: query.first)
+            else { return }
             await deliver(
                 BrowserCosmeticFilterContentBridge.applyBody, ["answer": reply], to: frame, key: frameKey,
                 generation: generation)
         }
+    }
+
+    /// Whether two of the page's addresses are of one site, which is all that
+    /// decides whether Ohm blocks there.
+    private static func sameSite(_ first: String, _ second: String) -> Bool {
+        if first == second { return true }
+        guard let origin = URL(string: first).flatMap(SiteOrigin.init(url:)) else { return false }
+        return origin == URL(string: second).flatMap(SiteOrigin.init(url:))
     }
 
     /// Both scripts return true. A nil result means the engine lost the document.
@@ -382,16 +414,19 @@ final class BrowserCosmeticFilterSession {
         inFlightFrames.remove(key)
     }
 
-    /// Has every document ask again once the core has a new filter, so a page
-    /// open as a list arrives hides what it names without loading again.
+    /// Has every document ask again once the core has a new filter or blocks
+    /// elsewhere, so a page open as a list arrives, or as blocking comes back
+    /// on, hides what the lists name without loading again.
     private func followFilter() {
-        followsFilter = true
-        withObservationTracking {
-            _ = core.state.cosmeticFilterRevision
+        followedFilter = withObservationTracking {
+            FilterState(core.state)
         } onChange: { [weak self] in
             Task { @MainActor [weak self] in
                 guard let self else { return }
+                let previous = followedFilter
                 followFilter()
+                // The lists also change as they download, which hides nothing new.
+                guard followedFilter != previous else { return }
                 refreshPending.formUnion(documents.keys)
                 guard !refreshing else { return }
                 refreshing = true

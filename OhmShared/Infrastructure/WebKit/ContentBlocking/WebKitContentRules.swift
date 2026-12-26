@@ -61,23 +61,25 @@ final class WebKitContentRules {
                 guard !Task.isCancelled else { return }
                 self?.stopWaiting()
             }
-            followRuleLists()
             Task { await self.prepare() }
         }
         await withCheckedContinuation { waiting.append($0) }
     }
 
+    /// Compiles each set the core announces as it comes, for as long as Ohm
+    /// runs, so a new page has the latest rules whether or not a window is
+    /// there to ask for them, or the first ones came after pages stopped
+    /// waiting.
     private func followRuleLists() {
-        guard !followsRuleLists, !isSettled, let provider = provider as? BrowserContentRuleListProvider else { return }
+        guard !followsRuleLists, let provider = provider as? BrowserContentRuleListProvider else { return }
         followsRuleLists = true
         provider.observeRuleListsChange { [weak self] in
             guard let self else { return }
             self.followsRuleLists = false
-            guard !self.isSettled else { return }
             self.followRuleLists()
-            if (self.provider as? BrowserContentRuleListProvider)?.hasPublishedRuleLists == true {
-                self.invalidate()
-            }
+            guard (self.provider as? BrowserContentRuleListProvider)?.hasPublishedRuleLists == true else { return }
+            self.invalidate()
+            Task { await self.prepare() }
         }
     }
 
@@ -99,6 +101,7 @@ final class WebKitContentRules {
 
     /// Compiles the rules unless the current generation is already prepared.
     func prepare() async {
+        followRuleLists()
         while balancedRuleLists == nil || preparedGeneration != generation {
             let task: Task<UInt64?, Never>
             if let active = activePreparation {

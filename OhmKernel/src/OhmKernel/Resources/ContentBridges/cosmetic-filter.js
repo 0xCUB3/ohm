@@ -34,7 +34,10 @@
   // that rebuilds its document over and over costs the page more than
   // looking at the whole document now and then. A page that has stayed
   // calm this long starts again from the shortest rest.
-  const rest = { first: 1500, limit: 8000, calm: 8000 };
+  // A page whose changes bring things to hide, as a feed with ads in it
+  // does, never rests longer than the first time. While a page rests,
+  // what it may have undone is still put right this often.
+  const rest = { first: 1500, limit: 8000, calm: 8000, upkeep: 500 };
   const watched = { childList: true, subtree: true, attributes: true, attributeFilter: ["class", "id", "src", "data"] };
   // Elements that never carry anything the lists hide.
   const quiet = new Set(["SCRIPT", "STYLE", "LINK", "META", "NOSCRIPT", "TEMPLATE", "BR", "HEAD", "TITLE", "BASE"]);
@@ -50,7 +53,7 @@
     try { return globalThis.top.location.origin === location.origin; } catch (_) { return false; }
   })();
   let stopped = false, first = true, blocking = false, surveying = false;
-  let matchedAny = false;
+  let matchedAny = false, bringsAds = false, followsRoutes = false;
   // Until when the page opens: what it shows first is asked about at once, so
   // it is hidden before it is seen, and later names are gathered for a moment.
   const openingTime = 1000;
@@ -116,6 +119,11 @@
   const post = (message) => { try { handler.postMessage({ ...message, documentID }); } catch (_) {} };
   addEventListener("pagehide", (event) => {
     if (event.isTrusted && !event.persisted) post({ url: location.href, retired: true });
+  }, { passive: true });
+  // The app forgot this document once another took its place, along with
+  // any filter that arrived and any answer under way meanwhile.
+  addEventListener("pageshow", (event) => {
+    if (event.isTrusted && event.persisted) refresh();
   }, { passive: true });
   const hide = (element) => { try { element.style.setProperty("display", "none", "important"); } catch (_) {} };
 
@@ -213,13 +221,23 @@
       ? resumeAt - performance.now() : 0;
     if (resting > 0) {
       turnKind = "timer";
-      turn = setTimeout(() => { turn = 0; begin(); }, resting);
+      turn = setTimeout(() => {
+        turn = 0;
+        if (resumeAt > performance.now()) { upkeep(); wake(); } else begin();
+      }, Math.min(resting, rest.upkeep));
     } else if (pace() === slowed) {
       turnKind = "timer";
       turn = setTimeout(() => { turn = 0; begin(); }, slowed.look);
     } else {
       begin();
     }
+  }
+
+  // What can't wait for a page to calm down: WebKit's sheet, which the
+  // page may have taken away unseen, and the procedural filters.
+  function upkeep() {
+    adopt();
+    if (procedural.length) rerunProcedural();
   }
 
   function begin() {
@@ -390,7 +408,7 @@
     if (burst >= burstLimit.records || queued > Math.max(minimumResurvey, documentSize)) {
       observer.disconnect();
       resurvey = true;
-      restFor = now - lastOutrun > rest.calm ? rest.first : Math.min(restFor * 2, rest.limit);
+      restFor = bringsAds || now - lastOutrun > rest.calm ? rest.first : Math.min(restFor * 2, rest.limit);
       lastOutrun = now;
       resumeAt = now + restFor;
       burstStart = -Infinity;
@@ -429,10 +447,18 @@
     } else {
       observer.observe(document, watched);
     }
-    // currententrychange covers pushState and replaceState. A route
-    // change can expose new candidates without hiding anything.
+    followRoutes();
+    if (isTop) openUntil = performance.now() + openingTime;
+    if (matchedAny) survey(); else wake();
+  }
+
+  // currententrychange covers pushState and replaceState. A route
+  // change can expose new candidates without hiding anything.
+  function followRoutes() {
+    if (followsRoutes) return;
+    followsRoutes = true;
     const fresh = () => {
-      if (freshTimer || stopped) return;
+      if (freshTimer || stopped || !surveying) return;
       freshTimer = setTimeout(() => {
         freshTimer = 0;
         if (stopped) return;
@@ -445,8 +471,6 @@
     addEventListener("popstate", fresh);
     addEventListener("hashchange", fresh);
     try { globalThis.navigation?.addEventListener("currententrychange", fresh); } catch (_) {}
-    if (isTop) openUntil = performance.now() + openingTime;
-    if (matchedAny) survey(); else wake();
   }
 
   function startSurvey() {
@@ -524,17 +548,21 @@
       // back, so a malformed one can't swallow the rules after it.
       try {
         scratch ??= new CSSStyleSheet();
-        const rules = [];
+        const rules = new Map();
         for (const rule of text.split("\n")) {
           if (!rule || seenStyle.has(rule)) continue;
           try {
             scratch.insertRule(rule, 0);
-            seenStyle.add(rule);
-            rules.push(scratch.cssRules[0].cssText);
+            rules.set(rule, scratch.cssRules[0].cssText);
             scratch.deleteRule(0);
           } catch (_) {}
         }
-        if (rules.length) { userSheet.insert(rules.join("\n")); added = true; }
+        if (rules.size) {
+          userSheet.insert([...rules.values()].join("\n"));
+          // Only rules the document has are never added again.
+          for (const rule of rules.keys()) seenStyle.add(rule);
+          added = true;
+        }
       } catch (_) {}
       return added;
     }
@@ -693,12 +721,15 @@
   function runProcedural() {
     let acted = false;
     for (const filter of procedural) {
-      let elements = null;
-      for (const operator of filter.selector ?? []) {
-        elements = step(operator, elements);
-        if (!elements.length) break;
-      }
-      for (const element of elements ?? []) { try { act(filter, element); acted = true; } catch (_) {} }
+      // A filter that can't run costs only itself.
+      try {
+        let elements = null;
+        for (const operator of filter.selector ?? []) {
+          elements = step(operator, elements);
+          if (!elements.length) break;
+        }
+        for (const element of elements ?? []) { try { act(filter, element); acted = true; } catch (_) {} }
+      } catch (_) {}
     }
     if (acted) sawHidden();
   }
@@ -930,7 +961,8 @@
     clearTimeout(proceduralTimer);
     clearTimeout(sweepTimer);
     clearTimeout(freshTimer);
-    freshTimer = 0;
+    sendTimer = firstRetry = pendingRetry = proceduralTimer = sweepTimer = freshTimer = 0;
+    sweepQueued = false;
   }
 
   // Looks at the whole live document again, in budgeted slices, so every
@@ -945,8 +977,9 @@
 
   // The app has a new filter, as after a list arrived: the document asks
   // for its site's rules and about everything it shows again.
+  // One that stopped, as while blocking was off, asks whether it starts again.
   function refresh() {
-    if (stopped) return;
+    if (stopped) { stopped = false; blocking = false; }
     first = true;
     firstAsks = Math.max(firstAsks, 1);
     send();
@@ -994,7 +1027,12 @@
       collapseKnown();
       hides = true;
     }
-    if (hides) { pendingTextSweep = true; sawHidden(); scheduleSweep(200); }
+    if (hides) {
+      bringsAds ||= !firstAnswer;
+      pendingTextSweep = true;
+      sawHidden();
+      scheduleSweep(200);
+    }
     if (firstAnswer) {
       clearTimeout(firstRetry);
       scheduleSweep(600);

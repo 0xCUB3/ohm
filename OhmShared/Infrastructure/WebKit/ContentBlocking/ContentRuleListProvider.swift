@@ -135,8 +135,11 @@ final class BrowserContentRuleListProvider: BrowserContentRuleListProviding {
                 inFlightSets.removeValue(forKey: token)
                 continue
             }
-            if let cached, cached.set != set { previous = cached.set }
-            cached = (set, lists)
+            // A list that would not compile is tried again on the next ask.
+            if lists.count == set.identifiers.count {
+                if let cached, cached.set != set { previous = cached.set }
+                cached = (set, lists)
+            }
             inFlightSets.removeValue(forKey: token)
             scheduleStaleCleanup()
             return lists

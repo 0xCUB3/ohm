@@ -41,23 +41,64 @@ internal sealed partial class FilterLibrary {
         }
     }
 
-    /// Reads what a previous launch kept. A copy whose text is gone, or a
-    /// state that does not read, starts the list over.
+    /// Reads what a previous launch kept. A copy whose text is gone starts the
+    /// list over, as does a state that does not read, except for a list the
+    /// person added whose text is still there.
     private void RestoreState() {
         if (folder is null) return;
-        JsonObject? lists;
-        try {
-            lists = JsonNode.Parse(File.ReadAllText(Path.Combine(folder, "state.json")))?["lists"] as JsonObject;
-        } catch (Exception error) when (error is IOException or UnauthorizedAccessException or System.Text.Json.JsonException) {
-            return;
-        }
-        foreach (var (name, value) in lists ?? []) {
-            bool known = FilterList.Named(name) is not null || name == ResourcesName || name == LinkTrackingName
-                || name.StartsWith("custom-", StringComparison.Ordinal);
+        foreach (var (name, value) in KeptState()) {
+            bool known = FilterList.Named(name) is not null || name == ResourcesName || name == LinkTrackingName || IsAdded(name);
             if (!known || value is not JsonObject state) continue;
-            if (Copy.DigestIn(state) is not null && !File.Exists(Path.Combine(folder, "lists", name + ".txt"))) continue;
-            copies[name] = Copy.Decoded(state, UsualRefresh);
+            try {
+                if (Copy.DigestIn(state) is not null && !File.Exists(Path.Combine(folder, "lists", name + ".txt"))) continue;
+                copies[name] = Copy.Decoded(state, UsualRefresh);
+            } catch (Exception error) when (error is InvalidOperationException or FormatException or ArgumentException) {
+                // One copy's state that does not read costs only that copy.
+            }
         }
+        RecoverAddedLists();
+    }
+
+    /// The state the last save wrote, by the copies' names, or none when it
+    /// does not read.
+    private JsonObject KeptState() {
+        try {
+            return (JsonNode.Parse(File.ReadAllText(Path.Combine(folder!, "state.json"))) as JsonObject)?["lists"] as JsonObject ?? [];
+        } catch (Exception error) when (error is IOException or UnauthorizedAccessException or System.Text.Json.JsonException) {
+            return [];
+        }
+    }
+
+    /// Whether `name` is of a list the person added.
+    private static bool IsAdded(string name) => name.StartsWith(AddedPrefix, StringComparison.Ordinal);
+
+    /// Takes back the text of each list the person added that the device still
+    /// holds though its state does not say so.
+    private void RecoverAddedLists() {
+        try {
+            var lists = new DirectoryInfo(Path.Combine(folder!, "lists"));
+            if (!lists.Exists) return;
+            foreach (var file in lists.EnumerateFiles(AddedPrefix + "*.txt")) {
+                string name = Path.GetFileNameWithoutExtension(file.Name);
+                if (copies.GetValueOrDefault(name)?.Digest is null) TakeBack(name, File.ReadAllBytes(file.FullName));
+            }
+        } catch (Exception error) when (error is IOException or UnauthorizedAccessException) {
+            // The next launch tries again.
+        }
+    }
+
+    /// Keeps `bytes`, the text the device holds of the list `name` the person
+    /// added, as its copy: its text may be nowhere else. One with an address is
+    /// due, without validators, so what its server has replaces it. Answers
+    /// whether `bytes` could be a list. The caller holds the lock, or is the
+    /// constructor.
+    private bool TakeBack(string name, byte[] bytes) {
+        var text = new FilterListText(Encoding.UTF8.GetString(bytes));
+        if (!IsList(text.Text) || text.RuleCount() == 0) return false;
+        var held = copies.GetValueOrDefault(name);
+        copies[name] = new(Digest(bytes), null, null, held?.UpdatedAt ?? clock.Now, clock.Now, held?.Refresh ?? UsualRefresh, 0,
+            text.Title() ?? held?.Title);
+        return true;
     }
 
     #endregion

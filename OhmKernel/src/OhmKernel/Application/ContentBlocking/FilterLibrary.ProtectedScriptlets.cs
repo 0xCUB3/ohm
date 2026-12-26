@@ -120,20 +120,23 @@ internal sealed partial class FilterLibrary {
             }
         }
         if (bytes is not null && Digest(bytes) == digest) return Encoding.UTF8.GetString(bytes).TrimStart('\uFEFF');
-        DiscardMismatchedCopy(name, digest, writes);
+        SettleMismatchedCopy(name, digest, bytes, writes);
         return null;
     }
 
     /// Forgets the copy of `name` that `digest` names once the device is found
-    /// not to hold it, as an update interrupted between writing the list and
-    /// its state leaves: unless `name` itself was written since `writes`, the
-    /// list is due at once without validators, so no `304` keeps a copy the
-    /// device lacks, and the lists compile again without it.
-    private void DiscardMismatchedCopy(string name, string digest, long writes) {
+    /// to hold `bytes` in its place, or nothing it can read, as an update
+    /// interrupted between writing the list and its state leaves: unless `name`
+    /// itself was written since `writes`, the list is due at once without
+    /// validators, so no `304` keeps a copy the device lacks, and the lists
+    /// compile again without it. A list the person added keeps `bytes` instead,
+    /// since one added as text could never be downloaded again.
+    private void SettleMismatchedCopy(string name, string digest, byte[]? bytes, long writes) {
         lock (gate) {
             if (copyWriteAt.GetValueOrDefault(name) > writes || !copies.TryGetValue(name, out var copy) || copy.Digest != digest)
                 return;
-            copies[name] = copy with { Digest = null, EntityTag = null, LastModified = null, DueAt = clock.Now };
+            if (!IsAdded(name) || bytes is null || !TakeBack(name, bytes))
+                copies[name] = copy with { Digest = null, EntityTag = null, LastModified = null, DueAt = clock.Now };
             leases.Remove(name);
             RecordCopyWrite(name);
             SaveState();
