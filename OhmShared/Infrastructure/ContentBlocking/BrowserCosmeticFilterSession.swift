@@ -23,6 +23,8 @@ final class BrowserCosmeticFilterSession {
         let url: String
         let first: Bool
         let retry: Bool
+        let documentID: String?
+        let retired: Bool
         let picker: BrowserElementPicker.Report?
         let block: String?
         let unblock: String?
@@ -41,6 +43,9 @@ final class BrowserCosmeticFilterSession {
             guard let body = body as? [String: Any], let url = body["url"] as? String,
                 let first = Self.optional(body["first"], Self.bool),
                 let retry = Self.optional(body["retry"], Self.bool),
+                let documentID = Self.optional(body["documentID"], Self.string),
+                documentID.map(BrowserContentMessage.isValidIdentity) ?? true,
+                let retired = Self.optional(body["retired"], Self.bool),
                 let picker = Self.optional(body["picker"], Self.report),
                 let block = Self.optional(body["block"], Self.string),
                 let unblock = Self.optional(body["unblock"], Self.string),
@@ -51,6 +56,8 @@ final class BrowserCosmeticFilterSession {
             self.url = url
             self.first = first ?? false
             self.retry = retry ?? false
+            self.documentID = documentID
+            self.retired = retired ?? false
             self.picker = picker
             self.block = block
             self.unblock = unblock
@@ -120,14 +127,15 @@ final class BrowserCosmeticFilterSession {
         }
     }
 
-    /// Engine document names survive bridging. WebKit names no document, but
-    /// each generation has just one main frame. Unnamed subframes must stay
-    /// distinct even when they load the same URL and share an origin.
+    /// Prefer the engine's document identity, then the isolated bridge's.
+    /// An SPA can change its URL without replacing its document, and sibling
+    /// frames at the same URL still need independent replies.
     private struct FrameKey: Hashable {
         // MARK: - Types
 
         enum Identity: Hashable {
             case document(String)
+            case bridge(String)
             case main
             case subframe(ObjectIdentifier)
         }
@@ -139,19 +147,18 @@ final class BrowserCosmeticFilterSession {
         let securityProtocol: String
         let host: String
         let port: Int
-        let siteURL: String
 
         // MARK: - Initializers
 
-        init(_ frame: BrowserContentFrame, siteURL: String) {
+        init(_ frame: BrowserContentFrame, documentID: String?) {
             identity =
                 frame.document.flatMap { $0.isEmpty ? nil : Identity.document($0) }
+                ?? documentID.map(Identity.bridge)
                 ?? (frame.isMainFrame ? .main : .subframe(ObjectIdentifier(frame.handle)))
             isMainFrame = frame.isMainFrame
             securityProtocol = frame.securityProtocol
             host = frame.host
             port = frame.port
-            self.siteURL = siteURL
         }
     }
 
@@ -199,7 +206,9 @@ final class BrowserCosmeticFilterSession {
     private var mainFrame: BrowserContentFrame?
     /// The documents of the page that asked since its top document started,
     /// which ask again when the core has a new filter.
-    private var documents: [BrowserContentFrame] = []
+    private var documents: [FrameKey: BrowserContentFrame] = [:]
+    private var refreshPending: Set<FrameKey> = []
+    private var refreshing = false
     /// Whether the session follows the core's filter.
     private var followsFilter = false
     /// Incremented when a new top document replaces the previous one so stale
@@ -234,7 +243,13 @@ final class BrowserCosmeticFilterSession {
 
     /// Answers one message from the bridge in `frame`'s document.
     func receive(_ body: Any, from frame: BrowserContentFrame) {
-        guard let message = WireMessage(body), let site = siteURL() else { return }
+        guard let message = WireMessage(body) else { return }
+        let frameKey = FrameKey(frame, documentID: message.documentID)
+        if message.retired {
+            retire(frameKey)
+            return
+        }
+        guard let site = siteURL() else { return }
         guard site.webScheme != nil else {
             // An http/https iframe under a non-web top page gets no rules; tell
             // it once so its bridge stops retrying.
@@ -247,14 +262,15 @@ final class BrowserCosmeticFilterSession {
             }
             return
         }
-        if message.first, !message.retry {
-            if frame.isMainFrame {
-                documents = []
+        if message.first {
+            if frame.isMainFrame, !message.retry {
+                documents.removeAll()
+                refreshPending.removeAll()
                 documentGeneration &+= 1
                 inFlightFrames.removeAll()
                 pendingBatches.removeAll()
             }
-            documents.append(frame)
+            documents[frameKey] = frame
             if !followsFilter { followFilter() }
         }
         if frame.isMainFrame {
@@ -284,10 +300,10 @@ final class BrowserCosmeticFilterSession {
             let query = DocumentCosmetics(
                 spaceID: spaceID, siteURL: siteString, documentURL: message.url,
                 first: true, classes: message.classes, ids: message.ids, resources: message.resources)
-            dispatchQuery(query, for: frame, siteURL: siteString, generation: generation)
+            dispatchQuery(query, for: frame, siteURL: siteString, generation: generation, frameKey: frameKey)
             return
         }
-        let frameKey = FrameKey(frame, siteURL: siteString)
+        if pendingBatches[frameKey]?.siteURL != siteString { pendingBatches.removeValue(forKey: frameKey) }
         var batch =
             pendingBatches.removeValue(forKey: frameKey)
             ?? PendingBatch(frame: frame, siteURL: siteString, documentURL: message.url)
@@ -316,31 +332,54 @@ final class BrowserCosmeticFilterSession {
         for frame: BrowserContentFrame,
         siteURL expectedSite: String,
         generation: UInt64,
-        frameKey: FrameKey? = nil
+        frameKey: FrameKey
     ) {
         let core = core
+        let tracked = documents[frameKey] != nil
         Task { [weak self] in
             let answer = await Task.detached(priority: .userInitiated) {
                 try? core.query(query)
             }.value
             // A later generation may already be using the same main-frame key.
             guard let self, documentGeneration == generation else { return }
-            let stillCurrent = siteURL()?.absoluteString == expectedSite
-            if let frameKey {
+            guard !tracked || documents[frameKey] != nil else { return }
+            let currentSite = siteURL()?.absoluteString
+            if !query.first {
                 inFlightFrames.remove(frameKey)
-                if !stillCurrent {
-                    pendingBatches.removeValue(forKey: frameKey)
-                    return
-                }
-                if let next = pendingBatches.removeValue(forKey: frameKey), !next.isEmpty {
+                if let next = pendingBatches.removeValue(forKey: frameKey), next.siteURL == currentSite {
                     flushBatch(next, for: frameKey, generation: generation)
                 }
-            } else if !stillCurrent {
+            }
+            guard currentSite == expectedSite, let answer, let reply = Self.reply(to: answer, first: query.first) else {
                 return
             }
-            guard let answer, let reply = Self.reply(to: answer, first: query.first) else { return }
-            _ = try? await evaluate(BrowserCosmeticFilterContentBridge.applyBody, ["answer": reply], frame)
+            await deliver(
+                BrowserCosmeticFilterContentBridge.applyBody, ["answer": reply], to: frame, key: frameKey,
+                generation: generation)
         }
+    }
+
+    /// Both scripts return true. A nil result means the engine lost the document.
+    /// A thrown evaluation error can be transient, so keep the frame for retries.
+    private func deliver(
+        _ body: String, _ arguments: [String: Any], to frame: BrowserContentFrame, key: FrameKey, generation: UInt64
+    ) async {
+        do {
+            let result = try await evaluate(body, arguments, frame)
+            if result == nil, generation == documentGeneration, documents[key]?.handle === frame.handle {
+                retire(key)
+            }
+        } catch {
+            return
+        }
+    }
+
+    private func retire(_ key: FrameKey) {
+        guard let frame = documents.removeValue(forKey: key) else { return }
+        if frame.isMainFrame { mainFrame = nil }
+        refreshPending.remove(key)
+        pendingBatches.removeValue(forKey: key)
+        inFlightFrames.remove(key)
     }
 
     /// Has every document ask again once the core has a new filter, so a page
@@ -353,8 +392,15 @@ final class BrowserCosmeticFilterSession {
             Task { @MainActor [weak self] in
                 guard let self else { return }
                 followFilter()
-                for document in documents {
-                    _ = try? await evaluate(BrowserCosmeticFilterContentBridge.refreshBody, [:], document)
+                refreshPending.formUnion(documents.keys)
+                guard !refreshing else { return }
+                refreshing = true
+                defer { refreshing = false }
+                while let key = refreshPending.popFirst() {
+                    guard let frame = documents[key] else { continue }
+                    await deliver(
+                        BrowserCosmeticFilterContentBridge.refreshBody, [:], to: frame, key: key,
+                        generation: documentGeneration)
                 }
             }
         }

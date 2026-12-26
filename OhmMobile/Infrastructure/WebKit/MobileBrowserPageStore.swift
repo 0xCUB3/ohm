@@ -148,15 +148,18 @@ final class MobileBrowserPageStore: BrowserPageOwner, BrowserDefaultPageZoomObse
     private func ensureResidentPage(
         for tab: TabStateModel, in space: SpaceModel, loadsInitialURL: Bool
     ) -> MobileBrowserPage? {
-        let pageTab = BrowserPageTab(tab, images: browser.core.state.favicons)
         let assignment = BrowserTabRuntimeAssignment(tabID: tab.id, spaceID: space.id, profileID: space.profileID)
         if let existing = host.page(matching: assignment) {
             existing.setCredentialAccessEnabled(space.settings.credentialPreferences.isEnabled)
-            existing.updateNavigationContext(tab: pageTab)
+            existing.updateNavigationContext(tab: BrowserPageTab(tab, images: browser.core.state.favicons))
             return existing
         }
         host.releaseMismatchedPage(of: tab.id)
-        guard let page = makeResidentPage(for: pageTab, in: space, loadsInitialURL: loadsInitialURL) else { return nil }
+        let read = host.tabState.beginReading(for: assignment, expecting: tab.url.flatMap(URL.init(address:)))
+        let pageTab = BrowserPageTab(tab, images: browser.core.state.favicons)
+        guard let page = makeResidentPage(for: pageTab, in: space, loadsInitialURL: loadsInitialURL, read: read) else {
+            return nil
+        }
         host.retain(page, for: tab.id)
         return page
     }
@@ -284,15 +287,17 @@ final class MobileBrowserPageStore: BrowserPageOwner, BrowserDefaultPageZoomObse
     }
 
     private func makeResidentPage(
-        for tab: BrowserPageTab, in space: SpaceModel, loadsInitialURL: Bool = true, opener: UUID? = nil
+        for tab: BrowserPageTab, in space: SpaceModel, loadsInitialURL: Bool = true, opener: UUID? = nil,
+        read: BrowserTabStateCoordinator.Read? = nil
     ) -> MobileBrowserPage? {
         let assignment = BrowserTabRuntimeAssignment(tabID: tab.id, spaceID: space.id, profileID: space.profileID)
-        if opener == nil { host.restoreTabHistory(for: assignment, expecting: tab.url, in: browser) }
+        let restoration = host.tabState.restoreHistory(read, for: assignment, expecting: tab.url, in: browser)
         guard let opening = browser.openPage(in: space.id, for: tab.id, opener: opener) else { return nil }
-        // Read archived state only after the core opens the page so a refusal preserves it.
+        // Consume the copy only after the core accepts the open.
         let loadsInitialURL = loadsInitialURL && opening.page.live.pendingURL == nil
         let archivedState =
-            loadsInitialURL ? tab.url.flatMap { host.archivedInteractionState(for: assignment, expecting: $0) } : nil
+            loadsInitialURL
+            ? tab.url.flatMap { host.tabState.consume(restoration, for: assignment, expecting: $0, in: browser) } : nil
         let page = hostedPage(opening, for: tab, in: space, mediaSessionStore: mediaSessionStore)
         if loadsInitialURL, let url = tab.url,
             archivedState.map({ !page.restoreInteractionState($0, expecting: url) }) ?? true

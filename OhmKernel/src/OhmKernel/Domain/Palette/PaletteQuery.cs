@@ -92,18 +92,19 @@ public sealed class PaletteQuery {
     public bool Prefixes(string text) {
         ArgumentNullException.ThrowIfNull(text);
         if (IsEmpty) return false;
-        var folded = new List<Rune>();
-        foreach (var rune in text.EnumerateRunes()) folded.Add(IsWhitespace(rune) ? new Rune(' ') : Folded(rune));
-        int position = 0;
+        var runes = text.EnumerateRunes();
         for (int index = 0; index < terms.Length; index++) {
+            if (!runes.MoveNext()) return false;
             if (index > 0) {
-                if (position >= folded.Count || folded[position] != new Rune(' ')) return false;
-                while (position < folded.Count && folded[position] == new Rune(' ')) position++;
+                if (!IsWhitespace(runes.Current)) return false;
+                do {
+                    if (!runes.MoveNext()) return false;
+                } while (IsWhitespace(runes.Current));
             }
-            foreach (var rune in terms[index]) {
-                if (position >= folded.Count || folded[position] != rune) return false;
-                position++;
-            }
+            var term = terms[index];
+            if (Folded(runes.Current) != term[0]) return false;
+            for (int position = 1; position < term.Length; position++)
+                if (!runes.MoveNext() || Folded(runes.Current) != term[position]) return false;
         }
         return true;
     }

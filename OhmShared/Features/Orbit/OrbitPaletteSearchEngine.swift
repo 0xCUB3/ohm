@@ -214,6 +214,7 @@ final class OrbitPaletteSearchEngine {
         let earlier = Self.isEdit(text, of: answered.text) && origin == rankedOrigin ? answered.suggestions : []
 
         @Sendable func rank(with remote: PaletteRemoteReply? = nil) async -> PaletteFrame? {
+            guard !Task.isCancelled else { return nil }
             let match = PaletteMatches(
                 origin: origin, text: text, narrowing: .paletteUnfiltered(PaletteUnfiltered()),
                 allowsCompletion: allowsCompletion, pasteboard: nil, remote: remote, pageFacts: nil)
@@ -222,6 +223,7 @@ final class OrbitPaletteSearchEngine {
 
         task = Task { [weak self] in
             let initial = await rank()
+            guard !Task.isCancelled, self?.sequence == revision else { return }
             let address = allowsRemoteSuggestions ? initial?.suggestionAddress : nil
             // Retain the prior suggestions until the new reply lands so the list does not flicker.
             var frame = initial
@@ -270,7 +272,7 @@ final class OrbitPaletteSearchEngine {
 
     private nonisolated static func suggestions(from url: URL, core: OhmKernel) async -> [String] {
         guard let data = try? await BrowserSearchSuggestionClient.shared.response(from: url), !data.isEmpty,
-            data.count <= BrowserSearchSuggestionClient.maximumResponseByteCount
+            !Task.isCancelled, data.count <= BrowserSearchSuggestionClient.maximumResponseByteCount
         else { return [] }
         return await Task.detached(priority: .userInitiated) {
             try? core.query(ParseOpenSearchSuggestions(body: data)).suggestions

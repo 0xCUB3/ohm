@@ -41,9 +41,6 @@
   const quiet = new Set(["SCRIPT", "STYLE", "LINK", "META", "NOSCRIPT", "TEMPLATE", "BR", "HEAD", "TITLE", "BASE"]);
   const kinds = { IFRAME: "frame", FRAME: "frame", IMG: "image", EMBED: "object", OBJECT: "object" };
   const loading = "iframe,frame,img,embed,object";
-  // What the survey lists: looking at an element that names nothing and loads
-  // nothing would only build an object for it.
-  const telling = "[class],[id]," + loading;
   const seenClasses = new Set(), seenIds = new Set(), seenResources = new Set(), collapsed = new Set();
   const seenStyle = new Set(), seenProcedural = new Set();
   const pending = { classes: [], ids: [], resources: [] };
@@ -54,7 +51,7 @@
     try { return globalThis.top.location.origin === location.origin; } catch (_) { return false; }
   })();
   let stopped = false, first = true, blocking = false, surveying = false;
-  let initialSurveyDone = false, matchedAny = false, currentWatch = watched;
+  let matchedAny = false, currentWatch = watched;
   // Until when the page opens: what it shows first is asked about at once, so
   // it is hidden before it is seen, and later names are gathered for a moment.
   const openingTime = 1000;
@@ -73,7 +70,7 @@
   // What the survey still has to look at: the observer's batches of
   // records, the subtrees that appeared, the elements of the current
   // one, and the elements whose names or sources changed.
-  let batches = [], batchHead = 0, recordHead = 0, roots = [], listed = null, listedHead = 0;
+  let batches = [], batchHead = 0, recordHead = 0, roots = [], walk = null, walked = 0;
   // How far the survey got through the current record's added and
   // removed nodes, and whether text other than an ad label arrived.
   let nodeHead = 0, removedHead = 0, textArrived = false;
@@ -105,17 +102,22 @@
   const tagOf = Object.getOwnPropertyDescriptor(Element.prototype, "tagName").get;
   const parentOf = Object.getOwnPropertyDescriptor(Node.prototype, "parentElement").get;
   const connected = Object.getOwnPropertyDescriptor(Node.prototype, "isConnected").get;
-  // A subtree's elements are listed once and looked at a slice at a
-  // time. A walk through the live tree would lose its place when the
-  // page replaced part of it between two slices.
-  const selectAll = Element.prototype.querySelectorAll;
+  // An iterator adjusts its cursor when nodes are removed between slices.
+  // Added subtrees also arrive through the observer, even behind the cursor.
+  const matches = Element.prototype.matches;
+  const telling = "[class],[id]," + loading;
   const styleRules = [];
   // Chromium's renderer gives this world alone a way to add user style
   // sheets; WebKit has none.
   const userSheet = globalThis.__ohmUserSheet ?? null;
   let scratch = null;
 
-  const post = (message) => { try { handler.postMessage(message); } catch (_) {} };
+  // WebKit may hand the host a different frame object for every message.
+  const documentID = Array.from(crypto.getRandomValues(new Uint32Array(4))).join("-");
+  const post = (message) => { try { handler.postMessage({ ...message, documentID }); } catch (_) {} };
+  addEventListener("pagehide", (event) => {
+    if (event.isTrusted && !event.persisted) post({ url: location.href, retired: true });
+  }, { passive: true });
   const hide = (element) => { try { element.style.setProperty("display", "none", "important"); } catch (_) {} };
 
   function sourceOf(element) {
@@ -213,7 +215,7 @@
   // outran the observer once its rest is over.
   function wake() {
     if (turn || !surveying) return;
-    const resting = resurvey && !listed && !roots.length && batchHead >= batches.length && !changed.size
+    const resting = resurvey && !walk && !roots.length && batchHead >= batches.length && !changed.size
       ? resumeAt - performance.now() : 0;
     if (resting > 0) {
       turnKind = "timer";
@@ -271,25 +273,25 @@
       currentWatch = watchOptions();
       observer.observe(document, currentWatch);
       const root = document.documentElement;
-      if (root) { look(root); roots.push(root); }
+      if (root) roots.push(root);
     }
     slice: while (true) {
-      if (listed) {
-        if (listedHead < listed.length) {
-          // An element the page removed meanwhile is passed over; put
-          // back, it comes again as a record.
-          const element = listed[listedHead++];
-          try { if (connected.call(element)) look(element); } catch (_) {}
+      if (walk) {
+        const element = walk.nextNode();
+        if (element && connected.call(element)) {
+          if (matches.call(element, telling)) { look(element); walked++; }
           if (++count % 32 === 0 && late()) break;
           continue;
         }
-        listed = null;
-        listedHead = 0;
+        if (walk.root === document.documentElement) documentSize = walked;
+        walk = null;
       }
       if (roots.length) {
         const root = roots.pop();
-        try { listed = selectAll.call(root, telling); } catch (_) {}
-        if (listed && root === document.documentElement) documentSize = listed.length;
+        if (connected.call(root)) {
+          walk = document.createNodeIterator(root, NodeFilter.SHOW_ELEMENT);
+          walked = 0;
+        }
       } else if (batchHead < batches.length) {
         const batch = batches[batchHead];
         if (!take(batch[recordHead], end)) break;
@@ -314,7 +316,7 @@
     // slot child, or an ad label may have left a slot empty.
     if (sweepDue) { sweepDue = false; scheduleSweep(sweepDelay(), true); }
     adopt();
-    if (listed || roots.length || batchHead < batches.length || changed.size || resurvey) wake();
+    if (walk || roots.length || batchHead < batches.length || changed.size || resurvey) wake();
   }
 
   // One of the observer's records: an element that appeared is looked
@@ -339,8 +341,7 @@
         try {
           if (node.nodeType === 1) {
             if (node.isConnected && !quiet.has(tagOf.call(node))) {
-              look(node);
-              if (node.firstElementChild) roots.push(node);
+              if (node.firstElementChild) roots.push(node); else look(node);
             }
           } else if (node.nodeType === 3) {
             if (node.data.length <= 120) {
@@ -413,7 +414,7 @@
     if (surveying || stopped) return;
     surveying = true;
     const root = document.documentElement;
-    if (root && !initialSurveyDone) { look(root); roots.push(root); }
+    if (root) roots.push(root);
     currentWatch = watchOptions();
     observer = new MutationObserver(observed);
     if (sameOriginSubframe && !matchedAny) {
@@ -481,12 +482,6 @@
         if (!blocking && !stopped) {
           firstAsks++;
           first = true;
-          if (initialSurveyDone) {
-            initialSurveyDone = false;
-            seenClasses.clear();
-            seenIds.clear();
-            seenResources.clear();
-          }
           send();
         }
       }, delay);
@@ -832,7 +827,7 @@
     for (const element of document.body.querySelectorAll("[id],[class]")) {
       try { if (namedAsSlot(element) && collapseIfEmpty(element)) collapsedCount++; } catch (_) {}
     }
-    const busy = resurvey || listed || roots.length || batchHead < batches.length;
+    const busy = resurvey || walk || roots.length || batchHead < batches.length;
     const quiet = performance.now() - lastMutationAt >= textSweepQuietMs;
     if (loaded && pendingTextSweep && !busy && quiet) {
       pendingTextSweep = false;
@@ -915,7 +910,7 @@
     observer = null;
     contextTarget = null;
     cancelWake();
-    batches = []; batchHead = 0; recordHead = 0; roots = []; listed = null; listedHead = 0;
+    batches = []; batchHead = 0; recordHead = 0; roots = []; walk = null; walked = 0;
     nodeHead = 0; removedHead = 0; textArrived = false; queued = 0; resurvey = false;
     changed.clear();
     slotObserver?.disconnect();
@@ -935,7 +930,7 @@
     seenIds.clear();
     seenResources.clear();
     const root = document.documentElement;
-    if (root) { look(root); roots.push(root); }
+    if (root) roots.push(root);
     wake();
   }
 
@@ -1484,24 +1479,7 @@
 
   globalThis.__ohmCosmetics = Object.freeze({ apply, refresh, pick, command, reveal, describe });
 
-  function collectInitialDocument() {
-    const root = document.documentElement;
-    if (!root) return false;
-    let elements = null;
-    try { elements = selectAll.call(root, telling); } catch (_) { return false; }
-    if (elements.length > maximumNames) return false;
-    documentSize = elements.length;
-    look(root);
-    for (let index = 0; index < elements.length; index++) {
-      try { if (connected.call(elements[index])) look(elements[index]); } catch (_) {}
-    }
-    initialSurveyDone = true;
-    return true;
-  }
-
-  // The first ask names only the document when still loading, so the site's
-  // filters can apply before it renders; when the DOM is already parsed,
-  // batch its initial names into the first ask to avoid a second IPC.
-  if (document.readyState !== "loading") collectInitialDocument();
+  // Ask for the site's rules immediately. Once they arrive, even an already
+  // parsed document gets the same observed, time-sliced survey as a new one.
   send();
 })();

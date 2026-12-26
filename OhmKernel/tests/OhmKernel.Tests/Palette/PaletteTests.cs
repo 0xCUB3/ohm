@@ -33,6 +33,24 @@ public sealed partial class BrowserContractsTests {
     }
 
     [Fact]
+    public void ASuggestionReplyCannotBringBackForgottenHistory() {
+        var (document, space, _) = SavedSession();
+        var session = document["session"]!;
+        session["spaces"]![0]!["browsingPreferences"]!["searchSuggestionsEnabled"] = true;
+        using var device = new TestDevice(session);
+        var question = Asking(device, device.Open(space), "earlier");
+        var local = device.Query(question);
+        var visit = Assert.Single(Ranked(local), row => row.Row.Kind == PaletteRowKind.History);
+        var reply = question with { Remote = new(Assert.IsType<string>(local.SuggestionAddress), ["Earlier visit"]) };
+        Assert.DoesNotContain(Ranked(device.Query(reply)), row => row.Row.Kind == PaletteRowKind.SearchSuggestion);
+
+        device.Send(visit.Forget!);
+        var refreshed = Ranked(device.Query(reply));
+        Assert.DoesNotContain(refreshed, row => row.Row.Kind == PaletteRowKind.History);
+        Assert.Contains(refreshed, row => row.Row.Kind == PaletteRowKind.SearchSuggestion);
+    }
+
+    [Fact]
     public void APaletteOverALockedSpaceOffersNoneOfItsTabsOrHistory() {
         var session = GuardedSession();
         var identity = Identity(session);

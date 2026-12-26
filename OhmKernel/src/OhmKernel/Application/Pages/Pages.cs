@@ -427,7 +427,8 @@ internal sealed partial class Pages(Device device, Engines engines, IClock clock
     internal void Update(Page page, ChangeFeed changes, Action update) {
         var before = page.State;
         update();
-        if (page.State != before) changes.Publish(new PageChanged(page.State));
+        var after = page.State;
+        if (after != before) changes.Publish(new PageChanged(after));
     }
 
     /// Tells the page's sign-in watch what happened, and publishes the pages
