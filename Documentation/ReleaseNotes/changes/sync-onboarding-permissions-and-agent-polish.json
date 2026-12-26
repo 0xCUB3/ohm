@@ -172,6 +172,30 @@
       "id": "visited-link-address-bar-autosuggest",
       "category": "fixed",
       "message": "Links opened from search results or other sites now autocomplete inline in the address bar alongside typed sites."
+    },
+    {
+      "id": "screen-sharing-60fps-desktop-and-tabs",
+      "category": "new",
+      "message": "Share a full view of your Mac's desktop, a window, or a personal tab with another Mac, iPhone, or iPad at 60 fps with hardware acceleration, host approval, a menu-bar stop control, Private and locked Space exclusions, and quick entry points from the Start Page, Command Palette, Ask, and Settings.",
+      "platforms": ["mac", "ios"]
+    },
+    {
+      "id": "palette-split-view-live-peek-and-hover-handle",
+      "category": "improved",
+      "message": "Open Command Palette results in Split View with Shift-Return or Quick Windows with Option-Return, match multi-word commands like Reload in Chromium and Pick Element, promote Peek previews without reloading, and drag or open menus from a hover-only Split View handle.",
+      "platforms": ["mac", "ios"]
+    },
+    {
+      "id": "ask-edit-resend-starters-and-fullscreen-routing",
+      "category": "improved",
+      "message": "Edit and Resend in Ask restores your attached pages, tabs, quotes, picked elements, and files with Undo when replacing a draft, empty Ask shows up to three contextual starters above the composer, and clicking notifications or agent rows while in full-screen Ask keeps you in Ask instead of opening the sidebar.",
+      "platforms": ["mac", "ios"]
+    },
+    {
+      "id": "responsive-screenshots-resilient-act-and-remote-cli",
+      "category": "new",
+      "message": "Capture responsive and dark-mode screenshots, recover from stale snapshot references with selector or role fallbacks, and run ohm CLI commands against any paired Mac with ohm --device.",
+      "platforms": ["mac"]
     }
   ]
 }
