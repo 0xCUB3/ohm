@@ -4,169 +4,247 @@
       "id": "ios-chrome-web-store-install-fix",
       "category": "fixed",
       "message": "Installing extensions from the Chrome Web Store on iPhone and iPad now turns the store button into Add to Ohm instead of showing a download error.",
-      "platforms": ["ios"]
+      "platforms": [
+        "ios"
+      ]
     },
     {
       "id": "sync-first-setup-and-mac-browser-import",
       "category": "new",
       "message": "First-run setup on Mac, iPhone, and iPad guides you through Start Fresh or Sync, one-click browser and password imports (including Chrome, Arc, Safari, Brave, Edge, Firefox, Zen, Aside, Dia, and Comet), an optional AI toggle, and provider or harness connection.",
-      "platforms": ["mac", "ios"]
+      "platforms": [
+        "mac",
+        "ios"
+      ]
     },
     {
       "id": "optional-no-ai-browser-mode",
       "category": "new",
       "message": "Turn AI Features off in onboarding or General settings to use Ohm as a lighter, browser-only app with Ask, agents, and AI settings hidden and background AI services shut down.",
-      "platforms": ["mac", "ios"]
+      "platforms": [
+        "mac",
+        "ios"
+      ]
     },
     {
       "id": "dedicated-history-view-mac-and-ios",
       "category": "improved",
       "message": "History on Mac now opens in a dedicated searchable sheet grouped by day with favicons, per-item deletion, Super Copy, and time-range clearing, and iPhone and iPad History adds favicons, swipe-to-delete, and Clear History menus.",
-      "platforms": ["mac", "ios"]
+      "platforms": [
+        "mac",
+        "ios"
+      ]
     },
     {
       "id": "compact-toolbar-agent-tabs-layout-fix",
       "category": "fixed",
       "message": "Mac tabs, toolbars, and reopened windows now settle cleanly without width jumps, ghost tab transitions, empty agent-tab strips, or off-center command bar dropdowns, and wrapped inline code in Ask replies stays tightly fitted to its text.",
-      "platforms": ["mac", "ios"]
+      "platforms": [
+        "mac",
+        "ios"
+      ]
     },
     {
       "id": "smooth-mobile-chat-tab-return-flow",
       "category": "improved",
       "message": "Switching between Ask chats and opened or attached web tabs on iPhone and iPad now preserves conversation context with one-tap return chips.",
-      "platforms": ["ios"]
+      "platforms": [
+        "ios"
+      ]
     },
     {
       "id": "simpler-three-mode-agent-permissions",
       "category": "improved",
       "message": "Agent permissions are simplified to Read only, Auto (default), and Full Access, keeping attached-folder work sandboxed without repeated folder prompts.",
-      "platforms": ["mac", "ios"]
+      "platforms": [
+        "mac",
+        "ios"
+      ]
     },
     {
       "id": "compact-simulator-preview-and-resizable-dock",
       "category": "new",
       "message": "Live iOS and Android device previews now appear as a compact card in the bottom-right corner of Ask and expand into a resizable dock with scroll and long-press support.",
-      "platforms": ["mac"]
+      "platforms": [
+        "mac"
+      ]
     },
     {
       "id": "multi-mac-offload-and-parallel-computer-use",
       "category": "new",
       "message": "Busy Macs can offload eligible Ask turns to an idle paired Mac while keeping Private Spaces, locked Spaces, and local folders local, and Computer Use can drive multiple windows in parallel with native window sharing indicators.",
-      "platforms": ["mac", "ios"]
+      "platforms": [
+        "mac",
+        "ios"
+      ]
     },
     {
       "id": "human-challenge-handoff-and-scheduled-tasks-ui",
       "category": "improved",
       "message": "Ask pauses automatically when a site asks you to verify you are human and resumes once you finish, and macOS Settings now lists scheduled tasks with pause, resume, and delete controls.",
-      "platforms": ["mac", "ios"]
+      "platforms": [
+        "mac",
+        "ios"
+      ]
     },
     {
       "id": "eight-harness-cli-and-skill-management",
       "category": "improved",
       "message": "Command Line settings and the ohm CLI now connect, inspect, and update MCP and agent skills across Claude Code, Codex, Antigravity, Cursor, OpenCode, Pi, Windsurf, and Zed.",
-      "platforms": ["mac"]
+      "platforms": [
+        "mac"
+      ]
     },
     {
       "id": "smoother-streaming-safari-motion-and-lower-memory",
       "category": "improved",
       "message": "Ask replies start faster with smoother streaming, navigation and content blocking run off the main thread with zero cold-launch network traffic, and animations follow unified critically damped motion across Mac, iPhone, and iPad.",
-      "platforms": ["mac", "ios"]
+      "platforms": [
+        "mac",
+        "ios"
+      ]
     },
     {
       "id": "live-inline-remote-browser-preview-card",
       "category": "new",
       "message": "Ask chats running browser tasks on a paired Mac now show a live inline preview card with the active site, host Mac status, a one-tap Stop control, and an Open browser button for interactive Live Page takeover.",
-      "platforms": ["mac", "ios"]
+      "platforms": [
+        "mac",
+        "ios"
+      ]
     },
     {
       "id": "on-device-apple-intelligence-ask",
       "category": "new",
       "message": "Ask now supports on-device Apple Intelligence on macOS 26 and iOS 26 with no CLI setup or API keys, keeping on-device chats local and letting iPhone and iPad run Ask even without a paired Mac.",
-      "platforms": ["mac", "ios"]
+      "platforms": [
+        "mac",
+        "ios"
+      ]
     },
     {
       "id": "subagents-sidebar-and-waiting-mode",
       "category": "improved",
       "message": "Delegated subagents now stay tucked inside their parent chat instead of cluttering the sidebar or search results, while standalone launched chats keep showing normally. Parent chats show a compact Waiting bar with live elapsed time, Details, and Stop controls across Mac, iPhone, and iPad.",
-      "platforms": ["mac", "ios"]
+      "platforms": [
+        "mac",
+        "ios"
+      ]
     },
     {
       "id": "faster-subagent-handoffs-and-clean-wake-dividers",
       "category": "improved",
       "message": "Subagent delegation now exposes model capabilities up front and delivers full subagent summaries directly in wakeups, avoiding redundant polling turns and removing raw Markdown headings from wake dividers.",
-      "platforms": ["mac", "ios"]
+      "platforms": [
+        "mac",
+        "ios"
+      ]
     },
     {
       "id": "fast-remote-ask-image-thumbnails",
       "category": "improved",
       "message": "Images shared from a paired Mac in Ask chats now load using compact, display-sized single-piece thumbnails with deduplicated transfers while keeping full-resolution originals available for Quick Look, Copy, and Save.",
-      "platforms": ["mac", "ios"]
+      "platforms": [
+        "mac",
+        "ios"
+      ]
     },
     {
       "id": "cross-mac-ask-file-preview-sheet",
       "category": "new",
       "message": "Clicking linked source and text files in Ask replies now streams allowed files from a paired Mac and opens a native preview sheet with line numbers, syntax highlighting, line-range focus, and in-file search.",
-      "platforms": ["mac", "ios"]
+      "platforms": [
+        "mac",
+        "ios"
+      ]
     },
     {
       "id": "mac-ask-streaming-scroll-smoothness",
       "category": "fixed",
       "message": "Fixed jitter when scrolling up or down during active Ask streaming on Mac, keeping scroll position disengaged cleanly until you scroll back to the bottom.",
-      "platforms": ["mac"]
+      "platforms": [
+        "mac"
+      ]
     },
     {
       "id": "native-agents-popover-and-ask-sidebar",
       "category": "improved",
       "message": "Refined the Agents toolbar popover, mobile Agents sheet, and Ask sidebar with compact native rows, clearer live step and subagent insight, and cleaner macOS 26 hierarchy.",
-      "platforms": ["mac", "ios"]
+      "platforms": [
+        "mac",
+        "ios"
+      ]
     },
     {
       "id": "live-page-done-resumes-waiting-chat",
       "category": "fixed",
       "message": "Tapping Done in Live Page takeover now reliably resumes waiting sign-in handoffs and collapses the inline preview card once the turn finishes so the reply stays in view.",
-      "platforms": ["mac", "ios"]
+      "platforms": [
+        "mac",
+        "ios"
+      ]
     },
     {
       "id": "active-device-ask-notification-routing",
       "category": "improved",
       "message": "Ask notifications now route to the Mac or device you are actively using instead of alerting every paired device at once, dismiss across devices once viewed or answered, and reliably open the exact chat when clicked.",
-      "platforms": ["mac", "ios"]
+      "platforms": [
+        "mac",
+        "ios"
+      ]
     },
     {
       "id": "ask-sidebar-width-and-timestamp-links",
       "category": "fixed",
       "message": "The Ask sidebar on Mac now remembers its resized width across reopens and tab switches, clicking or Force Clicking links in Ask stays inside Ohm instead of opening a system Quick Look mini preview, and clock times or live-stream DVR windows are no longer mislinked as video offsets.",
-      "platforms": ["mac", "ios"]
+      "platforms": [
+        "mac",
+        "ios"
+      ]
     },
     {
       "id": "faster-page-runtime-and-lower-ram",
       "category": "improved",
       "message": "Pages load faster and use less memory on Mac, iPhone, and iPad with lighter page scripts, shared JavaScript bytecode caching, bounded image and text caches, and faster startup and tab switching.",
-      "platforms": ["mac", "ios"]
+      "platforms": [
+        "mac",
+        "ios"
+      ]
     },
     {
       "id": "safari-native-mac-ipad-iphone-chrome",
       "category": "improved",
       "message": "Browser chrome on Mac, iPhone, and iPad feels closer to Safari, with live appearance toolbar updates, smoother notices, a pinned iPad sidebar footer, landscape Tab Overview cards, real site favicons on mobile Ask page chips, and cleaner Ask settings and onboarding.",
-      "platforms": ["mac", "ios"]
+      "platforms": [
+        "mac",
+        "ios"
+      ]
     },
     {
       "id": "ask-compaction-bubbles-math-and-favicons",
       "category": "improved",
       "message": "Ask chats now show Chat compacted dividers, tighter prompt bubbles for short messages, unified subagent summaries, broader native LaTeX math rendering, and clean prose links without redundant placeholder globes.",
-      "platforms": ["mac", "ios"]
+      "platforms": [
+        "mac",
+        "ios"
+      ]
     },
     {
       "id": "web-dev-element-picker-and-telemetry",
       "category": "new",
       "message": "Pick any element from Ask's Add Context menu or right-click Ask About Element to attach component source locations, styles, contrast, and a cropped preview, while local dev pages capture console, hydration, and network errors with composer ghost-text fix suggestions and matching CLI and Chromium inspection tools.",
-      "platforms": ["mac"]
+      "platforms": [
+        "mac"
+      ]
     },
     {
       "id": "agent-tab-ownership-idle-energy-and-skills",
       "category": "fixed",
       "message": "Background agent tabs stay agent-owned instead of slipping into personal tabs, idle agent stages release automatically to save battery on Mac, and Antigravity skill detection installs the Ohm skill under ~/.gemini/config/skills/ohm/SKILL.md.",
-      "platforms": ["mac", "ios"]
+      "platforms": [
+        "mac",
+        "ios"
+      ]
     },
     {
       "id": "visited-link-address-bar-autosuggest",
@@ -177,25 +255,81 @@
       "id": "screen-sharing-60fps-desktop-and-tabs",
       "category": "new",
       "message": "Share a full view of your Mac's desktop, a window, or a personal tab with another Mac, iPhone, or iPad at 60 fps with hardware acceleration, host approval, a menu-bar stop control, Private and locked Space exclusions, and quick entry points from the Start Page, Command Palette, Ask, and Settings.",
-      "platforms": ["mac", "ios"]
+      "platforms": [
+        "mac",
+        "ios"
+      ]
     },
     {
       "id": "palette-split-view-live-peek-and-hover-handle",
       "category": "improved",
       "message": "Open Command Palette results in Split View with Shift-Return or Quick Windows with Option-Return, match multi-word commands like Reload in Chromium and Pick Element, promote Peek previews without reloading, and drag or open menus from a hover-only Split View handle.",
-      "platforms": ["mac", "ios"]
+      "platforms": [
+        "mac",
+        "ios"
+      ]
     },
     {
       "id": "ask-edit-resend-starters-and-fullscreen-routing",
       "category": "improved",
       "message": "Edit and Resend in Ask restores your attached pages, tabs, quotes, picked elements, and files with Undo when replacing a draft, empty Ask shows up to three contextual starters above the composer, and clicking notifications or agent rows while in full-screen Ask keeps you in Ask instead of opening the sidebar.",
-      "platforms": ["mac", "ios"]
+      "platforms": [
+        "mac",
+        "ios"
+      ]
     },
     {
       "id": "responsive-screenshots-resilient-act-and-remote-cli",
       "category": "new",
       "message": "Capture responsive and dark-mode screenshots, recover from stale snapshot references with selector or role fallbacks, and run ohm CLI commands against any paired Mac with ohm --device.",
-      "platforms": ["mac"]
+      "platforms": [
+        "mac"
+      ]
+    },
+    {
+      "id": "reader-find-passwords-and-downloads-craft",
+      "category": "improved",
+      "message": "Reader mode now includes an appearance menu and keyboard scrolling, as well as crisper images. Find on Mac now shows the number of matches in real-time and can be invoked with Command-E.",
+      "platforms": [
+        "mac",
+        "ios"
+      ]
+    },
+    {
+      "id": "passkey-picker-session-restore-and-sync-reset",
+      "category": "new",
+      "message": "You can now choose a passkey on sites that have multiple ones. If you quit unexpectedly it will ask if you would like to restore your session. You can also sync this device again in cloud sync.",
+      "platforms": [
+        "mac",
+        "ios"
+      ]
+    },
+    {
+      "id": "faster-screen-sharing-and-full-desktop-picker",
+      "category": "improved",
+      "message": "Screen sharing now appears in the Mac and iPad view screen menus and runs with lower latency. You can now share your full desktop with a multi monitor setup and use pinch-to-zoom.",
+      "platforms": [
+        "mac",
+        "ios"
+      ]
+    },
+    {
+      "id": "link-hover-paste-and-go-history-and-super-copy",
+      "category": "improved",
+      "message": "Ohm brings hovers for links on Mac, remembers your sidebar width, paste & go in the address bar, recently closed items in history and the ability to keep a window as a tab in quick windows. Ask replies strip tracking links with super copy on Mac, iPhone and iPad.",
+      "platforms": [
+        "mac",
+        "ios"
+      ]
+    },
+    {
+      "id": "faster-tab-restore-lighter-pages-and-mobile-polish",
+      "category": "improved",
+      "message": "Cold tabs now load with lighter scripts without blocking the interface, and any previously blocked automatic downloads will show an allow download button with a progress ring around it. iPhone and iPad have some refinements to the dark mode colors on the bars, the peek link menus, and VoiceOver.",
+      "platforms": [
+        "mac",
+        "ios"
+      ]
     }
   ]
 }
