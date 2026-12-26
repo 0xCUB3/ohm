@@ -77,7 +77,8 @@ struct OrbitDevicesSettingsPane: View {
                 OrbitSettingsForm {
                     if let sync {
                         OrbitSettingsRow("Sync") {
-                            Toggle("Sync with your other devices", isOn: isOn(sync)).disabled(isUnpaired(sync))
+                            Toggle("Sync with your other devices", isOn: isOn(sync))
+                                .disabled(isSyncToggleDisabled(sync))
                         }
                         if let status = sync.state.text {
                             OrbitSettingsCaption(
@@ -241,7 +242,9 @@ struct OrbitDevicesSettingsPane: View {
                 }
                 if let sync {
                     Section {
-                        Toggle("Sync", isOn: isOn(sync)).disabled(isUnpaired(sync))
+                        Toggle("Sync", isOn: isOn(sync))
+                            .disabled(isSyncToggleDisabled(sync))
+                            .foregroundStyle(isSyncToggleDisabled(sync) ? .secondary : .primary)
                         if sync.state == .needsYou(.chooseCopy) { copyButtons(sync.cloud) }
                     } footer: {
                         VStack(alignment: .leading, spacing: 4) {
@@ -321,8 +324,12 @@ struct OrbitDevicesSettingsPane: View {
         sync.state == .needsYou(.linkDevice)
     }
 
+    private func isSyncToggleDisabled(_ sync: BrowserSync) -> Bool {
+        isUnpaired(sync) && !sync.choice.syncs
+    }
+
     private func isOn(_ sync: BrowserSync) -> Binding<Bool> {
-        Binding(get: { sync.choice.syncs && !isUnpaired(sync) }, set: sync.setOn)
+        Binding(get: { sync.choice.syncs }, set: sync.setOn)
     }
 
     /// Passwords go by iCloud Keychain in their own section, whether or not the rest syncs.
@@ -335,11 +342,16 @@ struct OrbitDevicesSettingsPane: View {
 
     private func partToggle(_ part: SyncPart, _ sync: BrowserSync) -> some View {
         let active = sync.choice.syncs && !isUnpaired(sync)
-        return Toggle(
+        let toggle = Toggle(
             String(localized: part.title),
             isOn: Binding(get: { active && !sync.partsKeptHere.contains(part) }, set: { sync.setSyncs(part, $0) })
         )
         .disabled(!active)
+        #if os(macOS)
+            return toggle
+        #else
+            return toggle.foregroundStyle(active ? .primary : .secondary)
+        #endif
     }
 
     @ViewBuilder private func copyButtons(_ cloud: BrowserCloudSyncController) -> some View {

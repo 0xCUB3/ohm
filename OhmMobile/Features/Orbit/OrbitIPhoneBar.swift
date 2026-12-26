@@ -514,7 +514,7 @@ private struct OrbitIPhonePillShell<
             if isShown, tuck == 0 { progress }
         }
         .clipShape(.capsule).contentShape(.capsule.inset(by: -8 * tuck))
-        .simultaneousGesture(dragGesture, isEnabled: isShown)
+        .highPriorityGesture(dragGesture, isEnabled: isShown)
         .glassEffect(OrbitMobileTokens.barGlass(for: colorScheme), in: .capsule)
         .accessibilityElement(children: .contain)
         .opacity(Double(min(1, max(0, width / barHeight - 1) * 2)))

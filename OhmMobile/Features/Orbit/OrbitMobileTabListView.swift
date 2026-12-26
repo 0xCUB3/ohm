@@ -101,7 +101,11 @@ struct OrbitMobileRecentlyClosedMenu: View {
 
     private var entries: [ArchivedTabState] {
         guard let space = model.browser.shownSpace, !model.selectedSpaceIsLocked else { return [] }
-        return Array(space.archive.entries.sorted { $0.archivedAt > $1.archivedAt }.prefix(Self.recentLimit))
+        return Array(
+            space.archive.entries
+                .filter { !$0.reason.isExplicitDeletion && $0.tab.surface.showsPage }
+                .sorted { $0.archivedAt > $1.archivedAt }
+                .prefix(Self.recentLimit))
     }
 
     // MARK: - Body

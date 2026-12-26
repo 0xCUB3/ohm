@@ -183,6 +183,7 @@ struct OrbitMobileTabOverview: View {
                 Button("History", systemImage: "clock") { model.send(.present(.history)) }
                 Button("Archive", systemImage: "archivebox") { model.send(.present(.archive)) }
                 Button("Downloads", systemImage: "arrow.down.circle", action: model.presentDownloads)
+                Button("Passwords", systemImage: "key") { model.openSettings(section: .passwords) }
                 Divider()
                 ForEach(model.pairedMacs.filter(\.isReachable)) { mac in
                     OrbitViewScreenButton(macID: mac.id, macName: mac.name, namesMac: true)

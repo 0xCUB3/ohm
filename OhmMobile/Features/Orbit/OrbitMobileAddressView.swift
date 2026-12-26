@@ -336,7 +336,10 @@ struct OrbitMobileAddressView: View {
         GeometryReader { proxy in
             let sections = offer.sections
             let visibleHeight = max(120, visibleBottom(in: proxy))
-            let topPadding = min(proxy.size.height * 0.22, 220, max(16, visibleHeight - 200))
+            let topPadding =
+                keyboardOverlap > 0
+                ? 12
+                : min(proxy.size.height * 0.22, 220, max(16, visibleHeight - 200))
             let fieldChrome = OrbitMobileTokens.ipadFieldHeight + 18
             let maxSuggestionHeight = max(
                 80, min(proxy.size.height * 0.7, visibleHeight - topPadding - fieldChrome - 16))
