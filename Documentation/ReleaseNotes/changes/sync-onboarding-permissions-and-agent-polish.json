@@ -330,6 +330,41 @@
         "mac",
         "ios"
       ]
+    },
+    {
+      "id": "ask-grouped-toolbar-notifications-and-smooth-streaming",
+      "category": "improved",
+      "message": "The Mac toolbar combines full-screen Ask and the Ask sidebar into one button so one click opens either of them. Notifications reopen each chat in the view you last used it in, waiting background jobs stay visible with a live clock, and streaming replies scroll smoothly.",
+      "platforms": [
+        "mac",
+        "ios"
+      ]
+    },
+    {
+      "id": "mobile-ask-layout-and-persistent-live-activities",
+      "category": "improved",
+      "message": "Ask on iPhone and iPad keeps messages, starters, and wide tables clear of the composer and keyboard, and reloads blank linked-Mac chats with a retry button. Live Activities now stay up until your Mac says the run is done, separate Waiting from Working, and let you approve or stop runs from the Lock Screen.",
+      "platforms": [
+        "mac",
+        "ios"
+      ]
+    },
+    {
+      "id": "macos-permission-guides-and-resilient-ad-blocking",
+      "category": "improved",
+      "message": "macOS permission prompts for Screen Recording, Full Disk Access, Accessibility, Keychain, Touch ID, and Downloads now explain what failed and open the right System Settings pane with relaunch steps. Ad blocker lists recover from corrupted caches, skip bad network rules without deactivating your other lists, and stay active as you navigate within a page.",
+      "platforms": [
+        "mac",
+        "ios"
+      ]
+    },
+    {
+      "id": "quieter-computer-use-file-panels-and-cli-reliability",
+      "category": "improved",
+      "message": "Background Computer Use actions no longer steal focus, closed window cards are cleaned up, macOS Open and Save panels work smoothly, and agents prefer browser tools for web apps. The ohm command line keeps snapshot references and diffs consistent between commands, ignores hidden selector matches, and fills wrapped forms reliably.",
+      "platforms": [
+        "mac"
+      ]
     }
   ]
 }
