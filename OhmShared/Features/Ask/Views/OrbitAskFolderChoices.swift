@@ -47,6 +47,7 @@ struct OrbitAskFolderChoices: View {
                     Text(verbatim: header(of: host))
                 }
             }
+            .labelStyle(.titleAndIcon)
             .disabled(host.id != selected.hostID && (isRunning || !host.isReachable))
         }
         if hosts.count > 1 {
@@ -55,6 +56,7 @@ struct OrbitAskFolderChoices: View {
                     Label("Offload When Busy", systemImage: "arrow.triangle.branch")
                 }
             }
+            .labelStyle(.titleAndIcon)
         }
     }
 

@@ -60,7 +60,7 @@ struct OrbitAskCodeBlockView: View {
             HStack(spacing: 6) {
                 Text(verbatim: headerTitle)
                     .font(.system(size: 11, weight: .medium, design: .monospaced))
-                    .foregroundStyle(title.isEmpty ? .tertiary : .secondary)
+                    .foregroundStyle(.secondary)
                     .lineLimit(1)
                     .truncationMode(.middle)
                 Spacer(minLength: 8)

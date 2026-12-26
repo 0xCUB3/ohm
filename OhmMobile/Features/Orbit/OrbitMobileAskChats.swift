@@ -66,7 +66,14 @@ struct OrbitMobileAskChatList: View {
                 Section(isExpanded: query.isEmpty ? $showsSettled : .constant(true)) {
                     ForEach(shelves.settled) { row($0, ctx) }
                 } header: {
-                    Text("Settled")
+                    HStack(spacing: 5) {
+                        Text("Settled")
+                        if !showsSettled, query.isEmpty {
+                            Text(shelves.settled.count, format: .number)
+                                .monospacedDigit()
+                                .foregroundStyle(.secondary)
+                        }
+                    }
                 }
                 if !showsSettled, query.isEmpty, let open = shelves.settled.first(where: { $0.id == ctx.shownChatID }) {
                     row(open, ctx)
@@ -91,8 +98,16 @@ struct OrbitMobileAskChatList: View {
             isPresented: Binding(get: { dialog?.renaming != nil }, set: { if !$0 { dialog = nil } }),
             presenting: dialog?.renaming
         ) { chat in
+            let canSave = !newTitle.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
             TextField("Chat title", text: $newTitle)
+                .submitLabel(.done)
+                .onSubmit {
+                    guard canSave else { return }
+                    model.askStore?.renameThread(chat.id, to: newTitle)
+                    dialog = nil
+                }
             Button("Save") { model.askStore?.renameThread(chat.id, to: newTitle) }
+                .disabled(!canSave)
             Button("Cancel", role: .cancel) {}
         }
         .sheet(item: $editedFolder) { if let ask = model.askStore { OrbitAskFolderSettings($0, ask: ask) } }
@@ -281,8 +296,23 @@ private struct OrbitMobileAskChatHeader: View {
                 HStack(spacing: 6) {
                     Image(systemName: "magnifyingglass").foregroundStyle(.secondary)
                     TextField("Search Chats", text: $query).autocorrectionDisabled()
+                    if !query.isEmpty {
+                        Button {
+                            query = ""
+                        } label: {
+                            Image(systemName: "xmark.circle.fill")
+                                .foregroundStyle(.secondary)
+                                .frame(width: 32, height: 36)
+                                .contentShape(.rect)
+                        }
+                        .buttonStyle(.plain)
+                        .accessibilityLabel("Clear Search")
+                    }
                 }
-                .padding(.horizontal, 12).frame(height: 36).background(.fill.tertiary, in: .capsule)
+                .padding(.leading, 12)
+                .padding(.trailing, query.isEmpty ? 12 : 4)
+                .frame(height: 36)
+                .background(.fill.tertiary, in: .capsule)
             }
         }
         .padding(.horizontal, 16).padding(.vertical, 6)
