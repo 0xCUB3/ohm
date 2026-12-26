@@ -384,15 +384,7 @@ private struct OrbitIPadLiveAgentsObserver: View {
     @Environment(OhmIntelligenceHost.self) private var ohm: OhmIntelligenceHost?
 
     private var isActive: Bool {
-        guard !isBlocked, let ask = ohm?.intelligence?.ask else { return false }
-        let parents = Set(
-            ask.threads.filter { $0.isRunning || $0.lifecycleState == .needsInput }.compactMap(\.parentThreadID))
-        return ask.visibleThreads.contains { thread in
-            guard !thread.isDelegatedChild else { return false }
-            return thread.isRunning || thread.lifecycleState == .needsInput || parents.contains(thread.id)
-                || thread.remoteHasChildPendingApproval || thread.remoteIsWaitingForBackgroundWork
-                || !ask.awaitedBackgroundTasks(for: thread.id).isEmpty
-        }
+        OrbitMobileAgentBeadsPill.hasLiveThreads(ohm: ohm, isBlocked: isBlocked)
     }
 
     // MARK: - Body

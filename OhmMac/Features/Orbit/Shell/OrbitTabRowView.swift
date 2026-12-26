@@ -195,8 +195,9 @@ private struct OrbitTabCellContent: View, Equatable {
         }
         // The icon and title keep together as the tab changes width, which each would follow on its own.
         .geometryGroup()
-        // When a centered tab drops its title to show only its favicon, center the icon without empty close gutters.
-        .padding(.leading, showsTitle ? leadingPadding : 0)
+        // When a centered tab drops its title to show only its favicon, center the icon without empty close gutters,
+        // while keeping the leading gutter when a hovered audio tab shows both the close button and speaker icon.
+        .padding(.leading, showsTitle || (hasAudio && isHovered) ? leadingPadding : 0)
         .padding(.trailing, showsTitle ? trailingPadding : (hasAudio ? trailingPadding : 0))
     }
 }

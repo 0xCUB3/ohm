@@ -130,10 +130,12 @@ private struct OrbitTabStripLayout: Layout {
     ) -> [CGFloat] {
         let count = entryMemberCounts.count
         guard count > 0 else { return [] }
-        let minimumWidths = entryMemberCounts.map { members in
-            members > 1
+        let minimumWidths = entryMemberCounts.enumerated().map { index, members in
+            let entryMin =
+                members > 1
                 ? max(minimumWidth, CGFloat(members) * splitMemberMinimumWidth + CGFloat(members - 1))
                 : minimumWidth
+            return entryMin + (index == selectedIndex ? extraWidth : 0)
         }
         let denominator = CGFloat(max(1, count, heldCount ?? 0))
         let totalSpacing = CGFloat(max(0, count - 1)) * spacing
@@ -174,7 +176,7 @@ private struct OrbitTabStripLayout: Layout {
             selectedIndex: selectedIndex)
         var x = bounds.minX
         for (index, subview) in subviews.enumerated() {
-            let width = widths[index]
+            let width = index < widths.count ? widths[index] : minimumWidth
             subview.place(
                 at: CGPoint(x: x, y: bounds.midY), anchor: .leading,
                 proposal: ProposedViewSize(width: width, height: bounds.height))

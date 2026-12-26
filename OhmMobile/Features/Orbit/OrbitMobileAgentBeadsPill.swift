@@ -9,6 +9,11 @@ struct OrbitMobileAgentBeadsPill: View {
     // Every view that reads an object from the environment is made again with
     // what is around it, so the bar that moves has this one instead.
     var body: some View { OrbitMobileAgentBeads(model: model) }
+
+    @MainActor
+    static func hasLiveThreads(ohm: OhmIntelligenceHost?, isBlocked: Bool) -> Bool {
+        OrbitMobileAgentBeads.hasLiveThreads(ohm: ohm, isBlocked: isBlocked)
+    }
 }
 
 private struct OrbitMobileAgentBeads: View {
@@ -60,27 +65,46 @@ private struct OrbitMobileAgentBeads: View {
     }
 
     @MainActor
+    static func hasLiveThreads(
+        ohm: OhmIntelligenceHost?,
+        isBlocked: Bool
+    ) -> Bool {
+        guard !isBlocked, let ask = ohm?.intelligence?.ask else { return false }
+        let parents = activeParentThreadIDs(in: ask)
+        return ask.visibleThreads.contains { isLiveThread($0, parents: parents, in: ask) }
+    }
+
+    @MainActor
     fileprivate static func liveThreads(
         ohm: OhmIntelligenceHost?,
         isBlocked: Bool
     ) -> [BrowserAskThread] {
         guard !isBlocked, let ask = ohm?.intelligence?.ask else { return [] }
         // Asked again with every streamed word, so only chats with something under way are looked at closely.
-        let parents = Set(
-            ask.threads.filter { $0.isRunning || $0.lifecycleState == .needsInput }.compactMap(\.parentThreadID))
+        let parents = activeParentThreadIDs(in: ask)
         return ask.visibleThreads
-            .filter { thread in
-                guard !thread.isDelegatedChild else { return false }
-                return thread.isRunning || thread.lifecycleState == .needsInput || parents.contains(thread.id)
-                    || thread.remoteHasChildPendingApproval || thread.remoteIsWaitingForBackgroundWork
-                    || !ask.awaitedBackgroundTasks(for: thread.id).isEmpty
-            }
+            .filter { isLiveThread($0, parents: parents, in: ask) }
             .sorted { lhs, rhs in
                 let lp = needsInput(lhs, in: ask) ? 1 : 0
                 let rp = needsInput(rhs, in: ask) ? 1 : 0
                 if lp != rp { return lp > rp }
                 return lhs.updatedAt > rhs.updatedAt
             }
+    }
+
+    private static func activeParentThreadIDs(in ask: AskSessionStore) -> Set<UUID> {
+        Set(ask.threads.filter { $0.isRunning || $0.lifecycleState == .needsInput }.compactMap(\.parentThreadID))
+    }
+
+    private static func isLiveThread(
+        _ thread: BrowserAskThread,
+        parents: Set<UUID>,
+        in ask: AskSessionStore
+    ) -> Bool {
+        guard !thread.isDelegatedChild else { return false }
+        return thread.isRunning || thread.lifecycleState == .needsInput || parents.contains(thread.id)
+            || thread.remoteHasChildPendingApproval || thread.remoteIsWaitingForBackgroundWork
+            || !ask.awaitedBackgroundTasks(for: thread.id).isEmpty
     }
 
     private static func needsInput(_ thread: BrowserAskThread, in ask: AskSessionStore?) -> Bool {
