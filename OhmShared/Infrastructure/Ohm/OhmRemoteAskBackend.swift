@@ -515,10 +515,18 @@ final class OhmRemoteAskBackend: BrowserAskBackend {
         thread.remoteIsWaitingForBackgroundWork = summary.isWaitingForBackgroundWork ?? false
         thread.remoteWaitingSince = summary.waitingSince
         thread.remoteHasChildPendingApproval = summary.hasChildPendingApproval ?? false
+        thread.remotePendingBackgroundTasks = (summary.pendingBackgroundTasks ?? []).map {
+            AskPendingBackgroundTask(
+                id: $0.id, source: AskWakeSource(rawValue: $0.source) ?? .backgroundTask,
+                title: $0.title, startedAt: $0.startedAt)
+        }
         let waitingStamp = summary.waitingSince?.timeIntervalSinceReferenceDate ?? 0
+        let pendingTasksStamp = thread.remotePendingBackgroundTasks.map { "\($0.id):\($0.title)" }.joined(
+            separator: ",")
         thread.remoteVersion =
             "\(summary.messageCount) \(summary.isRunning) \(thread.hasPendingSecretPrompt) "
             + "\(thread.remoteIsWaitingForBackgroundWork) \(thread.remoteHasChildPendingApproval) \(waitingStamp) "
+            + "\(pendingTasksStamp) "
             + "\(summary.parentThreadID?.uuidString ?? "") \(summary.updatedAt.timeIntervalSinceReferenceDate) "
             + BrowserAskPageContext.fingerprint(of: summary.preview)
         return BrowserAskHostedChat(thread: thread, isWithheld: summary.isWithheld ?? false)

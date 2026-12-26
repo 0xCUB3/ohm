@@ -7098,6 +7098,9 @@
         }
       }
     },
+    "Finish on %@, then choose Done." : {
+
+    },
     "Finish setting up passkeys in System Settings, then check again." : {
 
     },
@@ -9909,6 +9912,9 @@
       }
     },
     "No Results for “%@”" : {
+
+    },
+    "No Saved Passwords" : {
 
     },
     "No Selection" : {
@@ -16049,6 +16055,9 @@
 
     },
     "Takes %@ on this Mac, and nothing else until a page uses it." : {
+
+    },
+    "Tap the field on the page, then choose again." : {
 
     },
     "Tap to hide. Hold and drag to select more." : {

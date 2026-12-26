@@ -925,6 +925,7 @@ struct BrowserAskThread: Identifiable, Hashable, Sendable, Codable {
     var remoteIsWaitingForBackgroundWork = false
     var remoteWaitingSince: Date? = nil
     var remoteHasChildPendingApproval = false
+    var remotePendingBackgroundTasks: [AskPendingBackgroundTask] = []
 
     var activeColdSummary: ColdSummary? {
         guard let summary = coldSummary else { return nil }

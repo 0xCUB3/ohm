@@ -457,6 +457,7 @@ extension BrowserAskThread {
         remoteIsWaitingForBackgroundWork = chat.remoteIsWaitingForBackgroundWork
         remoteWaitingSince = chat.remoteWaitingSince
         remoteHasChildPendingApproval = chat.remoteHasChildPendingApproval
+        remotePendingBackgroundTasks = chat.remotePendingBackgroundTasks
         boundTabID = chat.boundTabID ?? boundTabID
         spaceID = change?.spaceID ?? chat.spaceID ?? spaceID
         providerID = chat.providerID ?? providerID

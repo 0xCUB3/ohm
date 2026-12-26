@@ -432,6 +432,18 @@ public struct RemoteAskResponse: Codable, Sendable, Equatable {
     }
 }
 
+/// A generic pending background task keeping a hosted chat in the Waiting state.
+public struct RemotePendingBackgroundTask: Identifiable, Codable, Sendable, Equatable, Hashable {
+    public let id: String
+    public let source: String
+    public let title: String
+    public let startedAt: Date
+
+    public init(id: String, source: String, title: String, startedAt: Date) {
+        (self.id, self.source, self.title, self.startedAt) = (id, source, title, startedAt)
+    }
+}
+
 public struct RemoteChatSessionSummary: Identifiable, Codable, Sendable, Equatable, Hashable {
     public let id: UUID
     public let title: String
@@ -467,6 +479,8 @@ public struct RemoteChatSessionSummary: Identifiable, Codable, Sendable, Equatab
     public var waitingSince: Date?
     /// True when a hidden delegated child subagent currently awaits approval or private input.
     public var hasChildPendingApproval: Bool?
+    /// Generic pending background items (schedules, watches, timers) keeping this chat waiting.
+    public var pendingBackgroundTasks: [RemotePendingBackgroundTask]?
 
     public init(
         id: UUID, title: String, spaceName: String, preview: String, modelLabel: String? = nil,

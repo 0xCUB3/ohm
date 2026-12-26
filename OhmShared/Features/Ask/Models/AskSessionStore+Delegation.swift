@@ -128,6 +128,11 @@ extension AskSessionStore {
                 if seen.insert(task.id).inserted { combined.append(task) }
             }
         }
+        if let remote = threadMetadata(threadID), remote.hostDeviceID != nil {
+            for task in remote.remotePendingBackgroundTasks where !nonAwaited.contains(task.id) {
+                if seen.insert(task.id).inserted { combined.append(task) }
+            }
+        }
         return combined
     }
 
@@ -379,7 +384,7 @@ extension AskSessionStore {
                 || subagents(of: thread.id).contains(where: \.isActive)
         }
         let hasLiveSubagent = subagents(of: thread.id).contains { $0.isActive && $0.isLiveThread }
-        let hasLocalBackgroundTask = !awaitedBackgroundTasks(for: thread.id).isEmpty
+        let hasLocalBackgroundTask = !(pendingBackgroundTasksByThread[thread.id] ?? []).isEmpty
         return hasLiveSubagent || hasLocalBackgroundTask
     }
 
