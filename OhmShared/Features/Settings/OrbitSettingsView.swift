@@ -176,6 +176,14 @@ struct OrbitSettingsView: View {
         #endif
     }
 
+    // MARK: - Static Variables
+
+    #if !os(macOS)
+        /// Selected sidebar row fill under white text in dark appearance
+        /// (`DesignBrandPalette.OhmBlue`, `#BE4E20`, 4.88:1 contrast against white).
+        private static let darkSelectionTint = Color(red: 190 / 255, green: 78 / 255, blue: 32 / 255)
+    #endif
+
     // MARK: - Variables
 
     let browser: BrowserStore
@@ -191,6 +199,7 @@ struct OrbitSettingsView: View {
         @State private var searchQuery = ""
         @State private var splitSelection: SectionID?
         @Environment(\.horizontalSizeClass) private var horizontalSizeClass
+        @Environment(\.colorScheme) private var colorScheme
         var onDismiss: (() -> Void)? = nil
     #endif
     @State private var searchCatalog: BrowserSearchCatalog
@@ -263,6 +272,7 @@ struct OrbitSettingsView: View {
                         }
                     }
                 }
+                .tint(colorScheme == .dark ? Self.darkSelectionTint : nil)
                 .overlay { if filteredGroups.isEmpty { ContentUnavailableView.search(text: searchQuery) } }
                 .searchable(text: $searchQuery, prompt: Text("Search"))
                 .navigationTitle("Settings")

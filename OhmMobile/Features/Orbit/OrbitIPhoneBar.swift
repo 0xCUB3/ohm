@@ -254,8 +254,8 @@ struct OrbitIPhoneBar: View {
         .onGeometryChange(for: CGFloat.self, of: \.size.width) { newWidth in
             if away == 0 { labelWidths[slot.id] = newWidth }
         }
-        .padding(.leading, alignsLeading ? 14 : 6)
-        .padding(.trailing, alignsLeading ? 8 : 6)
+        .padding(.leading, alignsLeading ? 12 : 6)
+        .padding(.trailing, alignsLeading ? (effectiveCanAsk ? 2 : 12) : 6)
         .frame(maxWidth: .infinity, alignment: alignsLeading ? .leading : .center)
     }
 
@@ -420,11 +420,11 @@ private struct OrbitIPhoneAddressLabel: View {
     let isPlaceholder: Bool
 
     var body: some View {
-        HStack(spacing: 10) {
+        HStack(spacing: isPlaceholder ? 6 : 10) {
             if model.selectedSpaceIsLocked {
                 Image(systemName: "lock.fill").font(.footnote.weight(.medium))
             } else if isPlaceholder {
-                Image(systemName: "magnifyingglass").font(.body.weight(.medium))
+                Image(systemName: "magnifyingglass").font(.subheadline.weight(.medium))
             } else if model.browser.isPrivateBrowsing {
                 Image(systemName: "hand.raised.fill").font(.system(size: 12, weight: .medium))
                     .foregroundStyle(.secondary)
@@ -436,6 +436,7 @@ private struct OrbitIPhoneAddressLabel: View {
             )
             .font(isPlaceholder ? .subheadline : .body).foregroundStyle(isPlaceholder ? .secondary : .primary)
             .lineLimit(1)
+            .minimumScaleFactor(isPlaceholder ? 0.9 : 1)
         }
     }
 }

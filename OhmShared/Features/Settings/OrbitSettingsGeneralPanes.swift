@@ -125,7 +125,7 @@ struct OrbitGeneralSettingsPane: View {
                 Section("Search") {
                     engine("Search engine", searchCatalog.defaultProvider, choose: searchCatalog.setDefault)
                     engine(
-                        "Private window search engine", searchCatalog.privateDefaultProvider,
+                        "Private search engine", searchCatalog.privateDefaultProvider,
                         choose: searchCatalog.setPrivateDefault)
                     Toggle(
                         "Search suggestions",
