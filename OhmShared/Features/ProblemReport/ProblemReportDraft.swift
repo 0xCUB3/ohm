@@ -54,8 +54,8 @@ struct ProblemReportDraft: Identifiable, Sendable {
         self.platform = platform
         self.layout = layout
         self.about = about
-        self.engine = engine
-        self.contentBlocking = contentBlocking
+        self.engine = isOpen ? engine : nil
+        self.contentBlocking = isOpen ? contentBlocking : nil
         siteHost = isOpen ? link?.url.flatMap { $0.webScheme == nil ? nil : $0.host() } : nil
         askSummary = isOpen ? turn.map(ProblemReport.AskSummary.init(turn:)) : nil
         self.events = isOpen ? events : []

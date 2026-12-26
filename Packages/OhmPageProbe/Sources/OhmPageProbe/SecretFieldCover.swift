@@ -30,6 +30,7 @@ public struct SecretFieldCover: Decodable, Equatable, Sendable {
     private static let body = """
         const number = /cc-?number|card.?(number|num|no\\b|[1-4]\\b)|\\bpan\\b|kartennummer|num[eé]ro de (la )?carte|n[uú]mero de (la )?tarjeta/i;
         const code = /cc-?csc|cvv|cvc|\\bcsc\\b|\\bcid\\b|security.?code|card.?code|verification.?(value|code)|pr[uü]fnummer/i;
+        const secret = /\\b(?:current|new)-password\\b|\\bpassword\\b|passcode|passphrase/i;
         const provider = /stripe|braintree|adyen|checkout|paypal|square|worldpay|cybersource|authorize\\.net|spreedly|recurly|mollie|klarna|hosted.?field|payment|card/i;
         const boxes = [];
         const names = (el) => ['autocomplete', 'name', 'id', 'placeholder', 'aria-label', 'title', 'data-testid']
@@ -55,7 +56,8 @@ public struct SecretFieldCover: Decodable, Equatable, Sendable {
         for (const el of root.querySelectorAll('input, textarea, select')) {
         if (el.type === 'hidden' || !el.value) continue;
         if (signsIn && /one-time-code/.test(el.autocomplete) && !isCard(el.value)) continue;
-        if ((el.type === 'password' && !signsIn) || number.test(names(el)) || code.test(names(el)) || isCard(el.value)) {
+        const isSecret = el.type === 'password' || secret.test(names(el));
+        if ((isSecret && !signsIn) || number.test(names(el)) || code.test(names(el)) || isCard(el.value)) {
         add(el.getBoundingClientRect(), at);
         }
         }

@@ -373,6 +373,33 @@
       "platforms": [
         "mac"
       ]
+    },
+    {
+      "id": "crash-safe-webkit-cookie-flushing",
+      "category": "fixed",
+      "message": "WebKit will now flush cookies to disk as soon as possible (e.g. when quitting or going to the background) and update them within a second. This prevents you from being signed out of sites like YouTube after a restart or crash.",
+      "platforms": [
+        "mac",
+        "ios"
+      ]
+    },
+    {
+      "id": "in-app-problem-report-sheet",
+      "category": "new",
+      "message": "You can report problems from Mac, iPhone, and iPad with a summarized report (omitting cookies, full address, and private spaces). On Mac, you can also choose to include a masked screenshot.",
+      "platforms": [
+        "mac",
+        "ios"
+      ]
+    },
+    {
+      "id": "exact-moment-handoff-continuity",
+      "category": "improved",
+      "message": "Handoff now carries over where you are in a page, as well as your video playback timestamp, when you continue reading the same page on another Apple device.",
+      "platforms": [
+        "mac",
+        "ios"
+      ]
     }
   ]
 }

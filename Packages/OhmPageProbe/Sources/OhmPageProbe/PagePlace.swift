@@ -164,9 +164,15 @@ extension PagePlace {
         """
         (() => {
         if (document.hidden || location.href !== new URL(\(ProbeScript.encodeJSONString(address.absoluteString))).href) return null;
+        \(PageMediaScript.mainMediaJSHelper)
         const excluded = 'input, textarea, select, form, [contenteditable], [role="textbox"], [role="searchbox"], [aria-hidden="true"], [inert]';
-        const media = Array.from(document.querySelectorAll('video,audio')).filter(m =>
-          !m.ended && m.currentTime > 0 && Number.isFinite(m.duration) && !m.closest(excluded));
+        const isAmbientMedia = (m) => {
+          if (!m.muted) return false;
+          const r = m.getBoundingClientRect();
+          return m.loop || r.width * r.height < 40000;
+        };
+        const media = pageMedia().filter(m =>
+          !m.ended && m.currentTime > 0 && Number.isFinite(m.duration) && !m.closest(excluded) && !isAmbientMedia(m));
         const playing = media.find(m => !m.paused) || media.find(m => {
           const r = m.getBoundingClientRect();
           return r.height > 0 && r.bottom > 0 && r.top < innerHeight;

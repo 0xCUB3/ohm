@@ -1,3 +1,4 @@
+import OhmCore
 import OhmPageProbe
 import SwiftUI
 
@@ -104,7 +105,13 @@ struct BrowserHandoff: ViewModifier {
             while !Task.isCancelled, page(source) == offered {
                 let value = try? await source.handoffProbe.evaluateJSON(PagePlace.captureScript(at: offered.url))
                 guard !Task.isCancelled, page(source) == offered else { return }
-                let place = PagePlace(captured: value)
+                let rawPlace = PagePlace(captured: value)
+                let place: PagePlace? =
+                    if case .passage(let start, _) = rawPlace, SecretRedactor.redact(start) != start {
+                        nil
+                    } else {
+                        rawPlace
+                    }
                 let address = offered.address(at: place)
                 if activity?.webpageURL != address {
                     activity?.webpageURL = address

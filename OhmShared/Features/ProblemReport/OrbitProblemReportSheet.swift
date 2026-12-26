@@ -79,11 +79,22 @@ struct OrbitProblemReportSheet: View {
                 }
             }
             Section {
-                DisclosureGroup("Included Details", isExpanded: $showsDetails) {
+                DisclosureGroup(isExpanded: $showsDetails) {
                     Text(verbatim: report.markdownSummary())
                         .font(.caption.monospaced()).foregroundStyle(.secondary).textSelection(.enabled)
                         .frame(maxWidth: .infinity, alignment: .leading)
+                } label: {
+                    Button {
+                        showsDetails.toggle()
+                    } label: {
+                        Text("Included Details")
+                            .frame(maxWidth: .infinity, alignment: .leading)
+                            .contentShape(.rect)
+                    }
+                    .buttonStyle(.plain)
                 }
+            } footer: {
+                Text("GitHub issues are public. Leave out private details.")
             }
             #if !os(macOS)
                 Section {
@@ -95,12 +106,19 @@ struct OrbitProblemReportSheet: View {
         .formStyle(.grouped)
     }
 
+    @ViewBuilder
     private var shareButton: some View {
-        let items = [ProblemReportShareItem.text(report.markdownSummary())] + (screenshot.map { [.picture($0)] } ?? [])
-        return ShareLink(items: items) { _ in
-            SharePreview("Report a Problem")
-        } label: {
-            Label("Share…", systemImage: "square.and.arrow.up")
+        let summary = report.markdownSummary()
+        if let screenshot {
+            ShareLink(items: [ProblemReportShareItem.text(summary), .picture(screenshot)]) { _ in
+                SharePreview("Report a Problem")
+            } label: {
+                Label("Share…", systemImage: "square.and.arrow.up")
+            }
+        } else {
+            ShareLink(item: summary, preview: SharePreview("Report a Problem")) {
+                Label("Share…", systemImage: "square.and.arrow.up")
+            }
         }
     }
 
@@ -112,11 +130,12 @@ struct OrbitProblemReportSheet: View {
 
     /// GitHub takes no picture and only so much text from an address, so what it can't carry is left to paste.
     private func openIssue() {
+        let report = self.report
         let url = report.githubIssueURL()
         if let png = screenshot?.ohmPNG {
             OrbitAskMarkdownView.copyImage(png)
             post(String(localized: "Screenshot copied. Paste it into the issue."))
-        } else {
+        } else if !report.fitsInIssueURL {
             OrbitAskMarkdownView.copyString(report.markdownSummary())
             post(String(localized: "Report Copied"))
         }

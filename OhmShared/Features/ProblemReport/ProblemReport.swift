@@ -4,43 +4,33 @@ import OhmCore
 
 /// A problem as it leaves Ohm. Every field is a fixed value of Ohm's own, apart from the site's host, which only the
 /// person adds, and their note, whose secrets are gone before it is kept.
-struct ProblemReport: Encodable, Equatable, Sendable {
+struct ProblemReport: Equatable, Sendable {
     // MARK: - Types
 
-    enum Platform: String, Encodable, Sendable {
+    enum Platform: String, Sendable {
         case macOS, iOS, iPadOS
     }
 
-    enum Layout: String, Encodable, Sendable {
+    enum Layout: String, Sendable {
         case sidebar
         case topBar = "top bar"
         case compact
     }
 
     /// An event and how long before the report it happened.
-    struct Event: Encodable, Equatable, Sendable {
+    struct Event: Equatable, Sendable {
         let event: ProblemReportEvent
         let secondsAgo: Int
-
-        private enum CodingKeys: String, CodingKey { case event, secondsAgo }
-
-        func encode(to encoder: any Encoder) throws {
-            var container = encoder.container(keyedBy: CodingKeys.self)
-            try container.encode(event.summary, forKey: .event)
-            try container.encode(secondsAgo, forKey: .secondsAgo)
-        }
     }
 
     /// How one turn of Ask went: the kinds of its tools, how long each took, and how it ended.
-    struct AskSummary: Encodable, Equatable, Sendable {
+    struct AskSummary: Equatable, Sendable {
         private static let toolLimit = 20
 
         let outcome: String
         let tools: [String]
         /// What tells its failure from another, as an event's does.
         fileprivate let failure: String?
-
-        private enum CodingKeys: String, CodingKey { case outcome, tools }
 
         init(turn: BrowserAskTurn) {
             let failed = turn.state.failureMessage.map { ProblemReportEvent.askFailed(AskFailure($0).category) }
@@ -124,11 +114,8 @@ struct ProblemReport: Encodable, Equatable, Sendable {
             .joined(separator: "\n\n")
     }
 
-    func jsonData() throws -> Data {
-        let encoder = JSONEncoder()
-        encoder.outputFormatting = [.prettyPrinted, .sortedKeys, .withoutEscapingSlashes]
-        return try encoder.encode(self)
-    }
+    /// Whether the entire report fits in GitHub's prefilled issue address without trimming.
+    var fitsInIssueURL: Bool { unboundedIssueURL.absoluteString.utf8.count <= Self.maximumURLLength }
 
     /// A new issue on GitHub with the report filled in. One too long for an address loses its oldest events first, and
     /// then the end of its note.

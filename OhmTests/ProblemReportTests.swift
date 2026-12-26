@@ -181,10 +181,16 @@ final class ProblemReportTests: XCTestCase {
         XCTAssertNil(draft.siteHost)
         XCTAssertNil(draft.screenshot)
         let report = draft.report(note: "", includesSiteHost: true)
+        XCTAssertNil(report.engine)
+        XCTAssertNil(report.contentBlocking)
         XCTAssertNil(report.siteHost)
         XCTAssertNil(report.askSummary)
         XCTAssertTrue(report.events.isEmpty)
-        for text in try everyFormat(of: report) { XCTAssertFalse(text.contains("example.com")) }
+        for text in try everyFormat(of: report) {
+            XCTAssertFalse(text.contains("example.com"))
+            XCTAssertFalse(text.contains("Engine:"))
+            XCTAssertFalse(text.contains("Content blocking:"))
+        }
         // The same window with nothing to hide does tell, so the fixture proves something.
         XCTAssertNotNil(self.draft(.open).screenshot)
     }
@@ -192,7 +198,7 @@ final class ProblemReportTests: XCTestCase {
     /// The report in every form that leaves Ohm, an address decoded.
     private func everyFormat(of report: ProblemReport) throws -> [String] {
         [
-            report.markdownSummary(), String(decoding: try report.jsonData(), as: UTF8.self),
+            report.markdownSummary(),
             try XCTUnwrap(report.githubIssueURL().absoluteString.removingPercentEncoding),
         ]
     }
