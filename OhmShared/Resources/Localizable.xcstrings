@@ -6580,6 +6580,7 @@
     },
     "Not Secure" : {},
     "Not allowed on %@. Nothing changed there." : {},
+    "Not allowed on the host Mac. To allow it, set this device to Run Agents & Tabs there in Settings → Devices." : {},
     "Not allowed on the host Mac. To allow it, set this device to Run Ask & Tabs there in Settings → Devices." : {},
     "Not attached" : {},
     "Not downloaded yet" : {},
@@ -8765,6 +8766,7 @@
     "Rules" : {},
     "Rules for Agents" : {},
     "Run" : {},
+    "Run Agents & Tabs" : {},
     "Run Ask & Tabs" : {},
     "Run in Background" : {},
     "Run on" : {},
@@ -10354,6 +10356,7 @@
         }
       }
     },
+    "Tabs & Read Agents" : {},
     "Tabs & Read Ask" : {},
     "Tabs & folders" : {},
     "Tabs Cleared" : {},
@@ -10901,6 +10904,7 @@
     "To" : {},
     "To Do" : {},
     "To control %@, allow Accessibility for Ohm there." : {},
+    "To import, open Apple Passwords, choose Export Data to Another App, then choose Ohm." : {},
     "To import, open Passwords, choose Export Data to Another App, then choose Ohm." : {},
     "To remove it, quit Ohm and open it again first." : {},
     "To see %@, Ohm needs Screen Recording." : {},
