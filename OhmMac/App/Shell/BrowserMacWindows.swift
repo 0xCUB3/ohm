@@ -404,6 +404,9 @@ final class BrowserMacWindows {
     }
 
     private func quickWindowClosed(_ controller: BrowserMacWindowController) {
+        for index in controller.window.titlebarAccessoryViewControllers.indices.reversed() {
+            controller.window.removeTitlebarAccessoryViewController(at: index)
+        }
         forget(controller)
         quickWindows.removeValue(forKey: controller.windowID)?.lease.release()
     }

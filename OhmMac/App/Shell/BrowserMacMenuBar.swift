@@ -387,7 +387,7 @@ final class BrowserMacMenuBar: NSObject, NSMenuDelegate, NSMenuItemValidation {
         if let tab = browser.shownTab {
             if tab.surface.showsPage {
                 actions.pages.select()
-                _ = actions.pages.navigate(to: entry.url.absoluteString)
+                _ = actions.pages.load(entry.url)
                 return
             }
             if browser.navigateSelectedTab(to: entry.url.absoluteString) {
@@ -412,6 +412,7 @@ final class BrowserMacMenuBar: NSObject, NSMenuDelegate, NSMenuItemValidation {
         if let (_, space) = browsingContext {
             let closed = space.archive.entries.filter { !$0.reason.isExplicitDeletion && $0.tab.surface.showsPage }
                 .sorted { $0.archivedAt > $1.archivedAt }
+                .prefix(10)
             let assignment = BrowserSpaceRuntimeAssignment(space: space)
             for entry in closed {
                 let item = NSMenuItem(

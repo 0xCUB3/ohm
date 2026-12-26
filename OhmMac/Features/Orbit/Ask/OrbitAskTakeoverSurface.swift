@@ -28,7 +28,7 @@ struct OrbitAskTakeoverSurface: NSViewRepresentable {
     }
 
     func updateNSView(_ view: TakeoverNSView, context: Context) {
-        (view.onTopEdge, view.onEscape) = (onTopEdge, onEscape)
+        (view.onTopEdge, view.onTap, view.onEscape) = (onTopEdge, onTap, onEscape)
         view.onZoomed = { zoomMode = $0 ? .manual : .fit }
         view.update(state, showsActualSize: zoomMode == .actual, manual: zoomMode == .manual)
     }
@@ -48,6 +48,7 @@ final class TakeoverNSView: NSView, @preconcurrency NSTextInputClient {
     // MARK: - Variables
 
     var onTopEdge: ((Bool) -> Void)?
+    var onTap: (() -> Void)?
     var onEscape: (() -> Void)?
     var onZoomed: ((Bool) -> Void)?
     private var isPinching = false
@@ -254,7 +255,11 @@ final class TakeoverNSView: NSView, @preconcurrency NSTextInputClient {
     private func press(_ event: NSEvent, button: Int) {
         guard canvas.point(at: location(of: event)) != nil else { return }
         window?.makeFirstResponder(self)
-        if state?.isControlling == true, state?.acceptsInput == true, state?.hasPicture == true { capturesInput = true }
+        if state?.isControlling != true {
+            onTap?()
+            return
+        }
+        if state?.acceptsInput == true, state?.hasPicture == true { capturesInput = true }
         send(.pointerDown, event, button: button)
     }
 

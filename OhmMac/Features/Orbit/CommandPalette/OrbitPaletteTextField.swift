@@ -41,8 +41,8 @@ final class OrbitAddressPasteboard {
             let found = try? await board.detectedPatterns(for: [\.probableWebURL, \.probableWebSearch])
             isSearch = found.map { $0.contains(\.probableWebSearch) && !$0.contains(\.probableWebURL) } ?? false
         } else {
-            // Before macOS 15.4 any app reads the pasteboard freely, and nothing describes it otherwise.
-            isSearch = text.map { !Self.startsAddress($0) } ?? false
+            // Never read pasteboard contents on hover or menu open; keep the generic title until chosen.
+            isSearch = false
         }
         detected = (changeCount, isSearch)
     }
@@ -60,7 +60,7 @@ final class OrbitAddressPasteboard {
     private static func isWrappedAddress(_ lines: [String]) -> Bool {
         guard lines.count > 1, startsAddress(lines[0]),
             !lines.contains(where: { $0.contains(where: \.isWhitespace) }),
-            !lines.dropFirst().contains(where: hasAddressPrefix)
+            !lines.dropFirst().contains(where: startsAddress)
         else { return false }
         // A bare domain is whole at its line's end unless a path is under way.
         return hasAddressPrefix(lines[0]) || lines[0].contains("/") || lines[1].hasPrefix("/")

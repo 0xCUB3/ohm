@@ -34,8 +34,14 @@ struct BrowserPrivacyReportView: View {
 
     private enum LoadState {
         case loading
-        case loaded(PrivacyReport)
+        case loaded(PrivacyReport, BrowserSpaceRuntimeAssignment)
         case failed
+    }
+
+    private struct RefreshKey: Equatable {
+        let assignment: BrowserSpaceRuntimeAssignment
+        let isLocked: Bool
+        let isActive: Bool
     }
 
     private enum Shown: Hashable {
@@ -54,6 +60,10 @@ struct BrowserPrivacyReportView: View {
     @State private var order = [KeyPathComparator(\Row.related, order: .reverse)]
 
     private var isLocked: Bool { access.isLocked(space) }
+    private var assignment: BrowserSpaceRuntimeAssignment { BrowserSpaceRuntimeAssignment(space: space) }
+    private var refreshKey: RefreshKey {
+        RefreshKey(assignment: assignment, isLocked: isLocked, isActive: scenePhase == .active)
+    }
 
     var body: some View {
         VStack(alignment: .leading, spacing: 0) {
@@ -92,10 +102,15 @@ struct BrowserPrivacyReportView: View {
                         Button("Try Again", action: refresh)
                     }
                     .frame(maxWidth: .infinity, maxHeight: .infinity)
-                case .loaded(let report) where report.trackers.isEmpty && report.websites.isEmpty:
+                case .loaded(let report, let loadedAssignment) where loadedAssignment != assignment:
+                    ProgressView()
+                        .controlSize(.regular)
+                        .frame(maxWidth: .infinity, maxHeight: .infinity)
+                        .accessibilityLabel("Loading")
+                case .loaded(let report, _) where report.trackers.isEmpty && report.websites.isEmpty:
                     ContentUnavailableView("No trackers blocked yet", systemImage: "shield")
                         .frame(maxWidth: .infinity, maxHeight: .infinity)
-                case .loaded(let report):
+                case .loaded(let report, _):
                     summary(report)
                     table(report).padding(.top, 20)
                 }
@@ -106,7 +121,7 @@ struct BrowserPrivacyReportView: View {
         .padding(.bottom, 40)
         .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
         .background(Color(nsColor: .textBackgroundColor))
-        .task(id: [isLocked, scenePhase == .active]) { refresh() }
+        .task(id: refreshKey) { refresh() }
         .onChange(of: space.history.entries.count) { refresh() }
     }
 
@@ -175,14 +190,19 @@ struct BrowserPrivacyReportView: View {
     // MARK: - Actions - Report
 
     private func refresh() {
+        let currentAssignment = assignment
         guard !isLocked else {
             loadState = .loading
             return
         }
+        if case .loaded(_, let loadedAssignment) = loadState, loadedAssignment != currentAssignment {
+            loadState = .loading
+        }
         do {
             loadState = .loaded(
                 try browser.core.query(
-                    GetPrivacyReport(workspaceID: browser.family.workspaceID, spaceID: space.id)))
+                    GetPrivacyReport(workspaceID: browser.family.workspaceID, spaceID: space.id)),
+                currentAssignment)
         } catch {
             loadState = .failed
         }

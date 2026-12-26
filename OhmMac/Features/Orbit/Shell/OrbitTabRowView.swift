@@ -1056,15 +1056,16 @@ struct OrbitSplitMenuItems: View {
                 Button("Swap Panes", systemImage: "arrow.left.arrow.right") {
                     move(by: canMoveRight ? 1 : -1)
                 }
-            }
-            if canMoveLeft {
-                Button("Move Left", systemImage: "arrow.left") {
-                    move(by: -1)
+            } else {
+                if canMoveLeft {
+                    Button("Move Left", systemImage: "arrow.left") {
+                        move(by: -1)
+                    }
                 }
-            }
-            if canMoveRight {
-                Button("Move Right", systemImage: "arrow.right") {
-                    move(by: 1)
+                if canMoveRight {
+                    Button("Move Right", systemImage: "arrow.right") {
+                        move(by: 1)
+                    }
                 }
             }
             Button("Remove from Split", systemImage: "minus.rectangle") {

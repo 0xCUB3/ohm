@@ -223,6 +223,7 @@ final class OrbitCommandPaletteTests: XCTestCase {
             ("https://example.com\n", "https://example.com"),
             ("\nbest pizza\n\n  near me\n", "best pizza near me"),
             ("https://one.example\nhttps://two.example", "https://one.example https://two.example"),
+            ("https://one.example\ntwo.example", "https://one.example two.example"),
             ("one.example\ntwo.example", "one.example two.example"),
             ("example.com\nis down today", "example.com is down today"),
             (" two  words ", " two  words "),
