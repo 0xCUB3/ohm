@@ -107,23 +107,40 @@ struct OrbitPasswordsList: View {
         } else if !model.query.isEmpty {
             ContentUnavailableView.search(text: model.query)
         } else {
-            Text("No Items").font(.title3).foregroundStyle(.tertiary)
+            ContentUnavailableView("No Items", systemImage: model.category.symbol)
         }
     }
 
     private var orderMenu: some View {
         Menu("Sort", systemImage: "arrow.up.arrow.down") {
-            Picker("Sort By", selection: $orderID) {
-                ForEach(OrbitPasswordOrder.offered) { Text($0.title).tag($0.id) }
+            Group {
+                Picker("Sort By", selection: $orderID) {
+                    ForEach(OrbitPasswordOrder.offered) { order in
+                        Label {
+                            Text(order.title)
+                        } icon: {
+                            Image(systemName: Self.symbol(for: order))
+                        }
+                        .tag(order.id)
+                    }
+                }
+                .pickerStyle(.inline)
+                Picker("Order", selection: $isReversed) {
+                    Label("Forward", systemImage: "arrow.up").tag(false)
+                    Label("Reverse", systemImage: "arrow.down").tag(true)
+                }
+                .pickerStyle(.inline)
             }
-            .pickerStyle(.inline)
-            Picker("Order", selection: $isReversed) {
-                Text("Forward").tag(false)
-                Text("Reverse").tag(true)
-            }
-            .pickerStyle(.inline)
+            .labelStyle(.titleAndIcon)
         }
         .help("Sort")
+    }
+
+    private static func symbol(for order: OrbitPasswordOrder) -> String {
+        if order == .edited { return "pencil" }
+        if order == .created { return "calendar" }
+        if order == .website { return "globe" }
+        return "textformat"
     }
 }
 
@@ -174,26 +191,31 @@ private struct OrbitPasswordItemMenu: View {
     let item: VaultListItem
 
     var body: some View {
-        if !item.username.isEmpty {
-            Button("Copy User Name", systemImage: "person") { OrbitSettingsPlatform.copyToPasteboard(item.username) }
-        }
-        if item.hasPassword {
-            Button("Copy Password", systemImage: "key") { model.copyPassword(of: item) }
-        }
-        if item.hasCode {
-            Button("Copy Verification Code", systemImage: "lock.badge.clock") { model.copyCode(of: item) }
-        }
-        Divider()
-        #if os(macOS)
-            if let site = item.sites.first, let url = URL(string: site.description) {
-                Button("Open Website", systemImage: "safari") { OrbitSettingsPlatform.openInOhm(url) }
+        Group {
+            if !item.username.isEmpty {
+                Button("Copy User Name", systemImage: "person") {
+                    OrbitSettingsPlatform.copyToPasteboard(item.username)
+                }
             }
-        #endif
-        if item.hasPassword {
-            Button("Edit…", systemImage: "pencil") { Task { await model.edit(item) } }
+            if item.hasPassword {
+                Button("Copy Password", systemImage: "key") { model.copyPassword(of: item) }
+            }
+            if item.hasCode {
+                Button("Copy Verification Code", systemImage: "lock.badge.clock") { model.copyCode(of: item) }
+            }
+            Divider()
+            #if os(macOS)
+                if let site = item.sites.first, let url = URL(string: site.description) {
+                    Button("Open Website", systemImage: "safari") { OrbitSettingsPlatform.openInOhm(url) }
+                }
+            #endif
+            if item.hasPassword {
+                Button("Edit…", systemImage: "pencil") { Task { await model.edit(item) } }
+            }
+            Button("Delete…", systemImage: "trash", role: .destructive) {
+                model.deleting = model.selection.contains(item.id) ? model.selected : [item]
+            }
         }
-        Button("Delete…", systemImage: "trash", role: .destructive) {
-            model.deleting = model.selection.contains(item.id) ? model.selected : [item]
-        }
+        .labelStyle(.titleAndIcon)
     }
 }

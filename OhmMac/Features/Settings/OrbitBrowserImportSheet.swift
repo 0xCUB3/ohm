@@ -126,18 +126,13 @@ struct OrbitBrowserImportSheet: View {
                 .frame(width: 18)
             Text(verbatim: source.title)
             if Self.isAgentic(source) {
-                Text("AI Browser")
-                    .font(.caption2.weight(.medium))
-                    .foregroundStyle(Color.accentColor)
-                    .padding(.horizontal, 6)
-                    .padding(.vertical, 2)
-                    .background(Color.accentColor.opacity(0.14), in: Capsule())
+                OrbitAgenticBrowserBadge()
             }
             Spacer(minLength: 8)
             if source.suppliesPasswords {
                 Image(systemName: "key.horizontal")
                     .font(.caption)
-                    .foregroundStyle(.tertiary)
+                    .foregroundStyle(.secondary)
                     .help("Includes passwords")
                     .accessibilityLabel("Includes passwords")
             }
@@ -379,5 +374,42 @@ struct OrbitBrowserImportSheet: View {
 
     private static func errorMessage(_ error: any Error) -> String {
         (error as? Rejection)?.explanation ?? error.localizedDescription
+    }
+}
+
+private struct OrbitAgenticBrowserBadge: View {
+    // MARK: - Static Variables
+
+    private static let sky = color(for: Tincture.ohmSky.color)
+    private static let dusk = color(for: Tincture.ohmDusk.color)
+
+    // MARK: - Variables
+
+    @Environment(\.colorScheme) private var colorScheme
+    @Environment(\.backgroundProminence) private var backgroundProminence
+
+    var body: some View {
+        let isProminent = backgroundProminence == .increased
+        let isDark = colorScheme == .dark
+        let ink: Color = isProminent ? .primary : (isDark ? Self.sky : Self.dusk)
+        let fill: Color = isProminent ? .white.opacity(0.18) : Self.sky.opacity(isDark ? 0.16 : 0.14)
+        let border: Color = isProminent ? .white.opacity(0.32) : ink.opacity(isDark ? 0.36 : 0.24)
+        Text("AI Browser")
+            .font(.caption2.weight(.medium))
+            .foregroundStyle(ink)
+            .padding(.horizontal, 6)
+            .padding(.vertical, 2)
+            .background(fill, in: Capsule())
+            .overlay {
+                Capsule()
+                    .strokeBorder(border, lineWidth: 0.5)
+                    .allowsHitTesting(false)
+            }
+    }
+
+    // MARK: - Actions - Color
+
+    private static func color(for brand: BrandColor) -> Color {
+        Color(.sRGB, red: brand.red, green: brand.green, blue: brand.blue, opacity: brand.alpha)
     }
 }

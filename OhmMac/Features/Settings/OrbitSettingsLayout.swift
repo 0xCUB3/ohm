@@ -166,7 +166,7 @@ extension View {
     func orbitSettingsListButton() -> some View { labelStyle(OrbitSettingsListButtonLabel()) }
     func orbitSettingsList(empty message: LocalizedStringResource?) -> some View {
         orbitSettingsBorder().overlay {
-            if let message { Text(message).font(.title3).foregroundStyle(.tertiary) }
+            if let message { Text(message).font(.title3).foregroundStyle(.secondary) }
         }
     }
 }

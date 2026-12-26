@@ -807,14 +807,11 @@ private struct OrbitSplitMemberCell: View {
             maxWidth: .infinity, maxHeight: .infinity
         )
         .background {
-            if isActive && layoutMode == .topbar {
-                Rectangle().fill(colorScheme == .dark ? OrbitSelectedTabPill.darkHighlight : Color.white.opacity(0.5))
-            } else if isHovered && layoutMode == .topbar {
-                Rectangle().fill(OrbitTokens.hoverFill(for: colorScheme))
+            if isActive {
+                Rectangle().fill(
+                    OrbitSelectedTabPill.splitActiveFill(for: colorScheme, isTopbar: layoutMode == .topbar))
             } else if isHovered {
-                Rectangle().fill(.quaternary)
-            } else if isActive {
-                Rectangle().fill(Color.primary.opacity(0.06))
+                Rectangle().fill(OrbitTokens.hoverFill(for: colorScheme))
             }
         }
         .onHover { hovering in withAnimation(OrbitTokens.hoverFade) { isHovered = hovering } }

@@ -566,13 +566,35 @@ private struct OrbitTabTrack: ViewModifier {
 }
 
 struct OrbitSelectedTabPill: View {
+    // MARK: - Static Variables
+
     static let darkHighlight = Color.white.opacity(0.16)
+    static let darkBorder = Color.white.opacity(0.16)
+    static let lightHighlight = Color.white.opacity(0.28)
+    static let lightBorder = Color.black.opacity(0.14)
+    static let lightSplitHighlight = Color.white.opacity(0.5)
+    static let lightSidebarSplitShade = Color.black.opacity(0.08)
+
+    // MARK: - Variables
 
     @Environment(\.colorScheme) private var colorScheme
+
     var body: some View {
         let isDark = colorScheme == .dark
-        Capsule().fill(isDark ? .black.opacity(0.11) : .white.opacity(0.28))
-            .overlay { Capsule().strokeBorder(.black.opacity(isDark ? 0.38 : 0.14), lineWidth: 0.5) }
+        Capsule()
+            .fill(isDark ? Self.darkHighlight : Self.lightHighlight)
+            .overlay {
+                Capsule()
+                    .strokeBorder(isDark ? Self.darkBorder : Self.lightBorder, lineWidth: 0.5)
+                    .allowsHitTesting(false)
+            }
+    }
+
+    // MARK: - Actions - Elevation
+
+    static func splitActiveFill(for colorScheme: ColorScheme, isTopbar: Bool) -> Color {
+        if colorScheme == .dark { return darkHighlight }
+        return isTopbar ? lightSplitHighlight : lightSidebarSplitShade
     }
 }
 
