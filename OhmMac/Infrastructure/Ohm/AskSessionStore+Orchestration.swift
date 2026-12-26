@@ -635,26 +635,6 @@ private final class StoreOrchestrationHost: AgentOrchestrationHost, AgentThreadL
         return try await store.handoffThreadToWorktree(parentThreadID, branch: branch)
     }
 
-    func registerBackgroundTask(id: String, source: String, title: String) async {
-        await notifyStore { [parentThreadID] store in
-            guard store.visibleThread(parentThreadID) != nil else { return }
-            let wakeSource = AskWakeSource(rawValue: source) ?? .backgroundTask
-            store.registerBackgroundTask(.init(id: id, source: wakeSource, title: title), in: parentThreadID)
-        }
-    }
-
-    func completeBackgroundTask(id: String, outcome: String, summary: String, wakePrompt: String?) async {
-        await notifyStore { [parentThreadID] in
-            $0.completeBackgroundTask(
-                id: id, in: parentThreadID, outcome: outcome, summary: summary, wakePrompt: wakePrompt,
-                mode: .immediate)
-        }
-    }
-
-    func unregisterBackgroundTask(id: String) async {
-        await notifyStore { [parentThreadID] in $0.unregisterBackgroundTask(id: id, in: parentThreadID) }
-    }
-
     func enqueueWake(
         source: String, outcome: String, summary: String, taskIDs: [String], prompt: String, mode: String
     ) async {

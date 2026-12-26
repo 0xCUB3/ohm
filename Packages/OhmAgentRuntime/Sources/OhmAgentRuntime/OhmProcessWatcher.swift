@@ -124,6 +124,7 @@ public final class OhmProcessWatcher: Sendable {
         var armedDeadline: Date?
         var entries: [UUID: Entry] = [:]
         var jobIDsByPID: [pid_t: Set<UUID>] = [:]
+        var onChange: (@Sendable () -> Void)?
     }
 
     // MARK: - Static Variables
@@ -178,6 +179,16 @@ public final class OhmProcessWatcher: Sendable {
 
     // MARK: - Actions - Watching
 
+    /// Installs what to call after the watched set changes. It runs on whichever thread changed it.
+    public func setChangeHandler(_ handler: (@Sendable () -> Void)?) {
+        state.withLock { $0.onChange = handler }
+    }
+
+    private func notifyChange() {
+        let handler = state.withLock { $0.onChange }
+        handler?()
+    }
+
     /// Takes up the jobs saved before a restart and returns them all. One whose process still runs is watched again;
     /// one that ended, ran out of time or lost its PID to another process emits its event once and is forgotten.
     @discardableResult
@@ -213,6 +224,7 @@ public final class OhmProcessWatcher: Sendable {
                     ? .timedOut(job: entry.job, logTail: log.tail)
                     : .completed(job: entry.job, exitCode: nil, logTail: log.tail, note: note))
         }
+        if !saved.isEmpty { notifyChange() }
         return saved.map(\.job)
     }
 
@@ -246,21 +258,24 @@ public final class OhmProcessWatcher: Sendable {
             let log = Self.readAuthorizedLogTail(for: job, pinnedWorkspace: pinnedWorkspace)
             onEvent(.completed(job: job, exitCode: nil, logTail: log.tail, note: log.rejectionNote ?? failureNote))
         }
+        notifyChange()
     }
 
     @discardableResult
     public func unwatch(id: UUID) -> Bool {
-        state.withLock { current in
+        let removed = state.withLock { current in
             guard removeLocked(id: id, state: &current) else { return false }
             reconcileTimerLocked(&current)
             persistLocked(current)
             return true
         }
+        if removed { notifyChange() }
+        return removed
     }
 
     @discardableResult
     public func unwatchAll(forThread threadID: UUID) -> Int {
-        state.withLock { current in
+        let count = state.withLock { current in
             let ids = current.entries.values.compactMap { $0.job.threadID == threadID ? $0.job.id : nil }
             guard !ids.isEmpty else { return 0 }
             for id in ids { _ = removeLocked(id: id, state: &current) }
@@ -268,11 +283,13 @@ public final class OhmProcessWatcher: Sendable {
             persistLocked(current)
             return ids.count
         }
+        if count > 0 { notifyChange() }
+        return count
     }
 
-    public func pendingJobs(forThread threadID: UUID) -> [OhmWatchedJob] {
+    public func pendingJobs(forThread threadID: UUID? = nil) -> [OhmWatchedJob] {
         state.withLock { current in
-            current.entries.values.map(\.job).filter { $0.threadID == threadID }.sorted {
+            current.entries.values.map(\.job).filter { threadID == nil || $0.threadID == threadID }.sorted {
                 $0.startedAt != $1.startedAt ? $0.startedAt < $1.startedAt : $0.id.uuidString < $1.id.uuidString
             }
         }
@@ -441,6 +458,8 @@ public final class OhmProcessWatcher: Sendable {
                 log.rejectionNote.map { rejection in note.map { "\($0); \(rejection)" } ?? rejection } ?? note
             onEvent(.completed(job: job, exitCode: exitCode, logTail: log.tail, note: finalNote))
         }
+        // After the event, so the chat is already woken when it no longer waits.
+        if !delivered.isEmpty { notifyChange() }
     }
 
     private static func decodeExit(_ event: kevent) -> (exitCode: Int32?, note: String?) {
@@ -494,6 +513,7 @@ public final class OhmProcessWatcher: Sendable {
             let log = Self.readAuthorizedLogTail(for: job, pinnedWorkspace: pinnedWorkspace)
             onEvent(.timedOut(job: job, logTail: log.tail))
         }
+        if !timedOutJobs.isEmpty { notifyChange() }
     }
 
     private static func canonicalPath(_ path: String) -> String {

@@ -138,9 +138,6 @@ public protocol AgentThreadLifecycleHost: Sendable {
     func forkThread(sourceThreadID: UUID, title: String?) async throws -> String
     func mergeBackThread(sourceThreadID: UUID, targetThreadID: UUID, summary: String) async throws -> String
     func handoffThreadToWorktree(branch: String) async throws -> (path: String, branch: String)
-    func registerBackgroundTask(id: String, source: String, title: String) async
-    func completeBackgroundTask(id: String, outcome: String, summary: String, wakePrompt: String?) async
-    func unregisterBackgroundTask(id: String) async
     func enqueueWake(source: String, outcome: String, summary: String, taskIDs: [String], prompt: String, mode: String)
         async
     func deliverScheduledWake(taskID: String, title: String, prompt: String, steerIfRunning: Bool) async
@@ -965,8 +962,6 @@ public actor AgentToolDispatcher {
     private var watcherThreadID: UUID?
     private var processWatcherProvider: (@Sendable () async -> OhmProcessWatcher?)?
     private var pullRequestWatcherProvider: (@Sendable () async -> OhmPullRequestWatcher?)?
-    private var onWatchedJobRegistered: (@Sendable (OhmWatchedJob) async -> Void)?
-    private var onWatchedJobUnwatched: (@Sendable (UUID) async -> Void)?
     private var onDeviceOpened: (@Sendable (String) async -> Void)?
     private var isTabOwnedByOtherAgent: (@Sendable (UUID) async -> Bool)?
     private var allowsUnthreadedScheduleAccess = false
@@ -1023,14 +1018,11 @@ public actor AgentToolDispatcher {
     }
     public func setReactiveWatcherProviders(
         threadID: UUID, processWatcher: (@Sendable () async -> OhmProcessWatcher?)?,
-        pullRequestWatcher: (@Sendable () async -> OhmPullRequestWatcher?)?,
-        onJobRegistered: (@Sendable (OhmWatchedJob) async -> Void)? = nil,
-        onJobUnwatched: (@Sendable (UUID) async -> Void)? = nil
+        pullRequestWatcher: (@Sendable () async -> OhmPullRequestWatcher?)?
     ) {
         (watcherThreadID, processWatcherProvider, pullRequestWatcherProvider) = (
             threadID, processWatcher, pullRequestWatcher
         )
-        (onWatchedJobRegistered, onWatchedJobUnwatched) = (onJobRegistered, onJobUnwatched)
     }
     private func resolvedDeviceController() -> OhmDeviceController { ownedDeviceController ?? .shared }
     private func resolvedScheduledTaskStore() async -> OhmScheduledTaskStore {
@@ -1780,15 +1772,11 @@ public actor AgentToolDispatcher {
                 threadID: threadID, pid: pid, label: label, logFilePath: logPath,
                 awaited: Self.flag("awaited", args, true), timeoutSeconds: Self.dbl("timeoutSeconds", args),
                 authorizedWorkspacePath: authorizedWorkspacePath)
-            // Register before calling watcher.watch so synchronous already-exited events still match the task ID.
-            await onWatchedJobRegistered?(job)
             watcher.watch(job)
             return try encodeCodable(job)
         case "unwatch":
             let id = try Self.uuid("id", args)
-            let removed = watcher.unwatch(id: id)
-            if removed { await onWatchedJobUnwatched?(id) }
-            return Self.json(["ok": removed, "id": id.uuidString])
+            return Self.json(["ok": watcher.unwatch(id: id), "id": id.uuidString])
         default: throw Self.invalid("Unknown watch_job action '\(action)'")
         }
     }

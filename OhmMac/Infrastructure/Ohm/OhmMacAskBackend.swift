@@ -113,10 +113,6 @@ final class OhmMacAskBackend: BrowserAskBackend {
                 _ taskIDs: [String], _ prompt: String, _ mode: AskWakeDeliveryMode, _ generation: UInt64?
             ) -> Void
         )?
-    var registerBackgroundJobHandler:
-        (
-            @MainActor (_ threadID: UUID, _ id: String, _ title: String, _ startedAt: Date, _ awaited: Bool) -> Void
-        )?
     var onBackgroundWorkChanged: (@MainActor () -> Void)?
     var scheduledTaskDeliverer: (@MainActor (_ task: OhmScheduledTask) async -> Bool)?
     private var transports: [UUID: ThreadTransport] = [:]
@@ -138,8 +134,10 @@ final class OhmMacAskBackend: BrowserAskBackend {
     }
     private var processWatcherStorage: OhmProcessWatcher?
     private var pullRequestWatcherStorage: OhmPullRequestWatcher?
-    private var prWatchGenerations: [UUID: UInt64] = [:]
-    private var prWatchGenerationByThread: [UUID: UInt64] = [:]
+    /// The cancellation generation each watched job and pull request began in, so one from before a Stop never wakes
+    /// its chat.
+    private var watchGenerations: [UUID: UInt64] = [:]
+    private var watchGenerationByThread: [UUID: UInt64] = [:]
     private var scheduledTaskStoreStorage: OhmScheduledTaskStore?
     private var hooksEngineStorage: OhmHooksEngine?
     private var stopHookRetryCount: [UUID: Int] = [:]
@@ -535,7 +533,6 @@ final class OhmMacAskBackend: BrowserAskBackend {
                         self.turns.activate(threadID: request.threadID, turnID: request.turnID)
                     else { return false }
                     activated = true
-                    self.installBackgroundCancellationHooksIfNeeded()
                     host.activeTurn = (request.turnID, policy)
                     host.hand.begin()
                     host.hand.homeSpaceID = origin.spaceID
@@ -1023,8 +1020,8 @@ final class OhmMacAskBackend: BrowserAskBackend {
         secretRouter.cancel()
         pullRequestWatcherStorage?.stop()
         pullRequestWatcherStorage = nil
-        prWatchGenerations.removeAll()
-        prWatchGenerationByThread.removeAll()
+        watchGenerations.removeAll()
+        watchGenerationByThread.removeAll()
         scheduledTaskStoreStorage?.stopTimer()
         scheduledTaskStoreStorage = nil
         for entry in turnTasks.values { entry.task.cancel() }
@@ -1274,35 +1271,20 @@ final class OhmMacAskBackend: BrowserAskBackend {
             await dispatcher.setReactiveWatcherProviders(
                 threadID: threadID,
                 processWatcher: { [weak self] in
-                    await MainActor.run { self?.processWatcher() }
+                    await MainActor.run {
+                        guard let self else { return nil }
+                        let watcher = self.processWatcher()
+                        self.beginWatches(in: threadID)
+                        return watcher
+                    }
                 },
                 pullRequestWatcher: { [weak self] in
                     await MainActor.run {
                         guard let self else { return nil }
                         let watcher = self.pullRequestWatcher()
-                        self.pinUnpinnedPRWatches(in: watcher, threadID: threadID, advanceThreadGeneration: true)
+                        self.beginWatches(in: threadID)
                         return watcher
                     }
-                },
-                onJobRegistered: { [weak self] job in
-                    let handled = await MainActor.run { () -> Bool in
-                        guard let self else { return false }
-                        self.installBackgroundCancellationHooksIfNeeded()
-                        guard let register = self.registerBackgroundJobHandler else { return false }
-                        register(job.threadID, job.id.uuidString, job.label, job.startedAt, job.awaited)
-                        return true
-                    }
-                    guard !handled,
-                        let lifecycle = await MainActor.run(body: { self?.lifecycleHost(for: job.threadID) })
-                    else { return }
-                    await lifecycle.registerBackgroundTask(
-                        id: job.id.uuidString, source: "backgroundTask", title: job.label)
-                },
-                onJobUnwatched: { [weak self] id in
-                    guard let lifecycle = await MainActor.run(body: { self?.lifecycleHost(for: threadID) }) else {
-                        return
-                    }
-                    await lifecycle.unregisterBackgroundTask(id: id.uuidString)
                 })
             await dispatcher.setSecretPromptHandler { [weak self] request in
                 guard let self else { return .cancelled }
@@ -1411,8 +1393,16 @@ final class OhmMacAskBackend: BrowserAskBackend {
         return size > 2
     }
 
+    /// The watched jobs the UI may ask about. `resumeBackgroundWork` takes up the saved ones, and not a look at them:
+    /// a job that ended meanwhile must not wake its chat before the turn a quit cut short is noted.
+    var liveProcessWatcher: OhmProcessWatcher? { OhmAIFeatures.shared.isEnabled ? processWatcherStorage : nil }
+
+    /// The watched pull requests the UI may ask about, taken up with the cancellation generations.
+    var livePullRequestWatcher: OhmPullRequestWatcher? {
+        OhmAIFeatures.shared.isEnabled ? pullRequestWatcherStorage : nil
+    }
+
     private func processWatcher() -> OhmProcessWatcher {
-        installBackgroundCancellationHooksIfNeeded()
         if let existing = processWatcherStorage { return existing }
         let created = OhmProcessWatcher(storeURL: Self.processWatchesURL) { [weak self] event in
             Task { @MainActor [weak self] in
@@ -1420,20 +1410,21 @@ final class OhmMacAskBackend: BrowserAskBackend {
                 await self?.handleWatchedJobEvent(event)
             }
         }
-        processWatcherStorage = created
-        // Registered now, before the events of those that ended meanwhile are handled and look for them.
-        for job in created.loadIfNeeded() {
-            registerBackgroundJobHandler?(job.threadID, job.id.uuidString, job.label, job.startedAt, job.awaited)
+        created.setChangeHandler { [weak self] in
+            Task { @MainActor [weak self] in self?.onBackgroundWorkChanged?() }
         }
+        processWatcherStorage = created
+        // Those that ended meanwhile are gone from the watcher, and their events come after this.
+        pin(created.loadIfNeeded().map { ($0.id, $0.threadID) })
         return created
     }
 
     func installCancellationGenerationProvider(_ provider: @escaping @MainActor (_ threadID: UUID) -> UInt64) {
         currentCancellationGeneration = provider
-        installBackgroundCancellationHooksIfNeeded()
-        if let existing = pullRequestWatcherStorage {
-            pinUnpinnedPRWatches(in: existing)
-        } else if OhmAIFeatures.shared.isEnabled, Self.hasNonEmptyStore(at: OhmPullRequestWatcher.defaultStoreURL) {
+        pinWatches()
+        if pullRequestWatcherStorage == nil, OhmAIFeatures.shared.isEnabled,
+            Self.hasNonEmptyStore(at: OhmPullRequestWatcher.defaultStoreURL)
+        {
             _ = pullRequestWatcher()
         }
     }
@@ -1455,22 +1446,27 @@ final class OhmMacAskBackend: BrowserAskBackend {
         makeOrchestrationHost?(threadID, UUID()) as? any AgentThreadLifecycleHost
     }
 
-    private func pinUnpinnedPRWatches(
-        in watcher: OhmPullRequestWatcher, threadID: UUID? = nil, advanceThreadGeneration: Bool = false
-    ) {
-        let watches = threadID.map { watcher.watches(forThread: $0) } ?? watcher.watches()
-        for watch in watches where prWatchGenerations[watch.id] == nil {
-            guard let gen = currentCancellationGeneration?(watch.threadID) else { continue }
-            prWatchGenerations[watch.id] = prWatchGenerationByThread[watch.threadID] ?? gen
-            if prWatchGenerationByThread[watch.threadID] == nil { prWatchGenerationByThread[watch.threadID] = gen }
-        }
-        if advanceThreadGeneration, let threadID, let gen = currentCancellationGeneration?(threadID) {
-            prWatchGenerationByThread[threadID] = gen
+    /// Pins what chat `threadID` already watches, so whatever its agent watches next belongs to the present generation.
+    private func beginWatches(in threadID: UUID) {
+        pinWatches(in: threadID)
+        if let generation = currentCancellationGeneration?(threadID) { watchGenerationByThread[threadID] = generation }
+    }
+
+    private func pinWatches(in threadID: UUID? = nil) {
+        pin((processWatcherStorage?.pendingJobs(forThread: threadID) ?? []).map { ($0.id, $0.threadID) })
+        pin((pullRequestWatcherStorage?.watches(forThread: threadID) ?? []).map { ($0.id, $0.threadID) })
+    }
+
+    private func pin(_ watches: [(id: UUID, threadID: UUID)]) {
+        for watch in watches where watchGenerations[watch.id] == nil {
+            guard let current = currentCancellationGeneration?(watch.threadID) else { continue }
+            let generation = watchGenerationByThread[watch.threadID] ?? current
+            watchGenerations[watch.id] = generation
+            watchGenerationByThread[watch.threadID] = generation
         }
     }
 
     private func pullRequestWatcher() -> OhmPullRequestWatcher {
-        installBackgroundCancellationHooksIfNeeded()
         if let existing = pullRequestWatcherStorage { return existing }
         let created = OhmPullRequestWatcher { [weak self] event in
             Task { @MainActor [weak self] in
@@ -1478,9 +1474,12 @@ final class OhmMacAskBackend: BrowserAskBackend {
                 await self?.handlePRWatchEvent(event)
             }
         }
+        created.setChangeHandler { [weak self] in
+            Task { @MainActor [weak self] in self?.onBackgroundWorkChanged?() }
+        }
         created.loadIfNeeded()
         pullRequestWatcherStorage = created
-        pinUnpinnedPRWatches(in: created)
+        pin(created.watches().map { ($0.id, $0.threadID) })
         return created
     }
 
@@ -1505,39 +1504,32 @@ final class OhmMacAskBackend: BrowserAskBackend {
         return created
     }
 
-    func installBackgroundCancellationHooksIfNeeded() {
-        guard let ask = browser.application.ohm.intelligence?.ask else { return }
-        if ask.orchestration.onCancelBackgroundTask == nil {
-            ask.orchestration.onCancelBackgroundTask = { [weak self] threadID, taskID in
-                self?.cancelTrackedBackgroundTask(id: taskID, in: threadID)
-            }
-        }
-        if ask.orchestration.onCancelAllBackgroundTasks == nil {
-            ask.orchestration.onCancelAllBackgroundTasks = { [weak self] threadID in
-                self?.cancelAllTrackedBackgroundTasks(in: threadID)
-            }
-        }
-    }
-
-    func cancelTrackedBackgroundTask(id taskID: String, in threadID: UUID) {
-        guard let uuid = UUID(uuidString: taskID) else { return }
-        _ = processWatcherStorage?.unwatch(id: uuid)
-        if pullRequestWatcherStorage?.unwatch(id: uuid) == true {
-            prWatchGenerations.removeValue(forKey: uuid)
-        }
+    /// Stops watching job or pull request `taskID` of chat `threadID`. False when the chat watches no such thing.
+    @discardableResult
+    func cancelTrackedBackgroundTask(id taskID: String, in threadID: UUID) -> Bool {
+        let watched =
+            (processWatcherStorage?.pendingJobs(forThread: threadID) ?? []).map(\.id)
+            + (pullRequestWatcherStorage?.watches(forThread: threadID) ?? []).map(\.id)
+        guard let id = UUID(uuidString: taskID), watched.contains(id) else { return false }
+        processWatcherStorage?.unwatch(id: id)
+        pullRequestWatcherStorage?.unwatch(id: id)
+        watchGenerations.removeValue(forKey: id)
+        return true
     }
 
     func cancelAllTrackedBackgroundTasks(in threadID: UUID) {
-        _ = processWatcherStorage?.unwatchAll(forThread: threadID)
-        if let watched = pullRequestWatcherStorage?.watches(forThread: threadID) {
-            for watch in watched { prWatchGenerations.removeValue(forKey: watch.id) }
+        for job in processWatcherStorage?.pendingJobs(forThread: threadID) ?? [] {
+            watchGenerations.removeValue(forKey: job.id)
         }
-        prWatchGenerationByThread.removeValue(forKey: threadID)
-        _ = pullRequestWatcherStorage?.unwatchAll(forThread: threadID)
+        for watch in pullRequestWatcherStorage?.watches(forThread: threadID) ?? [] {
+            watchGenerations.removeValue(forKey: watch.id)
+        }
+        watchGenerationByThread.removeValue(forKey: threadID)
+        processWatcherStorage?.unwatchAll(forThread: threadID)
+        pullRequestWatcherStorage?.unwatchAll(forThread: threadID)
     }
 
     private func handleWatchedJobEvent(_ event: OhmWatchedJobEvent) async {
-        guard let lifecycle = lifecycleHost(for: event.threadID) else { return }
         let (job, outcome, summary, basePrompt, logTail): (OhmWatchedJob, String, String, String, String?) =
             switch event {
             case .completed(let watched, let exitCode, let tail, let note):
@@ -1559,42 +1551,39 @@ final class OhmMacAskBackend: BrowserAskBackend {
                 )
             }
         let wakePrompt = logTail.flatMap { $0.isEmpty ? nil : "\(basePrompt)\nLog tail:\n\($0)" } ?? basePrompt
-        await lifecycle.completeBackgroundTask(
-            id: job.id.uuidString, outcome: outcome, summary: summary, wakePrompt: wakePrompt)
+        await wake(
+            job.threadID, from: .backgroundTask, outcome: outcome, summary: summary, prompt: wakePrompt,
+            watchID: job.id, isOver: true)
     }
 
     private func handlePRWatchEvent(_ event: OhmPRWatchEvent) async {
-        let trackedGeneration =
-            (event.stopped
-                ? prWatchGenerations.removeValue(forKey: event.watch.id)
-                : prWatchGenerations[event.watch.id])
-            ?? prWatchGenerationByThread[event.watch.threadID]
-        let generation: UInt64?
-        if let trackedGeneration {
-            if !event.stopped, prWatchGenerations[event.watch.id] == nil {
-                prWatchGenerations[event.watch.id] = trackedGeneration
-            }
-            generation = trackedGeneration
-        } else if let storeGeneration = currentCancellationGeneration?(event.watch.threadID) {
-            // Restored watches without an in-memory generation pin are rejected if the thread was stopped since restore.
-            if storeGeneration > 1 { return }
-            if !event.stopped { prWatchGenerations[event.watch.id] = storeGeneration }
-            generation = storeGeneration
-        } else {
-            generation = nil
-        }
         let outcome = event.stopped ? "stopped" : (event.bullets.first?.rawValue ?? "updated")
         let summary = "PR \(event.watch.repository)#\(event.watch.prNumber): \(event.summary)"
+        await wake(
+            event.watch.threadID, from: .monitor, outcome: outcome, summary: summary, prompt: summary,
+            watchID: event.watch.id, isOver: event.stopped)
+    }
+
+    /// Wakes chat `threadID` for what it watches, unless the chat was stopped since the watch began.
+    private func wake(
+        _ threadID: UUID, from source: AskWakeSource, outcome: String, summary: String, prompt: String,
+        watchID: UUID, isOver: Bool
+    ) async {
+        let current = currentCancellationGeneration?(threadID)
+        let pinned = watchGenerations[watchID] ?? watchGenerationByThread[threadID]
+        // One with no pin left was restored, and is turned away if the chat was stopped since.
+        if pinned == nil, let current, current > 1 { return }
+        let generation = pinned ?? current
+        watchGenerations[watchID] = isOver ? nil : generation
         if let enqueueWakeHandler {
             enqueueWakeHandler(
-                event.watch.threadID, .monitor, outcome, summary, [event.watch.id.uuidString], summary, .immediate,
-                generation)
+                threadID, source, outcome, summary, [watchID.uuidString], prompt, .immediate, generation)
             return
         }
-        guard let lifecycle = lifecycleHost(for: event.watch.threadID) else { return }
+        guard let lifecycle = lifecycleHost(for: threadID) else { return }
         await lifecycle.enqueueWake(
-            source: "monitor", outcome: outcome, summary: summary, taskIDs: [event.watch.id.uuidString],
-            prompt: summary, mode: "immediate")
+            source: source.rawValue, outcome: outcome, summary: summary, taskIDs: [watchID.uuidString],
+            prompt: prompt, mode: "immediate")
     }
 
     private func handleScheduledTask(_ task: OhmScheduledTask) async -> Bool {

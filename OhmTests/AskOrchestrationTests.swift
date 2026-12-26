@@ -1067,6 +1067,16 @@ final class AskOrchestrationTests: XCTestCase {
         store.cancelAllPendingWork(in: parent.id)
         XCTAssertTrue(store.awaitedBackgroundTasks(for: parent.id).isEmpty)
         XCTAssertFalse(store.isWaitingForBackgroundWork(for: parent.id))
+
+        // A Stop that ends a watch tells the agent which one won't report, and leaves what isn't its to end.
+        let watch = AskPendingBackgroundTask(id: "watch-3", source: .monitor, title: "wBlock #1298")
+        let schedule = AskPendingBackgroundTask(id: "sched-4", source: .scheduledTask, title: "Nightly check")
+        liveTasks = [watch, schedule]
+        store.orchestration.onCancelAllBackgroundTasks = { _ in liveTasks.removeAll { $0.source == .monitor } }
+        store.stop(parent.id)
+        XCTAssertEqual(store.awaitedBackgroundTasks(for: parent.id).map(\.id), ["sched-4"])
+        XCTAssertEqual(
+            store.stoppedTasksNote(for: parent.id), "Stopped tasks will not auto-report: wBlock #1298.")
     }
 }
 

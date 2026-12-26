@@ -319,6 +319,7 @@ public final class OhmPullRequestWatcher: Sendable {
         var armedInterval: TimeInterval?
         var polling = false
         var pendingRepoll = false
+        var onChange: (@Sendable () -> Void)?
     }
 
     // MARK: - Static Variables
@@ -362,12 +363,24 @@ public final class OhmPullRequestWatcher: Sendable {
 
     // MARK: - Actions - Watching
 
+    /// Installs what to call after the watched set changes. It runs on whichever thread changed it.
+    public func setChangeHandler(_ handler: (@Sendable () -> Void)?) {
+        state.withLock { $0.onChange = handler }
+    }
+
+    private func notifyChange() {
+        let handler = state.withLock { $0.onChange }
+        handler?()
+    }
+
     public func loadIfNeeded() {
-        state.withLock { current in
-            guard !current.loaded else { return }
+        let hasWatches = state.withLock { current in
+            guard !current.loaded else { return false }
             loadLocked(&current)
             reconcileTimerLocked(&current)
+            return !current.watches.isEmpty
         }
+        if hasWatches { notifyChange() }
     }
 
     public func watches(forThread threadID: UUID? = nil) -> [OhmPRWatch] {
@@ -402,6 +415,7 @@ public final class OhmPullRequestWatcher: Sendable {
             reconcileTimerLocked(&current)
             return watch
         }
+        notifyChange()
         if prime {
             Task { [weak self] in await self?.pollNow() }
         }
@@ -410,18 +424,20 @@ public final class OhmPullRequestWatcher: Sendable {
 
     @discardableResult
     public func unwatch(id: UUID) -> Bool {
-        state.withLock { current in
+        let removed = state.withLock { current in
             if !current.loaded { loadLocked(&current) }
             guard current.watches.removeValue(forKey: id) != nil else { return false }
             persistLocked(current.watches)
             reconcileTimerLocked(&current)
             return true
         }
+        if removed { notifyChange() }
+        return removed
     }
 
     @discardableResult
     public func unwatchAll(forThread threadID: UUID) -> Int {
-        state.withLock { current in
+        let count = state.withLock { current in
             if !current.loaded { loadLocked(&current) }
             let ids = current.watches.values.compactMap { $0.threadID == threadID ? $0.id : nil }
             guard !ids.isEmpty else { return 0 }
@@ -430,6 +446,8 @@ public final class OhmPullRequestWatcher: Sendable {
             reconcileTimerLocked(&current)
             return ids.count
         }
+        if count > 0 { notifyChange() }
+        return count
     }
 
     public func stop() {
@@ -510,6 +528,8 @@ public final class OhmPullRequestWatcher: Sendable {
                 }
             }
             for event in events { onEvent(event) }
+            // After the event, so the chat is already woken when it no longer waits.
+            if events.contains(where: \.stopped) { notifyChange() }
 
             let runAgain: Bool = state.withLock { current in
                 if current.pendingRepoll && !current.watches.isEmpty {

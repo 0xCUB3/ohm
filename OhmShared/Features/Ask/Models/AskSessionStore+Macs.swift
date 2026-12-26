@@ -123,7 +123,7 @@ extension AskSessionStore {
             save()
             return .loaded
         } catch {
-            return deviceLink.pairedMacs.contains { $0.id == mac && $0.isReachable } ? .failed : .unavailable
+            return canReach(mac) ? .failed : .unavailable
         }
     }
 
@@ -144,6 +144,26 @@ extension AskSessionStore {
                 take(turns, version: nil, in: id)
                 return
             }
+        }
+    }
+
+    // MARK: - Actions - Waiting
+
+    func canReach(_ mac: UUID) -> Bool {
+        deviceLink.pairedMacs.contains { $0.id == mac && $0.isReachable }
+    }
+
+    /// Has the Mac of chat `id` stop everything the chat waits for there, and takes how the chat stands then. The bar
+    /// stays until the Mac says so, since a Mac out of reach goes on waiting.
+    func stopPendingWorkOnMac(of id: UUID) {
+        guard let thread = threadMetadata(id), !thread.isRunning, let mac = thread.hostDeviceID,
+            let session = thread.remoteSessionID, isWaitingForBackgroundWork(for: id)
+        else { return }
+        let bridge = deviceLink.bridge
+        Task { [weak self] in
+            // Naming no turn, it stops what the idle chat waits for.
+            guard (try? await bridge.call(mac) { try await $0.stopChatSession(session) }) == true else { return }
+            await self?.syncChats(with: mac)
         }
     }
 

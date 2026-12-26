@@ -375,17 +375,13 @@ extension AskSessionStore {
         }
     }
 
-    /// Whether pending background work for `thread` can actually be stopped from this device.
-    /// Remote-only waiting background jobs have no local watcher to cancel over Device Link.
+    /// Whether pending background work for `thread` can actually be stopped from this device: its Mac stops its own,
+    /// while it can be reached.
     func canCancelPendingWork(in thread: BrowserAskThread) -> Bool {
-        if thread.hostDeviceID == nil {
-            return isWaitingForBackgroundWork(for: thread.id)
-                || !awaitedBackgroundTasks(for: thread.id).isEmpty
-                || subagents(of: thread.id).contains(where: \.isActive)
-        }
-        let hasLiveSubagent = subagents(of: thread.id).contains { $0.isActive && $0.isLiveThread }
-        let hasLocalBackgroundTask = !(pendingBackgroundTasksByThread[thread.id] ?? []).isEmpty
-        return hasLiveSubagent || hasLocalBackgroundTask
+        if let mac = thread.hostDeviceID, !canReach(mac) { return false }
+        return isWaitingForBackgroundWork(for: thread.id)
+            || !awaitedBackgroundTasks(for: thread.id).isEmpty
+            || subagents(of: thread.id).contains(where: \.isActive)
     }
 
     /// Cancels a single delegated subagent (whether tracked in `orchestration.tasks` or restored from disk).
@@ -450,7 +446,7 @@ extension AskSessionStore {
             }
         }
 
-        orchestration.onCancelBackgroundTask?(threadID, taskID)
+        if removedTitle != nil { orchestration.onCancelBackgroundTask?(threadID, taskID) }
         var cancelledByProvider = false
         for provider in orchestration.pendingWorkProviders {
             if provider.cancelTask(threadID, taskID) { cancelledByProvider = true }
@@ -468,8 +464,9 @@ extension AskSessionStore {
         }
     }
 
-    /// Cancels every active subagent, pending wake, and background task for `threadID`.
+    /// Cancels every active subagent, pending wake, and background task for `threadID`, on the Mac that runs it.
     func cancelAllPendingWork(in threadID: UUID) {
+        stopPendingWorkOnMac(of: threadID)
         disposePendingWakes(in: threadID)
         let activeRecords = orchestration.tasks.values.filter {
             $0.parentThreadID == threadID && !$0.didNotifyTerminal && !$0.wasCancelled
@@ -659,8 +656,11 @@ extension AskSessionStore {
         for task in removedTasks {
             orchestration.onCancelBackgroundTask?(threadID, task.id)
         }
+        let awaited = awaitedBackgroundTasks(for: threadID)
         orchestration.onCancelAllBackgroundTasks?(threadID)
-        if !removedTasks.isEmpty { backgroundWorkRevision &+= 1 }
+        let kept = Set(awaitedBackgroundTasks(for: threadID).map(\.id))
+        let stoppedTasks = removedTasks + awaited.filter { !kept.contains($0.id) }
+        if !stoppedTasks.isEmpty { backgroundWorkRevision &+= 1 }
 
         // If a remote stop or direct stop cancels a delegated child on the host, resolve its task record
         // immediately so the parent chat never stays stuck in Waiting.
@@ -680,7 +680,7 @@ extension AskSessionStore {
         where record.parentThreadID == threadID && !record.didNotifyTerminal && !record.wasCancelled {
             affectedNames.append(record.title)
         }
-        for task in removedTasks {
+        for task in stoppedTasks {
             affectedNames.append(task.title)
         }
         guard !disposed.isEmpty || !affectedNames.isEmpty else { return }
@@ -1028,9 +1028,25 @@ extension AskWakeSource {
         switch self {
         case .delegatedTask: "person.2"
         case .backgroundTask: "terminal"
-        case .monitor: "eye"
+        case .monitor: "arrow.triangle.pull"
         case .scheduledTask: "clock"
         case .system: "arrow.triangle.2.circlepath"
+        }
+    }
+
+    /// The Waiting bar's words for `count` tasks that are all of this source.
+    func waitingTitle(count: Int) -> String {
+        switch self {
+        case .backgroundTask:
+            count == 1 ? String(localized: "Waiting on 1 command") : String(localized: "Waiting on \(count) commands")
+        case .monitor:
+            count == 1 ? String(localized: "Waiting on 1 PR") : String(localized: "Waiting on \(count) PRs")
+        case .scheduledTask:
+            count == 1
+                ? String(localized: "Waiting on 1 scheduled task")
+                : String(localized: "Waiting on \(count) scheduled tasks")
+        case .delegatedTask, .system:
+            count == 1 ? String(localized: "Waiting on 1 task") : String(localized: "Waiting on \(count) tasks")
         }
     }
 }

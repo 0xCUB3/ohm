@@ -1015,6 +1015,8 @@ final class OhmMacDeviceLinkHost: BrowserDeviceLinkHosting {
             ask.stop(id, turn: parsed)
         } else {
             ask.stop(id)
+            // With no turn to stop, what the chat waits for is what the person means.
+            if !thread.isRunning { ask.cancelAllPendingWork(in: id) }
         }
         return true
     }

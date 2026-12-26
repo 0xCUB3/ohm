@@ -392,7 +392,59 @@ struct OhmReactiveWatchersTests {
         }
     }
 
+    @Test("Process watcher says when its jobs change, a finished one only after its event")
+    func processWatcherReportsChanges() async throws {
+        let threadID = UUID()
+        let log = EventLog<String>()
+        let watcher = OhmProcessWatcher { _ in log.append("event") }
+        defer { watcher.stop() }
+        watcher.setChangeHandler { [weak watcher] in log.append("\(watcher?.activeJobCount ?? -1) left") }
+        let long = try runShell("sleep 30")
+        let short = try runShell("sleep 30")
+        defer {
+            for process in [long, short] where process.isRunning { process.terminate() }
+        }
+        let job = OhmWatchedJob(threadID: threadID, pid: long.processIdentifier, label: "long")
+        watcher.watch(job)
+        watcher.watch(OhmWatchedJob(threadID: threadID, pid: short.processIdentifier, label: "short"))
+        short.terminate()
+        #expect(await waitForEvent { log.items.count == 4 })
+        #expect(watcher.unwatch(id: job.id) && !watcher.unwatch(id: job.id))
+        #expect(watcher.unwatchAll(forThread: threadID) == 0)
+        #expect(log.items == ["1 left", "2 left", "event", "1 left", "0 left"])
+    }
+
     // MARK: - PR Watcher Tests
+
+    @Test("PR watcher says when its watches change, and not for a poll that keeps them")
+    func prWatcherReportsChanges() async throws {
+        let nextSnapshot = Mutex(makeSnapshot(checks: [OhmPRCheckRun(name: "ci", status: "IN_PROGRESS")]))
+        try await withPRWatcher(
+            runner: { _, _ in nextSnapshot.withLock { $0 } },
+            { watcher, events, storeURL in
+                let counts = EventLog<Int>()
+                watcher.setChangeHandler { [weak watcher] in counts.append(watcher?.activeWatchCount ?? -1) }
+                let threadID = UUID()
+                watcher.watch(threadID: threadID, repository: "ohm/ohm", prNumber: 1, prime: false)
+                let second = watcher.watch(threadID: threadID, repository: "ohm/ohm", prNumber: 2, prime: false)
+                await watcher.pollNow()
+                #expect(counts.items == [1, 2])
+
+                let reloaded = OhmPullRequestWatcher(
+                    storeURL: storeURL, runner: { _, _ in nextSnapshot.withLock { $0 } }, onEvent: { _ in })
+                defer { reloaded.stop() }
+                let restored = EventLog<Int>()
+                reloaded.setChangeHandler { [weak reloaded] in restored.append(reloaded?.activeWatchCount ?? -1) }
+                reloaded.loadIfNeeded()
+                reloaded.loadIfNeeded()
+                #expect(restored.items == [2])
+
+                watcher.unwatch(id: second.id)
+                nextSnapshot.withLock { $0 = makeSnapshot(state: .merged) }
+                await watcher.pollNow()
+                #expect(events.items.last?.stopped == true && counts.items == [1, 2, 1, 0])
+            })
+    }
 
     @Test("PR watcher primes immediately and wakes on already-completed terminal checks")
     func prWatcherPrimesTerminalChecks() async throws {
@@ -703,8 +755,6 @@ struct OhmReactiveWatchersTests {
     func toolWiringAndCompactCatalog() async throws {
         try await withTempDir { dir in
             let threadID = UUID()
-            let registeredIDs = Mutex<[String]>([])
-            let unwatchedIDs = Mutex<[UUID]>([])
             let processWatcher = OhmProcessWatcher { _ in }
             defer { processWatcher.stop() }
             let prWatcher = OhmPullRequestWatcher(
@@ -716,9 +766,7 @@ struct OhmReactiveWatchersTests {
             let dispatcher = AgentToolDispatcher(artifactsDirectory: dir)
             await dispatcher.setOrchestrationHost(lifecycle)
             await dispatcher.setReactiveWatcherProviders(
-                threadID: threadID, processWatcher: { processWatcher }, pullRequestWatcher: { prWatcher },
-                onJobRegistered: { job in registeredIDs.withLock { $0.append(job.id.uuidString) } },
-                onJobUnwatched: { id in unwatchedIDs.withLock { $0.append(id) } })
+                threadID: threadID, processWatcher: { processWatcher }, pullRequestWatcher: { prWatcher })
 
             let coreWatchers = ["watch_job", "watch_pull_request", "schedule_task"]
             let secondary = ["thread_fork", "thread_merge_back", "worktree_handoff"]
@@ -761,10 +809,11 @@ struct OhmReactiveWatchersTests {
                     name: "watch_job",
                     argumentsJSON: #"{"action":"watch","pid":\#(proc.processIdentifier),"label":"build"}"#))
             let jobID = try #require(OhmJSON.parseObject(watchRes.contentJSON)?["id"] as? String)
-            #expect(!watchRes.isError && registeredIDs.withLock { $0 == [jobID] })
+            #expect(!watchRes.isError)
+            #expect(processWatcher.pendingJobs(forThread: threadID).map(\.id.uuidString) == [jobID])
             let unwatchRes = await dispatcher.dispatch(
                 AgentToolCall(name: "watch_job", argumentsJSON: #"{"action":"unwatch","id":"\#(jobID)"}"#))
-            #expect(!unwatchRes.isError && unwatchedIDs.withLock { $0.map(\.uuidString) == [jobID] })
+            #expect(!unwatchRes.isError && processWatcher.activeJobCount == 0)
 
             let prRes = await dispatcher.dispatch(
                 AgentToolCall(
@@ -976,9 +1025,6 @@ private final class StubLifecycleHost: AgentOrchestrationHost, AgentThreadLifecy
         events.withLock { $0.append("handoff:\(branch)") }
         return ("/tmp/worktree", "ohm/\(branch)")
     }
-    func registerBackgroundTask(id: String, source: String, title: String) async {}
-    func completeBackgroundTask(id: String, outcome: String, summary: String, wakePrompt: String?) async {}
-    func unregisterBackgroundTask(id: String) async {}
     func enqueueWake(
         source: String, outcome: String, summary: String, taskIDs: [String], prompt: String, mode: String
     ) async {}

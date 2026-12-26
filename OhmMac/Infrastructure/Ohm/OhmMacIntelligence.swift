@@ -37,14 +37,6 @@ extension OhmIntelligenceHost {
                     source: source, outcome: outcome, summary: summary, taskIDs: taskIDs)
                 ask.enqueueWake(notification, prompt: prompt, in: threadID, mode: mode, generation: generation)
             }
-            localBackend?.registerBackgroundJobHandler = {
-                [weak ask = intelligence.ask] threadID, id, title, startedAt, awaited in
-                guard let ask, ask.visibleThread(threadID) != nil else { return }
-                ask.registerBackgroundTask(
-                    AskPendingBackgroundTask(id: id, source: .backgroundTask, title: title, startedAt: startedAt),
-                    in: threadID,
-                    awaited: awaited)
-            }
             localBackend?.onBackgroundWorkChanged = { [weak ask = intelligence.ask] in
                 ask?.notifyBackgroundWorkChanged()
             }
@@ -95,6 +87,39 @@ extension OhmIntelligenceHost {
                             }
                         }
                     }))
+            @MainActor func followWatches(
+                _ id: String, _ tasks: @escaping @MainActor (_ threadID: UUID) -> [AskPendingBackgroundTask]
+            ) {
+                intelligence.ask.registerPendingWorkProvider(
+                    AskSessionStore.PendingWorkProvider(
+                        id: id,
+                        tasks: tasks,
+                        cancelTask: { [weak localBackend] threadID, taskID in
+                            localBackend?.cancelTrackedBackgroundTask(id: taskID, in: threadID) == true
+                        },
+                        cancelAll: { [weak localBackend] in localBackend?.cancelAllTrackedBackgroundTasks(in: $0) }))
+            }
+            followWatches("process-watches") { [weak localBackend] threadID in
+                // A job its agent doesn't await still wakes the chat, which meanwhile isn't held up by it.
+                (localBackend?.liveProcessWatcher?.pendingJobs(forThread: threadID) ?? [])
+                    .filter(\.holdsCompletion)
+                    .map {
+                        AskPendingBackgroundTask(
+                            id: $0.id.uuidString, source: .backgroundTask, title: $0.label, startedAt: $0.startedAt)
+                    }
+            }
+            followWatches("pr-watches") { [weak localBackend] threadID in
+                (localBackend?.livePullRequestWatcher?.watches(forThread: threadID) ?? []).map {
+                    let repository = $0.repository.split(separator: "/").last.map(String.init) ?? $0.repository
+                    return AskPendingBackgroundTask(
+                        id: $0.id.uuidString, source: .monitor, title: "\(repository) #\($0.prNumber)",
+                        startedAt: $0.startedAt)
+                }
+            }
+            // Stopping a chat's turn ends what it watches, though not what it scheduled.
+            intelligence.ask.orchestration.onCancelAllBackgroundTasks = { [weak localBackend] in
+                localBackend?.cancelAllTrackedBackgroundTasks(in: $0)
+            }
             localBackend?.scheduledTaskDeliverer = { [weak ask = intelligence.ask] task in
                 guard let ask else { return false }
                 return await ask.deliverScheduledTask(task)
