@@ -112,7 +112,7 @@ public sealed partial class OhmApp : IQueryAnswers, IDisposable {
             Announce, clock, configuration.FilterResourcesUrl);
         settings = new(this, configuration.StorageDirectory, clock);
         engines.Prefer(device.DefaultEngine);
-        pages = new(device, engines, clock, ids, dataDeletions);
+        pages = new(device, engines, clock, ids, dataDeletions, ScheduleIdleExpiry);
         prompts = new(device, pages);
         extensions = new(device, engines, prompts, pages, ids, clock);
         engineDownloads = new(downloads, device, pages, ids);
@@ -303,7 +303,12 @@ public sealed partial class OhmApp : IQueryAnswers, IDisposable {
     /// once this returns. The stored session accepts no edits afterwards, and
     /// no engine binding hears from the core again.
     public void Dispose() {
-        lock (gate) engines.Clear();
+        lock (gate) {
+            idleExpiry = null;
+            idleTimer?.Dispose();
+            idleTimer = null;
+            engines.Clear();
+        }
         settings.Stop();
         storedSync?.Stop();
         storedSession?.Close();

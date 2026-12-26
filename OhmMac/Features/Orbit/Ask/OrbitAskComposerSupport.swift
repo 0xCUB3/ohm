@@ -81,7 +81,10 @@ struct OrbitAskComposerTextView: NSViewRepresentable {
         textView.minSize = NSSize(width: 0, height: minHeight)
         textView.ghost = ghost
         let targetFont = NSFont.systemFont(ofSize: fontSize)
-        if textView.font != targetFont { textView.font = targetFont }
+        if textView.font != targetFont {
+            textView.font = targetFont
+            textView.refreshLayout()
+        }
         if !textView.hasMarkedText(), textView.string != text {
             context.coordinator.isApplyingProgrammatic = true
             textView.string = text
@@ -103,22 +106,14 @@ struct OrbitAskComposerTextView: NSViewRepresentable {
         }
     }
     func sizeThatFits(_ proposal: ProposedViewSize, nsView: NSScrollView, context: Context) -> CGSize? {
-        guard let textView = nsView.documentView as? OrbitAskComposerNSTextView,
-            let container = textView.textContainer, let layoutManager = textView.layoutManager
-        else { return nil }
+        guard let textView = nsView.documentView as? OrbitAskComposerNSTextView else { return nil }
         let width = proposal.width ?? nsView.bounds.width
-        guard width > 0 else { return CGSize(width: 1, height: minHeight) }
-        if abs(container.containerSize.width - width) > 0.5 {
-            container.containerSize = NSSize(width: width, height: .greatestFiniteMagnitude)
-        }
-        layoutManager.ensureLayout(for: container)
-        let inset = textView.textContainerInset.height * 2
-        let lineHeight = layoutManager.defaultLineHeight(for: textView.font ?? .systemFont(ofSize: fontSize))
-        let rawHeight = max(lineHeight + inset, layoutManager.usedRect(for: container).height + inset)
+        guard width > 0, width.isFinite else { return CGSize(width: 1, height: minHeight) }
+        guard let rawHeight = textView.measuredHeight(at: width) else { return nil }
         let needsScroll = rawHeight > maxHeight + 1
         if nsView.hasVerticalScroller != needsScroll {
             nsView.hasVerticalScroller = needsScroll
-            if needsScroll { textView.scrollRangeToVisible(textView.selectedRange()) }
+            if needsScroll { textView.revealCaretIfNeeded() }
         }
         return CGSize(width: width, height: min(maxHeight, max(minHeight, ceil(rawHeight))))
     }
@@ -155,8 +150,12 @@ struct OrbitAskComposerTextView: NSViewRepresentable {
 
 @MainActor
 final class OrbitAskComposerNSTextView: NSTextView {
+    // MARK: - Static Variables
+
     private static let returnKeyCodes: Set<UInt16> = [36, 76]
     private static let escapeKeyCode: UInt16 = 53
+    // MARK: - Variables
+
     weak var coordinator: OrbitAskComposerTextView.Coordinator?
     var ghost: OrbitAskComposerTextView.Ghost? {
         didSet {
@@ -169,11 +168,53 @@ final class OrbitAskComposerNSTextView: NSTextView {
     private var pendingFocus = false
     private var focusGeneration: UInt64 = 0
 
+    /// Measurements belong to the current text and font revision only.
+    private var heights: [CGFloat: CGFloat] = [:]
+
+    // MARK: - Actions - Layout
+
+    func measuredHeight(at width: CGFloat) -> CGFloat? {
+        if let height = heights[width] { return height }
+        guard let textContainer, let layoutManager, let font else { return nil }
+        if textContainer.containerSize.width != width {
+            textContainer.containerSize = NSSize(width: width, height: .greatestFiniteMagnitude)
+        }
+        layoutManager.ensureLayout(for: textContainer)
+        let height =
+            max(layoutManager.defaultLineHeight(for: font), layoutManager.usedRect(for: textContainer).height)
+            + textContainerInset.height * 2
+        if heights.count >= 4 { heights.removeAll(keepingCapacity: true) }
+        heights[width] = height
+        return height
+    }
+
     func refreshLayout() {
+        heights.removeAll(keepingCapacity: true)
         needsDisplay = true
         invalidateIntrinsicContentSize()
-        scrollRangeToVisible(selectedRange())
+        if enclosingScrollView?.hasVerticalScroller == true { revealCaretIfNeeded() }
     }
+
+    func revealCaretIfNeeded() {
+        let caret = selectedRange()
+        guard isVisible, !hasMarkedText(), caret.length == 0, caret.location != NSNotFound,
+            !visibleRect.isEmpty, let layoutManager, let textStorage, caret.location <= textStorage.length
+        else { return }
+        let line: NSRect
+        if caret.location == textStorage.length, layoutManager.extraLineFragmentTextContainer != nil {
+            line = layoutManager.extraLineFragmentRect
+        } else {
+            guard textStorage.length > 0 else { return }
+            let index = min(caret.location, textStorage.length - 1)
+            let glyph = layoutManager.glyphIndexForCharacter(at: index)
+            line = layoutManager.lineFragmentRect(forGlyphAt: glyph, effectiveRange: nil)
+        }
+        let top = line.minY + textContainerOrigin.y
+        if top < visibleRect.minY || top + line.height > visibleRect.maxY { scrollRangeToVisible(caret) }
+    }
+
+    // MARK: - Actions - Focus and input
+
     func requestFocus() {
         guard isVisible else { return cancelPendingFocus() }
         pendingFocus = true

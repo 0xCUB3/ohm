@@ -38,7 +38,8 @@ internal sealed record PageTurn(ChangeFeed Changes, Action<Engine, EngineCommand
 /// changes the pages through the state and rules kept here. A page's report
 /// is stamped with the core's `clock`, and a visit it records takes its
 /// identity from `ids`.
-internal sealed partial class Pages(Device device, Engines engines, IClock clock, IIdSource ids, DataDeletions deletions) {
+internal sealed partial class Pages(Device device, Engines engines, IClock clock, IIdSource ids, DataDeletions deletions,
+    Action<DateTimeOffset?> scheduleIdleExpiry) {
     #region Types
 
     private sealed record TabMembership(IReadOnlyList<TabState> Tabs, IReadOnlyList<TabState>? OwnerTabs,
@@ -141,7 +142,16 @@ internal sealed partial class Pages(Device device, Engines engines, IClock clock
     /// for a recorded document goes to the page's tab; either waits while a
     /// transaction holds the workspace's session. A page whose renderer
     /// stopped comes back by the core's crash recovery.
-    public void Report(PageEvent report, Engine engine, PageTurn turn) => report.Apply(this, engine, turn);
+    public void Report(PageEvent report, Engine engine, PageTurn turn) {
+        var page = Hosted(report.PageId);
+        bool ranMedia = page?.RunsMedia == true;
+        report.Apply(this, engine, turn);
+        // An overdue blank page may just have received its first document.
+        if (page?.HiddenSince is { } hidden && !page.RunsMedia && ReferenceEquals(page.Engine, engine)
+            && engine.Supports(EngineCapability.PageResidency) && device.Platform.Tabs.IdleUnloadAfter is { } idle
+            && (ranMedia || clock.Now - hidden >= idle && CanUnload(page)))
+            KeepWithinLiveBudget(turn);
+    }
 
     #endregion
 
@@ -492,11 +502,14 @@ internal sealed partial class Pages(Device device, Engines engines, IClock clock
     /// for its first document would lose the page that opened it. The caller
     /// stamps the pages first.
     internal Page[] ReleasableCandidates() =>
-        [.. open.Values
-            .Where(page => page.TabId is not null && page.Phase == PagePhase.Live && page.HiddenSince is not null
-                && page.Live.Url is not null && page.Engine.Supports(EngineCapability.PageResidency) && !page.RunsMedia
-                && Tab(page) is { KeepsPageLoaded: false, AgentId: null })
-            .OrderBy(page => page.HiddenSince).ThenBy(page => page.Id)];
+        [.. open.Values.Where(CanUnload).OrderBy(page => page.HiddenSince).ThenBy(page => page.Id)];
+
+    private bool CanUnload(Page page) => MayUnload(page) && page.Live.Url is not null;
+
+    private bool MayUnload(Page page) =>
+        page.TabId is not null && page.Phase == PagePhase.Live && page.HiddenSince is not null
+        && !page.RunsMedia && page.Engine.Supports(EngineCapability.PageResidency)
+        && Tab(page) is { KeepsPageLoaded: false, AgentId: null };
 
     /// Unloads a tab's page, which closes keeping its state for its tab.
     internal void Unload(Page page, PageTurn turn) {
@@ -516,11 +529,28 @@ internal sealed partial class Pages(Device device, Engines engines, IClock clock
         var now = clock.Now;
         Stamp(now, turn.Issue);
         int excess = open.Values.Count(page => page.TabId is not null && page.Phase.HoldsEnginePage) - budget;
-        var candidates = ReleasableCandidates();
-        for (int index = 0; index < candidates.Length; index++) {
-            var page = candidates[index];
-            if (index < excess || now - page.HiddenSince >= rules.IdleUnloadAfter) Unload(page, turn);
+        if (excess > 0) {
+            foreach (var page in ReleasableCandidates().Take(excess)) Unload(page, turn);
         }
+        ExpireIdlePages(now, turn);
+    }
+
+    /// Use the visibility stamp already taken this turn. Recheck every
+    /// protection at expiry, including media that began while off screen.
+    private void ExpireIdlePages(DateTimeOffset now, PageTurn turn) {
+        if (device.Platform.Tabs.IdleUnloadAfter is not { } idle) return;
+        DateTimeOffset? next = null;
+        foreach (var page in open.Values) {
+            if (page.HiddenSince is not { } hidden) continue;
+            var deadline = hidden + idle;
+            if (deadline <= now) {
+                if (CanUnload(page)) Unload(page, turn);
+            } else if ((next is null || deadline < next) && MayUnload(page)) {
+                // A blank page may receive its first document before this deadline.
+                next = deadline;
+            }
+        }
+        scheduleIdleExpiry(next);
     }
 
     /// Asks the page's engine to end the page's Picture in Picture, returning
@@ -573,6 +603,7 @@ internal sealed partial class Pages(Device device, Engines engines, IClock clock
     public void FinishTurn(DateTimeOffset now, PageTurn turn) {
         foreach (var key in memberships.Keys) Membership(key.WorkspaceId, key.SpaceId, refreshing: true);
         Stamp(now, turn.Issue, turn.Changes);
+        ExpireIdlePages(now, turn);
         if (paletteLoads.Count > 0) PrunePaletteLoads();
         if (!retainedTabsChanged) return;
         retainedSpaces.Clear();

@@ -201,6 +201,82 @@ public sealed partial class BrowserContractsTests {
     public void AComputerWithMoreMemoryKeepsMorePagesLoaded(long gigabytes, int pages) =>
         Assert.Equal(pages, TabRules.LivePagesFor(gigabytes << 30));
 
+    [Theory]
+    [InlineData(false, 30)]
+    [InlineData(true, 10)]
+    public void IdlePagesExpireInOrderWithoutOpeningAnotherPage(bool mobile, int minutes) {
+        var (app, engine, binding, clock, workspace, window, space, _) = ResidentHost(mobile ? DevicePlatform.Mobile : DevicePlatform.Desktop);
+        using var disposal = app;
+        var (_, first) = ShowNewTab(app, engine, clock, workspace, window, space, "https://first.example/");
+        var (_, second) = ShowNewTab(app, engine, clock, workspace, window, space, "https://second.example/");
+        ShowNewTab(app, engine, clock, workspace, window, space, "https://shown.example/");
+        clock.Now += TimeSpan.FromMinutes(minutes - 1) - TimeSpan.FromTicks(1);
+        Assert.Empty(Unloaded(app.Drain()));
+        clock.Now += TimeSpan.FromTicks(1);
+        Assert.Equal([first], Unloaded(app.Drain()));
+        Assert.Equal(new ClosePage(first, KeepsState: true), binding.Commands[^1]);
+        clock.Now += TimeSpan.FromMinutes(1);
+        Assert.Equal([second], Unloaded(app.Drain()));
+        Assert.Empty(Unloaded(app.Drain()));
+    }
+
+    [Fact]
+    public async Task EndingPlaybackRearmsTheHostWakeForTheRemainingIdleTime() {
+        var (app, engine, binding, clock, workspace, window, space, _) = ResidentHost();
+        using var disposal = app;
+        var snapshot = Showing("https://playing.example/");
+        var (_, playing) = ShowNewTab(app, engine, clock, workspace, window, space, snapshot.Url!);
+        app.Report(engine, new PageStateChanged(playing, snapshot with { Media = PageMediaActivity.Playing }));
+        ShowNewTab(app, engine, clock, workspace, window, space, "https://shown.example/");
+        var remaining = TimeSpan.FromMilliseconds(50);
+        clock.Now += TimeSpan.FromMinutes(30) - remaining;
+        app.Report(engine, new PageStateChanged(playing, snapshot));
+        app.Drain();
+        var woke = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        app.SetWake(() => woke.TrySetResult());
+        clock.Now += remaining;
+        await woke.Task.WaitAsync(TimeSpan.FromSeconds(5));
+        Assert.Empty(UnloadedPages(binding));
+        Assert.Equal([playing], Unloaded(app.Drain()));
+    }
+
+    [Fact]
+    public void IdleExpiryProtectsTheVisibleSplitKeptTabsAgentsAndMediaUntilPlaybackEnds() {
+        var (app, engine, binding, clock, workspace, window, space, keptTab) = ResidentHost();
+        using var disposal = app;
+        app.Send(new TogglePin(workspace, space, keptTab));
+        var kept = Guid.NewGuid();
+        app.Send(new OpenPage(kept, workspace, space, keptTab, window));
+        app.Report(engine, new PageCreated(kept));
+        app.Report(engine, new PageStateChanged(kept, Showing("https://example.com/article#one")));
+        var (tab, agent) = (Guid.NewGuid(), Guid.NewGuid());
+        app.Send(new OpenAgentTab(workspace, space, tab, Guid.NewGuid(), "https://agent.example/"));
+        app.Send(new OpenPage(agent, workspace, space, tab, window));
+        app.Report(engine, new PageCreated(agent));
+        app.Report(engine, new PageStateChanged(agent, Showing("https://agent.example/")));
+
+        Guid Playing(string address, PageMediaActivity media) {
+            var (_, page) = ShowNewTab(app, engine, clock, workspace, window, space, address);
+            app.Report(engine, new PageStateChanged(page, Showing(address) with { Media = media }));
+            return page;
+        }
+
+        var playing = Playing("https://playing.example/", PageMediaActivity.Playing);
+        Playing("https://floating.example/", PageMediaActivity.PictureInPicture);
+        Playing("https://sharing.example/", PageMediaActivity.Capturing);
+        var (_, idle) = ShowNewTab(app, engine, clock, workspace, window, space, "https://idle.example/");
+        var (left, _) = ShowNewTab(app, engine, clock, workspace, window, space, "https://left.example/");
+        var (right, _) = ShowNewTab(app, engine, clock, workspace, window, space, "https://right.example/");
+        app.Send(new JoinSplit(workspace, window, space, right, left, null));
+        clock.Now += TimeSpan.FromMinutes(30);
+        Assert.Equal([idle], Unloaded(app.Drain()));
+        Assert.Equal([idle], UnloadedPages(binding));
+
+        app.Report(engine, new PageStateChanged(playing, Showing("https://playing.example/")));
+        Assert.Equal([playing], Unloaded(app.Drain()));
+        Assert.Equal(new ClosePage(playing, KeepsState: true), binding.Commands[^1]);
+    }
+
     [Fact]
     public void APageOffScreenPastTheIdleLimitUnloadsWhenAnotherBecomesLive() {
         var (app, engine, binding, clock, workspace, window, space, _) = ResidentHost();

@@ -17,36 +17,45 @@ final class OrbitFaviconCache {
     // MARK: - Types
 
     private final class CacheKey: NSObject {
-        let identity: BrowserFaviconPayloadIdentity
+        enum Source: Hashable {
+            case icon(BrowserFaviconPayloadIdentity)
+            case raw(Data)
+        }
+
+        let source: Source
         let pixelSize: Int
 
-        init(identity: BrowserFaviconPayloadIdentity, pixelSize: Int) {
-            self.identity = identity
+        init(_ source: Source, pixelSize: Int) {
+            self.source = source
             self.pixelSize = pixelSize
         }
 
-        override var hash: Int {
-            var hasher = Hasher()
-            hasher.combine(identity)
-            hasher.combine(pixelSize)
-            return hasher.finalize()
-        }
+        override var hash: Int { source.hashValue ^ pixelSize }
 
         override func isEqual(_ object: Any?) -> Bool {
             guard let other = object as? CacheKey else { return false }
-            return pixelSize == other.pixelSize && identity == other.identity
+            return pixelSize == other.pixelSize && source == other.source
         }
+    }
+
+    /// Each row observes only its current key. A reused row never receives
+    /// the result of a previous request directly.
+    @Observable
+    @MainActor
+    fileprivate final class Thumbnail {
+        var image: OrbitPlatformImage?
+        @ObservationIgnored var isDark = false
+        @ObservationIgnored var redraws: [@MainActor () -> Void] = []
     }
 
     // MARK: - Static Variables
 
     static let shared = OrbitFaviconCache()
-    private static let rgbColorSpace = CGColorSpaceCreateDeviceRGB()
+    private nonisolated static let rgbColorSpace = CGColorSpaceCreateDeviceRGB()
     private static let decodedCostLimit = 8 << 20
     private static let rawCostLimit = 4 << 20
     private static let rawThumbnailPixelSize = 128
     private static let darkMarkLimit = 256
-    private static let darkMarkThumbnailSize = 32
     #if os(macOS)
         private static let defaultScale: CGFloat = 2
     #else
@@ -57,8 +66,9 @@ final class OrbitFaviconCache {
 
     // MARK: - Variables
 
-    private let cache = NSCache<CacheKey, OrbitPlatformImage>()
-    private let rawCache = NSCache<NSData, OrbitPlatformImage>()
+    private let cache = NSCache<CacheKey, Thumbnail>()
+    private let rawCache = NSCache<CacheKey, Thumbnail>()
+    private var pending: [CacheKey: Thumbnail] = [:]
     /// Whether each icon is a dark mark on nothing, which a dark tab swallows, with an LRU access tick.
     private var darkMarks: [BrowserFaviconPayloadIdentity: (isDark: Bool, tick: UInt64)] = [:]
     private var darkMarkTick: UInt64 = 0
@@ -88,6 +98,7 @@ final class OrbitFaviconCache {
 
     /// Drops decoded favicons and lightness cache under warning or critical memory pressure.
     func relieveMemoryPressure() {
+        pending.removeAll()
         cache.removeAllObjects()
         rawCache.removeAllObjects()
         darkMarks.removeAll()
@@ -101,22 +112,58 @@ final class OrbitFaviconCache {
     }
 
     func image(
-        for icon: FaviconAssets.Image, targetPoints: CGFloat = 18, scale: CGFloat? = nil
+        for icon: FaviconAssets.Image, targetPoints: CGFloat = 18, scale: CGFloat? = nil,
+        onReady: (@MainActor () -> Void)? = nil
     ) -> OrbitPlatformImage? {
         let pixelSize = max(1, Int(ceil(targetPoints * max(1, scale ?? Self.defaultScale))))
-        let key = CacheKey(identity: icon.identity, pixelSize: pixelSize)
-        if let cached = cache.object(forKey: key) {
-            return cached
+        let key = CacheKey(.icon(icon.identity), pixelSize: pixelSize)
+        return image(for: key, data: icon.data, in: cache, onReady: onReady)
+    }
+
+    func image(for data: Data) -> OrbitPlatformImage? {
+        let key = CacheKey(.raw(data), pixelSize: Self.rawThumbnailPixelSize)
+        return image(for: key, data: data, in: rawCache)
+    }
+
+    private func image(
+        for key: CacheKey, data: Data, in store: NSCache<CacheKey, Thumbnail>,
+        onReady: (@MainActor () -> Void)? = nil
+    ) -> OrbitPlatformImage? {
+        if let hit = store.object(forKey: key) {
+            if case .icon(let identity) = key.source, darkMarks[identity] == nil {
+                setDarkMark(hit.isDark, for: identity)
+            }
+            return hit.image
         }
-        guard let (decoded, cgImage) = decodeImage(data: icon.data, targetPixelSize: pixelSize) else {
-            return nil
+        if let request = pending[key] {
+            if let onReady { request.redraws.append(onReady) }
+            return request.image
         }
-        if darkMarks[icon.identity] == nil, let cgImage {
-            setDarkMark(Self.isDarkMark(cgImage), for: icon.identity)
+        let request = Thumbnail()
+        if let onReady { request.redraws.append(onReady) }
+        pending[key] = request
+        Task {
+            guard pending[key] === request else { return }
+            let result = await Self.decode(data, pixelSize: key.pixelSize)
+            guard pending[key] === request else { return }
+            pending[key] = nil
+            var cost = 0
+            if case .raw = key.source { cost += data.count }
+            if let (image, dark) = result {
+                request.isDark = dark
+                if case .icon(let identity) = key.source { setDarkMark(dark, for: identity) }
+                cost += image.bytesPerRow * image.height
+                #if os(macOS)
+                    request.image = NSImage(cgImage: image, size: NSSize(width: image.width, height: image.height))
+                #else
+                    request.image = UIImage(cgImage: image)
+                #endif
+            }
+            store.setObject(request, forKey: key, cost: cost)
+            if request.image != nil { for redraw in request.redraws { redraw() } }
+            request.redraws.removeAll()
         }
-        let cost = cgImage.map { $0.bytesPerRow * $0.height } ?? Self.imageCost(decoded)
-        cache.setObject(decoded, forKey: key, cost: cost)
-        return decoded
+        return request.image
     }
 
     /// Whether `icon` is a dark mark on nothing, which needs something light
@@ -129,9 +176,7 @@ final class OrbitFaviconCache {
             }
             return known.isDark
         }
-        let isDark = Self.isDarkMark(icon.data)
-        setDarkMark(isDark, for: icon.identity)
-        return isDark
+        return false
     }
 
     private func setDarkMark(_ isDark: Bool, for identity: BrowserFaviconPayloadIdentity) {
@@ -144,21 +189,7 @@ final class OrbitFaviconCache {
         darkMarks[identity] = (isDark: isDark, tick: darkMarkTick)
     }
 
-    private static func isDarkMark(_ data: Data) -> Bool {
-        guard let source = CGImageSourceCreateWithData(data as CFData, nil) else { return false }
-        let bestIndex = bestFrameIndex(in: source, targetPixelSize: darkMarkThumbnailSize)
-        let options: [CFString: Any] = [
-            kCGImageSourceCreateThumbnailFromImageAlways: true,
-            kCGImageSourceCreateThumbnailWithTransform: true,
-            kCGImageSourceThumbnailMaxPixelSize: darkMarkThumbnailSize,
-        ]
-        guard let image = CGImageSourceCreateThumbnailAtIndex(source, bestIndex, options as CFDictionary) else {
-            return false
-        }
-        return isDarkMark(image)
-    }
-
-    private static func isDarkMark(_ image: CGImage) -> Bool {
+    private nonisolated static func isDarkMark(_ image: CGImage) -> Bool {
         let side = 16
         guard
             let context = CGContext(
@@ -178,34 +209,12 @@ final class OrbitFaviconCache {
         return alpha > 0 && alpha < 0.8 * 255 * Double(side * side) && light / alpha < 0.25
     }
 
-    func image(for data: Data) -> OrbitPlatformImage? {
-        let key = data as NSData
-        if let cached = rawCache.object(forKey: key) {
-            return cached
-        }
-        guard let (decoded, cgImage) = decodeImage(data: data, targetPixelSize: Self.rawThumbnailPixelSize) else {
-            return nil
-        }
-        let cost = cgImage.map { $0.bytesPerRow * $0.height } ?? Self.imageCost(decoded)
-        rawCache.setObject(decoded, forKey: key, cost: cost)
-        return decoded
+    @concurrent private nonisolated static func decode(_ data: Data, pixelSize: Int) async -> (CGImage, Bool)? {
+        guard let image = decodeImage(data: data, targetPixelSize: pixelSize) else { return nil }
+        return (image, isDarkMark(image))
     }
 
-    private static func imageCost(_ image: OrbitPlatformImage) -> Int {
-        #if os(macOS)
-            guard let cgImage = image.cgImage(forProposedRect: nil, context: nil, hints: nil) else {
-                return Int(image.size.width * image.size.height * 4)
-            }
-            return cgImage.bytesPerRow * cgImage.height
-        #else
-            guard let cgImage = image.cgImage else {
-                return Int(image.size.width * image.scale * image.size.height * image.scale * 4)
-            }
-            return cgImage.bytesPerRow * cgImage.height
-        #endif
-    }
-
-    private func decodeImage(data: Data, targetPixelSize: Int) -> (OrbitPlatformImage, CGImage?)? {
+    private nonisolated static func decodeImage(data: Data, targetPixelSize: Int) -> CGImage? {
         if let source = CGImageSourceCreateWithData(data as CFData, nil) {
             let bestIndex = Self.bestFrameIndex(in: source, targetPixelSize: targetPixelSize)
             let options: [CFString: Any] = [
@@ -214,25 +223,18 @@ final class OrbitFaviconCache {
                 kCGImageSourceShouldCacheImmediately: true,
                 kCGImageSourceThumbnailMaxPixelSize: targetPixelSize,
             ]
-            if let cgImage = CGImageSourceCreateThumbnailAtIndex(source, bestIndex, options as CFDictionary) {
-                #if os(macOS)
-                    let image = NSImage(cgImage: cgImage, size: NSSize(width: cgImage.width, height: cgImage.height))
-                    return (image, cgImage)
-                #else
-                    return (UIImage(cgImage: cgImage), cgImage)
-                #endif
+            if let image = CGImageSourceCreateThumbnailAtIndex(source, bestIndex, options as CFDictionary) {
+                return image
             }
         }
-        guard let image = OrbitPlatformImage(data: data) else { return nil }
         #if os(macOS)
-            let cgImage = image.cgImage(forProposedRect: nil, context: nil, hints: nil)
+            return NSImage(data: data)?.cgImage(forProposedRect: nil, context: nil, hints: nil)
         #else
-            let cgImage = image.cgImage
+            return UIImage(data: data)?.preparingForDisplay()?.cgImage
         #endif
-        return (image, cgImage)
     }
 
-    private static func bestFrameIndex(in source: CGImageSource, targetPixelSize: Int) -> Int {
+    private nonisolated static func bestFrameIndex(in source: CGImageSource, targetPixelSize: Int) -> Int {
         let count = CGImageSourceGetCount(source)
         guard count > 1 else { return 0 }
 
@@ -330,7 +332,9 @@ struct OrbitTabFaviconView: View {
                 OrbitSiteLetterTile(name: String(name), size: size)
                     .task(id: tab.address) {
                         // A page that opens brings its own icon.
-                        guard let page = tab.address, (try? await Task.sleep(for: .seconds(1))) != nil else { return }
+                        guard favicons.icon(of: tab.id) == nil, let page = tab.address,
+                            (try? await Task.sleep(for: .seconds(1))) != nil
+                        else { return }
                         await favicons.fetchIcon(of: tab.id, at: page)
                     }
             } else {

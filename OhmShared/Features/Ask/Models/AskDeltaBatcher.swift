@@ -71,19 +71,16 @@ internal final class AskDeltaBatcher {
 
     private func schedule() {
         let effectiveInterval = text.isEmpty ? interval : min(interval, Self.maxTextInterval)
-        let now = ContinuousClock.now
-        let elapsed = now - lastFlush
-        if (!hasFlushedText && !text.isEmpty) || elapsed >= effectiveInterval {
+        let target = lastFlush + effectiveInterval
+        if (!hasFlushedText && !text.isEmpty) || ContinuousClock.now >= target {
             flushNow()
             return
         }
-        let target = lastFlush + effectiveInterval
         if let flushAt, flushAt <= target { return }
         flushTask?.cancel()
         flushAt = target
-        let delay = effectiveInterval - elapsed
         flushTask = Task { @MainActor [weak self] in
-            try? await Task.sleep(for: delay)
+            try? await Task.sleep(until: target, clock: .continuous)
             guard !Task.isCancelled else { return }
             self?.flushNow()
         }

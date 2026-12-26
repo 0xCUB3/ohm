@@ -92,7 +92,7 @@ struct OrbitAskProse {
 
     /// All that says how a block is set. It names the turn, since a key that held one would keep every state of a reply
     /// that streamed.
-    private struct Look: Hashable {
+    fileprivate struct Look: Hashable {
         let metrics: OrbitAskTextMetrics
         let colorScheme: ColorScheme
         let isMuted: Bool
@@ -101,6 +101,14 @@ struct OrbitAskProse {
         let page: BrowserAskReadPage?
         let spaceID: UUID?
         let iconRevision: Int
+    }
+
+    /// One view's finished prose. The key holds no streaming turn or reply.
+    final class Prefix {
+        fileprivate var look: Look?
+        fileprivate var filesApart = false
+        fileprivate var blocks: [BrowserAskMathParser.Block] = []
+        fileprivate var sections: [Section] = []
     }
 
     private enum Item: Hashable {
@@ -171,9 +179,27 @@ struct OrbitAskProse {
         }
     }
 
-    func sections(of blocks: [BrowserAskMathParser.Block], filesApart: Bool = false) -> [Section] {
+    func sections(
+        of blocks: [BrowserAskMathParser.Block], filesApart: Bool = false,
+        preceding: [BrowserAskMathParser.Block] = [], cache: Prefix? = nil
+    ) -> [Section] {
         var sections: [Section] = []
         var pending: [NSAttributedString] = []
+        if let cache, !preceding.isEmpty {
+            let key = look(isFirst: true)
+            if cache.look != key || cache.filesApart != filesApart || cache.blocks != preceding {
+                cache.look = key
+                cache.filesApart = filesApart
+                cache.blocks = preceding
+                cache.sections = self.sections(of: preceding, filesApart: filesApart)
+            }
+            sections = cache.sections
+            // Continue the same native text, including its inter-paragraph newline.
+            if case .text(let parts) = sections.last {
+                pending = parts
+                sections.removeLast()
+            }
+        }
         func flush() {
             if !pending.isEmpty {
                 sections.append(.text(pending))
@@ -390,7 +416,7 @@ struct OrbitAskProse {
 
 extension BrowserAskMathParser.Block {
     /// Whether it is set with the text around it.
-    fileprivate var isText: Bool {
+    var isText: Bool {
         switch self {
         case .paragraph, .heading, .list: true
         case .code, .displayMath, .table, .divider, .pictures, .details: false

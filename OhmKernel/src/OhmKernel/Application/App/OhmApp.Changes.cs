@@ -12,6 +12,8 @@ public sealed partial class OhmApp {
     private Action? wake;
     private int wakesInFlight;
     private bool turnRequested;
+    private DateTimeOffset? idleExpiry;
+    private Timer? idleTimer;
     /// A change arrived in an empty batch while a call held the lock, so the
     /// host is owed a wake once that call lets go, unless it drains first.
     private bool wakeOwed;
@@ -42,9 +44,44 @@ public sealed partial class OhmApp {
     public IReadOnlyList<Change> Drain() {
         IReadOnlyList<Change> drained;
         var arrived = settings.Apply();
-        lock (gate) drained = [.. arrived, .. TakePending()];
+        lock (gate) {
+            if (idleExpiry <= clock.Now) {
+                var changes = new ChangeFeed();
+                pages.KeepWithinLiveBudget(new PageTurn(changes, Issue, closePreparations));
+                AfterPageReport(changes);
+                foreach (var change in changes.Published) Announce(change);
+            }
+            drained = [.. arrived, .. TakePending()];
+        }
         Deliver();
         return drained;
+    }
+
+    /// One alarm per core. Only the host's drain may deliver engine commands.
+    /// A stale or early callback rechecks the current deadline under the gate.
+    private void ScheduleIdleExpiry(DateTimeOffset? next) {
+        if (next == idleExpiry) return;
+        idleExpiry = next;
+        if (next is null) {
+            idleTimer?.Change(Timeout.Infinite, Timeout.Infinite);
+            return;
+        }
+        idleTimer ??= new Timer(_ => WakeForIdleExpiry());
+        ArmIdleTimer(next.Value);
+    }
+
+    private void ArmIdleTimer(DateTimeOffset deadline) =>
+        idleTimer!.Change(Math.Max(1, (long)Math.Ceiling((deadline - clock.Now).TotalMilliseconds)), Timeout.Infinite);
+
+    private void WakeForIdleExpiry() {
+        lock (gate) {
+            if (idleExpiry is not { } deadline) return;
+            if (deadline > clock.Now) {
+                ArmIdleTimer(deadline);
+                return;
+            }
+        }
+        Wake();
     }
 
     /// The changes the core started itself since the last drain, oldest first,
@@ -70,6 +107,9 @@ public sealed partial class OhmApp {
         while (Volatile.Read(ref wakesInFlight) > 0) spinner.SpinOnce();
         bool waiting;
         lock (pendingGate) waiting = pending.Count > 0;
+        if (!waiting && value is not null) {
+            lock (gate) waiting = idleExpiry <= clock.Now;
+        }
         if (value is not null && waiting) Wake();
     }
 

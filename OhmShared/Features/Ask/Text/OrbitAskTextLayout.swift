@@ -51,8 +51,12 @@ enum OrbitAskSiteMark {
     }
 
     @MainActor
-    static func draw(_ icon: FaviconAssets.Image?, in box: CGRect, isDark: Bool) {
-        guard let icon, let image = OrbitFaviconCache.shared.image(for: icon, targetPoints: box.width) else { return }
+    static func draw(
+        _ icon: FaviconAssets.Image?, in box: CGRect, isDark: Bool, onReady: @escaping @MainActor () -> Void
+    ) {
+        guard let icon,
+            let image = OrbitFaviconCache.shared.image(for: icon, targetPoints: box.width, onReady: onReady)
+        else { return }
         #if os(macOS)
             let context = NSGraphicsContext.current?.cgContext
         #else
@@ -113,9 +117,19 @@ final class OrbitAskTextLayout: NSLayoutManager {
     var found: [NSRange] = []
     var current: NSRange?
     /// The icons of the sites it links to, by host, and nil for one that has none. One not looked up yet isn't there.
-    var icons: [String: FaviconAssets.Image?] = [:] {
-        didSet { if icons != oldValue { changed() } }
+    @MainActor var icons: [String: FaviconAssets.Image?] = [:] {
+        didSet {
+            guard icons != oldValue else { return }
+            drawIcon = { [weak self] site, box in
+                guard let self, let icon = icons[site] ?? nil else { return }
+                OrbitAskSiteMark.draw(icon, in: box, isDark: isDark) { [weak self] in
+                    self?.changed()
+                }
+            }
+            changed()
+        }
     }
+    private var drawIcon: (@MainActor (String, CGRect) -> Void)?
     var isDark = false {
         didSet { if isDark != oldValue { changed() } }
     }
@@ -261,7 +275,7 @@ final class OrbitAskTextLayout: NSLayoutManager {
         super.drawGlyphs(forGlyphRange: glyphs, at: origin)
         let characters = characterRange(forGlyphRange: glyphs, actualGlyphRange: nil)
         storage.enumerateAttribute(.orbitSite, in: characters) { site, range, _ in
-            guard let icon = (site as? String).flatMap({ self.icons[$0] }),
+            guard let site = site as? String, let drawIcon = self.drawIcon,
                 let font = storage.attribute(.font, at: range.location, effectiveRange: nil) as? OrbitPlatformFont
             else { return }
             let glyph = self.glyphIndexForCharacter(at: range.location)
@@ -271,9 +285,8 @@ final class OrbitAskTextLayout: NSLayoutManager {
             let box = CGRect(
                 x: origin.x + line.minX + place.x,
                 y: origin.y + line.minY + place.y - (font.capHeight + side) / 2, width: side, height: side)
-            let isDark = self.isDark
             // Text is only ever drawn there.
-            MainActor.assumeIsolated { OrbitAskSiteMark.draw(icon, in: box, isDark: isDark) }
+            MainActor.assumeIsolated { drawIcon(site, box) }
         }
         storage.enumerateAttribute(.attachment, in: characters) { formula, range, _ in
             guard let shapes = (formula as? BrowserAskFormulaAttachment)?.shapes else { return }

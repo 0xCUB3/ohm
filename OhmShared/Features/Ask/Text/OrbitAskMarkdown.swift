@@ -13,6 +13,48 @@ enum OrbitAskMarkdown {
         case visual(OrbitAskVisualBlock)
     }
 
+    /// Keep finished runs in their original storage while the tail streams.
+    /// Adjacent prose shares one native selection, even across a frozen cut.
+    struct Rendered {
+        private let prefix: ArraySlice<Piece>
+        private let tail: [Piece]
+        private let continuing: [BrowserAskMathParser.Block]
+        var indices: Range<Int> { 0..<(prefix.count + tail.count) }
+
+        /// Flatten when freezing a new cut or inspecting the whole reply.
+        var pieces: [Piece] {
+            var all = Array(prefix)
+            if !continuing.isEmpty, case .blocks(let after) = tail.first {
+                all.append(.blocks(continuing + after))
+                all.append(contentsOf: tail.dropFirst())
+            } else {
+                all.append(contentsOf: tail)
+            }
+            return all
+        }
+
+        init(_ finished: [Piece], _ active: [Piece]) {
+            if case .blocks(let before) = finished.last, case .blocks(let after) = active.first,
+                before.last?.isText == true, after.first?.isText == true
+            {
+                prefix = finished.dropLast()
+                continuing = before
+            } else {
+                prefix = finished[...]
+                continuing = []
+            }
+            tail = active
+        }
+
+        func precedingText(at index: Int) -> [BrowserAskMathParser.Block] {
+            index == prefix.count ? continuing : []
+        }
+
+        subscript(index: Int) -> Piece {
+            index < prefix.count ? prefix[index] : tail[index - prefix.count]
+        }
+    }
+
     private typealias Fence = (mark: UInt8, length: Int)
 
     private final class Pieces {
@@ -68,23 +110,29 @@ enum OrbitAskMarkdown {
 
     /// What `text` says, with its places in `page` as whole links.
     static func pieces(of text: String, about page: BrowserAskReadPage? = nil) -> [Piece] {
+        rendered(of: text, about: page).pieces
+    }
+
+    static func rendered(of text: String, about page: BrowserAskReadPage?) -> Rendered {
         let address = page.flatMap { URL(string: $0.address) }
         let look = address.map { "\($0.absoluteString) \(page?.mediaSeconds ?? 0)\n" } ?? "\n"
         let matched = longestFrozenMatch(for: text[...], look: look)
         let base = matched?.entry.pieces ?? []
         let active = parts(of: matched?.tail ?? text[...])
-        if active.count >= 2, let last = active.last, last.contains("\n") {
-            let stable = merge(base, readParts(active.dropLast(), look, address, page?.mediaSeconds))
+        // Once four bytes have arrived, even a three-digit list marker
+        // can no longer grow across this cut. Don't wait a whole paragraph.
+        if active.count >= 2, let last = active.last, last.utf8.count >= 4 || last.contains("\n") {
+            let stable = Rendered(base, readParts(active.dropLast(), look, address, page?.mediaSeconds)).pieces
             var openFence = matched?.entry.openFence
             let scanStart = matched?.tail.startIndex ?? text.startIndex
             if scanStart < last.startIndex { advanceFence(&openFence, over: text[scanStart..<last.startIndex].utf8) }
             storeFrozen(
                 look: look, text: String(text[..<last.startIndex]), pieces: stable,
                 openFence: openFence, replacingIndex: matched?.index)
-            return merge(stable, readParts([last], look, address, page?.mediaSeconds))
+            return Rendered(stable, readParts([last], look, address, page?.mediaSeconds))
         }
         if let index = matched?.index { promoteFrozen(at: index) }
-        return merge(base, readParts(active, look, address, page?.mediaSeconds))
+        return Rendered(base, readParts(active, look, address, page?.mediaSeconds))
     }
 
     /// `text` without a link at its end that is still being written, which would change its words as it closes.
@@ -209,35 +257,31 @@ enum OrbitAskMarkdown {
     ) -> [Piece] where S.Element == Substring {
         var pieces: [Piece] = []
         var pending: [BrowserAskMathParser.Block] = []
+        func flush() {
+            guard !pending.isEmpty else { return }
+            pieces.append(.blocks(pending))
+            pending = []
+        }
         for part in parts {
             for piece in read(part, look, address, seconds) {
-                if case .blocks(let more) = piece {
-                    pending.append(contentsOf: more)
-                } else {
-                    if !pending.isEmpty {
-                        pieces.append(.blocks(pending))
-                        pending.removeAll(keepingCapacity: true)
+                switch piece {
+                case .blocks(let blocks):
+                    for block in blocks {
+                        if block.isText {
+                            pending.append(block)
+                        } else {
+                            flush()
+                            pieces.append(.blocks([block]))
+                        }
                     }
+                case .visual:
+                    flush()
                     pieces.append(piece)
                 }
             }
         }
-        if !pending.isEmpty { pieces.append(.blocks(pending)) }
+        flush()
         return pieces
-    }
-
-    private static func merge(_ first: [Piece], _ second: [Piece]) -> [Piece] {
-        guard !first.isEmpty else { return second }
-        guard !second.isEmpty else { return first }
-        var result = first
-        if case .blocks(var a) = result[result.count - 1], case .blocks(let b) = second[0] {
-            a.append(contentsOf: b)
-            result[result.count - 1] = .blocks(a)
-            result.append(contentsOf: second.dropFirst())
-        } else {
-            result.append(contentsOf: second)
-        }
-        return result
     }
 
     private static func read(_ part: Substring, _ look: String, _ address: URL?, _ seconds: Double?) -> [Piece] {
