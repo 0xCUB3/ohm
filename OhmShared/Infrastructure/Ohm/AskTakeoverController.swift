@@ -1104,6 +1104,12 @@ final class AskTakeoverController {
         }
     #endif
 
+    func showWatchOnlyHint() {
+        guard case .screen = session, phase == .live, hasPicture, !isReconnecting, !isControlling, notice == nil
+        else { return }
+        tell(String(localized: "Only watching. Choose Take Control to use this Mac."))
+    }
+
     private func tell(_ message: String) {
         notice = message
         noticing?.cancel()

@@ -50,6 +50,7 @@ final class BrowserMacShell {
 
     /// The application, once the launch built it.
     var application: BrowserMacApplication? { running?.application }
+    var pairedMacs: [BrowserLinkedDevice] { application?.ohm.intelligence?.deviceLink.pairedMacs ?? [] }
     /// The windows, once the launch built the application.
     var windows: BrowserMacWindows? { running?.windows }
     /// What lets command line agents in, once the launch built the application.

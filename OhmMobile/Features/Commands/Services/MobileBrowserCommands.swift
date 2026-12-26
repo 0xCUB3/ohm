@@ -28,6 +28,7 @@ struct MobileBrowserCommands: Commands {
             menu(.view)
             if UIDevice.current.userInterfaceIdiom == .pad {
                 Divider()
+                viewScreenMenu
                 Button("Customize Toolbar…", systemImage: "slider.horizontal.3") {
                     context?.model.send(.present(.customizeToolbar))
                 }
@@ -37,6 +38,35 @@ struct MobileBrowserCommands: Commands {
     }
 
     // MARK: - Actions - Menus
+
+    private var screenModel: MobileBrowserRootModel? {
+        guard let context, !context.isPrivate, !context.model.selectedSpaceIsLocked,
+            context.model.presentation.sheet == nil, context.transientBrowsing.quickWindowRequest == nil
+        else { return nil }
+        return context.model
+    }
+
+    @ViewBuilder private var viewScreenMenu: some View {
+        if let model = screenModel {
+            Menu("View Screen", systemImage: "display") {
+                if model.pairedMacs.isEmpty {
+                    Label("No Linked Macs", systemImage: "desktopcomputer").labelStyle(.titleAndIcon)
+                }
+                ForEach(model.pairedMacs) { mac in
+                    Button(mac.name, systemImage: mac.symbol) {
+                        guard let current = screenModel, current === model,
+                            let linked = current.pairedMacs.first(where: { $0.id == mac.id && $0.isReachable })
+                        else { return }
+                        current.askStore?.takeover.viewScreen(
+                            of: linked.id, named: linked.name, in: current.browser.windowID)
+                    }
+                    .disabled(!mac.isReachable)
+                }
+                .labelStyle(.titleAndIcon)
+            }
+            .labelStyle(.titleAndIcon)
+        }
+    }
 
     private func menu(
         _ menu: ShortcutMenu, excluding excluded: ShortcutCommand? = nil, selects target: NumberedSelectionTarget? = nil

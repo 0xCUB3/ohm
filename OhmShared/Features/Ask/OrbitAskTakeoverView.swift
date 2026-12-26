@@ -202,7 +202,11 @@ struct OrbitAskTakeoverView: View {
                     showsRemoteCursor: controller.source?.kind == .display && !controller.isReconnecting,
                     isPillHovered: isPillHovered, mac: mac),
                 wantsKeyboard: $wantsKeyboard, zoomMode: $zoomMode,
-                onTopEdge: { isAtTopEdge = $0 }, onTap: wake, onEscape: close
+                onTopEdge: { isAtTopEdge = $0 },
+                onTap: {
+                    wake()
+                    controller.showWatchOnlyHint()
+                }, onEscape: close
             )
             .ignoresSafeArea(.container)
             .opacity(controller.isReconnecting ? 0.65 : 1)
@@ -303,7 +307,8 @@ struct OrbitAskTakeoverView: View {
             }
             control(
                 controller.isControlling ? "Only Watch" : "Take Control",
-                symbol: controller.isControlling ? "cursorarrow.motionlines" : "eye", isOn: controller.isControlling
+                symbol: controller.isControlling ? "cursorarrow.motionlines" : "eye",
+                isOn: controller.isControlling, showsTitle: horizontalSizeClass != .compact
             ) { controller.setControlling(!controller.isControlling) }
             .accessibilityValue(controller.isControlling ? Text("Controlling") : Text("Watching"))
             #if os(iOS)
@@ -377,9 +382,11 @@ struct OrbitAskTakeoverView: View {
             .labelStyle(.titleAndIcon)
         } label: {
             HStack(spacing: 4) {
+                if let source = controller.source { Image(systemName: source.kind.symbol) }
                 Text(verbatim: controller.source?.name ?? mac)
-                    .lineLimit(1).truncationMode(.tail).frame(maxWidth: 120).fixedSize(
-                        horizontal: true, vertical: false)
+                    .lineLimit(1).truncationMode(.tail)
+                    .frame(maxWidth: horizontalSizeClass == .compact ? 90 : 120)
+                    .fixedSize(horizontal: true, vertical: false)
                 Image(systemName: "chevron.down").font(.caption2.weight(.semibold)).foregroundStyle(.secondary)
             }
         }
@@ -387,7 +394,7 @@ struct OrbitAskTakeoverView: View {
         .buttonStyle(
             OrbitLivePillButtonStyle(height: Self.pillHeight - 8, isWide: true)
         )
-        .disabled(controller.phase != .live || controller.refreshing)
+        .disabled(controller.phase != .live || controller.refreshing || controller.isReconnecting)
         .accessibilityLabel("Source")
         .accessibilityValue(Text(verbatim: controller.source?.name ?? mac))
     }
@@ -416,15 +423,21 @@ struct OrbitAskTakeoverView: View {
     }
 
     private func control(
-        _ title: LocalizedStringKey, symbol: String, isOn: Bool = false, action: @escaping () -> Void
+        _ title: LocalizedStringKey, symbol: String, isOn: Bool = false, showsTitle: Bool = false,
+        action: @escaping () -> Void
     ) -> some View {
         Button {
             action()
             wake()
         } label: {
-            Label(title, systemImage: symbol).labelStyle(.iconOnly).contentTransition(.symbolEffect(.replace))
+            let label = Label(title, systemImage: symbol).contentTransition(.symbolEffect(.replace))
+            if showsTitle {
+                label.labelStyle(.titleAndIcon)
+            } else {
+                label.labelStyle(.iconOnly)
+            }
         }
-        .buttonStyle(OrbitLivePillButtonStyle(height: Self.pillHeight - 8, isOn: isOn))
+        .buttonStyle(OrbitLivePillButtonStyle(height: Self.pillHeight - 8, isWide: showsTitle, isOn: isOn))
         .help(Text(title))
     }
 
@@ -453,7 +466,10 @@ struct OrbitAskTakeoverView: View {
         case .idle, .connecting:
             waiting(Text("Connecting to \(mac)…"), offersCancel: true)
         case .live:
-            Text("Choose a source to continue.").font(.headline)
+            VStack(spacing: 12) {
+                Text("Choose a source to continue.").font(.headline)
+                if !session.isHandoff { sourceMenu.modifier(OrbitLiveGlass(shape: .capsule)) }
+            }
         case .switching:
             waiting(Text("Switching sources…"), offersCancel: true)
         }

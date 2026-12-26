@@ -10,7 +10,12 @@ final class BrowserMacMenuBar: NSObject, NSMenuDelegate, NSMenuItemValidation {
 
     private struct HistoryMenuEntry {
         let url: URL
-        let spaceID: UUID
+        let assignment: BrowserSpaceRuntimeAssignment
+    }
+
+    private struct ClosedTabMenuEntry {
+        let tabID: UUID
+        let assignment: BrowserSpaceRuntimeAssignment
     }
 
     // MARK: - Static Variables
@@ -30,6 +35,7 @@ final class BrowserMacMenuBar: NSObject, NSMenuDelegate, NSMenuItemValidation {
     /// The item that shows the keys of Use Selection for Find, and the hidden one before it that answers them.
     private var selectionItems: [NSMenuItem] = []
     private weak var deviceSimulatorItem: NSMenuItem?
+    private weak var viewScreenMenu: NSMenu?
     private weak var pageMenu: NSMenu?
     private var pageItems: [NSMenuItem] = []
     /// Kept whole, since the menu SwiftUI fills is what keeps its items current.
@@ -40,6 +46,7 @@ final class BrowserMacMenuBar: NSObject, NSMenuDelegate, NSMenuItemValidation {
         return item
     }()
     private weak var historyMenu: NSMenu?
+    private weak var recentlyClosedMenu: NSMenu?
     private var recentHistoryItems: [NSMenuItem] = []
     /// Symbols converted to images only when their menu first opens.
     private var pendingSymbols: [ObjectIdentifier: String] = [:]
@@ -74,6 +81,8 @@ final class BrowserMacMenuBar: NSObject, NSMenuDelegate, NSMenuItemValidation {
                     key: "d", modifiers: [.command, .shift], symbol: "iphone")
                 deviceSimulatorItem = deviceItem
                 items.addItem(deviceItem)
+                viewScreenMenu = submenu(String(localized: "View Screen"), in: items, symbol: "display")
+                viewScreenMenu?.autoenablesItems = false
                 items.addItem(.separator())
                 items.addItem(
                     makeItem(
@@ -142,6 +151,8 @@ final class BrowserMacMenuBar: NSObject, NSMenuDelegate, NSMenuItemValidation {
         let menu = submenu(String(localized: "History"), in: bar)
         historyMenu = menu
         menu.addItem(makeItem(String(localized: "Show History"), #selector(showHistory(_:)), symbol: "clock"))
+        recentlyClosedMenu = submenu(
+            String(localized: "Recently Closed"), in: menu, symbol: "clock.arrow.circlepath")
     }
 
     private func windowMenu(in bar: NSMenu) {
@@ -169,7 +180,9 @@ final class BrowserMacMenuBar: NSObject, NSMenuDelegate, NSMenuItemValidation {
     func menuNeedsUpdate(_ menu: NSMenu) {
         loadSymbols(in: menu)
         if menu === pageMenu { refreshPageRows() }
+        if menu === viewScreenMenu { refreshLinkedMacs(in: menu) }
         if menu === historyMenu { refreshRecentHistory() }
+        if menu === recentlyClosedMenu { refreshRecentlyClosed(in: menu) }
         refreshBindings()
         refreshOffers()
         refreshTitles(in: menu)
@@ -322,23 +335,104 @@ final class BrowserMacMenuBar: NSObject, NSMenuDelegate, NSMenuItemValidation {
         shell.pageActions?.chooseEngine(choice)
     }
 
+    /// Resolve again on selection in case the window or Space changed while the menu was open.
+    private var browsingContext: (actions: BrowserCommandActions, space: SpaceModel)? {
+        guard !shell.isQuitting, NSApp.modalWindow == nil, NSApp.keyWindow?.attachedSheet == nil,
+            let actions = shell.activeActions, !actions.browser.isPrivateBrowsing,
+            let space = actions.browser.shownSpace, !actions.spaceAccess.isLocked(space)
+        else { return nil }
+        return (actions, space)
+    }
+
+    // MARK: - Actions - Screen sharing
+
+    private func refreshLinkedMacs(in menu: NSMenu) {
+        menu.removeAllItems()
+        if browsingContext != nil {
+            for mac in shell.pairedMacs {
+                let item = NSMenuItem(title: mac.name, action: #selector(viewScreen(_:)), keyEquivalent: "")
+                item.image = NSImage(systemSymbolName: mac.symbol, accessibilityDescription: nil)
+                item.target = self
+                item.representedObject = mac.id
+                item.isEnabled = mac.isReachable
+                menu.addItem(item)
+            }
+        }
+        if menu.items.isEmpty { placeholder(String(localized: "No Linked Macs"), symbol: "desktopcomputer", in: menu) }
+    }
+
+    @objc private func viewScreen(_ item: NSMenuItem) {
+        guard let id = item.representedObject as? UUID, let (actions, _) = browsingContext,
+            let mac = shell.pairedMacs.first(where: { $0.id == id && $0.isReachable })
+        else { return }
+        actions.chrome.dismissCommandPalette()
+        shell.application?.ohm.intelligence?.ask.takeover.viewScreen(
+            of: mac.id, named: mac.name, in: actions.browser.windowID)
+    }
+
+    // MARK: - Actions - History
+
     @objc private func showHistory(_ item: NSMenuItem) { shell.perform(.showHistory) }
 
     @objc private func openHistoryItem(_ item: NSMenuItem) {
-        guard let entry = item.representedObject as? HistoryMenuEntry,
-            let actions = shell.activeActions, !actions.browser.isPrivateBrowsing,
-            let space = actions.browser.shownSpace, space.id == entry.spaceID, !actions.spaceAccess.isLocked(space),
-            actions.browser.openNewTab(url: entry.url, matching: BrowserSpaceRuntimeAssignment(space: space)) != nil
+        guard let entry = item.representedObject as? HistoryMenuEntry, let (actions, space) = browsingContext,
+            entry.assignment == BrowserSpaceRuntimeAssignment(space: space)
         else { return }
+        let browser = actions.browser
+        actions.chrome.dismissCommandPalette()
+        if NSEvent.modifierFlags.contains(.command) {
+            _ = browser.openBackgroundTab(url: entry.url, in: space.id)
+            return
+        }
+        if let tab = browser.shownTab {
+            if tab.surface.showsPage {
+                actions.pages.select()
+                _ = actions.pages.navigate(to: entry.url.absoluteString)
+                return
+            }
+            if browser.navigateSelectedTab(to: entry.url.absoluteString) {
+                actions.pages.select()
+                return
+            }
+        }
+        if browser.openNewTab(url: entry.url, matching: entry.assignment) != nil { actions.pages.select() }
+    }
+
+    @objc private func restoreClosedTab(_ item: NSMenuItem) {
+        guard let entry = item.representedObject as? ClosedTabMenuEntry, let (actions, space) = browsingContext,
+            entry.assignment == BrowserSpaceRuntimeAssignment(space: space),
+            actions.browser.restoreArchivedTab(entry.tabID, matching: entry.assignment)
+        else { return }
+        actions.chrome.dismissCommandPalette()
         actions.pages.select()
+    }
+
+    private func refreshRecentlyClosed(in menu: NSMenu) {
+        menu.removeAllItems()
+        if let (_, space) = browsingContext {
+            let closed = space.archive.entries.filter { !$0.reason.isExplicitDeletion && $0.tab.surface.showsPage }
+                .sorted { $0.archivedAt > $1.archivedAt }
+            let assignment = BrowserSpaceRuntimeAssignment(space: space)
+            for entry in closed {
+                let item = NSMenuItem(
+                    title: entry.tab.displayTitle, action: #selector(restoreClosedTab(_:)), keyEquivalent: "")
+                setMenuIcon(state.favicons.icon(of: entry.tab.id), on: item)
+                item.target = self
+                item.representedObject = ClosedTabMenuEntry(tabID: entry.tab.id, assignment: assignment)
+                menu.addItem(item)
+            }
+        }
+        if menu.items.isEmpty {
+            placeholder(String(localized: "No Recently Closed Tabs"), symbol: "clock.arrow.circlepath", in: menu)
+        }
     }
 
     private func refreshRecentHistory() {
         guard let historyMenu else { return }
         var items: [NSMenuItem] = []
-        if let actions = shell.activeActions, !actions.browser.isPrivateBrowsing,
-            let space = actions.browser.shownSpace, !actions.spaceAccess.isLocked(space)
-        {
+        if let (actions, space) = browsingContext {
+            let assignment = BrowserSpaceRuntimeAssignment(space: space)
+            let icons = historyIcons(in: space, access: actions.spaceAccess)
             var seen = Set<String>()
             for entry in space.groupHistory {
                 guard seen.insert(entry.url).inserted, let url = URL(string: entry.url), url.webScheme != nil else {
@@ -348,14 +442,49 @@ final class BrowserMacMenuBar: NSObject, NSMenuDelegate, NSMenuItemValidation {
                 let item = NSMenuItem(
                     title: trimmed.isEmpty ? (url.host() ?? entry.url) : trimmed,
                     action: #selector(openHistoryItem(_:)), keyEquivalent: "")
-                item.image = NSImage(systemSymbolName: "clock", accessibilityDescription: nil)
+                let host = OrbitPaletteCompletionHelper.normalizedHost(for: entry.url)
+                setMenuIcon(host.flatMap { icons[$0] }, on: item)
                 item.target = self
-                item.representedObject = HistoryMenuEntry(url: url, spaceID: space.id)
+                item.representedObject = HistoryMenuEntry(url: url, assignment: assignment)
                 items.append(item)
                 if items.count >= 10 { break }
             }
         }
         replace(&recentHistoryItems, in: historyMenu, with: items)
+    }
+
+    private func historyIcons(
+        in space: SpaceModel, access: BrowserSpaceAccessController
+    ) -> [String: FaviconAssets.Image] {
+        var icons: [String: FaviconAssets.Image] = [:]
+        func include(_ id: UUID, url: String?) {
+            guard let url, let icon = state.favicons.icon(of: id),
+                let host = OrbitPaletteCompletionHelper.normalizedHost(for: url), icons[host] == nil
+            else { return }
+            icons[host] = icon
+        }
+        for member in space.groupMembers where !access.isLocked(member) {
+            for tab in member.tabs.models { include(tab.id, url: tab.url) }
+            for entry in member.archive.entries { include(entry.tab.id, url: entry.tab.url) }
+        }
+        return icons
+    }
+
+    /// A cached tab image may still need its menu-sized thumbnail decoded.
+    private func setMenuIcon(_ favicon: FaviconAssets.Image?, on item: NSMenuItem) {
+        item.image = NSImage(systemSymbolName: "globe", accessibilityDescription: nil)
+        guard let favicon else { return }
+        let size = CGSize(width: 16, height: 16)
+        let cache = OrbitFaviconCache.shared
+        func display(_ thumbnail: NSImage?) {
+            guard let image = thumbnail?.copy() as? NSImage else { return }
+            image.size = size
+            item.image = image
+        }
+        let thumbnail = cache.image(for: favicon, targetPoints: size.width) {
+            display(cache.image(for: favicon, targetPoints: size.width))
+        }
+        display(thumbnail)
     }
 
     // MARK: - Actions - Read model
@@ -556,11 +685,19 @@ final class BrowserMacMenuBar: NSObject, NSMenuDelegate, NSMenuItemValidation {
         }
     }
 
-    private func submenu(_ title: String, in parent: NSMenu) -> NSMenu {
+    private func placeholder(_ title: String, symbol: String, in menu: NSMenu) {
+        let item = NSMenuItem(title: title, action: nil, keyEquivalent: "")
+        item.image = NSImage(systemSymbolName: symbol, accessibilityDescription: nil)
+        item.isEnabled = false
+        menu.addItem(item)
+    }
+
+    private func submenu(_ title: String, in parent: NSMenu, symbol: String? = nil) -> NSMenu {
         let menu = NSMenu(title: title)
         menu.delegate = self
         let item = NSMenuItem(title: title, action: nil, keyEquivalent: "")
         item.submenu = menu
+        setSymbol(symbol, of: item)
         parent.addItem(item)
         return menu
     }

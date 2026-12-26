@@ -151,7 +151,7 @@ struct OrbitDevicesSettingsPane: View {
                 deviceLabel(device, showsAccess: deviceLink.canHost)
                 Spacer()
                 syncButton
-                if device.isMac, device.isReachable { OrbitViewScreenButton(macID: device.id, macName: device.name) }
+                viewScreenButton(for: device)
                 Menu("More", systemImage: "ellipsis") {
                     Group {
                         if deviceLink.canHost { permissions(of: device, over: deviceLink) }
@@ -214,11 +214,9 @@ struct OrbitDevicesSettingsPane: View {
                                 deviceLabel(device, showsAccess: false)
                                 Spacer()
                                 syncButton.buttonStyle(.borderless)
-                                if device.isMac, device.isReachable {
-                                    OrbitViewScreenButton(macID: device.id, macName: device.name)
-                                        .labelStyle(.titleOnly).buttonStyle(.bordered).buttonBorderShape(.capsule)
-                                        .controlSize(.small)
-                                }
+                                viewScreenButton(for: device)
+                                    .labelStyle(.titleOnly).buttonStyle(.bordered).buttonBorderShape(.capsule)
+                                    .controlSize(.small)
                                 Menu("More", systemImage: "ellipsis") {
                                     removeDeviceButton(device, role: .destructive).labelStyle(.titleAndIcon)
                                 }
@@ -294,6 +292,17 @@ struct OrbitDevicesSettingsPane: View {
         pendingRemoveDevice = nil
         guard let deviceLink else { return }
         Task { await deviceLink.revoke(device.id) }
+    }
+
+    @ViewBuilder
+    private func viewScreenButton(for device: BrowserLinkedDevice) -> some View {
+        if device.isMac {
+            OrbitViewScreenButton(macID: device.id, macName: device.name)
+                .disabled(!device.isReachable)
+                .help(
+                    device.isReachable
+                        ? String(localized: "View Screen") : String(localized: "\(device.name) is offline."))
+        }
     }
 
     /// The device's name over whether it is there and, on a Mac, what it may do here.

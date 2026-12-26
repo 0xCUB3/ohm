@@ -74,7 +74,9 @@ enum OrbitPaletteBrowserCommands {
         (.general, ["appearance", "startup"]), (.tabs, ["layout"]), (.passwords, ["autofill", "passkeys"]),
         (.search, ["search engine"]), (.privacy, ["permissions", "history", "cookies"]),
         (.adBlocking, ["adblock", "filter lists"]), (.spaces, ["profiles"]), (.extensions, ["add-ons"]),
-        (.ask, ["ai", "agents", "memory"]), (.devices, ["sync", "link"]), (.shortcuts, ["keyboard", "keys"]),
+        (.ask, ["ai", "agents", "memory"]),
+        (.devices, ["sync", "link", "screen sharing", "view screen", "remote desktop"]),
+        (.shortcuts, ["keyboard", "keys"]),
         (.advanced, ["import", "export"]),
     ]
 
@@ -262,6 +264,7 @@ enum OrbitPaletteBrowserCommands {
                         symbol: "display",
                         keywords: [
                             "screen share",
+                            "screen sharing",
                             "share screen",
                             "view screen",
                             "remote desktop",
