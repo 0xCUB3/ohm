@@ -35,6 +35,11 @@ extension BrowserPage {
             private var fileSource: DispatchSourceFileSystemObject?
             private var directorySource: DispatchSourceFileSystemObject?
             private var stopped = false
+            private var pendingInitialRegistrations = 0
+            private var registeredInitialSources = 0
+            private var readyResolved = false
+            private var readyResult = false
+            private var readyContinuations: [CheckedContinuation<Bool, Never>] = []
             private let onChange: @Sendable () -> Void
 
             init(fileURL: URL, onChange: @escaping @Sendable () -> Void) {
@@ -46,16 +51,24 @@ extension BrowserPage {
             func start() {
                 queue.async { [weak self] in
                     guard let self, !self.stopped else { return }
-                    self.installDirectorySourceIfNeeded()
-                    self.installFileSourceIfNeeded()
+                    let dirOpened = self.installDirectorySourceIfNeeded(tracksInitialReadiness: true)
+                    let fileOpened = self.installFileSourceIfNeeded(tracksInitialReadiness: true)
+                    if !dirOpened && !fileOpened {
+                        self.resolveReady(false)
+                    }
                 }
             }
 
-            /// Waits until both kernel vnode sources have been registered and resumed on `queue`.
-            func ready() async {
+            /// Waits until kernel vnode registration handlers fire (or fail/cancel) on `queue`.
+            /// Returns `true` when at least one source registered with the kernel.
+            func ready() async -> Bool {
                 await withCheckedContinuation { continuation in
-                    queue.async {
-                        continuation.resume()
+                    queue.async { [self] in
+                        if readyResolved {
+                            continuation.resume(returning: readyResult)
+                        } else {
+                            readyContinuations.append(continuation)
+                        }
                     }
                 }
             }
@@ -68,18 +81,54 @@ extension BrowserPage {
                     fileSource = nil
                     directorySource?.cancel()
                     directorySource = nil
+                    resolveReady(false)
                 }
             }
 
-            private func installDirectorySourceIfNeeded() {
-                guard !stopped, directorySource == nil else { return }
+            private func resolveReady(_ value: Bool) {
+                guard !readyResolved else { return }
+                readyResolved = true
+                readyResult = value
+                let waiters = readyContinuations
+                readyContinuations.removeAll()
+                for continuation in waiters {
+                    continuation.resume(returning: value)
+                }
+            }
+
+            private func initialSourceDidRegister() {
+                guard !stopped else {
+                    resolveReady(false)
+                    return
+                }
+                registeredInitialSources += 1
+                pendingInitialRegistrations = max(0, pendingInitialRegistrations - 1)
+                if pendingInitialRegistrations == 0 {
+                    resolveReady(registeredInitialSources > 0)
+                }
+            }
+
+            @discardableResult
+            private func installDirectorySourceIfNeeded(tracksInitialReadiness: Bool = false) -> Bool {
+                guard !stopped, directorySource == nil else { return false }
                 let fd = Darwin.open(directoryURL.path, O_EVTONLY)
-                guard fd >= 0 else { return }
+                guard fd >= 0 else { return false }
                 let source = DispatchSource.makeFileSystemObjectSource(
                     fileDescriptor: fd,
                     eventMask: [.write, .rename, .delete, .revoke],
                     queue: queue
                 )
+                if tracksInitialReadiness {
+                    pendingInitialRegistrations += 1
+                    source.setRegistrationHandler { [weak self] in
+                        self?.initialSourceDidRegister()
+                    }
+                } else {
+                    source.setRegistrationHandler { [weak self] in
+                        guard let self, !self.stopped else { return }
+                        self.onChange()
+                    }
+                }
                 source.setEventHandler { [weak self, weak source] in
                     guard let self, !self.stopped else { return }
                     if let flags = source?.data,
@@ -95,17 +144,30 @@ extension BrowserPage {
                 source.setCancelHandler { close(fd) }
                 directorySource = source
                 source.resume()
+                return true
             }
 
-            private func installFileSourceIfNeeded() {
-                guard !stopped, fileSource == nil else { return }
+            @discardableResult
+            private func installFileSourceIfNeeded(tracksInitialReadiness: Bool = false) -> Bool {
+                guard !stopped, fileSource == nil else { return false }
                 let fd = Darwin.open(fileURL.path, O_EVTONLY)
-                guard fd >= 0 else { return }
+                guard fd >= 0 else { return false }
                 let source = DispatchSource.makeFileSystemObjectSource(
                     fileDescriptor: fd,
                     eventMask: [.write, .extend, .attrib, .rename, .delete, .link, .revoke],
                     queue: queue
                 )
+                if tracksInitialReadiness {
+                    pendingInitialRegistrations += 1
+                    source.setRegistrationHandler { [weak self] in
+                        self?.initialSourceDidRegister()
+                    }
+                } else {
+                    source.setRegistrationHandler { [weak self] in
+                        guard let self, !self.stopped else { return }
+                        self.onChange()
+                    }
+                }
                 source.setEventHandler { [weak self, weak source] in
                     guard let self, !self.stopped else { return }
                     if let flags = source?.data,
@@ -120,6 +182,7 @@ extension BrowserPage {
                 source.setCancelHandler { close(fd) }
                 fileSource = source
                 source.resume()
+                return true
             }
         }
 
@@ -140,7 +203,8 @@ extension BrowserPage {
 
         // MARK: - Actions
 
-        func ready() async {
+        @discardableResult
+        func ready() async -> Bool {
             await state.ready()
         }
 
@@ -199,9 +263,9 @@ extension BrowserPage {
                     watcher.stop()
                 }
 
-                // Wait for kernel vnode sources to resume before reading the initial stamp and text
-                // so any intervening write is guaranteed to enqueue an event on `changes`.
-                await watcher.ready()
+                // Wait for kernel vnode registration handlers to fire before reading the initial stamp
+                // and text so any intervening write is guaranteed to enqueue an event on `changes`.
+                let isWatching = await watcher.ready()
                 guard !Task.isCancelled, Self.stillFollowsNote(path: file.path, at: self.pageEngine.currentURL)
                 else { return }
 
@@ -216,6 +280,7 @@ extension BrowserPage {
                         "return globalThis.__ohmNote?.show(html, title);",
                         ["html": initialNote.html, "title": initialNote.title])) as? Bool == true
                 else { return }
+                guard isWatching else { return }
 
                 for await _ in changes {
                     guard !Task.isCancelled, Self.stillFollowsNote(path: file.path, at: self.pageEngine.currentURL)

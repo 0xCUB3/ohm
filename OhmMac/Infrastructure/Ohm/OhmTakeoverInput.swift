@@ -413,8 +413,8 @@ final class OhmTakeoverInput {
 
         case .pointerUp:
             let button = event.button ?? 0
-            guard heldMouseButtons.remove(button) != nil,
-                let topLeft = Self.clampedPoint(u: event.u, v: event.v, size: size)
+            guard let topLeft = Self.clampedPoint(u: event.u, v: event.v, size: size),
+                heldMouseButtons.remove(button) != nil
             else { return }
             lastPointerPoint = WebKitPageAgents.viewPoint(fromTopLeft: topLeft, in: view, size: size)
             _ = dispatchMouse(

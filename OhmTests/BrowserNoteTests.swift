@@ -72,11 +72,19 @@ final class BrowserNoteTests: XCTestCase {
         }
 
         // Wait for kernel registration to complete before mutating, then verify the write wakes immediately.
-        await watcher.ready()
+        let isReady = await watcher.ready()
+        XCTAssertTrue(isReady)
         var iterator = changes.makeAsyncIterator()
         try Data("# Updated\n".utf8).write(to: file, options: .atomic)
         let writeWake = await iterator.next()
         XCTAssertNotNil(writeWake)
+
+        // Watching a missing directory reports readiness false without hanging.
+        let missingWatcher = BrowserPage.NoteFileWatcher(
+            fileURL: folder.appending(path: "missing-dir/Note.md"), onChange: {})
+        let missingReady = await missingWatcher.ready()
+        XCTAssertFalse(missingReady)
+        missingWatcher.stop()
     }
 
     func testNoteFollowingPreservesFragmentJumpsAndStopsOnOtherDocuments() throws {
