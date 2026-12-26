@@ -861,13 +861,19 @@ struct OrbitMacShellView: View {
         }
         guard ask.isVisible(chat) else { return }
         defer { drawerPlace = shownPlace }
-        let preferFullScreenAsk = model.isShowingAskSurface
+        let preferred = ask.preferredPlacement(for: chat.id)
+        let preferFullScreenAsk =
+            switch preferred {
+            case .tab: true
+            case .sidebar: false
+            case nil: model.isShowingAskSurface
+            }
         if space != model.browser.shownSpace?.id {
             model.browser.selectSpace(space)
             model.pages.select()
         }
         guard canUseAsk, model.browser.shownSpace?.id == space else { return }
-        if preferFullScreenAsk || model.isShowingAskSurface {
+        if preferFullScreenAsk || (preferred == nil && model.isShowingAskSurface) {
             ask.show(chat.id)
             openAskTab()
             askFocusRequest &+= 1
@@ -877,6 +883,9 @@ struct OrbitMacShellView: View {
             model.browser.core.state.spaceID(forTab: tab) == space
         {
             model.browser.selectTab(tab)
+            model.pages.select()
+        } else if preferred == .sidebar, model.isShowingAskSurface, let webTab = dockableTab {
+            model.browser.selectTab(webTab.id)
             model.pages.select()
         }
         // The notification chose the chat, even if this tab belongs to another agent.

@@ -118,6 +118,36 @@ final class AgentBellTests: XCTestCase {
         XCTAssertNil(ask.chat(for: target))
     }
 
+    @MainActor
+    func testNotificationPlacementRemembersFullTabVsSidebarPerChatAndFallsBackToLastUsed() {
+        let intelligence = OhmIntelligence(local: { _, _ in nil }, hosting: { _, _ in nil })
+        let ask = intelligence.ask
+        let tabChat = BrowserAskThread(id: UUID(), title: "Full Tab")
+        let sidebarChat = BrowserAskThread(id: UUID(), title: "Sidebar")
+        let unseenChat = BrowserAskThread(id: UUID(), title: "From iPhone")
+        ask.threads = [tabChat, sidebarChat, unseenChat]
+
+        let tabSurface = UUID()
+        let sidebarSurface = UUID()
+        XCTAssertNil(ask.preferredPlacement(for: tabChat.id))
+
+        ask.setViewedThread(tabChat.id, forSurface: tabSurface, in: .tab)
+        XCTAssertEqual(ask.preferredPlacement(for: tabChat.id), .tab)
+        XCTAssertEqual(ask.preferredPlacement(for: unseenChat.id), .tab)
+
+        ask.setViewedThread(sidebarChat.id, forSurface: sidebarSurface, in: .sidebar)
+        XCTAssertEqual(ask.preferredPlacement(for: sidebarChat.id), .sidebar)
+        XCTAssertEqual(ask.preferredPlacement(for: tabChat.id), .tab)
+        XCTAssertEqual(ask.preferredPlacement(for: unseenChat.id), .sidebar)
+
+        ask.setViewedThread(sidebarChat.id, forSurface: tabSurface, in: .tab)
+        XCTAssertEqual(ask.preferredPlacement(for: sidebarChat.id), .tab)
+
+        ask.deleteThread(tabChat.id)
+        ask.setViewedThread(sidebarChat.id, forSurface: sidebarSurface, in: .sidebar)
+        XCTAssertEqual(ask.preferredPlacement(for: tabChat.id), .sidebar)
+    }
+
     func testAQuestionAndAnOutcomeEachRingOnce() {
         let (turn, first, second) = (UUID(), UUID(), UUID())
         XCTAssertFalse(rings(.running, turn))

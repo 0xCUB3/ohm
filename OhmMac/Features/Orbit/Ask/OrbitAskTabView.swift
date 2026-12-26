@@ -473,7 +473,7 @@ private struct OrbitAskTabContent: View, Equatable {
             ask.notificationWindowID = nil
         }
         .onChange(of: visibleThreadID, initial: true) { _, viewedID in
-            ask.setViewedThread(viewedID, forSurface: surfaceID)
+            ask.setViewedThread(viewedID, forSurface: surfaceID, in: isDrawer ? .sidebar : .tab)
         }
         .onChange(of: activeTurnStateKey, initial: true) { _, next in
             if let id = next.threadID, id == lastObservedTurnState.threadID,

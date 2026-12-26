@@ -36,6 +36,12 @@ enum AskAnswerDelivery: Equatable {
     case authFailed(String)
 }
 
+/// Where a chat was last shown on Mac so notifications reopen it in the same place.
+enum AskSurfacePlacement: Equatable {
+    case tab
+    case sidebar
+}
+
 /// How reading a chat's turns from its Mac went.
 enum AskTurnsLoad {
     /// They are here, or came now.
@@ -349,6 +355,8 @@ final class AskSessionStore {
     @ObservationIgnored private var activeDeltaBatchers: [UUID: AskDeltaBatcher] = [:]
     @ObservationIgnored private var clearedWorkspaces: Set<UUID> = []
     @ObservationIgnored private var leaseGates: [UUID: OhmHandLeaseGate] = [:]
+    @ObservationIgnored private var lastPlacementByThreadID: [UUID: AskSurfacePlacement] = [:]
+    @ObservationIgnored private var lastSurfacePlacement: AskSurfacePlacement?
     private var viewedThreadBySurface: [UUID: UUID] = [:]
     private var viewedThreadsByDevice: [UUID: (sessions: Set<UUID>, expires: Date)] = [:]
     var isPersonHere = true {
@@ -1508,7 +1516,13 @@ final class AskSessionStore {
         tellMac(of: id) { $0.isSettled = true }
     }
 
-    func setViewedThread(_ threadID: UUID?, forSurface surfaceID: UUID) {
+    func setViewedThread(
+        _ threadID: UUID?, forSurface surfaceID: UUID, in placement: AskSurfacePlacement? = nil
+    ) {
+        if let threadID, let placement {
+            lastPlacementByThreadID[threadID] = placement
+            lastSurfacePlacement = placement
+        }
         guard viewedThreadBySurface[surfaceID] != threadID else { return }
         viewedThreadBySurface[surfaceID] = threadID
         if let threadID {
@@ -1517,6 +1531,11 @@ final class AskSessionStore {
         }
         deviceLink.bridge.publishPresence()
         evictColdThreadsIfNeeded()
+    }
+
+    /// Where `threadID` was last viewed on this Mac, or the surface last used for Ask when it came from another device.
+    func preferredPlacement(for threadID: UUID) -> AskSurfacePlacement? {
+        lastPlacementByThreadID[threadID] ?? lastSurfacePlacement
     }
 
     func viewedSessions(on host: UUID?) -> Set<UUID> {
@@ -1763,6 +1782,7 @@ final class AskSessionStore {
         offers[id] = nil
         clearedWorkspaces.remove(id)
         leaseGates.removeValue(forKey: id)
+        lastPlacementByThreadID.removeValue(forKey: id)
         titleTasks.removeValue(forKey: id)?.cancel()
     }
 

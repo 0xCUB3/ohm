@@ -314,8 +314,20 @@ final class OhmAskNotifier {
             return ask.current(in: window.browser.shownSpace?.id)?.id == thread.id
                 && (window.chrome.isAskDrawerPresented || window.browser.shownTab?.nativeView == .ask)
         }
+        let preferred = thread.flatMap { ask.preferredPlacement(for: $0.id) }
+        let space = thread.flatMap { ask.spaceID(of: $0) }
         let askWindow = open.first { $0.browser.shownTab?.nativeView == .ask }
-        guard let id = matching?.id ?? askWindow?.id ?? open.first?.id ?? restoreWindow() else { return }
+        let sidebarWindow = open.first { $0.chrome.isAskDrawerPresented }
+        let spaceWindow = space.flatMap { targetSpace in open.first { $0.browser.shownSpace?.id == targetSpace } }
+        let preferredWindowID: UUID? =
+            switch preferred {
+            case .tab: (askWindow ?? spaceWindow)?.id
+            case .sidebar:
+                (open.first { $0.browser.shownSpace?.id == space && $0.browser.shownTab?.nativeView != .ask }
+                    ?? sidebarWindow ?? spaceWindow)?.id
+            case nil: askWindow?.id
+            }
+        guard let id = matching?.id ?? preferredWindowID ?? open.first?.id ?? restoreWindow() else { return }
         destinationExpiry?.cancel()
         destinationSync?.cancel()
         ask.notificationWindowID = id
