@@ -99,6 +99,15 @@ final class BrowserWindowTitleTests: XCTestCase {
         try await check("cat", is: 1)
         _ = await find("")
         try await check("cat", is: 1)
+
+        // Dismissing while a find request is still in flight cancels it and leaves no selection.
+        var cancelledResult: BrowserFindResult?
+        web.performFind("cat", configuration: BrowserFindConfiguration(backwards: false)) { cancelledResult = $0 }
+        _ = await find("")
+        try await Task.sleep(for: .milliseconds(150))
+        XCTAssertEqual(cancelledResult, .notFound)
+        let selectionAfterClear = try await web.evaluateJavaScript("getSelection().toString()") as? String
+        XCTAssertEqual(selectionAfterClear, "")
     }
 
     func testFindKeepsItsQueryAndSharesItOnlyOutsidePrivateBrowsing() throws {

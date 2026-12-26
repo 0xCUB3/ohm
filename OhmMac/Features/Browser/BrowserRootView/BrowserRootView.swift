@@ -173,8 +173,8 @@ private final class OrbitMacHistoryCache {
             let entries = canInspect ? (space?.groupHistory ?? []) : []
             return (space: space, locked: locked, isPrivate: isPrivate, canInspect: canInspect, entries: entries)
         } onChange: { [weak self] in
-            Task { @MainActor in
-                self?.scheduleSectionsRefresh()
+            Task { @MainActor [weak self] in
+                self?.refreshSections()
             }
         }
 
@@ -197,31 +197,25 @@ private final class OrbitMacHistoryCache {
             guard space != nil && !locked && !isPrivate else { return [:] }
             return Self.buildHostFavicons(model: model)
         } onChange: { [weak self] in
-            Task { @MainActor in
-                self?.scheduleFaviconsRefresh()
+            Task { @MainActor [weak self] in
+                self?.refreshFavicons()
             }
         }
         favicons = map
     }
 
-    private func scheduleSectionsRefresh() {
+    private func refreshSections() {
         guard isActive, !sectionsRefreshScheduled else { return }
         sectionsRefreshScheduled = true
-        Task { @MainActor [weak self] in
-            guard let self, self.isActive else { return }
-            self.sectionsRefreshScheduled = false
-            self.observeSections()
-        }
+        defer { sectionsRefreshScheduled = false }
+        observeSections()
     }
 
-    private func scheduleFaviconsRefresh() {
+    private func refreshFavicons() {
         guard isActive, !faviconsRefreshScheduled else { return }
         faviconsRefreshScheduled = true
-        Task { @MainActor [weak self] in
-            guard let self, self.isActive else { return }
-            self.faviconsRefreshScheduled = false
-            self.observeFavicons()
-        }
+        defer { faviconsRefreshScheduled = false }
+        observeFavicons()
     }
 
     private func applyQuery() {
@@ -361,20 +355,23 @@ private struct OrbitMacHistorySheet: View {
     @State private var isConfirmingClearAll = false
     @FocusState private var isSearchFocused: Bool
 
-    private var shownSpace: SpaceModel? { cache.shownSpace }
-    private var isLocked: Bool { cache.isLocked }
-    private var isPrivate: Bool { cache.isPrivate }
-    private var canInspectHistory: Bool { cache.canInspectHistory }
+    private var shownSpace: SpaceModel? { model.browser.shownSpace }
+    private var isLocked: Bool { model.selectedSpaceIsLocked }
+    private var isPrivate: Bool { model.browser.isPrivateBrowsing }
+    private var canInspectHistory: Bool {
+        guard let space = shownSpace, !isLocked, !isPrivate else { return false }
+        return cache.canInspectHistory && cache.shownSpace?.id == space.id
+    }
 
     // MARK: - Body
 
     var body: some View {
-        let sections = cache.sections
-        let flatItems = cache.flatItems
-        let favicons = cache.favicons
+        let sections = canInspectHistory ? cache.sections : []
+        let flatItems = canInspectHistory ? cache.flatItems : []
+        let favicons = canInspectHistory ? cache.favicons : [:]
 
         VStack(spacing: 0) {
-            headerBar(canClear: cache.hasAnyHistory)
+            headerBar(canClear: canInspectHistory && cache.hasAnyHistory)
             Divider()
             searchBar(flatItems: flatItems)
             Divider()
@@ -520,10 +517,7 @@ private struct OrbitMacHistorySheet: View {
         flatItems: [OrbitMacHistoryCache.RowItem],
         favicons: [String: FaviconAssets.Image]
     ) -> some View {
-        if !cache.hasLoaded {
-            Color.clear
-                .frame(maxWidth: .infinity, maxHeight: .infinity)
-        } else if let space = shownSpace, isLocked {
+        if let space = shownSpace, isLocked {
             ContentUnavailableView {
                 Label("Space Locked", systemImage: "lock.fill")
             } actions: {
@@ -536,6 +530,9 @@ private struct OrbitMacHistorySheet: View {
                 systemImage: "eye.slash"
             )
             .frame(maxWidth: .infinity, maxHeight: .infinity)
+        } else if !cache.hasLoaded {
+            Color.clear
+                .frame(maxWidth: .infinity, maxHeight: .infinity)
         } else if sections.isEmpty {
             Group {
                 if query.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {

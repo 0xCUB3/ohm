@@ -104,6 +104,7 @@ extension WKWebView: BrowserFindExecuting {
         private let findString: FindString
         /// What WebKit has yet to answer, in the order it was asked.
         private var searches: [Search] = []
+        private var generation: UInt64 = 0
         private var foundLast = false
         private var numbersMatches = false
 
@@ -135,9 +136,16 @@ extension WKWebView: BrowserFindExecuting {
             _ query: String, configuration: BrowserFindConfiguration,
             completion: @escaping @MainActor (BrowserFindResult) -> Void
         ) {
+            generation &+= 1
+            let token = generation
             guard !query.isEmpty else {
+                let cancelled = searches
+                searches = []
+                foundLast = false
+                numbersMatches = false
                 webView.callAsyncJavaScript(Self.clear, in: nil, in: .ohm)
                 webView.perform(Self.hideSelector)
+                for search in cancelled { search.completion(.notFound) }
                 completion(.notFound)
                 return
             }
@@ -146,11 +154,17 @@ extension WKWebView: BrowserFindExecuting {
                 Self.locate, arguments: ["query": query, "found": foundLast], in: nil, in: .ohm
             ) { [weak self] result in
                 guard let self else { return }
+                guard self.generation == token else {
+                    completion(.notFound)
+                    return
+                }
                 guard case .success(let answer) = result,
                     let origin = (answer as? String).flatMap(Origin.init(rawValue:))
                 else {
                     // The page's process is gone, and with it every answer still due.
+                    let cancelled = searches
                     searches = []
+                    for search in cancelled { search.completion(.unavailable) }
                     completion(.unavailable)
                     return
                 }
@@ -165,6 +179,9 @@ extension WKWebView: BrowserFindExecuting {
             switch origin {
             case .lastMatch: break
             case .top:
+                let cancelled = searches
+                searches = []
+                for search in cancelled { search.completion(.notFound) }
                 webView.perform(Self.hideSelector)
                 // WebKit numbers the last match as the first when the first step goes back.
                 numbersMatches = !configuration.backwards
@@ -185,6 +202,10 @@ extension WKWebView: BrowserFindExecuting {
 
         @objc(_webView:didFindMatches:forString:withMatchIndex:)
         private func webView(_ webView: WKWebView, didFind matches: UInt, for query: String, at index: Int) {
+            guard !searches.isEmpty else {
+                webView.perform(Self.hideSelector)
+                return
+            }
             foundLast = true
             let total = Int(clamping: min(matches, UInt(Self.maximumMatches + 1)))
             answer(query) { search in
@@ -196,6 +217,7 @@ extension WKWebView: BrowserFindExecuting {
 
         @objc(_webView:didFailToFindString:)
         private func webView(_ webView: WKWebView, didFailToFind query: String) {
+            guard !searches.isEmpty else { return }
             foundLast = false
             answer(query) { _ in .notFound }
         }
