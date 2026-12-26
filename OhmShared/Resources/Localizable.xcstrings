@@ -268,6 +268,7 @@
         }
       }
     },
+    "%@ is using %@" : {},
     "%@ is using Ohm" : {},
     "%@ is using this page" : {},
     "%@ isn’t downloaded yet." : {},
@@ -1581,7 +1582,9 @@
     "90 Days" : {},
     "90 days" : {},
     "@ Filters" : {},
+    "A Mac you connect to can also run Agents for this device." : {},
     "A Mac you connect to can also run Ask for this device." : {},
+    "A Sidebar That Peeks" : {},
     "A Space can hold up to %lld pinned tabs. Unpin tabs or select fewer tabs." : {},
     "A Space has more pinned tabs than it can hold." : {},
     "A Space with Sub-Spaces can't become a Sub-Space." : {},
@@ -1641,6 +1644,7 @@
     "About Ohm" : {},
     "About “%@”, " : {},
     "Accent" : {},
+    "Accent Color" : {},
     "Accent outline on selected tabs" : {},
     "Accent outline while editing" : {},
     "Accept URL completion" : {},
@@ -1833,9 +1837,11 @@
         }
       }
     },
+    "After one check with Touch ID or your password, Agents sign in with the passwords, codes and passkeys saved in Ohm, on the websites they belong to, until you choose another mode. Logins you set to Never or Ask keep that." : {},
     "After one check with Touch ID or your password, Ask signs in with the passwords, codes and passkeys saved in Ohm, on the websites they belong to, until you choose another mode. Logins you set to Never or Ask keep that." : {},
     "Agent" : {},
     "Agent Access" : {},
+    "Agent Activity" : {},
     "Agent Activity…" : {},
     "Agent Permissions" : {},
     "Agent Tabs" : {},
@@ -1843,11 +1849,33 @@
     "Agent permissions" : {},
     "Agentic Browser & Notes Folders" : {},
     "Agents" : {},
+    "Agents Ask AI assistant chat panel Claude Codex" : {},
+    "Agents Ask AI assistant chat threads projects workbench" : {},
+    "Agents Ohm Agent Ask AI assistant chat Claude Codex model effort provider API key project folder workspace Mac approvals memory routines" : {},
+    "Agents Settings…" : {},
+    "Agents Unavailable" : {},
+    "Agents and memory" : {},
+    "Agents are closing." : {},
+    "Agents are unavailable" : {},
+    "Agents are unavailable." : {},
+    "Agents aren’t available in Private Browsing." : {},
+    "Agents aren’t available in a private window." : {},
+    "Agents aren’t available in this Space." : {},
+    "Agents aren’t in use there." : {},
+    "Agents can hand over the page or app they work in." : {},
+    "Agents can see this page" : {},
     "Agents can use passwords" : {},
     "Agents can’t work in that folder." : {},
     "Agents can’t work in this folder. Choose one inside it." : {},
     "Agents can’t work in “%@”. Choose a folder inside it." : {},
     "Agents can’t work in “%@”. Choose the chat’s folder again on this Mac." : {},
+    "Agents carry on automatically once you’re done." : {},
+    "Agents on This Device" : {},
+    "Agents on Your Device" : {},
+    "Agents on Your Mac" : {},
+    "Agents run on your Mac and follow the permissions you set there." : {},
+    "Agents run on your Mac. Connect to one in Settings > Devices." : {},
+    "Agents, memory, and your AI providers." : {},
     "Albums" : {},
     "All" : {
       "localizations" : {
@@ -1963,6 +1991,7 @@
     "Allow automatic pop-ups for %@" : {},
     "Allow floating sidebar" : {},
     "Allow on %@" : {},
+    "Allow “%@” to run Agents and approve actions on this Mac" : {},
     "Allow “%@” to run Ask and approve actions on this Mac" : {},
     "Allowed" : {},
     "Allowed for Session" : {},
@@ -2661,6 +2690,7 @@
         }
       }
     },
+    "Both sync and get full access to tabs and Agents." : {},
     "Both sync and get full access to tabs and Ask." : {},
     "Bottom" : {},
     "Branding" : {
@@ -2679,6 +2709,7 @@
     "Brightness" : {},
     "Bring All to Front" : {},
     "Bring Tabs" : {},
+    "Bring Your Passwords" : {},
     "Bring Your Stuff" : {},
     "Bring your tabs over, then set up your Spaces." : {},
     "Browse Extensions" : {},
@@ -2834,6 +2865,7 @@
     "Chat title" : {},
     "Chat titles" : {},
     "Chat widgets" : {},
+    "Chat with Apple Intelligence without an account or API key. The chat stays on this device." : {},
     "Chats" : {},
     "Chats are deleted too. Passwords and passkeys are kept." : {},
     "Chats, passwords and passkeys are kept." : {},
@@ -3374,12 +3406,14 @@
     "Connect AI" : {},
     "Connect All Detected" : {},
     "Connect Ohm to Detected Agents" : {},
+    "Connect a Mac for Agents" : {},
     "Connect a Mac for Ask" : {},
     "Connect to a Mac" : {},
     "Connect to a Mac to sync." : {},
     "Connect to a Mac…" : {},
     "Connect to its Mac before settling" : {},
     "Connect to this Mac?" : {},
+    "Connect to “%@”, sync, and give each full access to the other’s tabs and Agents" : {},
     "Connect to “%@”, sync, and give each full access to the other’s tabs and Ask" : {},
     "Connect to “%@”?" : {},
     "Connected" : {},
@@ -3419,6 +3453,7 @@
       }
     },
     "Continue" : {},
+    "Continue a page or video on another Apple device right where you left off." : {},
     "Continue with %@" : {},
     "Continue “%@”" : {},
     "Continued for %@" : {},
@@ -4119,11 +4154,13 @@
     "Download media" : {},
     "Download several files?" : {},
     "Download started" : {},
+    "Download updates automatically" : {},
     "Download “%@”?" : {},
     "Downloaded" : {},
     "Downloaded %@" : {},
     "Downloaded {0}" : {},
     "Downloading" : {},
+    "Downloading Ohm %@" : {},
     "Downloading Update" : {},
     "Downloading extension…" : {},
     "Downloading…" : {
@@ -4367,6 +4404,7 @@
     "Every %lld seconds" : {},
     "Every Day" : {},
     "Every Ohm command will return to its default shortcut." : {},
+    "Every Space" : {},
     "Every Space of %@’s group shows %@’s pinned tabs." : {},
     "Every Website It Asks For" : {},
     "Every Week" : {},
@@ -5025,6 +5063,7 @@
         }
       }
     },
+    "Handoff Keeps Your Place" : {},
     "Hard Reload" : {},
     "Hare" : {
       "localizations" : {
@@ -5073,6 +5112,7 @@
     "Hide AI Answers" : {},
     "Hide AI Features" : {},
     "Hide AI Overviews" : {},
+    "Hide Agents" : {},
     "Hide Ask" : {},
     "Hide Chat List" : {},
     "Hide Details" : {
@@ -5136,6 +5176,7 @@
     "Hide Translation Controls" : {},
     "Hide Translation Toolbar" : {},
     "Hide Update" : {},
+    "Hide the sidebar, then rest the pointer at the window’s edge to bring it back over the page." : {},
     "Hide this chat's pages" : {},
     "Hide until this tab plays again" : {},
     "Hide until you check for updates" : {},
@@ -5323,6 +5364,7 @@
     "Import from Browser…" : {},
     "Import from CSV…" : {},
     "Import from Passwords…" : {},
+    "Import them from Apple Passwords or a CSV file." : {},
     "Import, export, and runtime" : {
       "localizations" : {
         "ar" : {
@@ -5413,6 +5455,7 @@
     "Imported passwords" : {},
     "Importing…" : {},
     "Import…" : {},
+    "Improved" : {},
     "In %@" : {},
     "In %@…" : {},
     "In Passwords, choose File > Export Data to Another App, then choose Ohm." : {},
@@ -5449,12 +5492,14 @@
     "Inspected page" : {},
     "Inspecting media" : {},
     "Inspecting page" : {},
+    "Install Claude Code or Codex to use Agents on this Mac." : {},
     "Install Claude Code or Codex to use Ask on this Mac." : {},
     "Install Claude Code, Codex, Antigravity, OpenCode, or Pi to ask on this Mac." : {},
     "Install Claude Code, Codex, or Antigravity to ask on this Mac." : {},
     "Install Extension" : {},
     "Install Extension…" : {},
     "Install In" : {},
+    "Install Update" : {},
     "Install a Copy in Other Spaces" : {},
     "Install a copy in other spaces" : {},
     "Install in other Spaces…" : {},
@@ -5484,6 +5529,7 @@
     },
     "Is Exactly" : {},
     "Issues" : {},
+    "It can see and send tabs and read Agents here, and they sync." : {},
     "It can see and send tabs and read Ask here, and they sync." : {},
     "It can:" : {},
     "It doesn’t ask for any special access." : {},
@@ -5643,6 +5689,8 @@
       }
     },
     "Lens" : {},
+    "Let Agents use %@?" : {},
+    "Let Agents use other apps" : {},
     "Let Ask use %@?" : {},
     "Let Ask use other apps" : {},
     "Let Command Line Agents Continue" : {},
@@ -5651,7 +5699,9 @@
     "Let other devices connect" : {},
     "Let other devices connect to this Mac" : {},
     "Let “%@” do this?" : {},
+    "Let “%@” only see tabs and read Agents" : {},
     "Let “%@” only see tabs and read Ask" : {},
+    "Let “%@” run Agents on this Mac and answer for you" : {},
     "Let “%@” run Ask on this Mac and answer for you" : {},
     "Letter style" : {},
     "Library" : {},
@@ -5935,6 +5985,7 @@
     "Memory is off in private Spaces." : {},
     "Memory isn’t available right now." : {},
     "Memory note" : {},
+    "Memory remember recall forget facts preferences routines learned history Agents Ask AI personal context review edit delete clear" : {},
     "Memory remember recall forget facts preferences routines learned history Ask AI personal context review edit delete clear" : {},
     "Mentions paying or sending something" : {},
     "Menu" : {},
@@ -6211,6 +6262,7 @@
         }
       }
     },
+    "New Note" : {},
     "New Password" : {},
     "New Private Window" : {
       "localizations" : {
@@ -6629,6 +6681,7 @@
       }
     },
     "Ohm %@ is available in Settings › About" : {},
+    "Ohm %@ is ready to install." : {},
     "Ohm Activity Watcher Active" : {},
     "Ohm Activity Watcher Paused" : {},
     "Ohm Ad Blocker" : {},
@@ -6920,6 +6973,7 @@
     "One rule per line, as filter lists write them. Hide Elements adds its rules here." : {},
     "One-time code" : {},
     "Only %@" : {},
+    "Only Agents can sign in, and ask first unless %@ is on." : {},
     "Only Ask can sign in, and asks first unless %@ is on." : {},
     "Only These Websites" : {},
     "Only Watch" : {},
@@ -6954,6 +7008,8 @@
         }
       }
     },
+    "Open Agents" : {},
+    "Open Agents in Tab" : {},
     "Open Ask" : {},
     "Open Ask in Tab" : {},
     "Open Audio in New Quick Window" : {},
@@ -7294,6 +7350,7 @@
     "Page preview" : {},
     "Page zoom %@" : {},
     "Paid without asking: %@" : {},
+    "Pair a Mac to use Agents on this device." : {},
     "Pair a Mac to use Ask on this device." : {},
     "Pale" : {
       "localizations" : {
@@ -7913,6 +7970,7 @@
     "Pull Requests" : {},
     "Pull from iCloud to recover an incomplete download." : {},
     "Pull from iCloud…" : {},
+    "Pure fast browser. Hides Agents and all AI settings; keeps Ohm lighter. Turn on anytime in Settings." : {},
     "Pure fast browser. Hides Ask and all AI settings; keeps Ohm lighter. Turn on anytime in Settings." : {},
     "Purple" : {},
     "Put %@ in slot %@" : {
@@ -8530,6 +8588,7 @@
       }
     },
     "Restart" : {},
+    "Restart to Update" : {},
     "Restore" : {},
     "Restore %@" : {
       "localizations" : {
@@ -9229,6 +9288,7 @@
     "Send Now" : {},
     "Send Now and Redirect" : {},
     "Send Privately" : {},
+    "Send Screenshot to Agents" : {},
     "Send Screenshot to Ask" : {},
     "Send a message to “%@”" : {},
     "Send a message…" : {},
@@ -9430,6 +9490,7 @@
     "Shorts" : {},
     "Show" : {},
     "Show %@" : {},
+    "Show Agents" : {},
     "Show All" : {},
     "Show All %lld" : {},
     "Show All %lld in Finder" : {},
@@ -9538,6 +9599,7 @@
     "Show in toolbar" : {},
     "Show match reasons" : {},
     "Show more tabs" : {},
+    "Show or Hide Agents" : {},
     "Show or Hide Ask" : {},
     "Show or Hide Developer Toolbar" : {},
     "Show or Hide Reader" : {
@@ -9585,6 +9647,7 @@
     "Shut Down Device" : {},
     "Shut Down Device (Agent Active)" : {},
     "Shut down this Ohm-owned device." : {},
+    "Side Chats and Auto-Resume" : {},
     "Side panels open in the main window. Open this page there to use it." : {},
     "Sidebar" : {},
     "Sidebar Widgets" : {},
@@ -9599,6 +9662,7 @@
     "Sign In With" : {},
     "Sign In…" : {},
     "Sign in to %@" : {},
+    "Sign in to a provider in Settings to use Agents." : {},
     "Sign in to a provider in Settings to use Ask." : {},
     "Sign in to iCloud in Settings, or connect to a Mac." : {},
     "Sign in to iCloud in System Settings, or connect to a Mac." : {},
@@ -10158,6 +10222,7 @@
     },
     "Switch Space: %@" : {},
     "Switch to %@" : {},
+    "Switch to Agents" : {},
     "Switch to Ask" : {},
     "Switch to Ask (Tab)" : {},
     "Switch to Search" : {},
@@ -10367,6 +10432,7 @@
     "The Space is locked or no longer active. Unlock it and select the tabs again." : {},
     "The Space is no longer available." : {},
     "The Space this import was for is gone." : {},
+    "The Start Page and Private Browsing let what’s behind the window show through." : {},
     "The address uses a format or protocol Ohm doesn’t support." : {
       "localizations" : {
         "ar" : {
@@ -10574,6 +10640,7 @@
     "This chat is waiting for a private secret on your Mac. Respond or cancel it on your Mac first." : {},
     "This clears the history %@ and its Sub-Spaces share." : {},
     "This copy of Ohm doesn’t have Keychain permission." : {},
+    "This copy of Ohm doesn’t update itself." : {},
     "This device" : {
       "localizations" : {
         "ar" : {
@@ -10849,6 +10916,7 @@
         }
       }
     },
+    "Toggle Agents Sidebar (⌥⌘A)" : {},
     "Toggle Ask Sidebar (⌥⌘A)" : {},
     "Toggle Console" : {},
     "Toggle Content Blocking" : {
@@ -10933,6 +11001,7 @@
     "Translation" : {},
     "Translation cancelled. Original text restored." : {},
     "Translation could not finish. %@" : {},
+    "Translucent Start Page" : {},
     "Travel" : {
       "localizations" : {
         "ar" : {
@@ -11049,6 +11118,8 @@
     "Turn blocking off for a site from its page menu. Ad blocking settings stay on this device." : {},
     "Turn off Sync on this Mac" : {},
     "Turn on %@ in System Settings, or click + and choose %@ from Applications." : {},
+    "Turn on Agents in Settings to use on-device Apple Intelligence." : {},
+    "Turn on Apple Intelligence in Settings to use on-device Agents." : {},
     "Turn on Apple Intelligence in Settings to use on-device Ask." : {},
     "Turn on Ask in Settings to use on-device Apple Intelligence." : {},
     "Turn on Location for Ohm in Settings, then return to continue." : {},
@@ -11089,7 +11160,9 @@
       }
     },
     "Type $yt and a space to search YouTube." : {},
+    "Type /btw to ask on the side. Interrupted chats on your Mac pick up where they left off." : {},
     "Type @tabs, @saved, @history, @actions or @spaces, then a space or Tab, to show only that kind." : {},
+    "Type Keys" : {},
     "Type Shortcut" : {},
     "Type a provider’s name or shortcut and press Tab." : {},
     "Type a space after a word to search it." : {},
@@ -11272,6 +11345,7 @@
     "Up to %lld characters" : {},
     "Up to %lld per row" : {},
     "Up to date" : {},
+    "Up to date. Last checked %@." : {},
     "Update" : {},
     "Update Automatically" : {},
     "Update Available" : {},
@@ -11383,6 +11457,7 @@
     "Used by %@" : {
       "comment" : "A tab's mark while an agent uses it."
     },
+    "Used by Agents" : {},
     "Used by Ask" : {},
     "Used memory" : {},
     "Used passkey" : {},
@@ -11458,6 +11533,7 @@
     "View on Chrome Web Store" : {},
     "View pages side by side, change focus, and rearrange cards." : {},
     "View the Roadmap" : {},
+    "View your Mac’s desktop, a window, or a tab from your other devices." : {},
     "Viewing paused while Ohm was in the background." : {},
     "Viewport" : {},
     "Viewport Height" : {},
@@ -11506,8 +11582,16 @@
     "Waiting for you to sign in" : {},
     "Waiting for “%@”" : {},
     "Waiting on %@" : {},
+    "Waiting on %lld PRs" : {},
+    "Waiting on %lld commands" : {},
+    "Waiting on %lld scheduled tasks" : {},
     "Waiting on %lld subagents" : {},
+    "Waiting on %lld tasks" : {},
+    "Waiting on 1 PR" : {},
+    "Waiting on 1 command" : {},
+    "Waiting on 1 scheduled task" : {},
     "Waiting on 1 subagent" : {},
+    "Waiting on 1 task" : {},
     "Waiting to upload" : {},
     "Waiting…" : {},
     "Wants to download multiple files automatically" : {},
@@ -11582,11 +11666,13 @@
         }
       }
     },
+    "What Agents remember" : {},
     "What Ask remembers" : {},
     "What a full swipe does, and the first button" : {},
     "What went wrong?" : {},
     "What's New" : {},
     "What's New in Ohm %@" : {},
+    "What’s New" : {},
     "What’s in the attached files?" : {},
     "Wheat" : {},
     "When Ohm opens" : {
@@ -11676,6 +11762,7 @@
     "Working section" : {},
     "Working…" : {},
     "Wrap Lines" : {},
+    "Write a short report in Ohm, and see everything in it before you share it." : {},
     "Wyvern" : {
       "extractionState" : "manual",
       "localizations" : {
@@ -11701,6 +11788,7 @@
     "Your Mac" : {},
     "Your Mac can’t use this Space. Unlock it there, or sync Spaces with your Mac, then try again." : {},
     "Your Mac is offline. Try again when it connects." : {},
+    "Your Mac’s Screen, Anywhere" : {},
     "Your Space" : {
       "localizations" : {
         "ar" : {
@@ -12089,6 +12177,7 @@
         }
       }
     },
+    "let Agents sign in for you with your saved passwords and passkeys, without asking each time" : {},
     "let Ask sign in for you with your saved passwords and passkeys, without asking each time" : {},
     "link broken" : {},
     "link missing" : {},
