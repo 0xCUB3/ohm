@@ -10,7 +10,7 @@ enum OrbitSettingsMetrics {
     static let fieldWidth: CGFloat = 260
     static let groupSpacing: CGFloat = 14
     static let captionWidth: CGFloat = 356
-    static let checkboxIndent: CGFloat = 18
+    static let checkboxIndent: CGFloat = 21
     static let listWidth: CGFloat = 205
     static let listSpacing: CGFloat = 10
     static let listHeight: CGFloat = 443

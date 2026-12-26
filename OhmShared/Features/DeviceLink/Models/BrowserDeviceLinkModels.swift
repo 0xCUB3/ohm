@@ -15,8 +15,8 @@ enum BrowserDeviceLinkAccess: String, CaseIterable, Identifiable, Hashable, Send
 
     var title: String {
         switch self {
-        case .tabsOnly: String(localized: "Tabs & Read Ask")
-        case .askAndTabs: String(localized: "Run Ask & Tabs")
+        case .tabsOnly: String(localized: "Tabs & Read Agents")
+        case .askAndTabs: String(localized: "Run Agents & Tabs")
         }
     }
 

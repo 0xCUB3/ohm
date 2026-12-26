@@ -226,7 +226,8 @@ public final class AgentRelayCapability: LinkCapability, @unchecked Sendable {
         onRequestAskAccess: @escaping @Sendable (PeerContext) async -> RemoteAccessUpgradeResponse = { peer in
             RemoteAccessUpgradeResponse(
                 approved: peer.effectiveScope >= .approve, grantedScope: peer.effectiveScope,
-                message: peer.effectiveScope >= .approve ? nil : "Ask access requests aren’t supported on this host.")
+                message: peer.effectiveScope >= .approve
+                    ? nil : "Agents access requests aren’t supported on this host.")
         },
         onRunRemoteAsk: @escaping @Sendable (RemoteAskRequest, PeerContext) async -> RemoteAskResponse
     ) {

@@ -50,8 +50,10 @@ struct OrbitAskTurnView: View, Equatable {
 
     private func isRemoteAccessPermissionError(_ message: String) -> Bool {
         guard isRemoteHost else { return false }
-        return message.contains("Run Ask & Tabs")
+        return message.contains("Run Agents & Tabs")
+            || message.contains("Run Ask & Tabs")
             || message.contains("Tabs Only")
+            || message.contains("Tabs & Read Agents")
             || message.contains("Tabs & Read Ask")
             || (message.hasPrefix("Requires ") && message.contains(" access"))
     }

@@ -452,7 +452,7 @@ public enum AgentDispatchError: Error, Sendable, Equatable, CustomStringConverti
         case .unknownTool(let name): "Unknown tool '\(name)'. Call tools/list to see the available Ohm tools."
         case .invalidArguments(let detail): detail
         case .deniedByTrustDial(let mode, let tool):
-            "'\(tool)' is not allowed in \(mode.title) mode, which never changes anything. The person can choose Ask or Full Access in the Ask composer permission menu or Ohm Settings > Ask."
+            "'\(tool)' is not allowed in \(mode.title) mode, which never changes anything. The person can choose Auto or Full Access in the Agents composer permission menu or Ohm Settings > Agents."
         case .privateSpaceMemoryBlocked: "Sovereign Memory is disabled inside Private Spaces."
         case .privateSpaceReadBlocked: "Private Space tabs and data cannot be read or modified by agents."
         case .tabClosed(let address):
@@ -3086,7 +3086,7 @@ public actor AgentToolDispatcher {
         ]
         if !record.isApproved {
             answer["nextStep"] =
-                "Tell the person this note waits for their approval in Ohm Settings > Ask > Manage Memory. No chat uses it until then."
+                "Tell the person this note waits for their approval in Ohm Settings > Agents > Manage Memory. No chat uses it until then."
         }
         return Self.json(answer)
     }
@@ -3885,7 +3885,7 @@ public actor AgentToolDispatcher {
         let request = AgentApprovalRequest(
             toolName: Self.signInTool, domain: URL(string: site)?.host ?? "", actionSummary: need.request,
             reversibility: .ohmCanUndo, tabID: tabID, targetOrigin: Self.strictCanonicalOrigin(forURLString: site),
-            reason: "Ask carries on automatically once you’re done.", signInNeed: need)
+            reason: "Agents carry on automatically once you’re done.", signInNeed: need)
         guard let handler = context.approvalHandler else { throw AgentDispatchError.approvalRequired(request) }
         let answered = await waitingForPerson {
             await withTaskGroup(of: Bool.self) { group in
@@ -3925,7 +3925,7 @@ public actor AgentToolDispatcher {
                 reversibility: .ohmCanUndo,
                 tabID: tabID,
                 targetOrigin: Self.strictCanonicalOrigin(forURLString: site),
-                reason: "Ask carries on automatically once you’re done.",
+                reason: "Agents carry on automatically once you’re done.",
                 signInNeed: need)
             guard let handler = context.approvalHandler else {
                 throw AgentDispatchError.approvalRequired(request)
@@ -4393,7 +4393,7 @@ public actor AgentToolDispatcher {
                 toolName: "browser_act", domain: URL(string: tab.urlString)?.host ?? "",
                 actionSummary: "Use your tab “\(name)”", reversibility: .irreversible, tabID: tab.id,
                 targetOrigin: Self.strictCanonicalOrigin(forURLString: tab.urlString), kind: .submit,
-                reason: "Ask works in tabs of its own unless you let it use one of yours."),
+                reason: "Agents work in tabs of their own unless you let them use one of yours."),
             asksAlways: true, context: context)
         grantedTabIDs.insert(tab.id)
         return candidateID

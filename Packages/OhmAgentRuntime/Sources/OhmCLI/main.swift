@@ -500,7 +500,7 @@ struct OhmCLI {
                 switch sub {
                 case "list":
                     let threads = reply["threads"] as? [[String: Any]] ?? []
-                    if threads.isEmpty { return print("No Ask threads.") }
+                    if threads.isEmpty { return print("No Agents threads.") }
                     for t in threads {
                         print(
                             "\(t["id"] as? String ?? "?")\t\(t["status"] as? String ?? "?")\t\(t["title"] as? String ?? "")"

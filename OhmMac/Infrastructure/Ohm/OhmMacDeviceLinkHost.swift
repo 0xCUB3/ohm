@@ -1191,7 +1191,7 @@ final class OhmMacDeviceLinkHost: BrowserDeviceLinkHosting {
                 existing.grantedScope,
                 String(
                     localized:
-                        "Not allowed on the host Mac. To allow it, set this device to Run Ask & Tabs there in Settings → Devices."
+                        "Not allowed on the host Mac. To allow it, set this device to Run Agents & Tabs there in Settings → Devices."
                 ))
         }
         guard bridge.setAccess(.askAndTabs, for: current.id) else {

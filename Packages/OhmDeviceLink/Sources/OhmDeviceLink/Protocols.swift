@@ -87,12 +87,12 @@ public enum DeviceLinkError: Error, Sendable, Equatable, LocalizedError {
             if msg.hasPrefix("Requires ") && msg.contains(" access") {
                 if msg.contains("Ohm Settings") || msg.contains("Request Access") { return msg }
                 return
-                    "\(msg). Request access below or set this device to Run Ask & Tabs in Ohm Settings → Devices on the host Mac."
+                    "\(msg). Request access below or set this device to Run Agents & Tabs in Ohm Settings → Devices on the host Mac."
             }
             return msg.hasPrefix("This device ") ? msg : "Could not verify device identity: \(msg)"
         case .unauthorizedScope(let req, let granted):
             return
-                "Requires \(Self.accessLabel(for: req)) access (currently \(Self.accessLabel(for: granted))). Request access below or set this device to Run Ask & Tabs in Ohm Settings → Devices on the host Mac."
+                "Requires \(Self.accessLabel(for: req)) access (currently \(Self.accessLabel(for: granted))). Request access below or set this device to Run Agents & Tabs in Ohm Settings → Devices on the host Mac."
         case .peerRevoked:
             return "That Mac removed this device. Connect to it again in Ohm Settings > Devices."
         case .privateSpaceBlocked: return "Private windows stay on their device."
@@ -112,8 +112,8 @@ public enum DeviceLinkError: Error, Sendable, Equatable, LocalizedError {
 
     private static func accessLabel(for scope: DeviceLinkScope) -> String {
         switch scope {
-        case .tabsOnly: return "Tabs & Read Ask"
-        case .approve: return "Run Ask & Tabs"
+        case .tabsOnly: return "Tabs & Read Agents"
+        case .approve: return "Run Agents & Tabs"
         case .fullControl: return "Full Control"
         }
     }

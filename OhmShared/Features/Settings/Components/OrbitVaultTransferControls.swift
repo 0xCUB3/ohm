@@ -107,7 +107,7 @@ struct OrbitVaultTransferControls: View {
             #if os(macOS)
                 note("In Passwords, choose File > Export Data to Another App, then choose Ohm.")
             #else
-                note("To import, open Passwords, choose Export Data to Another App, then choose Ohm.")
+                note("To import, open Apple Passwords, choose Export Data to Another App, then choose Ohm.")
             #endif
         case .working: waiting("Exporting passwords…")
         case .done(let report):

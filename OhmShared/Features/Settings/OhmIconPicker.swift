@@ -226,7 +226,7 @@ struct OhmIconPicker: View {
 
         private static let swatchSize: CGFloat = 26
         private static let ringSize: CGFloat = 33
-        private static let hitSize: CGFloat = 34
+        private static let hitSize: CGFloat = 44
         private static let gridColumns = Array(repeating: GridItem(.flexible(), spacing: 8), count: 5)
 
         // MARK: - Variables
@@ -236,8 +236,8 @@ struct OhmIconPicker: View {
 
         var body: some View {
             ViewThatFits(in: .horizontal) {
-                HStack(spacing: 10) { swatches }
-                LazyVGrid(columns: Self.gridColumns, spacing: 12) { swatches }
+                HStack(spacing: 0) { swatches }
+                LazyVGrid(columns: Self.gridColumns, spacing: 2) { swatches }
             }
             .padding(.vertical, 2)
         }
@@ -265,7 +265,7 @@ struct OhmIconPicker: View {
                                 .frame(width: Self.ringSize, height: Self.ringSize)
                         }
                         .frame(width: Self.hitSize, height: Self.hitSize)
-                        .contentShape(Circle())
+                        .contentShape(Rectangle())
                 }
                 .buttonStyle(.plain)
                 .accessibilityLabel(Text(option.title))

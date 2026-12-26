@@ -660,7 +660,7 @@ public actor FoundationModelsHarness: HarnessTransport {
             case .deviceNotEligible:
                 return "This Mac doesn’t support on-device Apple Intelligence."
             case .appleIntelligenceNotEnabled:
-                return "Turn on Apple Intelligence in System Settings to use on-device Ask."
+                return "Turn on Apple Intelligence in System Settings to use on-device Agents."
             case .modelNotReady:
                 return assetsUnavailableMessage
             @unknown default:
