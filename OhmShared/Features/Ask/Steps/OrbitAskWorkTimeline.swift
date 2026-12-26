@@ -15,6 +15,7 @@ struct OrbitAskWorkTimelineView: View, Equatable {
             }
         }
         var step: BrowserAskStep? { if case .step(let step) = self { step } else { nil } }
+        var thought: String? { if case .thought(_, let text) = self { text } else { nil } }
     }
     enum Section: Identifiable {
         case message(id: String, text: String)
@@ -144,10 +145,9 @@ struct OrbitAskWorkTimelineView: View, Equatable {
 
     // MARK: - Actions - Order
 
-    /// The turn's work in order. While it is at work every thought stands on its own, so what the agent said stays
-    /// up as steps come in after it. Once it is over, thoughts fold in with the steps around them.
+    /// The turn's work in order. Thoughts and steps between two things the agent said make one section, named for
+    /// what came first in it, so one that is open stays open as more comes in.
     static func sections(of turn: BrowserAskTurn) -> [Section] {
-        let isRunning = turn.state.isRunning
         var sections: [Section] = []
         // The section still growing, of work or of chats, which any other kind ends.
         var (work, chats) = ([Entry](), [BrowserAskStep]())
@@ -172,10 +172,7 @@ struct OrbitAskWorkTimelineView: View, Equatable {
             let thoughts = OrbitAskWorkSummary.thoughtBlocks(from: String(text)).reduce(into: [String]()) {
                 if $0.isEmpty || $1.hasPrefix("**") { $0.append($1) } else { $0[$0.count - 1] += "\n\n" + $1 }
             }
-            for (i, thought) in thoughts.enumerated() {
-                let entry = Entry.thought(id: "thought-\(offset)-\(i)", text: thought)
-                if isRunning { add(.work([entry])) } else { add(entry) }
-            }
+            for (i, thought) in thoughts.enumerated() { add(.thought(id: "thought-\(offset)-\(i)", text: thought)) }
         }
         let reasoning = turn.reasoning
         var offset = 0
@@ -224,6 +221,12 @@ struct OrbitAskWorkTimelineView: View, Equatable {
         if hasPlaces { think(reasoning[cursor...], at: offset) }
         flush()
         return sections
+    }
+    /// What stays in view below the folded rest while a turn is at work: its running steps, or else the thought it is
+    /// on, which is over once the agent says something.
+    static func live(in entries: [Entry], hasReply: Bool) -> [Entry] {
+        let active = entries.filter { $0.step?.isActive == true }
+        return active.isEmpty && !hasReply ? entries.suffix(1).filter { $0.thought != nil } : active
     }
     private static func viewedImages(in steps: [BrowserAskStep], folder: String?) -> [OrbitAskViewedImage] {
         var order: [String] = []
@@ -348,13 +351,15 @@ struct OrbitAskWorkTimelineView: View, Equatable {
     private func group(_ id: String, _ entries: [Entry], isLatest: Bool) -> some View {
         let isOpen = places?.isOpen(id, of: turn.id) == true
         let steps = entries.compactMap(\.step)
-        let active = steps.filter(\.isActive)
-        let summary = OrbitAskWorkSummary.describe(steps: isLatest ? steps.filter { !$0.isActive } : steps)
+        let live = isLatest ? Self.live(in: entries, hasReply: hasReply) : []
+        let folded = entries.filter { entry in !live.contains { $0.id == entry.id } }
+        let summary = OrbitAskWorkSummary.describe(steps: folded.compactMap(\.step))
+        let thought = isLatest && !isOpen ? folded.last?.thought.map(OrbitAskWorkSummary.thoughtLine) : nil
         let images = Self.viewedImages(in: steps, folder: actions.folder)
         return VStack(alignment: .leading, spacing: OrbitAskStepMetrics.rowSpacing) {
-            if summary != nil || !isLatest {
+            if !folded.isEmpty {
                 OrbitAskStepRow(
-                    symbol: summary?.symbol ?? "brain", label: summary?.text ?? String(localized: "Thought"),
+                    symbol: summary?.symbol ?? "brain", label: summary?.text ?? thought ?? String(localized: "Thought"),
                     lines: summary?.lines, time: steps.first?.startedAt, isOpen: isOpen
                 ) { toggle { places?.toggle(id, of: turn.id) } }
             }
@@ -363,10 +368,8 @@ struct OrbitAskWorkTimelineView: View, Equatable {
                     .padding(.leading, OrbitAskStepMetrics.indent).environment(\.orbitAskStepsAreNarrow, isNarrow)
                     .clipped()
                     .transition(Self.reveal(reduceMotion: reduceMotion))
-            } else if isLatest {
-                ForEach(active) {
-                    OrbitAskStepView(step: $0, turn: turn, actions: actions, toggle: toggle).transition(Self.replacing)
-                }
+            } else {
+                rows(of: live).transition(Self.replacing)
             }
             if !images.isEmpty { OrbitAskViewedImagesView(images: images) }
         }

@@ -833,7 +833,7 @@ final class AskOrchestrationTests: XCTestCase {
         XCTAssertFalse(store.isPersonHere(for: parent.id))
     }
 
-    /// What the agent says stays up as steps come in after it, a delegated task included, until the turn is over.
+    /// What the agent says keeps its place between the work before and after it, a delegated task included.
     func testWhatTheAgentSaysStaysInOrderUntilTheTurnEnds() async throws {
         let backend = makeBackend()
         let store = makeStore(local: backend)
@@ -875,8 +875,8 @@ final class AskOrchestrationTests: XCTestCase {
         XCTAssertEqual(
             try told(),
             [
-                "thinks Plan it.", "a, b", "says Handing it over.", "chats", "says Now the rest.", "c",
-                "thinks Almost there.", "d",
+                "thinks Plan it., a, b", "says Handing it over.", "chats", "says Now the rest.",
+                "c, thinks Almost there., d",
             ])
 
         // A step out of order takes no words with it.
@@ -886,6 +886,63 @@ final class AskOrchestrationTests: XCTestCase {
         emit([.completed("Done.")])
         try await waitUntil { store.thread(chat.id)?.turns.first?.state.isRunning == false }
         XCTAssertEqual(try told().first, "thinks Plan it., a, b")
+    }
+
+    /// While a turn is at work, what is over folds into one group on each side of what the agent said, and only what
+    /// it is doing now stays in view. A group keeps its name as work comes in, so one that is open stays open.
+    func testFinishedWorkFoldsAroundWhatTheAgentSaysWhileTheTurnRuns() throws {
+        var turn = BrowserAskTurn(id: UUID(), prompt: "Start")
+        func think(_ text: String) { turn.reasoning += (turn.reasoning.isEmpty ? "" : "\n\n") + text }
+        func start(_ id: String, saying message: String? = nil) {
+            let start = message.map { _ in turn.reasoning.count }
+            turn.reasoning += message ?? ""
+            turn.steps.append(
+                BrowserAskStep(
+                    id: id, toolName: "bash", reasoningOffset: turn.reasoning.count, narrationStart: start))
+        }
+        func finish() { for index in turn.steps.indices { turn.steps[index].isFinished = true } }
+        func groups() -> [(id: String, entries: [String], live: [String])] {
+            OrbitAskWorkTimelineView.sections(of: turn).compactMap { section in
+                guard case .work(let entries) = section else { return nil }
+                func names(_ entries: [OrbitAskWorkTimelineView.Entry]) -> [String] {
+                    entries.map { $0.thought ?? $0.id }
+                }
+                return (
+                    section.id, names(entries), names(OrbitAskWorkTimelineView.live(in: entries, hasReply: false))
+                )
+            }
+        }
+
+        start("a")
+        finish()
+        think("One.")
+        let first = try XCTUnwrap(groups().first)
+        XCTAssertEqual(first.live, ["One."])
+        start("b")
+        XCTAssertEqual(groups().first?.live, ["b"])
+        finish()
+        think("Two.")
+        start("c", saying: "Running them together.")
+        finish()
+        let second = try XCTUnwrap(groups().last)
+        think("Three.")
+        XCTAssertEqual(groups().last?.live, ["Three."])
+        start("d")
+        finish()
+        think("Four.")
+        start("e")
+        start("f")
+
+        XCTAssertEqual(groups().first?.entries, ["a", "One.", "b", "Two."])
+        XCTAssertEqual(groups().last?.entries, ["c", "Three.", "d", "Four.", "e", "f"])
+        XCTAssertEqual(groups().last?.live, ["e", "f"])
+        XCTAssertEqual(groups().map(\.id), [first.id, second.id])
+
+        // What it was thinking is over once it says something, and the groups stay as they are once the turn ends.
+        XCTAssertTrue(OrbitAskWorkTimelineView.live(in: [.thought(id: "t", text: "Five.")], hasReply: true).isEmpty)
+        finish()
+        turn.state = .done
+        XCTAssertEqual(groups().map(\.id), [first.id, second.id])
     }
 
     /// While a paired Mac is only polled, its snapshot moves what was said to its step, and none older takes it back.
