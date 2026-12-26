@@ -218,15 +218,17 @@ struct ComputerPermissionTests {
         }
     }
 
-    @Test("A permission the person closes is asked for once, and nothing runs")
+    @Test("A permission not yet granted in System Settings stays retryable without running the action")
     func permissionClosed() async {
         let mac = FakeMac(missing: .accessibility)
         let person = Person()
         let dispatcher = AgentToolDispatcher(bridge: mac)
         for _ in 0..<2 {
-            #expect(await dispatcher.dispatch(call("tree"), context: person.context).isError)
+            let result = await dispatcher.dispatch(call("tree"), context: person.context)
+            #expect(result.isError)
+            #expect(result.contentJSON.contains("System Settings"))
         }
-        #expect(await mac.permissionsAsked == [.accessibility])
+        #expect(await mac.permissionsAsked == [.accessibility, .accessibility])
         #expect(await mac.calls.isEmpty)
     }
 
