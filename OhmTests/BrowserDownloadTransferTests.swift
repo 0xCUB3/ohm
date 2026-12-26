@@ -38,12 +38,12 @@ final class BrowserDownloadTransferTests: XCTestCase {
 
         // MARK: - Initializers
 
-        init(server: BrowserPrivacyHTTPServer) async throws {
+        init(server: BrowserPrivacyHTTPServer, profileID: UUID = UUID(), isPrivate: Bool = true) async throws {
             let configuration = WKWebViewConfiguration()
             configuration.websiteDataStore = .nonPersistent()
             page = WebKitEnginePage(
-                id: UUID(), profileID: UUID(), webView: WKWebView(frame: .zero, configuration: configuration),
-                contentRuleLists: [], ownsUserContentController: true, isPrivate: true)
+                id: UUID(), profileID: profileID, webView: WKWebView(frame: .zero, configuration: configuration),
+                contentRuleLists: [], ownsUserContentController: true, isPrivate: isPrivate)
             self.server = server
             super.init()
             server.overrideResponse = { _ in ("200 OK", "Content-Type: text/plain\r\n", Data("report".utf8)) }
@@ -184,6 +184,37 @@ final class BrowserDownloadTransferTests: XCTestCase {
         XCTAssertTrue(downloads.activeIDs.isEmpty)
         XCTAssertTrue(downloads.blockedIDs.isEmpty)
         XCTAssertFalse(FileManager.default.fileExists(atPath: fixture.destination.path))
+    }
+
+    @MainActor
+    func testBlockedAutomaticDownloadResetOnNavigationFailsInCoreLedger() async throws {
+        let server = try BrowserPrivacyHTTPServer()
+        let seed = SessionState.Seed.preview
+        let profileID = try XCTUnwrap(seed.spaces.first?.profileID)
+        let fixture = try await WebDownload(server: server, profileID: profileID, isPrivate: false)
+        defer { fixture.stop() }
+        let core = OhmKernel()
+        let center = BrowserDownloadCenter(core: core)
+        core.engines.register(fixture.binding, isDefault: true)
+        try core.send(OpenWorkspace(kind: .persistent, seed: seed))
+        let downloads = fixture.downloads
+
+        let (id, _) = try await fixture.automaticDownload()
+        try await fixture.wait { downloads.blockedIDs.contains(id) }
+        core.drain()
+        let blocked = try XCTUnwrap(center.items.first { $0.filename == "report.txt" })
+        XCTAssertEqual(blocked.phase, .blockedAutomaticDownload)
+
+        downloads.resetAutomaticSequence(of: fixture.page.id)
+        core.drain()
+        XCTAssertTrue(downloads.blockedIDs.isEmpty)
+        XCTAssertTrue(downloads.activeIDs.isEmpty)
+        let failed = try XCTUnwrap(center.item(blocked.id))
+        XCTAssertEqual(failed.phase, .failed)
+        XCTAssertTrue(failed.message?.contains("Reload the original page") == true, failed.message ?? "")
+        center.restart(blocked.id)
+        core.drain()
+        XCTAssertNotEqual(center.item(blocked.id)?.phase, .preparing)
     }
 
     // MARK: - Actions - Transfers

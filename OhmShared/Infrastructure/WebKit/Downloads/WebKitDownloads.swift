@@ -16,6 +16,7 @@ final class WebKitDownloads: NSObject {
         let id = UUID()
         let profileID: UUID
         let pageID: UUID
+        let documentGeneration: Int
         weak var page: WebKitEnginePage?
         let startedAt = Date.now
         /// Reconstructed only for the interval between blocking and approval.
@@ -40,10 +41,14 @@ final class WebKitDownloads: NSObject {
         var hasEnded = false
         var engineID: String { id.uuidString }
 
-        init(page: WebKitEnginePage, download: WKDownload, origin: SiteOrigin?, spaceID: UUID?, userInitiated: Bool) {
+        init(
+            page: WebKitEnginePage, download: WKDownload, origin: SiteOrigin?, spaceID: UUID?, userInitiated: Bool,
+            documentGeneration: Int
+        ) {
             let request = download.originalRequest
             profileID = page.profileID
             pageID = page.id
+            self.documentGeneration = documentGeneration
             self.page = page
             sourceURL = request?.url
             self.origin = origin
@@ -67,6 +72,7 @@ final class WebKitDownloads: NSObject {
     private var byDownload: [ObjectIdentifier: Transfer] = [:]
     private var destinations: [UUID: CheckedContinuation<String?, Never>] = [:]
     private var automaticAllowances: [AutomaticScope: Bool] = [:]
+    private var documentGenerations: [UUID: Int] = [:]
 
     #if DEBUG || OHM_TEST_FIXTURES
         var activeIDs: Set<String> { Set(transfers.keys) }
@@ -94,16 +100,18 @@ final class WebKitDownloads: NSObject {
         let transfer = Transfer(
             page: page, download: download, origin: Self.origin(of: download, in: page.webView),
             spaceID: binding.core?.state.pages[page.id]?.spaceID,
-            userInitiated: Self.isUserInitiated(download) || isUserInitiated)
+            userInitiated: Self.isUserInitiated(download) || isUserInitiated,
+            documentGeneration: documentGenerations[page.id, default: 0])
         transfers[transfer.engineID] = transfer
         register(download, for: transfer)
         report(transfer, .preparing)
     }
 
     func resetAutomaticSequence(of pageID: UUID) {
+        documentGenerations[pageID, default: 0] += 1
         automaticAllowances = automaticAllowances.filter { $0.key.pageID != pageID }
         for transfer in transfers.values where transfer.pageID == pageID && transfer.replay != nil {
-            end(transfer, .canceled)
+            end(transfer, .failed, detail: "Reload the original page, then try the download again.")
         }
     }
 
@@ -245,6 +253,7 @@ final class WebKitDownloads: NSObject {
     }
     private func block(_ transfer: Transfer, _ download: WKDownload) {
         guard transfer.page != nil, !transfer.isApprovedRetry,
+            transfer.documentGeneration == documentGenerations[transfer.pageID, default: 0],
             let request = download.originalRequest?.replayableDownloadRequest
         else { return end(transfer, .failed, detail: "Reload the original page, then try the download again.") }
         forget(download, of: transfer)

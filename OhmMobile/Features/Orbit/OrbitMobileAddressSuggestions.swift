@@ -143,7 +143,8 @@ struct OrbitMobileAddressSuggestions {
                     id: "completion", symbol: "globe", title: address, faviconData: known?.faviconData,
                     canOpenInSplit: canOpenInSplit(completionAction)
                 ) { opening in
-                    perform(completionAction, opening: opening)
+                    guard let current = self.completion else { return }
+                    perform(.openAddress(current.accepted), opening: opening)
                 }, at: 0)
         }
         suggestions += guesses.prefix(Self.sectionLimit - 1).map(row(from:))

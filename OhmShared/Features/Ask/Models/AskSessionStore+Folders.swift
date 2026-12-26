@@ -50,7 +50,9 @@ extension AskSessionStore {
 
     func hearFolders(of mac: UUID) async {
         let generation = macGenerations[mac, default: 0]
-        guard isCurrent(mac, generation), let list = try? await remote.chats(on: mac), isCurrent(mac, generation)
+        let wasPaired = deviceLink.pairedMacs.contains { $0.id == mac }
+        guard let list = try? await remote.chats(on: mac),
+            folderSessionRemainsCurrent(mac, generation: generation, wasPaired: wasPaired)
         else { return }
         macModels[mac, default: .init()].entries = list.folders
         macModels[mac]?.folders = Dictionary(
@@ -62,7 +64,16 @@ extension AskSessionStore {
     /// Does what `request` asks in the folders of Mac `mac`, or answers nil when it says no. Throws when it can't be
     /// reached.
     func browseFolders(_ request: FolderBrowseRequest, on mac: UUID) async throws -> FolderListing? {
-        try await remote.browseFolders(request, on: mac)
+        let generation = macGenerations[mac, default: 0]
+        let wasPaired = deviceLink.pairedMacs.contains { $0.id == mac }
+        guard folderSessionRemainsCurrent(mac, generation: generation, wasPaired: wasPaired) else { return nil }
+        let listing = try await remote.browseFolders(request, on: mac)
+        return folderSessionRemainsCurrent(mac, generation: generation, wasPaired: wasPaired) ? listing : nil
+    }
+
+    private func folderSessionRemainsCurrent(_ mac: UUID, generation: Int, wasPaired: Bool) -> Bool {
+        guard !Task.isCancelled, macGenerations[mac, default: 0] == generation else { return false }
+        return !wasPaired || deviceLink.pairedMacs.contains { $0.id == mac }
     }
 
     /// Has chat `id` work in `folder`, on that folder's Mac, where the chat moves with what was said. A running chat
@@ -155,8 +166,10 @@ extension AskSessionStore {
             return true
         }
         let generation = macGenerations[mac, default: 0]
-        guard isCurrent(mac, generation), await remote.changeFolder(path, settings, on: mac),
-            isCurrent(mac, generation)
+        let wasPaired = deviceLink.pairedMacs.contains { $0.id == mac }
+        guard folderSessionRemainsCurrent(mac, generation: generation, wasPaired: wasPaired),
+            await remote.changeFolder(path, settings, on: mac),
+            folderSessionRemainsCurrent(mac, generation: generation, wasPaired: wasPaired)
         else { return false }
         var entry = entry(of: folder)
         entry.settings = settings

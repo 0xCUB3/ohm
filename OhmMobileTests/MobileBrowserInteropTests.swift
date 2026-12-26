@@ -285,20 +285,29 @@ final class MobileBrowserInteropTests: XCTestCase {
         XCTAssertEqual(failClosedMenu.children.count, 1)
 
         let fileURL = try XCTUnwrap(URL(string: "ohm-file:///tmp/report.pdf"))
-        let rich = NSMutableAttributedString(string: "web str file")
+        let rich = NSMutableAttributedString(string: "web str file \(rawURL.absoluteString)")
+        let bareRange = NSRange(location: 13, length: rawURL.absoluteString.utf16.count)
         rich.addAttribute(.link, value: rawURL, range: NSRange(location: 0, length: 3))
+        rich.addAttribute(.orbitSource, value: rawURL.absoluteString, range: NSRange(location: 0, length: 3))
         rich.addAttribute(.link, value: rawURL.absoluteString, range: NSRange(location: 4, length: 3))
         rich.addAttribute(.link, value: fileURL, range: NSRange(location: 8, length: 4))
+        rich.addAttribute(.link, value: rawURL, range: bareRange)
+        rich.addAttribute(.orbitSource, value: rawURL.absoluteString, range: bareRange)
 
         let cleaned = OrbitAskTextView.sanitizedRichText(rich) { core.linkToCopy($0) }
         XCTAssertEqual(cleaned.attribute(.link, at: 0, effectiveRange: nil) as? URL, expectedURL)
         XCTAssertEqual(cleaned.attribute(.link, at: 4, effectiveRange: nil) as? URL, expectedURL)
         XCTAssertEqual(cleaned.attribute(.link, at: 8, effectiveRange: nil) as? URL, fileURL)
+        let cleanedPlain = OrbitAskTextView.plainText(of: cleaned)
+        XCTAssertFalse(cleanedPlain.contains("utm_source"), cleanedPlain)
+        XCTAssertTrue(cleanedPlain.contains(expectedURL.absoluteString), cleanedPlain)
 
         let stripped = OrbitAskTextView.sanitizedRichText(rich) { _ in nil }
         XCTAssertNil(stripped.attribute(.link, at: 0, effectiveRange: nil))
         XCTAssertNil(stripped.attribute(.link, at: 4, effectiveRange: nil))
         XCTAssertEqual(stripped.attribute(.link, at: 8, effectiveRange: nil) as? URL, fileURL)
+        let strippedPlain = OrbitAskTextView.plainText(of: stripped)
+        XCTAssertFalse(strippedPlain.contains("utm_source"), strippedPlain)
     }
 
 }

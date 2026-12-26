@@ -115,8 +115,13 @@ final class OrbitPasswordsModel {
             answer = .locked(asksItself: false)
             refusal = Self.message(for: error)
         }
-        // It may have locked while the owner was asked.
-        guard case .asking = access, generation == vault.secrets.approvalGeneration else { return }
+        // It may have locked while the owner was asked, including from another window sharing `approvalGeneration`.
+        guard case .asking = access else { return }
+        guard generation == vault.secrets.approvalGeneration else {
+            access = .locked(asksItself: false)
+            failure = nil
+            return
+        }
         access = answer
         failure = refusal
     }
@@ -194,7 +199,9 @@ final class OrbitPasswordsModel {
         guard stillOpen(generation) else { return nil }
         failure = nil
         do {
-            let secret = try await vault.secrets.reveal(item.id, browser: browser)
+            let secret = try await vault.secrets.reveal(item.id, browser: browser) { [browser, spaceAccess] spaceID in
+                browser.spaceModel(spaceID).map { spaceAccess.isLocked($0) } ?? false
+            }
             return stillOpen(generation) ? secret : nil
         } catch {
             guard stillOpen(generation) else { return nil }

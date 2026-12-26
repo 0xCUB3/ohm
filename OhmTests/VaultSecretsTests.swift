@@ -119,6 +119,35 @@ final class VaultSecretsTests: XCTestCase {
         XCTAssertEqual(fixture.authenticator.asked, 3)
     }
 
+    func testLockingOwningSpaceMidRevealWithholdsPassword() async throws {
+        @MainActor
+        final class LockGate {
+            var checks = 0
+            var isLocked = false
+
+            func evaluate(_ ids: Set<UUID>) -> [UUID: CredentialSpaceLock] {
+                checks += 1
+                // Keep Space unlocked during initial credential(id:) read, then lock mid-reveal before recheck.
+                if checks >= 2 { isLocked = true }
+                return Dictionary(uniqueKeysWithValues: ids.map { ($0, isLocked ? .locked : .open) })
+            }
+        }
+        let gate = LockGate()
+        let fixture = try Fixture { ids in
+            await gate.evaluate(ids)
+        }
+        let id = try await fixture.add()
+        gate.checks = 0
+        gate.isLocked = false
+
+        do {
+            _ = try await fixture.reveal(id)
+            XCTFail("Expected reveal to fail when owning Space locks mid-read")
+        } catch {
+            XCTAssertTrue(gate.isLocked)
+        }
+    }
+
     func testFailedInventoryOffersAnotherUnlockInsteadOfAnEmptyList() async throws {
         let fixture = try Fixture()
         let model = fixture.passwords(passkeys: UnavailablePasskeys())

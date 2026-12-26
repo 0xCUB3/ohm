@@ -241,9 +241,15 @@ final class OrbitAskTextView: OrbitAskPlatformTextView {
 
     /// The text in `range` as another app takes it, with markers and equations spelled out.
     func plainText(in range: NSRange) -> String {
+        Self.plainText(of: storage.attributedSubstring(from: range))
+    }
+
+    /// The plain-text representation of `attributed`, honoring `.orbitSource` markers and line breaks.
+    static func plainText(of attributed: NSAttributedString) -> String {
         var text = ""
-        storage.enumerateAttribute(.orbitSource, in: range) { source, range, _ in
-            text += source as? String ?? (storage.string as NSString).substring(with: range)
+        let fullRange = NSRange(location: 0, length: attributed.length)
+        attributed.enumerateAttribute(.orbitSource, in: fullRange) { source, range, _ in
+            text += source as? String ?? (attributed.string as NSString).substring(with: range)
         }
         return text.replacing("\u{2028}", with: "\n")
     }

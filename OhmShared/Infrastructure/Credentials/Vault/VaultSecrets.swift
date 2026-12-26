@@ -88,19 +88,24 @@ final class VaultSecrets {
     }
 
     /// The login `id`, once the device owner approves.
-    func reveal(_ id: UUID, browser: BrowserStore) async throws -> VaultSecret {
+    func reveal(
+        _ id: UUID, browser: BrowserStore, isSpaceLocked: (@MainActor (UUID) -> Bool)? = nil
+    ) async throws -> VaultSecret {
         let generation = approvalGeneration
         try await approve(browser)
         try checkApproval(generation, browser: browser)
         guard let saved = try await browser.credentialVault.credential(id: id) else {
             throw CredentialVaultError.missingCredential
         }
-        try checkApproval(generation, browser: browser)
+        try checkApproval(generation, spaceID: saved.descriptor.spaceID, browser: browser, isSpaceLocked: isSpaceLocked)
         let extras = try await browser.credentialVault.extras(id: id) ?? .empty
-        try checkApproval(generation, browser: browser)
+        try checkApproval(generation, spaceID: saved.descriptor.spaceID, browser: browser, isSpaceLocked: isSpaceLocked)
         var seen: Set<String> = [saved.password, ""]
         let earlier = try await browser.credentialVault.earlier(than: id).filter { seen.insert($0.password).inserted }
-        try checkApproval(generation, browser: browser)
+        // Revalidate that the owning Space stayed unlocked across all asynchronous reads before releasing the password.
+        guard try await browser.credentialVault.credential(id: id)?.descriptor.spaceID == saved.descriptor.spaceID
+        else { throw CredentialVaultError.missingCredential }
+        try checkApproval(generation, spaceID: saved.descriptor.spaceID, browser: browser, isSpaceLocked: isSpaceLocked)
         return VaultSecret(
             id: id, title: saved.descriptor.displayName ?? "", username: saved.descriptor.username,
             password: saved.password, sites: saved.descriptor.origins, notes: extras.notes, codeLink: extras.codeLink,
@@ -178,12 +183,18 @@ final class VaultSecrets {
 
     // MARK: - Actions - Access
 
-    private func checkApproval(_ generation: Int, browser: BrowserStore) throws {
+    private func checkApproval(
+        _ generation: Int, spaceID: UUID? = nil, browser: BrowserStore,
+        isSpaceLocked: (@MainActor (UUID) -> Bool)? = nil
+    ) throws {
         try Task.checkCancellation()
         guard
             VaultApprovalCheck().permits(
                 generation: generation, current: approvalGeneration, isPrivate: browser.isPrivateBrowsing)
         else { throw CancellationError() }
+        if let spaceID, isSpaceLocked?(spaceID) == true {
+            throw OhmVaultError.lockedSpaceBlocked
+        }
     }
 
     private func approve(_ browser: BrowserStore) async throws {

@@ -58,13 +58,14 @@ extension OrbitAskTextView {
         let rich = try? sanitized.data(
             from: NSRange(location: 0, length: sanitized.length),
             documentAttributes: [.documentType: NSAttributedString.DocumentType.rtf])
-        var item: [String: Any] = ["public.utf8-plain-text": plainText(in: range)]
+        var item: [String: Any] = ["public.utf8-plain-text": Self.plainText(of: sanitized)]
         item["public.rtf"] = rich
         UIPasteboard.general.setItems([item])
     }
 
-    /// Cleans every HTTP(S) `.link` attribute through `prepareLink`, removing the attribute
-    /// when preparation fails so exported RTF never leaks raw tracking parameters.
+    /// Cleans every HTTP(S) `.link` attribute, `.orbitSource` URL, and bare URL text through
+    /// `prepareLink`, failing closed when preparation fails so neither RTF nor plain text leaks
+    /// raw tracking parameters.
     static func sanitizedRichText(
         _ source: NSAttributedString,
         prepareLink: (URL) -> BrowserCopiedLink?
@@ -72,14 +73,59 @@ extension OrbitAskTextView {
         guard source.length > 0 else { return source }
         let mutable = NSMutableAttributedString(attributedString: source)
         let fullRange = NSRange(location: 0, length: mutable.length)
+        var replacements: [(range: NSRange, rawURL: URL, cleanedURL: URL?)] = []
         mutable.enumerateAttribute(.link, in: fullRange) { value, range, _ in
             guard let rawURL = value as? URL ?? (value as? String).flatMap(URL.init(string:)),
                 rawURL.webScheme != nil
             else { return }
-            if let cleanedURL = prepareLink(rawURL)?.url {
+            replacements.append((range, rawURL, prepareLink(rawURL)?.url))
+        }
+        for entry in replacements.reversed() {
+            let range = entry.range
+            let rawString = entry.rawURL.absoluteString
+            if let cleanedURL = entry.cleanedURL {
+                let cleanedString = cleanedURL.absoluteString
                 mutable.addAttribute(.link, value: cleanedURL, range: range)
+                if let sourceValue = mutable.attribute(.orbitSource, at: range.location, effectiveRange: nil) as? String
+                {
+                    if sourceValue == rawString || URL(string: sourceValue) == entry.rawURL {
+                        mutable.addAttribute(.orbitSource, value: cleanedString, range: range)
+                    } else if sourceValue.contains(rawString) {
+                        mutable.addAttribute(
+                            .orbitSource, value: sourceValue.replacing(rawString, with: cleanedString), range: range)
+                    }
+                }
+                let shown = (mutable.string as NSString).substring(with: range)
+                if shown == rawString {
+                    mutable.replaceCharacters(in: range, with: cleanedString)
+                }
             } else {
                 mutable.removeAttribute(.link, range: range)
+                let fallbackLabel = entry.rawURL.host() ?? ""
+                if let sourceValue = mutable.attribute(.orbitSource, at: range.location, effectiveRange: nil)
+                    as? String,
+                    sourceValue == rawString || URL(string: sourceValue)?.webScheme != nil
+                        || sourceValue.contains(rawString)
+                {
+                    mutable.removeAttribute(.orbitSource, range: range)
+                }
+                let shown = (mutable.string as NSString).substring(with: range)
+                if shown == rawString {
+                    mutable.replaceCharacters(in: range, with: fallbackLabel)
+                }
+            }
+        }
+        // Also clean any standalone `.orbitSource` bare web URLs outside `.link` runs.
+        var sourceReplacements: [(range: NSRange, cleaned: String?)] = []
+        mutable.enumerateAttribute(.orbitSource, in: NSRange(location: 0, length: mutable.length)) { value, range, _ in
+            guard let text = value as? String, let rawURL = URL(string: text), rawURL.webScheme != nil else { return }
+            sourceReplacements.append((range, prepareLink(rawURL)?.url?.absoluteString))
+        }
+        for entry in sourceReplacements.reversed() {
+            if let cleaned = entry.cleaned {
+                mutable.addAttribute(.orbitSource, value: cleaned, range: entry.range)
+            } else {
+                mutable.removeAttribute(.orbitSource, range: entry.range)
             }
         }
         return mutable
