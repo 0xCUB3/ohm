@@ -44,6 +44,41 @@ public actor ClaudeCodeHarness: WarmSessionHarness {
         var readBuffer = LineBuffer()
     }
 
+    /// Tells a prompt's own output from that of the turns Claude takes unasked, as when a job of its own ends or a
+    /// scheduled one starts. Claude repeats a prompt once it takes it up, sometimes within such a turn, whose result
+    /// then answers the prompt too.
+    struct PromptEcho {
+        let id = UUID().uuidString
+        private(set) var isHeard = false
+        private var namesPrompts = false
+        private var held: [Data] = []
+
+        /// The lines known to be the prompt's now that `line` came. Those of an unasked turn never are.
+        mutating func take(_ line: Data) -> [Data] {
+            guard !isHeard, let message = ClaudeCodeHarness.parseJSONObject(line) else { return [line] }
+            held.append(line)
+            switch message["type"] as? String {
+            case "user" where message["uuid"] as? String == id, "error": isHeard = true
+            case "result": isHeard = answers(message)
+            case "command_lifecycle":
+                namesPrompts = true
+                return []
+            default: return []
+            }
+            defer { held = [] }
+            return isHeard ? held : []
+        }
+
+        /// Whether a result that came before the echo is the prompt's. An older Claude names neither the prompt nor
+        /// what else began the turn, so its result is.
+        private func answers(_ result: [String: Any]) -> Bool {
+            if let prompts = result["user_message_uuids"] as? [String] { return prompts.contains(id) }
+            if let prompt = result["user_message_uuid"] as? String { return prompt == id }
+            let origin = (result["origin"] as? [String: Any])?["kind"] as? String
+            return !namesPrompts && (origin ?? "human") == "human"
+        }
+    }
+
     /// What a turn has printed so far.
     struct TurnOutput {
         var finalText = ""
@@ -323,8 +358,9 @@ public actor ClaudeCodeHarness: WarmSessionHarness {
             candidate = nil
             let pid = session.child.pid
             let told = await telling(request)
+            var echo = PromptEcho()
             let message: [String: Any] = [
-                "type": "user", "message": ["role": "user", "content": Self.content(of: told)],
+                "type": "user", "uuid": echo.id, "message": ["role": "user", "content": Self.content(of: told)],
             ]
             guard SubprocessLifecycle.writeJSONLine(message, to: session.child.inWriteFD) else {
                 session.end()
@@ -347,10 +383,17 @@ public actor ClaudeCodeHarness: WarmSessionHarness {
                     isSaved = true
                     await markSessionSaved(request.sessionID)
                 }
-                sawResult = Self.processLine(line, output: &output, continuation: continuation) {
-                    hears($0, from: session.child, in: key.permissionMode)
+                if let message = Self.parseJSONObject(line), hears(message, from: session.child, in: key.permissionMode)
+                {
+                    continue
+                }
+                let wasHeard = echo.isHeard
+                for own in echo.take(line) {
+                    sawResult = Self.processLine(own, output: &output, continuation: continuation)
                 }
                 if sawResult || output.failure != nil { break }
+                // An interrupt from before Claude took up the prompt ended another turn, if any.
+                if !wasHeard, echo.isHeard, turn.wasInterrupted { _ = turn.interrupt() }
             }
             watchdog.cancel()
             let wasInterrupted = turn.wasInterrupted
@@ -538,15 +581,13 @@ public actor ClaudeCodeHarness: WarmSessionHarness {
     static func isResumeNotFoundError(_ message: String) -> Bool { containsAny(message, resumeNotFoundNeedles) }
 
     private static func processLine(
-        _ line: Data, output: inout TurnOutput, continuation: AsyncStream<HarnessEvent>.Continuation,
-        hears: ([String: Any]) -> Bool = { _ in false }
+        _ line: Data, output: inout TurnOutput, continuation: AsyncStream<HarnessEvent>.Continuation
     ) -> Bool {
         guard let obj = parseJSONObject(line) else {
             let raw = String(decoding: line, as: UTF8.self).trimmingCharacters(in: .whitespacesAndNewlines)
             if !raw.isEmpty { output.rawTail = raw }
             return false
         }
-        if hears(obj) { return false }
         for event in output.events(from: obj) + output.work.claude(obj) {
             switch event {
             case .modelResolved(let id):
@@ -571,7 +612,7 @@ public actor ClaudeCodeHarness: WarmSessionHarness {
         inputFormatStreamJSON: Bool = false, overrideResumeID: String? = nil
     ) -> [String] {
         var args = [executablePath, "-p", "--output-format", "stream-json"]
-        if inputFormatStreamJSON { args += ["--input-format", "stream-json"] }
+        if inputFormatStreamJSON { args += ["--input-format", "stream-json", "--replay-user-messages"] }
         args += [
             "--verbose", "--include-partial-messages", "--effort", request.reasoningEffort.claudeFlag,
             "--settings", settings(for: request),

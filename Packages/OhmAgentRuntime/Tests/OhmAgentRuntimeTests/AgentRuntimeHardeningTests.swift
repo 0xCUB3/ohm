@@ -881,8 +881,9 @@ struct AgentRuntimeHardeningTests {
                 with open(\(String(reflecting: logURL.path)), "a") as f:
                     f.write(json.dumps(sys.argv[1:]) + "\\n")
                 sys.stdin.readline()  # initialize
-                _ = sys.stdin.readline()
+                prompt = json.loads(sys.stdin.readline())
                 print(json.dumps({"type": "system", "subtype": "init", "model": "claude-test"}), flush=True)
+                print(json.dumps({**prompt, "isReplay": True}), flush=True)
                 if "--resume" in sys.argv:
                     print(json.dumps({"type": "result", "subtype": "success", "result": "resumed"}), flush=True)
                     _ = sys.stdin.readline()

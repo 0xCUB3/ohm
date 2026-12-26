@@ -223,3 +223,115 @@ struct MultiTurnAnswerHygieneTests {
         #expect(state.finalText == "Checking the table.")
     }
 }
+
+/// A Claude (python) that prints what a real one was recorded to around the turns it takes unasked.
+private struct UnaskedTurnsClaude {
+    let directory: URL
+    let harness: ClaudeCodeHarness
+
+    /// `body` runs once for each prompt, whose words are `text`.
+    init(resuming: String = "", _ body: String) throws {
+        directory = try MockAgentScript.tempDirectory(prefix: "ohm-unasked")
+        let handler = body.split(separator: "\n", omittingEmptySubsequences: false).map { "        " + $0 }
+        let script = try MockAgentScript.writePython(
+            "claude", in: directory,
+            body: """
+                JOB = {"origin": {"kind": "task-notification"}}
+                def send(type, **fields): print(json.dumps({"type": type, **fields}), flush=True)
+                def words(text): send("assistant", message={"content": [{"type": "text", "text": text}]})
+                def unasked(text, **fields):
+                    if text: words(text)
+                    send("result", result=text, **fields)
+                def echo(): send("user", uuid=prompt, isReplay=True, message=message["message"])
+                def answer(text, **fields):
+                    words(text)
+                    send("result", result=text, user_message_uuids=[prompt], **fields)
+                \(resuming)
+                for line in sys.stdin:
+                    message = json.loads(line)
+                    if message["type"] == "user":
+                        prompt, text = message["uuid"], message["message"]["content"]
+                \(handler.joined(separator: "\n"))
+                """)
+        harness = ClaudeCodeHarness(executablePath: script.path, idleTimeoutSeconds: 10)
+    }
+
+    func run(_ prompt: String, in session: UUID) async -> [HarnessEvent] {
+        var events: [HarnessEvent] = []
+        let request = HarnessRequest(sessionID: session, prompt: prompt, persistSession: true)
+        for await event in await harness.start(request: request) { events.append(event) }
+        return events
+    }
+
+    func end() async {
+        await harness.stop()
+        try? FileManager.default.removeItem(at: directory)
+    }
+}
+
+@Suite("Turns Claude takes unasked never answer a prompt")
+struct UnaskedClaudeTurnTests {
+    @Test("Each prompt gets its own answer, whatever turns came before it or took it up")
+    func promptsKeepTheirAnswers() async throws {
+        let claude = try UnaskedTurnsClaude(
+            resuming: #"unasked("", **JOB)"#,
+            """
+            if text == "within":
+                words("Looking at the job.")
+                echo()
+                answer("Answer to within", **JOB)
+            else:
+                echo()
+                answer("Answer to " + text)
+            unasked("A job ended.", **JOB)
+            send("command_lifecycle", command_uuid="scheduled", state="started")
+            unasked("A scheduled turn ran.")
+            """)
+        let session = UUID()
+        for prompt in ["first", "second", "within", "last"] {
+            let events = await claude.run(prompt, in: session)
+            #expect(events.last == .completed(finalText: "Answer to \(prompt)"))
+            let told = deltas(events).joined()
+            #expect(!told.contains("A job ended.") && !told.contains("A scheduled turn ran."))
+        }
+        #expect(await claude.harness.spawnCount == 1)
+        await claude.end()
+    }
+
+    @Test("Claude ending after an unasked turn, before it took up the prompt, is a failure and no empty answer")
+    func exitBeforePromptFails() async throws {
+        let claude = try UnaskedTurnsClaude(
+            """
+            unasked("", **JOB)
+            sys.exit(1)
+            """)
+        let last = await claude.run("first", in: UUID()).last
+        #expect(last == .failed(message: "claude exited without a result"))
+        await claude.end()
+    }
+
+    @Test("Stopping reaches the prompt when Claude was still in an unasked turn")
+    func interruptReachesPrompt() async throws {
+        let claude = try UnaskedTurnsClaude(
+            """
+            open(sys.argv[0] + ".ready", "w").close()
+            for line in sys.stdin:  # This interrupt ends the turn under way, and only another ends the prompt's.
+                if json.loads(line)["type"] == "control_request": break
+            send("result", is_error=True, **JOB)
+            echo()
+            for line in sys.stdin:
+                if json.loads(line)["type"] == "control_request": break
+            send("result", is_error=True, user_message_uuids=[prompt])
+            """)
+        let session = UUID()
+        let turn = Task { await claude.run("first", in: session) }
+        let ready = claude.directory.appendingPathComponent("claude.ready").path
+        for _ in 0..<500 where !FileManager.default.fileExists(atPath: ready) {
+            try await Task.sleep(for: .milliseconds(20))
+        }
+        #expect(await claude.harness.interrupt())
+        _ = await turn.value
+        #expect(await claude.harness.hasWarmSession)
+        await claude.end()
+    }
+}

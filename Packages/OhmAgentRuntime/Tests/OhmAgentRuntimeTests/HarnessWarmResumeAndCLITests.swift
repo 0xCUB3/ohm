@@ -1110,6 +1110,7 @@ struct HarnessPrewarmAndSteerTests {
                         turn += 1
                         if turn == 1:
                             send({"type": "system", "subtype": "init", "session_id": "ci-1"})
+                            send({**msg, "isReplay": True})
                             send({"type": "stream_event", "event": {"type": "content_block_delta", "delta": {"type": "text_delta", "text": "thinking..."}}})
                             open(ready_path, "w").close()
                         else:
