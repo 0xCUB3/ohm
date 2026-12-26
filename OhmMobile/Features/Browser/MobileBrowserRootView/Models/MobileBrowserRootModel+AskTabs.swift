@@ -13,7 +13,9 @@ extension MobileBrowserRootModel {
 
     /// The tabs the mention being written could mean, best first.
     var mentionedTabs: [TabStateModel] {
-        guard let mention else { return [] }
+        guard let mention, !browser.isPrivateBrowsing, let space = browser.shownSpace,
+            !spaceAccess.isLocked(space)
+        else { return [] }
         var taken = Set(attachedTabs.map(\.id))
         if presentation.conversation?.attachesPage == true, let page = askPageContext?.tabID { taken.insert(page) }
         return browser.askTabs(matching: mention.query, lockedSpaceIDs: spaceAccess.lockedSpaceIDs).compactMap {

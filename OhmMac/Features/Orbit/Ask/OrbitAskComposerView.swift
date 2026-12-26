@@ -34,6 +34,12 @@ struct OrbitAskComposerView: View {
         let document: Int
     }
 
+    private struct MentionTabSearchKey: Equatable {
+        let spaceID: UUID
+        let revision: BrowserSessionRevision
+        let query: String
+    }
+
     /// One thing the next prompt goes with.
     fileprivate struct ContextChip: Identifiable {
         enum Icon {
@@ -89,6 +95,8 @@ struct OrbitAskComposerView: View {
     @State private var selectedRowID: String?
     @State private var suggestionsDismissed = false
     @State private var files: [String] = []
+    @State private var mentionTabItems: [OrbitPaletteNavigationItem] = []
+    @State private var mentionTabResultKey: MentionTabSearchKey?
     @State private var showsModels = false
     @State private var browsedMac: BrowserAskHost?
     @State private var caret = 0
@@ -238,6 +246,13 @@ struct OrbitAskComposerView: View {
         guard let mention, mention.kind == .tabOrFile, let folder else { return nil }
         return [folder, mention.query]
     }
+    private var mentionTabSearchKey: MentionTabSearchKey? {
+        guard isVisible, !isShutOut, let mention, mention.kind == .tabOrFile,
+            let model, let space = model.browser.shownSpace, !model.lockedSpaceIDs.contains(space.id)
+        else { return nil }
+        return MentionTabSearchKey(
+            spaceID: space.id, revision: model.browser.sessionRevision, query: mention.query)
+    }
     private var attachableTabs: [TabStateModel] {
         guard isVisible, let model, !isShutOut else { return [] }
         let page = pageTabID
@@ -246,10 +261,25 @@ struct OrbitAskComposerView: View {
             .sorted { $0.lastActivatedAt > $1.lastActivatedAt }
     }
     private func tabRows(matching query: String) -> [OrbitAskSuggestion] {
-        let tabs = Set(attachableTabs.map(\.id)).subtracting(ask.attachedTabs(for: chatID))
-        guard let model, !tabs.isEmpty else { return [] }
-        return model.askTabs(matching: query).compactMap { item in
-            guard case .switchToTab(let id) = item.action, tabs.contains(id) else { return nil }
+        guard !isShutOut, let model, let space = model.browser.shownSpace,
+            !model.lockedSpaceIDs.contains(space.id), let key = mentionTabSearchKey
+        else { return [] }
+        let items: [OrbitPaletteNavigationItem]
+        if mentionTabResultKey == key {
+            items = mentionTabItems
+        } else if query.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+            items = model.browser.askTabs(matching: "", lockedSpaceIDs: model.lockedSpaceIDs)
+        } else {
+            return []
+        }
+        guard !items.isEmpty else { return [] }
+        let page = pageTabID
+        let attached = ask.attachedTabs(for: chatID)
+        let excluded = attached.isEmpty ? nil : Set(attached)
+        return items.compactMap { item in
+            guard case .switchToTab(let id) = item.action, id != page, excluded?.contains(id) != true else {
+                return nil
+            }
             return OrbitAskSuggestion(
                 id: item.id, title: item.title, subtitle: item.subtitle, symbol: item.symbol,
                 faviconData: item.faviconData, action: .attachTab(id))
@@ -389,9 +419,17 @@ struct OrbitAskComposerView: View {
         }
         .onChange(of: model?.browser.shownSpace?.id) { _, _ in
             selectedRowID = nil
+            mentionTabItems = []
+            mentionTabResultKey = nil
             ask.cancelScheduledPrewarm(clearDraftReservation: true)
         }
-        .onChange(of: isShutOut) { if isShutOut { ask.cancelScheduledPrewarm(clearDraftReservation: true) } }
+        .onChange(of: isShutOut) {
+            if isShutOut {
+                mentionTabItems = []
+                mentionTabResultKey = nil
+                ask.cancelScheduledPrewarm(clearDraftReservation: true)
+            }
+        }
         .onChange(of: chatID) { _, _ in
             selectedRowID = nil
             selectedChipID = nil
@@ -416,6 +454,36 @@ struct OrbitAskComposerView: View {
             }
             let found = await WorkspaceFileSearch.shared.files(matching: fileSearch[1], in: fileSearch[0])
             if !Task.isCancelled { files = found }
+        }
+        .task(id: mentionTabSearchKey) {
+            guard let key = mentionTabSearchKey, let model,
+                let snapshot = model.browser.askTabMentionSnapshot(lockedSpaceIDs: model.lockedSpaceIDs)
+            else {
+                mentionTabItems = []
+                mentionTabResultKey = nil
+                return
+            }
+            let matched: [AskTabMentionSnapshot.Entry]
+            if key.query.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+                matched = snapshot.entries
+            } else {
+                matched = await Task.detached(priority: .userInitiated) {
+                    snapshot.matching(key.query)
+                }.value
+            }
+            guard !Task.isCancelled, !isShutOut, let liveModel = self.model,
+                let space = liveModel.browser.shownSpace, space.id == key.spaceID,
+                !liveModel.lockedSpaceIDs.contains(space.id),
+                liveModel.browser.sessionRevision == key.revision,
+                mentionTabSearchKey == key
+            else { return }
+            let favicons = liveModel.browser.core.state.favicons
+            mentionTabItems = matched.map { entry in
+                OrbitPaletteNavigationItem(
+                    id: entry.id.uuidString, title: entry.title, subtitle: entry.subtitle, symbol: "globe",
+                    faviconData: favicons.icon(of: entry.id)?.data, kind: .tab, action: .switchToTab(entry.id))
+            }
+            mentionTabResultKey = key
         }
         .task(id: errorWatch) {
             devErrors = nil
@@ -1005,7 +1073,7 @@ struct OrbitAskComposerView: View {
             ask.setDraft("", for: chatID)
             command.action()
         case .attachTab(let id):
-            guard let mention else { return }
+            guard let mention, !isShutOut, model?.askTab(id) != nil else { return }
             var text = draftText
             let offset = text.utf16.distance(from: text.startIndex, to: mention.range.lowerBound)
             text.removeSubrange(mention.range)

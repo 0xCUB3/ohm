@@ -280,6 +280,8 @@ final class AskSessionStore {
     @ObservationIgnored private let indexArchive: OhmLocalArchive<AskThreadIndex>
     @ObservationIgnored private let threadsDirectory: URL
     @ObservationIgnored private let draftsArchive: OhmLocalArchive<[String: String]>
+    @ObservationIgnored private var persistedDrafts: [String: String] = [:]
+    @ObservationIgnored private var draftsDirty = false
     @ObservationIgnored private let works: AskStepWorkArchive
     @ObservationIgnored let files: AskFileCache
     @ObservationIgnored var sites: OrbitAskSites?
@@ -395,10 +397,11 @@ final class AskSessionStore {
             $0[$1.key] = ChatFolder(path: $1.key, settings: $1.value)
         }
         for (rawKey, text) in draftsArchive.read() ?? [:]
-        where !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+        where Self.hasDraftText(text) {
             let key: UUID? = rawKey == Self.newDraftKey ? nil : UUID(uuidString: rawKey)
             guard rawKey == Self.newDraftKey || key != nil else { continue }
             composers[key] = AskComposer(draft: text)
+            persistedDrafts[rawKey] = text
         }
 
         Self.archiveQueue.sync {}
@@ -1088,7 +1091,7 @@ final class AskSessionStore {
             thread.omitsPage = composer.omitsPage
             thread.takenOut = composer.takenOut
             composers[threadID] = composer
-            saveDrafts()
+            persistDrafts(for: [spaceID, threadID])
         }
         withMutation(keyPath: \.threads) {
             _threads.insert(thread, at: 0)
@@ -1159,7 +1162,7 @@ final class AskSessionStore {
     func setDraft(_ draft: String, for id: UUID?) {
         guard composers[id]?.draft ?? "" != draft else { return }
         composers[id, default: .init()].draft = draft
-        saveDrafts()
+        persistDraft(for: id)
     }
 
     func offer(for id: UUID?) -> AskOffer {
@@ -1248,13 +1251,13 @@ final class AskSessionStore {
         #endif
         composers[threadID] = composer
         lastEdit = (threadID, composer, displaced)
-        saveDrafts()
+        persistDraft(for: threadID)
         return displaced
     }
 
     func restoreComposerBackup(_ backup: BrowserAskComposerBackup, for threadID: UUID) {
         composers[threadID] = backup.composer
-        saveDrafts()
+        persistDraft(for: threadID)
     }
 
     /// `page` without the tabs, quotes and elements that go with a prompt by themselves, which would otherwise be sent
@@ -1671,7 +1674,7 @@ final class AskSessionStore {
         forgetPictures(of: id)
         forgetWorks(of: turns)
         composers[id] = nil
-        saveDrafts()
+        persistDraft(for: id)
         readingPlaces[id] = nil
         offers[id] = nil
         clearedWorkspaces.remove(id)
@@ -1786,7 +1789,7 @@ final class AskSessionStore {
                 draft(for: id).trimmingCharacters(in: .whitespacesAndNewlines) == prompt
             {
                 composers[id] = nil
-                saveDrafts()
+                persistDraft(for: id)
             }
             cancelStreamingTurn(replaced.id, in: id, flush: true)
             endTurn(replaced.id, in: id, as: .redirected, steps: .interrupted)
@@ -3467,16 +3470,70 @@ final class AskSessionStore {
             archiveQueue.sync {}
         }
         indexArchive.flush()
-        saveDrafts()
+        flushDrafts()
         draftsArchive.flush()
     }
 
+    /// Incrementally updates only the changed composer key in `persistedDrafts` and enqueues a write only on change.
+    private func persistDraft(for id: UUID?) {
+        guard syncPersistedDraft(for: id) else { return }
+        draftsDirty = false
+        draftsArchive.writeSoon(persistedDrafts)
+    }
+
+    private func persistDrafts(for ids: [UUID?]) {
+        var changed = false
+        for id in ids where syncPersistedDraft(for: id) { changed = true }
+        guard changed else { return }
+        draftsDirty = false
+        draftsArchive.writeSoon(persistedDrafts)
+    }
+
+    @discardableResult
+    private func syncPersistedDraft(for id: UUID?) -> Bool {
+        let key = id?.uuidString ?? Self.newDraftKey
+        let raw = composers[id]?.draft ?? ""
+        let value = Self.hasDraftText(raw) ? raw : nil
+        guard persistedDrafts[key] != value else { return false }
+        persistedDrafts[key] = value
+        draftsDirty = true
+        return true
+    }
+
+    private func flushDrafts() {
+        guard draftsDirty else { return }
+        draftsDirty = false
+        draftsArchive.writeSoon(persistedDrafts)
+    }
+
+    /// Reconciles `persistedDrafts` with all composers after direct dictionary mutations in extensions.
     func saveDrafts() {
-        var persisted: [String: String] = [:]
-        for (id, composer) in composers where !composer.draft.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
-            persisted[id?.uuidString ?? Self.newDraftKey] = composer.draft
+        var seen = Set<String>(minimumCapacity: composers.count)
+        var changed = false
+        for (id, composer) in composers where Self.hasDraftText(composer.draft) {
+            let key = id?.uuidString ?? Self.newDraftKey
+            seen.insert(key)
+            if persistedDrafts[key] != composer.draft {
+                persistedDrafts[key] = composer.draft
+                changed = true
+            }
         }
-        draftsArchive.writeSoon(persisted)
+        if seen.count != persistedDrafts.count {
+            for key in Array(persistedDrafts.keys) where !seen.contains(key) {
+                persistedDrafts.removeValue(forKey: key)
+                changed = true
+            }
+        }
+        guard changed || draftsDirty else { return }
+        draftsDirty = false
+        draftsArchive.writeSoon(persistedDrafts)
+    }
+
+    private static func hasDraftText(_ text: String) -> Bool {
+        for scalar in text.unicodeScalars {
+            if !CharacterSet.whitespacesAndNewlines.contains(scalar) { return true }
+        }
+        return false
     }
 
     private func initialModelTitle(providerID: String?, modelID: String?, hostDeviceID: UUID? = nil) -> String? {
