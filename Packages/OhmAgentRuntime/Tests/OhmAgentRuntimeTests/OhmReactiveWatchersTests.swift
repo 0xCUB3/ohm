@@ -165,6 +165,82 @@ struct OhmReactiveWatchersTests {
         }
     }
 
+    @Test("Watched jobs survive a restart, and one whose PID was reused counts as finished")
+    func processWatcherResumesPersistedJobs() async throws {
+        try await withTempDir { dir in
+            let storeURL = dir.appendingPathComponent("Ask/process-watches.json")
+            let logURL = dir.appendingPathComponent("job.log")
+            try "all done".write(to: logURL, atomically: true, encoding: .utf8)
+            let threadID = UUID()
+            let alive = try runShell("sleep 30")
+            let ended = try runShell("sleep 30")
+            let reused = try runShell("sleep 30")
+            let late = try runShell("sleep 30")
+            let processes = [alive, ended, reused, late]
+            defer {
+                for process in processes {
+                    if process.isRunning { process.terminate() }
+                    process.waitUntilExit()
+                }
+            }
+            func job(_ process: Process, _ label: String, timeout: TimeInterval? = nil) -> OhmWatchedJob {
+                OhmWatchedJob(
+                    threadID: threadID, pid: process.processIdentifier, label: label, logFilePath: logURL.path,
+                    timeoutSeconds: timeout, authorizedWorkspacePath: dir.path)
+            }
+
+            let before = EventLog<OhmWatchedJobEvent>()
+            let first = OhmProcessWatcher(storeURL: storeURL) { before.append($0) }
+            #expect(first.loadIfNeeded().isEmpty && !FileManager.default.fileExists(atPath: storeURL.path))
+            for watched in [
+                job(alive, "alive", timeout: 600), job(ended, "ended"), job(reused, "reused"),
+                job(late, "late", timeout: 60),
+            ] { first.watch(watched) }
+            let permissions = try FileManager.default.attributesOfItem(atPath: storeURL.path)[.posixPermissions]
+            #expect((permissions as? NSNumber)?.intValue == 0o600)
+            #expect(first.pendingJobs(forThread: threadID).allSatisfy { $0.processStartTimeSec != nil })
+            first.stop()
+            #expect(FileManager.default.fileExists(atPath: storeURL.path), "Quitting forgets no job.")
+
+            // While Ohm is closed one job ends, and another's PID goes to a process that started at another time.
+            ended.terminate()
+            ended.waitUntilExit()
+            var saved = try #require(
+                JSONSerialization.jsonObject(with: Data(contentsOf: storeURL)) as? [[String: Any]])
+            for index in saved.indices {
+                var savedJob = try #require(saved[index]["job"] as? [String: Any])
+                guard savedJob["label"] as? String == "reused" else { continue }
+                savedJob["processStartTimeSec"] = 1
+                saved[index]["job"] = savedJob
+            }
+            try JSONSerialization.data(withJSONObject: saved).write(to: storeURL)
+
+            let after = EventLog<OhmWatchedJobEvent>()
+            let second = OhmProcessWatcher(storeURL: storeURL, now: { Date().addingTimeInterval(120) }) {
+                after.append($0)
+            }
+            defer { second.stop() }
+            #expect(second.loadIfNeeded().count == 4)
+            #expect(before.items.isEmpty && after.items.count == 3)
+            #expect(second.pendingJobs(forThread: threadID).map(\.label) == ["alive"] && second.hasArmedTimer)
+            for event in after.items {
+                switch event {
+                case .completed(let job, let exitCode, let logTail, let note):
+                    #expect(["ended", "reused"].contains(job.label) && exitCode == nil)
+                    #expect(note == "finished while Ohm was closed" && logTail?.contains("all done") == true)
+                case .timedOut(let job, _): #expect(job.label == "late")
+                }
+            }
+
+            // The job taken up again still reports its end, once, and leaves nothing behind.
+            #expect(second.loadIfNeeded().isEmpty)
+            alive.terminate()
+            #expect(await waitForEvent { after.items.count == 4 })
+            #expect(after.items.last?.job.label == "alive")
+            #expect(!FileManager.default.fileExists(atPath: storeURL.path))
+        }
+    }
+
     @Test("Rejects unauthorized logFilePath outside workspace and validates PID safely")
     func processWatcherRejectsOutsideLogAndInvalidPID() async throws {
         try await withTempDir { ws in

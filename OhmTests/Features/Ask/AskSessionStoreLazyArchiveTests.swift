@@ -438,11 +438,21 @@ final class AskSessionStoreLazyArchiveTests: XCTestCase {
     func testHasPersistedBackgroundWorkDetectsNonEmptyStores() throws {
         let schedules = dir.appending(path: "schedules.json")
         let watches = dir.appending(path: "pr-watches.json")
-        XCTAssertFalse(OhmMacAskBackend.hasPersistedBackgroundWork(scheduledTasksURL: schedules, prWatchesURL: watches))
+        let jobs = dir.appending(path: "process-watches.json")
+        let restarts = dir.appending(path: "restart-recovery.json")
+        func hasWork() -> Bool {
+            OhmMacAskBackend.hasPersistedBackgroundWork(
+                scheduledTasksURL: schedules, prWatchesURL: watches, processWatchesURL: jobs,
+                restartLedgerURL: restarts)
+        }
+        XCTAssertFalse(hasWork())
         try Data("[]".utf8).write(to: schedules)
-        XCTAssertFalse(OhmMacAskBackend.hasPersistedBackgroundWork(scheduledTasksURL: schedules, prWatchesURL: watches))
-        try Data("[{}]".utf8).write(to: watches)
-        XCTAssertTrue(OhmMacAskBackend.hasPersistedBackgroundWork(scheduledTasksURL: schedules, prWatchesURL: watches))
+        XCTAssertFalse(hasWork())
+        for store in [watches, jobs, restarts] {
+            try Data("[{}]".utf8).write(to: store)
+            XCTAssertTrue(hasWork(), store.lastPathComponent)
+            try FileManager.default.removeItem(at: store)
+        }
     }
 }
 

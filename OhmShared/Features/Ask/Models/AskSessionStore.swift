@@ -271,7 +271,12 @@ final class AskSessionStore {
     var localHostDisplayName: String { Self.hostName() }
     #if os(macOS)
         var scheduledTaskStore: OhmScheduledTaskStore? { local?.liveScheduledTaskStore }
-        func resumeBackgroundWork() { local?.resumeBackgroundWork() }
+        /// Takes up what a quit left undone. The turns it cut short are noted first, so the wakes of the jobs and
+        /// watches restored next wait for them.
+        func resumeBackgroundWork() {
+            resumeInterruptedTurns()
+            local?.resumeBackgroundWork()
+        }
     #endif
     var hostAccessGrantCommand: String {
         let escaped = localHostDisplayName.replacingOccurrences(of: "'", with: "'\\''")
@@ -398,6 +403,23 @@ final class AskSessionStore {
     @ObservationIgnored private var coldReadCache: [UUID: [BrowserAskTurn]] = [:]
     @ObservationIgnored private var cancellationGeneration: [UUID: UInt64] = [:]
 
+    /// The turns of this Mac a restart can go on with. Nil on a device that runs no agents.
+    @ObservationIgnored let restartLedger: AskRestartLedger?
+    /// The chats whose turn waits to go on after a restart, in order.
+    @ObservationIgnored var pendingRestarts: [UUID] = []
+    /// Whether Ask was put away for a quit, when no wake may start a turn any more.
+    @ObservationIgnored var isSuspended = false
+    /// The turns that went on by themselves after a restart, of which only a few run at once.
+    @ObservationIgnored var restartedTurns: Set<UUID> = []
+    @ObservationIgnored var restartedAt = Date.distantPast
+    /// Waits for the windows, Spaces and agents to be there. Nil once they are.
+    @ObservationIgnored var restartSettling: Task<Void, Never>?
+    @ObservationIgnored var restartSettleDelay: Duration = .milliseconds(1_500)
+    @ObservationIgnored var allowsRestartResume: () -> Bool = {
+        OhmAIFeatures.shared.isEnabled && !BrowserLaunchEnvironment.current.requiresIsolation
+            && UserDefaults.standard.object(forKey: AskRestartLedger.autoResumeDefaultsKey) as? Bool ?? true
+    }
+
     // MARK: - Initializers
 
     init(
@@ -426,6 +448,8 @@ final class AskSessionStore {
         works = AskStepWorkArchive(folder: folder.appending(path: "Work"))
         files = AskFileCache(folder: OhmLocalArchive<Data>(url: folder.appending(path: "Files")).cachesURL)
         folderArchive = OhmLocalArchive(url: folder.appending(path: "folders.json"))
+        let ledgerName = isStandard ? "restart-recovery.json" : "\(stem).restart-recovery.json"
+        restartLedger = local.map { _ in AskRestartLedger(storeURL: folder.appending(path: ledgerName)) }
         _ = OrbitGeneralSettingsPane.migrateWorkingShelfPreference()
 
         macModels = macArchive.read() ?? [:]
@@ -457,6 +481,7 @@ final class AskSessionStore {
     }
 
     private func loadFromIndex(_ index: AskThreadIndex) {
+        let pausedQueues = Set(index.threads.filter(\.thread.isQueuePaused).map(\.thread.id))
         _threads = index.threads.map { summary in
             var stub = summary.stub
             stub.isQueuePaused = !stub.queue.isEmpty
@@ -473,18 +498,28 @@ final class AskSessionStore {
             markIndexDirty()
         }
 
-        for idx in _threads.indices where _threads[idx].hostDeviceID == nil && _threads[idx].hasPendingSecretPrompt {
-            _threads[idx].hasPendingSecretPrompt = false
-            markDirty(_threads[idx].id, content: false)
-        }
         // Only hydrate threads whose last turn was still running at quit so cold threads never hit disk on launch.
-        for idx in _threads.indices where _threads[idx].activeColdSummary?.lastTurnState?.isRunning == true {
+        // One the restart ledger lists may be running in its own file though the index was saved before that.
+        for idx in _threads.indices
+        where _threads[idx].activeColdSummary?.lastTurnState?.isRunning == true
+            || restartLedger?.entries[_threads[idx].id] != nil
+        {
             let id = _threads[idx].id
             hydrateInPlace(id, evict: false)
             guard let refreshed = threadIndex(id), !_threads[refreshed].isCold else { continue }
-            if settleLoadedThread(&_threads[refreshed]) {
+            if settleLoadedThread(&_threads[refreshed], hadPausedQueue: pausedQueues.contains(id)) {
                 markDirty(id, content: true)
             }
+        }
+        restartLedger?.reconcile { id in
+            guard let index = threadIndex(id), !_threads[index].isCold, _threads[index].hostDeviceID == nil,
+                let last = _threads[index].turns.last, last.state == .stopped, last.endedByQuit
+            else { return nil }
+            return last.id
+        }
+        for idx in _threads.indices where _threads[idx].hostDeviceID == nil && _threads[idx].hasPendingSecretPrompt {
+            _threads[idx].hasPendingSecretPrompt = false
+            markDirty(_threads[idx].id, content: false)
         }
         syncShellStatusIfChanged()
         if indexDirty || !dirtyThreadIDs.isEmpty || !deletedThreadIDs.isEmpty { save() }
@@ -559,8 +594,11 @@ final class AskSessionStore {
 
     /// Scrubs legacy remote/forgotten memory receipts and settles turns interrupted by a previous quit.
     @discardableResult
-    private func settleLoadedThread(_ thread: inout BrowserAskThread) -> Bool {
+    private func settleLoadedThread(_ thread: inout BrowserAskThread, hadPausedQueue: Bool = false) -> Bool {
         var changed = false
+        if thread.hostDeviceID == nil, let last = thread.runningTurn, last.host?.isOffloaded != true {
+            restartLedger?.interrupt(last, in: thread, byCrash: true, hadPausedQueue: hadPausedQueue)
+        }
         if thread.hostDeviceID == nil, thread.hasPendingSecretPrompt {
             thread.hasPendingSecretPrompt = false
             changed = true
@@ -600,6 +638,7 @@ final class AskSessionStore {
         where thread.isRunning && workingFreely.contains(thread.id) && !permissions(of: thread.id).worksFreely {
             stop(thread.id)
         }
+        cancelRestarts()
     }
 
     private func permissions(of id: UUID) -> AskPermissions {
@@ -1126,6 +1165,7 @@ final class AskSessionStore {
         } else {
             pendingSecretPrompts.removeValue(forKey: threadID)
         }
+        restartLedger?.note(threadID, hasSecretPrompt: prompt != nil)
         if let index = threadIndex(threadID), _threads[index].hasPendingSecretPrompt != (prompt != nil) {
             withMutation(keyPath: \.threads) {
                 _threads[index].hasPendingSecretPrompt = (prompt != nil)
@@ -1501,6 +1541,7 @@ final class AskSessionStore {
 
     private func settle(at index: Int, now: Date) {
         let id = _threads[index].id
+        restartLedger?.remove(id)
         withMutation(keyPath: \.threads) {
             _threads[index].settledAt = now
             _threads[index].hasUnread = false
@@ -1723,11 +1764,13 @@ final class AskSessionStore {
 
     func deleteThread(_ id: UUID) {
         let existing = thread(id)
+        restartLedger?.remove(id)
         tellMac(of: id) { $0.isDeleted = true }
         let runningRemoteStop: (turnID: UUID, sessionID: UUID?, hostID: UUID)?
         if let existing {
             if let turn = existing.runningTurn {
                 cancelStreamingTurn(turn.id, in: id, flush: false)
+                turnEnded(turn.id, in: id)
                 runningRemoteStop = existing.hostDeviceID.map { (turn.id, existing.remoteSessionID, $0) }
             } else {
                 runningRemoteStop = nil
@@ -1870,6 +1913,7 @@ final class AskSessionStore {
         guard Self.saysSomething(prompt, page) else { return }
         hydrateInPlace(id, waitForPendingWrite: true)
         guard let thread = threadMetadata(id), !thread.isCold else { return }
+        isSuspended = false
         // A chat that wakes itself, or that another one started, is followed from wherever that one is.
         if let starterID = starterID ?? (wakeNotification == nil ? nil : id) {
             if askedElsewhere.contains(starterID) { askedElsewhere.insert(id) }
@@ -1941,11 +1985,22 @@ final class AskSessionStore {
                 priorTurns: priorTurns,
                 command: offer(for: id).commands.contains { $0.isRun(by: prompt) } ? prompt : nil,
                 personWords: (priorTurns + [turn]).map(\.personWords).joined(separator: "\n"),
-                personRequest: ((continues ? priorTurns.suffix(1) : []) + [turn]).map(\.personWords)
+                personRequest: ((continues ? Self.turnsGoneOnWith(in: priorTurns) : []) + [turn]).map(\.personWords)
                     .joined(separator: "\n"),
                 takenOutPages: thread.takenOut.pages, supportsHandwriting: supportsHandwriting,
                 trustDial: forwardedTrustDial, delegatedDepth: forwardedDepth),
             allowOffload: allowOffload)
+    }
+
+    /// The turn that goes on now, with the ones it went on from itself, back to what the person asked for.
+    private static func turnsGoneOnWith(in priorTurns: [BrowserAskTurn]) -> ArraySlice<BrowserAskTurn> {
+        var start = max(priorTurns.count - 1, 0)
+        while start > 0, priorTurns[start].displayPrompt == BrowserAskTurn.continueWords,
+            priorTurns[start - 1].endedByQuit
+        {
+            start -= 1
+        }
+        return priorTurns[start...]
     }
 
     private static func saysSomething(_ prompt: String, _ page: BrowserAskPageContext?) -> Bool {
@@ -2023,6 +2078,11 @@ final class AskSessionStore {
             }
         #endif
         let dispatchedRequest = effectiveRequest
+        if dispatchedRequest.hostDeviceID == nil, let thread = threadMetadata(id), !touchesPrivateSpace(thread) {
+            restartLedger?.begin(turnID, in: thread)
+        } else {
+            restartLedger?.remove(id)
+        }
         let offloaded = isOffloadedDispatch
         let events = backend(for: dispatchedRequest.hostDeviceID).run(dispatchedRequest)
         let batcher = AskDeltaBatcher(interval: Self.deltaBatchInterval) { [weak self] text, reasoning, output in
@@ -2136,9 +2196,15 @@ final class AskSessionStore {
         guard let thread = thread(id), sendBlocker(in: thread) == nil,
             let turn = thread.turns.last, turn.id == turnID, turn.endedByQuit
         else { return }
+        goOn(from: turn, in: thread, saying: BrowserAskTurn.continuePrompt)
+    }
+
+    /// Goes on with `turn`, which a quit cut short, in a new one.
+    func goOn(from turn: BrowserAskTurn, in thread: BrowserAskThread, saying prompt: String, as nextID: UUID? = nil) {
+        restoreDelegatedRecord(of: thread)
         send(
-            BrowserAskTurn.continuePrompt, in: id, page: resentPage(of: turn, in: thread),
-            attachments: turn.attachments, clearsPendingAttachments: false, continues: true)
+            prompt, in: thread.id, page: resentPage(of: turn, in: thread), attachments: turn.attachments,
+            turnID: nextID, clearsPendingAttachments: false, continues: true, allowOffload: nextID == nil)
     }
 
     func queuedFollowUps(in threadID: UUID) -> [QueuedAskFollowUp] { threadMetadata(threadID)?.queue ?? [] }
@@ -2287,8 +2353,15 @@ final class AskSessionStore {
             guard let runningTurn, runningTurn.id == turnID else { return }
         }
         cancellationGeneration[id] = currentCancellationGeneration(for: id) &+ 1
+        restartLedger?.remove(id)
         disposePendingWakes(in: id, turnID: turnID)
         guard let turn = runningTurn else { return }
+        cutShort(turn, in: thread)
+    }
+
+    /// Ends `turn` where it is and tells its agent.
+    private func cutShort(_ turn: BrowserAskTurn, in thread: BrowserAskThread) {
+        let id = thread.id
         pauseQueue(in: id)
         cancelStreamingTurn(turn.id, in: id, flush: true)
         endTurn(turn.id, in: id, as: .stopped, steps: .interrupted)
@@ -2478,7 +2551,35 @@ final class AskSessionStore {
         save()
     }
 
+    /// Cuts every turn short for a restart and saves all of it before returning, since nothing that waits is sure to
+    /// run once the app quits. Unlike `stop(_:)` it forgets no watched job, pull request or delegated task.
+    func suspendForRestart() {
+        // Turning AI off ends the work for good; only a quit means to go on with it.
+        let goesOn = OhmAIFeatures.shared.isEnabled
+        restartSettling?.cancel()
+        restartSettling = nil
+        pendingRestarts.removeAll()
+        isSuspended = true
+        for thread in _threads {
+            guard let turn = thread.runningTurn else { continue }
+            cancellationGeneration[thread.id] = currentCancellationGeneration(for: thread.id) &+ 1
+            if thread.hostDeviceID != nil, thread.remoteSessionID != nil, goesOn {
+                // It runs on its own Mac, and this device joins it again on the next launch.
+                cancelStreamingTurn(turn.id, in: thread.id, flush: true)
+                continue
+            }
+            if thread.hostDeviceID == nil, turn.host?.isOffloaded != true, !touchesPrivateSpace(thread) {
+                restartLedger?.interrupt(turn, in: thread, byCrash: false, hadPausedQueue: thread.isQueuePaused)
+            }
+            setTurn(turn.id, in: thread.id, syncsShell: false) { $0.endedByQuit = true }
+            cutShort(turn, in: thread)
+        }
+        if goesOn { restartLedger?.save() } else { restartLedger?.removeAll() }
+        saveNow()
+    }
+
     func shutdown() async {
+        suspendForRestart()
         deviceLink.bridge.publishPresence(leaving: true)
         notificationDestination = nil
         notificationWindowID = nil
@@ -2489,12 +2590,7 @@ final class AskSessionStore {
         cancelScheduledPrewarm(clearDraftReservation: true)
         for task in titleTasks.values { task.cancel() }
         titleTasks.removeAll()
-        for thread in _threads {
-            takeover.clearSurfaces(for: thread.id)
-            guard let turn = thread.runningTurn else { continue }
-            setTurn(turn.id, in: thread.id, syncsShell: false) { $0.endedByQuit = true }
-            stop(thread.id)
-        }
+        for thread in _threads { takeover.clearSurfaces(for: thread.id) }
         await local?.shutdown()
         await remote.shutdown()
         saveNow()
@@ -3412,8 +3508,16 @@ final class AskSessionStore {
         guard let index = threadIndex(id), !_threads[index].isCold,
             let turn = _threads[index].turns.firstIndex(where: { $0.id == turnID })
         else { return }
+        let wasRunning = _threads[index].turns[turn].state.isRunning
+        let wasAsking = !_threads[index].turns[turn].pendingApprovals.isEmpty
         withMutation(keyPath: \.threads) {
             change(&_threads[index].turns[turn])
+        }
+        let isAsking = !_threads[index].turns[turn].pendingApprovals.isEmpty
+        if wasRunning, !_threads[index].turns[turn].state.isRunning {
+            turnEnded(turnID, in: id)
+        } else if wasRunning, isAsking != wasAsking {
+            restartLedger?.note(id, isAwaitingApproval: isAsking)
         }
         coldReadCache.removeValue(forKey: id)
         markDirty(id, content: true)

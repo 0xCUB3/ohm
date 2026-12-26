@@ -114,7 +114,9 @@ final class OhmMacAskBackend: BrowserAskBackend {
             ) -> Void
         )?
     var registerBackgroundJobHandler:
-        (@MainActor (_ threadID: UUID, _ id: String, _ title: String, _ awaited: Bool) -> Void)?
+        (
+            @MainActor (_ threadID: UUID, _ id: String, _ title: String, _ startedAt: Date, _ awaited: Bool) -> Void
+        )?
     var onBackgroundWorkChanged: (@MainActor () -> Void)?
     var scheduledTaskDeliverer: (@MainActor (_ task: OhmScheduledTask) async -> Bool)?
     private var transports: [UUID: ThreadTransport] = [:]
@@ -1017,10 +1019,10 @@ final class OhmMacAskBackend: BrowserAskBackend {
     func shutdown() async {
         approvals.deny()
         secretRouter.cancel()
-        processWatcherStorage?.stop()
-        processWatcherStorage = nil
         pullRequestWatcherStorage?.stop()
         pullRequestWatcherStorage = nil
+        prWatchGenerations.removeAll()
+        prWatchGenerationByThread.removeAll()
         scheduledTaskStoreStorage?.stopTimer()
         scheduledTaskStoreStorage = nil
         for entry in turnTasks.values { entry.task.cancel() }
@@ -1038,6 +1040,9 @@ final class OhmMacAskBackend: BrowserAskBackend {
         threadHosts.removeAll()
         turns.clearAll()
         for host in hosts { await Self.close(host) }
+        // Last, since a watched job is spared when its agent's processes end.
+        processWatcherStorage?.stop()
+        processWatcherStorage = nil
     }
 
     // MARK: - Actions - Agents
@@ -1282,7 +1287,7 @@ final class OhmMacAskBackend: BrowserAskBackend {
                         guard let self else { return false }
                         self.installBackgroundCancellationHooksIfNeeded()
                         guard let register = self.registerBackgroundJobHandler else { return false }
-                        register(job.threadID, job.id.uuidString, job.label, job.awaited)
+                        register(job.threadID, job.id.uuidString, job.label, job.startedAt, job.awaited)
                         return true
                     }
                     guard !handled,
@@ -1385,9 +1390,16 @@ final class OhmMacAskBackend: BrowserAskBackend {
 
     nonisolated static func hasPersistedBackgroundWork(
         scheduledTasksURL: URL = OhmScheduledTaskStore.defaultStoreURL,
-        prWatchesURL: URL = OhmPullRequestWatcher.defaultStoreURL
+        prWatchesURL: URL = OhmPullRequestWatcher.defaultStoreURL,
+        processWatchesURL: URL = OhmMacAskBackend.processWatchesURL,
+        restartLedgerURL: URL = AskRestartLedger.defaultStoreURL
     ) -> Bool {
-        hasNonEmptyStore(at: scheduledTasksURL) || hasNonEmptyStore(at: prWatchesURL)
+        [scheduledTasksURL, prWatchesURL, processWatchesURL, restartLedgerURL].contains(where: hasNonEmptyStore)
+    }
+
+    /// An isolated launch keeps to its own jobs, so it never takes up the person's.
+    nonisolated static var processWatchesURL: URL {
+        OhmLocalArchive<[OhmWatchedJob]>("Ask", OhmProcessWatcher.defaultStoreURL.lastPathComponent).url
     }
 
     nonisolated private static func hasNonEmptyStore(at url: URL) -> Bool {
@@ -1400,13 +1412,17 @@ final class OhmMacAskBackend: BrowserAskBackend {
     private func processWatcher() -> OhmProcessWatcher {
         installBackgroundCancellationHooksIfNeeded()
         if let existing = processWatcherStorage { return existing }
-        let created = OhmProcessWatcher { [weak self] event in
+        let created = OhmProcessWatcher(storeURL: Self.processWatchesURL) { [weak self] event in
             Task { @MainActor [weak self] in
                 guard OhmAIFeatures.shared.isEnabled else { return }
                 await self?.handleWatchedJobEvent(event)
             }
         }
         processWatcherStorage = created
+        // Registered now, before the events of those that ended meanwhile are handled and look for them.
+        for job in created.loadIfNeeded() {
+            registerBackgroundJobHandler?(job.threadID, job.id.uuidString, job.label, job.startedAt, job.awaited)
+        }
         return created
     }
 
@@ -1427,6 +1443,9 @@ final class OhmMacAskBackend: BrowserAskBackend {
         }
         if Self.hasNonEmptyStore(at: OhmPullRequestWatcher.defaultStoreURL) {
             _ = pullRequestWatcher()
+        }
+        if Self.hasNonEmptyStore(at: Self.processWatchesURL) {
+            _ = processWatcher()
         }
     }
 

@@ -37,10 +37,11 @@ extension OhmIntelligenceHost {
                     source: source, outcome: outcome, summary: summary, taskIDs: taskIDs)
                 ask.enqueueWake(notification, prompt: prompt, in: threadID, mode: mode, generation: generation)
             }
-            localBackend?.registerBackgroundJobHandler = { [weak ask = intelligence.ask] threadID, id, title, awaited in
+            localBackend?.registerBackgroundJobHandler = {
+                [weak ask = intelligence.ask] threadID, id, title, startedAt, awaited in
                 guard let ask, ask.visibleThread(threadID) != nil else { return }
                 ask.registerBackgroundTask(
-                    AskPendingBackgroundTask(id: id, source: .backgroundTask, title: title),
+                    AskPendingBackgroundTask(id: id, source: .backgroundTask, title: title, startedAt: startedAt),
                     in: threadID,
                     awaited: awaited)
             }
@@ -180,10 +181,12 @@ extension BrowserMacApplication {
     }
 
     /// Ends every agent process Ask started and its socket at once, as the
-    /// app quits; nothing waits for the agents to finish.
+    /// app quits; nothing waits for the agents to finish. Their turns are saved for the next launch first, before an
+    /// agent's end can look like a failure, and the jobs they watch go on.
     func stopOhm() {
-        guard intelligence != nil else { return }
-        SubprocessLifecycle.terminateAllTrackedProcessGroupsSynchronously()
+        guard let intelligence else { return }
+        intelligence.ask.suspendForRestart()
+        SubprocessLifecycle.terminateAllTrackedProcessGroupsSynchronously(preservingWatchedJobs: true)
         Task { await ohm.shutdown() }
     }
 }

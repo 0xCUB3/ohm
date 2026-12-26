@@ -17,6 +17,9 @@ public struct OhmWatchedJob: Sendable, Codable, Identifiable, Equatable {
     public let timeoutSeconds: TimeInterval?
     public let startedAt: Date
     public let authorizedWorkspacePath: String?
+    /// When the kernel says `pid` started, which tells the process apart from a later one given the same number.
+    public private(set) var processStartTimeSec: Int64?
+    public private(set) var processStartTimeUsec: Int32?
 
     /// Whether this job holds turn completion until it exits or times out.
     public var holdsCompletion: Bool { awaited }
@@ -48,6 +51,30 @@ public struct OhmWatchedJob: Sendable, Codable, Identifiable, Equatable {
         self.startedAt = startedAt
         self.authorizedWorkspacePath = authorizedWorkspacePath
     }
+
+    /// The job with the start time of the process that has its PID now.
+    fileprivate func identified() -> OhmWatchedJob {
+        let start = Self.startTime(of: pid)
+        var copy = self
+        copy.processStartTimeSec = start?.sec
+        copy.processStartTimeUsec = start?.usec
+        return copy
+    }
+
+    /// Whether the process that was watched still runs, rather than another one that got its PID.
+    fileprivate var isSameProcessAlive: Bool {
+        guard let processStartTimeSec, let processStartTimeUsec, let now = Self.startTime(of: pid) else { return false }
+        return now.sec == processStartTimeSec && now.usec == processStartTimeUsec
+    }
+
+    private static func startTime(of pid: pid_t) -> (sec: Int64, usec: Int32)? {
+        var info = proc_bsdinfo()
+        let size = Int32(MemoryLayout<proc_bsdinfo>.size)
+        guard proc_pidinfo(pid, PROC_PIDTBSDINFO, 0, &info, size) == size, info.pbi_status != UInt32(SZOMB),
+            let sec = Int64(exactly: info.pbi_start_tvsec), let usec = Int32(exactly: info.pbi_start_tvusec)
+        else { return nil }
+        return (sec, usec)
+    }
 }
 
 /// Reactive event emitted when a watched background process exits or hits its timeout.
@@ -69,22 +96,28 @@ public enum OhmWatchedJobEvent: Sendable, Equatable {
 /// Zero-idle-CPU background process watcher powered by a single macOS `kqueue` (`EVFILT_PROC`).
 ///
 /// Observes `NOTE_EXIT | NOTE_EXITSTATUS` without calling `waitpid`, so parents retain reaping
-/// ownership. Arms one coalesced `DispatchSourceTimer` only while timed watches exist.
+/// ownership. Arms one coalesced `DispatchSourceTimer` only while timed watches exist. With a
+/// `storeURL`, watches are kept in an atomic `0600` file, so a job goes on being watched after a restart.
 public final class OhmProcessWatcher: Sendable {
     // MARK: - Types
 
-    private struct DirectoryIdentity: Sendable, Equatable {
+    private struct DirectoryIdentity: Sendable, Equatable, Codable {
         let dev: dev_t
         let ino: ino_t
     }
 
-    private struct Entry {
-        let job: OhmWatchedJob
-        let deadline: Date?
+    /// A watched job and the workspace folder it was authorized for, as they are saved.
+    private struct Entry: Codable {
+        var job: OhmWatchedJob
         let pinnedWorkspace: DirectoryIdentity?
+
+        var deadline: Date? {
+            job.timeoutSeconds.flatMap { $0.isFinite ? job.startedAt.addingTimeInterval(max(0, $0)) : nil }
+        }
     }
 
     private struct State {
+        var loaded = false
         var kqueueFD: Int32 = -1
         var readSource: DispatchSourceRead?
         var timeoutTimer: DispatchSourceTimer?
@@ -95,15 +128,32 @@ public final class OhmProcessWatcher: Sendable {
 
     // MARK: - Static Variables
 
+    public static let defaultStoreURL: URL = FileManager.default.homeDirectoryForCurrentUser
+        .appendingPathComponent("Library/Application Support/Ohm/Ask/process-watches.json")
     public static let maxLogTailChars = 2_000
+    private static let encoder: JSONEncoder = {
+        let encoder = JSONEncoder()
+        // One job with an endless timeout must not keep the others from being saved.
+        encoder.nonConformingFloatEncodingStrategy = .convertToString(
+            positiveInfinity: "inf", negativeInfinity: "-inf", nan: "nan")
+        return encoder
+    }()
+    private static let decoder: JSONDecoder = {
+        let decoder = JSONDecoder()
+        decoder.nonConformingFloatDecodingStrategy = .convertFromString(
+            positiveInfinity: "inf", negativeInfinity: "-inf", nan: "nan")
+        return decoder
+    }()
     private static let logReadWindowBytes = 16_384
     private static let maxBatchEvents = 32
     private static let alreadyExitedNote = "already exited"
+    private static let finishedWhileClosedNote = "finished while Ohm was closed"
     private static let outsideWorkspaceNote = "log path outside workspace"
     private static let workspaceRootChangedNote = "workspace root changed"
 
     // MARK: - Variables
 
+    public let storeURL: URL?
     private let now: @Sendable () -> Date
     private let queue = DispatchQueue(label: "app.ohm.agent.process-watcher", qos: .utility)
     private let state = Mutex<State>(State())
@@ -115,9 +165,11 @@ public final class OhmProcessWatcher: Sendable {
     // MARK: - Initializers
 
     public init(
+        storeURL: URL? = nil,
         now: @escaping @Sendable () -> Date = Date.init,
         onEvent: @escaping @Sendable (OhmWatchedJobEvent) -> Void
     ) {
+        self.storeURL = storeURL
         self.now = now
         self.onEvent = onEvent
     }
@@ -126,10 +178,48 @@ public final class OhmProcessWatcher: Sendable {
 
     // MARK: - Actions - Watching
 
+    /// Takes up the jobs saved before a restart and returns them all. One whose process still runs is watched again;
+    /// one that ended, ran out of time or lost its PID to another process emits its event once and is forgotten.
+    @discardableResult
+    public func loadIfNeeded() -> [OhmWatchedJob] {
+        var ended: [(entry: Entry, timedOut: Bool)] = []
+        let saved: [Entry] = state.withLock { current in
+            guard !current.loaded else { return [] }
+            current.loaded = true
+            let saved = readStore()
+            let reference = now()
+            for entry in saved where current.entries[entry.job.id] == nil {
+                if let deadline = entry.deadline, deadline <= reference {
+                    ended.append((entry, true))
+                } else if attachLocked(entry, state: &current) == nil {
+                    // Asked after the kernel holds the PID, so it can't change hands in between.
+                    if !entry.job.isSameProcessAlive {
+                        _ = removeLocked(id: entry.job.id, state: &current)
+                        ended.append((entry, false))
+                    }
+                } else {
+                    ended.append((entry, false))
+                }
+            }
+            reconcileTimerLocked(&current)
+            if !ended.isEmpty { persistLocked(current) }
+            return saved
+        }
+        for (entry, timedOut) in ended {
+            let log = Self.readAuthorizedLogTail(for: entry.job, pinnedWorkspace: entry.pinnedWorkspace)
+            let note = [Self.finishedWhileClosedNote, log.rejectionNote].compactMap(\.self).joined(separator: "; ")
+            onEvent(
+                timedOut
+                    ? .timedOut(job: entry.job, logTail: log.tail)
+                    : .completed(job: entry.job, exitCode: nil, logTail: log.tail, note: note))
+        }
+        return saved.map(\.job)
+    }
+
     /// Begins watching `job`; immediately emits `.completed` if its PID is invalid or already exited.
     public func watch(_ job: OhmWatchedJob) {
         let pinnedWorkspace = job.authorizedWorkspacePath.flatMap(Self.realDirectoryIdentity)
-        guard let validPID = OhmWatchedJob.validatedPID(Int(job.pid)) else {
+        guard OhmWatchedJob.validatedPID(Int(job.pid)) != nil else {
             let log = Self.readAuthorizedLogTail(for: job, pinnedWorkspace: pinnedWorkspace)
             onEvent(
                 .completed(
@@ -137,25 +227,19 @@ public final class OhmProcessWatcher: Sendable {
                     note: log.rejectionNote ?? Self.alreadyExitedNote))
             return
         }
-        let deadline = job.timeoutSeconds.flatMap { $0.isFinite ? job.startedAt.addingTimeInterval(max(0, $0)) : nil }
+        loadIfNeeded()
         let failureNote: String? = state.withLock { current in
-            _ = removeLocked(id: job.id, state: &current)
-            guard ensureKqueueLocked(&current) else { return "kqueue unavailable (errno \(errno))" }
-            current.entries[job.id] = Entry(job: job, deadline: deadline, pinnedWorkspace: pinnedWorkspace)
-            var ids = current.jobIDsByPID[validPID] ?? []
-            let needsRegistration = ids.isEmpty
-            ids.insert(job.id)
-            current.jobIDsByPID[validPID] = ids
-            if needsRegistration {
-                if let error = registerPIDLocked(validPID, kqueueFD: current.kqueueFD) {
-                    current.entries.removeValue(forKey: job.id)
-                    current.jobIDsByPID.removeValue(forKey: validPID)
-                    reconcileTimerLocked(&current)
-                    return error == ESRCH ? Self.alreadyExitedNote : "kevent failed (errno \(error))"
-                }
-                SubprocessLifecycle.retainProtectedWatchedPID(validPID)
+            let replaced = removeLocked(id: job.id, state: &current)
+            var entry = Entry(job: job, pinnedWorkspace: pinnedWorkspace)
+            if let error = attachLocked(entry, state: &current) {
+                reconcileTimerLocked(&current)
+                if replaced { persistLocked(current) }
+                return error == ESRCH ? Self.alreadyExitedNote : "kevent failed (errno \(error))"
             }
+            entry.job = job.identified()
+            current.entries[job.id] = entry
             reconcileTimerLocked(&current)
+            persistLocked(current)
             return nil
         }
         if let failureNote {
@@ -169,6 +253,7 @@ public final class OhmProcessWatcher: Sendable {
         state.withLock { current in
             guard removeLocked(id: id, state: &current) else { return false }
             reconcileTimerLocked(&current)
+            persistLocked(current)
             return true
         }
     }
@@ -180,6 +265,7 @@ public final class OhmProcessWatcher: Sendable {
             guard !ids.isEmpty else { return 0 }
             for id in ids { _ = removeLocked(id: id, state: &current) }
             reconcileTimerLocked(&current)
+            persistLocked(current)
             return ids.count
         }
     }
@@ -198,6 +284,7 @@ public final class OhmProcessWatcher: Sendable {
         }
     }
 
+    /// Lets go of every process without forgetting the jobs, which stay saved for the next launch.
     public func stop() {
         let (timer, readSource, fallbackFD, releasedPIDs) = state.withLock {
             current -> (DispatchSourceTimer?, DispatchSourceRead?, Int32, [pid_t]) in
@@ -211,6 +298,7 @@ public final class OhmProcessWatcher: Sendable {
             current.kqueueFD = -1
             current.entries.removeAll()
             current.jobIDsByPID.removeAll()
+            current.loaded = false
             return result
         }
         for pid in releasedPIDs { SubprocessLifecycle.releaseProtectedWatchedPID(pid) }
@@ -219,7 +307,48 @@ public final class OhmProcessWatcher: Sendable {
         if fallbackFD >= 0 { _ = Darwin.close(fallbackFD) }
     }
 
+    // MARK: - Actions - Persistence
+
+    private func readStore() -> [Entry] {
+        guard let storeURL, let data = try? Data(contentsOf: storeURL) else { return [] }
+        guard let entries = try? Self.decoder.decode([Entry].self, from: data) else {
+            try? FileManager.default.removeItem(at: storeURL)
+            return []
+        }
+        return entries.filter { OhmWatchedJob.validatedPID(Int($0.job.pid)) != nil }
+    }
+
+    /// Saves the watched jobs, or removes the file once none is left. A stopped watcher leaves it alone.
+    private func persistLocked(_ current: State) {
+        guard let storeURL, current.loaded else { return }
+        guard !current.entries.isEmpty else {
+            try? FileManager.default.removeItem(at: storeURL)
+            return
+        }
+        let folder = storeURL.deletingLastPathComponent()
+        if !FileManager.default.fileExists(atPath: folder.path) {
+            try? FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+            _ = Darwin.chmod(folder.path, 0o700)
+        }
+        let sorted = current.entries.values.sorted { $0.job.id.uuidString < $1.job.id.uuidString }
+        guard let data = try? Self.encoder.encode(sorted) else { return }
+        try? PrivateFile.replace(storeURL, with: data)
+    }
+
     // MARK: - Actions - Kernel Events
+
+    /// Watches the process of `entry`, or answers the `errno` that says why it can't.
+    private func attachLocked(_ entry: Entry, state current: inout State) -> Int32? {
+        guard ensureKqueueLocked(&current) else { return errno }
+        let pid = entry.job.pid
+        if current.jobIDsByPID[pid] == nil {
+            if let error = registerPIDLocked(pid, kqueueFD: current.kqueueFD) { return error }
+            SubprocessLifecycle.retainProtectedWatchedPID(pid)
+        }
+        current.entries[entry.job.id] = entry
+        current.jobIDsByPID[pid, default: []].insert(entry.job.id)
+        return nil
+    }
 
     private func ensureKqueueLocked(_ current: inout State) -> Bool {
         if current.kqueueFD >= 0, current.readSource != nil { return true }
@@ -303,6 +432,7 @@ public final class OhmProcessWatcher: Sendable {
                     }
                 }
                 reconcileTimerLocked(&current)
+                persistLocked(current)
             }
         }
         for (job, pinnedWorkspace, exitCode, note) in delivered {
@@ -357,6 +487,7 @@ public final class OhmProcessWatcher: Sendable {
             current.timeoutTimer = nil
             current.armedDeadline = nil
             reconcileTimerLocked(&current)
+            persistLocked(current)
             return expired
         }
         for (job, pinnedWorkspace) in timedOutJobs {

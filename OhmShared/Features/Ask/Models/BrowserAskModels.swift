@@ -639,8 +639,14 @@ struct BrowserAskTurn: Identifiable, Hashable, Sendable, Codable {
         return copy
     }
 
+    static var continueWords: String { String(localized: "Continue") }
     static var continuePrompt: String {
-        String(localized: "Continue") + contextMarker + "Ohm quit while you were working on the previous request. "
+        continueWords + contextMarker + "Ohm quit while you were working on the previous request. " + goOnInstruction
+    }
+    /// What the agent hears when a turn goes on by itself after a restart.
+    static var restartResumePrompt: String {
+        continueWords + contextMarker + "Ohm restarted while you were working on the previous request. First check in "
+            + "the workspace or browser what already took effect, including the step that was cut short. "
             + goOnInstruction
     }
     static let reconnectPrompt = "The connection dropped while you were working on this request. " + goOnInstruction

@@ -237,12 +237,13 @@ public enum SubprocessLifecycle {
     }
 
     /// Synchronously terminates every tracked subprocess group in parallel and removes tracked ephemeral socket directories on shutdown.
-    public static func terminateAllTrackedProcessGroupsSynchronously() {
+    /// With `preservingWatchedJobs`, background jobs an agent asked to watch outlive the quit, to be taken up on relaunch.
+    public static func terminateAllTrackedProcessGroupsSynchronously(preservingWatchedJobs: Bool = false) {
         let pids = trackedPIDs.withLock { set -> [pid_t] in
             defer { set.removeAll() }
             return Array(set)
         }
-        terminateProcessGroups(pids: pids, preserveWatchedJobs: false)
+        terminateProcessGroups(pids: pids, preserveWatchedJobs: preservingWatchedJobs)
         let dirs = trackedSocketDirs.withLock { set -> [URL] in
             defer { set.removeAll() }
             return Array(set)

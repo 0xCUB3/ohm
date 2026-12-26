@@ -624,7 +624,8 @@ extension AskSessionStore {
             for item in pending { orchestration.wakeDeliveryStates[item.id] = .disposed }
             return
         }
-        if target.isRunning {
+        // A turn a restart cut short goes on first, and takes the wakes that came meanwhile when it ends.
+        if target.isRunning || isSuspended || pendingRestarts.contains(threadID) {
             orchestration.pendingWakesByThread[threadID] =
                 pending + (orchestration.pendingWakesByThread[threadID] ?? [])
             return
