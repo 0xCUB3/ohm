@@ -284,20 +284,7 @@ final class OrbitAskTextView: OrbitAskPlatformTextView {
             let searchRange = NSRange(location: searchStart, length: length - searchStart)
             let sep = text.range(of: "://", range: searchRange)
             guard sep.location != NSNotFound else { return ranges }
-            let schemeStart: Int
-            if sep.location >= 5,
-                text.compare(
-                    "https", options: [.caseInsensitive], range: NSRange(location: sep.location - 5, length: 5))
-                    == .orderedSame
-            {
-                schemeStart = sep.location - 5
-            } else if sep.location >= 4,
-                text.compare(
-                    "http", options: [.caseInsensitive], range: NSRange(location: sep.location - 4, length: 4))
-                    == .orderedSame
-            {
-                schemeStart = sep.location - 4
-            } else {
+            guard let schemeStart = Self.schemeStart(beforeColonAt: sep.location, in: text) else {
                 searchStart = NSMaxRange(sep)
                 continue
             }
@@ -314,7 +301,9 @@ final class OrbitAskTextView: OrbitAskPlatformTextView {
                     cursor + 2 < length,
                     text.character(at: cursor + 1) == 0x2F,
                     text.character(at: cursor + 2) == 0x2F,
-                    Self.schemeStart(beforeColonAt: cursor, in: text) != nil
+                    let nestedStart = Self.schemeStart(beforeColonAt: cursor, in: text),
+                    nestedStart > closer,
+                    text.character(at: nestedStart - 1) == 0x28 || text.character(at: nestedStart - 1) == 0x5B
                 {
                     cursor = closer
                     break
