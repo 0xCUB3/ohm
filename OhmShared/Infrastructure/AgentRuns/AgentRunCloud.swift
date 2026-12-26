@@ -64,11 +64,19 @@ struct AgentRunCloud: Sendable {
     }
 
     /// Every Mac's runs, as it last wrote them.
-    func runs() async throws -> [AgentRun] {
+    func runs() async throws -> [AgentRun] { try await reports().flatMap(\.runs) }
+
+    /// What each Mac last wrote. One that wrote nothing, or nothing this version can read, isn't among them, which is
+    /// not the same as one that says it has no runs.
+    func reports() async throws -> [AgentRunReport] {
         do {
             let changes = try await database.recordZoneChanges(inZoneWith: Zone.runs.id, since: nil)
-            return changes.modificationResultsByID.values.compactMap { try? $0.get().record }
-                .flatMap { Self.value([AgentRun].self, of: $0) ?? [] }
+            return changes.modificationResultsByID.values.compactMap { try? $0.get().record }.compactMap { record in
+                guard let macID = UUID(uuidString: record.recordID.recordName),
+                    let runs = Self.value([AgentRun].self, of: record)
+                else { return nil }
+                return AgentRunReport(macID: macID, runs: runs, writtenAt: record.modificationDate ?? .distantPast)
+            }
         } catch let error as CKError where [.zoneNotFound, .userDeletedZone].contains(error.code) {
             return []
         }

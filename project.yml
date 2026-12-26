@@ -461,6 +461,7 @@ targets:
     sources:
       - path: OhmWidgetExtension
       - path: OhmMobile/Features/AgentRuns/AgentActivity.swift
+      - path: OhmMobile/Features/AgentRuns/AgentActivityIntents.swift
       - path: OhmShared/Features/Ask/Models/AgentRun.swift
       - path: OhmShared/Resources/Localizable.xcstrings
       - path: OhmMobile/Resources/Assets.xcassets

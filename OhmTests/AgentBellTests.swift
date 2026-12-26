@@ -149,6 +149,10 @@ final class AgentBellTests: XCTestCase {
         XCTAssertFalse(rings(.running, UUID()))
         XCTAssertTrue(bell.rings(for: []).isEmpty, "Seen as it ended")
         XCTAssertFalse(rings(.failed, turn), "Marked unread later")
+        let next = UUID()
+        XCTAssertFalse(rings(.running, next))
+        XCTAssertFalse(rings(.finished, next, isSeen: true))
+        XCTAssertFalse(rings(.finished, next), "Marked unread after it was seen")
     }
 
     func testOnlyAPlainQuestionIsAnsweredFromOutsideTheChat() {
@@ -161,12 +165,13 @@ final class AgentBellTests: XCTestCase {
     }
 
     private func rings(
-        _ state: AgentRun.State, _ turn: UUID, question: UUID? = nil, isWatched: Bool = false
+        _ state: AgentRun.State, _ turn: UUID, question: UUID? = nil, isWatched: Bool = false, isSeen: Bool? = nil
     ) -> Bool {
         !bell.rings(for: [
             AgentRun(
                 id: chat, turnID: turn, state: state, startedAt: .now, changedAt: .now,
-                question: question.map { .init(id: $0, summary: "", takesYesOrNo: true) }, isWatched: isWatched)
+                question: question.map { .init(id: $0, summary: "", takesYesOrNo: true) }, isWatched: isWatched,
+                isSeen: isSeen)
         ]).isEmpty
     }
 }

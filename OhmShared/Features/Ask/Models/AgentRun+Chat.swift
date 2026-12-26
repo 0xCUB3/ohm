@@ -3,14 +3,17 @@ import Foundation
 extension AgentRun {
     // MARK: - Initializers
 
-    /// What `chat` is to someone who isn't looking at it, or nil when nothing is at work in it and nothing of it is
-    /// unread. With `isHidden`, as for a Space that takes unlocking, it says that much and none of its words.
+    /// What `chat` is to someone who isn't looking at it, or nil when nothing is at work in it, nothing of it is unread
+    /// and nothing of it was read just now. With `isHidden`, as for a Space that takes unlocking, it says that much and
+    /// none of its words.
     init?(
         _ chat: BrowserAskThread, isHidden: Bool, isWatched: Bool,
-        lifecycleState: BrowserAskLifecycleState? = nil
+        lifecycleState: BrowserAskLifecycleState? = nil, now: Date = .now
     ) {
         guard !chat.isArchived, let turn = chat.turns.last else { return nil }
         let resolvedState = lifecycleState ?? chat.lifecycleState
+        let endedJustNow = turn.finishedAt.map { now.timeIntervalSince($0) < Self.outcomeLife } ?? false
+        var isSeen = false
         let state: State
         switch resolvedState {
         case .needsInput: state = .needsYou
@@ -18,6 +21,8 @@ extension AgentRun {
         case .unreachable: state = .unreachable
         case .failed where chat.hasUnread: state = .failed
         case .unreadDone: state = .finished
+        case .failed where endedJustNow: (state, isSeen) = (.failed, true)
+        case .active where endedJustNow && turn.state == .done: (state, isSeen) = (.finished, true)
         default: return nil
         }
         self.init(
@@ -26,7 +31,9 @@ extension AgentRun {
             question: chat.pendingApproval.map {
                 Question(id: $0.id, summary: isHidden ? "" : $0.summary, takesYesOrNo: !isHidden && $0.takesYesOrNo)
             },
-            isWatched: isWatched)
+            isWatched: isWatched || isSeen)
+        if isSeen { self.isSeen = true }
+        if resolvedState == .waiting { waitsSince = turn.finishedAt ?? turn.startedAt }
         parentSessionID = chat.parentThreadID
         guard !isHidden else { return }
         title = chat.title

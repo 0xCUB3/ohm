@@ -10,8 +10,11 @@ final class OhmAgentRunSender {
 
     private static let logger = Logger(subsystem: "app.ohm.browser", category: "AgentRuns")
     private static let retryDelay: Duration = .seconds(30)
-    /// Live step and status updates for running agents are coalesced to avoid hammering iCloud.
-    private static let progressInterval: Duration = .seconds(10)
+    /// Every write wakes the device with a quiet push, which iOS holds back from an app that gets many, and with them the
+    /// one that says how it went. A device that has Ohm on screen hears of each step from this Mac itself.
+    private static let progressInterval: Duration = .seconds(60)
+    /// How often runs that go on are told again, which tells an agent long at one step from a Mac that went away.
+    private static let heartbeat: Duration = .seconds(5 * 60)
     /// How often to look for an answer: at first, when one is likely, then backing off to protect battery.
     private static let lookDelays: (eager: Duration, patient: Duration, idle: Duration) = (
         .seconds(5), .seconds(30), .seconds(60)
@@ -29,6 +32,8 @@ final class OhmAgentRunSender {
     private var pendingProgress: [AgentRun]?
     private var lastSentAt: ContinuousClock.Instant?
     private var progressTask: Task<Void, Never>?
+    private var latest: [AgentRun] = []
+    private var beating: Task<Void, Never>?
     private var waiting: (runs: [AgentRun], rings: Set<String>)?
     private var sending: Task<Void, Never>?
     private var asked: Set<UUID> = []
@@ -48,6 +53,7 @@ final class OhmAgentRunSender {
 
     isolated deinit {
         progressTask?.cancel()
+        beating?.cancel()
         sending?.cancel()
         looking?.cancel()
     }
@@ -55,11 +61,13 @@ final class OhmAgentRunSender {
     // MARK: - Actions
 
     /// Tells the person's devices of `runs` immediately when they change state, question, or structure, and throttles
-    /// live progress changes (`words`, `stepCount`) while an agent is running to once every 10 seconds. With iCloud
+    /// live progress changes (`words`, `stepCount`) while an agent is running to once a minute. With iCloud
     /// turned off it takes back what it said, and says nothing more.
     func tell(_ runs: [AgentRun], rings: Set<String>, isOn: Bool) {
         guard isOn || told?.isEmpty == false else { return }
         guard bridge.pairedDevices.contains(where: { !$0.isMac }) else { return }
+        latest = runs
+        keepBeating(isOn && runs.contains(where: \.isOpen))
         let outline = runs.map(\.outline)
         if !rings.isEmpty || outline != told {
             cancelProgress()
@@ -90,6 +98,28 @@ final class OhmAgentRunSender {
             self.toldProgress = latest
             self.lastSentAt = .now
             self.enqueue(latest, rings: [])
+        }
+    }
+
+    private func keepBeating(_ hasOpenRuns: Bool) {
+        guard hasOpenRuns else {
+            beating?.cancel()
+            beating = nil
+            return
+        }
+        guard beating == nil else { return }
+        beating = Task { [weak self] in
+            var wait = Self.heartbeat
+            while (try? await Task.sleep(for: wait)) != nil {
+                guard let self, !Task.isCancelled else { return }
+                let quiet = lastSentAt.map { $0.duration(to: .now) } ?? Self.heartbeat
+                wait = quiet >= Self.heartbeat ? Self.heartbeat : Self.heartbeat - quiet
+                guard quiet >= Self.heartbeat, bridge.pairedDevices.contains(where: { !$0.isMac }) else { continue }
+                cancelProgress()
+                toldProgress = latest
+                lastSentAt = .now
+                enqueue(latest, rings: [])
+            }
         }
     }
 

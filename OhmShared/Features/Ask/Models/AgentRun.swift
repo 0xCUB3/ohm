@@ -4,7 +4,7 @@ import Foundation
 /// notifications, the app's badge and the Live Activity are all drawn from this one value.
 ///
 /// A run lasts until the person knows how it went: while it is there it is at work, or it calls for them. Once they
-/// saw the reply or the failure, on any device, there is no run, and nothing of it is left on any screen.
+/// saw the reply or the failure, on any device, it calls for nobody, and is told as seen for a little while longer.
 struct AgentRun: Codable, Hashable, Sendable, Identifiable {
     // MARK: - Types
 
@@ -21,6 +21,11 @@ struct AgentRun: Codable, Hashable, Sendable, Identifiable {
         /// Whether a yes or no from outside Ohm will do. A payment, a sign-in and a folder are seen to in the chat.
         let takesYesOrNo: Bool
     }
+
+    // MARK: - Static Variables
+
+    /// How long an outcome is news to a device that didn't see it happen.
+    static let outcomeLife: TimeInterval = 15 * 60
 
     // MARK: - Variables
 
@@ -46,6 +51,13 @@ struct AgentRun: Codable, Hashable, Sendable, Identifiable {
     var parentSessionID: UUID?
     /// Nil is a legacy snapshot. A new host writes an empty list for a silent update.
     var routedCallIDs: [String]?
+    /// Since when it is `running` only in that background work it started goes on. An older device reads it as at work.
+    var waitsSince: Date?
+    /// Whether the person saw how it went, on whichever device. It is told a while longer, so that a device can tell a
+    /// run that ended from one it hears nothing of.
+    var isSeen: Bool?
+    /// Since when nothing confirmed it. Only the device that hears nothing says so.
+    var quietSince: Date?
 
     var redacted: AgentRun {
         var copy = self
@@ -66,7 +78,12 @@ struct AgentRun: Codable, Hashable, Sendable, Identifiable {
     }
 
     /// Whether the person has something to answer or read.
-    var calls: Bool { [.needsYou, .finished, .failed].contains(state) }
+    var calls: Bool { [.needsYou, .finished, .failed].contains(state) && isSeen != true }
+
+    /// Whether it has yet to end, as far as is known.
+    var isOpen: Bool { ![.finished, .failed].contains(state) }
+
+    var isWaiting: Bool { state == .running && waitsSince != nil }
 
     /// Names what the run calls for: the same for as long as it is the same question, reply or failure.
     var callID: String {
@@ -89,23 +106,24 @@ struct AgentRun: Codable, Hashable, Sendable, Identifiable {
         answered.state = .running
         answered.question = nil
         answered.words = ""
+        answered.waitsSince = nil
         return answered
     }
 
     private var rank: Int {
         switch state {
         case .needsYou: 0
-        case .running: 1
-        case .unreachable: 2
-        case .failed: 3
-        case .finished: 4
+        case .running: isWaiting ? 2 : 1
+        case .unreachable: 3
+        case .failed: 4
+        case .finished: 5
         }
     }
 
     // MARK: - Actions
 
-    /// Orders runs by urgency: those waiting for the person, then at work, unreachable, failed, and finished, newest
-    /// first within each group.
+    /// Orders runs by urgency: those waiting for the person, then at work, waiting for background work, unreachable,
+    /// failed, and finished, newest first within each group.
     static func ranked(_ runs: [AgentRun]) -> [AgentRun] {
         runs.sorted { ($0.rank, $1.changedAt, $0.id.uuidString) < ($1.rank, $0.changedAt, $1.id.uuidString) }
     }
@@ -148,6 +166,7 @@ struct AgentBell {
                 open[chat]?.rungCall = run.callID
                 return true
             case .finished, .failed:
+                if run.isSeen == true { open[chat] = nil }
                 guard open[chat]?.turnID == run.turnID, !run.isWatched else { return false }
                 open[chat] = nil
                 return true
