@@ -368,10 +368,96 @@ final class BrowserPagePoolTests: XCTestCase {
 
         let secondLaunch = makeArchivePool(browser: hosting(relaunched), archive: archive)
         present(secondLaunch, tab: stateful.id, in: space.id)
+        await waitUntil { secondLaunch.activePage != nil }
         let restoredPage = try XCTUnwrap(secondLaunch.activePage)
         XCTAssertEqual(restoredPage.webView.url, secondURL)
         XCTAssertEqual(restoredPage.webView.backForwardList.backList.map(\.url), [firstURL])
         secondLaunch.reconcile(validTabIDs: [])
+    }
+
+    func testSwitchingAwayAndBackDuringAColdReadKeepsEachTabsOwnHistory() async throws {
+        let launch = try await relaunch(tabCount: 30)
+        let (pool, archive, space) = (launch.pool, launch.archive, launch.space)
+        let (first, second) = (space.tabs[0].id, space.tabs[1].id)
+        archive.close()
+
+        for tabID in [first, second, first] {
+            present(pool, tab: tabID, in: space.id)
+            XCTAssertEqual(pool.activeTabID, tabID)
+            XCTAssertNil(pool.activePage, "A cold tab is presented without waiting for its archive.")
+        }
+        XCTAssertTrue(pool.load(launch.next), "An address opened meanwhile waits for the tab's history.")
+        archive.open()
+        await waitUntil { pool.activePage?.webView.backForwardList.currentItem?.url == launch.next }
+
+        let page = try XCTUnwrap(pool.activePage)
+        XCTAssertEqual(pool.retainedTabIDs, [first], "Only the tab the person stayed on opens a page.")
+        XCTAssertEqual(page.webView.backForwardList.currentItem?.url, launch.next)
+        XCTAssertEqual(
+            page.webView.backForwardList.backList.map(\.url), [ColdLaunch.address(0, "back"), launch.shown(0)])
+        XCTAssertFalse(archive.readOnMainThread)
+        XCTAssertTrue(Set(archive.readTabIDs).isSubset(of: [first, second]), "Tabs never shown are never read.")
+
+        present(pool, tab: second, in: space.id)
+        await waitUntil { pool.activePage != nil }
+        try assertRestored(1, of: launch, in: pool)
+
+        archive.close()
+        present(pool, tab: first, in: space.id)
+        XCTAssertTrue(pool.activePage === page, "A resident tab shows in the same turn.")
+        XCTAssertTrue(archive.readTabIDs.isEmpty)
+        XCTAssertEqual(pool.retainedTabIDs, [first, second])
+        archive.open()
+        pool.reconcile(validTabIDs: [])
+    }
+
+    func testAColdSplitReadsItsCardsTogether() async throws {
+        let launch = try await relaunch(tabCount: 2, splitGroupID: UUID())
+        let (pool, archive, space) = (launch.pool, launch.archive, launch.space)
+        archive.close()
+
+        present(pool, tab: space.tabs[0].id, in: space.id)
+        XCTAssertEqual(pool.presentedTabIDs, space.tabs.map(\.id))
+        let readsTogether = await archive.waitForReads(2)
+        XCTAssertTrue(readsTogether, "Neither card's read waits for the other's.")
+        archive.open()
+        await waitUntil { pool.retainedTabIDs.count == 2 }
+
+        for index in space.tabs.indices { try assertRestored(index, of: launch, in: pool) }
+        pool.reconcile(validTabIDs: [])
+    }
+
+    func testAStateRemovedDuringAColdReadStaysRemoved() async throws {
+        let launch = try await relaunch(tabCount: 1)
+        let (pool, archive, space) = (launch.pool, launch.archive, launch.space)
+        archive.close()
+
+        present(pool, tab: space.tabs[0].id, in: space.id)
+        _ = await archive.waitForReads(1)
+        pool.host.tabState.removeStates(profileID: space.profileID)
+        archive.open()
+        await waitUntil { pool.activePage != nil }
+
+        let page = try XCTUnwrap(pool.activePage)
+        XCTAssertTrue(page.corePage.history.back.isEmpty)
+        XCTAssertTrue(page.webView.backForwardList.backList.isEmpty)
+        pool.reconcile(validTabIDs: [])
+    }
+
+    func testEnteringASpaceShowsTheColdTabChosenInItRatherThanAStartPage() async throws {
+        let launch = try await relaunch(tabCount: 1)
+        let (pool, archive, space) = (launch.pool, launch.archive, launch.space)
+        archive.close()
+
+        present(pool, tab: space.tabs[0].id, in: space.id)
+        // What the window does once it sees another Space selected.
+        pool.selectSpace(accessController: BrowserSpaceAccessController(core: pool.browser.core))
+        XCTAssertEqual(pool.browser.shownTab?.id, space.tabs[0].id)
+        archive.open()
+        await waitUntil { pool.activePage != nil }
+
+        try assertRestored(0, of: launch, in: pool)
+        pool.reconcile(validTabIDs: [])
     }
 
     func testPrivateBrowsingArchivesNoTabStateEvenWhenGivenAnArchive() async throws {
@@ -458,6 +544,40 @@ final class BrowserPagePoolTests: XCTestCase {
 
     // MARK: - Mutators
 
+    /// A pool as a relaunch leaves it: no resident pages, and an archive that
+    /// holds two pages of history for each of the first two tabs.
+    private func relaunch(tabCount: Int, splitGroupID: UUID? = nil) async throws -> ColdLaunch {
+        let base = try makeTabStateArchive()
+        let tabs = (0..<tabCount).map { makeTab("Tab \($0)", splitGroupID: splitGroupID) }
+        let space = makeSpace(tabs: tabs, selectedTabID: tabs[0].id)
+        let browser = hosting(space)
+        let earlier = makeArchivePool(browser: browser, archive: base)
+        for (index, tab) in tabs.prefix(2).enumerated() {
+            present(earlier, tab: tab.id, in: space.id)
+            let page = try XCTUnwrap(earlier.host.page(for: tab.id))
+            try await load(ColdLaunch.address(index, "back"), in: page)
+            try await load(ColdLaunch.address(index, "shown"), in: page)
+        }
+        earlier.archiveResidentTabStates()
+        await earlier.flushPendingTabStateWrites()
+        let relaunched = try XCTUnwrap(browser.spaceModel(space.id)).value.seed
+        earlier.reconcile(validTabIDs: [])
+        let archive = GatedTabStateArchive(base)
+        return ColdLaunch(
+            pool: makeArchivePool(browser: hosting(relaunched), archive: archive), archive: archive, space: relaunched)
+    }
+
+    private func assertRestored(
+        _ index: Int, of launch: ColdLaunch, in pool: BrowserPagePool, file: StaticString = #filePath,
+        line: UInt = #line
+    ) throws {
+        let page = try XCTUnwrap(pool.host.page(for: launch.space.tabs[index].id), file: file, line: line)
+        XCTAssertEqual(page.webView.backForwardList.currentItem?.url, launch.shown(index), file: file, line: line)
+        XCTAssertEqual(
+            page.webView.backForwardList.backList.map(\.url), [ColdLaunch.address(index, "back")], file: file,
+            line: line)
+    }
+
     /// Loads `url` as a simulated response so a back/forward entry exists without a network fixture.
     private func load(_ url: URL, in page: BrowserPage) async throws {
         page.webView.frame = CGRect(x: 0, y: 0, width: 640, height: 480)
@@ -481,7 +601,7 @@ final class BrowserPagePoolTests: XCTestCase {
         TabState.Seed(title: title, url: url, placement: .current, splitGroupID: splitGroupID)
     }
 
-    private func makeArchivePool(browser: BrowserStore, archive: BrowserTabStateArchive) -> BrowserPagePool {
+    private func makeArchivePool(browser: BrowserStore, archive: any BrowserTabStateArchiving) -> BrowserPagePool {
         BrowserPagePool(browser: browser, usesEphemeralWebsiteDataStores: false, tabStateArchive: archive)
     }
 
@@ -530,6 +650,21 @@ final class BrowserPagePoolTests: XCTestCase {
         pool.browser.selectTab(tabID)
         pool.select(at: time)
     }
+}
+
+/// A pool over a session read back from disk, before any of its tabs has a page.
+@MainActor
+private struct ColdLaunch {
+    let pool: BrowserPagePool
+    let archive: GatedTabStateArchive
+    let space: SpaceState.Seed
+    let next = URL(string: "about:blank#next")!
+
+    static func address(_ index: Int, _ name: String) -> URL {
+        URL(string: "https://state.ohm.test/\(index)/\(name)")!
+    }
+
+    func shown(_ index: Int) -> URL { Self.address(index, "shown") }
 }
 
 /// One opener page, its pool, and the store that owns their tabs, driving the real `WKUIDelegate` entry point.

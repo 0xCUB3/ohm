@@ -188,6 +188,55 @@ final class BrowserTabStateArchiveTests: XCTestCase {
         XCTAssertNil(firstCoordinator.interactionState(for: assignment, expecting: url))
     }
 
+    @MainActor
+    func testAnAwaitedReadLeavesTheMainActorFreeAndCancellingItKeepsTheState() async throws {
+        let archive = GatedTabStateArchive(makeArchive())
+        let coordinator = BrowserTabStateCoordinator(archive: archive)
+        let url = try XCTUnwrap(URL(string: "https://example.com/page"))
+        let assignment = BrowserTabRuntimeAssignment(tabID: UUID(), spaceID: UUID(), profileID: UUID())
+        let (state, history) = (Data("state".utf8), Data("history".utf8))
+        archive.archive(
+            interactionState: state, url: url, history: history, profileID: assignment.profileID,
+            tabID: assignment.tabID)
+        archive.close()
+
+        let abandoned = try XCTUnwrap(coordinator.beginReading(for: assignment, expecting: url))
+        let read = try XCTUnwrap(coordinator.beginReading(for: assignment, expecting: url))
+        XCTAssertFalse(read.isImmediate)
+        let isBlocked = await archive.waitForReads(2)
+        XCTAssertTrue(isBlocked, "Both reads wait on the disk at once while the main actor goes on.")
+        abandoned.cancel()
+        archive.open()
+        await abandoned.finished()
+        await read.finished()
+
+        XCTAssertFalse(archive.readOnMainThread)
+        XCTAssertTrue(coordinator.isCurrent(read))
+        XCTAssertEqual(read.restoration().envelope?.interactionState, state)
+        XCTAssertEqual(read.restoration().envelope?.history, history)
+
+        coordinator.removeState(profileID: assignment.profileID, tabID: assignment.tabID)
+        XCTAssertFalse(coordinator.isCurrent(read), "State removed after a read began must not come back through it.")
+    }
+
+    @MainActor
+    func testOnlyATabTheLastSweepDidNotKnowOpensWithoutARead() throws {
+        let coordinator = BrowserTabStateCoordinator(archive: makeArchive())
+        let profileID = UUID()
+        let known = BrowserTabRuntimeAssignment(tabID: UUID(), spaceID: UUID(), profileID: profileID)
+        let new = BrowserTabRuntimeAssignment(tabID: UUID(), spaceID: known.spaceID, profileID: profileID)
+        let copy = BrowserTabRuntimeAssignment(tabID: UUID(), spaceID: known.spaceID, profileID: profileID)
+        XCTAssertFalse(coordinator.hasNothingKept(for: new), "Before a sweep, any tab may have state from last time.")
+
+        coordinator.prune(keeping: [profileID: [known.tabID]])
+        coordinator.prepareCopy(
+            Data("copied".utf8), url: try XCTUnwrap(URL(string: "https://example.com/")), history: nil, for: copy)
+
+        XCTAssertTrue(coordinator.hasNothingKept(for: new))
+        XCTAssertFalse(coordinator.hasNothingKept(for: known))
+        XCTAssertFalse(coordinator.hasNothingKept(for: copy))
+    }
+
     private func makeArchive(
         maximumStatesPerProfile: Int = BrowserTabStateArchive.defaultMaximumStatesPerProfile
     ) -> BrowserTabStateArchive {
@@ -198,4 +247,75 @@ final class BrowserTabStateArchiveTests: XCTestCase {
         }
         return BrowserTabStateArchive(rootDirectory: root, maximumStatesPerProfile: maximumStatesPerProfile)
     }
+}
+
+/// Holds every read at a gate, as a slow disk would, and records what was read.
+final class GatedTabStateArchive: BrowserTabStateArchiving, @unchecked Sendable {
+    // MARK: - Variables
+
+    private let base: BrowserTabStateArchive
+    private let condition = NSCondition()
+    private var isOpen = true
+    private var waiting = 0
+    private var reads: [UUID] = []
+    private var sawMainThread = false
+
+    /// Every tab read since the last `close()`, in order.
+    var readTabIDs: [UUID] { condition.withLock { reads } }
+    var readOnMainThread: Bool { condition.withLock { sawMainThread } }
+
+    // MARK: - Initializers
+
+    init(_ base: BrowserTabStateArchive) { self.base = base }
+
+    // MARK: - Actions - Gate
+
+    func close() {
+        condition.withLock {
+            isOpen = false
+            reads = []
+        }
+    }
+
+    func open() {
+        condition.withLock {
+            isOpen = true
+            condition.broadcast()
+        }
+    }
+
+    /// Waits until `count` reads stand at the gate together.
+    @MainActor
+    func waitForReads(_ count: Int) async -> Bool {
+        for _ in 0..<200 {
+            if condition.withLock({ waiting }) >= count { return true }
+            try? await Task.sleep(for: .milliseconds(10))
+        }
+        return false
+    }
+
+    // MARK: - Actions - Archive
+
+    func archivedState(profileID: UUID, tabID: UUID) -> Data? {
+        let isMainThread = Thread.isMainThread
+        condition.withLock {
+            reads.append(tabID)
+            sawMainThread = sawMainThread || isMainThread
+            waiting += 1
+            // A read the main actor waits for would never see the gate open, so it gives up in the end.
+            let deadline = Date(timeIntervalSinceNow: 10)
+            while !isOpen, condition.wait(until: deadline) {}
+            waiting -= 1
+        }
+        return base.archivedState(profileID: profileID, tabID: tabID)
+    }
+
+    func archive(interactionState: Data, url: URL?, history: Data?, profileID: UUID, tabID: UUID) {
+        base.archive(interactionState: interactionState, url: url, history: history, profileID: profileID, tabID: tabID)
+    }
+
+    func removeState(profileID: UUID, tabID: UUID) { base.removeState(profileID: profileID, tabID: tabID) }
+    func removeStates(profileID: UUID) { base.removeStates(profileID: profileID) }
+    func pruneStates(keeping tabIDsByProfileID: [UUID: Set<UUID>]) { base.pruneStates(keeping: tabIDsByProfileID) }
+    func flushPendingWrites() async { await base.flushPendingWrites() }
 }
