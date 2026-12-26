@@ -274,7 +274,7 @@ final class OrbitAskTextView: OrbitAskPlatformTextView {
 
     /// Explicit web URLs embedded in plain or unattributed text.
     private static let explicitWebURLPattern = try? NSRegularExpression(
-        pattern: "https?://[^\\s<>\"{}|\\\\^`\\[\\]\u{2060}]+", options: [.caseInsensitive])
+        pattern: "https?://[^\\s<>\"{}|\\\\^`\u{2060}]+", options: [.caseInsensitive])
 
     /// Cleans every HTTP(S) `.link` attribute, `.orbitSource` URL, and bare URL text through
     /// `prepareLink`, failing closed when preparation fails so neither RTF nor plain text leaks
@@ -309,7 +309,7 @@ final class OrbitAskTextView: OrbitAskPlatformTextView {
                 for (subRange, sourceValue) in subSources {
                     if Self.matchesWebURL(sourceValue, rawURL: entry.rawURL) {
                         mutable.addAttribute(.orbitSource, value: cleanedString, range: subRange)
-                    } else if let sourceURL = Self.parseWebURL(sourceValue) {
+                    } else if let sourceURL = Self.parseURLWithPathOrScheme(sourceValue) {
                         if let cleanedSource = prepareLink(sourceURL)?.url?.absoluteString {
                             mutable.addAttribute(.orbitSource, value: cleanedSource, range: subRange)
                         } else {
@@ -350,9 +350,15 @@ final class OrbitAskTextView: OrbitAskPlatformTextView {
                 if Self.matchesWebURL(shown, rawURL: entry.rawURL) {
                     let replacement = entry.cleanedURL?.absoluteString ?? (entry.rawURL.host() ?? "")
                     mutable.replaceCharacters(in: visibleRange, with: replacement)
-                } else if let shownURL = Self.parseWebURL(shown) {
-                    let replacement = prepareLink(shownURL)?.url?.absoluteString ?? (shownURL.host() ?? "")
-                    mutable.replaceCharacters(in: visibleRange, with: replacement)
+                } else if let shownURL = Self.parseURLWithPathOrScheme(shown) {
+                    let cleaned = prepareLink(shownURL)?.url
+                    if let cleaned {
+                        if cleaned != shownURL {
+                            mutable.replaceCharacters(in: visibleRange, with: cleaned.absoluteString)
+                        }
+                    } else {
+                        mutable.replaceCharacters(in: visibleRange, with: shownURL.host() ?? "")
+                    }
                 }
             }
         }
@@ -387,7 +393,9 @@ final class OrbitAskTextView: OrbitAskPlatformTextView {
                     let isTrailingPunctuation = ".,;:!?".contains(last)
                     let isUnmatchedParen =
                         last == ")" && candidate.count(where: { $0 == ")" }) > candidate.count(where: { $0 == "(" })
-                    guard isTrailingPunctuation || isUnmatchedParen else { break }
+                    let isUnmatchedBracket =
+                        last == "]" && candidate.count(where: { $0 == "]" }) > candidate.count(where: { $0 == "[" })
+                    guard isTrailingPunctuation || isUnmatchedParen || isUnmatchedBracket else { break }
                     range.length -= 1
                 }
                 guard range.length > 0 else { continue }
@@ -402,6 +410,14 @@ final class OrbitAskTextView: OrbitAskPlatformTextView {
             }
         }
         return mutable
+    }
+
+    /// Parses an explicit HTTP(S) URL or a schemeless URL that includes a path or query, so ordinary dotted
+    /// labels like "Next.js", "README.md", or "reuters.com" are never rewritten as URLs.
+    private static func parseURLWithPathOrScheme(_ candidate: String) -> URL? {
+        let trimmed = candidate.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard trimmed.contains("://") || trimmed.contains("/") || trimmed.contains("?") else { return nil }
+        return parseWebURL(trimmed)
     }
 
     private static func parseWebURL(_ candidate: String) -> URL? {

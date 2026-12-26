@@ -2627,7 +2627,9 @@ final class BrowserAskArchiveTests: XCTestCase {
         let encodedURL = try XCTUnwrap(URL(string: encodedDisplay, encodingInvalidCharacters: true))
         let mismatchedLabel = "https://other.example/post?utm_source=label&id=12"
         let mismatchedTarget = try XCTUnwrap(URL(string: "https://target.example/dest?utm_source=dest&id=13"))
-        let unattributedText = "Visit https://plain.example/item?utm_source=plain&id=14."
+        let unattributedText =
+            "Visit https://plain.example/item?utm_source=plain&id=14. IPv6 https://[2001:db8::1]/?utm_source=v6&id=15"
+        let nextJSURL = try XCTUnwrap(URL(string: "https://nextjs.org"))
         let siteMark = OrbitAskSiteMark.letter
 
         let rich = NSMutableAttributedString()
@@ -2651,6 +2653,8 @@ final class BrowserAskArchiveTests: XCTestCase {
         rich.append(NSAttributedString(string: " "))
         rich.append(NSAttributedString(string: mismatchedLabel, attributes: [.link: mismatchedTarget]))
         rich.append(NSAttributedString(string: " "))
+        rich.append(NSAttributedString(string: "Next.js", attributes: [.link: nextJSURL]))
+        rich.append(NSAttributedString(string: " "))
         rich.append(NSAttributedString(string: unattributedText))
         rich.append(NSAttributedString(string: " "))
         rich.append(NSAttributedString(string: "x=1.5", attributes: [.orbitSource: "$x=1.5$"]))
@@ -2673,7 +2677,10 @@ final class BrowserAskArchiveTests: XCTestCase {
         XCTAssertTrue(plain.contains("http://www.example.com/?id=9"), plain)
         XCTAssertTrue(plain.contains("id=11"), plain)
         XCTAssertTrue(plain.contains("https://other.example/post?id=12"), plain)
+        XCTAssertTrue(plain.contains(" Next.js "), plain)
+        XCTAssertFalse(plain.contains("http://Next.js"), plain)
         XCTAssertTrue(plain.contains("Visit https://plain.example/item?id=14."), plain)
+        XCTAssertTrue(plain.contains("IPv6 https://[2001:db8::1]/?id=15"), plain)
         XCTAssertTrue(plain.contains("$x=1.5$"), plain)
 
         pasteboard.clearContents()
@@ -2684,6 +2691,8 @@ final class BrowserAskArchiveTests: XCTestCase {
             options: [.documentType: NSAttributedString.DocumentType.rtf],
             documentAttributes: nil)
         XCTAssertFalse(decodedRTF.string.contains("utm_source"), decodedRTF.string)
+        XCTAssertTrue(decodedRTF.string.contains(" Next.js "), decodedRTF.string)
+        XCTAssertFalse(decodedRTF.string.contains("http://Next.js"), decodedRTF.string)
         var rtfWebLinks: [URL] = []
         var rtfFileLinks: [URL] = []
         decodedRTF.enumerateAttribute(.link, in: NSRange(location: 0, length: decodedRTF.length)) { value, _, _ in
@@ -2700,6 +2709,8 @@ final class BrowserAskArchiveTests: XCTestCase {
         XCTAssertTrue(view.writeSelection(to: pasteboard, type: .string))
         let strippedPlain = try XCTUnwrap(pasteboard.string(forType: .string))
         XCTAssertFalse(strippedPlain.contains("utm_source"), strippedPlain)
+        XCTAssertTrue(strippedPlain.contains(" Next.js "), strippedPlain)
+        XCTAssertFalse(strippedPlain.contains("http://Next.js"), strippedPlain)
         XCTAssertTrue(strippedPlain.hasPrefix("1. "), strippedPlain)
         XCTAssertTrue(strippedPlain.contains("$x=1.5$"), strippedPlain)
 
