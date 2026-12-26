@@ -28,7 +28,8 @@ struct OrbitMacShellView: View {
     @Environment(OhmIntelligenceHost.self) private var ohm: OhmIntelligenceHost?
 
     @AppStorage(BrowserTabLayout.storageKey) private var layout = BrowserTabLayout.standard
-    @AppStorage(BrowserMacWindowController.fullScreenToolbarKey) private var alwaysShowsToolbar = false
+    @AppStorage(BrowserMacWindowController.fullScreenToolbarKey) private var alwaysShowsToolbar =
+        BrowserMacWindowController.defaultAlwaysShowsToolbar
     @State private var isWindowFullScreen = false
     @State private var windowButtonsRevealed = false
     @Namespace private var shellSpace
@@ -197,6 +198,7 @@ struct OrbitMacShellView: View {
                     onExitReaderFocus: { setReaderFocusMode(false) },
                     onCloseAskDrawer: { closeAskDrawer() },
                     onAskAboutElement: askAboutElement,
+                    onAskAboutSelection: askAboutSelection,
                     canDismissAskDrawerOnEscape: canDismissAskDrawerOnEscape
                 )
                 .allowsHitTesting(false)
@@ -1059,6 +1061,7 @@ private struct OrbitShellEventBridge: View {
     let onExitReaderFocus: () -> Void
     let onCloseAskDrawer: () -> Void
     let onAskAboutElement: (BrowserPage.ElementForAsk) -> Void
+    let onAskAboutSelection: (BrowserAskPageContext) -> Void
     let canDismissAskDrawerOnEscape: () -> Bool
 
     @State private var editingTabID: UUID?
@@ -1187,6 +1190,11 @@ private struct OrbitShellEventBridge: View {
                 guard let element else { return }
                 model.pages.activePage?.elementForAsk = nil
                 onAskAboutElement(element)
+            }
+            .onChange(of: model.pages.activePage?.selectionForAsk) { _, passage in
+                guard let passage else { return }
+                model.pages.activePage?.selectionForAsk = nil
+                onAskAboutSelection(passage)
             }
             .onChange(of: transientBrowsing.orphanedPeeks(in: model.browser), initial: true) {
                 transientBrowsing.reconcilePeeks(in: model.browser)

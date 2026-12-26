@@ -32,6 +32,13 @@ final class BrowserMacMenuBar: NSObject, NSMenuDelegate, NSMenuItemValidation {
     private weak var deviceSimulatorItem: NSMenuItem?
     private weak var pageMenu: NSMenu?
     private var pageItems: [NSMenuItem] = []
+    /// Kept whole, since the menu SwiftUI fills is what keeps its items current.
+    private lazy var readerAppearanceItem: NSMenuItem = {
+        let item = NSMenuItem(title: String(localized: "Reader Appearance"), action: nil, keyEquivalent: "")
+        item.image = NSImage(systemSymbolName: "textformat.size", accessibilityDescription: nil)
+        item.submenu = NSHostingMenu(rootView: BrowserReaderAppearanceItems())
+        return item
+    }()
     private weak var historyMenu: NSMenu?
     private var recentHistoryItems: [NSMenuItem] = []
     /// Symbols converted to images only when their menu first opens.
@@ -146,6 +153,11 @@ final class BrowserMacMenuBar: NSObject, NSMenuDelegate, NSMenuItemValidation {
                 String(localized: "Enter Picture in Picture"), #selector(togglePictureInPicture(_:)),
                 symbol: "pip.enter"))
         window.addItem(.separator())
+        window.addItem(
+            makeItem(
+                String(localized: "Move Tab to New Window"), #selector(moveTabToNewWindow(_:)),
+                symbol: "macwindow.badge.plus"))
+        window.addItem(.separator())
         standard(
             String(localized: "Bring All to Front"), #selector(NSApplication.arrangeInFront(_:)),
             in: window, target: NSApp)
@@ -185,6 +197,7 @@ final class BrowserMacMenuBar: NSObject, NSMenuDelegate, NSMenuItemValidation {
                 systemSymbolName: controller?.commandSymbol ?? "pip.enter", accessibilityDescription: nil)
             return controller?.canTogglePictureInPicture == true
         }
+        if item.action == #selector(moveTabToNewWindow(_:)) { return tabWindowMove?.isAvailable == true }
         if item.action == #selector(toggleDeviceSimulator(_:)) { return OhmAIFeatures.shared.isEnabled }
         if item.action == #selector(useSelectionForFind(_:)) {
             return findBarText != nil || shell.canPerform(.findInPage)
@@ -219,6 +232,19 @@ final class BrowserMacMenuBar: NSObject, NSMenuDelegate, NSMenuItemValidation {
     @objc private func togglePictureInPicture(_ item: NSMenuItem) {
         shell.pageActions?.togglePictureInPicture()
     }
+
+    /// The move of the tab the key window shows to a window of its own.
+    private var tabWindowMove: OrbitTabWindowMove? {
+        guard !shell.isQuitting, NSApp.modalWindow == nil, NSApp.keyWindow?.attachedSheet == nil,
+            let actions = shell.activeActions, let space = actions.browser.shownSpace,
+            !actions.spaceAccess.isLocked(space), let tab = actions.browser.shownTab
+        else { return nil }
+        return OrbitTabWindowMove(
+            tab: tab, space: space, openTabs: OrbitTabActions.openTabs(in: space, browser: actions.browser),
+            browser: actions.browser, pages: actions.pages, windows: actions.windows)
+    }
+
+    @objc private func moveTabToNewWindow(_ item: NSMenuItem) { tabWindowMove?.perform() }
 
     @objc private func quit(_ item: NSMenuItem) { shell.confirmPersonsQuit() }
 
@@ -382,11 +408,7 @@ final class BrowserMacMenuBar: NSObject, NSMenuDelegate, NSMenuItemValidation {
             return item
         }
         if shell.pageActions?.commandPage?.readerModeState.isActive == true {
-            let appearance = NSHostingMenu(rootView: BrowserReaderAppearanceMenu())
-            if let item = appearance.items.first {
-                appearance.removeItem(item)
-                items.append(item)
-            }
+            items.append(readerAppearanceItem)
         }
         replace(&pageItems, in: pageMenu, with: items)
     }

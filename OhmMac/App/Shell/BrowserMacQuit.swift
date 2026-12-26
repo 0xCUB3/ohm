@@ -31,13 +31,15 @@ final class BrowserMacQuit {
 
     /// Quits for the person, who asked from the keyboard or the Quit menu
     /// item: when they chose to be asked, a sheet over the window in front
-    /// asks first, and Don't Ask Again with Quit stops it asking. The app's
+    /// asks first, and Don't Ask Again with Quit stops it asking. With downloads
+    /// in progress the core asks about those instead, so nobody is asked twice. The app's
     /// own termination then runs `request` as any quit does; the system's
     /// quits, such as logging out or an update, never ask.
     func confirmPersonsQuit() {
         guard !isQuitting, confirmation == nil else { return }
         let preferences = BrowserAppPreferenceStore.shared
-        guard preferences.confirmsQuit else {
+        let asksAboutDownloads = application.browser.core.state.downloads.contains(where: \.phase.isLive)
+        guard preferences.confirmsQuit, !asksAboutDownloads else {
             NSApp.terminate(nil)
             return
         }

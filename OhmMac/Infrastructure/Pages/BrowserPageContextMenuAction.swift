@@ -9,6 +9,7 @@ struct BrowserPageContextMenuAction {
 
     enum Kind: Equatable {
         case search
+        case askAboutSelection
         case peek
         case split
         case space(UUID)
@@ -106,11 +107,19 @@ struct BrowserPageContextMenuAction {
             kind: .askAboutElement, placement: .trailing, title: String(localized: "Ask About Element"),
             symbolName: "scope", linkURL: nil, selectionText: nil
         ) { page, context, _ in
-            if let context, let pages = page.host, pages.activePage !== page {
-                pages.browser.selectTab(context.tabID)
-                pages.select()
-            }
+            page.comeForwardForAsk(from: context)
             page.askAboutElement(at: point)
+            return true
+        }
+    }
+
+    static func askAboutSelection(_ selectionText: String) -> BrowserPageContextMenuAction {
+        .init(
+            kind: .askAboutSelection, title: String(localized: "Ask About Selection"), symbolName: "sparkles",
+            linkURL: nil, selectionText: selectionText
+        ) { page, context, _ in
+            page.comeForwardForAsk(from: context)
+            page.askAboutSelection()
             return true
         }
     }
@@ -192,7 +201,9 @@ struct BrowserPageContextMenu {
         }
         var spaces: NSMenu?
         var previousSpace: BrowserPageContextMenuAction?
-        for action in actions {
+        // Chromium reports a selection without saying it is in a field, where alone an engine offers Paste.
+        let isInField = menu.items.contains { $0.keyEquivalent == "v" && $0.keyEquivalentModifierMask == .command }
+        for action in actions where !(isInField && action.kind == .askAboutSelection) {
             switch action.placement {
             case .trailing:
                 trailing.append(item(for: action))
@@ -247,7 +258,9 @@ struct BrowserPageContextMenu {
 }
 
 extension BrowserPage {
-    func contextMenuActions(linkURL: URL?, selectionText: String?) -> [BrowserPageContextMenuAction] {
+    func contextMenuActions(
+        linkURL: URL?, selectionText: String?, isEditable: Bool = false
+    ) -> [BrowserPageContextMenuAction] {
         guard let context = linkNavigationContext else {
             guard let linkURL, ExternalWebLink.accepts(linkURL) else { return [] }
             return [.quickWindow(linkURL)]
@@ -264,6 +277,9 @@ extension BrowserPage {
         if let selectionText, let search = linkDestinationHost.selectionSearch(for: selectionText, from: source) {
             actions.append(.search(selectionText, with: search.engineTitle))
         }
+        if let selectionText, !isEditable, isOpenToAsk, !selectionText.allSatisfy(\.isWhitespace) {
+            actions.append(.askAboutSelection(selectionText))
+        }
         if offersElementToAsk(in: context) { actions.append(.askAboutElement(at: pointerOnPage)) }
         if canPickElementToBlock { actions.append(.blockElement) }
         if let adBlockerAction = adBlockerContextMenuAction(for: context.spaceID) { actions.append(adBlockerAction) }
@@ -276,6 +292,13 @@ extension BrowserPage {
         let asking =
             offersElementToAsk(in: context) ? [BrowserPageContextMenuAction.askAboutElement(at: pointerOnPage)] : []
         return asking + [adBlockerContextMenuAction(for: context.spaceID)].compactMap(\.self)
+    }
+
+    /// Shows the page's tab, whose window hands what the person asks about to Ask.
+    fileprivate func comeForwardForAsk(from context: BrowserPageNavigationContext?) {
+        guard let context, let pages = host, pages.activePage !== self else { return }
+        pages.browser.selectTab(context.tabID)
+        pages.select()
     }
 
     private func assignment(for context: BrowserPageNavigationContext) -> BrowserTabRuntimeAssignment {

@@ -851,7 +851,7 @@ struct OrbitTabContextMenuContent: View {
                 && !model.browser.shownCards.contains(where: { $0.id == tab.id })
                 && !model.pages.presentedTabIDsAcrossWindows.contains(tab.id)
             let adBlockAction = OrbitAdBlockAction(core: model.browser.core, spaceID: space.id, url: tabURL)
-            let openTabs = OrbitTabActions.openTabs(in: space, model: model)
+            let openTabs = OrbitTabActions.openTabs(in: space, browser: model.browser)
             Group {
                 item("Reload", symbol: "arrow.clockwise") {
                     if let page = residentPage {
@@ -949,17 +949,11 @@ struct OrbitTabContextMenuContent: View {
 
     @ViewBuilder
     private func moveToWindowButton(openTabs: [TabStateModel]) -> some View {
-        if let windows, tab.placement == .current, !model.browser.isPrivateBrowsing {
-            let neighbor = OrbitTabActions.neighbor(of: tab, in: openTabs)
-            item("Move Tab to New Window", symbol: "macwindow.badge.plus") {
-                guard let neighbor else { return }
-                // The window the tab leaves goes on with the one beside it.
-                if tab.id == model.browser.shownTab?.id { OrbitTabActions.select(tab: neighbor, model: model) }
-                windows.openNewWindow(
-                    moving: BrowserTabDragItem(tabID: tab.id, spaceID: space.id, profileID: space.profileID),
-                    from: model.browser.windowID)
-            }
-            .disabled(neighbor == nil)
+        if let move = OrbitTabWindowMove(
+            tab: tab, space: space, openTabs: openTabs, browser: model.browser, pages: model.pages, windows: windows)
+        {
+            item("Move Tab to New Window", symbol: "macwindow.badge.plus", action: move.perform)
+                .disabled(!move.isAvailable)
         }
     }
 
@@ -1027,6 +1021,50 @@ struct OrbitTabContextMenuContent: View {
     }
 }
 
+/// An open tab's move to a window of its own, as its context menu and the Window menu offer it.
+@MainActor
+struct OrbitTabWindowMove {
+    // MARK: - Variables
+
+    private let tab: TabStateModel
+    private let space: SpaceModel
+    /// The tab beside it, which the window it leaves goes on with.
+    private let neighbor: TabStateModel?
+    private let browser: BrowserStore
+    private let pages: BrowserPagePool
+    private let windows: BrowserMacWindows
+
+    var isAvailable: Bool { neighbor != nil }
+
+    // MARK: - Initializers
+
+    init?(
+        tab: TabStateModel, space: SpaceModel, openTabs: [TabStateModel], browser: BrowserStore,
+        pages: BrowserPagePool, windows: BrowserMacWindows?
+    ) {
+        guard let windows, tab.placement == .current, !browser.isPrivateBrowsing else { return nil }
+        self.tab = tab
+        self.space = space
+        neighbor = OrbitTabActions.neighbor(of: tab, in: openTabs)
+        self.browser = browser
+        self.pages = pages
+        self.windows = windows
+    }
+
+    // MARK: - Actions - Moving
+
+    func perform() {
+        guard let neighbor else { return }
+        if tab.id == browser.shownTab?.id {
+            browser.selectTab(neighbor.id)
+            pages.select()
+        }
+        windows.openNewWindow(
+            moving: BrowserTabDragItem(tabID: tab.id, spaceID: space.id, profileID: space.profileID),
+            from: browser.windowID)
+    }
+}
+
 @MainActor
 enum OrbitTabActions {
     static func select(tab: TabStateModel, model: BrowserRootModel) {
@@ -1045,7 +1083,7 @@ enum OrbitTabActions {
 
     /// The Space's open tabs in the order the strip and the sidebar list them, folders taken apart. A Start Page
     /// has a place only while it shows, after the others.
-    static func openTabs(in space: SpaceModel, model: BrowserRootModel) -> [TabStateModel] {
+    static func openTabs(in space: SpaceModel, browser: BrowserStore) -> [TabStateModel] {
         func tabs(in rows: [SidebarRow]) -> [TabStateModel] {
             rows.flatMap { row in
                 row.kind.opensList
@@ -1055,7 +1093,7 @@ enum OrbitTabActions {
         }
         let listed = tabs(in: space.sidebar.section(.current).rows)
         let ids = Set(listed.map(\.id))
-        return listed + model.browser.shownCards.filter { $0.placement == .current && !ids.contains($0.id) }
+        return listed + browser.shownCards.filter { $0.placement == .current && !ids.contains($0.id) }
     }
 
     /// Every open tab but `tab` and the ones split with it, which only go together.

@@ -9,8 +9,10 @@ final class BrowserMacWindowController: NSObject, NSWindowDelegate {
     // MARK: - Static Variables
 
     static let fullScreenToolbarKey = "ohm.alwaysShowsToolbarInFullScreen"
+    /// What applies until the person chooses, here and in the window's content.
+    static let defaultAlwaysShowsToolbar = true
     static var alwaysShowsToolbar: Bool {
-        get { UserDefaults.standard.object(forKey: fullScreenToolbarKey) as? Bool ?? true }
+        get { UserDefaults.standard.object(forKey: fullScreenToolbarKey) as? Bool ?? defaultAlwaysShowsToolbar }
         set {
             UserDefaults.standard.set(newValue, forKey: fullScreenToolbarKey)
             guard let window = NSApp.keyWindow, let controller = window.delegate as? BrowserMacWindowController,

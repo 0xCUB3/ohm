@@ -16,8 +16,20 @@ extension BrowserPage {
     func takeMenuContext() -> BrowserDesktopWebViewMenuContext? {
         guard let captured = linkContextCapture.take() else { return nil }
         return BrowserDesktopWebViewMenuContext(
-            linkURL: captured.linkURL, imageDownloadURL: captured.imageURL,
+            linkURL: captured.linkURL, sourceURL: captured.sourceURL, mediaType: captured.mediaType,
             selectionText: captured.selectionText, isEditable: captured.isEditable)
+    }
+
+    /// Copies an address on the page through Super Copy.
+    func copyLink(to url: URL) {
+        guard BrowserPageLinkClipboard.copy(downloadCenter.core.linkToCopy(url)) else { return }
+        BrowserNoticeCenter.shared.post(.urlCopied)
+    }
+
+    /// The system's Share item for an address on the page as Super Copy hands it out, or nil when it hands out none.
+    func shareMenuItem(for url: URL) -> NSMenuItem? {
+        guard let shared = downloadCenter.core.linkToCopy(url).url else { return nil }
+        return NSSharingServicePicker(items: [shared]).standardShareMenuItem
     }
 
     func downloadImage(from url: URL) {

@@ -357,6 +357,8 @@ final class BrowserPage: NSObject, BrowserMediaSessionCommandEndpoint {
     var isPickingElement: Bool { elementPicking != nil }
     /// The element the person asked about from the page's menu, or took back, which the window hands to Ask.
     var elementForAsk: ElementForAsk?
+    /// The passage the person asked about from the page's menu, which the window hands to Ask.
+    var selectionForAsk: BrowserAskPageContext?
     @ObservationIgnored private var devErrors = DevErrors()
     @ObservationIgnored private var committedURL: URL?
     /// The engine page whose activity is kept for being a local dev page.
@@ -684,6 +686,7 @@ final class BrowserPage: NSObject, BrowserMediaSessionCommandEndpoint {
         cosmeticFilters = nil
         cancelElementPicking()
         elementForAsk = nil
+        selectionForAsk = nil
         sitePermissionRequests.endPresentation()
         translation.reset()
         fileUploadAccess.invalidate()
@@ -811,7 +814,7 @@ final class BrowserPage: NSObject, BrowserMediaSessionCommandEndpoint {
     // MARK: - Actions - Local dev pages
 
     /// Whether Ask may look at the page: AI is on, and the page is neither private nor in a locked Space.
-    private var isOpenToAsk: Bool {
+    var isOpenToAsk: Bool {
         guard OhmAIFeatures.shared.isEnabled, !isPrivateBrowsing, let access = linkDestinationHost.spaceAccess,
             let browser = linkDestinationHost.browser, !browser.isPrivateBrowsing,
             let space = browser.spaceModel(spaceID)
@@ -889,6 +892,26 @@ final class BrowserPage: NSObject, BrowserMediaSessionCommandEndpoint {
 
     /// Keeps the errors found so far out of the summary, until another one comes.
     func dismissDevErrors() { devErrors.dismiss() }
+
+    // MARK: - Actions - Selections for Ask
+
+    /// Asks about the text selected on the page, as the page itself reads it, which leaves out fields and masked text.
+    func askAboutSelection() {
+        guard isOpenToAsk else { return }
+        let document = committedNavigationCount
+        Task { [weak self] in
+            guard let self else { return }
+            let selection = try? await OrbitPageSelection.read(in: self)
+            guard committedNavigationCount == document, isOpenToAsk else { return }
+            guard let selection else {
+                BrowserNoticeCenter.shared.post(.failure(String(localized: "Couldn’t read the selected text.")))
+                return
+            }
+            selectionForAsk = BrowserAskPageContext(
+                selection: selection.text, link: linkToCopy, title: live.title, tabID: navigationContext?.tabID,
+                spaceID: spaceID)
+        }
+    }
 
     // MARK: - Actions - Elements for Ask
 

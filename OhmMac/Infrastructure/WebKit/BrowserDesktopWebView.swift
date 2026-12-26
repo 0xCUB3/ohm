@@ -301,19 +301,22 @@ final class BrowserDesktopWebView: WKWebView {
 
     override func willOpenMenu(_ menu: NSMenu, with event: NSEvent) {
         super.willOpenMenu(menu, with: event)
-        let newTab = menuHost?.opensLinksInCurrentSpace == true ? menu.webKitOpenLinkInNewTabItem() : nil
-        menu.removeWebKitSelectionSearch()
+        let context = menuHost?.takeMenuContext()
+        menu.removeWebKitItems(.webKitSearchWeb)
+        Self.configureAddressItems(
+            in: menu, for: context, target: self, copy: #selector(copyLink(_:)),
+            share: { [weak menuHost] in menuHost?.shareMenuItem(for: $0) })
         guard let menuHost else { return }
-        let context = menuHost.takeMenuContext()
+        let newTab = configureNewWindowItems(in: menu, for: context, opensTabs: menuHost.opensLinksInCurrentSpace)
         BrowserPageContextMenu(
             actions: context.map {
-                menuHost.contextMenuActions(linkURL: $0.linkURL, selectionText: $0.selectionText)
+                menuHost.contextMenuActions(
+                    linkURL: $0.linkURL, selectionText: $0.selectionText, isEditable: $0.isEditable)
             } ?? menuHost.pageOnlyContextMenuActions(),
             host: menuHost, view: self
         ).insert(into: menu, leading: newTab)
-        Self.configureCopyLinkItem(in: menu, linkURL: context?.linkURL, target: self, action: #selector(copyLink(_:)))
         guard let context else { return }
-        if context.isEditable, let paste = menu.webKitPasteItem {
+        if context.isEditable, let paste = menu.webKitItem(.webKitPaste) {
             let item = NSMenuItem(
                 title: String(localized: "Paste and Match Style"), action: #selector(pasteAsPlainTextFromMenu(_:)),
                 keyEquivalent: "")
@@ -322,26 +325,78 @@ final class BrowserDesktopWebView: WKWebView {
             item.isEnabled = paste.isEnabled
             menu.insertItem(item, at: menu.index(of: paste) + 1)
         }
-        if let imageDownloadURL = context.imageDownloadURL, let item = menu.webKitDownloadImageItem {
-            item.target = self
-            item.action = #selector(downloadImage(_:))
-            item.representedObject = imageDownloadURL
+        if let imageDownloadURL = context.imageDownloadURL {
+            menu.rebindWebKitItem(
+                .webKitDownloadImage, to: imageDownloadURL, target: self, action: #selector(downloadImage(_:)))
         }
     }
 
-    /// Rebinds WebKit's Copy Link item to Super Copy when a link capture exists, or removes it (fail closed).
-    static func configureCopyLinkItem(in menu: NSMenu, linkURL: URL?, target: AnyObject, action: Selector) {
-        guard let linkURL else {
-            for index in menu.items.indices.reversed() where menu.items[index].identifier == .copyLink {
-                menu.removeItem(at: index)
+    /// Sends every WebKit item that hands out an address through Super Copy. One whose address the page's report
+    /// doesn't give is dropped, since WebKit would hand out the address as it is.
+    static func configureAddressItems(
+        in menu: NSMenu, for context: BrowserDesktopWebViewMenuContext?, target: AnyObject, copy: Selector,
+        share: (URL) -> NSMenuItem?
+    ) {
+        // WebKit offers these for a link or media, whose address its Share item hands out. Without them it shares text
+        // or an image. Media that hasn't loaded has its controls item alone.
+        let sharesAddress = [.webKitCopyLink, .webKitCopyMediaLink, .webKitShowHideMediaControls]
+            .contains { menu.webKitItem($0) != nil }
+        let sharedURL = context?.linkURL ?? context?.mediaLinkURL
+        if let item = menu.webKitItem(.webKitShareMenu), sharesAddress || sharedURL != nil {
+            if let cleaned = sharedURL.flatMap(share) {
+                cleaned.identifier = .webKitShareMenu
+                menu.insertItem(cleaned, at: menu.index(of: item))
             }
-            return
+            menu.removeItem(item)
         }
-        for item in menu.items where item.identifier == .copyLink {
+        menu.rebindWebKitItem(.webKitCopyLink, to: context?.linkURL, target: target, action: copy)
+        menu.rebindWebKitItem(.webKitCopyMediaLink, to: context?.mediaLinkURL, target: target, action: copy)
+        menu.removeWebKitItems(.webKitCopyLinkWithHighlight)
+        if let imageURL = context?.imageLinkURL,
+            let image = menu.webKitItem(.webKitCopyImage) ?? menu.webKitItem(.webKitDownloadImage)
+        {
+            let item = NSMenuItem(title: String(localized: "Copy Image Link"), action: copy, keyEquivalent: "")
+            item.image = NSImage(systemSymbolName: "link", accessibilityDescription: nil)
             item.target = target
-            item.action = action
-            item.representedObject = linkURL
+            item.representedObject = imageURL
+            menu.insertItem(item, at: menu.index(of: image) + 1)
         }
+    }
+
+    /// Names WebKit's new-window items for where Ohm opens them, and answers the link's.
+    ///
+    /// A tab's page opens them as tabs. A Peek or Quick Window would load them over its own page, so an image or media
+    /// with an address opens in a Quick Window there instead, and the rest go: Ohm has its own item for a link.
+    private func configureNewWindowItems(
+        in menu: NSMenu, for context: BrowserDesktopWebViewMenuContext?, opensTabs: Bool
+    ) -> NSMenuItem? {
+        let isAudio = context?.mediaType == .audio
+        guard opensTabs else {
+            let symbol = "macwindow.badge.plus"
+            menu.removeWebKitItems(.webKitOpenLinkInNewWindow, .webKitOpenFrameInNewWindow)
+            menu.renameWebKitItem(
+                .webKitOpenImageInNewWindow, String(localized: "Open Image in New Quick Window"), symbol: symbol)
+            menu.renameWebKitItem(
+                .webKitOpenMediaInNewWindow,
+                isAudio
+                    ? String(localized: "Open Audio in New Quick Window")
+                    : String(localized: "Open Video in New Quick Window"), symbol: symbol)
+            let action = #selector(openInQuickWindow(_:))
+            menu.rebindWebKitItem(
+                .webKitOpenImageInNewWindow, to: context?.imageLinkURL, target: self, action: action)
+            menu.rebindWebKitItem(
+                .webKitOpenMediaInNewWindow, to: context?.mediaLinkURL, target: self, action: action)
+            return nil
+        }
+        let symbol = "plus.square.on.square"
+        menu.renameWebKitItem(.webKitOpenImageInNewWindow, String(localized: "Open Image in New Tab"), symbol: symbol)
+        menu.renameWebKitItem(
+            .webKitOpenMediaInNewWindow,
+            isAudio ? String(localized: "Open Audio in New Tab") : String(localized: "Open Video in New Tab"),
+            symbol: symbol)
+        menu.renameWebKitItem(.webKitOpenFrameInNewWindow, String(localized: "Open Frame in New Tab"), symbol: symbol)
+        return menu.renameWebKitItem(
+            .webKitOpenLinkInNewWindow, String(localized: "Open Link in New Tab"), symbol: symbol)
     }
 
     override func didCloseMenu(_ menu: NSMenu, with event: NSEvent?) {
@@ -355,8 +410,12 @@ final class BrowserDesktopWebView: WKWebView {
         menuHost?.downloadImage(from: url)
     }
     @objc private func copyLink(_ sender: NSMenuItem) {
-        guard let url = sender.representedObject as? URL, let menuHost else { return }
-        BrowserPageLinkClipboard.copy(menuHost.downloadCenter.core.linkToCopy(url))
+        guard let url = sender.representedObject as? URL else { return }
+        menuHost?.copyLink(to: url)
+    }
+    @objc private func openInQuickWindow(_ sender: NSMenuItem) {
+        guard let url = sender.representedObject as? URL else { return }
+        menuHost?.openInQuickWindow(url)
     }
 
     // MARK: - Actions - Drag Sanitization

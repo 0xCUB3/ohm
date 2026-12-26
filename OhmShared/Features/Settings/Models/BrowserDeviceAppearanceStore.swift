@@ -122,6 +122,13 @@ final class BrowserDeviceAppearanceStore {
 
 /// The page menu's Reader Appearance submenu, which a page shows while Reader is on.
 struct BrowserReaderAppearanceMenu: View {
+    var body: some View {
+        Menu("Reader Appearance", systemImage: "textformat.size") { BrowserReaderAppearanceItems() }
+    }
+}
+
+/// The theme, font and text size Reader Appearance offers.
+struct BrowserReaderAppearanceItems: View {
     // MARK: - Variables
 
     @Bindable private var store = BrowserDeviceAppearanceStore.shared
@@ -129,28 +136,26 @@ struct BrowserReaderAppearanceMenu: View {
     // MARK: - Body
 
     var body: some View {
-        Menu("Reader Appearance", systemImage: "textformat.size") {
-            Group {
-                Picker("Theme", selection: $store.readerAppearance.theme) {
-                    ForEach(BrowserReaderTheme.all, id: \.self) { theme in
-                        Label(String(localized: theme.title), systemImage: theme.symbol).tag(theme)
-                    }
-                }
-                Picker("Font", selection: $store.readerAppearance.font) {
-                    ForEach(BrowserReaderFont.all, id: \.self) { font in
-                        Label(String(localized: font.title), systemImage: font.symbol).tag(font)
-                    }
-                }
-                Section("Text Size") {
-                    let size = store.readerAppearance.textSize
-                    sizeButton("Smaller", symbol: "textformat.size.smaller", size: size.smaller)
-                    sizeButton("Default", symbol: "textformat.size", size: .standard)
-                    sizeButton("Larger", symbol: "textformat.size.larger", size: size.larger)
+        Group {
+            Picker("Theme", selection: $store.readerAppearance.theme) {
+                ForEach(BrowserReaderTheme.all, id: \.self) { theme in
+                    Label(String(localized: theme.title), systemImage: theme.symbol).tag(theme)
                 }
             }
-            .pickerStyle(.inline)
-            .labelStyle(.titleAndIcon)
+            Picker("Font", selection: $store.readerAppearance.font) {
+                ForEach(BrowserReaderFont.all, id: \.self) { font in
+                    Label(String(localized: font.title), systemImage: font.symbol).tag(font)
+                }
+            }
+            Section("Text Size") {
+                let size = store.readerAppearance.textSize
+                sizeButton("Smaller", symbol: "textformat.size.smaller", size: size.smaller)
+                sizeButton("Default", symbol: "textformat.size", size: .standard)
+                sizeButton("Larger", symbol: "textformat.size.larger", size: size.larger)
+            }
         }
+        .pickerStyle(.inline)
+        .labelStyle(.titleAndIcon)
     }
 
     // MARK: - Actions - Items

@@ -454,6 +454,7 @@ final class BrowserDialogPresenter {
             title: String(localized: "Quit and cancel \(count) downloads in progress?"),
             style: .warning,
             buttons: [String(localized: "Keep Browsing"), String(localized: "Quit")])
+        alert.buttons.first?.keyEquivalent = "\u{1b}"
         return await run(alert, comesForward: true, dismissal: dismissal) == .alertSecondButtonReturn
     }
 

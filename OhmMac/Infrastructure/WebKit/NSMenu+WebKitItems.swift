@@ -1,32 +1,34 @@
 import AppKit
 
 extension NSMenu {
-    // MARK: - Variables
-
-    /// WebKit's Download Image item, when the menu has one.
-    var webKitDownloadImageItem: NSMenuItem? {
-        items.first { $0.identifier == .webKitDownloadImage }
-    }
-
-    /// WebKit's Paste item, when the menu has one.
-    var webKitPasteItem: NSMenuItem? {
-        items.first { $0.identifier == .webKitPaste }
-    }
-
     // MARK: - Actions - WebKit items
 
-    /// Drops WebKit's selection search, which would leave Ohm's own search.
-    func removeWebKitSelectionSearch() {
-        if let item = items.first(where: { $0.identifier == .webKitSearchWeb }) {
-            removeItem(item)
+    func webKitItem(_ identifier: NSUserInterfaceItemIdentifier) -> NSMenuItem? {
+        items.first { $0.identifier == identifier }
+    }
+
+    func removeWebKitItems(_ identifiers: NSUserInterfaceItemIdentifier...) {
+        for item in items where item.identifier.map(identifiers.contains) == true { removeItem(item) }
+    }
+
+    /// Has WebKit's `identifier` item run Ohm's `action` on `url`, or drops the item when there is no address for it.
+    func rebindWebKitItem(
+        _ identifier: NSUserInterfaceItemIdentifier, to url: URL?, target: AnyObject, action: Selector
+    ) {
+        guard let url else { return removeWebKitItems(identifier) }
+        for item in items where item.identifier == identifier {
+            item.target = target
+            item.action = action
+            item.representedObject = url
         }
     }
 
-    /// WebKit's open-link-in-a-new-window item, named for where Ohm opens
-    /// it, a new tab of the page's Space, keeping its action and shortcut.
-    func webKitOpenLinkInNewTabItem() -> NSMenuItem? {
-        guard let item = items.first(where: { $0.identifier == .webKitOpenLinkInNewWindow }) else { return nil }
-        item.title = String(localized: "Open Link in New Tab")
+    /// Names a WebKit new-window item for where Ohm opens it, keeping its action and shortcut.
+    @discardableResult
+    func renameWebKitItem(_ identifier: NSUserInterfaceItemIdentifier, _ title: String, symbol: String) -> NSMenuItem? {
+        guard let item = webKitItem(identifier) else { return nil }
+        item.title = title
+        item.image = NSImage(systemSymbolName: symbol, accessibilityDescription: nil)
         return item
     }
 }
