@@ -10,7 +10,8 @@ struct OrbitEmptyWebView: View {
 
     var body: some View {
         // Private Browsing has nothing to press; a Start Page answers taps on its own blank parts.
-        BrowserStartPageCard.ground
+        OrbitStartPageGround()
+            .contentShape(.rect)
             .onTapGesture(perform: onOpenCommandPalette)
             .overlay {
                 if let model {
@@ -44,6 +45,15 @@ struct OrbitEmptyWebView: View {
                 }
             }
             .accessibilityIdentifier("orbit-empty-canvas")
+    }
+}
+
+/// Lets what is behind the window show softly through a Start Page, as Safari's does. The page's own ground lies over
+/// it, so that the page keeps its tone and its words read over anything.
+struct OrbitStartPageGround: View {
+    var body: some View {
+        OrbitVisualEffectRepresentable(material: .underWindowBackground, blendingMode: .behindWindow)
+            .overlay { BrowserStartPageCard.ground.opacity(0.5) }
     }
 }
 

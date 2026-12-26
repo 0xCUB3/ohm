@@ -147,11 +147,11 @@ struct BrowserStartPage<Favorites: View>: View {
                 .contentShape(.rect)
                 .onTapGesture(perform: tapBackground)
             }
-            .background(BrowserStartPageCard.ground)
             #if os(macOS)
                 .overlay(alignment: .bottomLeading) { syncPill.padding(16) }
                 .overlay(alignment: .bottomTrailing) { editButton.padding(16) }
             #else
+                .background(BrowserStartPageCard.ground)
                 .safeAreaPadding(.bottom, bottomOverlayInset)
             #endif
         }
