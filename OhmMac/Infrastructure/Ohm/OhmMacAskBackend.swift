@@ -115,6 +115,7 @@ final class OhmMacAskBackend: BrowserAskBackend {
         )?
     var registerBackgroundJobHandler:
         (@MainActor (_ threadID: UUID, _ id: String, _ title: String, _ awaited: Bool) -> Void)?
+    var onBackgroundWorkChanged: (@MainActor () -> Void)?
     var scheduledTaskDeliverer: (@MainActor (_ task: OhmScheduledTask) async -> Bool)?
     private var transports: [UUID: ThreadTransport] = [:]
     private let maxWarmIdleTransports: Int
@@ -1472,6 +1473,9 @@ final class OhmMacAskBackend: BrowserAskBackend {
             guard await MainActor.run(body: { OhmAIFeatures.shared.isEnabled }) else { return false }
             return await self?.handleScheduledTask(task) ?? false
         })
+        created.setChangeHandler { [weak self] in
+            Task { @MainActor [weak self] in self?.onBackgroundWorkChanged?() }
+        }
         created.loadIfNeeded()
         scheduledTaskStoreStorage = created
         return created

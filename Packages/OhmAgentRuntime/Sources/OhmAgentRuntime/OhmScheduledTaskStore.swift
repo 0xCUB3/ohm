@@ -207,6 +207,7 @@ public final class OhmScheduledTaskStore: Sendable {
         var timer: DispatchSourceTimer?
         var armedFireDate: Date?
         var inFlightIDs: Set<UUID> = []
+        var onChange: (@Sendable () -> Void)?
     }
 
     // MARK: - Static Variables
@@ -266,14 +267,25 @@ public final class OhmScheduledTaskStore: Sendable {
 
     // MARK: - Actions - CRUD
 
+    /// Installs a callback invoked after any persisted task set mutation or timer delivery.
+    public func setChangeHandler(_ handler: (@Sendable () -> Void)?) {
+        state.withLock { $0.onChange = handler }
+    }
+
+    private func notifyChange() {
+        let handler = state.withLock { $0.onChange }
+        handler?()
+    }
+
     /// Loads persisted tasks if present on disk and arms the timer for the earliest due task.
     public func loadIfNeeded() {
-        let shouldArm: Date? = state.withLock { current in
-            guard !current.loaded else { return nil }
+        let (shouldArm, hasTasks): (Date?, Bool) = state.withLock { current in
+            guard !current.loaded else { return (nil, false) }
             loadLocked(&current)
-            return earliestFireDate(in: current.tasks)
+            return (earliestFireDate(in: current.tasks), !current.tasks.isEmpty)
         }
         if let shouldArm { armTimer(for: shouldArm) }
+        if hasTasks { notifyChange() }
     }
 
     /// Returns true if the caller matching `(ownerThreadID, ownerSpaceID)` may access `task`.
@@ -365,6 +377,7 @@ public final class OhmScheduledTaskStore: Sendable {
             return earliestFireDate(in: current.tasks)
         }
         reconcileTimer(with: nextFire)
+        notifyChange()
         return task
     }
 
@@ -408,6 +421,7 @@ public final class OhmScheduledTaskStore: Sendable {
             return (candidate, earliestFireDate(in: current.tasks))
         }
         reconcileTimer(with: nextFire)
+        notifyChange()
         return updated
     }
 
@@ -444,6 +458,7 @@ public final class OhmScheduledTaskStore: Sendable {
             return earliestFireDate(in: current.tasks)
         }
         reconcileTimer(with: nextFire)
+        notifyChange()
     }
 
     // MARK: - Actions - Execution
@@ -587,6 +602,7 @@ public final class OhmScheduledTaskStore: Sendable {
             return earliestFireDate(in: current.tasks)
         }
         reconcileTimer(with: nextFire)
+        notifyChange()
         return finishedStatus
     }
 

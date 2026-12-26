@@ -1001,6 +1001,51 @@ final class AskOrchestrationTests: XCTestCase {
         XCTAssertTrue(store.isWaitingForBackgroundWork(for: remoteParent.id))
         XCTAssertFalse(store.canCancelPendingWork(in: remoteParent))
     }
+
+    func testPendingWorkProviderDrivesWaitingAndCancellationGenerically() async throws {
+        let backend = makeBackend()
+        let store = makeStore(local: backend)
+        await store.refreshProviders()
+        let parent = store.startThread(in: UUID())
+        store.send("Schedule work", in: parent.id)
+        await backend.waitForRun(threadID: parent.id)
+        backend.emit(.completed("Scheduled."), threadID: parent.id)
+        backend.finish(threadID: parent.id)
+        while store.thread(parent.id)?.isRunning == true { await Task.yield() }
+
+        var liveTasks: [AskPendingBackgroundTask] = [
+            AskPendingBackgroundTask(
+                id: "sched-1", source: .scheduledTask, title: "Check TestFlight", startedAt: Date()),
+            AskPendingBackgroundTask(
+                id: "custom-2", source: .monitor, title: "Watch deploy", startedAt: Date()),
+        ]
+        store.registerPendingWorkProvider(
+            AskSessionStore.PendingWorkProvider(
+                id: "test-provider",
+                tasks: { threadID in threadID == parent.id ? liveTasks : [] },
+                cancelTask: { threadID, taskID in
+                    guard threadID == parent.id else { return false }
+                    let before = liveTasks.count
+                    liveTasks.removeAll { $0.id == taskID }
+                    return liveTasks.count != before
+                },
+                cancelAll: { threadID in
+                    guard threadID == parent.id else { return }
+                    liveTasks.removeAll()
+                }))
+
+        XCTAssertTrue(store.isWaitingForBackgroundWork(for: parent.id))
+        XCTAssertEqual(store.awaitedBackgroundTasks(for: parent.id).map(\.id), ["sched-1", "custom-2"])
+        XCTAssertEqual(store.effectiveLifecycleState(of: try XCTUnwrap(store.thread(parent.id))), .waiting)
+
+        store.cancelBackgroundTask(id: "sched-1", in: parent.id)
+        XCTAssertEqual(store.awaitedBackgroundTasks(for: parent.id).map(\.id), ["custom-2"])
+        XCTAssertTrue(store.isWaitingForBackgroundWork(for: parent.id))
+
+        store.cancelAllPendingWork(in: parent.id)
+        XCTAssertTrue(store.awaitedBackgroundTasks(for: parent.id).isEmpty)
+        XCTAssertFalse(store.isWaitingForBackgroundWork(for: parent.id))
+    }
 }
 
 @MainActor

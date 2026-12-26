@@ -77,6 +77,15 @@ extension AskSessionStore {
         var generation: UInt64 = 1
     }
 
+    /// A live source of pending background work (process watches, PR watches, schedules, timers, etc.)
+    /// that keeps a thread in the Waiting state and supports cancellation without special-casing per tool.
+    struct PendingWorkProvider {
+        let id: String
+        let tasks: @MainActor (_ threadID: UUID) -> [AskPendingBackgroundTask]
+        let cancelTask: @MainActor (_ threadID: UUID, _ taskID: String) -> Bool
+        let cancelAll: @MainActor (_ threadID: UUID) -> Void
+    }
+
     struct OrchestrationState {
         var tasks: [UUID: DelegatedTaskRecord] = [:]
         var taskIDByChildThread: [UUID: UUID] = [:]
@@ -85,17 +94,41 @@ extension AskSessionStore {
         var wakeFlushTasks: [UUID: Task<Void, Never>] = [:]
         var stoppedTasksNoteByThread: [UUID: String] = [:]
         var nonAwaitedTaskIDsByThread: [UUID: Set<String>] = [:]
+        var pendingWorkProviders: [PendingWorkProvider] = []
         var onCancelBackgroundTask: (@MainActor (_ threadID: UUID, _ taskID: String) -> Void)?
         var onCancelAllBackgroundTasks: (@MainActor (_ threadID: UUID) -> Void)?
     }
 
     // MARK: - Actions - Reactive Wakeups
 
-    /// Awaited background jobs currently keeping `threadID` alive.
+    func registerPendingWorkProvider(_ provider: PendingWorkProvider) {
+        if let idx = orchestration.pendingWorkProviders.firstIndex(where: { $0.id == provider.id }) {
+            orchestration.pendingWorkProviders[idx] = provider
+        } else {
+            orchestration.pendingWorkProviders.append(provider)
+        }
+        backgroundWorkRevision &+= 1
+    }
+
+    func notifyBackgroundWorkChanged() {
+        backgroundWorkRevision &+= 1
+    }
+
+    /// Awaited background jobs currently keeping `threadID` alive across explicit registrations and live providers.
     func awaitedBackgroundTasks(for threadID: UUID) -> [AskPendingBackgroundTask] {
         _ = backgroundWorkRevision
         let nonAwaited = orchestration.nonAwaitedTaskIDsByThread[threadID] ?? []
-        return (pendingBackgroundTasksByThread[threadID] ?? []).filter { !nonAwaited.contains($0.id) }
+        var seen = Set<String>()
+        var combined: [AskPendingBackgroundTask] = []
+        for task in pendingBackgroundTasksByThread[threadID] ?? [] where !nonAwaited.contains(task.id) {
+            if seen.insert(task.id).inserted { combined.append(task) }
+        }
+        for provider in orchestration.pendingWorkProviders {
+            for task in provider.tasks(threadID) where !nonAwaited.contains(task.id) {
+                if seen.insert(task.id).inserted { combined.append(task) }
+            }
+        }
+        return combined
     }
 
     /// Current live work state for `threadID`, including active delegated children,
@@ -378,6 +411,7 @@ extension AskSessionStore {
 
     /// Cancels a single tracked background job, stopping its underlying watcher and disposing its pending wakes.
     func cancelBackgroundTask(id taskID: String, in threadID: UUID) {
+        let providerTitle = awaitedBackgroundTasks(for: threadID).first(where: { $0.id == taskID })?.title
         let removedTitle: String? = {
             guard var tasks = pendingBackgroundTasksByThread[threadID],
                 let idx = tasks.firstIndex(where: { $0.id == taskID })
@@ -412,15 +446,19 @@ extension AskSessionStore {
         }
 
         orchestration.onCancelBackgroundTask?(threadID, taskID)
+        var cancelledByProvider = false
+        for provider in orchestration.pendingWorkProviders {
+            if provider.cancelTask(threadID, taskID) { cancelledByProvider = true }
+        }
 
-        if let removedTitle {
+        if let title = removedTitle ?? (cancelledByProvider ? providerTitle : nil) {
             orchestration.stoppedTasksNoteByThread[threadID] =
-                "Stopped tasks will not auto-report: \(removedTitle)."
+                "Stopped tasks will not auto-report: \(title)."
         } else if disposedAnyWake {
             orchestration.stoppedTasksNoteByThread[threadID] =
                 "Pending background wakeups were stopped and will not auto-report."
         }
-        if removedTitle != nil || disposedAnyWake {
+        if removedTitle != nil || cancelledByProvider || disposedAnyWake {
             backgroundWorkRevision &+= 1
         }
     }
@@ -443,6 +481,9 @@ extension AskSessionStore {
         }
         for child in threads where child.parentThreadID == threadID && child.isRunning {
             stop(child.id)
+        }
+        for provider in orchestration.pendingWorkProviders {
+            provider.cancelAll(threadID)
         }
         pendingBackgroundTasksByThread[threadID] = nil
         orchestration.nonAwaitedTaskIDsByThread.removeValue(forKey: threadID)
