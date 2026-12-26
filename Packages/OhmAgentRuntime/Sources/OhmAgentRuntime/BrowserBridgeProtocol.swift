@@ -647,6 +647,17 @@ public enum BrowserComputerAppProtection: Sendable, Equatable {
     }
 }
 
+/// What an agent was last shown of a tab, whose refs it still goes by.
+public struct AgentTabOutline: Sendable, Hashable {
+    public let snapshot: AgentSnapshotResult
+    /// Whether it left out what can't be acted on, which decides how its refs are numbered.
+    public let interactiveOnly: Bool
+
+    public init(snapshot: AgentSnapshotResult, interactiveOnly: Bool) {
+        (self.snapshot, self.interactiveOnly) = (snapshot, interactiveOnly)
+    }
+}
+
 // MARK: - Bridge Protocol
 
 /// Bridge protocol implemented by `Apps/OhmMac` (and test doubles) to expose live browser tabs to agents.
@@ -666,6 +677,9 @@ public protocol OhmBrowserBridge: Sendable {
         -> AgentSnapshotResult
     func snapshot(tabID: UUID, interactiveOnly: Bool, showHidden: Bool, selector: String?, rootRef: String?)
         async throws -> AgentSnapshotResult
+    /// The outline this agent was last shown of the document `tabID` still shows, without looking at the page again. Its
+    /// refs are refused as stale if another agent has outlined the page since.
+    func cachedSnapshot(for tabID: UUID) async -> AgentTabOutline?
     func readPage(tabID: UUID) async throws -> AgentPageReadResult
     func readPage(tabID: UUID, options: AgentPageReadOptions) async throws -> AgentPageReadResult
     func transcript(tabID: UUID, language: String?, offset: Int, maxChars: Int) async throws -> PageTranscript
@@ -827,6 +841,7 @@ extension OhmBrowserBridge {
     {
         try await snapshot(tabID: tabID, interactiveOnly: interactiveOnly, showHidden: showHidden, selector: selector)
     }
+    public func cachedSnapshot(for tabID: UUID) async -> AgentTabOutline? { nil }
     public func act(tabID: UUID, ref: String, action: String, text: String?, clearFirst: Bool) async throws
         -> AgentActResult
     {

@@ -762,9 +762,10 @@ struct OhmCLI {
         }
         let diff = (obj["diff"] as? String) ?? ""
         let tree = (obj["tree"] as? String) ?? ""
-        print(
-            !diff.isEmpty
-                ? diff : (!tree.isEmpty ? tree : ((obj["unchanged"] as? Bool) == true ? "(no change)" : reply)))
+        guard diff.isEmpty, tree.isEmpty else { return print(diff.isEmpty ? tree : diff) }
+        if obj["unchanged"] as? Bool == true { return print("(no change)") }
+        let told = [obj["target"], obj["detail"]].compactMap { $0 as? String }.first { !$0.isEmpty }
+        print(told ?? "ok")
     }
 
     private static func handleScreenshot(_ args: [String], target: OhmLiveTarget) {
@@ -2000,10 +2001,7 @@ struct OhmCLI {
                     command: command, action: "device:\(device)", target: target, timeoutSeconds: 70)
                 let content = (reply["contentJSON"] as? String) ?? ""
                 if reply["isError"] as? Bool == true {
-                    let message =
-                        (OhmJSON.parseObject(content)?["error"] as? String)
-                        ?? (content.isEmpty ? "\(name) failed on \(device)." : content)
-                    fail("ohm \(command): \(message)")
+                    fail("ohm \(command): \(content.isEmpty ? "\(name) failed on \(device)." : toolFailure(content))")
                 }
                 return content
             } catch {
@@ -2011,8 +2009,18 @@ struct OhmCLI {
             }
         }
         do { return try OhmSocketClient(target: target).callTool(name, arguments: arguments) } catch {
-            fail("ohm \(command): \(error)")
+            fail("ohm \(command): \(toolFailure("\(error)"))")
         }
+    }
+
+    /// What went wrong, out of the JSON a tool may tell it in along with the tab it was about.
+    private static func toolFailure(_ text: String) -> String {
+        guard let payload = OhmJSON.parseObject(text),
+            let reason = ["error", "detail", "message"].lazy.compactMap({ payload[$0] as? String })
+                .first(where: { !$0.isEmpty })
+        else { return text }
+        let next = (payload["nextStep"] as? String).map { ". \($0)" } ?? ""
+        return OhmSocketClient.plainMessage(reason) + next
     }
 
     private static func callToolObject(

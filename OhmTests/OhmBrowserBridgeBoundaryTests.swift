@@ -444,6 +444,56 @@ final class OhmBrowserBridgeBoundaryTests: XCTestCase {
         XCTAssertTrue(read.contentJSON.contains("Hello."), read.contentJSON)
     }
 
+    /// Each `ohm` command is a connection of its own, and the refs one lists stay good for the next ones until the tab
+    /// shows another document. A connection that lasts keeps to its own.
+    func testOneShotCommandsShareWhatTheyWereShown() async throws {
+        let app = try BrowserMacApplication()
+        let space = try XCTUnwrap(app.browser.shownSpace)
+        let server = try await OhmHiddenCopyTests.Server(
+            html: """
+                <title>Rules</title><h1>Create rule</h1><input name="description" aria-label="Rule name">
+                <h2>When</h2><textarea aria-label="Expression"></textarea>
+                """)
+        defer { server.listener.cancel() }
+        let id = try Self.openTab(server.url.absoluteString, in: space, of: app.browser)
+        let outlines = OhmOhmBrowserBridge.Outlines()
+        let policy = AgentPolicyContext(permissions: { AgentPermissions(mode: .handsFree) })
+        func command(_ tool: String, _ arguments: [String: Any]) async throws -> [String: Any] {
+            let bridge = OhmOhmBrowserBridge(application: app, agentClient: "ohm-cli", sharing: outlines)
+            defer { bridge.release() }
+            let answer = await AgentToolDispatcher(bridge: bridge).dispatch(
+                AgentToolCall(
+                    name: tool,
+                    argumentsJSON: OhmJSON.string(arguments.merging(["tabID": id.uuidString]) { $1 })),
+                context: policy)
+            XCTAssertFalse(answer.isError, answer.contentJSON)
+            return try XCTUnwrap(OhmJSON.parseObject(answer.contentJSON))
+        }
+        let shown = try await command("browser_snapshot", ["interactiveOnly": false])
+        let tree = try XCTUnwrap(shown["tree"] as? String)
+        for (name, text) in [("Rule name", "Cache pages"), ("Expression", "(http.host)")] {
+            let ref = try XCTUnwrap(Self.ref(of: name, in: tree), tree)
+            let filled = try await command("browser_act", ["ref": ref, "action": "fill", "text": text])
+            let diff = try XCTUnwrap(filled["diff"] as? String, "\(filled)")
+            XCTAssertEqual(diff.split(separator: "\n").count, 2, diff)
+            XCTAssertTrue(diff.contains("+ [\(ref)] textbox \"\(name)\" value=\"\(text)\""), diff)
+        }
+
+        let reader = OhmOhmBrowserBridge(application: app, agentClient: "ohm-cli", sharing: outlines)
+        defer { reader.release() }
+        let lasting = OhmOhmBrowserBridge(application: app)
+        let kept = await reader.cachedSnapshot(for: id)
+        XCTAssertEqual(kept?.interactiveOnly, false)
+        let own = await lasting.cachedSnapshot(for: id)
+        XCTAssertNil(own)
+        let page = try reader.page(id)
+        let document = page.committedNavigationCount
+        page.webView.reload()
+        try await waitUntil("the reload") { page.committedNavigationCount > document }
+        let left = await reader.cachedSnapshot(for: id)
+        XCTAssertNil(left)
+    }
+
     /// Keys left when a call is cancelled are never pressed, by the engine or by a script in its place.
     func testCancellingAPressLeavesTheOtherKeysUnpressed() async throws {
         let app = try BrowserMacApplication()

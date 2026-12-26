@@ -980,6 +980,8 @@ public actor AgentToolDispatcher {
     private var latestRefsByTabID: [UUID: [PageRef]] = [:]
     private var latestGenerationByTabID: [UUID: Int] = [:]
     private var latestTreeByTabID: [UUID: String] = [:]
+    /// How each tab was last outlined. An outline after an action is taken the same way, so refs keep their numbers.
+    private var latestInteractiveOnlyByTabID: [UUID: Bool] = [:]
     private var computerUse = ComputerUseSession()
     private var computerTrees = ComputerTreeMemory()
     private var onComputerStopped: (@Sendable () async -> Void)?
@@ -2619,18 +2621,29 @@ public actor AgentToolDispatcher {
     }
     private static func appendSnapshotPayload(
         _ snap: AgentSnapshotResult?, previousURL: String, requireNonEmptyURL: Bool = false,
-        into payload: inout [String: Any]
+        baseline: String?, target: PageRef? = nil, into payload: inout [String: Any]
     ) {
         guard let snap else { return }
         let navigated = !previousURL.isEmpty && (!requireNonEmptyURL || !snap.url.isEmpty) && snap.url != previousURL
         if !snap.url.isEmpty { payload["url"] = snap.url }
         if !snap.title.isEmpty { payload["title"] = snap.title }
         if !snap.diff.isEmpty { payload["diff"] = compactSnapshotTree(snap.diff, maxChars: outlineChars) }
-        if navigated {
-            payload["tree"] = compactedTree(snap, previousURL: previousURL)
-        } else if snap.diff.isEmpty {
+        guard navigated || snap.diff.isEmpty else { return }
+        if !navigated, baseline == snap.tree {
             payload["unchanged"] = true
+        } else if navigated || baseline != nil {
+            // An address that shows another document has no diff to tell it by.
+            payload["tree"] = compactedTree(snap, previousURL: previousURL)
+        } else if let line = target.flatMap({ line(of: $0, in: snap) }) {
+            payload["target"] = line
         }
+    }
+    /// The line `snap` gives the element `ref` named before it was taken.
+    private static func line(of ref: PageRef, in snap: AgentSnapshotResult) -> String? {
+        let same = snap.refs.filter { $0.fingerprint == ref.fingerprint && $0.origin == ref.origin }
+        guard same.count == 1 else { return nil }
+        let start = "[\(shortRef(same[0]))] "
+        return snap.tree.split(separator: "\n").first { $0.hasPrefix(start) }.map(String.init)
     }
     private func executeAct(args: [String: Any], context: AgentPolicyContext) async throws -> String {
         let (bridge, tabID) = try await tabToUse(from: args, uses: context)
@@ -2641,19 +2654,22 @@ public actor AgentToolDispatcher {
         try await waitForHumanChallengeIfPresent(tabID: tabID, context: context)
         let previousURL = await resolveTabURLString(tabID: tabID, bridge: bridge)
         let tabsBefore = Set(await visibleTabs(on: bridge).map(\.id))
+        await takeUpCachedSnapshot(tabID: tabID, bridge: bridge, context: context)
+        let baseline = latestTreeByTabID[tabID]
         let result = try await perform(
             rawAction, args, toolName: "browser_act", tabID: tabID, bridge: bridge, context: context)
+        let target = latestRefsByTabID[tabID]?.first { $0.raw == result.ref }
         if returnSnapshot, result.ok, !context.isPrivateSpace {
             let lowerAction = rawAction.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
             await settleAfterAction(mayNavigate: Self.mayNavigate(action: rawAction), tabID: tabID, bridge: bridge)
             try await waitForHumanChallengeIfPresent(tabID: tabID, context: context)
             // A page it opened is where the work goes on.
             let opened = await visibleTabs(on: bridge).filter { !tabsBefore.contains($0.id) }
-            var after = try? await captureAndRecordSnapshot(tabID: tabID, bridge: bridge, context: context)
+            var after = await outlineAfterAction(tabID: tabID, bridge: bridge, context: context)
             // A page says what it did with a file once it has sent it.
             for _ in 0..<10 where lowerAction == "upload" && after?.diff.isEmpty == true && !Task.isCancelled {
                 try? await Task.sleep(for: .milliseconds(500))
-                after = try? await captureAndRecordSnapshot(tabID: tabID, bridge: bridge, context: context)
+                after = await outlineAfterAction(tabID: tabID, bridge: bridge, context: context)
             }
             if let snap = after {
                 var payload: [String: Any] = [
@@ -2666,7 +2682,8 @@ public actor AgentToolDispatcher {
                     }
                 }
                 if !result.detail.isEmpty { payload["detail"] = result.detail }
-                Self.appendSnapshotPayload(snap, previousURL: previousURL, into: &payload)
+                Self.appendSnapshotPayload(
+                    snap, previousURL: previousURL, baseline: baseline, target: target, into: &payload)
                 await attachingNewErrors(&payload, tabID: tabID, bridge: bridge)
                 return Self.json(payload)
             }
@@ -2825,6 +2842,8 @@ public actor AgentToolDispatcher {
             throw Self.invalid("Missing or empty 'actions' array")
         }
         let previousURL = await resolveTabURLString(tabID: tabID, bridge: bridge)
+        await takeUpCachedSnapshot(tabID: tabID, bridge: bridge, context: context)
+        let baseline = latestTreeByTabID[tabID]
         var (results, completedCount, ranInteractiveTrigger) = ([[String: Any]](), 0, false)
         var stopErrorMessage: String?
         for (index, step) in rawActions.enumerated() {
@@ -2859,14 +2878,15 @@ public actor AgentToolDispatcher {
                 await settleAfterAction(mayNavigate: ranInteractiveTrigger, tabID: tabID, bridge: bridge)
                 try? await waitForHumanChallengeIfPresent(tabID: tabID, context: context)
             }
-            finalSnap = try? await captureAndRecordSnapshot(tabID: tabID, bridge: bridge, context: context)
+            finalSnap = await outlineAfterAction(tabID: tabID, bridge: bridge, context: context)
         }
         var payload: [String: Any] = [
             "ok": stopErrorMessage == nil, "completedCount": completedCount, "totalCount": rawActions.count,
             "results": results, "refsCount": finalSnap?.refsCount ?? 0,
         ]
         if !previousURL.isEmpty { payload["url"] = previousURL }
-        Self.appendSnapshotPayload(finalSnap, previousURL: previousURL, requireNonEmptyURL: true, into: &payload)
+        Self.appendSnapshotPayload(
+            finalSnap, previousURL: previousURL, requireNonEmptyURL: true, baseline: baseline, into: &payload)
         if let stopErrorMessage {
             payload["error"] = stopErrorMessage
             throw RichToolError.stopped(contentJSON: Self.json(payload))
@@ -3350,6 +3370,7 @@ public actor AgentToolDispatcher {
         latestRefsByTabID.removeValue(forKey: tabID)
         latestGenerationByTabID.removeValue(forKey: tabID)
         latestTreeByTabID.removeValue(forKey: tabID)
+        latestInteractiveOnlyByTabID.removeValue(forKey: tabID)
         invalidatePendingGrantsOnMutation()
     }
     public func readResource(uri: String, context: AgentPolicyContext = AgentPolicyContext()) async throws
@@ -3890,8 +3911,26 @@ public actor AgentToolDispatcher {
             tabID: tabID, interactiveOnly: interactiveOnly, showHidden: showHidden,
             selector: selector, rootRef: rootRef)
         await recordSnapshot(snap, tabID: tabID, rootRef: rootRef, context: context)
+        if rootRef == nil { latestInteractiveOnlyByTabID[tabID] = interactiveOnly }
         outlinedTabID = tabID
         return snap
+    }
+    private func outlineAfterAction(
+        tabID: UUID, bridge: any OhmBrowserBridge, context: AgentPolicyContext
+    ) async -> AgentSnapshotResult? {
+        try? await captureAndRecordSnapshot(
+            tabID: tabID, interactiveOnly: latestInteractiveOnlyByTabID[tabID] ?? true, bridge: bridge,
+            context: context)
+    }
+    /// Takes up what an earlier connection of the same agent was shown, whose refs this one may name.
+    private func takeUpCachedSnapshot(
+        tabID: UUID, bridge: any OhmBrowserBridge, context: AgentPolicyContext
+    ) async {
+        guard latestGenerationByTabID[tabID] == nil, let cached = await bridge.cachedSnapshot(for: tabID) else {
+            return
+        }
+        await recordSnapshot(cached.snapshot, tabID: tabID, rootRef: nil, context: context)
+        latestInteractiveOnlyByTabID[tabID] = cached.interactiveOnly
     }
     private func recordSnapshot(
         _ snap: AgentSnapshotResult, tabID: UUID, rootRef: String?, context: AgentPolicyContext
@@ -4082,7 +4121,12 @@ public actor AgentToolDispatcher {
         }
         var matchedRef = resolved ?? findRef(in: latestRefsByTabID[tabID])
         if matchedRef == nil, place.found == nil {
-            for interactiveOnly in [true, false] where matchedRef == nil {
+            // Outlining a page again would give the number to another element.
+            let isOutlined = latestGenerationByTabID[tabID] != nil
+            guard !isOutlined || isBindingValid(tabID: tabID, ref: ref) else {
+                throw Self.invalid("\(ref) is not in the tab's last snapshot. Take a fresh snapshot.")
+            }
+            for interactiveOnly in [true, false] where matchedRef == nil && !isOutlined {
                 if let snap = try? await bridge.snapshot(
                     tabID: tabID, interactiveOnly: interactiveOnly, showHidden: false, selector: nil, rootRef: nil)
                 {
@@ -4558,8 +4602,10 @@ public actor AgentToolDispatcher {
         }
     }
     private static func refMatches(_ candidate: PageRef, target: String) -> Bool {
-        let short = (candidate.frameID == 0 ? "e" : "f\(candidate.frameID)e") + "\(candidate.elementIndex)"
-        return candidate.raw == target || short == target
+        candidate.raw == target || shortRef(candidate) == target
+    }
+    private static func shortRef(_ ref: PageRef) -> String {
+        (ref.frameID == 0 ? "e" : "f\(ref.frameID)e") + "\(ref.elementIndex)"
     }
     static func isSubmitSendOrDelete(
         action: String, ref: String, targetName: String? = nil, text: String?, isLink: Bool = false

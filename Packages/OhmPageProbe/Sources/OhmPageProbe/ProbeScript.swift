@@ -809,14 +809,30 @@ public enum ProbeScript {
         \(PageEditors.listJSHelper)
         const chainValid = !Array.isArray(entry.frameChain) || entry.frameChain.every((f) => f && f.isConnected);
         if (chainValid && entry.el && !entry.el.isConnected) { const twin = reacquireDetached(entry); if (twin) entry.el = twin; }
-        const el = entry.el;
-        if (!el || !el.isConnected || !chainValid) return { succeeded: false, error: 'Element is disconnected from DOM' };
-        const topOrigin = originForDocument(document, 'null'), elOrigin = originForDocument(el.ownerDocument, topOrigin);
+        const listed = entry.el;
+        if (!listed || !listed.isConnected || !chainValid) return { succeeded: false, error: 'Element is disconnected from DOM' };
+        const topOrigin = originForDocument(document, 'null'), elOrigin = originForDocument(listed.ownerDocument, topOrigin);
         if (EXPECTED_ORIGIN !== null && topOrigin !== EXPECTED_ORIGIN) return { succeeded: false, error: 'Origin mismatch: expected ' + EXPECTED_ORIGIN + ', got ' + topOrigin };
         if (entry.origin && entry.origin !== elOrigin) return { succeeded: false, error: 'Ref origin changed since snapshot' };
-        const tag = el.tagName.toLowerCase(), role = roleOf(el), fp = fingerprintFor(el, role);
-        const moved = (entry.fingerprint || '').replace(/\\|\\d+$/, '') === fp.replace(/\\|\\d+$/, '') && entry.text === clean(el.textContent).slice(0, 160);
+        const fp = fingerprintFor(listed, roleOf(listed));
+        const moved = (entry.fingerprint || '').replace(/\\|\\d+$/, '') === fp.replace(/\\|\\d+$/, '') && entry.text === clean(listed.textContent).slice(0, 160);
         if (entry.fingerprint && entry.fingerprint !== fp && !moved && !REF.includes('-p')) return { succeeded: false, error: 'Element fingerprint mutated since snapshot' };
+        const isTextField = (node) => {
+        const t = (node.tagName || '').toLowerCase();
+        return t === 'textarea' || (t === 'input' && !['button', 'submit', 'reset', 'checkbox', 'radio', 'file', 'image', 'range', 'color', 'hidden'].includes(inputType(node)));
+        };
+        const takesText = (n) => isEditorRoot(n) || n.isContentEditable || /^(input|textarea)$/i.test(n.tagName) || (['slider', 'spinbutton'].includes(roleOf(n)) && n.hasAttribute('aria-valuenow'));
+        const isShownField = (n) => (isTextField(n) || (n.isContentEditable && !n.parentElement?.isContentEditable)) && n.getClientRects().length > 0 &&
+        (typeof n.checkVisibility !== 'function' || n.checkVisibility({ visibilityProperty: true }));
+        const fieldInside = (node) => {
+        const isLabel = node.tagName.toLowerCase() === 'label';
+        if (takesText(node) || (!isLabel && !['textbox', 'searchbox', 'combobox'].includes(roleOf(node)))) return null;
+        if (isLabel && node.control && (isTextField(node.control) || inputType(node.control) === 'range')) return node.control;
+        const fields = Array.from(node.querySelectorAll('input, textarea, [contenteditable]')).filter(isShownField);
+        return fields.length === 1 ? fields[0] : null;
+        };
+        const el = (ACTION.kind === 'type' && fieldInside(listed)) || listed;
+        const tag = el.tagName.toLowerCase(), role = roleOf(el);
         \(inViewJSHelper)
         if (!ACTION.at && !inView(el, entry.frameChain)) {
         for (const f of entry.frameChain || []) f?.scrollIntoView?.({ block: 'nearest', inline: 'nearest', behavior: 'instant' });
@@ -827,10 +843,14 @@ public enum ProbeScript {
         const elWin = el.ownerDocument?.defaultView || window;
         const spot = ACTION.at ? { x: ACTION.at.x - off.x, y: ACTION.at.y - off.y } : { x: r.left + r.width / 2, y: r.top + r.height / 2 };
         const GATE = { click: 'aria', drag: 'native', select: 'aria', upload: 'aria', type: 'write', focus: 'native', press: 'native' }[ACTION.kind];
+        const holdsSecret = () => isSensitiveElement(el) || Array.from(el.querySelectorAll('*')).some(isSensitiveElement);
+        const label = () => role + ' "' + (holdsSecret() ? REDACTED : clean(el.getAttribute('aria-label') || el.innerText || el.getAttribute('name') || el.id).slice(0, 60).replace(/"/g, '\\\\"')) + '"';
+        const notEditable = () => ({ succeeded: false, error: tag === 'select' ? 'Element is a <select>; use action "select"' : 'Element is not editable: ' + label(), rect: rectObj });
+        // The outline lists a secret field as one, and typing into it is accounted for by that ref alone.
+        if (el !== listed && isSensitiveElement(el) && !isSensitiveElement(listed)) return { ...notEditable(), error: 'Element is not editable: ' + label() + '; use the ref of the field inside it' };
         if (GATE) {
         const target = ACTION.kind === 'upload' ? (fileInputFor(el) || el) : el;
         const reason = target.matches(':disabled') ? (target.disabled ? 'disabled' : 'inside a disabled fieldset') : (GATE !== 'native' && el.closest('[aria-disabled="true"]')) ? 'aria-disabled' : null;
-        const label = () => isSensitiveElement(el) ? (role + ' "' + REDACTED + '"') : (role + ' "' + clean(el.getAttribute('aria-label') || el.innerText || el.getAttribute('name') || el.id).slice(0, 60).replace(/"/g, '\\\\"') + '"');
         if (reason) return { succeeded: false, error: 'Element is disabled: ' + label() + ' (' + reason + ')', rect: rectObj };
         if (GATE === 'write' && el.readOnly === true) return { succeeded: false, error: 'Element is read-only: ' + label(), rect: rectObj };
         if (ACTION.kind === 'click' && typeof el.checkVisibility === 'function' && !el.checkVisibility({ visibilityProperty: true })) {
@@ -1012,10 +1032,6 @@ public enum ProbeScript {
         const time = t ? pad((+t[1] % (t[3] ? 12 : 24)) + (/p/i.test(t[3] || '') ? 12 : 0)) + ':' + t[2] : '';
         return { date, time, 'datetime-local': date && time ? date + 'T' + time : '', month: date.slice(0, 7) }[kind] || '';
         };
-        const isTextField = (node) => {
-        const t = (node.tagName || '').toLowerCase();
-        return t === 'textarea' || (t === 'input' && !['button', 'submit', 'reset', 'checkbox', 'radio', 'file', 'image', 'range', 'color', 'hidden'].includes(inputType(node)));
-        };
         const nextFocusable = (from, backwards) => {
         const doc = from.ownerDocument || document;
         const all = Array.from(doc.querySelectorAll('a[href], button, input, select, textarea, [tabindex], [contenteditable="true"]'))
@@ -1108,11 +1124,15 @@ public enum ProbeScript {
         if (PREPARE_ONLY) {
         let focusedField = null;
         if (ACTION.kind === 'type') {
+        // Focus that stays in another field would send the text there, so only a field this one hands focus to counts.
+        const handsOver = !takesText(el) && !ACTION.at && tag !== 'iframe', focusedHere = () => activeIn(el.ownerDocument);
+        if (handsOver && focusedHere() !== el) focusedHere()?.blur?.();
         if (el.isContentEditable) editRichText(el, elWin, '', ACTION.clearFirst);
         else { focusWithEvents(el, elWin); if (ACTION.clearFirst && isTextField(el)) { el.value = ''; emit(el, elWin, 'input'); } }
         const active = activeIn(document);
         focusedField = !active ? 'none' : active.isContentEditable ? 'contenteditable' : active.tagName === 'IFRAME' ? 'iframe'
         : active.tagName === 'INPUT' ? (active.type || 'text').toLowerCase() : active.tagName === 'TEXTAREA' ? 'textarea' : 'none';
+        if (handsOver && !(focusedHere() && (takesText(focusedHere()) || focusedHere().tagName === 'IFRAME'))) return notEditable();
         } else if (ACTION.kind === 'focus') focusWithEvents(field, elWin);
         else if (ACTION.kind === 'select') { if (tag !== 'select') return { succeeded: false, error: 'Element is not a <select>', rect: rectObj }; applySelectValue(el, ACTION.value, elWin); }
         else if (ACTION.kind === 'upload') return applyFileUpload(el, ACTION, elWin);
@@ -1146,8 +1166,7 @@ public enum ProbeScript {
         } else if (el.isContentEditable) editRichText(el, elWin, text, ACTION.clearFirst);
         else if (['slider', 'spinbutton'].includes(role) && el.hasAttribute('aria-valuenow')) {
         const err = stepAriaRange(el, text, elWin); if (err) return { succeeded: false, error: role + ' ' + err, rect: rectObj };
-        } else if (tag === 'select') return { succeeded: false, error: 'Element is a <select>; use action "select"', rect: rectObj };
-        else return { succeeded: false, error: 'Element is not editable', rect: rectObj };
+        } else return notEditable();
         break;
         }
         case 'drag': {
@@ -1665,10 +1684,10 @@ public enum ProbeScript {
             try { matches = document.querySelectorAll(SELECTOR); }
             catch (_) { return { error: 'Invalid CSS selector: ' + SELECTOR }; }
             if (!matches.length) return { error: 'No element matches selector: ' + SELECTOR };
-            if (matches.length > 1) return { error: 'Ambiguous match: ' + matches.length + ' elements match selector: ' + SELECTOR };
-            const found = editorOf(matches[0]) || matches[0];
-            if (!isShown(found)) return { error: 'Element matching selector is not visible: ' + SELECTOR };
-            picked = found;
+            const visible = Array.from(new Set(Array.from(matches, (m) => editorOf(m) || m))).filter(isShown);
+            if (!visible.length) return { error: 'Element matching selector is not visible: ' + SELECTOR };
+            if (visible.length > 1) return { error: 'Ambiguous match: ' + visible.length + ' visible elements match selector: ' + SELECTOR };
+            picked = visible[0];
             } else if (WANT_ROLE || WANT_NAME) {
             const exact = [], partial = [];
             const walk = (root, frameChain) => {

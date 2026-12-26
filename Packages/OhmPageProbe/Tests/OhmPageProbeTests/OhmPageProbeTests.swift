@@ -2019,6 +2019,77 @@ struct OhmPageProbeTests {
             #expect(!urls.contains { $0.lowercased().hasPrefix("javascript:") }, "\(urls)")
         }
 
+        @Test("A selector names the one visible match, whatever hidden elements it matches too")
+        func selectorIgnoresHiddenMatches() async throws {
+            let page = await LiveProbePage(
+                html: """
+                    <input name="description" style="display:none"><input id="rule" name="description">
+                    <input class="twin"><input class="twin"><input class="twin" hidden>
+                    <i class="gone" hidden></i><i class="gone" hidden></i>
+                    """)
+            _ = await page.run(
+                "(() => { const m = document.createElement('meta'); m.name = 'description'; document.head.append(m); })()"
+            )
+            _ = try #require(await page.capture(interactiveOnly: true))
+            func resolve(_ selector: String) async -> [String: Any]? {
+                await page.run(ProbeScript.refForSelectorScript(selector, role: nil, name: nil)) as? [String: Any]
+            }
+            let found = await resolve(#"[name="description"]"#)
+            #expect((found?["fingerprint"] as? String)?.contains("|rule|") == true, "\(String(describing: found))")
+            #expect((await resolve(".twin")?["error"] as? String)?.contains("Ambiguous match: 2 visible") == true)
+            #expect((await resolve(".gone")?["error"] as? String)?.contains("not visible") == true)
+        }
+
+        @Test("Typing into a wrapper reaches its one field, and never the field that had focus")
+        func typingResolvesWrappers() async throws {
+            let page = await LiveProbePage(
+                html: """
+                    <input id="other">
+                    <div role="textbox" tabindex="0" aria-label="Rule name"><input id="inner" value="old"></div>
+                    <label for="linked">Linked</label><input id="linked">
+                    <div role="textbox" tabindex="0" aria-label="Locked"><input id="locked" readonly></div>
+                    <div role="textbox" tabindex="0" aria-label="Two"><input><input></div>
+                    <div role="textbox" tabindex="0" aria-label="Wrapped"><input id="pw" type="password"></div>
+                    <h2 tabindex="0">Create rule</h2>
+                    <button>Save</button>
+                    """)
+            let snapshot = try #require(await page.capture(interactiveOnly: false))
+            let label = try #require(
+                ProbeScript.decodeRef(
+                    await page.run(ProbeScript.refForSelectorScript("label", role: nil, name: nil))))
+            func type(_ name: String, prepareOnly: Bool) async throws -> PageActionResult {
+                let ref = try #require(
+                    (snapshot.refs + [label]).first { $0.name == name && $0.tag != "input" }, "\(snapshot.tree)")
+                _ = await page.run("document.getElementById('other').focus()")
+                return ProbeScript.decodeActionResult(
+                    from: await page.run(
+                        ProbeScript.actOnRefScript(
+                            ref: ref.raw, action: .type(text: "new", clearFirst: true), prepareOnly: prepareOnly)))
+            }
+            func value(_ id: String) async -> String? {
+                await page.run("document.getElementById('\(id)').value") as? String
+            }
+            #expect(try await type("Rule name", prepareOnly: true).succeeded)
+            #expect(await page.run("document.activeElement.id") as? String == "inner")
+            #expect(try await type("Rule name", prepareOnly: false).succeeded)
+            #expect(await value("inner") == "new")
+            #expect(try await type("Linked", prepareOnly: false).succeeded)
+            #expect(await value("linked") == "new")
+            for prepareOnly in [true, false] {
+                #expect(try await type("Locked", prepareOnly: prepareOnly).error?.contains("read-only") == true)
+                #expect(
+                    try await type("Save", prepareOnly: prepareOnly).error == #"Element is not editable: button "Save""#
+                )
+                for name in ["Create rule", "Two"] {
+                    let error = try await type(name, prepareOnly: prepareOnly).error
+                    #expect(error?.hasPrefix("Element is not editable: ") == true, "\(name): \(error ?? "typed")")
+                }
+                #expect(try await type("Wrapped", prepareOnly: prepareOnly).error?.contains("[REDACTED]") == true)
+            }
+            #expect(await value("pw") == "")
+            #expect(await value("other") == "")
+        }
+
         @Test(
             "refForSelectorScript resolves CSS selectors and unique role/name matches while rejecting ambiguity"
         )

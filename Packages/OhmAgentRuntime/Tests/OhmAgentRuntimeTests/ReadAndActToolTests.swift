@@ -444,6 +444,37 @@ struct ReadAndActToolTests {
         #expect(await bridge.actedRefs.last == "g0-f0-e99")
     }
 
+    @Test("A command acts on the refs an earlier one listed, and never numbers the page anew to find one")
+    func refsOutliveTheCommandThatListedThem() async throws {
+        let bridge = OutlinedBridge()
+        let context = AgentPolicyContext(
+            trustDialMode: .ask, approvalHandler: { _ in true },
+            permissions: { AgentPermissions(mode: .handsFree) })
+        func command(_ name: String, _ arguments: [String: Any]) async -> AgentToolResult {
+            await AgentToolDispatcher(bridge: bridge).dispatch(
+                AgentToolCall(name: name, argumentsJSON: OhmJSON.string(arguments)), context: context)
+        }
+
+        // Nothing was outlined before, so nothing can be said to have stayed the same.
+        let first = await command("browser_act", ["selector": "input", "action": "fill", "text": "a"])
+        let told = try #require(OhmJSON.parseObject(first.contentJSON))
+        #expect(told["unchanged"] == nil, "\(first.contentJSON)")
+        #expect(told["target"] as? String == #"[e1] textbox "Rule name""#)
+        #expect(await bridge.outlines == [true])
+
+        _ = await command("browser_snapshot", ["interactiveOnly": false])
+        let filled = await command("browser_act", ["ref": "e2", "action": "fill", "text": "a"])
+        #expect(!filled.isError, "\(filled.contentJSON)")
+        #expect(OhmJSON.parseObject(filled.contentJSON)?["unchanged"] as? Bool == true)
+        #expect(await bridge.acted.last == "g2-f0-e2")
+        #expect(await bridge.outlines == [true, false, false])
+
+        let missing = await command("browser_act", ["ref": "e9", "action": "click"])
+        #expect(missing.isError && missing.contentJSON.contains("fresh snapshot"), "\(missing.contentJSON)")
+        #expect(await bridge.acted.count == 2)
+        #expect(await bridge.outlines.count == 3)
+    }
+
     @Test(
         "What a stale ref is found again as is asked about like any other target, and a declined one is left alone",
         arguments: [
@@ -724,6 +755,45 @@ private actor SharedTabsBridge: StubOhmBrowserBridge {
     }
     func picture(tabID: UUID, fullPage: Bool, ref: String?, selector: String?) async throws -> BrowserPagePicture {
         BrowserPagePicture(data: Data([0x89, 0x50, 0x4e, 0x47]), title: "Story", address: "https://news.test/story")
+    }
+}
+
+/// A page whose heading, listed only in a full outline, moves the numbers of what follows it.
+private actor OutlinedBridge: StubOhmBrowserBridge {
+    let tabID = UUID()
+    /// Whether each outline taken left out what can't be acted on.
+    private(set) var outlines: [Bool] = []
+    private(set) var acted: [String] = []
+    private var last: AgentTabOutline?
+
+    func listTabs(includePrivate: Bool) async -> [AgentTabSummary] {
+        [AgentTabSummary(id: tabID, title: "Rules", urlString: "https://demo.test/", isActive: true)]
+    }
+    func activeTabID() async -> UUID? { tabID }
+    func cachedSnapshot(for tabID: UUID) async -> AgentTabOutline? { last }
+    private func field(_ index: Int) -> PageRef {
+        .test(
+            index: index, generation: outlines.count, role: "textbox", name: "Rule name", tag: "input",
+            origin: "https://demo.test")
+    }
+    func snapshot(tabID: UUID, interactiveOnly: Bool, showHidden: Bool, selector: String?) async throws
+        -> AgentSnapshotResult
+    {
+        outlines.append(interactiveOnly)
+        let heading = PageRef.test(
+            index: 1, generation: outlines.count, role: "heading", name: "Create", tag: "h1",
+            origin: "https://demo.test")
+        let refs = interactiveOnly ? [field(1)] : [heading, field(2)]
+        let result = AgentSnapshotResult(
+            tree: refs.map { "[e\($0.elementIndex)] \($0.role) \"\($0.name)\"" }.joined(separator: "\n"), diff: "",
+            generation: outlines.count, url: "https://demo.test/", title: "Rules", refsCount: refs.count, refs: refs)
+        last = AgentTabOutline(snapshot: result, interactiveOnly: interactiveOnly)
+        return result
+    }
+    func resolveRef(_ query: AgentElementQuery, in tabID: UUID) async throws -> PageRef { field(1) }
+    func act(tabID: UUID, ref: String, action: String, text: String?) async throws -> AgentActResult {
+        acted.append(ref)
+        return AgentActResult(ok: true, ref: ref, action: action)
     }
 }
 

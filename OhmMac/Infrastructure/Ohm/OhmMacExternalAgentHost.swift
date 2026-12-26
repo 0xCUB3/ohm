@@ -83,6 +83,8 @@ final class OhmMacExternalAgentHost {
     private var server: OhmUnixMCPServer?
     private var controlServer: LocalUnixJSONControlServer?
     private var clients: [UUID: Client] = [:]
+    /// What one-shot commands were shown, which outlives each one's connection.
+    private let commandOutlines = OhmOhmBrowserBridge.Outlines()
     private var takenOut: [UUID: [String: Set<UUID>]] = [:]
     private var socket: URL?
     private var startedSocket: (path: String, dev: dev_t, ino: ino_t)?
@@ -305,7 +307,8 @@ final class OhmMacExternalAgentHost {
         let bridge = OhmOhmBrowserBridge(
             application: application, agentName: String(localized: "Command Line"), agentClient: "ohm-cli",
             agentID: ownAgentID,
-            opensForPerson: identity.isOneCommand, keepsBackgroundAgentTabs: identity.isOneCommand)
+            opensForPerson: identity.isOneCommand, keepsBackgroundAgentTabs: identity.isOneCommand,
+            sharing: identity.isOneCommand ? commandOutlines : nil)
         bridge.homeSpaceID = identity.spaceID
         if let chatID = identity.chatID {
             bridge.takenOut = { [weak self, unowned application] in

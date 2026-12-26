@@ -12,6 +12,41 @@ import UniformTypeIdentifiers
 /// themselves; explorations go in hidden copies. Active tabs stay held until turn end.
 @MainActor
 final class OhmOhmBrowserBridge: OhmBrowserBridge {
+    // MARK: - Types
+
+    /// What an agent was last shown of each tab. The connections of one-shot `ohm` commands share one, so a ref that
+    /// one command listed names the same element to the next.
+    @MainActor
+    final class Outlines {
+        struct Document: Equatable {
+            private let pageID: UUID
+            private let navigationCount: Int
+
+            @MainActor
+            init(of page: BrowserPage) {
+                (pageID, navigationCount) = (page.enginePage.id, page.committedNavigationCount)
+            }
+        }
+
+        struct Listing {
+            let generation: Int
+            let url: String
+            let title: String
+            let interactiveOnly: Bool
+            let document: Document
+        }
+
+        var refs: [UUID: [PageRef]] = [:]
+        var trees: [UUID: String] = [:]
+        var frames: [UUID: [any EnginePageFrame]] = [:]
+        var listings: [UUID: Listing] = [:]
+        var tabIDs: Set<UUID> { Set(refs.keys).union(trees.keys).union(frames.keys).union(listings.keys) }
+
+        func forget(_ tabID: UUID) {
+            (refs[tabID], trees[tabID], frames[tabID], listings[tabID]) = (nil, nil, nil, nil)
+        }
+    }
+
     // MARK: - Static Variables
 
     private static let scriptTimeout: Duration = .seconds(15)
@@ -77,8 +112,8 @@ final class OhmOhmBrowserBridge: OhmBrowserBridge {
         guard isPersonHere else { return .linkedDevice(hasFullAccess: hasFullAccess) }
         return hasFullAccess ? .fullAccess : .ask
     }
-    private var refs: [UUID: [PageRef]] = [:]
-    private var trees: [UUID: String] = [:]
+    private let outlines: Outlines
+    private let sharesOutlines: Bool
     var renderingHoldIdleTimeout: Duration = OhmOhmBrowserBridge.renderingHoldIdleTimeout
     /// A turn can outlast its rendering timers, including when reading a visible page.
     private var residency: [UUID: CorePage.ResidencyHold] = [:]
@@ -97,7 +132,6 @@ final class OhmOhmBrowserBridge: OhmBrowserBridge {
     private var customScriptDocuments: [UUID: Set<Int>] = [:]
     let hiddenCopies = OhmHiddenCopies()
     private var desks: [UUID: OhmPageDesk] = [:]
-    private var frames: [UUID: [any EnginePageFrame]] = [:]
     private var frameWalks: [UUID: [any EnginePageFrame]] = [:]
     private let personActivity = OhmPersonActivity()
     private var gates: [UUID: VisiblePageGate] = [:]
@@ -120,8 +154,11 @@ final class OhmOhmBrowserBridge: OhmBrowserBridge {
 
     init(
         application: BrowserMacApplication, agentName: String = String(localized: "Ask"), agentClient: String? = nil,
-        agentID: UUID = UUID(), opensForPerson: Bool = false, keepsBackgroundAgentTabs: Bool = false
+        agentID: UUID = UUID(), opensForPerson: Bool = false, keepsBackgroundAgentTabs: Bool = false,
+        sharing outlines: Outlines? = nil
     ) {
+        self.outlines = outlines ?? Outlines()
+        sharesOutlines = outlines != nil
         self.application = application
         self.opensForPerson = opensForPerson
         self.keepsBackgroundAgentTabs = keepsBackgroundAgentTabs
@@ -160,7 +197,11 @@ final class OhmOhmBrowserBridge: OhmBrowserBridge {
         for id in hiddenCopies.ids { Self.lastTouchedByTab[id] = nil }
         for desk in desks.values { desk.close() }
         desks.removeAll()
-        frames.removeAll()
+        if sharesOutlines {
+            for tabID in outlines.tabIDs where residentPage(tabID) == nil { outlines.forget(tabID) }
+        } else {
+            outlines.frames.removeAll()
+        }
         hiddenCopies.closeAll()
         personActivity.stop()
         gates.removeAll()
@@ -913,17 +954,21 @@ final class OhmOhmBrowserBridge: OhmBrowserBridge {
     {
         let page = try page(tabID, reading: true)
         await settle(page)
+        let document = Outlines.Document(of: page)
+        if sharesOutlines, let listing = outlines.listings[tabID], listing.document != document {
+            outlines.forget(tabID)
+        }
         Self.nextSnapshotGeneration += 1
         let requestedGeneration = Self.nextSnapshotGeneration
         var snapshot = try await probe(page).snapshot(
             generation: requestedGeneration, interactiveOnly: interactiveOnly, showHidden: showHidden,
-            selector: selector, rootRef: rootRef, previousTree: trees[tabID], editors: "[]")
+            selector: selector, rootRef: rootRef, previousTree: outlines.trees[tabID], editors: "[]")
         if snapshot.refs.contains(where: { $0.role == "editor" }) {
             let modelJSON = await editors(of: page, tabID: tabID)
             if modelJSON != "[]" {
                 snapshot = try await probe(page).snapshot(
                     generation: requestedGeneration, interactiveOnly: interactiveOnly, showHidden: showHidden,
-                    selector: selector, rootRef: rootRef, previousTree: trees[tabID], editors: modelJSON)
+                    selector: selector, rootRef: rootRef, previousTree: outlines.trees[tabID], editors: modelJSON)
             }
         }
         if rootRef == nil, selector == nil {
@@ -933,15 +978,33 @@ final class OhmOhmBrowserBridge: OhmBrowserBridge {
         if let current = Self.latestGenerationByTab[tabID], snapshot.generation < current {
             return AgentSnapshotResult(snapshot: snapshot)
         }
-        if rootRef != nil, Self.latestGenerationByTab[tabID] == snapshot.generation, let known = refs[tabID] {
+        if rootRef != nil, Self.latestGenerationByTab[tabID] == snapshot.generation, let known = outlines.refs[tabID] {
             let scoped = Set(snapshot.refs.map(\.raw))
-            refs[tabID] = known.filter { !scoped.contains($0.raw) } + snapshot.refs
+            outlines.refs[tabID] = known.filter { !scoped.contains($0.raw) } + snapshot.refs
         } else {
-            refs[tabID] = snapshot.refs
+            outlines.refs[tabID] = snapshot.refs
         }
         Self.latestGenerationByTab[tabID] = snapshot.generation
-        trees[tabID] = snapshot.tree
+        outlines.trees[tabID] = snapshot.tree
+        // A part of the page is numbered on from the outline it is in.
+        let numbering = rootRef == nil ? nil : outlines.listings[tabID]?.interactiveOnly
+        outlines.listings[tabID] = Outlines.Listing(
+            generation: snapshot.generation, url: snapshot.url, title: snapshot.title,
+            interactiveOnly: numbering ?? interactiveOnly, document: document)
         return AgentSnapshotResult(snapshot: snapshot)
+    }
+
+    func cachedSnapshot(for tabID: UUID) async -> AgentTabOutline? {
+        guard space(of: tabID) != nil, let page = residentPage(tabID), !page.isPrivateBrowsing,
+            let listing = outlines.listings[tabID], listing.document == Outlines.Document(of: page),
+            let tree = outlines.trees[tabID]
+        else { return nil }
+        let refs = outlines.refs[tabID] ?? []
+        return AgentTabOutline(
+            snapshot: AgentSnapshotResult(
+                tree: tree, diff: "", generation: listing.generation, url: listing.url, title: listing.title,
+                refsCount: refs.count, refs: refs),
+            interactiveOnly: listing.interactiveOnly)
     }
 
     private func editors(of page: BrowserPage, tabID: UUID) async -> String {
@@ -989,7 +1052,7 @@ final class OhmOhmBrowserBridge: OhmBrowserBridge {
         showHidden: Bool
     ) async -> OhmPageProbe.PageSnapshot {
         let found = await page.enginePage.agentFrames()
-        frames[tabID] = found
+        outlines.frames[tabID] = found
         guard !found.isEmpty else { return snapshot }
         let generation = snapshot.generation
         let parts = await walkFrames(found) { [self] walkID, index -> (String, OhmPageProbe.PageSnapshot?) in
@@ -1008,12 +1071,12 @@ final class OhmOhmBrowserBridge: OhmBrowserBridge {
         let tree = lines.joined(separator: "\n")
         return OhmPageProbe.PageSnapshot(
             generation: snapshot.generation, url: snapshot.url, title: snapshot.title, origin: snapshot.origin,
-            tree: tree, diff: ProbeScript.computeLineDiff(previous: trees[tabID], current: tree), refs: refs,
+            tree: tree, diff: ProbeScript.computeLineDiff(previous: outlines.trees[tabID], current: tree), refs: refs,
             truncated: snapshot.truncated)
     }
 
     private func frameScripts(of ref: PageRef?, tabID: UUID) -> OhmFrameScripts? {
-        guard let ref, ref.isInOtherSite, let found = frames[tabID],
+        guard let ref, ref.isInOtherSite, let found = outlines.frames[tabID],
             found.indices.contains(ref.frameID / PageRef.otherSiteFrames - 1)
         else { return nil }
         return OhmFrameScripts(frame: found[ref.frameID / PageRef.otherSiteFrames - 1])
@@ -1023,17 +1086,18 @@ final class OhmOhmBrowserBridge: OhmBrowserBridge {
         let page = try page(tabID)
         guard let answer = try await probe(page).evaluateJSON(ProbeScript.refAtPointScript(point)) as? [String: Any]
         else { throw BrowserBridgeError.scriptError("Nothing is at that point of the page.") }
-        if let known = answer["known"] as? String, let listed = refs[tabID]?.first(where: { $0.raw == known }) {
+        if let known = answer["known"] as? String, let listed = outlines.refs[tabID]?.first(where: { $0.raw == known })
+        {
             return listed
         }
         guard let made = ProbeScript.decodeRef(answer) else {
             throw BrowserBridgeError.scriptError("Nothing is at that point of the page.")
         }
-        if made.tag == "iframe", frames[tabID]?.isEmpty == false {
+        if made.tag == "iframe", outlines.frames[tabID]?.isEmpty == false {
             throw BrowserBridgeError.scriptError(
                 "That is inside another site's frame. Use the refs the snapshot lists under “frame from”.")
         }
-        refs[tabID, default: []].append(made)
+        outlines.refs[tabID, default: []].append(made)
         return made
     }
 
@@ -1050,12 +1114,12 @@ final class OhmOhmBrowserBridge: OhmBrowserBridge {
         guard let found = ProbeScript.decodeRef(answer) else {
             throw BrowserBridgeError.scriptError("Could not resolve element on the page.")
         }
-        if found.tag == "iframe", frames[tabID]?.isEmpty == false {
+        if found.tag == "iframe", outlines.frames[tabID]?.isEmpty == false {
             throw BrowserBridgeError.scriptError(
                 "That is inside another site's frame. Use the refs the snapshot lists under “frame from”.")
         }
-        refs[tabID, default: []].removeAll { $0.raw == found.raw }
-        refs[tabID, default: []].append(found)
+        outlines.refs[tabID, default: []].removeAll { $0.raw == found.raw }
+        outlines.refs[tabID, default: []].append(found)
         // A page that replaced its document counts from its own start again, and refs from before it are stale.
         Self.latestGenerationByTab[tabID] = found.generation
         return found
@@ -1167,8 +1231,8 @@ final class OhmOhmBrowserBridge: OhmBrowserBridge {
         try await takeTurn(on: page, tabID: tabID)
         defer { endTurn(tabID) }
         let known =
-            refs[tabID]?.first { $0.raw == ref }
-            ?? refs[tabID]?.first {
+            outlines.refs[tabID]?.first { $0.raw == ref }
+            ?? outlines.refs[tabID]?.first {
                 ($0.frameID == 0 && "e\($0.elementIndex)" == ref)
                     || ($0.frameID > 0 && "f\($0.frameID)e\($0.elementIndex)" == ref)
             }
@@ -1319,7 +1383,7 @@ final class OhmOhmBrowserBridge: OhmBrowserBridge {
         if page.committedNavigationCount == 0 { await settle(page) }
         var raw = try await probe(page).evaluate(safe)
         if safe == AgentToolDispatcher.paymentPageQuery {
-            for frame in frames[tabID] ?? [] {
+            for frame in outlines.frames[tabID] ?? [] {
                 raw = AgentPaymentCheck.joining(raw, (try? await frameProbe(frame).evaluate(safe)) ?? "")
             }
         }
@@ -1903,9 +1967,11 @@ final class OhmOhmBrowserBridge: OhmBrowserBridge {
         }
     }
 
-    private func agentEnginePage(_ tabID: UUID) -> EnginePage? {
-        (hiddenCopies.page(tabID) ?? application.pages.residentPage(ofTab: tabID))?.enginePage
+    private func residentPage(_ tabID: UUID) -> BrowserPage? {
+        hiddenCopies.page(tabID) ?? application.pages.residentPage(ofTab: tabID)
     }
+
+    private func agentEnginePage(_ tabID: UUID) -> EnginePage? { residentPage(tabID)?.enginePage }
 
     // MARK: - Actions - Sharing the page
 
@@ -2026,10 +2092,8 @@ final class OhmOhmBrowserBridge: OhmBrowserBridge {
     }
 
     func forget(_ tabID: UUID) {
-        refs[tabID] = nil
-        frames[tabID] = nil
+        outlines.forget(tabID)
         Self.latestGenerationByTab[tabID] = nil
-        trees[tabID] = nil
         if held[tabID] == nil {
             holdIdleTasks.removeValue(forKey: tabID)?.cancel()
         }
