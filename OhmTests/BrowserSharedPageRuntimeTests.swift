@@ -1,4 +1,5 @@
 import AppKit
+import Observation
 import WebKit
 import XCTest
 
@@ -6,6 +7,61 @@ import XCTest
 
 @MainActor
 final class BrowserSharedPageRuntimeTests: XCTestCase {
+    // MARK: - Actions - Residency
+
+    func testOnlyTheMovingTabsObserversFollowItsPageBetweenHosts() async throws {
+        let tab = TabState.Seed.startPage()
+        let other = TabState.Seed.startPage()
+        let space = makeSpace(tabs: [tab, other])
+        let browser = hosting(space)
+        let source = BrowserPagePool(browser: browser)
+        let destination = BrowserPagePool(browser: hosting(space, on: browser.core))
+        let assignment = BrowserTabRuntimeAssignment(tabID: tab.id, spaceID: space.id, profileID: space.profileID)
+        func observe(_ pool: BrowserPagePool, resident: Bool) -> XCTestExpectation {
+            let changed = expectation(description: "Tab residency changes")
+            let current = withObservationTracking {
+                pool.containsResidentPage(for: tab.id)
+            } onChange: {
+                changed.fulfill()
+            }
+            XCTAssertEqual(current, resident)
+            return changed
+        }
+
+        for pool in [source, destination] {
+            withObservationTracking {
+                _ = pool.containsResidentPage(for: other.id)
+            } onChange: {
+                XCTFail("An unrelated tab changed residency")
+            }
+        }
+        let inserted = observe(source, resident: false)
+        source.present(tab: tab.id, in: space.id)
+        let page = try XCTUnwrap(source.activePage)
+        let binding = try XCTUnwrap(browser.core.engines.webKit)
+        let enginePage = try XCTUnwrap(binding.page(showing: page.webView))
+        XCTAssertEqual(source.residencyRevision, 1)
+
+        let departed = observe(source, resident: true)
+        let arrived = observe(destination, resident: false)
+        XCTAssertTrue(try transfer(assignment, from: source, to: destination))
+        XCTAssertEqual(source.residencyRevision, 2)
+        XCTAssertEqual(destination.residencyRevision, 1)
+        XCTAssertTrue(source.retainedTabIDs.isEmpty)
+        XCTAssertTrue(destination.residentPage(ofTab: tab.id) === page)
+        XCTAssertTrue(binding.page(showing: page.webView) === enginePage)
+
+        let removed = observe(destination, resident: true)
+        destination.unloadPage(for: tab.id)
+        XCTAssertTrue(destination.retainedTabIDs.isEmpty)
+        XCTAssertEqual(destination.residencyRevision, 2)
+        XCTAssertNil(binding.page(showing: enginePage.webView))
+        XCTAssertNil(binding.page(enginePage.id))
+        await fulfillment(of: [inserted, departed, arrived, removed], timeout: 1)
+    }
+
+    // MARK: - Actions - Window ownership
+
     func testNormalWindowsShareLivePagesButKeepIndependentSelections() throws {
         let tabs = [TabState.Seed.startPage(), TabState.Seed.startPage()]
         let space = makeSpace(tabs: tabs)
@@ -121,6 +177,8 @@ final class BrowserSharedPageRuntimeTests: XCTestCase {
         XCTAssertEqual(draft, "unsaved draft")
         XCTAssertEqual(historyState, 7)
     }
+
+    // MARK: - Actions - Fixtures
 
     /// A window over a session holding `space`, on `core` when another
     /// workspace of the test already hosts pages there.

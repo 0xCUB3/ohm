@@ -44,13 +44,14 @@ final class WebKitExtensionProfile {
     // MARK: - Initializers
 
     init(
-        id: UUID, folder: URL, packages: WebKitExtensionPackages, store: WKWebsiteDataStore,
+        id: UUID, folder: URL, records: [WebKitExtensionRecord], packages: WebKitExtensionPackages,
+        store: WKWebsiteDataStore,
         delegate: any WKWebExtensionControllerDelegate, pools: @escaping @MainActor () -> [BrowserPlatformPagePool]
     ) {
         (self.id, self.folder, self.packages, self.store, self.delegate, self.pools) = (
             id, folder, packages, store, delegate, pools
         )
-        records = Self.loadRecords(from: folder)
+        self.records = records
     }
     private func makeController() -> WKWebExtensionController {
         let config: WKWebExtensionController.Configuration =
@@ -260,7 +261,7 @@ final class WebKitExtensionProfile {
         record.package.map(packages.file) ?? legacyArchive(of: record.id)
     }
     private func legacyArchive(of extensionID: String) -> URL { folder.appendingPathComponent("\(extensionID).zip") }
-    private static func loadRecords(from folder: URL) -> [WebKitExtensionRecord] {
+    static func loadRecords(from folder: URL) -> [WebKitExtensionRecord] {
         let data = try? Data(contentsOf: folder.appendingPathComponent(manifestName))
         return data.flatMap { try? JSONDecoder().decode([WebKitExtensionRecord].self, from: $0) } ?? []
     }

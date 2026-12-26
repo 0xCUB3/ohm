@@ -12,9 +12,9 @@ final class BrowserPageHost {
 
     // MARK: - Variables
 
-    @ObservationIgnored var runtimes: [UUID: BrowserTabRuntime] = [:] { didSet { residencyChanged() } }
+    @ObservationIgnored private(set) var runtimes: [UUID: BrowserTabRuntime] = [:]
     let residentTabIDs = ObservedSet<UUID>()
-    var revision = 0
+    private(set) var revision = 0
     let tabState: BrowserTabStateCoordinator
     let nativeTabs = BrowserNativeTabStore()
     @ObservationIgnored var spacesReleasingData: Set<UUID> = []
@@ -70,17 +70,27 @@ final class BrowserPageHost {
 
     func retain(_ page: BrowserPlatformPage, for tabID: UUID) {
         if let runtime = runtimes[tabID] {
+            guard runtime.page !== page else { return }
             runtime.page = page
+            revision &+= 1
         } else {
-            runtimes[tabID] = BrowserTabRuntime(page: page)
+            install(BrowserTabRuntime(page: page), for: tabID)
         }
     }
 
-    private func residencyChanged() {
-        let tabIDs = Set(runtimes.keys)
-        guard tabIDs != residentTabIDs.members else { return }
-        residentTabIDs.replace(with: tabIDs)
+    func install(_ runtime: BrowserTabRuntime, for tabID: UUID) {
+        runtimes[tabID] = runtime
+        residentTabIDs.insert(tabID)
         revision &+= 1
+    }
+
+    /// Removes membership without archiving or releasing the page so it can move between workspaces.
+    @discardableResult
+    func takeRuntime(for tabID: UUID) -> BrowserTabRuntime? {
+        guard let runtime = runtimes.removeValue(forKey: tabID) else { return nil }
+        residentTabIDs.remove(tabID)
+        revision &+= 1
+        return runtime
     }
 
     // MARK: - Actions - Reconciliation
@@ -201,7 +211,7 @@ final class BrowserPageHost {
     }
 
     func releaseMismatchedPage(of tabID: UUID) {
-        guard let mismatched = runtimes.removeValue(forKey: tabID) else { return }
+        guard let mismatched = takeRuntime(for: tabID) else { return }
         tabState.removeState(profileID: mismatched.page.profileID, tabID: tabID)
         mismatched.release(keepingState: false)
     }
@@ -235,7 +245,7 @@ final class BrowserPageHost {
     @discardableResult
     private func removeRuntime(_ tabID: UUID, keepingState: Bool) -> Bool {
         if keepingState { archiveTabState(for: tabID) }
-        guard let runtime = runtimes.removeValue(forKey: tabID) else { return false }
+        guard let runtime = takeRuntime(for: tabID) else { return false }
         runtime.release(keepingState: keepingState)
         return true
     }
@@ -244,7 +254,7 @@ final class BrowserPageHost {
     func releasePages(for tabIDs: Set<UUID>, keepingStateOf kept: Set<UUID> = []) -> [BrowserSpaceDataReleaseProbe] {
         var probes: [BrowserSpaceDataReleaseProbe] = []
         for tabID in tabIDs {
-            let runtime = runtimes.removeValue(forKey: tabID)
+            let runtime = takeRuntime(for: tabID)
             dropPresentation(tabID)
             guard let runtime else { continue }
             for page in runtime.allPages { probes.append(BrowserSpaceDataReleaseProbe(page)) }
@@ -256,7 +266,7 @@ final class BrowserPageHost {
     func pageUnloaded(_ unloaded: PageUnloaded) {
         let tabID = unloaded.tabID
         guard let runtime = runtimes[tabID], runtime.page.corePage.id == unloaded.pageID else { return }
-        runtimes.removeValue(forKey: tabID)
+        takeRuntime(for: tabID)
         dropPresentation(tabID)
         runtime.unloaded()
     }

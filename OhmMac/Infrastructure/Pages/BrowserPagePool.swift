@@ -66,10 +66,7 @@ final class BrowserPagePool:
     }
     @ObservationIgnored private var openings: [UUID: Opening] = [:]
     @ObservationIgnored private var pendingNavigations: [UUID: PendingNavigation] = [:]
-    private(set) var residencyRevision: Int {
-        get { runtimeStore.revision }
-        set { runtimeStore.revision = newValue }
-    }
+    var residencyRevision: Int { runtimeStore.revision }
     let runtimeStore: BrowserPageRuntimeStore
     @ObservationIgnored let browser: BrowserStore
     var windowID: UUID { browser.windowID }
@@ -79,10 +76,7 @@ final class BrowserPagePool:
     var publishesPageMetadataCentrally: Bool { runtimeStore.publishesPageMetadataCentrally }
     let downloadCenter: BrowserDownloadCenter
     let permissionCenter: BrowserSitePermissionCenter
-    private var tabRuntimes: [UUID: BrowserTabRuntime] {
-        get { runtimeStore.runtimes }
-        set { runtimeStore.runtimes = newValue }
-    }
+    private var tabRuntimes: [UUID: BrowserTabRuntime] { runtimeStore.runtimes }
     @ObservationIgnored let serverTrustOverrides: BrowserServerTrustOverrideStore
     @ObservationIgnored private let workspaceKind: WorkspaceKind
     @ObservationIgnored let usesEphemeralWebsiteDataStores: Bool
@@ -219,12 +213,10 @@ final class BrowserPagePool:
         }
         if let runtime = source.tabRuntimes[tab.id] {
             guard browser.adoptPage(runtime.page.corePage, in: space.id, as: tab.id) else { return false }
-            source.tabRuntimes.removeValue(forKey: tab.id)
-            source.residencyRevision &+= 1
+            source.host.takeRuntime(for: tab.id)
             runtime.presentationWindowID = nil
             runtimeStore.install(runtime, for: tab.id, from: self)
             for page in runtime.allPages { page.updateNavigationContext(tab: tab) }
-            residencyRevision &+= 1
         } else if let url = tab.url {
             let restoration = source.host.tabState.beginReading(for: assignment, expecting: url)?.restoration()
             let state = source.host.tabState.consume(restoration, for: assignment, expecting: url)
@@ -302,7 +294,7 @@ final class BrowserPagePool:
 
     var retainedTabIDs: Set<UUID> {
         _ = residencyRevision
-        return Set(tabRuntimes.keys)
+        return host.residentTabIDs.members
     }
 
     func residentPage(matching assignment: BrowserTabRuntimeAssignment) -> BrowserPage? {
@@ -632,7 +624,6 @@ final class BrowserPagePool:
                 })
         else { return false }
         retainResidentPage(page, for: tabID)
-        residencyRevision &+= 1
         activate(tabID)
         if let tab = space.shownTab(tabID) {
             page.updateNavigationContext(tab: BrowserPageTab(tab, images: browser.core.state.favicons))
@@ -754,7 +745,6 @@ final class BrowserPagePool:
         page.markOpenedAsPopup()
         page.updateNavigationContext(tab: tab)
         retainResidentPage(page, for: tab.id)
-        residencyRevision &+= 1
         if shows { activate(tab.id) }
     }
 
@@ -778,7 +768,6 @@ final class BrowserPagePool:
         guard let page = makePage(space: space, tabID: tab.id, opener: opener) else { return nil }
         page.updateNavigationContext(tab: tab)
         retainResidentPage(page, for: tab.id)
-        residencyRevision &+= 1
         return Card(tab: tab, page: page, restoration: restoration)
     }
 
@@ -821,8 +810,8 @@ final class BrowserPagePool:
     }
 
     private func retainResidentPage(_ page: BrowserPage, for tabID: UUID) {
-        if let runtime = tabRuntimes[tabID] {
-            runtime.page = page
+        if tabRuntimes[tabID] != nil {
+            host.retain(page, for: tabID)
         } else {
             runtimeStore.install(BrowserTabRuntime(page: page), for: tabID, from: self)
         }

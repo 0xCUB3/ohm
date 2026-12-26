@@ -5,10 +5,26 @@ import WebKit
 /// per-profile data stores and session cookies, relays popups/prompts/downloads.
 @MainActor
 final class WebKitEngineBinding: EngineBinding {
+    // MARK: - Static Variables
+
+    nonisolated static let version =
+        (Bundle(for: WKWebView.self).infoDictionary?["CFBundleShortVersionString"] as? String)
+        .map { "WebKit \($0)" }
+
+    private static let stagedLinkLifetime: TimeInterval = 300
+    private static let stagedLinkLimit = 16
+    private static let minimumSweepInterval = 64
+
     // MARK: - Types
 
     struct WeakPage {
         weak var value: WebKitEnginePage?
+        let webViewID: ObjectIdentifier
+
+        @MainActor init(value: WebKitEnginePage) {
+            self.value = value
+            webViewID = ObjectIdentifier(value.webView)
+        }
     }
 
     struct Offer {
@@ -24,15 +40,6 @@ final class WebKitEngineBinding: EngineBinding {
         weak var dataStore: WKWebsiteDataStore?
         let stagedAt: Date
     }
-
-    // MARK: - Static Variables
-
-    nonisolated static let version =
-        (Bundle(for: WKWebView.self).infoDictionary?["CFBundleShortVersionString"] as? String)
-        .map { "WebKit \($0)" }
-
-    private static let stagedLinkLifetime: TimeInterval = 300
-    private static let stagedLinkLimit = 16
 
     // MARK: - Variables
 
@@ -50,6 +57,8 @@ final class WebKitEngineBinding: EngineBinding {
     private(set) lazy var downloads = WebKitDownloads(binding: self)
     private(set) lazy var enginePages = WebKitEnginePages(binding: self)
     var pages: [UUID: WeakPage] = [:]
+    private var pageIDsByView: [ObjectIdentifier: UUID] = [:]
+    private var registrationsUntilSweep = minimumSweepInterval
     var prompts: [UUID: any WebKitPendingPrompt] = [:]
     private var dismissals: [UUID: BrowserPromptDismissal] = [:]
     var stagedLinks: [UUID: StagedLink] = [:]
@@ -89,7 +98,6 @@ final class WebKitEngineBinding: EngineBinding {
     }
 
     var core: OhmKernel? { engines?.core }
-    func page(_ pageID: UUID) -> WebKitEnginePage? { pages[pageID]?.value }
     func report(_ event: some EngineEvent) { engines?.report(event, from: self) }
 
     func ask<Question: EngineQuestion>(_ question: Question) -> Question.Answer? {
@@ -184,10 +192,43 @@ final class WebKitEngineBinding: EngineBinding {
     // MARK: - Actions - Pages
 
     func keep(_ page: WebKitEnginePage) -> WebKitEnginePage {
+        if let previous = page.binding, previous !== self, previous.page(page.id) === page {
+            previous.removePage(page.id)
+        }
         page.binding = self
-        pages = pages.filter { $0.value.value != nil }
-        pages[page.id] = WeakPage(value: page)
+        removePage(page.id)
+        let entry = WeakPage(value: page)
+        pages[page.id] = entry
+        pageIDsByView[entry.webViewID] = page.id
+        sweepReleasedPagesIfNeeded()
         extensions?.opened(page)
+        return page
+    }
+
+    @discardableResult
+    func removePage(_ pageID: UUID) -> WebKitEnginePage? {
+        guard let entry = pages.removeValue(forKey: pageID) else { return nil }
+        // The same address may already belong to a newer web view.
+        if pageIDsByView[entry.webViewID] == pageID { pageIDsByView[entry.webViewID] = nil }
+        return entry.value
+    }
+
+    /// Close normally removes both entries. Sweep weak pages lost without a close
+    /// only after enough registrations to pay for visiting the live pages.
+    private func sweepReleasedPagesIfNeeded() {
+        registrationsUntilSweep -= 1
+        guard registrationsUntilSweep == 0 else { return }
+        let released = pages.compactMap { $0.value.value == nil ? $0.key : nil }
+        for pageID in released { removePage(pageID) }
+        registrationsUntilSweep = max(Self.minimumSweepInterval, pages.count)
+    }
+
+    func page(_ pageID: UUID) -> WebKitEnginePage? {
+        guard let entry = pages[pageID] else { return nil }
+        guard let page = entry.value else {
+            removePage(pageID)
+            return nil
+        }
         return page
     }
 
@@ -234,7 +275,13 @@ final class WebKitEngineBinding: EngineBinding {
     }
 
     func page(showing webView: WKWebView) -> WebKitEnginePage? {
-        pages.values.lazy.compactMap(\.value).first { $0.webView === webView }
+        let viewID = ObjectIdentifier(webView)
+        guard let pageID = pageIDsByView[viewID] else { return nil }
+        guard let page = page(pageID), page.webView === webView, page.binding === self else {
+            pageIDsByView[viewID] = nil
+            return nil
+        }
+        return page
     }
 
     func store(for profileID: UUID, isPrivate: Bool = false) -> WKWebsiteDataStore {
