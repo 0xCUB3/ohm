@@ -38,13 +38,11 @@ struct OrbitIPhoneBar: View {
     private var showsForward: Bool { model.selectedPage?.live.canGoForward == true }
     private var leadingGroupWidth: CGFloat { showsForward ? barHeight * 2 - 8 : barHeight }
     private var barGlass: Glass { OrbitMobileTokens.barGlass(for: colorScheme) }
-    private var fullWidth: CGFloat {
-        isOnTop
-            ? OrbitMobileTokens.landscapeFieldWidth
-            : max(120, width - leadingGroupWidth - barHeight - 2 * Self.spacing)
+    private var bottomPillWidth: CGFloat {
+        max(120, width - leadingGroupWidth - barHeight - 2 * Self.spacing)
     }
     private var pillCenterOffset: CGFloat {
-        isOnTop ? 0 : (leadingGroupWidth - barHeight) / 2
+        (leadingGroupWidth - barHeight) / 2
     }
 
     private var showsChatReturnChip: Bool {
@@ -103,10 +101,11 @@ struct OrbitIPhoneBar: View {
                 Spacer(minLength: 0)
                 sideButton(edge: -1) { tabsButton.glassEffect(barGlass, in: .circle) }
             }
-            addressPill
+            addressPill(fullWidth: bottomPillWidth)
                 .modifier(
                     OrbitIPhoneAddressPillTuck(
-                        scroll: scroll, bars: bars, isOnTop: isOnTop, fullWidth: fullWidth, labelWidth: shownLabelWidth)
+                        scroll: scroll, bars: bars, isOnTop: isOnTop, fullWidth: bottomPillWidth,
+                        labelWidth: shownLabelWidth)
                 )
                 .offset(x: pillCenterOffset * (1 - currentTuck))
                 .modifier(OrbitMobileFieldHandover(progress: bars == .field ? 1 : 0))
@@ -119,24 +118,31 @@ struct OrbitIPhoneBar: View {
     }
 
     private var topBar: some View {
-        ZStack {
-            HStack {
-                historyControls
-                Spacer()
-                HStack(spacing: 0) {
-                    if effectiveCanAsk {
-                        Button("Ask Ohm", systemImage: "sparkles", action: model.startAsking)
-                            .frame(width: barHeight, height: barHeight).contentShape(.rect)
-                    }
-                    Button("New Tab", systemImage: "plus", action: model.openNewTabAndSearch)
-                        .frame(width: barHeight, height: barHeight).contentShape(.rect).disabled(isSpaceLocked)
-                    tabsButton
-                }
-                .labelStyle(.iconOnly).font(.title3).buttonStyle(.plain)
-                .glassEffect(barGlass, in: .capsule)
+        HStack(spacing: Self.spacing) {
+            historyControls
+            GeometryReader { space in
+                // The stack has already reserved both button groups and the gaps.
+                // Center on the bar until the wider capsule pushes the pill over.
+                let fullWidth = min(OrbitMobileTokens.landscapeFieldWidth, space.size.width)
+                let trailingWidth = barHeight * (effectiveCanAsk ? 3 : 2)
+                let shift = min((trailingWidth - leadingGroupWidth) / 2, (space.size.width - fullWidth) / 2)
+                addressPill(fullWidth: fullWidth)
+                    .frame(width: fullWidth)
+                    .position(x: space.size.width / 2 + shift, y: barHeight / 2)
             }
-            addressPill.frame(width: fullWidth)
+            HStack(spacing: 0) {
+                if effectiveCanAsk {
+                    Button("Ask Ohm", systemImage: "sparkles", action: model.startAsking)
+                        .frame(width: barHeight, height: barHeight).contentShape(.rect)
+                }
+                Button("New Tab", systemImage: "plus", action: model.openNewTabAndSearch)
+                    .frame(width: barHeight, height: barHeight).contentShape(.rect).disabled(isSpaceLocked)
+                tabsButton
+            }
+            .labelStyle(.iconOnly).font(.title3).buttonStyle(.plain)
+            .glassEffect(barGlass, in: .capsule)
         }
+        .frame(height: barHeight)
     }
 
     private var historyControls: some View {
@@ -154,7 +160,7 @@ struct OrbitIPhoneBar: View {
 
     private func sideButton(edge: CGFloat, @ViewBuilder button: () -> some View) -> some View {
         OrbitIPhoneSideButton(
-            edge: edge, scroll: scroll, bars: bars, fullWidth: fullWidth, labelWidth: shownLabelWidth,
+            edge: edge, scroll: scroll, bars: bars, fullWidth: bottomPillWidth, labelWidth: shownLabelWidth,
             content: button()
         )
     }
@@ -165,17 +171,19 @@ struct OrbitIPhoneBar: View {
 
     // MARK: - Actions - Address
 
-    private var addressPill: some View {
+    private func addressPill(fullWidth: CGFloat) -> some View {
         ZStack {
             let slots = drag.slots(shown: browser.shownTab, neighbor: neighbor, canAdd: canAddTab)
             ForEach(slots) { slot in
-                if slot.side == 0 || abs(slot.side + drag.barTravel) < 0.9 { pill(slot).transition(.identity) }
+                if slot.side == 0 || abs(slot.side + drag.barTravel) < 0.9 {
+                    pill(slot, fullWidth: fullWidth).transition(.identity)
+                }
             }
         }
         .accessibilityElement(children: .contain)
     }
 
-    private func pill(_ slot: OrbitMobilePageDrag.Slot) -> some View {
+    private func pill(_ slot: OrbitMobilePageDrag.Slot, fullWidth: CGFloat) -> some View {
         let isShown = slot.side == 0
         let position = max(-1, min(1, slot.side + drag.barTravel))
         let away = abs(position)
@@ -190,7 +198,7 @@ struct OrbitIPhoneBar: View {
             fullWidth: fullWidth,
             labelWidth: shownLabelWidth,
             barHeight: barHeight,
-            label: label(slot, baseWidth: baseWidth, away: away),
+            label: label(slot, fullWidth: fullWidth, baseWidth: baseWidth, away: away),
             dragGesture: dragGesture
         ) {
             if isShown {
@@ -208,7 +216,9 @@ struct OrbitIPhoneBar: View {
         }
     }
 
-    private func label(_ slot: OrbitMobilePageDrag.Slot, baseWidth: CGFloat, away: CGFloat) -> some View {
+    private func label(_ slot: OrbitMobilePageDrag.Slot, fullWidth: CGFloat, baseWidth: CGFloat, away: CGFloat)
+        -> some View
+    {
         Button(action: {
             if currentTuck >= 0.5 {
                 withAnimation(OhmMotion.resolved(OhmMotion.tabs, reduceMotion: reduceMotion)) {

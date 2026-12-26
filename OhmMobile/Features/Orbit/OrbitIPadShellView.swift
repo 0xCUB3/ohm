@@ -1,6 +1,11 @@
 import SwiftUI
 
 struct OrbitIPadShellView: View {
+    // MARK: - Static Variables
+
+    private static let minimumInlineWidth: CGFloat = 240
+    private static let leadingToolbarWidth: CGFloat = 168
+
     // MARK: - Variables
 
     let model: MobileBrowserRootModel
@@ -14,6 +19,7 @@ struct OrbitIPadShellView: View {
     @AppStorage(BrowserTabLayout.storageKey) private var tabLayout = BrowserTabLayout.standard
     @State private var detailWidth: CGFloat = 0
     @State private var windowControlsLeadingInset: CGFloat = 0
+    @State private var agentWidth: CGFloat = 0
     @State private var hasTabsReady = false
     @State private var windowTopInset: CGFloat = 0
     @State private var pinnedExtensionIDs: [String] = []
@@ -171,7 +177,7 @@ struct OrbitIPadShellView: View {
         .toolbar {
             if !overview.phase.isOpenOrOpening {
                 if model.showsSidebar {
-                    trailingToolbarItems
+                    trailingToolbarItems(toolbarLayout(isInline: false))
                 } else {
                     browserToolbar(entries, pins: pins, isInline: tabLayout.inline && hasSeveralTabs)
                 }
@@ -243,32 +249,44 @@ struct OrbitIPadShellView: View {
         let items = OrbitIPadToolbarArrangement.shared.toolbarItems(pinnedExtensionIDs: pinnedExtensionIDs)
         let hidesAsk = !canUseAsk
         let availableItems = hidesAsk ? items.filter { $0 != OrbitIPadToolbarArrangement.BuiltIn.ask.rawValue } : items
+        let buttonWidth = OrbitIPadToolbarArrangement.buttonWidth
+        let extraTrailingWidth = buttonWidth + agentWidth
         if model.showsSidebar {
             return OrbitIPadToolbarArrangement.layout(
                 items: availableItems,
                 totalWidth: detailWidth,
                 leadingWidth: 0,
-                extraTrailingWidth: 46,
+                extraTrailingWidth: extraTrailingWidth,
                 preferredPrincipalWidth: 0,
                 minPrincipalWidth: 0)
         }
         return OrbitIPadToolbarArrangement.layout(
             items: availableItems,
-            totalWidth: detailWidth, leadingWidth: max(168, windowControlsLeadingInset), extraTrailingWidth: 46,
+            totalWidth: detailWidth,
+            leadingWidth: max(Self.leadingToolbarWidth, windowControlsLeadingInset),
+            extraTrailingWidth: extraTrailingWidth,
+            leadingWidthWithoutHistory: max(Self.leadingToolbarWidth - 2 * buttonWidth, windowControlsLeadingInset),
             preferredPrincipalWidth: isInline
                 ? min(440, max(320, detailWidth * 0.45)) : OrbitMobileTokens.ipadFieldWidth,
-            minPrincipalWidth: isInline ? 240 : 200)
+            minPrincipalWidth: isInline ? Self.minimumInlineWidth : 200)
     }
 
     @ToolbarContentBuilder
-    private var trailingToolbarItems: some ToolbarContent {
-        let layout = toolbarLayout(isInline: false)
+    private func trailingToolbarItems(_ layout: OrbitIPadToolbarArrangement.Layout) -> some ToolbarContent {
         ToolbarItemGroup(placement: .topBarTrailing) {
-            if canUseAsk { OrbitMobileAgentBeadsPill(model: model) }
+            if canUseAsk {
+                OrbitMobileAgentBeadsPill(model: model)
+                    .onGeometryChange(for: CGFloat.self, of: \.size.width) { agentWidth = $0 }
+                    .onDisappear { agentWidth = 0 }
+            }
             ForEach(layout.shown, id: \.self) { toolbarItem($0) }
-            if !layout.overflow.isEmpty {
+            if layout.historyInOverflow || !layout.overflow.isEmpty {
                 Menu {
                     Group {
+                        if layout.historyInOverflow {
+                            historyButtons
+                            Divider()
+                        }
                         ForEach(layout.overflow, id: \.self) { toolbarItem($0, isInMenu: true) }
                         Divider()
                         OrbitIPadCustomizeToolbarButton(model: model)
@@ -289,19 +307,21 @@ struct OrbitIPadShellView: View {
         _ entries: [OrbitIPadTabEntry], pins: [TabStateModel], isInline: Bool
     ) -> some ToolbarContent {
         let layout = toolbarLayout(isInline: isInline)
-        ToolbarItemGroup(placement: .topBarLeading) { historyButtons }
+        if !layout.historyInOverflow {
+            ToolbarItemGroup(placement: .topBarLeading) { historyButtons }
+        }
         ToolbarItem(placement: .principal) {
-            if isInline {
+            if isInline, layout.principalWidth >= Self.minimumInlineWidth {
                 OrbitIPadCompactTabs(
                     model: model, entries: entries, pins: pins, barWidth: layout.principalWidth,
                     isComposing: isComposing)
             } else {
                 OrbitIPadLocationField(
                     model: model, isComposing: isComposing,
-                    width: min(OrbitMobileTokens.ipadFieldWidth, max(180, layout.principalWidth)))
+                    width: min(OrbitMobileTokens.ipadFieldWidth, layout.principalWidth))
             }
         }
-        trailingToolbarItems
+        trailingToolbarItems(layout)
     }
 
     private func toolbarItem(_ id: String, isInMenu: Bool = false) -> some View {
@@ -738,13 +758,13 @@ private struct OrbitIPadCompactTabs: View {
         let others = CGFloat(entries.count { !$0.contains(shownID) })
         let room = max(0, barWidth - CGFloat(pins.count) * 52)
         let width = others == 0 ? 0 : min(180, max(44, (room - min(280, max(160, room * 0.55))) / others - 8))
-        let fieldWidth = max(min(180, room), room - others * (width + 8))
+        let fieldWidth = max(180, room - others * (width + 8))
         ScrollViewReader { scroll in
             ScrollView(.horizontal, showsIndicators: false) {
                 HStack(spacing: 8) {
                     ForEach(pins) { pin in
                         if pin.id == shownID {
-                            field.frame(width: 280).id(pin.id)
+                            field.frame(width: min(280, barWidth)).id(pin.id)
                         } else {
                             OrbitIPadTab(tab: pin, model: model, showsTitle: false, standsAlone: true)
                         }
@@ -778,7 +798,7 @@ private struct OrbitIPadCompactTabs: View {
                     scroll, to: id ?? Self.startFieldID, from: old, in: entries, reduceMotion: reduceMotion)
             }
         }
-        .frame(width: max(180, barWidth), height: OrbitMobileTokens.ipadFieldHeight)
+        .frame(width: barWidth, height: OrbitMobileTokens.ipadFieldHeight)
         .animation(
             OhmMotion.resolved(OhmMotion.tabs, reduceMotion: reduceMotion),
             value: OrbitIPadStripState(entries: entries, pins: pins, shownID: shownID))

@@ -51,6 +51,8 @@ final class OrbitIPadToolbarArrangement {
     struct Layout: Equatable {
         let shown: [String]
         let overflow: [String]
+        let historyInOverflow: Bool
+        let leadingWidth: CGFloat
         let trailingWidth: CGFloat
         let principalWidth: CGFloat
     }
@@ -58,6 +60,7 @@ final class OrbitIPadToolbarArrangement {
     // MARK: - Static Variables
 
     static let shared = OrbitIPadToolbarArrangement()
+    static let buttonWidth: CGFloat = 46
 
     static let extensionPrefix = "extension."
     static let defaultOrder: [String] = [
@@ -200,49 +203,56 @@ final class OrbitIPadToolbarArrangement {
         totalWidth: CGFloat,
         leadingWidth: CGFloat,
         extraTrailingWidth: CGFloat = 0,
-        itemWidth: CGFloat = 46,
-        overflowWidth: CGFloat = 46,
+        leadingWidthWithoutHistory: CGFloat? = nil,
+        itemWidth: CGFloat = buttonWidth,
+        overflowWidth: CGFloat = buttonWidth,
         groupPadding: CGFloat = 12,
         preferredPrincipalWidth: CGFloat = OrbitMobileTokens.ipadFieldWidth,
         minPrincipalWidth: CGFloat = 240
     ) -> Layout {
-        guard totalWidth > 0 else {
-            return Layout(
-                shown: items,
-                overflow: [],
-                trailingWidth: extraTrailingWidth + CGFloat(items.count) * itemWidth + groupPadding,
-                principalWidth: preferredPrincipalWidth)
-        }
-
-        let targetPrincipal = min(preferredPrincipalWidth, max(minPrincipalWidth, totalWidth - 2 * leadingWidth))
-        let maxTrailing = max(overflowWidth + groupPadding, (totalWidth - targetPrincipal) / 2)
-
         func width(count: Int, hasOverflow: Bool) -> CGFloat {
             let controls = CGFloat(count) * itemWidth + (hasOverflow ? overflowWidth : 0)
             let glass = controls > 0 ? controls + groupPadding : 0
             return extraTrailingWidth + glass
         }
 
-        let fullWidth = width(count: items.count, hasOverflow: false)
-        if fullWidth <= maxTrailing {
-            let reserved = max(leadingWidth, fullWidth)
+        guard totalWidth > 0 else {
             return Layout(
                 shown: items,
                 overflow: [],
-                trailingWidth: fullWidth,
-                principalWidth: max(minPrincipalWidth, totalWidth - 2 * reserved))
+                historyInOverflow: false,
+                leadingWidth: leadingWidth,
+                trailingWidth: width(count: items.count, hasOverflow: false),
+                principalWidth: preferredPrincipalWidth)
         }
 
+        // Move history into More only after the other items have yielded and
+        // there still isn't room for the page menu, address and reload button.
+        let compactLeading = leadingWidthWithoutHistory ?? leadingWidth
+        let minimumTrailing = width(count: 0, hasOverflow: !items.isEmpty)
+        let historyInOverflow = compactLeading < leadingWidth && totalWidth < leadingWidth + 120 + minimumTrailing
+        let leading = min(totalWidth, historyInOverflow ? compactLeading : leadingWidth)
+        let remaining = totalWidth - leading
+        let targetPrincipal = min(preferredPrincipalWidth, max(minPrincipalWidth, totalWidth - 2 * leading))
+        let maxTrailing = min(remaining - minPrincipalWidth, (totalWidth - targetPrincipal) / 2)
+
         var count = items.count
-        while count > 0 && width(count: count, hasOverflow: true) > maxTrailing {
+        var trailing = width(count: count, hasOverflow: historyInOverflow)
+        while count > 0 && trailing > maxTrailing {
             count -= 1
+            trailing = width(count: count, hasOverflow: true)
         }
-        let trailing = width(count: count, hasOverflow: true)
-        let reserved = max(leadingWidth, trailing)
+
+        // Keep the field centered when possible. Once only the menu remains,
+        // even the preferred minimum must fit between the two groups.
+        trailing = min(trailing, remaining)
+        let centered = totalWidth - 2 * max(leading, trailing)
         return Layout(
             shown: Array(items.prefix(count)),
             overflow: Array(items.dropFirst(count)),
+            historyInOverflow: historyInOverflow,
+            leadingWidth: leading,
             trailingWidth: trailing,
-            principalWidth: max(minPrincipalWidth, totalWidth - 2 * reserved))
+            principalWidth: min(remaining - trailing, max(minPrincipalWidth, centered)))
     }
 }
