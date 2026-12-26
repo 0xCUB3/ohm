@@ -6,6 +6,11 @@ import Testing
 
 @testable import OhmAgentRuntime
 
+extension Process {
+    /// Unlike `waitUntilExit()`, never waits on a run loop, which may have missed the exit once a test has awaited.
+    fileprivate func waitForExit() { while isRunning { usleep(2_000) } }
+}
+
 @Suite("OhmReactiveWatchers")
 struct OhmReactiveWatchersTests {
     // MARK: - Helpers
@@ -83,8 +88,8 @@ struct OhmReactiveWatchersTests {
                     "echo 'hi Bearer sk-live1234567890abcdef' > '\(logURL.path)'; sleep 0.05; exit 0")
                 let procSeven = try runShell("exit 7")
                 defer {
-                    procZero.waitUntilExit()
-                    procSeven.waitUntilExit()
+                    procZero.waitForExit()
+                    procSeven.waitForExit()
                 }
 
                 let jobZero = OhmWatchedJob(
@@ -142,7 +147,7 @@ struct OhmReactiveWatchersTests {
             let proc = try runShell("sleep 5")
             defer {
                 if proc.isRunning { proc.terminate() }
-                proc.waitUntilExit()
+                proc.waitForExit()
             }
             let threadID = UUID()
             let cancelled = OhmWatchedJob(
@@ -180,7 +185,7 @@ struct OhmReactiveWatchersTests {
             defer {
                 for process in processes {
                     if process.isRunning { process.terminate() }
-                    process.waitUntilExit()
+                    process.waitForExit()
                 }
             }
             func job(_ process: Process, _ label: String, timeout: TimeInterval? = nil) -> OhmWatchedJob {
@@ -204,7 +209,7 @@ struct OhmReactiveWatchersTests {
 
             // While Ohm is closed one job ends, and another's PID goes to a process that started at another time.
             ended.terminate()
-            ended.waitUntilExit()
+            ended.waitForExit()
             var saved = try #require(
                 JSONSerialization.jsonObject(with: Data(contentsOf: storeURL)) as? [[String: Any]])
             for index in saved.indices {
@@ -284,7 +289,7 @@ struct OhmReactiveWatchersTests {
             // Replace workspace root with a symlink to decoy directory.
             try await withProcessWatcher { watcher, captured in
                 let proc = try runShell("sleep 0.15; exit 0")
-                defer { proc.waitUntilExit() }
+                defer { proc.waitForExit() }
                 watcher.watch(
                     OhmWatchedJob(
                         threadID: UUID(), pid: proc.processIdentifier, label: "symlink-swap",
@@ -305,7 +310,7 @@ struct OhmReactiveWatchersTests {
             let replacedLog = ws.appendingPathComponent("job.log")
             try await withProcessWatcher { watcher, captured in
                 let proc = try runShell("sleep 0.15; exit 0")
-                defer { proc.waitUntilExit() }
+                defer { proc.waitForExit() }
                 watcher.watch(
                     OhmWatchedJob(
                         threadID: UUID(), pid: proc.processIdentifier, label: "dir-swap",
@@ -677,7 +682,7 @@ struct OhmReactiveWatchersTests {
                     threadID: UUID(), processWatcher: { processWatcher }, pullRequestWatcher: nil)
 
                 let proc = try runShell("echo 'workspace ok' > '\(logURL.path)'; sleep 0.05; exit 0")
-                defer { proc.waitUntilExit() }
+                defer { proc.waitForExit() }
                 let res = await dispatcher.dispatch(
                     AgentToolCall(
                         name: "watch_job",
@@ -802,7 +807,7 @@ struct OhmReactiveWatchersTests {
             let proc = try runShell("sleep 5")
             defer {
                 if proc.isRunning { proc.terminate() }
-                proc.waitUntilExit()
+                proc.waitForExit()
             }
             let watchRes = await dispatcher.dispatch(
                 AgentToolCall(
@@ -893,7 +898,7 @@ struct OhmReactiveWatchersTests {
             let proc = try runShell("sleep 5")
             defer {
                 if proc.isRunning { proc.terminate() }
-                proc.waitUntilExit()
+                proc.waitForExit()
             }
             let watchJob = await dispatcher.dispatch(
                 AgentToolCall(
