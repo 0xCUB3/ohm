@@ -31,7 +31,17 @@ enum BrowserCosmeticFilterContentBridge {
         return !!cosmetics && selectors.map((selector) => cosmetics.reveal(selector)).every(Boolean);
         """
 
-    static let source: String = ContentBridge.cosmeticFilter.script().source
+    /// Only the base runs at document start, including in subframes. A core
+    /// without the section boundary already installs the complete bridge.
+    private static let sections: (base: String, picker: String) = {
+        let script = ContentBridge.cosmeticFilter.script().source
+        guard let boundary = script.range(of: "\n/*__OHM_ELEMENT_PICKER__*/\n", options: .literal) else {
+            return (script, "")
+        }
+        return (String(script[..<boundary.lowerBound]), String(script[boundary.upperBound...]))
+    }()
+    static let source = sections.base
+    static let pickerSource = sections.picker
 
     // MARK: - Actions - Options
 

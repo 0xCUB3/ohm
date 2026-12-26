@@ -430,13 +430,19 @@ final class BrowserCosmeticFilterSession {
 
     // MARK: - Actions - Picker
 
+    /// Install and use the picker in one evaluation in the same top document.
+    /// Any of pick, describe or reveal can be the first request after navigation.
+    private func evaluatePicker(_ body: String, _ arguments: [String: Any]) async throws -> Any? {
+        guard let mainFrame else { return nil }
+        return try await evaluate(BrowserCosmeticFilterContentBridge.pickerSource + "\n" + body, arguments, mainFrame)
+    }
+
     /// Starts the element picker in the page's top document, from what the
     /// person last right-clicked when `fromContextMenu`. Answers whether it
     /// started, which it cannot before the document's bridge first posts.
     func pickElement(fromContextMenu: Bool) async -> Bool {
-        guard let mainFrame else { return false }
         let options = BrowserCosmeticFilterContentBridge.pickerOptions(fromContextMenu: fromContextMenu)
-        let started = try? await evaluate(BrowserCosmeticFilterContentBridge.pickBody, ["options": options], mainFrame)
+        let started = try? await evaluatePicker(BrowserCosmeticFilterContentBridge.pickBody, ["options": options])
         return started as? Bool ?? false
     }
 
@@ -445,9 +451,9 @@ final class BrowserCosmeticFilterSession {
     /// What each of `selectors` hides in the page's top document, by selector;
     /// one the document does not hold is absent.
     func describe(_ selectors: [String]) async -> [String: BrowserHiddenElement] {
-        guard let mainFrame, !selectors.isEmpty,
-            let answer = try? await evaluate(
-                BrowserCosmeticFilterContentBridge.describeBody, ["selectors": selectors], mainFrame) as? String,
+        guard !selectors.isEmpty,
+            let answer = try? await evaluatePicker(
+                BrowserCosmeticFilterContentBridge.describeBody, ["selectors": selectors]) as? String,
             let found = try? JSONDecoder().decode([BrowserHiddenElement?].self, from: Data(answer.utf8)),
             found.count == selectors.count
         else { return [:] }
@@ -459,9 +465,7 @@ final class BrowserCosmeticFilterSession {
     /// whether all of it shows, which a style the document loaded with can
     /// prevent until the page loads again.
     func reveal(_ selectors: [String]) async -> Bool {
-        guard let mainFrame else { return false }
-        let shown = try? await evaluate(
-            BrowserCosmeticFilterContentBridge.revealBody, ["selectors": selectors], mainFrame)
+        let shown = try? await evaluatePicker(BrowserCosmeticFilterContentBridge.revealBody, ["selectors": selectors])
         return shown as? Bool ?? false
     }
 

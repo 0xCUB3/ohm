@@ -375,6 +375,80 @@ final class BrowserContentBlockingTests: XCTestCase {
         }
     }
 
+    func testCosmeticPickerInstallsOnDemandAndKeepsTheRightClickedTarget() async throws {
+        typealias Bridge = BrowserCosmeticFilterContentBridge
+        let canonical = ContentBridge.cosmeticFilter.script().source
+        XCTAssertGreaterThan(canonical.utf8.count - Bridge.source.utf8.count, 20_000)
+
+        let configuration = WKWebViewConfiguration()
+        configuration.websiteDataStore = .nonPersistent()
+        let controller = configuration.userContentController
+        let web = WKWebView(frame: .zero, configuration: configuration)
+        let session = BrowserCosmeticFilterSession(
+            webView: web, core: OhmKernel(), spaceID: UUID(), picker: BrowserElementPicker())
+        _ = Bridge.install(in: controller, receive: session.receive)
+        // Run the full script as the desktop shell does, in a separate world.
+        controller.add(
+            BrowserScriptMessageProxy { _ in }, contentWorld: .defaultClient, name: Bridge.messageHandlerName)
+        controller.addUserScript(
+            WKUserScript(
+                source: canonical, injectionTime: .atDocumentStart, forMainFrameOnly: false, in: .defaultClient))
+
+        func loadPage(_ path: String) async throws {
+            let url = try XCTUnwrap(URL(string: "https://picker.ohm.test/\(path)"))
+            web.loadSimulatedRequest(
+                URLRequest(url: url),
+                responseHTML: "<!doctype html><button id='promo'>Offer</button><aside hidden id='ad'>Ad</aside>")
+            for _ in 0..<100 {
+                if !web.isLoading, web.url == url { return }
+                try await Task.sleep(for: .milliseconds(30))
+            }
+            throw ContentBlockingTestError.navigationTimedOut
+        }
+
+        try await loadPage("pick")
+        let desktop = try await web.callAsyncJavaScript(
+            """
+            const started = __ohmCosmetics.pick({});
+            __ohmCosmetics.command("done");
+            return started;
+            """, arguments: [:], in: nil, contentWorld: .defaultClient)
+        XCTAssertEqual(desktop as? Bool, true)
+
+        // Record which element the picker consults on its first frame, even
+        // though an offscreen web view may never get an animation frame.
+        let eager = try await web.callAsyncJavaScript(
+            """
+            const target = document.querySelector("#promo");
+            target.getBoundingClientRect = () => { window.pickedTarget = target.id; return new DOMRect(); };
+            window.requestAnimationFrame = run => { run(); return 1; };
+            target.dispatchEvent(new MouseEvent("contextmenu", { bubbles: true }));
+            return __ohmCosmetics.pick({});
+            """, arguments: [:], in: nil, contentWorld: Bridge.contentWorld)
+        XCTAssertEqual(eager as? Bool, false)
+        let started = await session.pickElement(fromContextMenu: true)
+        XCTAssertTrue(started)
+        let target = try await web.callAsyncJavaScript(
+            "return window.pickedTarget;", arguments: [:], in: nil, contentWorld: Bridge.contentWorld)
+        XCTAssertEqual(target as? String, "promo")
+        let duplicate = await session.pickElement(fromContextMenu: false)
+        XCTAssertFalse(duplicate)
+
+        // Either hidden-element action can be the first request in a new document.
+        try await loadPage("describe")
+        let descriptions = await session.describe(["#promo", "#missing"])
+        XCTAssertEqual(descriptions["#promo"]?.words, "Offer")
+        XCTAssertNil(descriptions["#missing"])
+
+        try await loadPage("reveal")
+        let revealed = await session.reveal(["#ad"])
+        XCTAssertFalse(revealed)
+        let visible = await session.reveal(["#promo"])
+        XCTAssertTrue(visible)
+        let restarted = await session.pickElement(fromContextMenu: false)
+        XCTAssertTrue(restarted)
+    }
+
     func testCosmeticSessionReadsBridgeMessagesAndSkipsEmptyBatches() async {
         let picker = BrowserElementPicker()
         var answered: [ObjectIdentifier] = []
