@@ -20,6 +20,7 @@ struct OrbitIPadShellView: View {
     @State private var detailWidth: CGFloat = 0
     @State private var windowControlsLeadingInset: CGFloat = 0
     @State private var agentWidth: CGFloat = 0
+    @State private var hasLiveAgents = false
     @State private var hasTabsReady = false
     @State private var windowTopInset: CGFloat = 0
     @State private var pinnedExtensionIDs: [String] = []
@@ -165,6 +166,7 @@ struct OrbitIPadShellView: View {
                 pinnedIDs: $pinnedExtensionIDs
             )
             .equatable()
+            OrbitIPadLiveAgentsObserver(isBlocked: !canUseAsk, hasLiveAgents: $hasLiveAgents)
             MobileBrowserShortcutAliases(model: model, isComposing: isComposing)
         }
         .onGeometryChange(for: CGFloat.self, of: \.size.width) { detailWidth = $0 }
@@ -250,7 +252,7 @@ struct OrbitIPadShellView: View {
         let hidesAsk = !canUseAsk
         let availableItems = hidesAsk ? items.filter { $0 != OrbitIPadToolbarArrangement.BuiltIn.ask.rawValue } : items
         let buttonWidth = OrbitIPadToolbarArrangement.buttonWidth
-        let extraTrailingWidth = buttonWidth + agentWidth
+        let extraTrailingWidth = buttonWidth + (canUseAsk && hasLiveAgents ? agentWidth : 0)
         if model.showsSidebar {
             return OrbitIPadToolbarArrangement.layout(
                 items: availableItems,
@@ -274,7 +276,8 @@ struct OrbitIPadShellView: View {
     @ToolbarContentBuilder
     private func trailingToolbarItems(_ layout: OrbitIPadToolbarArrangement.Layout) -> some ToolbarContent {
         ToolbarItemGroup(placement: .topBarTrailing) {
-            if canUseAsk {
+            // Only mount the agent beads slot while agents are live so Liquid Glass leaves no empty slot beside Share.
+            if canUseAsk && hasLiveAgents {
                 OrbitMobileAgentBeadsPill(model: model)
                     .onGeometryChange(for: CGFloat.self, of: \.size.width) { agentWidth = $0 }
                     .onDisappear { agentWidth = 0 }
@@ -368,6 +371,36 @@ private struct OrbitIPadToolbarExtensionsObserver: View, Equatable {
         Color.clear.frame(width: 0, height: 0).accessibilityHidden(true)
             .onChange(of: ids, initial: true) { _, next in
                 if pinnedIDs != next { pinnedIDs = next }
+            }
+    }
+}
+
+/// Isolates live-agent environment observation so streamed Ask updates never re-evaluate `OrbitIPadShellView`.
+private struct OrbitIPadLiveAgentsObserver: View {
+    // MARK: - Variables
+
+    let isBlocked: Bool
+    @Binding var hasLiveAgents: Bool
+    @Environment(OhmIntelligenceHost.self) private var ohm: OhmIntelligenceHost?
+
+    private var isActive: Bool {
+        guard !isBlocked, let ask = ohm?.intelligence?.ask else { return false }
+        let parents = Set(
+            ask.threads.filter { $0.isRunning || $0.lifecycleState == .needsInput }.compactMap(\.parentThreadID))
+        return ask.visibleThreads.contains { thread in
+            guard !thread.isDelegatedChild else { return false }
+            return thread.isRunning || thread.lifecycleState == .needsInput || parents.contains(thread.id)
+                || thread.remoteHasChildPendingApproval || thread.remoteIsWaitingForBackgroundWork
+                || !ask.awaitedBackgroundTasks(for: thread.id).isEmpty
+        }
+    }
+
+    // MARK: - Body
+
+    var body: some View {
+        Color.clear.frame(width: 0, height: 0).accessibilityHidden(true)
+            .onChange(of: isActive, initial: true) { _, next in
+                if hasLiveAgents != next { hasLiveAgents = next }
             }
     }
 }

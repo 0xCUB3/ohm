@@ -41,7 +41,7 @@ struct OrbitAdvancedSettingsPane: View {
     // MARK: - Body
 
     var body: some View {
-        OrbitSettingsForm {
+        OrbitSettingsForm(labelWidth: OrbitSettingsMetrics.labelWidth) {
             if availableEngines.count > 1 {
                 OrbitSettingsRow("Default engine") {
                     HStack {

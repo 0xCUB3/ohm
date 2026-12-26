@@ -119,7 +119,7 @@ struct OrbitPasswordsList: View {
                         Label {
                             Text(order.title)
                         } icon: {
-                            Image(systemName: Self.symbol(for: order))
+                            Image(systemName: order.symbol)
                         }
                         .tag(order.id)
                     }
@@ -134,13 +134,6 @@ struct OrbitPasswordsList: View {
             .labelStyle(.titleAndIcon)
         }
         .help("Sort")
-    }
-
-    private static func symbol(for order: OrbitPasswordOrder) -> String {
-        if order == .edited { return "pencil" }
-        if order == .created { return "calendar" }
-        if order == .website { return "globe" }
-        return "textformat"
     }
 }
 

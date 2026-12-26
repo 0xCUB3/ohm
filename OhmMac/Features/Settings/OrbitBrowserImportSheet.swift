@@ -74,10 +74,15 @@ struct OrbitBrowserImportSheet: View {
             if case .completed = phase {
                 EmptyView()
             } else {
-                Button("Import", action: startImport)
-                    .buttonStyle(.borderedProminent)
-                    .keyboardShortcut(isOver ? nil : .defaultAction)
-                    .disabled(!canImport)
+                if canImport {
+                    Button("Import", action: startImport)
+                        .buttonStyle(.borderedProminent)
+                        .keyboardShortcut(.defaultAction)
+                } else {
+                    Button("Import", action: startImport)
+                        .buttonStyle(.bordered)
+                        .disabled(true)
+                }
                 if phase == .loading || phase == .importing || isLoadingProfiles {
                     ProgressView().controlSize(.small)
                 }

@@ -152,6 +152,7 @@ private struct OrbitTabCellContent: View, Equatable {
             && lhs.symbol == rhs.symbol && lhs.emojiIcon == rhs.emojiIcon && lhs.nativeView == rhs.nativeView
             && lhs.isStartPage == rhs.isStartPage && lhs.address == rhs.address && lhs.centered == rhs.centered
             && lhs.isLoading == rhs.isLoading && lhs.hasAudio == rhs.hasAudio && lhs.isHovered == rhs.isHovered
+            && lhs.leadingPadding == rhs.leadingPadding && lhs.trailingPadding == rhs.trailingPadding
             && lhs.knownTitleWidth == rhs.knownTitleWidth
     }
 
@@ -172,6 +173,8 @@ private struct OrbitTabCellContent: View, Equatable {
     let isLoading: Bool
     let hasAudio: Bool
     let isHovered: Bool
+    let leadingPadding: CGFloat
+    let trailingPadding: CGFloat
     let knownTitleWidth: CGFloat?
 
     var body: some View {
@@ -192,9 +195,9 @@ private struct OrbitTabCellContent: View, Equatable {
         }
         // The icon and title keep together as the tab changes width, which each would follow on its own.
         .geometryGroup()
-        // The close button shows in the first 23 points of a tab in the strip.
-        .padding(.leading, centered ? 28 : OrbitSidebarMetrics.rowInset)
-        .padding(.trailing, hasAudio ? 42 : (centered ? 28 : OrbitSidebarMetrics.rowInset))
+        // When a centered tab drops its title to show only its favicon, center the icon without empty close gutters.
+        .padding(.leading, showsTitle ? leadingPadding : 0)
+        .padding(.trailing, showsTitle ? trailingPadding : (hasAudio ? trailingPadding : 0))
     }
 }
 
@@ -222,11 +225,12 @@ private struct OrbitTabCellView: View {
             tabID: assignment.tabID, spaceID: assignment.spaceID, profileID: assignment.profileID)
         let badge = state.engineBadge(forTab: tab.id)
         let hasAudio = audio != nil
+        let padding = Self.horizontalPadding(
+            centered: centered, hasAudio: hasAudio, isHovered: isHovered, rowWidth: rowWidth)
         let knownTitleWidth: CGFloat? = rowWidth.map {
             max(
                 0,
-                $0 - (centered ? 28 : OrbitSidebarMetrics.rowInset)
-                    - (hasAudio ? 42 : (centered ? 28 : OrbitSidebarMetrics.rowInset))
+                $0 - padding.leading - padding.trailing
                     - (centered ? 22 : OrbitSidebarMetrics.iconSize + OrbitSidebarMetrics.iconSpacing))
         }
         Button {
@@ -236,7 +240,9 @@ private struct OrbitTabCellView: View {
                 tabID: tab.id, tab: tab, favicons: favicons, title: title,
                 faviconIdentity: favicons.icon(of: tab.id)?.identity, symbol: tab.symbol, emojiIcon: tab.emojiIcon,
                 nativeView: tab.nativeView, isStartPage: tab.isStartPage, address: tab.address, centered: centered,
-                isLoading: isLoading, hasAudio: hasAudio, isHovered: isHovered, knownTitleWidth: knownTitleWidth
+                isLoading: isLoading, hasAudio: hasAudio, isHovered: isHovered,
+                leadingPadding: padding.leading, trailingPadding: padding.trailing,
+                knownTitleWidth: knownTitleWidth
             )
             .equatable()
             .frame(
@@ -277,6 +283,20 @@ private struct OrbitTabCellView: View {
         .orbitMiddleClick(isEnabled: tab.placement != .pinned) {
             OrbitTabActions.close(tab: tab, in: space, model: model)
         }
+    }
+
+    private static func horizontalPadding(
+        centered: Bool, hasAudio: Bool, isHovered: Bool, rowWidth: CGFloat?
+    ) -> (leading: CGFloat, trailing: CGFloat) {
+        guard centered else {
+            return (OrbitSidebarMetrics.rowInset, hasAudio ? 42 : OrbitSidebarMetrics.rowInset)
+        }
+        // Keep the full 28pt close-button gutter on roomy tabs while letting narrower tabs and split cells use their
+        // horizontal slack instead of fading short titles early.
+        let side = min(28, max(10, (rowWidth ?? 200) * 0.14))
+        let leading = isHovered ? max(side, 26) : side
+        let trailing = hasAudio ? 42 : side
+        return (leading, trailing)
     }
 }
 
@@ -700,10 +720,9 @@ struct OrbitInlineSplitTabRowView: View {
             ? OrbitSidebarMetrics.rowShape
             : RoundedRectangle(cornerRadius: OrbitTokens.controlHeight / 2, style: .continuous)
         let firstID = members.first?.id
-        let memberRowWidth: CGFloat? =
-            layoutMode == .sidebar
-            ? rowWidth.map { max(0, ($0 - CGFloat(max(0, members.count - 1))) / CGFloat(max(1, members.count))) }
-            : nil
+        let memberRowWidth: CGFloat? = rowWidth.map {
+            max(0, ($0 - CGFloat(max(0, members.count - 1))) / CGFloat(max(1, members.count)))
+        }
         let dropSize =
             measuredSize.width > 0 && measuredSize.height > 0
             ? measuredSize
@@ -803,8 +822,7 @@ private struct OrbitSplitMemberCell: View {
     var body: some View {
         OrbitTabCellView(
             tab: tab, space: space, model: model, centered: layoutMode == .topbar, isActive: isActive,
-            isHovered: isHovered, rowWidth: rowWidth, minWidth: layoutMode == .topbar ? 76 : nil,
-            maxWidth: .infinity, maxHeight: .infinity
+            isHovered: isHovered, rowWidth: rowWidth, maxWidth: .infinity, maxHeight: .infinity
         )
         .background {
             if isActive {
