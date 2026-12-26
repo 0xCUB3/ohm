@@ -55,7 +55,9 @@ final class TakeoverNSView: NSView, @preconcurrency NSTextInputClient {
 
     /// Whether the keyboard is the other Mac's, so none of Ohm's shortcuts may take a key first.
     var sendsKeysToRemote: Bool {
-        routesInput(controlling: state?.isControlling == true, captured: capturesInput, live: state?.hasPicture == true)
+        routesInput(
+            controlling: state?.isControlling == true, captured: capturesInput,
+            live: state?.hasPicture == true && state?.acceptsInput == true)
     }
 
     /// Local routing only. The other Mac keeps its grant until the person chooses Only Watch or ends the session.
@@ -252,7 +254,7 @@ final class TakeoverNSView: NSView, @preconcurrency NSTextInputClient {
     private func press(_ event: NSEvent, button: Int) {
         guard canvas.point(at: location(of: event)) != nil else { return }
         window?.makeFirstResponder(self)
-        if state?.isControlling == true, state?.hasPicture == true { capturesInput = true }
+        if state?.isControlling == true, state?.acceptsInput == true, state?.hasPicture == true { capturesInput = true }
         send(.pointerDown, event, button: button)
     }
 

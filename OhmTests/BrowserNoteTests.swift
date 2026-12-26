@@ -47,4 +47,37 @@ final class BrowserNoteTests: XCTestCase {
         let plain = BrowserNoteHTML("<a>\n# b", of: folder.appending(path: "a.txt"))
         XCTAssertEqual(plain.html, "<pre class=\"plain\">&lt;a&gt;\n# b</pre>")
     }
+
+    func testNoteFileWatcherTearsDownCleanlyAndWakesOnChanges() async throws {
+        let folder = FileManager.default.temporaryDirectory.appending(path: UUID().uuidString)
+        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: folder) }
+        let file = folder.appending(path: "Live.md")
+        try Data("# Initial\n".utf8).write(to: file)
+
+        // Rapid creation and deallocation without calling stop() must never abort in deinit.
+        for _ in 0..<8 {
+            var watcher: BrowserPage.NoteFileWatcher? = BrowserPage.NoteFileWatcher(fileURL: file) {}
+            _ = watcher
+            watcher = nil
+        }
+
+        let (changes, continuation) = AsyncStream.makeStream(of: Void.self, bufferingPolicy: .bufferingNewest(1))
+        let watcher = BrowserPage.NoteFileWatcher(fileURL: file) {
+            continuation.yield(())
+        }
+        defer {
+            continuation.finish()
+            watcher.stop()
+        }
+
+        // Initial check wakes once sources are active, then a subsequent write wakes again.
+        var iterator = changes.makeAsyncIterator()
+        let initialWake = await iterator.next()
+        XCTAssertNotNil(initialWake)
+
+        try Data("# Updated\n".utf8).write(to: file, options: .atomic)
+        let writeWake = await iterator.next()
+        XCTAssertNotNil(writeWake)
+    }
 }

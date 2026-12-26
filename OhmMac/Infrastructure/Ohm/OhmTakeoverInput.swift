@@ -146,18 +146,22 @@ final class OhmTakeoverInput {
         return true
     }
 
-    func submitCode(_ code: String, into page: BrowserPage) async -> Bool {
+    func submitCode(
+        _ code: String, into page: BrowserPage, authorized: @MainActor () async -> Bool = { true }
+    ) async -> Bool {
         let trimmed = code.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !trimmed.isEmpty, trimmed.count <= 32 else { return false }
+        guard !trimmed.isEmpty, trimmed.count <= 32, await authorized() else { return false }
         var entered = false
         if await isTextInputFocused(on: .browserPage(page)) {
+            guard await authorized() else { return false }
             entered = await page.enginePage.deliver(.type(trimmed), timeout: Self.inputTimeout)?.delivered == true
         }
         if !entered {
+            guard await authorized() else { return false }
             let evaluated = try? await page.credentialMainFrameEvaluator?(Self.submitCodeScript, ["codeValue": trimmed])
             entered = (evaluated as? Bool) == true
         }
-        guard entered else { return false }
+        guard entered, await authorized() else { return false }
         _ = await page.enginePage.deliver(.press(BrowserAgentKey.enter.pageKey), timeout: Self.inputTimeout)
         return true
     }
@@ -168,12 +172,8 @@ final class OhmTakeoverInput {
         return (try? await scripts.runProbe(Self.focusQueryScript)) as? Bool ?? false
     }
 
-    func releaseHeldInputs(on target: Target) {
-        released = true
-        if let localMonitor { NSEvent.removeMonitor(localMonitor) }
-        if let globalMonitor { NSEvent.removeMonitor(globalMonitor) }
-        localMonitor = nil
-        globalMonitor = nil
+    /// Releases any currently pressed mouse buttons and keys without ending future input on this session.
+    func releaseActiveInputs(on target: Target) {
         if case .display = target { return releaseDesktopInputs() }
         let buttons = heldMouseButtons
         let keys = heldKeyCodes
@@ -196,6 +196,15 @@ final class OhmTakeoverInput {
                 postAppMouse(button == 1 ? .rightMouseUp : .leftMouseUp, at: lastPointerPoint, window: window)
             }
         }
+    }
+
+    func releaseHeldInputs(on target: Target) {
+        released = true
+        if let localMonitor { NSEvent.removeMonitor(localMonitor) }
+        if let globalMonitor { NSEvent.removeMonitor(globalMonitor) }
+        localMonitor = nil
+        globalMonitor = nil
+        releaseActiveInputs(on: target)
     }
 
     nonisolated static func clampedPoint(u: Double?, v: Double?, size: CGSize) -> CGPoint? {

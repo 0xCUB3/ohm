@@ -226,7 +226,7 @@ final class TakeoverUIView: UIView, UIKeyInput, UIGestureRecognizerDelegate {
     }
 
     private func take(_ key: UIKey) -> Bool {
-        guard state?.isControlling == true, let keyCode = Self.keyCode(for: key) else { return false }
+        guard state?.acceptsInput == true, let keyCode = Self.keyCode(for: key) else { return false }
         let modifiers = Self.modifiers(key.modifierFlags)
         guard key.modifierFlags.isDisjoint(with: Self.shortcutModifiers) else {
             // It comes up at once, as from a Mac, so nothing stays down there when ⌘ is let go of first.
@@ -247,7 +247,7 @@ final class TakeoverUIView: UIView, UIKeyInput, UIGestureRecognizerDelegate {
             var pause = Duration.milliseconds(400)
             while (try? await Task.sleep(for: pause)) != nil {
                 guard !Task.isCancelled, self?.window != nil, let controller,
-                    controller.inputGeneration == generation, controller.isControlling, controller.sendInput(input)
+                    controller.inputGeneration == generation, controller.acceptsInput, controller.sendInput(input)
                 else { return }
                 pause = .milliseconds(50)
             }
@@ -286,7 +286,7 @@ final class TakeoverUIView: UIView, UIKeyInput, UIGestureRecognizerDelegate {
 
     /// Clicks at once. A second tap soon after is the second click of a double-click, as a mouse sends it.
     @objc private func tapped(_ gesture: UITapGestureRecognizer) {
-        guard state?.isControlling == true else {
+        guard state?.acceptsInput == true else {
             onTap?()
             return
         }
@@ -312,7 +312,7 @@ final class TakeoverUIView: UIView, UIKeyInput, UIGestureRecognizerDelegate {
     /// Drags on the other Mac, or moves a magnified picture while only watching.
     @objc private func dragged(_ gesture: UIPanGestureRecognizer) {
         let (place, moved) = (gesture.location(in: self), gesture.translation(in: self))
-        guard state?.isControlling == true else {
+        guard state?.acceptsInput == true else {
             if gesture.state == .changed { _ = move(by: moved) }
             return gesture.setTranslation(.zero, in: self)
         }

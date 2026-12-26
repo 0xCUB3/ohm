@@ -631,6 +631,9 @@ final class OhmScreenShareHost: NSObject, ScreenShareHosting {
         }
         stream.checkSize()
         guard stream.generation == request.geometryGeneration else {
+            if request.events.contains(where: { $0.kind == .keyUp || $0.kind == .pointerUp }) {
+                stream.input.releaseActiveInputs(on: stream.target)
+            }
             return .init(accepted: false, geometryGeneration: stream.generation, rejectedStaleGeometry: true)
         }
         stream.heartbeat = .now
@@ -663,8 +666,10 @@ final class OhmScreenShareHost: NSObject, ScreenShareHosting {
             }
             guard applied else {
                 if active === stream, !stream.eligible() { end(.permissionRevoked) }
-                if stream.desktop != nil { stream.input.releaseDesktopInputs() }
-                return .init(accepted: false, geometryGeneration: stream.generation)
+                stream.input.releaseActiveInputs(on: stream.target)
+                return .init(
+                    accepted: false, geometryGeneration: stream.generation,
+                    rejectedStaleGeometry: stream.generation != request.geometryGeneration)
             }
             stream.capture.nudge()
         }

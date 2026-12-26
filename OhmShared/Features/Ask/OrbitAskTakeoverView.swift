@@ -103,8 +103,10 @@ struct OrbitLiveCanvas: Equatable {
 struct OrbitLiveSurfaceState: Equatable {
     let picture: CGSize
     let remote: CGSize
-    /// Whether the pointer and the keyboard are the other Mac's.
+    /// Whether the Control grant is active on the session.
     let isControlling: Bool
+    /// Whether live input may be sent right now (grant active, live picture, not reconnecting).
+    let acceptsInput: Bool
     /// Whether anything is up to look at.
     let isShown: Bool
     let hasPicture: Bool
@@ -195,7 +197,7 @@ struct OrbitAskTakeoverView: View {
                 controller: controller,
                 state: OrbitLiveSurfaceState(
                     picture: controller.pictureSize, remote: controller.remoteSize,
-                    isControlling: controller.acceptsInput, isShown: isLive,
+                    isControlling: controller.isControlling, acceptsInput: controller.acceptsInput, isShown: isLive,
                     hasPicture: controller.hasPicture && controller.phase == .live,
                     showsRemoteCursor: controller.source?.kind == .display && !controller.isReconnecting,
                     isPillHovered: isPillHovered, mac: mac),

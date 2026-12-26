@@ -1427,8 +1427,9 @@ final class AskTakeoverController {
             return fail(AskLiveProblem(.disconnected, session: session), in: session)
         }
         if !response.accepted && !response.rejectedStaleGeometry && !events.isEmpty {
-            // A protected window can reject a single batch while the grant remains valid.
-            return interruptPicture()
+            // A protected window can reject a single batch while the picture and grant stay live.
+            if events.contains(where: { $0.kind != .pointerMove }) { releaseInputs(discardPending: true) }
+            if response.geometryGeneration <= generation { return }
         }
         if response.geometryGeneration > generation {
             generation = response.geometryGeneration
@@ -1439,7 +1440,10 @@ final class AskTakeoverController {
         guard response.rejectedStaleGeometry, phase == .live else { return }
         // What it showed changed size, and it took nothing from this update. It waits for the acknowledgment, and a
         // press must not go without its release.
-        await send(events: events.filter { $0.kind == .keyUp || $0.kind == .pointerUp }, needsKeyFrame: needsKeyFrame)
+        let releases = events.filter { $0.kind == .keyUp || $0.kind == .pointerUp }
+        if !releases.isEmpty || needsKeyFrame {
+            await send(events: releases, needsKeyFrame: needsKeyFrame)
+        }
     }
 }
 

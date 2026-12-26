@@ -23,89 +23,118 @@ extension BrowserPage {
     /// Watches a note file and its parent directory with kernel vnode events so
     /// both in-place writes and atomic rename replacements wake the page with
     /// zero idle polling.
-    private final class NoteFileWatcher: @unchecked Sendable {
-        private let fileURL: URL
-        private let directoryURL: URL
-        private let queue = DispatchQueue(label: "com.ohm.note-file-watcher", qos: .utility)
-        private var fileSource: DispatchSourceFileSystemObject?
-        private var directorySource: DispatchSourceFileSystemObject?
-        private var stopped = false
-        private let onChange: @Sendable () -> Void
+    final class NoteFileWatcher: @unchecked Sendable {
+        // MARK: - Types
+
+        /// Owns the dispatch sources separately so `NoteFileWatcher.deinit` can stop them on `queue`
+        /// without escaping or retaining the deallocating outer instance.
+        private final class State: @unchecked Sendable {
+            private let fileURL: URL
+            private let directoryURL: URL
+            private let queue = DispatchQueue(label: "com.ohm.note-file-watcher", qos: .utility)
+            private var fileSource: DispatchSourceFileSystemObject?
+            private var directorySource: DispatchSourceFileSystemObject?
+            private var stopped = false
+            private let onChange: @Sendable () -> Void
+
+            init(fileURL: URL, onChange: @escaping @Sendable () -> Void) {
+                self.fileURL = fileURL
+                self.directoryURL = fileURL.deletingLastPathComponent()
+                self.onChange = onChange
+            }
+
+            func start() {
+                queue.async { [weak self] in
+                    guard let self, !self.stopped else { return }
+                    self.installDirectorySourceIfNeeded()
+                    self.installFileSourceIfNeeded()
+                    // Re-check once after kernel watches are live so an edit during initial render is never missed.
+                    self.onChange()
+                }
+            }
+
+            func stop() {
+                queue.async { [self] in
+                    guard !stopped else { return }
+                    stopped = true
+                    fileSource?.cancel()
+                    fileSource = nil
+                    directorySource?.cancel()
+                    directorySource = nil
+                }
+            }
+
+            private func installDirectorySourceIfNeeded() {
+                guard !stopped, directorySource == nil else { return }
+                let fd = Darwin.open(directoryURL.path, O_EVTONLY)
+                guard fd >= 0 else { return }
+                let source = DispatchSource.makeFileSystemObjectSource(
+                    fileDescriptor: fd,
+                    eventMask: [.write, .rename, .delete, .revoke],
+                    queue: queue
+                )
+                source.setEventHandler { [weak self, weak source] in
+                    guard let self, !self.stopped else { return }
+                    if let flags = source?.data,
+                        flags.contains(.delete) || flags.contains(.rename) || flags.contains(.revoke)
+                    {
+                        self.directorySource?.cancel()
+                        self.directorySource = nil
+                        self.installDirectorySourceIfNeeded()
+                    }
+                    self.installFileSourceIfNeeded()
+                    self.onChange()
+                }
+                source.setCancelHandler { close(fd) }
+                directorySource = source
+                source.resume()
+            }
+
+            private func installFileSourceIfNeeded() {
+                guard !stopped, fileSource == nil else { return }
+                let fd = Darwin.open(fileURL.path, O_EVTONLY)
+                guard fd >= 0 else { return }
+                let source = DispatchSource.makeFileSystemObjectSource(
+                    fileDescriptor: fd,
+                    eventMask: [.write, .extend, .attrib, .rename, .delete, .link, .revoke],
+                    queue: queue
+                )
+                source.setEventHandler { [weak self, weak source] in
+                    guard let self, !self.stopped else { return }
+                    if let flags = source?.data,
+                        flags.contains(.delete) || flags.contains(.rename) || flags.contains(.revoke)
+                    {
+                        self.fileSource?.cancel()
+                        self.fileSource = nil
+                        self.installFileSourceIfNeeded()
+                    }
+                    self.onChange()
+                }
+                source.setCancelHandler { close(fd) }
+                fileSource = source
+                source.resume()
+            }
+        }
+
+        // MARK: - Variables
+
+        private let state: State
+
+        // MARK: - Initializers
 
         init(fileURL: URL, onChange: @escaping @Sendable () -> Void) {
-            self.fileURL = fileURL
-            self.directoryURL = fileURL.deletingLastPathComponent()
-            self.onChange = onChange
-            queue.async { [weak self] in
-                self?.installDirectorySourceIfNeeded()
-                self?.installFileSourceIfNeeded()
-            }
+            state = State(fileURL: fileURL, onChange: onChange)
+            state.start()
         }
 
         deinit {
-            stop()
+            state.stop()
         }
+
+        // MARK: - Actions
 
         func stop() {
-            queue.async { [self] in
-                guard !stopped else { return }
-                stopped = true
-                fileSource?.cancel()
-                fileSource = nil
-                directorySource?.cancel()
-                directorySource = nil
-            }
-        }
-
-        private func installDirectorySourceIfNeeded() {
-            guard !stopped, directorySource == nil else { return }
-            let fd = Darwin.open(directoryURL.path, O_EVTONLY)
-            guard fd >= 0 else { return }
-            let source = DispatchSource.makeFileSystemObjectSource(
-                fileDescriptor: fd,
-                eventMask: [.write, .rename, .delete, .revoke],
-                queue: queue
-            )
-            source.setEventHandler { [weak self, weak source] in
-                guard let self, !self.stopped else { return }
-                if let flags = source?.data,
-                    flags.contains(.delete) || flags.contains(.rename) || flags.contains(.revoke)
-                {
-                    self.directorySource?.cancel()
-                    self.directorySource = nil
-                    self.installDirectorySourceIfNeeded()
-                }
-                self.installFileSourceIfNeeded()
-                self.onChange()
-            }
-            source.setCancelHandler { close(fd) }
-            directorySource = source
-            source.resume()
-        }
-
-        private func installFileSourceIfNeeded() {
-            guard !stopped, fileSource == nil else { return }
-            let fd = Darwin.open(fileURL.path, O_EVTONLY)
-            guard fd >= 0 else { return }
-            let source = DispatchSource.makeFileSystemObjectSource(
-                fileDescriptor: fd,
-                eventMask: [.write, .extend, .attrib, .rename, .delete, .link, .revoke],
-                queue: queue
-            )
-            source.setEventHandler { [weak self, weak source] in
-                guard let self, !self.stopped else { return }
-                if let flags = source?.data,
-                    flags.contains(.delete) || flags.contains(.rename) || flags.contains(.revoke)
-                {
-                    self.fileSource?.cancel()
-                    self.fileSource = nil
-                    self.installFileSourceIfNeeded()
-                }
-                self.onChange()
-            }
-            source.setCancelHandler { close(fd) }
-            fileSource = source
-            source.resume()
+            state.stop()
         }
     }
 
@@ -126,18 +155,6 @@ extension BrowserPage {
             noteFollowing?.cancel()
             noteFollowing = Task { [weak self] in
                 guard let self, self.pageEngine.currentURL?.path == file.path else { return }
-                var shown = NoteStamp.read(path: file.path)
-                guard shown != nil, let initialText = await Self.text(ofNote: file) else {
-                    _ = try? await evaluate("return globalThis.__ohmNote?.leave();", [:])
-                    return
-                }
-                let initialNote = BrowserNoteHTML(initialText, of: file)
-                guard !Task.isCancelled,
-                    (try? await evaluate(
-                        "return globalThis.__ohmNote?.show(html, title);",
-                        ["html": initialNote.html, "title": initialNote.title])) as? Bool == true
-                else { return }
-
                 let (changes, continuation) = AsyncStream.makeStream(
                     of: Void.self, bufferingPolicy: .bufferingNewest(1))
                 let watcher = NoteFileWatcher(fileURL: file) {
@@ -150,6 +167,18 @@ extension BrowserPage {
                     continuation.finish()
                     watcher.stop()
                 }
+
+                var shown = NoteStamp.read(path: file.path)
+                guard shown != nil, let initialText = await Self.text(ofNote: file) else {
+                    _ = try? await evaluate("return globalThis.__ohmNote?.leave();", [:])
+                    return
+                }
+                let initialNote = BrowserNoteHTML(initialText, of: file)
+                guard !Task.isCancelled,
+                    (try? await evaluate(
+                        "return globalThis.__ohmNote?.show(html, title);",
+                        ["html": initialNote.html, "title": initialNote.title])) as? Bool == true
+                else { return }
 
                 for await _ in changes {
                     guard !Task.isCancelled, self.pageEngine.currentURL?.path == file.path else { break }

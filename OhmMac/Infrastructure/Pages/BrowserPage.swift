@@ -277,6 +277,8 @@ final class BrowserPage: NSObject, BrowserMediaSessionCommandEndpoint {
     var committedNavigationCount = 0 {
         didSet {
             guard committedNavigationCount > oldValue else { return }
+            noteFollowing?.cancel()
+            noteFollowing = nil
             if !hasPaintedContent { awaitFirstPaint() }
             placeAfterMove()
             cancelElementPicking()
@@ -695,6 +697,8 @@ final class BrowserPage: NSObject, BrowserMediaSessionCommandEndpoint {
         tearDownEngine()
     }
     private func tearDownEngine() {
+        noteFollowing?.cancel()
+        noteFollowing = nil
         autofill?.hide()
         faviconSession?.stop()
         readerModeSession?.invalidate()
@@ -1289,6 +1293,8 @@ final class BrowserPage: NSObject, BrowserMediaSessionCommandEndpoint {
     // MARK: - Actions - Navigation state
 
     func prepareForNavigation(to url: URL?) {
+        noteFollowing?.cancel()
+        noteFollowing = nil
         zoomSession.prepareForNavigation(to: url)
         linkDrag?.cancel()
         isRegionCapturePresented = false

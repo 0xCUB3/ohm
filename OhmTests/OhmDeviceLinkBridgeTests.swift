@@ -237,10 +237,11 @@ final class OhmDeviceLinkBridgeTests: XCTestCase {
         let view = TakeoverNSView(controller: controller)
         let size = CGSize(width: 640, height: 360)
         view.frame = CGRect(origin: .zero, size: CGSize(width: 640, height: 480))
-        func update(controlling: Bool) {
+        func update(controlling: Bool, acceptsInput: Bool? = nil) {
             view.update(
                 OrbitLiveSurfaceState(
-                    picture: size, remote: size, isControlling: controlling, isShown: true, hasPicture: true,
+                    picture: size, remote: size, isControlling: controlling,
+                    acceptsInput: acceptsInput ?? controlling, isShown: true, hasPicture: true,
                     showsRemoteCursor: true, isPillHovered: false, mac: "Mac"), showsActualSize: false)
         }
         func escape(_ type: NSEvent.EventType, repeating: Bool = false) throws -> NSEvent {
@@ -279,7 +280,11 @@ final class OhmDeviceLinkBridgeTests: XCTestCase {
         view.keyDown(with: try escape(.keyDown, repeating: true))
         view.keyUp(with: try escape(.keyUp))
         XCTAssertFalse(dismissed)
-        update(controlling: true)
+        // A transient picture interruption and recovery must never silently recapture keyboard input.
+        update(controlling: true, acceptsInput: false)
+        update(controlling: true, acceptsInput: true)
+        XCTAssertFalse(view.capturesInput)
+        XCTAssertFalse(view.sendsKeysToRemote)
         try click(y: 10)
         XCTAssertFalse(view.sendsKeysToRemote)
         try click(y: 240)

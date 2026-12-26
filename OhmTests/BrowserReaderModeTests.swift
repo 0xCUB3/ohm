@@ -178,6 +178,47 @@ final class BrowserReaderModeTests: XCTestCase {
             try await evaluate(
                 "return readerRoot.querySelectorAll('.article header').length", in: emptyHeaderWeb) as? Int
         XCTAssertEqual(emptyHeaderCount, 0)
+
+        // Inline author links inside prose must never be stripped out of a sentence.
+        let inlineAttributionWeb = try await loadHTML(
+            """
+            <html><body><article>
+            <h1>Inline Attribution Fixture</h1>
+            <p>By <a rel="author" href="https://reader.ohm.test/jane">Jane</a> on May 1, this opening paragraph explains the background of the investigation in full detail for Reader Mode extraction.</p>
+            <p>This middle paragraph continues the reporting with additional context so that Reader Mode comfortably recognizes the article document across both engines.</p>
+            <p>This closing paragraph provides sufficient body length so Reader Mode extracts the article cleanly without dropping inline author links.</p>
+            </article></body></html>
+            """)
+        let inlineAttributionDocument = BrowserContentReaderModeDocument(
+            webView: inlineAttributionWeb, translation: BrowserPageTranslation())
+        try await captureShadowRoot(in: inlineAttributionWeb)
+        try await inlineAttributionDocument.activateReaderMode()
+
+        let inlineBodyText =
+            try await evaluate(
+                "return readerRoot.querySelector('.article').textContent", in: inlineAttributionWeb) as? String ?? ""
+        XCTAssertTrue(inlineBodyText.contains("By Jane on May 1"), inlineBodyText)
+
+        // Quote attributions inside the article body must never be stripped as a page byline.
+        let quoteAttributionWeb = try await loadHTML(
+            """
+            <html><body><article>
+            <h1>Quote Attribution Fixture</h1>
+            <p>This opening paragraph sets up the discussion with enough prose to establish the body of the article well before the quoted passage appears.</p>
+            <blockquote><p>Design is how it works.</p><span class="author">Steve</span></blockquote>
+            <p>This second paragraph expands on the quote and confirms that Reader Mode keeps body-level author attributions intact inside blockquotes.</p>
+            <p>This third paragraph finishes the article fixture so the Reader Mode threshold is satisfied with room to spare.</p>
+            </article></body></html>
+            """)
+        let quoteAttributionDocument = BrowserContentReaderModeDocument(
+            webView: quoteAttributionWeb, translation: BrowserPageTranslation())
+        try await captureShadowRoot(in: quoteAttributionWeb)
+        try await quoteAttributionDocument.activateReaderMode()
+
+        let quoteBodyText =
+            try await evaluate(
+                "return readerRoot.querySelector('.article').textContent", in: quoteAttributionWeb) as? String ?? ""
+        XCTAssertTrue(quoteBodyText.contains("Steve"), quoteBodyText)
     }
 
     private func captureShadowRoot(in web: WKWebView) async throws {

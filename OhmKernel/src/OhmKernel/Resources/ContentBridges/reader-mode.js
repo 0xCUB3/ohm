@@ -194,14 +194,47 @@ const makeBridge = () => {
     return value || location.hostname;
   };
 
+  const isRemovableByline = (candidate, element) => {
+    if (element.closest("blockquote, figure, figcaption, aside, footer, table, pre, li")) {
+      return false;
+    }
+    const elementText = normalizedText(element);
+    const parent = element.parentElement;
+    if (parent && parent !== candidate) {
+      const hasSiblingText = Array.from(parent.childNodes).some(
+        (node) => node.nodeType === Node.TEXT_NODE && node.textContent.trim().length > 0
+      );
+      if (hasSiblingText) return false;
+      if (
+        ["P", "SPAN", "SMALL", "EM", "STRONG", "ADDRESS"].includes(parent.tagName) &&
+        normalizedText(parent) !== elementText
+      ) {
+        return false;
+      }
+    }
+    const header = element.closest("header");
+    if (header && candidate.contains(header)) {
+      const firstBody = Array.from(candidate.querySelectorAll("p"))
+        .find((paragraph) => !header.contains(paragraph) && normalizedText(paragraph).length >= 40);
+      return !firstBody || Boolean(header.compareDocumentPosition(firstBody) & Node.DOCUMENT_POSITION_FOLLOWING);
+    }
+    const firstBody = Array.from(candidate.querySelectorAll("p"))
+      .find(
+        (paragraph) =>
+          !paragraph.contains(element) && paragraph !== element && normalizedText(paragraph).length >= 40
+      );
+    return !firstBody || Boolean(element.compareDocumentPosition(firstBody) & Node.DOCUMENT_POSITION_FOLLOWING);
+  };
+
   const articleByline = (candidate) => {
     const element = candidate.querySelector(
       "[rel='author'], [itemprop='author'], .byline, .author"
     );
     const value = normalizedText(element);
-    return element && value && value.length <= 160
-      ? { element, text: value }
-      : { element: null, text: "" };
+    if (!element || !value || value.length > 160) {
+      return { element: null, text: "", removable: false };
+    }
+    return { element, text: value, removable: isRemovableByline(candidate, element) };
   };
 
   const availability = () => articleCandidate() !== null;
@@ -246,7 +279,7 @@ const makeBridge = () => {
 
     const title = articleTitle(candidate);
     const byline = articleByline(candidate);
-    const content = sanitize(candidate, byline.text ? byline.element : null);
+    const content = sanitize(candidate, byline.removable ? byline.element : null);
     const duplicateTitle = content.querySelector("h1");
     if (duplicateTitle && normalizedText(duplicateTitle) === title) {
       duplicateTitle.remove();

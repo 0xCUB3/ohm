@@ -408,6 +408,7 @@ final class OhmTakeoverHost {
                     sameTarget: true, sameGeneration: request.geometryGeneration == session.geometryGeneration)
             }
             guard applied else {
+                session.input.releaseActiveInputs(on: session.target.inputTarget)
                 return .init(
                     accepted: false, geometryGeneration: session.geometryGeneration,
                     rejectedStaleGeometry: request.geometryGeneration != session.geometryGeneration)
@@ -464,11 +465,40 @@ final class OhmTakeoverHost {
                 .approval(chatID: thread.id, approvalID: approval.id), in: thread, store: store),
             case .tab(_, _, let page) = resolved.target.source
         else { return fail("Could not reach that sign-in page.") }
-        guard await OhmTakeoverInput().submitCode(request.code, into: page) else {
+        let initialDocument = page.committedNavigationCount
+        let initialURL = page.live.documentURL
+        @MainActor func canSubmitCode(requireSameDocument: Bool) async -> Bool {
+            guard self.server != nil, await isSessionCurrent(for: peer), permitted(peer),
+                let liveStore = ask(), let liveThread = liveStore.thread(thread.id),
+                liveThread.hostDeviceID == nil, isShareable(liveThread),
+                let liveTurn = liveThread.turns.last, liveTurn.id == turn.id,
+                liveTurn.pendingApprovals.contains(where: { $0.id == approval.id && $0.asksToSignIn }),
+                let liveResolved = resolveTarget(
+                    .approval(chatID: liveThread.id, approvalID: approval.id), in: liveThread, store: liveStore),
+                case .tab(_, _, let livePage) = liveResolved.target.source, livePage === page
+            else { return false }
+            if requireSameDocument {
+                guard livePage.committedNavigationCount == initialDocument,
+                    livePage.live.documentURL?.scheme == initialURL?.scheme,
+                    livePage.live.documentURL?.host() == initialURL?.host(),
+                    livePage.live.documentURL?.port == initialURL?.port
+                else { return false }
+            }
+            return true
+        }
+        guard
+            await OhmTakeoverInput().submitCode(
+                request.code, into: page, authorized: { await canSubmitCode(requireSameDocument: true) })
+        else {
+            if await !canSubmitCode(requireSameDocument: false) {
+                return fail("That sign-in request is no longer active.")
+            }
             return fail("Could not find a code field on the page. Open Page to enter it directly.")
         }
         // Resolve only this waiting turn with a secret-free receipt; never log or store the code.
-        if gate!.complete(personDone: true, sameTurn: store.thread(thread.id)?.turns.last?.id == turn.id) {
+        if await canSubmitCode(requireSameDocument: false),
+            gate!.complete(personDone: true, sameTurn: store.thread(thread.id)?.turns.last?.id == turn.id)
+        {
             resumeApproval(
                 approval.id, in: thread.id,
                 summary: String(localized: "Entered verification code from \(peer.peerName)"),
