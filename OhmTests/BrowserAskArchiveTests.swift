@@ -1,4 +1,5 @@
 import OhmCore
+import OhmDeviceLink
 import OhmDeviceLinkHost
 import OhmMemory
 import OhmPageProbe
@@ -783,7 +784,7 @@ final class BrowserAskArchiveTests: XCTestCase {
         archive.write([remoteThread, titleOnlyThread, localForgottenThread])
 
         let remote = StubRemoteAskBackend(receipts: [messageID: [receipt]])
-        let store = makeStore(remote: remote)
+        let store = pairedStore(remote, macs: [hostID])
         let noteTitle = String(localized: "Memory note")
         let forgottenTitle = String(localized: "Forgotten memory")
 
@@ -1859,9 +1860,10 @@ final class BrowserAskArchiveTests: XCTestCase {
             id: UUID(), summary: "Submit form", site: "example.com", toolName: "act"
         )
         let backend = StubEventStreamBackend()
-        let store = makeStore(remote: backend)
+        let mac = UUID()
+        let store = pairedStore(backend, macs: [mac])
 
-        let thread = store.startThread(in: nil, on: UUID())
+        let thread = store.startThread(in: nil, on: mac)
         store.send("Submit", in: thread.id)
         await backend.waitForRun()
         backend.emit(.approval(approval))
@@ -1884,13 +1886,86 @@ final class BrowserAskArchiveTests: XCTestCase {
 
     // MARK: - Actions - Paired Macs
 
+    private func pairedStore(_ backend: StubEventStreamBackend) -> AskSessionStore {
+        pairedStore(backend, macs: Array(backend.hosted.keys))
+    }
+
+    private func pairedStore(_ backend: any BrowserAskBackend, macs: [UUID]) -> AskSessionStore {
+        let bridge = OhmDeviceLinkBridge(archive: .init(url: dir.appending(path: "paired.json")))
+        for id in macs { bridge.remember(peer(id)) }
+        let link = DeviceLinkSessionStore(bridge: bridge, hosting: nil)
+        let store = makeStore(remote: backend, deviceLink: link)
+        link.onRevoke = { [weak store] in store?.forgetChats(of: $0) }
+        return store
+    }
+
+    private func peer(_ id: UUID) -> LinkedDevice {
+        let identity = DeviceIdentity(name: "Peer", kind: .macDesktop)
+        return LinkedDevice(
+            id: id, name: identity.name, kind: identity.kind, publicKeyFingerprint: identity.fingerprint,
+            publicKeyData: identity.publicKeyData, grantedScope: .approve)
+    }
+
+    func testRevokingBeforeFirstListDiscardsChatsAndCachedChanges() async throws {
+        let mac = UUID()
+        let backend = StubEventStreamBackend()
+        backend.hosted = [mac: [hostedChat("Old", on: mac, at: 1)]]
+        let store = pairedStore(backend)
+        backend.delayList = true
+        let sync = Task { await store.syncChats(with: mac) }
+        await waitUntil { backend.pendingList != nil }
+        let pending = try XCTUnwrap(backend.pendingList)
+        store.macModels[mac] = .init(changes: [UUID(): ChatChange()], spaceIDs: [UUID()])
+        store.heardMacs.insert(mac)
+        store.saveMacModels()
+        let revoked = await store.deviceLink.revoke(mac)
+        XCTAssertTrue(revoked)
+        XCTAssertNil(store.macSyncs[mac])
+        pending.resume()
+        await sync.value
+        store.saveNow()
+        XCTAssertTrue(store.threads.isEmpty)
+        XCTAssertNil(store.macModels[mac])
+        XCTAssertFalse(store.heardMacs.contains(mac))
+        let reopened = makeStore(deviceLink: store.deviceLink)
+        XCTAssertTrue(reopened.threads.isEmpty)
+        XCTAssertNil(reopened.macModels[mac])
+    }
+
+    func testOldListCannotReplaceChatsAfterPairingTheSameMacAgain() async throws {
+        let mac = UUID()
+        let backend = StubEventStreamBackend()
+        backend.hosted = [mac: [hostedChat("Old", on: mac, at: 1)]]
+        let store = pairedStore(backend)
+        backend.delayList = true
+        let old = Task { await store.syncChats(with: mac) }
+        await waitUntil { backend.pendingList != nil }
+        let pending = try XCTUnwrap(backend.pendingList)
+        // The queued sync owns the cancellation handle. The older, uncanceled list must still be rejected.
+        let first = try XCTUnwrap(store.macSyncs[mac])
+        let queued = Task { await store.syncChats(with: mac) }
+        await waitUntil { store.macSyncs[mac] != first }
+        XCTAssertNotEqual(store.macSyncs[mac], first)
+        let revoked = await store.deviceLink.revoke(mac)
+        XCTAssertTrue(revoked)
+        store.deviceLink.bridge.remember(peer(mac))
+        backend.hosted[mac] = [hostedChat("New", on: mac, at: 2)]
+        await store.syncChats(with: mac)
+        pending.resume()
+        await old.value
+        await queued.value
+        store.saveNow()
+        XCTAssertEqual(store.threads.map(\.title), ["New"])
+        XCTAssertEqual(persistedThreads()?.map(\.title), ["New"])
+    }
+
     func testEveryMacsChatsAreOneListAndAnOfflineMacKeepsItsOwn() async throws {
         let (mini, book) = (UUID(), UUID())
         let backend = StubEventStreamBackend()
         let older = hostedChat("Older", on: mini, at: 1)
         let newer = hostedChat("Newer", on: book, at: 2)
         backend.hosted = [mini: [older], book: [newer]]
-        let store = makeStore(remote: backend)
+        let store = pairedStore(backend)
 
         await store.syncChats(with: mini)
         await store.syncChats(with: book)
@@ -1920,7 +1995,7 @@ final class BrowserAskArchiveTests: XCTestCase {
         let chat = hostedChat("Chat", on: mac, at: 1)
         let gone = hostedChat("Gone", on: mac, at: 2)
         backend.hosted = [mac: [chat, gone]]
-        let store = makeStore(remote: backend)
+        let store = pairedStore(backend)
         await store.syncChats(with: mac)
         let id = try XCTUnwrap(store.threads.first { $0.title == "Chat" }?.id)
 
@@ -1947,7 +2022,7 @@ final class BrowserAskArchiveTests: XCTestCase {
         var chat = hostedChat("Chat", on: mac, at: 1)
         backend.hosted = [mac: [chat]]
         backend.hostedState = .running
-        let store = makeStore(remote: backend)
+        let store = pairedStore(backend)
         await store.syncChats(with: mac)
         await backend.waitForRun()
         XCTAssertEqual(backend.requests.map(\.isRunningThere), [true])
@@ -2965,6 +3040,8 @@ private final class StubEventStreamBackend: BrowserAskBackend {
 
     /// What each paired Mac lists, and none for one out of reach.
     var hosted: [UUID: [BrowserAskHostedChat]] = [:]
+    var delayList = false
+    var pendingList: CheckedContinuation<Void, Never>?
     var hostedFolders: [ChatFolder] = []
     var hostedState = BrowserAskTurnState.done
     var takesChanges = true
@@ -2972,6 +3049,10 @@ private final class StubEventStreamBackend: BrowserAskBackend {
 
     func chats(on mac: UUID) async throws -> BrowserAskHostedChats {
         guard let chats = hosted[mac] else { throw CancellationError() }
+        if delayList {
+            delayList = false
+            await withCheckedContinuation { pendingList = $0 }
+        }
         return .init(chats: chats, folders: hostedFolders)
     }
     func turns(of sessionID: UUID, on mac: UUID) async throws -> [BrowserAskTurn] {

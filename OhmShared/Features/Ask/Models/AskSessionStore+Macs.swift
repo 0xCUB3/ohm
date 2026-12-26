@@ -1,11 +1,25 @@
 import Foundation
 import OhmCore
 
+private struct MacSyncCheck {
+    // gdp: law An unpaired Mac cannot sync: !paired implies !result
+    // gdp: law An earlier pairing cannot sync: generation != current implies !result
+    func permits(generation: Int, current: Int, paired: Bool, canceled: Bool) -> Bool {
+        return generation == current && paired && !canceled
+    }
+}
+
 /// Every paired Mac's chats in one list, beside this Mac's own on a Mac. A chat belongs to the Mac that runs it:
 /// this device keeps what that Mac last said, so it can be read while the Mac is offline, and passes on what the
 /// person does to it.
 extension AskSessionStore {
     // MARK: - Actions - Following
+
+    func isCurrent(_ mac: UUID, _ generation: Int) -> Bool {
+        MacSyncCheck().permits(
+            generation: generation, current: macGenerations[mac, default: 0],
+            paired: deviceLink.pairedMacs.contains { $0.id == mac }, canceled: Task.isCancelled)
+    }
 
     /// Follows whichever Macs are linked from now on, as a Mac does while Ask is in use.
     func followLinkedMacs() {
@@ -32,14 +46,15 @@ extension AskSessionStore {
     }
 
     private func follow(_ mac: UUID) async {
+        let generation = macGenerations[mac, default: 0]
         var tries = 0
-        while !Task.isCancelled, OhmAIFeatures.shared.isEnabled {
+        while isCurrent(mac, generation), OhmAIFeatures.shared.isEnabled {
             if let changes = await remote.chatChanges(on: mac) {
                 tries = 0
-                guard OhmAIFeatures.shared.isEnabled else { break }
+                guard isCurrent(mac, generation), OhmAIFeatures.shared.isEnabled else { break }
                 await syncChats(with: mac)
                 for await _ in changes {
-                    guard OhmAIFeatures.shared.isEnabled else { break }
+                    guard isCurrent(mac, generation), OhmAIFeatures.shared.isEnabled else { break }
                     await syncChats(with: mac)
                 }
             }
@@ -51,11 +66,16 @@ extension AskSessionStore {
     /// Tells `mac` what the person did to its chats here, then takes the ones it has, newest first. One sync with a
     /// Mac waits for the one before it, so a list read before a change was told never undoes it.
     func syncChats(with mac: UUID) async {
+        let generation = macGenerations[mac, default: 0]
+        guard isCurrent(mac, generation) else { return }
         let earlier = macSyncs[mac]
         let sync = Task {
             await earlier?.value
-            await tellChanges(to: mac)
-            guard let list = try? await remote.chats(on: mac) else { return }
+            guard isCurrent(mac, generation) else { return }
+            await tellChanges(to: mac, generation: generation)
+            guard isCurrent(mac, generation), let list = try? await remote.chats(on: mac),
+                isCurrent(mac, generation)
+            else { return }
             let chats = list.chats
             if let hostLoad = list.hostLoad, macModels[mac]?.hostLoad != hostLoad {
                 macModels[mac, default: .init()].hostLoad = hostLoad
@@ -71,34 +91,44 @@ extension AskSessionStore {
                     own.remoteVersion != chat.thread.remoteVersion, !isFollowing(own)
                 else { continue }
                 guard let turns = try? await remote.turns(of: chat.thread.id, on: mac) else { break }
+                guard isCurrent(mac, generation) else { return }
                 take(turns, version: chat.thread.remoteVersion, in: own.id)
             }
+            guard isCurrent(mac, generation) else { return }
             save()
             heardMacs.insert(mac)
         }
         macSyncs[mac] = sync
         await sync.value
+        if macSyncs[mac] == sync { macSyncs[mac] = nil }
     }
 
     /// Reads chat `id` from its Mac now, for a person who opened one whose turns haven't come yet.
     func loadTurns(of id: UUID) async {
         guard let thread = threadMetadata(id), !thread.hasTurns, let mac = thread.hostDeviceID,
-            let session = thread.remoteSessionID, let turns = try? await remote.turns(of: session, on: mac)
+            let session = thread.remoteSessionID
+        else { return }
+        let generation = macGenerations[mac, default: 0]
+        guard isCurrent(mac, generation), let turns = try? await remote.turns(of: session, on: mac),
+            isCurrent(mac, generation)
         else { return }
         take(turns, version: nil, in: id)
     }
 
     /// Looks for chat `id`'s Mac, which had it at work, until it says how that went.
     func rejoin(_ id: UUID) {
+        guard let mac = threadMetadata(id)?.hostDeviceID else { return }
+        let generation = macGenerations[mac, default: 0]
         Task { [weak self] in
             for attempt in 0... {
                 if attempt > 0 {
                     try? await Task.sleep(for: Self.remoteRetryDelays[min(attempt, Self.remoteRetryDelays.count) - 1])
                 }
                 guard let self, let thread = thread(id), thread.lifecycleState == .unreachable,
-                    let mac = thread.hostDeviceID, let session = thread.remoteSessionID
+                    thread.hostDeviceID == mac, isCurrent(mac, generation), let session = thread.remoteSessionID
                 else { return }
                 guard let turns = try? await remote.turns(of: session, on: mac) else { continue }
+                guard isCurrent(mac, generation) else { return }
                 take(turns, version: nil, in: id)
                 return
             }
@@ -111,16 +141,20 @@ extension AskSessionStore {
     func tellMac(of id: UUID, _ change: (inout ChatChange) -> Void) {
         guard let thread = thread(id), let mac = thread.hostDeviceID, let session = thread.remoteSessionID
         else { return }
+        let generation = macGenerations[mac, default: 0]
+        guard isCurrent(mac, generation) else { return }
         var changes = macModels[mac]?.changes ?? [:]
         change(&changes[session, default: ChatChange()])
         macModels[mac, default: .init()].changes = changes
         saveMacModels()
-        Task { await syncChats(with: mac) }
+        Task {
+            if isCurrent(mac, generation) { await syncChats(with: mac) }
+        }
     }
 
-    private func tellChanges(to mac: UUID) async {
+    private func tellChanges(to mac: UUID, generation: Int) async {
         for (session, change) in macModels[mac]?.changes ?? [:] {
-            guard await remote.change(session, change, on: mac) else { return }
+            guard await remote.change(session, change, on: mac), isCurrent(mac, generation) else { return }
             let left = macModels[mac]?.changes?[session]?.left(after: change)
             macModels[mac]?.changes?[session] = left
         }
@@ -175,23 +209,30 @@ extension AskSessionStore {
     /// Answers question `id` of Mac `mac` from outside the chat, which may not be here yet. False when the Mac
     /// couldn't be reached.
     func answer(_ id: UUID, isAllowed: Bool, on mac: UUID) async -> Bool {
-        guard await remote.answer(approvalID: id, allowed: isAllowed, always: false, hostDeviceID: mac) else {
+        let generation = macGenerations[mac, default: 0]
+        guard isCurrent(mac, generation),
+            await remote.answer(approvalID: id, allowed: isAllowed, always: false, hostDeviceID: mac)
+        else {
             return false
         }
+        guard isCurrent(mac, generation) else { return false }
         await syncChats(with: mac)
-        return true
+        return isCurrent(mac, generation)
     }
 
     /// Lets go of Mac `mac`'s chats, once it is no longer linked. The Mac keeps them.
     func forgetChats(of mac: UUID) {
+        macGenerations[mac, default: 0] += 1
+        macSyncs.removeValue(forKey: mac)?.cancel()
+        forgetRemoteProviders(for: mac)
+        heardMacs.remove(mac)
+        if shownMacID == mac { shownMacID = nil }
+        if activeTakeover?.hostDeviceID == mac { dismissRemoteTakeover() }
         routingHosts.remove(mac)
         if notificationDestination?.hostDeviceID == mac { notificationDestination = nil }
         let goneThreads = threads.filter { $0.hostDeviceID == mac }
         guard !goneThreads.isEmpty else { return }
-        for thread in goneThreads {
-            for turn in thread.turns { running.removeValue(forKey: turn.id)?.cancel() }
-            markDeleted(thread.id)
-        }
+        for thread in goneThreads { forgetRemoteThread(thread) }
         let gone = goneThreads.flatMap(\.turns)
         mutateThreads { threads in
             threads.removeAll { $0.hostDeviceID == mac }

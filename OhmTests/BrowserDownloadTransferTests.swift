@@ -22,6 +22,170 @@ final class BrowserDownloadTransferTests: XCTestCase {
         }
     }
 
+    @MainActor
+    private final class WebDownload: NSObject, WKNavigationDelegate {
+        // MARK: - Variables
+
+        let binding = WebKitEngineBinding(keepsProfilesInMemory: true)
+        let server: BrowserPrivacyHTTPServer
+        let page: WebKitEnginePage
+        let folder = FileManager.default.temporaryDirectory.appending(path: UUID().uuidString)
+        var destination: URL { folder.appending(path: "report.txt") }
+        var duringPlacement: (() -> Void)?
+        lazy var downloads = makeDownloads()
+
+        private var automatic: WKDownload?
+
+        // MARK: - Initializers
+
+        init(server: BrowserPrivacyHTTPServer) async throws {
+            let configuration = WKWebViewConfiguration()
+            configuration.websiteDataStore = .nonPersistent()
+            page = WebKitEnginePage(
+                id: UUID(), profileID: UUID(), webView: WKWebView(frame: .zero, configuration: configuration),
+                contentRuleLists: [], ownsUserContentController: true, isPrivate: true)
+            self.server = server
+            super.init()
+            server.overrideResponse = { _ in ("200 OK", "Content-Type: text/plain\r\n", Data("report".utf8)) }
+            try await server.start()
+        }
+
+        // MARK: - Actions - Downloads
+
+        private func makeDownloads() -> WebKitDownloads {
+            WebKitDownloads(binding: binding) { [weak self] staging, destination, quarantine in
+                let placed = try await BrowserDownloadTransfer.finish(
+                    from: staging, to: destination, quarantine: quarantine)
+                self?.duringPlacement?()
+                return placed
+            }
+        }
+
+        func automaticDownload() async throws -> (String, WKDownload) {
+            automatic = nil
+            let url = server.url(host: "127.0.0.1", path: "/report.txt")
+            page.webView.navigationDelegate = self
+            page.webView.loadHTMLString("<script>location.href='\(url.absoluteString)'</script>", baseURL: nil)
+            try await wait { self.automatic != nil }
+            return (try XCTUnwrap(downloads.activeIDs.first), try XCTUnwrap(automatic))
+        }
+
+        func webView(
+            _ webView: WKWebView, decidePolicyFor navigationResponse: WKNavigationResponse
+        ) async -> WKNavigationResponsePolicy {
+            navigationResponse.response.url?.host() == "127.0.0.1" ? .download : .allow
+        }
+
+        func webView(_ webView: WKWebView, navigationResponse: WKNavigationResponse, didBecome download: WKDownload) {
+            downloads.start(download, from: page, isUserInitiated: false)
+            automatic = download
+        }
+
+        func start() async throws -> (String, WKDownload) {
+            let request = URLRequest(url: server.url(host: "127.0.0.1", path: "/report.txt"))
+            let download: WKDownload = await withCheckedContinuation { continuation in
+                page.webView.startDownload(using: request) { [self] download in
+                    downloads.start(download, from: page, isUserInitiated: true)
+                    continuation.resume(returning: download)
+                }
+            }
+            return (try XCTUnwrap(downloads.activeIDs.first), download)
+        }
+
+        func prompt() async throws -> UUID {
+            try await wait { !self.downloads.destinationIDs.isEmpty }
+            return try XCTUnwrap(downloads.destinationIDs.first)
+        }
+
+        func wait(_ ready: () -> Bool) async throws {
+            let deadline = ContinuousClock.now + .seconds(5)
+            while !ready(), ContinuousClock.now < deadline { try await Task.sleep(for: .milliseconds(10)) }
+            XCTAssertTrue(ready())
+        }
+
+        func stop() {
+            for id in downloads.activeIDs { downloads.remove(id) }
+            server.stop()
+            try? FileManager.default.removeItem(at: folder)
+        }
+    }
+
+    // MARK: - Actions - WebKit
+
+    @MainActor
+    func testWebKitReleasesCompletionAndRemovesFilesCanceledDuringPlacement() async throws {
+        let fixture = try await WebDownload(server: BrowserPrivacyHTTPServer())
+        defer { fixture.stop() }
+        let downloads = fixture.downloads
+        for cancel in [false, true] {
+            let (id, download) = try await fixture.start()
+            let prompt = try await fixture.prompt()
+            if cancel { fixture.duringPlacement = { downloads.cancel(id) } }
+            downloads.settle(.init(promptID: prompt, path: fixture.destination.path))
+            try await fixture.wait { downloads.activeIDs.isEmpty }
+            XCTAssertNil(download.delegate)
+            XCTAssertTrue(downloads.destinationIDs.isEmpty)
+            XCTAssertTrue(downloads.blockedIDs.isEmpty)
+            if cancel {
+                XCTAssertFalse(FileManager.default.fileExists(atPath: fixture.destination.path))
+            } else {
+                XCTAssertEqual(try Data(contentsOf: fixture.destination), Data("report".utf8))
+                try FileManager.default.removeItem(at: fixture.destination)
+            }
+        }
+    }
+
+    @MainActor
+    func testWebKitFailureAndCancellationDrainPendingDestinationsOnce() async throws {
+        let fixture = try await WebDownload(server: BrowserPrivacyHTTPServer())
+        defer { fixture.stop() }
+        let downloads = fixture.downloads
+        for fail in [true, false] {
+            let (id, download) = try await fixture.start()
+            let prompt = try await fixture.prompt()
+            if fail {
+                downloads.download(download, didFailWithError: URLError(.networkConnectionLost), resumeData: nil)
+            } else {
+                downloads.cancel(id)
+            }
+            try await fixture.wait { downloads.activeIDs.isEmpty }
+            XCTAssertNil(download.delegate)
+            XCTAssertTrue(downloads.destinationIDs.isEmpty)
+            downloads.settle(.init(promptID: prompt, path: fixture.destination.path))
+            downloads.downloadDidFinish(download)
+            XCTAssertTrue(downloads.activeIDs.isEmpty)
+            XCTAssertFalse(FileManager.default.fileExists(atPath: fixture.destination.path))
+        }
+    }
+
+    @MainActor
+    func testWebKitBlockedRequestReplaysOnceAndPrivateRemovalDropsTheRetry() async throws {
+        let fixture = try await WebDownload(server: BrowserPrivacyHTTPServer())
+        defer { fixture.stop() }
+        let downloads = fixture.downloads
+        let (id, original) = try await fixture.automaticDownload()
+        try await fixture.wait { downloads.blockedIDs.contains(id) }
+        XCTAssertNil(original.delegate)
+        downloads.approve(id)
+        downloads.approve(id)
+        XCTAssertTrue(downloads.blockedIDs.isEmpty)
+        let prompt = try await fixture.prompt()
+        XCTAssertEqual(fixture.server.requests.map(\.path), ["/report.txt", "/report.txt"])
+        downloads.cancel(id)
+        downloads.remove(id)
+        downloads.settle(.init(promptID: prompt, path: fixture.destination.path))
+        XCTAssertTrue(downloads.destinationIDs.isEmpty)
+        XCTAssertTrue(downloads.activeIDs.isEmpty)
+
+        let (other, _) = try await fixture.automaticDownload()
+        try await fixture.wait { downloads.blockedIDs.contains(other) }
+        downloads.remove(other)
+        downloads.approve(other)
+        XCTAssertTrue(downloads.activeIDs.isEmpty)
+        XCTAssertTrue(downloads.blockedIDs.isEmpty)
+        XCTAssertFalse(FileManager.default.fileExists(atPath: fixture.destination.path))
+    }
+
     // MARK: - Actions - Transfers
 
     @MainActor

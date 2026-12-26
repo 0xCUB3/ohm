@@ -25,6 +25,14 @@ struct VaultSecret: Sendable, CustomStringConvertible, CustomDebugStringConverti
     var debugDescription: String { description }
 }
 
+private struct VaultApprovalCheck {
+    // gdp: law Lock invalidates earlier requests: generation != current implies !result
+    // gdp: law A private window receives no secret: isPrivate implies !result
+    func permits(generation: Int, current: Int, isPrivate: Bool) -> Bool {
+        return generation == current && !isPrivate
+    }
+}
+
 /// Shows and changes saved logins for the device owner. The first secret needs their approval, which lasts a
 /// few minutes, so copying several asks once. The library gives none saved in a locked Space, and a private
 /// window gives none at all. Only Passwords uses this: no agent or automation command reaches it.
@@ -55,6 +63,7 @@ final class VaultSecrets {
     private let now: @MainActor () -> Date
     /// When the device owner approved seeing the passwords.
     private var approvedAt: Date?
+    private(set) var approvalGeneration = 0
 
     // MARK: - Initializers
 
@@ -71,19 +80,27 @@ final class VaultSecrets {
 
     /// Asks the device owner to open the passwords, and answers until when their approval stands.
     func unlock(browser: BrowserStore) async throws -> Date {
+        let generation = approvalGeneration
         try await approve(browser)
-        return (approvedAt ?? now()).addingTimeInterval(Self.approvalLifetime)
+        try checkApproval(generation, browser: browser)
+        guard let approvedAt else { throw CancellationError() }
+        return approvedAt.addingTimeInterval(Self.approvalLifetime)
     }
 
     /// The login `id`, once the device owner approves.
     func reveal(_ id: UUID, browser: BrowserStore) async throws -> VaultSecret {
+        let generation = approvalGeneration
         try await approve(browser)
+        try checkApproval(generation, browser: browser)
         guard let saved = try await browser.credentialVault.credential(id: id) else {
             throw CredentialVaultError.missingCredential
         }
+        try checkApproval(generation, browser: browser)
         let extras = try await browser.credentialVault.extras(id: id) ?? .empty
+        try checkApproval(generation, browser: browser)
         var seen: Set<String> = [saved.password, ""]
         let earlier = try await browser.credentialVault.earlier(than: id).filter { seen.insert($0.password).inserted }
+        try checkApproval(generation, browser: browser)
         return VaultSecret(
             id: id, title: saved.descriptor.displayName ?? "", username: saved.descriptor.username,
             password: saved.password, sites: saved.descriptor.origins, notes: extras.notes, codeLink: extras.codeLink,
@@ -95,7 +112,10 @@ final class VaultSecrets {
     }
 
     /// Asks for approval again before the next secret.
-    func forgetApprovals() { approvedAt = nil }
+    func forgetApprovals() {
+        approvalGeneration += 1
+        approvedAt = nil
+    }
 
     // MARK: - Actions - Changing
 
@@ -158,13 +178,23 @@ final class VaultSecrets {
 
     // MARK: - Actions - Access
 
+    private func checkApproval(_ generation: Int, browser: BrowserStore) throws {
+        try Task.checkCancellation()
+        guard
+            VaultApprovalCheck().permits(
+                generation: generation, current: approvalGeneration, isPrivate: browser.isPrivateBrowsing)
+        else { throw CancellationError() }
+    }
+
     private func approve(_ browser: BrowserStore) async throws {
         guard !browser.isPrivateBrowsing else { throw OhmVaultError.privateSpaceBlocked }
         if let approvedAt, (0...Self.approvalLifetime).contains(now().timeIntervalSince(approvedAt)) { return }
         approvedAt = nil
+        let generation = approvalGeneration
         guard try await authenticator.authenticate(reason: String(localized: "show your passwords")) else {
             throw OhmVaultError.userDeclined
         }
+        try checkApproval(generation, browser: browser)
         approvedAt = now()
     }
 }

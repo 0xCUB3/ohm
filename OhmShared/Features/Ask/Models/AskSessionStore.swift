@@ -316,6 +316,7 @@ final class AskSessionStore {
     }
     @ObservationIgnored var pendingBackgroundTasksByThread: [UUID: [AskPendingBackgroundTask]] = [:]
     @ObservationIgnored var wakeCoalesceDelay: Duration = .milliseconds(80)
+    @ObservationIgnored var macGenerations: [UUID: Int] = [:]
     @ObservationIgnored var macSyncs: [UUID: Task<Void, Never>] = [:]
     @ObservationIgnored private var providerSettingsSyncGeneration = 0
     @ObservationIgnored private var providerRefreshGeneration = 0
@@ -649,6 +650,7 @@ final class AskSessionStore {
             providerSettingsSyncGeneration += 1
             syncGen = providerSettingsSyncGeneration
         }
+        let generations = macGenerations
         let outcome = await ProviderSettingsCoordinator.apply(
             patch, scope: scope, linkedMacs: deviceLink.pairedMacs.map { (id: $0.id, name: $0.name) },
             applyLocal: { patch in
@@ -660,9 +662,13 @@ final class AskSessionStore {
                 return snapshot
             },
             applyRemote: { [weak self] macID, patch in
-                guard let self else { throw OhmDeviceLinkBridge.Failure.unknownDevice }
+                let generation = generations[macID, default: 0]
+                guard let self, self.isCurrent(macID, generation) else {
+                    throw OhmDeviceLinkBridge.Failure.unknownDevice
+                }
                 do {
                     let snapshot = try await self.deviceLink.bridge.updateProviderSettings(on: macID, patch: patch)
+                    guard self.isCurrent(macID, generation) else { throw OhmDeviceLinkBridge.Failure.unknownDevice }
                     self.cacheRemoteProviders(from: snapshot, for: macID)
                     return snapshot
                 } catch let error where OhmDeviceLinkBridge.wasRefused(error) {
@@ -771,23 +777,28 @@ final class AskSessionStore {
     }
 
     func refreshRemoteProviders(for hostID: UUID, forceRefresh: Bool = false) async {
+        let generation = macGenerations[hostID, default: 0]
+        guard isCurrent(hostID, generation) else { return }
         while let running = remoteRefreshes[hostID] {
             await running.task.value
-            if running.isForced || !forceRefresh { return }
+            guard isCurrent(hostID, generation), !running.isForced, forceRefresh else { return }
         }
-        let task = Task { await loadRemoteProviders(for: hostID, forceRefresh: forceRefresh) }
+        let task = Task { await loadRemoteProviders(for: hostID, generation: generation, forceRefresh: forceRefresh) }
         remoteRefreshes[hostID] = (task, forceRefresh)
         await task.value
     }
 
-    private func loadRemoteProviders(for hostID: UUID, forceRefresh: Bool) async {
-        defer { remoteRefreshes[hostID] = nil }
+    private func loadRemoteProviders(for hostID: UUID, generation: Int, forceRefresh: Bool) async {
+        defer {
+            if macGenerations[hostID, default: 0] == generation { remoteRefreshes[hostID] = nil }
+        }
         for attempt in 0..<Self.remoteProgressLimit {
             if attempt > 0 { try? await Task.sleep(for: Self.remoteProgressInterval) }
-            guard
-                let snapshot = try? await deviceLink.bridge.providerSettings(
-                    on: hostID, forceRefresh: forceRefresh && attempt == 0)
-            else {
+            guard isCurrent(hostID, generation) else { return }
+            let snapshot = try? await deviceLink.bridge.providerSettings(
+                on: hostID, forceRefresh: forceRefresh && attempt == 0)
+            guard isCurrent(hostID, generation) else { return }
+            guard let snapshot else {
                 silentRemoteHosts.insert(hostID)
                 return
             }
@@ -798,9 +809,11 @@ final class AskSessionStore {
     }
 
     func keepRemoteProvidersFresh(for hostID: UUID) async {
+        let generation = macGenerations[hostID, default: 0]
         for attempt in 0... {
+            guard isCurrent(hostID, generation) else { return }
             await refreshRemoteProviders(for: hostID)
-            guard silentRemoteHosts.contains(hostID), deviceLink.pairedMacs.contains(where: { $0.id == hostID })
+            guard silentRemoteHosts.contains(hostID), isCurrent(hostID, generation)
             else { return }
             let delay = Self.remoteRetryDelays[min(attempt, Self.remoteRetryDelays.count - 1)]
             do { try await Task.sleep(for: delay) } catch { return }
@@ -825,14 +838,40 @@ final class AskSessionStore {
         guard !requestingAccessHostIDs.contains(hostID) else {
             return (false, String(localized: "Already waiting for approval on the host Mac."))
         }
+        let generation = macGenerations[hostID, default: 0]
+        guard isCurrent(hostID, generation) else { return (false, nil) }
         requestingAccessHostIDs.insert(hostID)
-        defer { requestingAccessHostIDs.remove(hostID) }
+        defer {
+            if macGenerations[hostID, default: 0] == generation { requestingAccessHostIDs.remove(hostID) }
+        }
         do {
             let response = try await deviceLink.bridge.requestAskAccess(on: hostID)
+            guard isCurrent(hostID, generation) else { return (false, nil) }
             return (response.approved, response.message)
         } catch {
+            guard isCurrent(hostID, generation) else { return (false, nil) }
             return (false, error.localizedDescription)
         }
+    }
+
+    func forgetRemoteThread(_ thread: BrowserAskThread) {
+        for turn in thread.turns {
+            cancelStreamingTurn(turn.id, in: thread.id, flush: false)
+            for approval in turn.pendingApprovals { answerDeliveries[approval.id] = nil }
+            concealed[turn.id] = nil
+        }
+        previewTabIDs[thread.id] = nil
+        forgetThreadState(thread.id)
+        remote.forget(threadID: thread.id)
+        markDeleted(thread.id)
+    }
+
+    func forgetRemoteProviders(for mac: UUID) {
+        remoteRefreshes.removeValue(forKey: mac)?.task.cancel()
+        silentRemoteHosts.remove(mac)
+        requestingAccessHostIDs.remove(mac)
+        macModels[mac] = nil
+        saveMacModels()
     }
 
     private func cacheRemoteProviders(from answer: RemoteProviderSettingsSnapshot, for hostID: UUID) {
@@ -1673,13 +1712,7 @@ final class AskSessionStore {
         markDeleted(id)
         forgetPictures(of: id)
         forgetWorks(of: turns)
-        composers[id] = nil
-        persistDraft(for: id)
-        readingPlaces[id] = nil
-        offers[id] = nil
-        clearedWorkspaces.remove(id)
-        leaseGates.removeValue(forKey: id)
-        titleTasks.removeValue(forKey: id)?.cancel()
+        forgetThreadState(id)
         local?.forget(threadID: id)
         if let remoteStop = runningRemoteStop {
             let remoteBackend = remote
@@ -1694,6 +1727,16 @@ final class AskSessionStore {
         }
         shown = shown.filter { $0.value != .chat(id) }
         save()
+    }
+
+    private func forgetThreadState(_ id: UUID) {
+        composers[id] = nil
+        persistDraft(for: id)
+        readingPlaces[id] = nil
+        offers[id] = nil
+        clearedWorkspaces.remove(id)
+        leaseGates.removeValue(forKey: id)
+        titleTasks.removeValue(forKey: id)?.cancel()
     }
 
     func discardIfBlank(_ id: UUID, leaving surfaceID: UUID) {
@@ -2248,14 +2291,19 @@ final class AskSessionStore {
         }
         let receipt = makeApprovalReceipt(
             id: approvalID, approval: context.approval, allowed: allowed, isWorkspaceApproval: isWorkspaceApproval)
-        if hostDeviceID == nil {
+        guard let hostDeviceID else {
             commitApprovalRemoval(approvalID, turnID: context.turn.id, threadID: threadID, receipt: receipt)
             Task { _ = await deliver() }
             return
         }
+        let generation = macGenerations[hostDeviceID, default: 0]
+        guard isCurrent(hostDeviceID, generation) else { return }
         answerDeliveries[approvalID] = .sending
         Task {
-            if await deliver() {
+            guard isCurrent(hostDeviceID, generation) else { return }
+            let delivered = await deliver()
+            guard isCurrent(hostDeviceID, generation) else { return }
+            if delivered {
                 commitApprovalRemoval(approvalID, turnID: context.turn.id, threadID: threadID, receipt: receipt)
             } else {
                 answerDeliveries[approvalID] = .failed
@@ -2406,12 +2454,16 @@ final class AskSessionStore {
         guard let thread = thread(id), let host = thread.hostDeviceID,
             thread.turns.contains(where: { !$0.memoryReceipts.isEmpty })
         else { return }
+        let generation = macGenerations[host, default: 0]
+        guard isCurrent(host, generation) else { return }
         let session = thread.remoteSessionID
         let latest: [UUID: [BrowserAskMemoryReceipt]]? =
             if let session { await backend(for: host).memoryReceipts(sessionID: session, hostDeviceID: host) } else {
                 nil
             }
-        guard threadMetadata(id)?.hostDeviceID == host, threadMetadata(id)?.remoteSessionID == session else { return }
+        guard isCurrent(host, generation), threadMetadata(id)?.hostDeviceID == host,
+            threadMetadata(id)?.remoteSessionID == session
+        else { return }
         hydrateInPlace(id)
         guard let index = threadIndex(id), !_threads[index].isCold else { return }
         guard let latest else {
@@ -2493,14 +2545,17 @@ final class AskSessionStore {
         beginLease(id)
         update(id, content: false) { $0.leaseHeldByUser = false }
         let backend = backend(for: thread.hostDeviceID)
+        let generation = thread.hostDeviceID.map { macGenerations[$0, default: 0] }
         let wasStopped = (thread.activeColdSummary?.lastTurnState ?? thread.turns.last?.state) == .stopped
         Task { [weak self] in
             await backend.restoreLease(
                 threadID: id, tabID: thread.boundTabID, remoteSessionID: thread.remoteSessionID,
                 hostDeviceID: thread.hostDeviceID)
             guard wasStopped, let self, let current = self.threadMetadata(id), !current.isRunning,
+                current.hostDeviceID == thread.hostDeviceID,
                 !current.leaseHeldByUser
             else { return }
+            if let mac = thread.hostDeviceID, let generation, !isCurrent(mac, generation) { return }
             send(
                 String(localized: "I’m done with the page. Go on with the task from how it is now."), in: id,
                 clearsPendingAttachments: false, continues: true)
@@ -2659,9 +2714,12 @@ final class AskSessionStore {
             sessionID: thread.remoteSessionID, prompt: turn.displayPrompt, reply: turn.plainReply,
             providerID: turn.providerID)
         let backend = backend(for: thread.hostDeviceID)
+        let generation = thread.hostDeviceID.map { macGenerations[$0, default: 0] }
         titleTasks[id] = Task { [weak self] in
             let answer = await backend.title(for: request, hostDeviceID: thread.hostDeviceID)
-            guard let self, self.titleTasks.removeValue(forKey: id) != nil,
+            guard let self, !Task.isCancelled else { return }
+            if let mac = thread.hostDeviceID, let generation, !isCurrent(mac, generation) { return }
+            guard self.titleTasks.removeValue(forKey: id) != nil,
                 let title = answer.flatMap(ChatTitle.cleaned),
                 let current = self.threadMetadata(id), self.isVisible(current)
             else { return }
@@ -3235,11 +3293,14 @@ final class AskSessionStore {
         guard step.work == nil, let id = step.workID else { return step.work }
         if let kept = await works.read(id) { return kept }
         guard let thread = threadMetadata(threadID), let mac = thread.hostDeviceID,
-            let session = thread.remoteSessionID,
-            let work = await remote.work(id, of: session, on: mac)
+            let session = thread.remoteSessionID
         else { return nil }
-        if threadMetadata(threadID) != nil { await works.write(work, as: id) }
-        return work
+        let generation = macGenerations[mac, default: 0]
+        guard isCurrent(mac, generation), let work = await remote.work(id, of: session, on: mac),
+            isCurrent(mac, generation), threadMetadata(threadID) != nil
+        else { return nil }
+        await works.write(work, as: id)
+        return isCurrent(mac, generation) ? work : nil
     }
 
     private func forgetPictures(of id: UUID) {

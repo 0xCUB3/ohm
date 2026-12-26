@@ -18,8 +18,9 @@ final class WebKitDownloads: NSObject {
         let pageID: UUID
         weak var page: WebKitEnginePage?
         let startedAt = Date.now
-        let replay: URLRequest?
-        let sourceURL: URL?
+        /// Reconstructed only for the interval between blocking and approval.
+        var replay: URLRequest?
+        var sourceURL: URL?
         let origin: SiteOrigin?
         let spaceID: UUID?
         let isPrivate: Bool
@@ -44,7 +45,6 @@ final class WebKitDownloads: NSObject {
             profileID = page.profileID
             pageID = page.id
             self.page = page
-            replay = request?.replayableDownloadRequest
             sourceURL = request?.url
             self.origin = origin
             self.spaceID = spaceID
@@ -62,15 +62,28 @@ final class WebKitDownloads: NSObject {
     // MARK: - Variables
 
     private unowned let binding: WebKitEngineBinding
+    private let place: @MainActor (URL, URL, BrowserDownloadQuarantine) async throws -> URL
     private var transfers: [String: Transfer] = [:]
     private var byDownload: [ObjectIdentifier: Transfer] = [:]
     private var destinations: [UUID: CheckedContinuation<String?, Never>] = [:]
     private var automaticAllowances: [AutomaticScope: Bool] = [:]
 
+    #if DEBUG || OHM_TEST_FIXTURES
+        var activeIDs: Set<String> { Set(transfers.keys) }
+        var destinationIDs: Set<UUID> { Set(destinations.keys) }
+        var blockedIDs: Set<String> { Set(transfers.values.filter { $0.replay != nil }.map(\.engineID)) }
+    #endif
+
     // MARK: - Initializers
 
-    init(binding: WebKitEngineBinding) {
+    init(
+        binding: WebKitEngineBinding,
+        place: @escaping @MainActor (URL, URL, BrowserDownloadQuarantine) async throws -> URL = {
+            try await BrowserDownloadTransfer.finish(from: $0, to: $1, quarantine: $2)
+        }
+    ) {
         self.binding = binding
+        self.place = place
         super.init()
     }
 
@@ -89,6 +102,9 @@ final class WebKitDownloads: NSObject {
 
     func resetAutomaticSequence(of pageID: UUID) {
         automaticAllowances = automaticAllowances.filter { $0.key.pageID != pageID }
+        for transfer in transfers.values where transfer.pageID == pageID && transfer.replay != nil {
+            end(transfer, .canceled)
+        }
     }
 
     private func register(_ download: WKDownload, for transfer: Transfer) {
@@ -106,7 +122,9 @@ final class WebKitDownloads: NSObject {
         .throttle(for: Self.progressInterval, scheduler: DispatchQueue.main, latest: true)
         .sink { [weak self, weak transfer] received, total, paused in
             MainActor.assumeIsolated {
-                guard let self, let transfer, transfer.download === download, transfer.destination != nil else {
+                guard let self, let transfer, transfer.download === download, !transfer.isCanceling,
+                    transfer.destination != nil
+                else {
                     return
                 }
                 transfer.received = received
@@ -123,24 +141,38 @@ final class WebKitDownloads: NSObject {
         resumeDestination(settlement.promptID, with: settlement.path)
     }
     func remove(_ engineID: String) {
-        cancel(engineID)
-        transfers[engineID] = nil
+        guard let transfer = transfers.removeValue(forKey: engineID) else { return }
+        cancel(transfer)
+        if !transfer.isMovingIn { end(transfer, .canceled) }
     }
     func cancel(_ engineID: String) {
-        guard let transfer = transfers[engineID], !transfer.hasEnded else { return }
+        if let transfer = transfers[engineID] { cancel(transfer) }
+    }
+    private func cancel(_ transfer: Transfer) {
+        guard !transfer.hasEnded, !transfer.isCanceling else { return }
         transfer.isCanceling = true
+        // The move may still succeed. Its owner must remove the placed file before ending.
         guard !transfer.isMovingIn else { return }
-        if let download = transfer.download { download.cancel { _ in } } else { end(transfer, .canceled) }
+        guard let download = transfer.download else { return end(transfer, .canceled) }
         if let prompt = transfer.destinationPrompt { resumeDestination(prompt, with: nil) }
+        download.cancel { [weak self, weak transfer] _ in
+            guard let self, let transfer else { return }
+            self.end(transfer, .canceled)
+        }
     }
     func approve(_ engineID: String) {
-        guard let transfer = transfers[engineID], !transfer.hasEnded, transfer.download == nil else { return }
-        guard let request = transfer.replay, let webView = transfer.page?.webView else {
+        guard let transfer = transfers[engineID], !transfer.hasEnded, !transfer.isCanceling,
+            let request = transfer.replay
+        else { return }
+        transfer.replay = nil
+        guard let webView = transfer.page?.webView else {
             return end(transfer, .failed, detail: "Reload the original page, then try the download again.")
         }
         transfer.isApprovedRetry = true
-        webView.startDownload(using: request) { [weak self] download in
-            guard let self, self.transfers[engineID] === transfer, !transfer.hasEnded, transfer.download == nil else {
+        webView.startDownload(using: request) { [weak self, weak transfer] download in
+            guard let self, let transfer, self.transfers[engineID] === transfer, !transfer.hasEnded,
+                !transfer.isCanceling
+            else {
                 download.cancel { _ in }
                 return
             }
@@ -158,7 +190,9 @@ final class WebKitDownloads: NSObject {
         for download: WKDownload, response: URLResponse, suggestedFilename: String
     ) async -> URL? {
         guard let transfer = byDownload[ObjectIdentifier(download)] else { return nil }
-        guard await allowsAutomatically(transfer), transfer.download === download, !transfer.hasEnded else {
+        let allowed = await allowsAutomatically(transfer)
+        guard transfer.download === download, !transfer.hasEnded, !transfer.isCanceling else { return nil }
+        guard allowed else {
             block(transfer, download)
             return nil
         }
@@ -174,8 +208,9 @@ final class WebKitDownloads: NSObject {
                     forcesPrompt: false, facts: facts, userInitiated: transfer.isUserInitiated, sourceHost: host))
         }
         transfer.destinationPrompt = nil
-        guard let path, !transfer.hasEnded, transfer.download === download else {
-            if !transfer.hasEnded { transfer.isCanceling = true }
+        guard !transfer.hasEnded, transfer.download === download else { return nil }
+        guard let path, !transfer.isCanceling else {
+            end(transfer, .canceled)
             return nil
         }
         let destination = URL(fileURLWithPath: path)
@@ -209,8 +244,11 @@ final class WebKitDownloads: NSObject {
         return await verdict.action.settle(on: WebKitAutomaticDownloadRequest(page: transfer.page, origin: origin))
     }
     private func block(_ transfer: Transfer, _ download: WKDownload) {
-        guard transfer.download === download, !transfer.hasEnded else { return }
+        guard transfer.page != nil, !transfer.isApprovedRetry,
+            let request = download.originalRequest?.replayableDownloadRequest
+        else { return end(transfer, .failed, detail: "Reload the original page, then try the download again.") }
         forget(download, of: transfer)
+        transfer.replay = request
         report(transfer, .blocked)
     }
 
@@ -218,6 +256,7 @@ final class WebKitDownloads: NSObject {
 
     fileprivate func finish(_ download: WKDownload) {
         guard let transfer = byDownload[ObjectIdentifier(download)] else { return }
+        guard !transfer.isCanceling else { return end(transfer, .canceled) }
         forget(download, of: transfer)
         guard let staging = transfer.staging, let destination = transfer.destination else {
             let detail = "The completed download has no destination."
@@ -229,8 +268,7 @@ final class WebKitDownloads: NSObject {
         transfer.isMovingIn = true
         Task { @MainActor in
             do {
-                let placed = try await BrowserDownloadTransfer.finish(
-                    from: staging, to: destination, quarantine: quarantine)
+                let placed = try await place(staging, destination, quarantine)
                 guard !transfer.isCanceling else {
                     try? FileManager.default.removeItem(at: placed)
                     return end(transfer, .canceled)
@@ -249,7 +287,6 @@ final class WebKitDownloads: NSObject {
     }
     fileprivate func fail(_ download: WKDownload, error: any Error) {
         guard let transfer = byDownload[ObjectIdentifier(download)] else { return }
-        forget(download, of: transfer)
         if transfer.isCanceling || (error as? URLError)?.code == .cancelled {
             end(transfer, .canceled)
         } else {
@@ -259,7 +296,9 @@ final class WebKitDownloads: NSObject {
     private func forget(_ download: WKDownload, of transfer: Transfer) {
         byDownload[ObjectIdentifier(download)] = nil
         guard transfer.download === download else { return }
+        download.delegate = nil
         transfer.download = nil
+        transfer.progress?.cancel()
         transfer.progress = nil
     }
     private func end(
@@ -268,8 +307,17 @@ final class WebKitDownloads: NSObject {
     ) {
         guard !transfer.hasEnded else { return }
         transfer.hasEnded = true
+        if let download = transfer.download { forget(download, of: transfer) }
+        if let prompt = transfer.destinationPrompt { resumeDestination(prompt, with: nil) }
+        transfer.destinationPrompt = nil
         if state != .finished, let staging = transfer.staging { try? FileManager.default.removeItem(at: staging) }
+        transfer.staging = nil
+        transfer.replay = nil
+        transfer.sourceURL = nil
+        // Removal already erased the core's record. A late callback must not recreate it.
+        guard transfers[transfer.engineID] === transfer else { return }
         report(transfer, state, interruption: interruption, detail: detail)
+        transfers[transfer.engineID] = nil
     }
 
     // MARK: - Actions - Sign-in

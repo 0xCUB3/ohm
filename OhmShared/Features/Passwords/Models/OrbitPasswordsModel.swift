@@ -51,6 +51,7 @@ final class OrbitPasswordsModel {
     let browser: BrowserStore
     let spaceAccess: BrowserSpaceAccessController
     let vault: OhmAgentVaultController
+    private let copySecret: @MainActor (String) -> Void
 
     /// The items by title, or nil until they are read.
     private(set) var items: [VaultListItem]?
@@ -84,11 +85,13 @@ final class OrbitPasswordsModel {
     // MARK: - Initializers
 
     init(
-        browser: BrowserStore, spaceAccess: BrowserSpaceAccessController, vault: OhmAgentVaultController
+        browser: BrowserStore, spaceAccess: BrowserSpaceAccessController, vault: OhmAgentVaultController,
+        copySecret: @escaping @MainActor (String) -> Void = OrbitSettingsPlatform.copySecret
     ) {
         self.browser = browser
         self.spaceAccess = spaceAccess
         self.vault = vault
+        self.copySecret = copySecret
     }
 
     // MARK: - Actions - Access
@@ -101,6 +104,7 @@ final class OrbitPasswordsModel {
     /// Asks the device owner once to open the passwords.
     func unlock() async {
         guard case .locked = access else { return }
+        let generation = vault.secrets.approvalGeneration
         access = .asking
         failure = nil
         let answer: Access
@@ -112,7 +116,7 @@ final class OrbitPasswordsModel {
             refusal = Self.message(for: error)
         }
         // It may have locked while the owner was asked.
-        guard case .asking = access else { return }
+        guard case .asking = access, generation == vault.secrets.approvalGeneration else { return }
         access = answer
         failure = refusal
     }
@@ -153,9 +157,18 @@ final class OrbitPasswordsModel {
 
     func load() async {
         guard isUnlocked else { return }
-        let loaded = (try? await vault.listItems(browser: browser)) ?? []
+        let generation = vault.secrets.approvalGeneration
+        let loaded: [VaultListItem]
+        do {
+            loaded = try await vault.listItems(browser: browser)
+        } catch {
+            guard stillOpen(generation) else { return }
+            lock()
+            failure = Self.message(for: error)
+            return
+        }
         let homes = await vault.homes(browser: browser)
-        guard !Task.isCancelled, isUnlocked else { return }
+        guard stillOpen(generation) else { return }
         items = loaded
         lockedSpaces = browser.spaceModels.filter { homes.contains($0.id) && spaceAccess.isLocked($0) }
         selection.formIntersection(loaded.map(\.id))
@@ -171,21 +184,34 @@ final class OrbitPasswordsModel {
 
     // MARK: - Actions - Secrets
 
+    private func stillOpen(_ generation: Int) -> Bool {
+        isUnlocked && !Task.isCancelled && generation == vault.secrets.approvalGeneration
+    }
+
     /// What the login holds, or nil with what went wrong in `failure`.
     func reveal(_ item: VaultListItem) async -> VaultSecret? {
+        let generation = vault.secrets.approvalGeneration
+        guard stillOpen(generation) else { return nil }
         failure = nil
         do {
-            return try await vault.secrets.reveal(item.id, browser: browser)
+            let secret = try await vault.secrets.reveal(item.id, browser: browser)
+            return stillOpen(generation) ? secret : nil
         } catch {
+            guard stillOpen(generation) else { return nil }
             failure = Self.message(for: error)
             return nil
         }
     }
 
     /// Copies what `value` reads from the login, for as long as the pasteboard keeps a secret.
-    func copy(_ value: @escaping (VaultSecret) -> String?, of item: VaultListItem) {
-        Task {
-            if let secret = await reveal(item).flatMap(value) { OrbitSettingsPlatform.copySecret(secret) }
+    @discardableResult
+    func copy(_ value: @escaping (VaultSecret) -> String?, of item: VaultListItem) -> Task<Void, Never> {
+        let generation = vault.secrets.approvalGeneration
+        return Task {
+            guard stillOpen(generation), let secret = await reveal(item), stillOpen(generation),
+                let text = value(secret)
+            else { return }
+            copySecret(text)
         }
     }
 
@@ -195,7 +221,9 @@ final class OrbitPasswordsModel {
     // MARK: - Actions - Changing
 
     func edit(_ item: VaultListItem) async {
-        if let secret = await reveal(item) { draft = OrbitPasswordDraft(secret: secret, isNew: false) }
+        let generation = vault.secrets.approvalGeneration
+        guard let secret = await reveal(item), stillOpen(generation) else { return }
+        draft = OrbitPasswordDraft(secret: secret, isNew: false)
     }
 
     /// Saves a login the person added or changed, and selects a new one.

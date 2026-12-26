@@ -19,12 +19,21 @@ final class VaultSecretsTests: XCTestCase {
         private(set) lazy var secrets = VaultSecrets(
             passkeyStore: InMemoryVaultPasskeyStore(), authenticator: authenticator, now: { [unowned self] in now })
 
-        init() throws {
+        init(locks: @escaping CredentialSpaceLocks = { _ in [:] }) throws {
             browser = BrowserStore(
                 seed: SessionState.Seed.preview,
                 credentialVault: KeychainCredentialVault(
-                    store: InMemoryCredentialKeychainStore(), servicePrefix: "tests"))
+                    store: InMemoryCredentialKeychainStore(), servicePrefix: "tests", locks: locks))
             spaceID = try XCTUnwrap(browser.selectedSpaceID)
+        }
+
+        func passwords(
+            passkeys: (any VaultPasskeyStoring)? = nil, copy: @escaping @MainActor (String) -> Void = { _ in }
+        ) -> OrbitPasswordsModel {
+            OrbitPasswordsModel(
+                browser: browser, spaceAccess: BrowserSpaceAccessController(core: browser.core),
+                vault: OhmAgentVaultController(
+                    isolated: true, passkeyStore: passkeys, deviceAuthenticator: authenticator), copySecret: copy)
         }
 
         func add(_ site: String = "example.com", password: String = "secret") async throws -> UUID {
@@ -49,7 +58,81 @@ final class VaultSecretsTests: XCTestCase {
         }
     }
 
+    @MainActor
+    private final class Read {
+        var onRead: (() -> Void)?
+
+        func check() {
+            onRead?()
+            onRead = nil
+        }
+    }
+
+    private actor UnavailablePasskeys: VaultPasskeyStoring {
+        func passkeys() throws -> [VaultPasskeyMetadata] { throw CocoaError(.fileReadUnknown) }
+        func homes() -> [UUID: UUID] { [:] }
+        func passkeyRecord(id: UUID) -> VaultPasskeyRecord? { nil }
+        func savePasskey(_ record: VaultPasskeyRecord) {}
+        func noteUse(of id: UUID, at date: Date, signCount: UInt32) {}
+        func isBackedUp(_ id: UUID?) -> Bool { false }
+        func deletePasskey(id: UUID) {}
+    }
+
     // MARK: - Actions - Access
+
+    func testLockWhileAuthenticatingRequiresFreshApproval() async throws {
+        let fixture = try Fixture()
+        let model = fixture.passwords()
+        fixture.authenticator.meanwhile = { model.lock() }
+        await model.unlock()
+        fixture.authenticator.meanwhile = {}
+        XCTAssertFalse(model.isUnlocked)
+        await model.unlock()
+        XCTAssertTrue(model.isUnlocked)
+        XCTAssertEqual(fixture.authenticator.asked, 2)
+    }
+
+    func testLockDuringKeychainReadDiscardsClipboardAndEditorSecrets() async throws {
+        let read = Read()
+        let fixture = try Fixture { _ in
+            await read.check()
+            return [:]
+        }
+        _ = try await fixture.add()
+        var clipboardWrites = 0
+        let model = fixture.passwords { _ in clipboardWrites += 1 }
+        await model.unlock()
+        await model.load()
+        let item = try XCTUnwrap(model.items?.first)
+        read.onRead = { model.lock() }
+        await model.copy(\.password, of: item).value
+        XCTAssertFalse(model.isUnlocked)
+        XCTAssertEqual(clipboardWrites, 0)
+
+        await model.unlock()
+        read.onRead = { model.lock() }
+        await model.edit(item)
+        XCTAssertFalse(model.isUnlocked)
+        XCTAssertNil(model.draft)
+        XCTAssertNil(model.failure)
+        await model.unlock()
+        XCTAssertEqual(fixture.authenticator.asked, 3)
+    }
+
+    func testFailedInventoryOffersAnotherUnlockInsteadOfAnEmptyList() async throws {
+        let fixture = try Fixture()
+        let model = fixture.passwords(passkeys: UnavailablePasskeys())
+        await model.unlock()
+        await model.load()
+        XCTAssertNil(model.items)
+        XCTAssertNotNil(model.failure)
+        XCTAssertFalse(model.isUnlocked)
+        let empty = fixture.passwords()
+        await empty.unlock()
+        await empty.load()
+        XCTAssertEqual(empty.items?.count, 0)
+        XCTAssertNil(empty.failure)
+    }
 
     func testOneApprovalShowsSeveralPasswordsUntilItRunsOut() async throws {
         let fixture = try Fixture()

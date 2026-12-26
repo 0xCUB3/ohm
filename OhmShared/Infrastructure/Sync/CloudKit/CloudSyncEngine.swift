@@ -9,6 +9,7 @@ actor BrowserCloudSyncEngine {
     private let database: @Sendable () -> CKDatabase
     private let core: OhmKernel
     private let codec: BrowserCloudRecordCodec
+    private let uploadQueries: BrowserCloudUploadSource.Queries
     private let automaticallySync: Bool
     private let statusHandler: StatusHandler?
     private let activityHandler: ActivityHandler?
@@ -27,10 +28,11 @@ actor BrowserCloudSyncEngine {
 
     init(
         database: @autoclosure @escaping @Sendable () -> CKDatabase, core: OhmKernel, automaticallySync: Bool = true,
+        uploadQueries: BrowserCloudUploadSource.Queries? = nil,
         statusHandler: StatusHandler? = nil, activityHandler: ActivityHandler? = nil
     ) throws {
         try self.init(
-            database: database, codec: BrowserCloudRecordCodec(), core: core,
+            database: database, codec: BrowserCloudRecordCodec(), core: core, uploadQueries: uploadQueries,
             automaticallySync: automaticallySync, statusHandler: statusHandler, activityHandler: activityHandler)
     }
 
@@ -46,10 +48,12 @@ actor BrowserCloudSyncEngine {
 
     private init(
         database: @escaping @Sendable () -> CKDatabase, codec: BrowserCloudRecordCodec, core: OhmKernel,
-        automaticallySync: Bool, statusHandler: StatusHandler?, activityHandler: ActivityHandler?
+        uploadQueries: BrowserCloudUploadSource.Queries? = nil, automaticallySync: Bool, statusHandler: StatusHandler?,
+        activityHandler: ActivityHandler?
     ) throws {
         (self.codec, self.database, self.core, self.automaticallySync) = (codec, database, core, automaticallySync)
         (self.statusHandler, self.activityHandler) = (statusHandler, activityHandler)
+        self.uploadQueries = uploadQueries ?? .init(core: core)
         transport = try core.query(CloudTransport())
         if transport.awaitsAccountDecision { status = .pausedForAccountConfirmation }
     }
@@ -57,22 +61,23 @@ actor BrowserCloudSyncEngine {
     func start() async {
         isStopped = false
         guard !transport.awaitsAccountDecision else { return await updateStatus(.pausedForAccountConfirmation) }
-        do { try await send(SettleCloudOverwrite()) } catch { return await updateStatus(.failed(Self.describe(error))) }
+        do { try await send(SettleCloudOverwrite()) } catch { return await recordFailure(error) }
         guard !isStopped else { return }
         let syncEngine = initializedEngine()
         if transport.requiresFullPull {
-            do { _ = try await pullFromICloud() } catch { return await updateStatus(.failed(Self.describe(error))) }
+            do { _ = try await pullFromICloud() } catch { return }
         }
         if transport.engineState == nil {
             syncEngine.state.add(pendingDatabaseChanges: codec.zones.map { .saveZone($0) })
         }
-        await enqueueLocalChanges(on: syncEngine)
+        guard await enqueueLocalChanges(on: syncEngine) else { return }
         // Start fetches and sends once so missed pushes and held-back saves catch up.
         try? await exchange(on: syncEngine)
     }
 
     func stop() async {
         isStopped = true
+        status = .stopped
         await engine?.cancelOperations()
         engine = nil
     }
@@ -100,6 +105,9 @@ actor BrowserCloudSyncEngine {
                 throw remoteError(String(localized: "Pull from iCloud to recover an incomplete download."))
             }
             await enqueueLocalChanges(on: syncEngine)
+            guard !isStopped else { throw CancellationError() }
+            guard !transport.awaitsAccountDecision else { return await updateStatus(.pausedForAccountConfirmation) }
+            try throwIfEventFailed()
             try await syncEngine.sendChanges(.init(scope: .zoneIDs(codec.zoneIDs)))
             guard !isStopped else { throw CancellationError() }
             try throwIfEventFailed()
@@ -130,7 +138,9 @@ actor BrowserCloudSyncEngine {
             isPullingSnapshot = false
             let syncEngine = initializedEngine()
             await enqueueLocalChanges(on: syncEngine)
+            try throwIfEventFailed()
             await activityHandler?(.fetched(recordCount: snapshot.records.count))
+            guard !isStopped, !transport.awaitsAccountDecision else { throw CancellationError() }
             try await syncEngine.sendChanges(.init(scope: .zoneIDs(codec.zoneIDs)))
             try throwIfEventFailed()
             return snapshot.records.count
@@ -144,7 +154,7 @@ actor BrowserCloudSyncEngine {
             if status == .syncing { await updateStatus(.idle) }
             return result
         } catch {
-            await updateStatus(.failed(Self.describe(error)))
+            if !isStopped && !transport.awaitsAccountDecision { await updateStatus(.failed(Self.describe(error))) }
             throw error
         }
     }
@@ -191,8 +201,7 @@ actor BrowserCloudSyncEngine {
             @unknown default: break
             }
         } catch {
-            eventFailureDescription = Self.describe(error)
-            await updateStatus(.failed(Self.describe(error)))
+            await recordFailure(error)
         }
     }
 
@@ -215,18 +224,39 @@ actor BrowserCloudSyncEngine {
             @unknown default: false
             }
         }
-        await core.settleSync()
+        guard !changes.isEmpty else { return nil }
         let saves = changes.compactMap { if case .saveRecord(let id) = $0 { id } else { nil } }
-        let source = BrowserCloudUploadSource(core: core, codec: codec, saves: saves)
-        do { try await source.prepare() } catch { return nil }
-        guard canMakeUploadBatch, let kept = try? core.query(CloudFieldsOf(recordNames: saves.map(\.recordName))) else {
+        guard let (source, fields) = await prepareUploads(for: saves) else { return nil }
+        let batch = BrowserCloudUploadBatch(codec: codec, systemFields: fields, syncEngine: syncEngine)
+        let result = await CKSyncEngine.RecordZoneChangeBatch(pendingChanges: changes) { recordID in
+            await self.upload(for: recordID, from: source)?.record(for: recordID, in: batch)
+        }
+        guard await !source.failed, canMakeUploadBatch else { return nil }
+        return result
+    }
+
+    func prepareUploads(for saves: [CKRecord.ID]) async -> (BrowserCloudUploadSource, [String: CloudRecordFields])? {
+        await core.settleSync()
+        guard canMakeUploadBatch else { return nil }
+        let source = BrowserCloudUploadSource(queries: uploadQueries, codec: codec, saves: saves)
+        do {
+            let fields = try await source.prepare()
+            guard canMakeUploadBatch else { return nil }
+            return (source, fields)
+        } catch {
+            await recordFailure(error)
             return nil
         }
-        let systemFields = kept.records.reduce(into: [String: CloudRecordFields]()) { $0[$1.recordName] = $1 }
-        // Keep the codec copy in `batch` so the Sendable closure never collides with `self.codec` in Swift 6.2.
-        let batch = BrowserCloudUploadBatch(codec: codec, systemFields: systemFields, syncEngine: syncEngine)
-        return await CKSyncEngine.RecordZoneChangeBatch(pendingChanges: changes) { recordID in
-            await source.upload(for: recordID).record(for: recordID, in: batch)
+    }
+
+    func upload(for id: CKRecord.ID, from source: BrowserCloudUploadSource) async -> (any BrowserCloudUpload)? {
+        guard canMakeUploadBatch else { return nil }
+        do {
+            let upload = try await source.upload(for: id)
+            return canMakeUploadBatch ? upload : nil
+        } catch {
+            await recordFailure(error)
+            return nil
         }
     }
 
@@ -244,18 +274,33 @@ actor BrowserCloudSyncEngine {
         return result
     }
 
-    private func enqueueLocalChanges(on syncEngine: CKSyncEngine) async {
-        guard let pending = try? await pendingUploads(), !isStopped, !transport.awaitsAccountDecision else { return }
+    @discardableResult
+    private func enqueueLocalChanges(on syncEngine: CKSyncEngine) async -> Bool {
+        guard let pending = await pendingUploads(), !isStopped, !transport.awaitsAccountDecision else { return false }
         var changes: [CKSyncEngine.PendingRecordZoneChange] = []
         changes.reserveCapacity(pending.records.count + pending.removals.count)
         for record in pending.records { changes.append(.saveRecord(codec.recordID(for: record))) }
         for removal in pending.removals { changes.append(.deleteRecord(codec.recordID(for: removal))) }
         syncEngine.state.add(pendingRecordZoneChanges: changes)
+        return true
     }
 
-    private func pendingUploads() async throws -> PendingUploadList {
+    func pendingUploads() async -> PendingUploadList? {
         await core.settleSync()
-        return try core.query(PendingUploads())
+        guard !isStopped, !transport.awaitsAccountDecision else { return nil }
+        do {
+            return try uploadQueries.pending(PendingUploads())
+        } catch {
+            await recordFailure(error)
+            return nil
+        }
+    }
+
+    private func recordFailure(_ error: any Error) async {
+        guard !isStopped, !transport.awaitsAccountDecision else { return }
+        let message = Self.describe(error)
+        eventFailureDescription = message
+        await updateStatus(.failed(message))
     }
 
     @discardableResult
@@ -287,7 +332,7 @@ actor BrowserCloudSyncEngine {
     }
 
     private func remoteError(_ message: String) -> BrowserCloudSyncError { .remoteChangeNotApplied(message) }
-    private func throwIfEventFailed() throws { if let failure = eventFailureDescription { throw remoteError(failure) } }
+    func throwIfEventFailed() throws { if let failure = eventFailureDescription { throw remoteError(failure) } }
 
     private static func describe(_ error: any Error) -> String {
         (error as? Rejection)?.explanation ?? error.localizedDescription
