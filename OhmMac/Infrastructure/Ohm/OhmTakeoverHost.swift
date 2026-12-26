@@ -287,12 +287,11 @@ final class OhmTakeoverHost {
         guard let gate, let resolved else {
             throw DeviceLinkError.handshakeFailed("This page isn’t available for remote Live Page.")
         }
-        if active != nil { await endSession(reason: .sessionReplaced) }
-
         let takeoverID = UUID()
         let capture = OhmTakeoverCapture(
             source: resolved.target.captureSource, maxWidth: CGFloat(request.viewportWidth),
             prefersH264: request.prefersH264)
+        if active != nil { await endSession(reason: .sessionReplaced) }
         let session = ActiveSession(
             takeoverID: takeoverID, chatID: thread.id, turnID: thread.turns.last?.id,
             approvalID: resolved.approvalID, isWaitingApproval: resolved.isWaitingApproval,

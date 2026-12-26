@@ -269,7 +269,11 @@ struct BrowserCommandActions: BrowserNumberedSelectionPerformer {
         else { return }
         browser.selectTab(assignment.tabID)
         pages.select()
-        pages.activePage(matching: assignment)?.load(savedURL)
+        if let page = pages.activePage(matching: assignment) {
+            page.load(savedURL)
+        } else {
+            _ = pages.load(savedURL)
+        }
     }
 
     func duplicateSelectedTab() { reconcileAndSelect(browser.duplicateSelectedTab() != nil) }

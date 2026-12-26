@@ -169,9 +169,9 @@ final class OhmOhmBrowserBridge: OhmBrowserBridge {
         residency.removeAll()
     }
 
-    /// Re-arms idle release timers for all active rendering holds (e.g. when a REPL script finishes).
+    /// Re-arms idle release timers for all active rendering and residency holds (e.g. when a REPL script finishes).
     func refreshHoldIdleTimers() {
-        for tabID in Array(held.keys) { scheduleHoldIdleRelease(for: tabID) }
+        for tabID in Set(held.keys).union(residency.keys) { scheduleHoldIdleRelease(for: tabID) }
     }
 
     /// Releases all active rendering holds and cancels their idle timers without ending the bridge session.
@@ -1824,7 +1824,7 @@ final class OhmOhmBrowserBridge: OhmBrowserBridge {
             }
             held[tabID] = hold
         }
-        if held[tabID] != nil { scheduleHoldIdleRelease(for: tabID) }
+        if held[tabID] != nil || residency[tabID] != nil { scheduleHoldIdleRelease(for: tabID) }
         let isWatched = observed[tabID] == enginePage.id
         if !isWatched || restingWatches.contains(tabID), enginePage.observeActivity(true) {
             observed[tabID] = enginePage.id
@@ -1849,25 +1849,35 @@ final class OhmOhmBrowserBridge: OhmBrowserBridge {
 
     func hasRenderingHold(for tabID: UUID) -> Bool { held[tabID] != nil }
 
+    func hasResidencyHold(for tabID: UUID) -> Bool { residency[tabID] != nil }
+
     func releaseRenderingHold(for tabID: UUID) {
         holdIdleTasks.removeValue(forKey: tabID)?.cancel()
         if let hold = held.removeValue(forKey: tabID), let page = agentEnginePage(tabID), page.id == hold.pageID {
             page.releaseRendering(hold)
         }
+        if residency[tabID] != nil { scheduleHoldIdleRelease(for: tabID) }
     }
 
     private func scheduleHoldIdleRelease(for tabID: UUID) {
         holdIdleTasks.removeValue(forKey: tabID)?.cancel()
-        guard let expectedHold = held[tabID] else { return }
+        let expectedHold = held[tabID]
+        let expectedResidency = residency[tabID]
+        guard expectedHold != nil || expectedResidency != nil else { return }
         let timeout = renderingHoldIdleTimeout
         holdIdleTasks[tabID] = Task { @MainActor [weak self] in
             try? await Task.sleep(for: timeout)
             guard let self, !Task.isCancelled else { return }
-            guard !self.isReleased,
-                let current = self.held[tabID],
-                current.token == expectedHold.token,
-                current.pageID == expectedHold.pageID
-            else {
+            guard !self.isReleased else {
+                self.holdIdleTasks.removeValue(forKey: tabID)
+                return
+            }
+            let renderingMatches =
+                expectedHold != nil
+                && self.held[tabID]?.token == expectedHold?.token
+                && self.held[tabID]?.pageID == expectedHold?.pageID
+            let residencyMatches = expectedResidency != nil && self.residency[tabID] === expectedResidency
+            guard renderingMatches || residencyMatches else {
                 self.holdIdleTasks.removeValue(forKey: tabID)
                 return
             }
@@ -1876,9 +1886,14 @@ final class OhmOhmBrowserBridge: OhmBrowserBridge {
                 return
             }
             self.holdIdleTasks.removeValue(forKey: tabID)
-            self.held.removeValue(forKey: tabID)
-            if let page = self.agentEnginePage(tabID), page.id == expectedHold.pageID {
-                page.releaseRendering(expectedHold)
+            if renderingMatches, let expectedHold {
+                self.held.removeValue(forKey: tabID)
+                if let page = self.agentEnginePage(tabID), page.id == expectedHold.pageID {
+                    page.releaseRendering(expectedHold)
+                }
+            }
+            if residencyMatches {
+                self.residency.removeValue(forKey: tabID)
             }
         }
     }

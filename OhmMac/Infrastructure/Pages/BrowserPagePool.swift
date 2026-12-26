@@ -23,8 +23,6 @@ final class BrowserPagePool:
     private final class Opening {
         let read: BrowserTabStateCoordinator.Read
         var task: Task<Void, Never>?
-        /// Where the person sent the card before its page opened.
-        var navigation: ((BrowserPage) -> Bool)?
 
         init(read: BrowserTabStateCoordinator.Read) { self.read = read }
 
@@ -32,6 +30,13 @@ final class BrowserPagePool:
             task?.cancel()
             read.cancel()
         }
+    }
+
+    /// An accepted navigation queued for a cold tab while its archived history is being read.
+    private struct PendingNavigation {
+        let spaceID: UUID
+        let profileID: UUID
+        let run: (BrowserPage) -> Bool
     }
 
     // MARK: - Static Variables
@@ -60,6 +65,7 @@ final class BrowserPagePool:
         }
     }
     @ObservationIgnored private var openings: [UUID: Opening] = [:]
+    @ObservationIgnored private var pendingNavigations: [UUID: PendingNavigation] = [:]
     private(set) var residencyRevision: Int {
         get { runtimeStore.revision }
         set { runtimeStore.revision = newValue }
@@ -420,10 +426,8 @@ final class BrowserPagePool:
             read.answers(assignment, expecting: tab.url.flatMap(URL.init(address:)))
         else {
             select()
-            if let next = openings[tabID] {
-                next.navigation = opening.navigation
-            } else if let page = host.page(matching: assignment) {
-                _ = opening.navigation?(page)
+            if openings[tabID] == nil, let page = host.page(matching: assignment) {
+                _ = consumePendingNavigation(for: tabID, spaceID: space.id, profileID: space.profileID, on: page)
             }
             return
         }
@@ -433,15 +437,26 @@ final class BrowserPagePool:
         runtimeStore.updatePresentation(of: self)
         if activeTabID == tabID { card.page.awaitInputSincePresented() }
         loadInitialURL(for: card)
-        _ = opening.navigation?(card.page)
+        _ = consumePendingNavigation(for: tabID, spaceID: space.id, profileID: space.profileID, on: card.page)
     }
 
     /// Navigates the focused card, once its page opens when it is still cold.
     private func navigateActivePage(_ navigation: @escaping (BrowserPage) -> Bool) -> Bool {
         if let activePage { return navigation(activePage) }
         guard let activeTabID, let opening = openings[activeTabID] else { return false }
-        opening.navigation = navigation
+        let assignment = opening.read.assignment
+        pendingNavigations[activeTabID] = PendingNavigation(
+            spaceID: assignment.spaceID, profileID: assignment.profileID, run: navigation)
         return true
+    }
+
+    private func consumePendingNavigation(
+        for tabID: UUID, spaceID: UUID, profileID: UUID, on page: BrowserPage
+    ) -> Bool {
+        guard let pending = pendingNavigations.removeValue(forKey: tabID),
+            pending.spaceID == spaceID, pending.profileID == profileID
+        else { return false }
+        return pending.run(page)
     }
 
     /// Counts a page still waiting for its history, so entering its Space goes
@@ -454,7 +469,11 @@ final class BrowserPagePool:
     // MARK: - Actions - Opening pages
 
     private func startInitialNavigations(_ cards: [Card]) {
-        for card in cards { loadInitialURL(for: card) }
+        for card in cards {
+            loadInitialURL(for: card)
+            _ = consumePendingNavigation(
+                for: card.tab.id, spaceID: card.page.spaceID, profileID: card.page.profileID, on: card.page)
+        }
     }
 
     private var pageSplitLinkHost: BrowserSplitLinkHost {
@@ -525,6 +544,7 @@ final class BrowserPagePool:
 
     func reconcile(validTabIDs: Set<UUID>) {
         host.reconcile(validTabIDs: validTabIDs)
+        pendingNavigations = pendingNavigations.filter { validTabIDs.contains($0.key) }
         if let activeTabID, !validTabIDs.contains(activeTabID) { self.activeTabID = nil }
         let filtered = presentedTabIDs.filter(validTabIDs.contains)
         if filtered.count != presentedTabIDs.count { presentedTabIDs = filtered }
@@ -712,6 +732,7 @@ final class BrowserPagePool:
     }
 
     func prepareRelock(of space: SpaceModel) {
+        pendingNavigations = pendingNavigations.filter { $0.value.spaceID != space.id }
         if openings.values.contains(where: { $0.read.assignment.spaceID == space.id }) {
             deactivatePagePresentation()
         }

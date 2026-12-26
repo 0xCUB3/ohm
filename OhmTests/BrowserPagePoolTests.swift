@@ -387,6 +387,9 @@ final class BrowserPagePoolTests: XCTestCase {
             XCTAssertNil(pool.activePage, "A cold tab is presented without waiting for its archive.")
         }
         XCTAssertTrue(pool.load(launch.next), "An address opened meanwhile waits for the tab's history.")
+        // Switching away and returning before the read finishes must keep the accepted navigation.
+        present(pool, tab: second, in: space.id)
+        present(pool, tab: first, in: space.id)
         archive.open()
         await waitUntil { pool.activePage?.webView.backForwardList.currentItem?.url == launch.next }
 

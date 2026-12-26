@@ -626,23 +626,27 @@ final class WebKitAgentStageTests: XCTestCase {
 
         _ = try bridge.page(tabID)
         XCTAssertTrue(bridge.hasRenderingHold(for: tabID))
+        XCTAssertTrue(bridge.hasResidencyHold(for: tabID))
 
-        // While a script is executing, the idle timer must keep the hold alive.
+        // While a script is executing, the idle timer must keep both holds alive.
         bridge.isRunningScript = true
         try await Task.sleep(for: .milliseconds(200))
         XCTAssertTrue(bridge.hasRenderingHold(for: tabID))
+        XCTAssertTrue(bridge.hasResidencyHold(for: tabID))
 
-        // Once the script ends and idle timers refresh, the hold releases cleanly.
+        // Once the script ends and idle timers refresh, both holds release cleanly.
         bridge.isRunningScript = false
         bridge.refreshHoldIdleTimers()
-        for _ in 0..<80 where bridge.hasRenderingHold(for: tabID) {
+        for _ in 0..<80 where bridge.hasRenderingHold(for: tabID) || bridge.hasResidencyHold(for: tabID) {
             try await Task.sleep(for: .milliseconds(25))
         }
         XCTAssertFalse(bridge.hasRenderingHold(for: tabID))
+        XCTAssertFalse(bridge.hasResidencyHold(for: tabID))
 
-        // Subsequent tool access transparently re-acquires the hold.
+        // Subsequent tool access transparently re-acquires both holds.
         _ = try bridge.page(tabID)
         XCTAssertTrue(bridge.hasRenderingHold(for: tabID))
+        XCTAssertTrue(bridge.hasResidencyHold(for: tabID))
     }
 
     func testAHoldLetGoDuringInputKeepsTheStageUntilTheInputEnds() async throws {

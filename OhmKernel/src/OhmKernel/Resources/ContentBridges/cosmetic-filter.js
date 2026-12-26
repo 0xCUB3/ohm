@@ -258,7 +258,7 @@
     const end = performance.now() + Math.max(1, Math.min(sliceBudget, spare));
     const late = () => performance.now() >= end;
     let count = 0;
-    if (resurvey && performance.now() >= resumeAt) {
+    if (resurvey && performance.now() >= resumeAt && walk?.root !== document.documentElement) {
       resurvey = false;
       queued = 0;
       observer.observe(document, watched);
