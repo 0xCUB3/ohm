@@ -481,6 +481,8 @@ public struct RemoteChatSessionSummary: Identifiable, Codable, Sendable, Equatab
     public var hasChildPendingApproval: Bool?
     /// Generic pending background items (schedules, watches, timers) keeping this chat waiting.
     public var pendingBackgroundTasks: [RemotePendingBackgroundTask]?
+    /// The last live frame of the running turn that a snapshot of the chat already tells of. Never set in a list.
+    public var streamSequence: Int?
 
     public init(
         id: UUID, title: String, spaceName: String, preview: String, modelLabel: String? = nil,
@@ -630,6 +632,10 @@ public struct RemoteChatSessionDetail: Codable, Sendable, Equatable {
 
     public let session: RemoteChatSessionSummary
     public let messages: [RemoteChatMessage]
+
+    /// Whether each reply has its turn's ID, as Ohm's do and `ohmd`'s don't. A prompt alone can't tell a turn from an
+    /// earlier one that said the same.
+    public var namesTurns: Bool { messages.contains { $0.role == "assistant" && $0.record != nil } }
 
     public init(session: RemoteChatSessionSummary, messages: [RemoteChatMessage]) {
         (self.session, self.messages) = (session, messages)
@@ -944,28 +950,6 @@ public struct RemoteAgentStreamFrame: Sendable, Equatable {
 
     public init(sessionID: UUID, turnID: String? = nil, sequence: Int? = nil, event: RemoteAgentStreamEvent) {
         (self.sessionID, self.turnID, self.sequence, self.event) = (sessionID, turnID, sequence, event)
-    }
-}
-
-/// Drops delayed or duplicate streaming frames from prior turns after steering.
-public struct AgentStreamTurnFilter: Sendable {
-    public var activeTurnID: String?
-    private var lastSequenceByTurn: [String: Int] = [:]
-
-    public init(activeTurnID: String? = nil) { self.activeTurnID = activeTurnID }
-
-    public mutating func accepts(_ frame: RemoteAgentStreamFrame) -> Bool {
-        if let activeTurnID, let frameTurnID = frame.turnID, frameTurnID != activeTurnID { return false }
-        if let frameTurnID = frame.turnID, let sequence = frame.sequence {
-            if let last = lastSequenceByTurn[frameTurnID], sequence <= last { return false }
-            lastSequenceByTurn[frameTurnID] = sequence
-        }
-        return true
-    }
-
-    public mutating func reset(to turnID: String?) {
-        activeTurnID = turnID
-        lastSequenceByTurn.removeAll(keepingCapacity: true)
     }
 }
 

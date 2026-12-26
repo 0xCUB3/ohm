@@ -110,10 +110,11 @@ final class OhmMacDeviceLinkHost: BrowserDeviceLinkHosting {
         }
         startEventBroadcaster(for: server)
         installEventForwarder()
-        announceChats(on: server)
         await server.startHosting()
         listeningPort = await server.waitUntilListeningPortReady(timeout: .seconds(2))
         isHosting = true
+        // It ends itself while nothing is hosted, so a device that connects before now must not start it.
+        announceChats(on: server)
         bridge.ownRoutes = { [weak self] in await self?.currentHostRoutes() ?? [] }
     }
 
@@ -170,22 +171,10 @@ final class OhmMacDeviceLinkHost: BrowserDeviceLinkHosting {
             bufferingPolicy: .bufferingNewest(256))
         eventContinuation = continuation
         eventBroadcastTask = Task { [weak self] in
-            var lastSequenceByThread: [UUID: (turnID: String?, sequence: Int)] = [:]
-            var needsResync = false
             for await item in stream {
                 guard !Task.isCancelled else { break }
                 guard let self, self.isHosting, self.shareableThread(item.threadID) != nil else { continue }
-                if let seq = item.event.sequence {
-                    let previous = lastSequenceByThread[item.threadID]
-                    let isGap = previous?.turnID == item.event.turnID ? seq > (previous?.sequence ?? 0) + 1 : seq > 1
-                    lastSequenceByThread[item.threadID] = (turnID: item.event.turnID, sequence: seq)
-                    if isGap { needsResync = true }
-                }
                 await server.broadcastEvent(item.event, requiredScope: .approve)
-                if needsResync {
-                    needsResync = false
-                    await server.broadcastChatsChanged()
-                }
             }
         }
     }
@@ -862,6 +851,13 @@ final class OhmMacDeviceLinkHost: BrowserDeviceLinkHosting {
     }
 
     func send(_ request: RemoteChatSendRequest) -> RemoteChatSessionDetail? {
+        // A device that never heard back sends the same turn again.
+        if let turnID = request.turnID.flatMap(UUID.init(uuidString:)),
+            let (_, thread) = request.sessionID.flatMap({ shareableThread($0) }),
+            thread.turns.contains(where: { $0.id == turnID })
+        {
+            return detail(thread)
+        }
         let core = application.browser.core
         if let incomingDepth = request.delegatedDepth,
             incomingDepth < 0 || incomingDepth > AgentDelegationLimits.maxDepth
@@ -1123,6 +1119,8 @@ final class OhmMacDeviceLinkHost: BrowserDeviceLinkHosting {
     }
 
     private func detail(_ thread: BrowserAskThread, includeLiveSecretPrompts: Bool = true) -> RemoteChatSessionDetail {
+        // Ask may not have been on yet when hosting began.
+        installEventForwarder()
         var messages: [RemoteChatMessage] = []
         messages.reserveCapacity(thread.turns.count * 2)
         for turn in thread.turns {
@@ -1138,9 +1136,11 @@ final class OhmMacDeviceLinkHost: BrowserDeviceLinkHosting {
                 .init(id: Self.promptID(turn.id), role: "user", text: turn.prompt, timestamp: turn.startedAt))
             messages.append(reply)
         }
-        return RemoteChatSessionDetail(
-            session: summary(thread, includeLiveSecretPrompts: includeLiveSecretPrompts), messages: messages
-        ).boundedForTransport()
+        var session = summary(thread, includeLiveSecretPrompts: includeLiveSecretPrompts)
+        if let sent = streamSequenceByThread[thread.id], sent.turnID == thread.runningTurn?.id {
+            session.streamSequence = sent.sequence
+        }
+        return RemoteChatSessionDetail(session: session, messages: messages).boundedForTransport()
     }
 
     private static func approval(_ a: BrowserAskApproval) -> RemoteChatApproval {

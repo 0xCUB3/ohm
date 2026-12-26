@@ -5,13 +5,16 @@ import OhmDeviceLink
 import OhmMemory
 import os
 
-/// Runs Ask turns on a paired Mac over Device Link and polls until the reply settles.
+/// Runs Ask turns on a paired Mac over Device Link: shows its live frames, and reads the chat again now and then for
+/// what they missed, until the reply settles.
 @MainActor
 final class OhmRemoteAskBackend: BrowserAskBackend {
     // MARK: - Static Variables
 
     private static let logger = Logger(subsystem: "app.ohm.browser", category: "RemoteAskBackend")
     private static let pollInterval: Duration = .milliseconds(700)
+    /// How soon a missing live frame is made up for.
+    private static let gapInterval: Duration = .milliseconds(100)
     private static let silenceLimit: Duration = .seconds(30)
 
     // MARK: - Variables
@@ -84,66 +87,72 @@ final class OhmRemoteAskBackend: BrowserAskBackend {
         var pollSleepTask: Task<Void, Never>?
         defer { pollSleepTask?.cancel() }
 
-        let liveTask: Task<Void, Never>?
-        if let frameStream = await bridge.subscribeAgentFrames(host, sessionID: plannedSessionID) {
-            guard !Task.isCancelled, activeTurnsBySession[plannedSessionID] == turnID else { return }
+        var feed = AgentTurnFeed(turnID: turnID.uuidString)
+        var liveTask: Task<Void, Never>?
+        defer { liveTask?.cancel() }
+
+        func show(_ event: RemoteAgentStreamEvent) {
+            switch event {
+            case .textDelta(let chunk):
+                reply += chunk
+                continuation.yield(.textDelta(chunk))
+            case .reasoningDelta(let chunk): continuation.yield(.reasoningDelta(chunk))
+            case .modelResolved(let label): continuation.yield(.modelResolved(label))
+            case .toolCallStarted(let id, let toolName):
+                // The chat keeps what was said until now with the step, and the reply starts over.
+                reply = ""
+                stepsStarted += 1
+                continuation.yield(.stepStarted(id: id, toolName: toolName))
+            case .toolCallDetail(let id, let detail, let kind, let intent):
+                continuation.yield(
+                    .stepDetail(
+                        id: id, detail: detail.isEmpty ? nil : detail,
+                        kind: kind.flatMap(BrowserAskStepKind.init(rawValue:)), intent: intent))
+            case .toolCallFinished(let id, let isError):
+                continuation.yield(.stepFinished(id: id, isError: isError))
+            case .toolCallWork(let id, let work): continuation.yield(.stepWork(id: id, work))
+            case .toolCallOutput(let id, let chunk): continuation.yield(.stepOutput(id: id, chunk))
+            case .approvalRequired(let approval):
+                liveApprovalEpoch += 1
+                liveApprovalSeenEpoch[approval.id] = liveApprovalEpoch
+                if !pendingApprovals.contains(where: { $0.id == approval.id }) {
+                    pendingApprovals.append(approval)
+                }
+                continuation.yield(.approval(Self.approval(approval)))
+            case .completed(let finalText): liveTerminalEvent = .completed(finalText)
+            case .failed(let message): liveTerminalEvent = .failed(message)
+            case .stopped: liveTerminalEvent = .stopped
+            }
+        }
+        /// Shows the turn's live frames from now on. The link they came on before may have ended.
+        func listen() async {
+            guard let frames = await bridge.subscribeAgentFrames(host, sessionID: plannedSessionID),
+                !Task.isCancelled, activeTurnsBySession[plannedSessionID] == turnID
+            else { return }
             liveStreamActive = true
             let task = Task { @MainActor in
-                var turnFilter = AgentStreamTurnFilter(activeTurnID: turnID.uuidString)
-                for await frame in frameStream {
+                for await frame in frames {
                     guard !Task.isCancelled, self.activeTurnsBySession[plannedSessionID] == turnID else { break }
-                    guard turnFilter.accepts(frame) else { continue }
-                    sawLiveFrame = true
                     lastAnswer = .now
-                    switch frame.event {
-                    case .textDelta(let chunk):
-                        reply += chunk
-                        continuation.yield(.textDelta(chunk))
-                    case .reasoningDelta(let chunk): continuation.yield(.reasoningDelta(chunk))
-                    case .modelResolved(let label): continuation.yield(.modelResolved(label))
-                    case .toolCallStarted(let id, let toolName):
-                        // The chat keeps what was said until now with the step, and the reply starts over.
-                        reply = ""
-                        stepsStarted += 1
-                        continuation.yield(.stepStarted(id: id, toolName: toolName))
-                    case .toolCallDetail(let id, let detail, let kind, let intent):
-                        continuation.yield(
-                            .stepDetail(
-                                id: id, detail: detail.isEmpty ? nil : detail,
-                                kind: kind.flatMap(BrowserAskStepKind.init(rawValue:)), intent: intent))
-                    case .toolCallFinished(let id, let isError):
-                        continuation.yield(.stepFinished(id: id, isError: isError))
-                    case .toolCallWork(let id, let work): continuation.yield(.stepWork(id: id, work))
-                    case .toolCallOutput(let id, let chunk): continuation.yield(.stepOutput(id: id, chunk))
-                    case .approvalRequired(let approval):
-                        liveApprovalEpoch += 1
-                        liveApprovalSeenEpoch[approval.id] = liveApprovalEpoch
-                        if !pendingApprovals.contains(where: { $0.id == approval.id }) {
-                            pendingApprovals.append(approval)
-                        }
-                        continuation.yield(.approval(Self.approval(approval)))
-                    case .completed(let finalText): liveTerminalEvent = .completed(finalText)
-                    case .failed(let message): liveTerminalEvent = .failed(message)
-                    case .stopped: liveTerminalEvent = .stopped
+                    for ready in feed.take(frame) {
+                        sawLiveFrame = true
+                        show(ready.event)
                     }
-                    if liveTerminalEvent != nil {
-                        guard self.activeTurnsBySession[plannedSessionID] == turnID else { return }
-                        liveStreamActive = false
-                        pollSleepTask?.cancel()
-                        return
-                    }
+                    if feed.hasGap { pollSleepTask?.cancel() }
+                    if liveTerminalEvent != nil { break }
                 }
-                if self.activeTurnsBySession[plannedSessionID] == turnID {
-                    liveStreamActive = false
-                    pollSleepTask?.cancel()
-                }
+                guard !Task.isCancelled, self.activeTurnsBySession[plannedSessionID] == turnID else { return }
+                liveStreamActive = false
+                pollSleepTask?.cancel()
             }
             liveTask = task
             activeSubscriptionsBySession[plannedSessionID] = (turnID, task)
-        } else {
-            liveTask = nil
         }
-        defer { liveTask?.cancel() }
+
+        // A link that died in silence would take the message and never say so.
+        if !request.isRunningThere { await bridge.checkLink(with: host) }
+        await listen()
+        guard !Task.isCancelled, activeTurnsBySession[plannedSessionID] == turnID else { return }
 
         let isRunningThere = request.isRunningThere
         let sentPrompt =
@@ -177,14 +186,28 @@ final class OhmRemoteAskBackend: BrowserAskBackend {
         let sendStartEpoch = liveApprovalEpoch
         let sendStartStep = stepsStarted
         let enteredSend = OSAllocatedUnfairLock(initialState: false)
+        /// Sends the message until the Mac answers, as it may run a turn whose answer got lost. It takes each turn once.
+        func begin() async throws -> RemoteChatSessionDetail {
+            let started = ContinuousClock.now
+            while true {
+                do {
+                    return try await bridge.call(host, retryOnTransportError: isRunningThere) {
+                        try Task.checkCancellation()
+                        if !isRunningThere { enteredSend.withLock { $0 = true } }
+                        return isRunningThere
+                            ? try await $0.fetchChatSession(plannedSessionID) : try await $0.sendChatMessage(send)
+                    }
+                } catch {
+                    guard enteredSend.withLock({ $0 }), !request.isOffloaded, Self.isUnanswered(error),
+                        ContinuousClock.now - started < Self.silenceLimit
+                    else { throw error }
+                    try await Task.sleep(for: Self.pollInterval)
+                }
+            }
+        }
         var detail: RemoteChatSessionDetail
         do {
-            detail = try await bridge.call(host) {
-                try Task.checkCancellation()
-                if !isRunningThere { enteredSend.withLock { $0 = true } }
-                return isRunningThere
-                    ? try await $0.fetchChatSession(plannedSessionID) : try await $0.sendChatMessage(send)
-            }
+            detail = try await begin()
         } catch is CancellationError {
             return
         } catch {
@@ -194,7 +217,8 @@ final class OhmRemoteAskBackend: BrowserAskBackend {
             {
                 continuation.yield(.offloadUnavailable(error.localizedDescription))
             } else {
-                continuation.yield(isRunningThere ? .lost : .failed(error.localizedDescription))
+                let mayRun = isRunningThere || transmitted && !request.isOffloaded && Self.isUnanswered(error)
+                continuation.yield(mayRun ? .lost : .failed(error.localizedDescription))
             }
             return
         }
@@ -231,9 +255,9 @@ final class OhmRemoteAskBackend: BrowserAskBackend {
             }
         }
 
-        /// Yields the steps a snapshot tells of when no live frames do. False when it has nothing newer to say.
+        /// Yields the steps a snapshot tells of. False when it has nothing newer to say.
         func syncWork(of message: RemoteChatMessage?) -> Bool {
-            guard liveTerminalEvent == nil, !sawLiveFrame || !liveStreamActive, let record = message?.record,
+            guard liveTerminalEvent == nil, let record = message?.record,
                 record != syncedRecord, let turn = try? DeviceLinkCodec.decode(BrowserAskTurn.self, from: record),
                 turn.steps.count >= stepsStarted
             else { return false }
@@ -243,12 +267,20 @@ final class OhmRemoteAskBackend: BrowserAskBackend {
             return true
         }
         func reconcile(
-            _ snapshot: RemoteChatSessionDetail, includeReply: Bool, fetchedAtEpoch: Int, fetchedAtStep: Int
+            _ snapshot: RemoteChatSessionDetail, readsReply: Bool, fetchedAtEpoch: Int, fetchedAtStep: Int
         ) -> (RemoteChatMessage?, Bool) {
-            let (text, last, isStreaming) = Self.reply(to: sentPrompt, in: snapshot)
-            // A snapshot from before the latest step has the words that step already took along.
-            let isBehind = isStreaming && stepsStarted > fetchedAtStep
-            if includeReply, !isBehind {
+            let (text, last, isStreaming) = Self.reply(to: turnID, sentPrompt, in: snapshot)
+            let sequence = snapshot.session.streamSequence
+            let (isNews, frames) = feed.take(snapshotAt: sequence)
+            // Without a sequence, one from before the latest step has the words that step already took along.
+            let isBehind = stepsStarted > fetchedAtStep
+            let isTaken =
+                !isStreaming || isNews
+                || sequence == nil && !isBehind && (readsReply || !sawLiveFrame || !liveStreamActive)
+            defer {
+                if isStreaming, sequence != nil || !isTaken { for frame in frames { show(frame.event) } }
+            }
+            if isTaken, last != nil {
                 let hasWork = syncWork(of: last)
                 // An empty reply mid-turn only means its words moved to a step, which must have come along.
                 if hasWork || text != reply && !(isStreaming && text.isEmpty) {
@@ -293,7 +325,7 @@ final class OhmRemoteAskBackend: BrowserAskBackend {
                     host, retryOnTransportError: true, { try await $0.fetchChatSession(sessionID) })
                 {
                     _ = reconcile(
-                        finalSnapshot, includeReply: true, fetchedAtEpoch: pollStartEpoch,
+                        finalSnapshot, readsReply: true, fetchedAtEpoch: pollStartEpoch,
                         fetchedAtStep: pollStartStep)
                 }
                 guard activeTurnsBySession[plannedSessionID] == turnID else { return }
@@ -301,15 +333,21 @@ final class OhmRemoteAskBackend: BrowserAskBackend {
                 return
             }
             let (last, isStreaming) = reconcile(
-                detail, includeReply: readsReply || !sawLiveFrame || !liveStreamActive, fetchedAtEpoch: detailEpoch,
-                fetchedAtStep: detailStep)
+                detail, readsReply: readsReply, fetchedAtEpoch: detailEpoch, fetchedAtStep: detailStep)
             readsReply = false
-            if !isStreaming, !detail.session.isRunning, let last {
+            guard last != nil || !detail.namesTurns else {
+                continuation.yield(.lost)
+                return
+            }
+            // The chat may already be in another turn, one it woke itself for or someone else asked for.
+            if !isStreaming, let last, last.id == turnID || !detail.session.isRunning {
                 guard activeTurnsBySession[plannedSessionID] == turnID else { return }
                 continuation.yield(Self.outcome(of: last))
                 return
             }
-            let duration: Duration = (sawLiveFrame && liveStreamActive) ? .seconds(2) : Self.pollInterval
+            let duration: Duration =
+                feed.hasGap || liveTerminalEvent != nil
+                ? Self.gapInterval : sawLiveFrame && liveStreamActive ? .seconds(2) : Self.pollInterval
             let sleeper = Task<Void, Never> { try? await Task.sleep(for: duration) }
             pollSleepTask = sleeper
             await withTaskCancellationHandler {
@@ -327,6 +365,7 @@ final class OhmRemoteAskBackend: BrowserAskBackend {
                 }
                 (detailEpoch, detailStep) = (pollStartEpoch, pollStartStep)
                 lastAnswer = .now
+                if !liveStreamActive, liveTerminalEvent == nil { await listen() }
             } catch is CancellationError {
                 return
             } catch {
@@ -593,6 +632,21 @@ final class OhmRemoteAskBackend: BrowserAskBackend {
         }
     }
 
+    /// Whether `error` leaves open what became of a call, as when the Mac is busy or out of reach.
+    static func isUnanswered(_ error: Error) -> Bool {
+        guard let linkError = error as? DeviceLinkError else {
+            return
+                !(error is CancellationError || error is DecodingError || error is EncodingError
+                || error is OhmDeviceLinkBridge.Failure)
+        }
+        switch linkError {
+        case .timeout, .transportClosed, .notResponding, .invalidFrame: return true
+        case .frameTooLarge, .unauthorizedScope, .privateSpaceBlocked, .unknownCapability, .peerRevoked,
+            .handshakeFailed, .pairingExpired, .invalidInvite:
+            return false
+        }
+    }
+
     private static func receipt(_ receipt: RemoteChatMemoryReceipt) -> BrowserAskMemoryReceipt {
         BrowserAskMemoryReceipt(
             id: receipt.id, title: receipt.title, filePath: receipt.filePath, scopeLabel: receipt.scopeLabel,
@@ -642,9 +696,13 @@ final class OhmRemoteAskBackend: BrowserAskBackend {
     }
 
     private static func reply(
-        to prompt: String, in detail: RemoteChatSessionDetail
+        to turnID: UUID, _ prompt: String, in detail: RemoteChatSessionDetail
     ) -> (String, RemoteChatMessage?, Bool) {
         let messages = detail.messages
+        if detail.namesTurns {
+            let own = messages.last { $0.id == turnID }
+            return (own?.text ?? "", own, own?.isStreaming == true)
+        }
         let start =
             messages.lastIndex { $0.role == "user" && $0.text == prompt } ?? messages.lastIndex { $0.role == "user" }
         let after = start.map { messages[messages.index(after: $0)...] } ?? messages[...]

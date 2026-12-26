@@ -839,31 +839,66 @@ struct RemoteChatRelayTests {
         #expect(legacyDecoded.sequence == nil)
     }
 
-    @Test("AgentStreamTurnFilter ignores delayed old-turn completions and duplicate sequences after steer")
-    func turnFilterIgnoresDelayedCompletionAfterSteer() {
-        let sessionID = UUID()
-        var filter = AgentStreamTurnFilter(activeTurnID: "turn-1")
+    @Test("A turn's feed ignores other turns and repeats, and shows nothing past a lost frame until a snapshot has it")
+    func turnFeedMakesUpForLostFrames() {
+        func frame(_ sequence: Int?, _ text: String, turn: String? = "turn-2") -> RemoteAgentStreamFrame {
+            RemoteAgentStreamFrame(sessionID: UUID(), turnID: turn, sequence: sequence, event: .textDelta(text))
+        }
+        var feed = AgentTurnFeed(turnID: "turn-2")
+        let (first, second) = (frame(1, "a"), frame(2, "b"))
+        #expect(feed.take(frame(99, "stale", turn: "turn-1")).isEmpty)
+        #expect(feed.take(first) == [first])
+        #expect(feed.take(first).isEmpty)
+        #expect(feed.take(second) == [second])
+        #expect(!feed.hasGap)
 
-        let accepted1 = filter.accepts(
-            RemoteAgentStreamFrame(sessionID: sessionID, turnID: "turn-1", sequence: 1, event: .textDelta("a")))
-        #expect(accepted1)
-        let acceptedDup = filter.accepts(
-            RemoteAgentStreamFrame(sessionID: sessionID, turnID: "turn-1", sequence: 1, event: .textDelta("dup")))
-        #expect(!acceptedDup)
+        // Frame 3 is lost. A snapshot from before it doesn't help, and one from after it tells the rest.
+        let (fourth, fifth, sixth) = (frame(4, "d"), frame(5, "e"), frame(6, "f"))
+        #expect(feed.take(fourth).isEmpty)
+        #expect(feed.take(fifth).isEmpty)
+        #expect(feed.hasGap)
+        let behind = feed.take(snapshotAt: 2)
+        #expect(!behind.isNews && behind.frames.isEmpty && feed.hasGap)
+        let ahead = feed.take(snapshotAt: 4)
+        #expect(ahead.isNews && ahead.frames == [fifth])
+        #expect(!feed.hasGap)
+        #expect(feed.take(sixth) == [sixth])
 
-        // Steer to turn-2.
-        filter.reset(to: "turn-2")
-        let acceptedStale = filter.accepts(
-            RemoteAgentStreamFrame(
-                sessionID: sessionID, turnID: "turn-1", sequence: 99, event: .completed(finalText: "stale")))
-        #expect(!acceptedStale)
-        let acceptedNew1 = filter.accepts(
-            RemoteAgentStreamFrame(sessionID: sessionID, turnID: "turn-2", sequence: 1, event: .textDelta("new")))
-        #expect(acceptedNew1)
-        let acceptedNew2 = filter.accepts(
-            RemoteAgentStreamFrame(
-                sessionID: sessionID, turnID: "turn-2", sequence: 2, event: .completed(finalText: "done")))
-        #expect(acceptedNew2)
+        // One lost with nothing after it shows in the next snapshot, and coming late isn't said twice.
+        #expect(feed.take(snapshotAt: 7).isNews)
+        #expect(feed.take(frame(7, "g")).isEmpty)
+
+        // Older hosts don't say how far a snapshot goes.
+        let ninth = frame(9, "i")
+        #expect(feed.take(ninth).isEmpty)
+        let older = feed.take(snapshotAt: nil)
+        #expect(!older.isNews && older.frames == [ninth])
+        #expect(!feed.hasGap)
+        #expect(feed.take(frame(nil, "loose")).count == 1)
+    }
+
+    @Test("A snapshot says which live frame it goes up to and names its turns, also once cut to size")
+    func snapshotPlacesItselfInTheStream() async throws {
+        let turnID = UUID()
+        var session = RemoteChatSessionSummary(id: UUID(), title: "Chat", spaceName: "", preview: "", isRunning: true)
+        session.streamSequence = 7
+        var earlier = RemoteChatMessage(role: "assistant", text: String(repeating: "a", count: 4_000))
+        earlier.record = Data("{}".utf8)
+        var reply = RemoteChatMessage(id: turnID, role: "assistant", text: "On it", isStreaming: true)
+        reply.record = Data("{}".utf8)
+        let ask = RemoteChatMessage(role: "user", text: "please merge")
+        let detail = RemoteChatSessionDetail(session: session, messages: [ask, earlier, ask, reply])
+        let relay = AgentRelayCapability(
+            onFetchChatSession: { _ in detail.boundedForTransport(maxEncodedBytes: 2_500) },
+            onRunRemoteAsk: { _, _ in RemoteAskResponse(accepted: false, threadLabel: "", summary: "") })
+        let (host, clientSession, _) = try await connect(scope: .tabsOnly, relay)
+        let read = try await DeviceLinkClient(session: clientSession).fetchChatSession(session.id)
+        #expect(read.session.streamSequence == 7)
+        #expect(read.messages.map(\.id).contains(turnID) && !read.messages.map(\.id).contains(earlier.id))
+        #expect(read.namesTurns)
+        #expect(!RemoteChatSessionDetail(session: session, messages: [ask]).namesTurns)
+        await clientSession.close()
+        await host.close()
     }
 
     @Test("subscribeAgentFrames preserves turnID/sequence and ApprovalsLinkCapability surfaces stale approval errors")

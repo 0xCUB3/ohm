@@ -4,6 +4,7 @@ import CoreVideo
 import Foundation
 import OhmCore
 import OhmDeviceLink
+import OhmDeviceLinkHost
 import XCTest
 
 @testable import Ohm
@@ -231,6 +232,58 @@ final class OhmDeviceLinkBridgeTests: XCTestCase {
     }
 
     // MARK: - Actions - Screen Sharing
+
+    // MARK: - Actions - Chats on another Mac
+
+    func testARemoteTurnSaysEverythingOnceThroughLostAnswersFramesAndLinks() async throws {
+        let dir = FileManager.default.temporaryDirectory.appending(path: "ohm-remote-turn-\(UUID().uuidString)")
+        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: dir) }
+        let host = DeviceIdentity(name: "Mini", kind: .macDesktop, isIsolated: true)
+        let mac = ScriptedMac(host: host)
+        let bridge = OhmDeviceLinkBridge(archive: .init(url: dir.appending(path: "paired.json")), lanTransport: mac)
+        bridge.remember(
+            LinkedDevice(
+                id: host.deviceID, name: host.name, kind: host.kind, publicKeyFingerprint: host.fingerprint,
+                publicKeyData: host.publicKeyData, grantedScope: .approve))
+        let request = BrowserAskTurnRequest(
+            threadID: UUID(), turnID: UUID(), prompt: "please merge", steer: false, providerID: nil, modelID: nil,
+            effortID: nil, workspacePath: nil, clearWorkspace: false, hostDeviceID: host.deviceID,
+            remoteSessionID: mac.sessionID, page: nil)
+        // The Mac answered the same words before, and drops the link before it says it took them again.
+        await mac.begin(earlier: "please merge", dropsAnswer: true)
+
+        var reply = ""
+        var outcomes: [String] = []
+        for await event in OhmRemoteAskBackend(bridge: bridge).run(request) {
+            switch event {
+            case .textDelta(let text): reply += text
+            case .reply(let text, _): reply = text
+            case .completed: outcomes.append("completed")
+            case .failed(let message): outcomes.append(message)
+            case .lost: outcomes.append("lost")
+            default: break
+            }
+            switch reply {
+            case "": break
+            // A frame goes missing, then the link, then nothing tells of what comes after.
+            case "One ":
+                await mac.say("two ", isLost: true)
+                await mac.say("three ")
+            case "One two three ":
+                await mac.dropLink()
+                await mac.say("four ")
+            // The chat goes straight on in a turn of its own.
+            case "One two three four ": await mac.finish(thenRuns: "Wake")
+            default: break
+            }
+        }
+        XCTAssertEqual(reply, "One two three four ")
+        XCTAssertEqual(outcomes, ["completed"])
+        let taken = await mac.taken
+        XCTAssertEqual(taken, [request.turnID.uuidString], "Sent again after a lost answer, it runs once")
+        await bridge.closeAll()
+    }
 
     func testHoldingEscapeReleasesLocalInputUntilThePictureIsClicked() async throws {
         let controller = AskTakeoverController(bridge: OhmDeviceLinkBridge())
@@ -700,5 +753,99 @@ private final class GatedDirectTransport: LinkTransport, @unchecked Sendable {
             await handshakeFinished.open()
         }
         return clientPipe
+    }
+}
+
+/// A Mac with one chat, which loses answers, frames and links when told to.
+private actor ScriptedMac: LinkTransport {
+    nonisolated let supportedKinds: Set<LinkRouteKind> = [.bonjourLAN]
+    nonisolated let sessionID = UUID()
+    private let host: DeviceIdentity
+    private var session: LinkSession?
+    private var messages: [RemoteChatMessage] = []
+    private var sequence = 0
+    private var dropsAnswer = false
+    private(set) var taken: [String] = []
+
+    init(host: DeviceIdentity) { self.host = host }
+
+    func dial(_: OhmCore.LinkRoute) async throws -> any LinkPipe {
+        let (client, server) = await InMemoryLinkPipe.makePair()
+        Task {
+            let channel = try await SecureChannel.establish(over: server, localIdentity: host, isInitiator: false)
+            let session = LinkSession(channel: channel, grantedScope: .approve)
+            await session.register(
+                AgentRelayCapability(
+                    onFetchChatSession: { [weak self] _ in await self?.detail() },
+                    onSendChatMessage: { [weak self] request, _ in await self?.take(request) },
+                    onRunRemoteAsk: { _, _ in .init(accepted: false, threadLabel: "", summary: "") }))
+            await session.start()
+            self.session = session
+        }
+        return client
+    }
+
+    func begin(earlier prompt: String, dropsAnswer: Bool) {
+        self.dropsAnswer = dropsAnswer
+        add(prompt, reply: "An older answer", turnID: UUID(), isStreaming: false)
+    }
+
+    func say(_ text: String, isLost: Bool = false) async {
+        update { $0 + text }
+        sequence += 1
+        if !isLost { await emit(.textDelta(text)) }
+    }
+
+    func dropLink() async {
+        await session?.close()
+        session = nil
+    }
+
+    func finish(thenRuns prompt: String) {
+        update(isStreaming: false) { $0 }
+        sequence = 0
+        add(prompt, reply: "Another turn", turnID: UUID(), isStreaming: true)
+    }
+
+    private func take(_ request: RemoteChatSendRequest) async -> RemoteChatSessionDetail? {
+        guard let turnID = request.turnID, !taken.contains(turnID) else {
+            Task { await say("One ") }
+            return detail()
+        }
+        taken.append(turnID)
+        add(request.prompt, reply: "", turnID: UUID(uuidString: turnID)!, isStreaming: true)
+        if dropsAnswer { await dropLink() }
+        return detail()
+    }
+
+    private func detail() -> RemoteChatSessionDetail {
+        let isRunning = messages.last?.isStreaming == true
+        var summary = RemoteChatSessionSummary(
+            id: sessionID, title: "Chat", spaceName: "", preview: "", isRunning: isRunning)
+        if isRunning, sequence > 0 { summary.streamSequence = sequence }
+        return RemoteChatSessionDetail(session: summary, messages: messages)
+    }
+
+    private func add(_ prompt: String, reply: String, turnID: UUID, isStreaming: Bool) {
+        messages.append(RemoteChatMessage(role: "user", text: prompt))
+        messages.append(message(turnID, reply, isStreaming: isStreaming))
+    }
+
+    private func update(isStreaming: Bool = true, _ change: (String) -> String) {
+        let last = messages.removeLast()
+        messages.append(message(last.id, change(last.text), isStreaming: isStreaming))
+    }
+
+    private func message(_ id: UUID, _ text: String, isStreaming: Bool) -> RemoteChatMessage {
+        var message = RemoteChatMessage(id: id, role: "assistant", text: text, isStreaming: isStreaming)
+        message.record = Data("{}".utf8)
+        return message
+    }
+
+    private func emit(_ event: RemoteAgentStreamEvent) async {
+        guard let turnID = messages.last?.id.uuidString,
+            let wire = try? event.toLinkEvent(sessionID: sessionID, turnID: turnID, sequence: sequence)
+        else { return }
+        try? await session?.emit(event: wire, requiredScope: .approve)
     }
 }

@@ -356,7 +356,7 @@ final class AskSessionStore {
     @ObservationIgnored var pendingBackgroundTasksByThread: [UUID: [AskPendingBackgroundTask]] = [:]
     @ObservationIgnored var wakeCoalesceDelay: Duration = .milliseconds(80)
     @ObservationIgnored var macGenerations: [UUID: Int] = [:]
-    @ObservationIgnored var macSyncs: [UUID: Task<Void, Never>] = [:]
+    @ObservationIgnored var macSyncs: [UUID: Task<Bool, Never>] = [:]
     @ObservationIgnored private var providerSettingsSyncGeneration = 0
     @ObservationIgnored private var providerRefreshGeneration = 0
     @ObservationIgnored private var providerRefreshTask: Task<Void, Never>?
@@ -3206,6 +3206,8 @@ final class AskSessionStore {
         guard let initial = threadMetadata(id),
             let initialTurn = initial.turns.first(where: { $0.id == turnID })
         else { return }
+        // What its Mac began meanwhile, such as a turn the chat woke itself for, waited for this one.
+        if let mac = initial.hostDeviceID { Task { await syncChats(with: mac) } }
         closeTabsWhenIdle(of: id)
         let completedImplicitly = initialTurn.state.isRunning
         if completedImplicitly { endTurn(turnID, in: id, as: .done, steps: .completed) }
