@@ -1190,6 +1190,12 @@ final class OhmOhmBrowserBridge: OhmBrowserBridge {
         return try await probe(page).transcript(language: language, offset: offset, maxChars: maxChars)
     }
 
+    func mediaMoment(tabID: UUID, _ request: PageMediaMoment.Request) async throws -> PageMediaMoment {
+        let page = try page(tabID, reading: true)
+        await settle(page)
+        return try await probe(page).mediaMoment(request)
+    }
+
     func show(_ target: AgentShowTarget, tabID: UUID) async throws -> PageShowOutcome {
         let page = try page(tabID)
         try await takeTurn(on: page, tabID: tabID)

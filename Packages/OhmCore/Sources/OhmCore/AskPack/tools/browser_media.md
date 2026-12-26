@@ -1,0 +1,1 @@
+Watch and listen to the tab's video, audio, music or podcast without playing or seeking it: players and their position, captions around `aroundSeconds` (default: now), and one small frame of the main video. `transcriptStatus`/`frameStatus` say what is missing. Whole captions: `browser_transcript`.

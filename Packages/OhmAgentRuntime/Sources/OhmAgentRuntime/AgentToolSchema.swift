@@ -612,6 +612,13 @@ public enum AgentToolCatalog {
             ro(
                 "browser_transcript", ["language": s, "offset": z, "maxChars": int(min: 1_000)],
                 additional: false, tab: true),
+            ro(
+                "browser_media",
+                [
+                    "aroundSeconds": num("Moment in the media (default: where it is now)"),
+                    "windowSeconds": int(60, min: 10, max: 600), "includeFrame": t, "language": s,
+                    "maxChars": int(6_000, min: 500, max: 24_000),
+                ], additional: false, tab: true),
             schema("browser_copy", openCopy, additional: false, tab: true),
             schema(
                 "browser_show", ["place": s, "ref": s, "to": en(["top", "bottom"])],
@@ -706,7 +713,7 @@ public enum AgentToolCatalog {
             schema("vault_new_password", ["account": s], tab: true),
             ro("memory_recall", ["query": s, "sources": arr(s), "limit": int(10)], required: ["query"]),
             ro("memory_search", ["query": s, "limit": int(10)], required: ["query"]),
-            ro("memory_read", ["id": s, "path": s]),
+            ro("memory_read", ["id": s, "path": s, "offset": z]),
             schema("memory_remember", ["text": s, "host": s, "kind": s, "sourceURL": s], required: ["text"]),
             schema("memory_forget", ["id": s], required: ["id"], destructive: true),
             ro("activity_recent", activity),
@@ -1366,6 +1373,7 @@ public actor AgentToolDispatcher {
             }
             return Self.json(["pages": outputs])
         case "browser_transcript": return try await executeTranscript(args: args)
+        case "browser_media": return try await executeMedia(args: args, context: context)
         case "browser_copy": return try await executeCopy(args: args, context: context)
         case "browser_show": return try await executeShow(args: args, context: context)
         case "browser_act": return try await executeAct(args: args, context: context)
@@ -1944,7 +1952,11 @@ public actor AgentToolDispatcher {
             ["browser_console", "browser_network", "device_logs"]
         ), (["remember", "recall", "forget", "note", "notes"], ["memory_"]),
         (["history", "download", "downloads", "reader", "translate", "zoom", "settings", "menu"], ["browser_menu"]),
-        (["caption", "captions", "video", "audio", "subtitle", "subtitles", "youtube"], ["browser_transcript"]),
+        (["caption", "captions", "subtitle", "subtitles"], ["browser_transcript"]),
+        (
+            ["watch", "listen", "video", "audio", "music", "song", "podcast", "media", "youtube"],
+            ["browser_media", "browser_transcript"]
+        ),
         (["space", "spaces", "pin", "pinned"], ["browser_spaces"]),
     ]
     private static let visualGuideKeywords: Set<String> = [
@@ -2495,6 +2507,8 @@ public actor AgentToolDispatcher {
 
     // MARK: - Reading, Copies & Showing
 
+    /// Large enough to read what a video shows, at a few hundred tokens.
+    private static let videoFrameSide = 768
     private static let passageCitation = ":~:text=first%20few%20words"
 
     private static func readOptions(_ args: [String: Any]) -> AgentPageReadOptions {
@@ -2527,6 +2541,44 @@ public actor AgentToolDispatcher {
                 ? "The page has no media with captions to read."
                 : "The page hands out no caption text here. If the site shows a transcript of its own, open it in a `browser_copy` and read it there, leaving the person's tab alone."
         }
+        return Self.json(output)
+    }
+    /// What the tab's media says and shows around one moment. Missing captions or a picture that can't be taken are
+    /// told by a status, so what there is still comes back.
+    private func executeMedia(args: [String: Any], context: AgentPolicyContext) async throws -> String {
+        let (bridge, tabID) = try await tabToUse(from: args)
+        try await waitForHumanChallengeIfPresent(tabID: tabID, context: context)
+        let moment = try await bridge.mediaMoment(
+            tabID: tabID,
+            PageMediaMoment.Request(
+                around: Self.dbl("aroundSeconds", args), window: Self.dbl("windowSeconds", args),
+                language: Self.optionalNonEmpty(Self.str("language", args)).map { String($0.prefix(35)) },
+                maxChars: Self.int("maxChars", args)))
+        await recordPageRead(
+            AgentPageReadResult(
+                title: moment.title, url: moment.url,
+                paragraphs: moment.media.compactMap(\.label) + moment.cues.map(\.text), links: []),
+            in: tabID)
+        var output = OhmJSON.object(moment) as? [String: Any] ?? [:]
+        output["cues"] = moment.cues.map { ["at": Int($0.at), "text": SecretRedactor.redact($0.text)] }
+        if !moment.cues.isEmpty { output["cite"] = citation(of: moment.url, tabID: tabID, as: "t=SECONDS") }
+        guard Self.flag("includeFrame", args, true) else { return Self.json(output) }
+        guard moment.hasVideo else {
+            output["frameStatus"] = "noVideo"
+            return Self.json(output)
+        }
+        do {
+            let picture = try await bridge.videoFrame(tabID: tabID)
+            let image = await ScreenshotScaler.encode(picture.data, maxDimension: Self.videoFrameSide, format: .jpeg)
+            // Another format is what couldn't be read as a picture.
+            let isPicture = image.format == .jpeg
+            output["frameStatus"] = isPicture ? "attached" : "unavailable"
+            if isPicture { output["base64JPEG"] = image.data.base64EncodedString() }
+        } catch let error where !(error is AgentDispatchError || error is CancellationError) {
+            output["frameStatus"] = "unavailable"
+        }
+        recordReadOrigin(
+            Self.strictCanonicalOrigin(forURLString: await resolveTabURLString(tabID: tabID, bridge: bridge)))
         return Self.json(output)
     }
     private func executeCopy(args: [String: Any], context: AgentPolicyContext) async throws -> String {
@@ -2896,6 +2948,8 @@ public actor AgentToolDispatcher {
 
     // MARK: - Memory Tool Implementations
 
+    private static let noteChars = 100_000
+
     private static func activityFilter(_ args: [String: Any]) -> (limit: Int, since: Date?, app: String?) {
         let limit = max(1, min(int("limit", args) ?? 20, 100))
         let since = dbl("sinceHours", args).map { Date().addingTimeInterval(-max(0, $0) * 3_600) }
@@ -2940,15 +2994,26 @@ public actor AgentToolDispatcher {
     private func executeMemorySearch(args: [String: Any], context: AgentPolicyContext) async throws -> String {
         let access = context.effectiveMemoryAccess
         guard !access.isPrivateSpace, let memoryVault else { return "[]" }
-        return try encodeCodable(
-            try await memoryVault.searchWithLegacyFallback(
-                query: try Self.req("query", args), context: access,
-                limit: max(1, Self.int("limit", args) ?? 10)))
+        let hits = try await memoryVault.searchWithLegacyFallback(
+            query: try Self.req("query", args), context: access, limit: max(1, Self.int("limit", args) ?? 10))
+        return OhmJSON.string(
+            hits.map { hit in
+                var item = ["path": hit.relativePath, "title": hit.section, "excerpt": hit.snippet]
+                // An older file is read by its path alone.
+                if MemoryNotePath(relativePath: hit.relativePath) != nil { item["id"] = hit.blockID }
+                return item
+            }, fallback: "[]")
     }
     private func executeMemoryRead(args: [String: Any], context: AgentPolicyContext) async throws -> String {
         let (memoryVault, access) = try requireMemoryVault(context: context)
-        if let id = Self.optionalNonEmpty(Self.str("id", args)) {
-            return try await readApprovedNote(id: id, path: nil, vault: memoryVault, access: access)
+        let offset = max(0, Self.int("offset", args) ?? 0)
+        if let rawID = Self.optionalNonEmpty(Self.str("id", args)) {
+            // `memory_recall` names a note this way.
+            let id = rawID.hasPrefix("memory:") ? String(rawID.dropFirst("memory:".count)) : rawID
+            guard let file = try await memoryVault.readApprovedNote(blockID: id, context: access) else {
+                throw Self.invalid("No approved memory note \(id) in this Space")
+            }
+            return Self.encodeNote(file, from: offset)
         }
         guard let rawPath = Self.optionalNonEmpty(Self.str("path", args)) else {
             throw Self.invalid("Missing 'path'")
@@ -2964,12 +3029,11 @@ public actor AgentToolDispatcher {
             guard let file = try await memoryVault.readApprovedNote(at: notePath.relativePath, context: access) else {
                 throw Self.invalid("No approved memory note \(notePath.relativePath) in this Space")
             }
-            return encodeNote(file)
+            return Self.encodeNote(file, from: offset)
         }
         let path = try MemoryVault.canonicalizeRelativePath(rawPath)
-        return Self.json([
-            "path": path, "content": (try await memoryVault.readFile(relativePath: path, isPrivateSpace: false)) ?? "",
-        ])
+        let text = (try await memoryVault.readFile(relativePath: path, isPrivateSpace: false)) ?? ""
+        return Self.encodeNote(["path": path], content: text, from: offset)
     }
     private func executeMemoryRemember(args: [String: Any], context: AgentPolicyContext) async throws -> String {
         let (memoryVault, access) = try requireMemoryVault(context: context)
@@ -3408,8 +3472,9 @@ public actor AgentToolDispatcher {
     // MARK: - Policy Gates
 
     private static let pageReadTools: Set<String> = [
-        "browser_search", "browser_fetch", "browser_snapshot", "browser_read", "browser_transcript", "browser_copy",
-        "browser_evaluate", "browser_screenshot", "browser_console", "browser_network", "browser_inspect",
+        "browser_search", "browser_fetch", "browser_snapshot", "browser_read", "browser_transcript", "browser_media",
+        "browser_copy", "browser_evaluate", "browser_screenshot", "browser_console", "browser_network",
+        "browser_inspect",
     ]
     private static let mutatingTools: Set<String> = [
         "browser_act", "browser_batch", "browser_menu", "browser_open", "browser_copy", "browser_show",
@@ -3417,7 +3482,7 @@ public actor AgentToolDispatcher {
     ]
     private static let readOnlyTools: Set<String> = [
         "browser_tabs", "browser_search", "browser_fetch", "browser_snapshot", "browser_read", "browser_transcript",
-        "browser_screenshot", "browser_spaces", "browser_menu", "browser_repl", "browser_console",
+        "browser_media", "browser_screenshot", "browser_spaces", "browser_menu", "browser_repl", "browser_console",
         "browser_network", "browser_inspect", "memory_recall", "memory_search", "memory_read", "activity_recent",
         "activity_search",
         "workspace_locate", "workspace_list", "workspace_read",
@@ -4367,18 +4432,18 @@ public actor AgentToolDispatcher {
     private func resolveTabURLString(tabID: UUID, bridge: any OhmBrowserBridge) async -> String {
         await visibleTabs(on: bridge).first(where: { $0.id == tabID })?.urlString ?? ""
     }
-    private func encodeNote(_ file: MemoryNoteFile) -> String {
-        Self.json([
-            "id": file.metadata.id, "path": file.path.relativePath, "title": file.title, "content": file.body,
-        ])
+    private static func encodeNote(_ file: MemoryNoteFile, from offset: Int) -> String {
+        encodeNote(
+            ["id": file.metadata.id, "path": file.path.relativePath, "title": file.title], content: file.body,
+            from: offset)
     }
-    private func readApprovedNote(id: String, path: String?, vault: MemoryVault, access: MemoryAccessContext)
-        async throws -> String
-    {
-        guard let file = try await vault.readApprovedNote(blockID: id, context: access),
-            path == nil || file.path.relativePath == path
-        else { throw Self.invalid("No approved memory note \(path ?? id) in this Space") }
-        return encodeNote(file)
+    /// A note whole, or in parts when it is too long for one answer to reach an agent.
+    private static func encodeNote(_ about: [String: Any], content: String, from offset: Int) -> String {
+        let rest = content.dropFirst(offset)
+        var note = about
+        note["content"] = String(rest.prefix(noteChars))
+        if rest.count > noteChars { note["nextOffset"] = offset + noteChars }
+        return json(note)
     }
     private func settleAfterAction(mayNavigate: Bool, tabID: UUID, bridge: any OhmBrowserBridge) async {
         guard mayNavigate else { return }

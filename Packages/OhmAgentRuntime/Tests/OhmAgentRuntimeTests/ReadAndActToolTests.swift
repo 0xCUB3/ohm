@@ -1,4 +1,6 @@
+import CoreGraphics
 import Foundation
+import ImageIO
 import OhmCore
 import OhmPageProbe
 import Synchronization
@@ -19,6 +21,10 @@ private actor PersonsTabBridge: StubOhmBrowserBridge {
     private(set) var visible: [String] = []
     /// Every way an agent read the page.
     private(set) var reads: [String] = []
+    /// What the page answers of its media, as `PageMediaScript.momentScript` does, and the picture of its video.
+    private var media: [String: any Sendable] = [:]
+    private var frame: Data?
+    private(set) var mediaRequests: [PageMediaMoment.Request] = []
     private var isTakenOut = false
     /// Whether the person takes the page out while the next step on it runs.
     private var isLeaving = false
@@ -32,6 +38,31 @@ private actor PersonsTabBridge: StubOhmBrowserBridge {
     // MARK: - Actions
 
     func takeOut(_ isTakenOut: Bool) { self.isTakenOut = isTakenOut }
+    func play(_ kind: String, status: String, cues: [[String: any Sendable]] = [], frame: Data? = nil) {
+        let item: [String: any Sendable] = [
+            "kind": kind, "label": "Talk", "duration": 1800, "position": 1501, "isPaused": false, "isMuted": false,
+            "tracks": [[String: String]](),
+        ]
+        media = [
+            "url": address, "title": "Talk", "media": [item], "around": 1501, "transcriptStatus": status,
+            "cues": cues, "isTruncated": false,
+        ]
+        self.frame = frame
+    }
+    func mediaMoment(tabID: UUID, _ request: PageMediaMoment.Request) async throws -> PageMediaMoment {
+        reads.append("media")
+        mediaRequests.append(request)
+        guard let moment = PageMediaMoment(decoding: media) else {
+            throw BrowserBridgeError.scriptError("No media answer")
+        }
+        return moment
+    }
+    func videoFrame(tabID: UUID) async throws -> BrowserPagePicture {
+        reads.append("frame")
+        runStep()
+        guard let frame else { throw BrowserBridgeError.scriptError("The page shows a saved password.") }
+        return BrowserPagePicture(data: frame, title: "Talk", address: address)
+    }
     func takeOutDuringNextStep() { isLeaving = true }
     private func runStep() {
         if isLeaving { isTakenOut = true }
@@ -101,6 +132,8 @@ private actor PersonsTabBridge: StubOhmBrowserBridge {
 /// Reading tools never reach a call that changes the person's tab, and a hidden copy obeys the same limits as a tab.
 @Suite("Reading and acting are different tools")
 struct ReadAndActToolTests {
+    private static let apiKey = "sk-ant-api03-" + String(repeating: "a1B2", count: 12)
+
     /// Everything that could read or use the page is refused while it is out, however the tab is named and whatever
     /// the request says of it, and works again the moment it is back.
     @Test("A page the person took out of the chat isn't read until they put it back")
@@ -128,7 +161,8 @@ struct ReadAndActToolTests {
             ("browser_act", ["tabID": tabID].merging(step) { $1 }),
             ("browser_evaluate", ["tabID": tabID, "query": "visible_text"]),
             ("browser_evaluate", ["tabID": tabID, "expression": "document.title"]),
-            ("browser_transcript", ["tabID": tabID]), ("browser_copy", ["tabID": tabID]),
+            ("browser_transcript", ["tabID": tabID]), ("browser_media", ["tabID": tabID]),
+            ("browser_copy", ["tabID": tabID]),
             ("browser_console", ["tabID": tabID]), ("browser_network", ["tabID": tabID]),
             ("browser_repl", ["code": "await attachActiveBrowserTab()"]),
         ]
@@ -194,6 +228,97 @@ struct ReadAndActToolTests {
         let result = await target.dispatch(
             AgentToolCall(name: name, argumentsJSON: OhmJSON.string(arguments)), context: context)
         return (result.isError, OhmJSON.parseObject(result.contentJSON) ?? [:])
+    }
+
+    private static func picture(width: Int, height: Int) throws -> Data {
+        let context = try #require(
+            CGContext(
+                data: nil, width: width, height: height, bitsPerComponent: 8, bytesPerRow: 0,
+                space: CGColorSpaceCreateDeviceRGB(), bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue))
+        let output = NSMutableData()
+        let destination = try #require(CGImageDestinationCreateWithData(output, "public.png" as CFString, 1, nil))
+        CGImageDestinationAddImage(destination, try #require(context.makeImage()), nil)
+        #expect(CGImageDestinationFinalize(destination))
+        return output as Data
+    }
+
+    @Test("browser_media answers what is said and one small frame, in Look mode, as an MCP picture")
+    func mediaSaysAndShows() async throws {
+        let bridge = PersonsTabBridge()
+        await bridge.play(
+            "video", status: "available", cues: [["at": 1501.4, "text": "the key is \(Self.apiKey)"]],
+            frame: try Self.picture(width: 1920, height: 1080))
+        let call = AgentToolCall(
+            name: "tool_call",
+            argumentsJSON:
+                #"{"name":"browser_media","arguments":{"aroundSeconds":1501,"windowSeconds":5000,"language":"en"}}"#)
+        let result = await AgentToolDispatcher(bridge: bridge).dispatch(
+            call, context: AgentPolicyContext(trustDialMode: .look))
+        #expect(!result.isError, "\(result.contentJSON)")
+        #expect(await bridge.mediaRequests == [.init(around: 1501, window: 600, language: "en", maxChars: 6_000)])
+        #expect(await bridge.visible.isEmpty)
+
+        let reply = OhmMCPProtocol.toolCallResult(result)
+        let content = try #require(reply["content"] as? [[String: Any]])
+        #expect(content.map { $0["type"] as? String } == ["image", "text"])
+        #expect(content[0]["mimeType"] as? String == "image/jpeg")
+        let bytes = try #require(Data(base64Encoded: content[0]["data"] as? String ?? ""))
+        let source = try #require(CGImageSourceCreateWithData(bytes as CFData, nil))
+        #expect(CGImageSourceCreateImageAtIndex(source, 0, nil)?.width == 768)
+        let answer = try #require(OhmJSON.parseObject(content[1]["text"] as? String ?? ""))
+        #expect(answer["frameStatus"] as? String == "attached" && answer["base64JPEG"] == nil)
+        #expect(answer["transcriptStatus"] as? String == "available")
+        let cue = try #require((answer["cues"] as? [[String: Any]])?.first)
+        #expect(cue["at"] as? Int == 1501)
+        #expect((cue["text"] as? String)?.hasPrefix("the key is ") == true)
+        #expect(!result.contentJSON.contains(Self.apiKey), "What is said is redacted as what is read is.")
+    }
+
+    @Test("browser_media still answers when there is no caption, no picture or no frame to be had")
+    func mediaDegrades() async throws {
+        let bridge = PersonsTabBridge()
+        await bridge.play("audio", status: "noCaptionTracks")
+        let song = await run("browser_media", on: bridge)
+        #expect(!song.isError)
+        #expect(song.json["transcriptStatus"] as? String == "noCaptionTracks")
+        #expect(song.json["frameStatus"] as? String == "noVideo")
+        #expect((song.json["media"] as? [[String: Any]])?.first?["label"] as? String == "Talk")
+
+        for frame in [nil, Data(), Data("not a picture".utf8)] {
+            await bridge.play("video", status: "unreadable", frame: frame)
+            let covered = await run("browser_media", on: bridge)
+            #expect(!covered.isError && covered.json["frameStatus"] as? String == "unavailable")
+            #expect(covered.json["base64JPEG"] == nil && covered.json["base64PNG"] == nil)
+        }
+        let framesTaken = await bridge.reads.count { $0 == "frame" }
+        let words = await run("browser_media", ["includeFrame": false], on: bridge)
+        #expect(!words.isError && words.json["frameStatus"] == nil)
+        #expect(await bridge.reads.count { $0 == "frame" } == framesTaken)
+    }
+
+    @Test("browser_media reaches no page in a Private Space, and tells nothing of one taken out meanwhile")
+    func mediaKeepsOut() async throws {
+        let bridge = PersonsTabBridge()
+        await bridge.play(
+            "video", status: "available", cues: [["at": 1, "text": "the point"]],
+            frame: try Self.picture(width: 64, height: 36))
+        let hidden = await run(
+            "browser_media", on: bridge, context: AgentPolicyContext(isPrivateSpace: true, trustDialMode: .handsFree))
+        #expect(hidden.isError)
+        #expect(await bridge.reads.isEmpty)
+
+        await bridge.takeOutDuringNextStep()
+        let gone = await run("browser_media", on: bridge)
+        #expect(gone.isError && gone.json["cues"] == nil && gone.json["base64JPEG"] == nil)
+    }
+
+    @Test(
+        "Asking for a way to watch or listen finds browser_media",
+        arguments: ["watch video", "listen", "music", "song", "podcast", "audio", "media"])
+    func mediaIsFound(query: String) async throws {
+        let found = await run("tool_search", ["query": query], on: PersonsTabBridge())
+        let names = (found.json["matches"] as? [[String: Any]])?.compactMap { $0["name"] as? String }
+        #expect(names?.prefix(3).contains("browser_media") == true, "\(names ?? [])")
     }
 
     @Test("Every tool that says it only reads leaves the person's tab alone")

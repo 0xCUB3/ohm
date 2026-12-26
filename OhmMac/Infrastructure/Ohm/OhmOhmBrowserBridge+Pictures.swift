@@ -41,7 +41,7 @@ extension OhmOhmBrowserBridge {
             let page = try page(tabID, reading: true)
             await settle(page)
             return try await capturePicture(
-                of: page, secretTabID: tabID, fullPage: fullPage, ref: ref, selector: selector)
+                of: page, secretTabID: tabID, fullPage: fullPage, part: PagePart.script(ref: ref, selector: selector))
         }
         if ref != nil {
             throw AgentDispatchError.invalidArguments(
@@ -97,16 +97,23 @@ extension OhmOhmBrowserBridge {
         _ = try? await probe(copy, timeout: .seconds(2)).evaluate(
             "new Promise((resolve) => requestAnimationFrame(() => requestAnimationFrame(() => resolve('ok'))))")
         return try await capturePicture(
-            of: copy, secretTabID: tabID, fullPage: fullPage, ref: nil, selector: selector,
+            of: copy, secretTabID: tabID, fullPage: fullPage, part: PagePart.script(ref: nil, selector: selector),
             fallbackNote: appearance != nil && sourceEngine == .chromium && copy.corePage.state?.engine == .webKit
                 ? "The live tab uses Chromium. A hidden WebKit copy rendered the requested color scheme." : nil)
     }
 
+    /// The main video as it plays, without waiting for the rest of the page.
+    func videoFrame(tabID: UUID) async throws -> BrowserPagePicture {
+        try await capturePicture(
+            of: page(tabID, reading: true), secretTabID: tabID, fullPage: false, part: PagePart.mainVideoScript,
+            isInViewOnly: true)
+    }
+
+    /// A picture of the part of `page` the script `part` finds, or with `isInViewOnly` of what is in view of it.
     private func capturePicture(
-        of page: BrowserPage, secretTabID: UUID, fullPage: Bool, ref: String?, selector: String?,
+        of page: BrowserPage, secretTabID: UUID, fullPage: Bool, part script: String, isInViewOnly: Bool = false,
         fallbackNote: String? = nil
     ) async throws -> BrowserPagePicture {
-        let script = PagePart.script(ref: ref, selector: selector)
         guard let place = PagePart(answer: try? await probe(page, timeout: .seconds(6)).evaluate(script)) else {
             throw BrowserBridgeError.scriptError(
                 "That element isn't on the page now. Take a new snapshot, or leave out ref and selector.")
@@ -115,7 +122,7 @@ extension OhmOhmBrowserBridge {
         let scroll = CGPoint(x: place.scroll[0], y: place.scroll[1])
         let view = CGRect(origin: scroll, size: CGSize(width: place.view[0], height: place.view[1]))
         let document = CGRect(x: 0, y: 0, width: place.document[0], height: place.document[1])
-        let area = (place.area ?? (fullPage ? document : view)).intersection(document)
+        let area = (place.area ?? (fullPage ? document : view)).intersection(isInViewOnly ? view : document)
         guard !area.isEmpty, let before = await page.secretFields() else {
             throw BrowserBridgeError.scriptError("The page shows nothing to capture.")
         }

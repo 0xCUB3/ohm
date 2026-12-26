@@ -683,6 +683,10 @@ public protocol OhmBrowserBridge: Sendable {
     func readPage(tabID: UUID) async throws -> AgentPageReadResult
     func readPage(tabID: UUID, options: AgentPageReadOptions) async throws -> AgentPageReadResult
     func transcript(tabID: UUID, language: String?, offset: Int, maxChars: Int) async throws -> PageTranscript
+    /// The tab's media, and what is said in the main one around a moment, without playing, seeking or showing anything.
+    func mediaMoment(tabID: UUID, _ request: PageMediaMoment.Request) async throws -> PageMediaMoment
+    /// What the tab's main video shows now, cut to it, with every secret on the page covered as in `picture`.
+    func videoFrame(tabID: UUID) async throws -> BrowserPagePicture
     func show(_ target: AgentShowTarget, tabID: UUID) async throws -> PageShowOutcome
     func openHiddenCopy(of url: URL, like source: UUID?) async throws -> AgentTabSummary
     func act(tabID: UUID, ref: String, action: String, text: String?) async throws -> AgentActResult
@@ -820,6 +824,12 @@ extension OhmBrowserBridge {
     }
     public func transcript(tabID: UUID, language: String?, offset: Int, maxChars: Int) async throws -> PageTranscript {
         throw BrowserBridgeError.unsupportedAction("transcript")
+    }
+    public func mediaMoment(tabID: UUID, _ request: PageMediaMoment.Request) async throws -> PageMediaMoment {
+        throw BrowserBridgeError.unsupportedAction("mediaMoment")
+    }
+    public func videoFrame(tabID: UUID) async throws -> BrowserPagePicture {
+        throw BrowserBridgeError.unsupportedAction("videoFrame")
     }
     public func show(_ target: AgentShowTarget, tabID: UUID) async throws -> PageShowOutcome {
         throw BrowserBridgeError.unsupportedAction("show")

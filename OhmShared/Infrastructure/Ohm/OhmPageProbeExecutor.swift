@@ -102,6 +102,14 @@ struct OhmPageProbeExecutor {
         return transcript
     }
 
+    /// The page's media, and what is said in the main one around a moment.
+    func mediaMoment(_ request: PageMediaMoment.Request) async throws -> PageMediaMoment {
+        guard let moment = PageMediaMoment(decoding: try await run(PageMediaScript.momentScript(request))) else {
+            throw OhmPageScriptFailure(message: "The page didn't say what media it has.")
+        }
+        return moment
+    }
+
     /// Glides the element `ref` names into view when it isn't there already.
     func reveal(_ ref: String) async throws -> PageShowOutcome {
         PageShowOutcome(decoding: try await run(ProbeScript.revealScript(ref: ref)))

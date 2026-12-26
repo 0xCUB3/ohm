@@ -1,1 +1,1 @@
-Read an approved Sovereign Memory note by `id` or `path`.
+Read an approved Sovereign Memory note in full by `id` or `path` (`offset`/`nextOffset` for very long ones).

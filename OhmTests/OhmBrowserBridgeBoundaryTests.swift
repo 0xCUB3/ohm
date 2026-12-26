@@ -1047,6 +1047,8 @@ final class OhmBrowserBridgeBoundaryTests: XCTestCase {
                 }
             ),
             ("readPage", { _ = try await bridge.readPage(tabID: tabID) }),
+            ("mediaMoment", { _ = try await bridge.mediaMoment(tabID: tabID, .init()) }),
+            ("videoFrame", { _ = try await bridge.videoFrame(tabID: tabID) }),
             ("act", { _ = try await bridge.act(tabID: tabID, ref: "e1", action: "click", text: nil) }),
             ("navigate", { _ = try await bridge.navigate(tabID: tabID, action: "reload", url: nil) }),
             ("screenshot", { _ = try await bridge.screenshot(tabID: tabID, annotated: false) }),

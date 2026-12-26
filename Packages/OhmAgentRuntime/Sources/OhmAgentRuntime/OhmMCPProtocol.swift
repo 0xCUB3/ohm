@@ -311,10 +311,12 @@ public enum OhmMCPProtocol {
             : error(id: id, code: -32004, message: stoppedByUserMessage, data: payload)
     }
 
-    /// `tools/call` result for a dispatched tool. Screenshots become a native MCP image block plus a metadata text
+    private static let pictureToolNames: Set<String> = ["browser_screenshot", "device_screenshot", "browser_media"]
+
+    /// `tools/call` result for a dispatched tool. Pictures become a native MCP image block plus a metadata text
     /// block, never base64 stuffed in a string.
     public static func toolCallResult(_ result: AgentToolResult) -> [String: Any] {
-        if !result.isError, result.toolName == "browser_screenshot" || result.toolName == "device_screenshot",
+        if !result.isError, pictureToolNames.contains(result.toolName),
             var meta = OhmJSON.parseObject(result.contentJSON),
             let image = OhmJSON.extractScreenshotImage(from: &meta)
         {

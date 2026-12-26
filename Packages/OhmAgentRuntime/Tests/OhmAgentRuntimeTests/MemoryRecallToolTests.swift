@@ -141,6 +141,64 @@ struct MemoryRecallToolTests {
         #expect(allowed.contentJSON.contains("SPACE B thesis secret"))
     }
 
+    @Test("What memory_search finds, another app opens whole with memory_read, by either name and in parts")
+    func searchLeadsToTheWholeNote() async throws {
+        let fixture = Fixture()
+        defer { try? FileManager.default.removeItem(at: fixture.root) }
+        let access = MemoryAccessContext(spaceID: "space-a", isPrivateSpace: false)
+        let body =
+            "# Deploy runbook\n\n" + (1...4_000).map { "Step \($0): check the canary." }.joined(separator: "\n")
+        #expect(body.count > 100_000)
+        _ = try await fixture.vault.rememberNote(
+            body, kind: .note, scope: .space(id: "space-a"), context: access, id: "deploy-runbook")
+        _ = try await fixture.vault.proposeNote(
+            "Deploy draft nobody approved.", kind: .note, scope: .space(id: "space-a"), context: access, id: "draft")
+
+        let isPrivate = Mutex(false)
+        let socket = fixture.root.appending(path: "mcp.sock")
+        chmod(fixture.root.path, 0o700)
+        let server = OhmUnixMCPServer(
+            socketURL: socket, dispatcher: fixture.dispatcher, requireNonceHandshake: false,
+            policyContextProvider: { Fixture.turn("space-a", isPrivate: isPrivate.withLock { $0 }) },
+            allowWorkspaceTools: false, useCompactToolCatalog: true)
+        try await server.start()
+        defer { Task { await server.stop() } }
+        let client = OhmSocketClient(target: OhmLiveTarget(socketPath: socket.path), timeoutSeconds: 20)
+        func ask(_ tool: String, _ arguments: [String: any Sendable]) async throws -> String {
+            // The client waits for its answer on a thread of its own.
+            try await withCheckedThrowingContinuation { continuation in
+                DispatchQueue.global().async {
+                    continuation.resume(
+                        with: Result {
+                            try client.callTool("tool_call", arguments: ["name": tool, "arguments": arguments])
+                        })
+                }
+            }
+        }
+
+        let hits = try JSONDecoder().decode(
+            [[String: String]].self, from: Data(try await ask("memory_search", ["query": "deploy"]).utf8))
+        let hit = try #require(hits.first)
+        #expect(hits.map { $0["id"] } == ["deploy-runbook"], "What isn't approved isn't found.")
+        #expect((hit["excerpt"] ?? "").count < 2_000)
+        let (id, path) = (try #require(hit["id"]), try #require(hit["path"]))
+
+        for name in [["id": id], ["id": "memory:\(id)"], ["path": path]] {
+            var (whole, offset): (String, Int?) = ("", 0)
+            while let from = offset {
+                let part = try #require(
+                    OhmJSON.parseObject(try await ask("memory_read", name.merging(["offset": "\(from)"]) { $1 })))
+                whole += part["content"] as? String ?? ""
+                offset = part["nextOffset"] as? Int
+            }
+            #expect(whole == body)
+        }
+
+        isPrivate.withLock { $0 = true }
+        #expect(try await ask("memory_search", ["query": "deploy"]) == "[]")
+        await #expect(throws: OhmSocketClientError.self) { try await ask("memory_read", ["id": id]) }
+    }
+
     @Test(
         "memory_read accepts approved v2 global, Space, site, and routine paths while rejecting unauthorized or traversal paths"
     )

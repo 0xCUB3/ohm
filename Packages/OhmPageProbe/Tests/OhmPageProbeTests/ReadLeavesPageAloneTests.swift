@@ -210,6 +210,8 @@
             ),
             ("transcript", PageMediaScript.transcriptScript(language: nil, offset: 0, maxChars: 20_000)),
             ("media length", PageMediaScript.longestDurationScript),
+            ("media moment", PageMediaScript.momentScript(.init(around: 25))),
+            ("main video", PagePart.mainVideoScript),
             ("reading position", PagePlace.captureScript(at: URL(string: "https://watched.test/page")!)),
         ]
 
@@ -316,6 +318,75 @@
             #expect(transcript.duration == 40)
             #expect(transcript.nextOffset == nil)
             #expect(try await page.page("return v.textTracks[0].mode") as? String == "disabled")
+        }
+
+        @Test("A media moment holds what is said within its window, and says why when that is nothing")
+        func mediaMoment() async throws {
+            let page = try await WatchedPage(html: Self.fixtures[4].html, using: Self.fixtures[4].using)
+            func moment(_ request: PageMediaMoment.Request) async throws -> PageMediaMoment {
+                let raw = try await page.agent(PageMediaScript.momentScript(request))
+                return try #require(PageMediaMoment(decoding: raw))
+            }
+            let here = try await moment(.init(language: "en-US"))
+            #expect(here.around == 7, "Where the media is, unless another moment is named.")
+            #expect(here.cues == [.init(at: 1, text: "Hello there"), .init(at: 25, text: "Second thought")])
+            #expect(here.transcriptStatus == .available && here.language == "en" && !here.isTruncated)
+            let video = try #require(here.media.first)
+            #expect(video.kind == "video" && video.position == 7 && video.duration == 40)
+            #expect(video.isPaused && video.isMuted && video.tracks.count == 1)
+
+            #expect(try await moment(.init(around: 7, window: 10)).cues.map(\.at) == [1], "Still being said at 2.")
+            #expect(try await moment(.init(around: 25, window: 1)).cues.map(\.at) == [25], "Ten seconds at least.")
+            let quiet = try await moment(.init(around: 15, window: 10))
+            #expect(quiet.cues.isEmpty && quiet.transcriptStatus == .nothingSaidHere)
+
+            _ = try await page.page("v.querySelector('track').src = 'data:text/vtt,WEBVTT'; return true")
+            #expect(try await moment(.init()).transcriptStatus == .unreadable)
+            _ = try await page.page("v.outerHTML = '<audio></audio>'; return true")
+            let sound = try await moment(.init())
+            #expect(sound.transcriptStatus == .noCaptionTracks && sound.media.map(\.kind) == ["audio"])
+            #expect(!sound.hasVideo)
+            _ = try await page.page("document.querySelector('audio').remove(); return true")
+            #expect(try await moment(.init()).transcriptStatus == .noMedia)
+        }
+
+        @Test("A moment with more said than fits keeps what is nearest to it")
+        func longMediaMoment() async throws {
+            let cues = (0..<300).map { second in
+                "\(second / 60):\(second % 60).000 --> \(second / 60):\(second % 60).900\nWord\(second) \(String(repeating: "a", count: 90))"
+            }
+            let vtt = "WEBVTT\n\n" + cues.joined(separator: "\n\n")
+            let source = Data(vtt.utf8).base64EncodedString()
+            let page = try await WatchedPage(
+                html:
+                    "<main><video><track kind=captions srclang=en src='data:text/vtt;base64,\(source)'></video></main>")
+            let raw = try await page.agent(
+                PageMediaScript.momentScript(.init(around: 150, window: 600, maxChars: 600)))
+            let moment = try #require(PageMediaMoment(decoding: raw))
+            #expect(moment.isTruncated)
+            #expect(moment.cues.reduce(0) { $0 + $1.text.count + 1 } <= 600)
+            #expect(moment.cues.contains { $0.text.contains("Word150 ") })
+            #expect(!moment.cues.contains { $0.text.contains("Word0 ") || $0.text.contains("Word299 ") })
+        }
+
+        @Test("The main video is found where it lies, in a frame too, and a hidden one or sound alone is not")
+        func mainVideoPlace() async throws {
+            func area(_ html: String, using: String = "") async throws -> CGRect? {
+                let page = try await WatchedPage(html: html, using: using)
+                return PagePart(answer: try await page.agent(PagePart.mainVideoScript) as? String)?.area
+            }
+            let style =
+                "<style>* { margin: 0; border: 0 } video { display: block; width: 320px; height: 180px }</style>"
+            let above = "\(style)<div style='height:100px'></div>"
+            #expect(
+                try await area("\(above)<video></video><div style='height:3000px'></div>", using: "scrollTo(0, 40)")
+                    == CGRect(x: 0, y: 100, width: 320, height: 180))
+            #expect(
+                try await area(
+                    "\(above)<iframe style='display:block;margin-left:50px;width:400px;height:300px' srcdoc=\"\(style)<video></video>\"></iframe>"
+                ) == CGRect(x: 50, y: 100, width: 320, height: 180))
+            #expect(try await area("\(above)<video style='visibility:hidden'></video>") == nil)
+            #expect(try await area("<audio controls></audio>") == nil)
         }
 
         @Test("A reading position never includes editable, masked or form text")

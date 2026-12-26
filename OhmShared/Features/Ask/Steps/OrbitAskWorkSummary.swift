@@ -43,6 +43,7 @@ struct OrbitAskWorkSummary: Equatable, Sendable {
             (["snapshot"], .init(.site, "Inspected page", "Inspecting page")),
             (["browser_read"], .init(.site, "Read page", "Reading page")),
             (["browser_transcript"], .init(.site, "Read captions", "Reading captions")),
+            (["browser_media"], .init(.site, "Inspected media", "Inspecting media")),
             (["browser_copy"], .init(.site, "Opened hidden copy", "Opening hidden copy")),
             (["browser_show"], .init(.site, "Showed place", "Showing place")),
             (["act", "batch"], .init(.act, "Interacted with page", "Interacting with page")),

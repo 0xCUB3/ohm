@@ -84,16 +84,67 @@ public enum PageMediaScript {
         const weight = (m) => { const r = m.getBoundingClientRect(); return (m.paused || m.ended ? 0 : 1e9) + (m.currentTime > 0 ? 1e8 : 0) + r.width * r.height + (mediaEnd(m) > 0 ? 1 : 0); };
         return found.map((m) => [m, weight(m)]).sort((a, b) => b[1] - a[1]).map((pair) => pair[0]);
         };
+        const mainMedia = (all) => all[0] && !all[0].paused && !all[0].muted ? all[0] : all.find((m) => m.textTracks && m.textTracks.length) || all[0];
         const mediaTracks = (m) => Array.from(m.textTracks || []).map((t) => ({ kind: t.kind || 'subtitles', label: t.label || '', language: t.language || '' }));
         """
 
     /// The page's media as `PageMediaItem` values.
     static let summaryJSHelper = """
-        const describeMedia = () => pageMedia().slice(0, 8).map((m) => ({
+        const describeMedia = (all = pageMedia()) => all.slice(0, 8).map((m) => ({
         kind: m.tagName.toLowerCase(), label: (m.getAttribute('aria-label') || m.title || '').slice(0, 200) || null,
         duration: Number.isFinite(m.duration) ? m.duration : null, position: m.currentTime || 0,
         isPaused: m.paused, isMuted: m.muted, tracks: mediaTracks(m).slice(0, 60)
         }));
+        """
+
+    /// What a media's captions say in the wanted language, or its first with any words, joined into short runs. Nil when
+    /// no track gives its text. It reads the tracks' own files and cues already loaded; a track that is off stays off.
+    private static let captionsJSHelper = """
+        const speechTracks = (m) => Array.from(m.textTracks || []).filter((t) => t.kind === 'captions' || t.kind === 'subtitles' || !t.kind);
+        const captionRuns = async (media, wanted, keeps = () => true) => {
+        const words = (raw) => {
+        const el = document.createElement('textarea');
+        el.innerHTML = String(raw).replace(/<[^>]*>/g, '');
+        return el.value.replace(/\\s+/g, ' ').trim();
+        };
+        const clock = (raw) => raw.replace(',', '.').split(':').reduce((sum, part) => sum * 60 + parseFloat(part), 0);
+        const parse = (vtt) => vtt.replace(/\\r\\n?/g, '\\n').split(/\\n{2,}/).flatMap((block) => {
+        const lines = block.split('\\n');
+        const at = lines.findIndex((line) => line.includes('-->'));
+        const [start, end] = at < 0 ? [NaN, NaN] : lines[at].split('-->').map((side) => clock(side.trim().split(/\\s/)[0]));
+        return Number.isFinite(start) ? [{ at: start, end, text: words(lines.slice(at + 1).join(' ')) }] : [];
+        });
+        const read = async (track) => {
+        const element = Array.from(media.querySelectorAll('track')).find((el) => el.track === track);
+        if (element?.src) {
+        try {
+        const reply = await fetch(element.src, { credentials: media.crossOrigin === 'use-credentials' ? 'include' : 'same-origin', signal: AbortSignal.timeout(8000) });
+        const cues = reply.ok ? parse(await reply.text()) : [];
+        if (cues.length) return cues;
+        } catch (_) {}
+        }
+        return Array.from(track.cues || []).map((cue) => ({ at: cue.startTime, end: cue.endTime, text: words(cue.text || '') }));
+        };
+        const base = (code) => String(code || '').toLowerCase().split('-')[0];
+        const rank = (t) => (wanted && t.language.toLowerCase() === wanted.toLowerCase() ? 4 : 0) + (wanted && base(t.language) === base(wanted) ? 2 : 0) + (t.mode === 'showing' ? 1 : 0);
+        const ordered = speechTracks(media).map((t, i) => [t, rank(t), i]).sort((a, b) => b[1] - a[1] || a[2] - b[2]).map((entry) => entry[0]);
+        for (const track of ordered) {
+        const cues = (await read(track)).filter((cue) => cue.text);
+        if (!cues.length) continue;
+        const runs = [];
+        let previous = '';
+        for (const cue of cues) {
+        if (cue.text === previous || !keeps(cue)) continue;
+        const fresh = previous && cue.text.startsWith(previous) ? cue.text.slice(previous.length).trim() : cue.text;
+        previous = cue.text;
+        const run = runs[runs.length - 1];
+        if (run && cue.at - run.at < 12 && run.text.length + fresh.length < 240) run.text += ' ' + fresh;
+        else runs.push({ at: Math.floor(cue.at), text: fresh });
+        }
+        return { language: track.language || null, runs };
+        }
+        return null;
+        };
         """
 
     /// How long the page's longest 0-based finite media runs, in seconds, or 0. Live DVR streams don't map bare prose times.
@@ -118,73 +169,67 @@ public enum PageMediaScript {
         })()
         """
 
-    /// The captions of the page's main media in `language`, or its first language, from character `offset` on. It
-    /// reads the tracks' own files and cues already loaded; a track that is off stays off.
+    /// The captions of the page's main media in `language`, or its first language, from character `offset` on.
     public static func transcriptScript(language: String?, offset: Int, maxChars: Int) -> String {
-        let wanted = ProbeScript.encodeJSONString(language)
-        return """
-            (async () => {
-            const WANTED = \(wanted), OFFSET = \(max(0, offset)), MAX_CHARS = \(max(maxChars, 1_000));
-            \(mainMediaJSHelper)
-            const all = pageMedia();
-            const media = all.find((m) => m.textTracks && m.textTracks.length) || all[0];
-            const answer = (language, cues, nextOffset) => ({ url: location.href, title: document.title,
-            duration: media && Number.isFinite(media.duration) ? media.duration : null, language, tracks: media ? mediaTracks(media) : [], cues, nextOffset });
-            if (!media) return answer(null, [], null);
-            const words = (raw) => {
-            const el = document.createElement('textarea');
-            el.innerHTML = String(raw).replace(/<[^>]*>/g, '');
-            return el.value.replace(/\\s+/g, ' ').trim();
-            };
-            const clock = (raw) => raw.replace(',', '.').split(':').reduce((sum, part) => sum * 60 + parseFloat(part), 0);
-            const parse = (vtt) => vtt.replace(/\\r\\n?/g, '\\n').split(/\\n{2,}/).flatMap((block) => {
-            const lines = block.split('\\n');
-            const at = lines.findIndex((line) => line.includes('-->'));
-            const start = at < 0 ? NaN : clock(lines[at].split('-->')[0].trim());
-            return Number.isFinite(start) ? [{ at: start, text: words(lines.slice(at + 1).join(' ')) }] : [];
-            });
-            const read = async (track) => {
-            const element = Array.from(media.querySelectorAll('track')).find((el) => el.track === track);
-            if (element?.src) {
-            try {
-            const reply = await fetch(element.src, { credentials: media.crossOrigin === 'use-credentials' ? 'include' : 'same-origin', signal: AbortSignal.timeout(8000) });
-            const cues = reply.ok ? parse(await reply.text()) : [];
-            if (cues.length) return cues;
-            } catch (_) {}
-            }
-            return Array.from(track.cues || []).map((cue) => ({ at: cue.startTime, text: words(cue.text || '') }));
-            };
-            const speech = Array.from(media.textTracks || []).filter((t) => t.kind === 'captions' || t.kind === 'subtitles' || !t.kind);
-            const base = (code) => String(code || '').toLowerCase().split('-')[0];
-            const rank = (t) => (WANTED && t.language.toLowerCase() === WANTED.toLowerCase() ? 4 : 0) + (WANTED && base(t.language) === base(WANTED) ? 2 : 0) + (t.mode === 'showing' ? 1 : 0);
-            const ordered = speech.map((t, i) => [t, rank(t), i]).sort((a, b) => b[1] - a[1] || a[2] - b[2]).map((entry) => entry[0]);
-            for (const track of ordered) {
-            const cues = await read(track);
-            const runs = [];
-            let previous = '';
-            for (const cue of cues) {
-            if (!cue.text || cue.text === previous) continue;
-            const fresh = previous && cue.text.startsWith(previous) ? cue.text.slice(previous.length).trim() : cue.text;
-            previous = cue.text;
-            const run = runs[runs.length - 1];
-            if (run && cue.at - run.at < 12 && run.text.length + fresh.length < 240) run.text += ' ' + fresh;
-            else runs.push({ at: Math.floor(cue.at), text: fresh });
-            }
-            if (!runs.length) continue;
-            const page = [];
-            let position = 0;
-            for (const run of runs) {
-            const size = run.text.length + 1;
-            if (position >= OFFSET) {
-            if (page.length && position + size - OFFSET > MAX_CHARS) return answer(track.language || null, page, position);
-            page.push(run);
-            }
-            position += size;
-            }
-            return answer(track.language || null, page, null);
-            }
-            return answer(null, [], null);
-            })()
-            """
+        """
+        (async () => {
+        const WANTED = \(ProbeScript.encodeJSONString(language)), OFFSET = \(max(0, offset)), MAX_CHARS = \(max(maxChars, 1_000));
+        \(mainMediaJSHelper)
+        \(captionsJSHelper)
+        const all = pageMedia();
+        const media = all.find((m) => m.textTracks && m.textTracks.length) || all[0];
+        const answer = (language, cues, nextOffset) => ({ url: location.href, title: document.title,
+        duration: media && Number.isFinite(media.duration) ? media.duration : null, language, tracks: media ? mediaTracks(media) : [], cues, nextOffset });
+        const captions = media ? await captionRuns(media, WANTED) : null;
+        if (!captions) return answer(null, [], null);
+        const page = [];
+        let position = 0;
+        for (const run of captions.runs) {
+        const size = run.text.length + 1;
+        if (position >= OFFSET) {
+        if (page.length && position + size - OFFSET > MAX_CHARS) return answer(captions.language, page, position);
+        page.push(run);
+        }
+        position += size;
+        }
+        return answer(captions.language, page, null);
+        })()
+        """
+    }
+
+    /// The page's media, the main one first, and what is said in it around the moment `request` names. When that is
+    /// too long, what is farthest from the moment is left out.
+    public static func momentScript(_ request: PageMediaMoment.Request) -> String {
+        """
+        (async () => {
+        const AROUND = \(request.around.map { "\($0)" } ?? "null"), REACH = \(request.window / 2), MAX_CHARS = \(request.maxChars);
+        \(mainMediaJSHelper)
+        \(summaryJSHelper)
+        \(captionsJSHelper)
+        const all = pageMedia();
+        const media = mainMedia(all);
+        const around = AROUND ?? (media?.currentTime || 0);
+        const described = describeMedia(media ? [media, ...all.filter((m) => m !== media)] : []);
+        const answer = (transcriptStatus, language = null, cues = [], isTruncated = false) => ({ url: location.href, title: document.title,
+        media: described, around, transcriptStatus, language, cues, isTruncated });
+        if (!media) return answer('noMedia');
+        if (!speechTracks(media).length) return answer('noCaptionTracks');
+        const from = Math.max(0, around - REACH), to = around + REACH;
+        const captions = await captionRuns(media, \(ProbeScript.encodeJSONString(request.language)), (cue) => cue.at < to && (cue.at >= from || cue.end > from));
+        if (!captions) return answer('unreadable');
+        const { language, runs } = captions;
+        if (!runs.length) return answer('nothingSaidHere', language);
+        let size = runs.reduce((sum, run) => sum + run.text.length + 1, 0), isTruncated = false;
+        while (runs.length > 1 && size > MAX_CHARS) {
+        size -= (around - runs[0].at > runs[runs.length - 1].at - around ? runs.shift() : runs.pop()).text.length + 1;
+        isTruncated = true;
+        }
+        if (runs[0].text.length > MAX_CHARS) {
+        runs[0].text = Array.from(runs[0].text).slice(0, MAX_CHARS).join('');
+        isTruncated = true;
+        }
+        return answer('available', language, runs, isTruncated);
+        })()
+        """
     }
 }
