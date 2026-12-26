@@ -549,15 +549,19 @@ extension MobileBrowserRootModel {
         tabID: UUID?, supportsHandwriting: Bool, to thread: BrowserAskThread, in askStore: AskSessionStore,
         afterSubmit: () -> Void
     ) -> Bool {
-        let restoredPage = page ?? askStore.attachedPage(for: thread.id)
-        let tabs = tabSources(askStore.attachedTabs(for: thread.id)).filter { $0.id != restoredPage?.tabID }
+        // What an edited prompt had selected is what it asks about, so the current page goes along as a tab.
+        let restoredPage = askStore.attachedPage(for: thread.id)
+        let mainPage = restoredPage ?? page
+        var tabIDs = askStore.attachedTabs(for: thread.id)
+        if restoredPage != nil, let id = page?.tabID, !tabIDs.contains(id) { tabIDs.append(id) }
+        let tabs = tabSources(tabIDs).filter { $0.id != mainPage?.tabID }
         let quotes = askStore.quotes(for: thread.id)
         let elements = askStore.elements(for: thread.id)
         let mergedAttachments = attachments.isEmpty ? askStore.attachments(for: thread.id) : attachments
-        var context: BrowserAskPageContext? = restoredPage
+        var context = mainPage
         if !tabs.isEmpty || !quotes.isEmpty || !elements.isEmpty {
-            var built = restoredPage ?? BrowserAskPageContext(link: nil, title: "")
-            if !tabs.isEmpty { built.sources = tabs }
+            var built = mainPage ?? BrowserAskPageContext(link: nil, title: "")
+            if !tabs.isEmpty { built.sources = built.excerpts + tabs }
             if !quotes.isEmpty { built.quotes = quotes }
             if !elements.isEmpty { built.elements = elements }
             context = built
@@ -571,7 +575,7 @@ extension MobileBrowserRootModel {
         askStore.setQuotes([], for: thread.id)
         askStore.setElements([], for: thread.id)
         askStore.setAttachments([], for: thread.id)
-        if page == nil { askStore.setAttachedPage(nil, for: thread.id) }
+        askStore.setAttachedPage(nil, for: thread.id)
         afterSubmit()
         askStore.show(thread.id)
         return true

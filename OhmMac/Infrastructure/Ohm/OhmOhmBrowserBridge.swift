@@ -320,6 +320,12 @@ final class OhmOhmBrowserBridge: OhmBrowserBridge {
         return try await summary(ofTab: id)
     }
 
+    func openTabForDevice(url: URL) async throws -> AgentTabSummary {
+        let opened = try await openTab(url: url, background: true)
+        if let space = space(of: opened.id) { keep(opened.id, in: space) }
+        return try await summary(ofTab: opened.id)
+    }
+
     func openHiddenCopy(of url: URL, like source: UUID?) async throws -> AgentTabSummary {
         let space = source.flatMap(self.space(of:)) ?? workingSpace
         guard !hasEnded, let space, !application.spaceAccess.isLocked(space),
@@ -1193,6 +1199,7 @@ final class OhmOhmBrowserBridge: OhmBrowserBridge {
                 {
                     return native
                 }
+                try Task.checkCancellation()
                 try ensureSnapshotGeneration(expectedGeneration, for: tabID, ref: ref)
                 let result = try await probe.act(
                     ref: target, action: kind, expectedOrigin: known?.origin, point: place.at)
@@ -1625,9 +1632,9 @@ final class OhmOhmBrowserBridge: OhmBrowserBridge {
         try ensureSnapshotGeneration(expectedGeneration, for: tabID, ref: ref)
         let targetPoint = PagePoint(x: rect.midX, y: rect.midY)
         if case .type = kind, frame != nil || point != nil {
-            guard case .completed(true) = await deliver([.click(at: targetPoint)], to: page) else { return nil }
+            guard case .completed(true) = try await deliver([.click(at: targetPoint)], to: page) else { return nil }
         }
-        switch await deliver(inputs(targetPoint), to: page, paced: kind.isPress) {
+        switch try await deliver(inputs(targetPoint), to: page, paced: kind.isPress) {
         case .refused:
             return nil
         case .completed(let trusted):
@@ -1663,18 +1670,21 @@ final class OhmOhmBrowserBridge: OhmBrowserBridge {
         case partial(delivered: Int, total: Int, trusted: Bool)
     }
 
+    /// Delivers `inputs` one after another. Once the call is cancelled the rest stay undone, and no other way is tried.
     private func deliver(
         _ inputs: [EnginePageInput], to page: BrowserPage, paced: Bool = false
-    ) async -> InputDelivery {
+    ) async throws -> InputDelivery {
         var trusted = true
         for (index, input) in inputs.enumerated() {
+            try Task.checkCancellation()
             guard let delivered = await page.enginePage.deliver(input, timeout: Self.inputTimeout),
                 delivered.delivered
             else {
+                try Task.checkCancellation()
                 return index == 0 ? .refused : .partial(delivered: index, total: inputs.count, trusted: trusted)
             }
             trusted = trusted && delivered.trusted
-            if paced, index + 1 < inputs.count { try? await Task.sleep(for: .milliseconds(35)) }
+            if paced, index + 1 < inputs.count { try await Task.sleep(for: .milliseconds(35)) }
         }
         return .completed(trusted: trusted)
     }
@@ -1994,7 +2004,7 @@ final class OhmOhmBrowserBridge: OhmBrowserBridge {
         return AgentTabSummary(
             id: id, title: page.live.title, urlString: page.live.url ?? page.live.pendingURL ?? "", isBackground: true,
             engine: engineKind(of: page.corePage.state?.engine), spaceID: space.id,
-            spaceName: space.settings.name, isMuted: true, isAgentTab: true, isHiddenCopy: true)
+            spaceName: space.settings.name, isMuted: true, isAgentTab: true, isHiddenCopy: true, isPersons: false)
     }
 
     private func summary(of tab: TabStateModel, in space: SpaceModel, activeID: UUID?) -> AgentTabSummary {
@@ -2010,7 +2020,8 @@ final class OhmOhmBrowserBridge: OhmBrowserBridge {
             isActive: tab.id == activeID, isBackground: tab.placement == .agent && tab.id != activeID,
             engine: engineKind(of: application.pages.residentPage(ofTab: tab.id)?.corePage.state?.engine),
             spaceID: space.id, spaceName: space.settings.name, isPinned: tab.placement == .pinned,
-            customTitle: tab.customTitle, isAgentTab: tab.agentID == agentID, copiedURLString: copiedURLString)
+            customTitle: tab.customTitle, isAgentTab: tab.agentID == agentID, isPersons: tab.placement.isPersons,
+            copiedURLString: copiedURLString)
     }
 
     // MARK: - Actions - Parsing

@@ -1661,11 +1661,12 @@ public enum ProbeScript {
             const gen = globalThis.__ohmLatestGen ??= 0;
             let picked = null, chain = [];
             if (SELECTOR && clean(SELECTOR)) {
-            let found;
-            try { found = document.querySelector(SELECTOR); }
+            let matches;
+            try { matches = document.querySelectorAll(SELECTOR); }
             catch (_) { return { error: 'Invalid CSS selector: ' + SELECTOR }; }
-            if (!found) return { error: 'No element matches selector: ' + SELECTOR };
-            found = editorOf(found) || found;
+            if (!matches.length) return { error: 'No element matches selector: ' + SELECTOR };
+            if (matches.length > 1) return { error: 'Ambiguous match: ' + matches.length + ' elements match selector: ' + SELECTOR };
+            const found = editorOf(matches[0]) || matches[0];
             if (!isShown(found)) return { error: 'Element matching selector is not visible: ' + SELECTOR };
             picked = found;
             } else if (WANT_ROLE || WANT_NAME) {

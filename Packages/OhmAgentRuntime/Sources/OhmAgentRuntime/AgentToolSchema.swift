@@ -1196,7 +1196,7 @@ public actor AgentToolDispatcher {
     private func visibleTabs(on bridge: any OhmBrowserBridge) async -> [AgentTabSummary] {
         await bridge.listTabs(includePrivate: false).filter { !$0.isPrivate && isServed($0) }
     }
-    /// Whether this caller may know of `tab`: another device only of one with an address to share.
+    /// Whether this caller may know of `tab`: another device only of the person's, with an address to share.
     private func isServed(_ tab: AgentTabSummary) -> Bool { remote == nil || tab.preparedForSharing() != nil }
     /// The address of `tab` this caller may see.
     private func servedAddress(of tab: AgentTabSummary) -> String {
@@ -1314,7 +1314,8 @@ public actor AgentToolDispatcher {
                 tabID: tabID, bridge: bridge)
         case "browser_read":
             let bridge = try requireBridge()
-            let options = Self.readOptions(args)
+            let asked = Self.readOptions(args)
+            let options = try remote?.bounded(asked) ?? asked
             guard let rawIDs = args["tabIDs"] as? [String], !rawIDs.isEmpty else {
                 return Self.json(
                     try await readOnePage(
@@ -1336,7 +1337,16 @@ public actor AgentToolDispatcher {
                     let page = try await readOnePage(
                         from: ["tabID": parsed.uuidString], options: options, bridge: bridge, includeTabID: true,
                         context: context)
-                    if remote != nil { usedBytes += Self.json(page).utf8.count }
+                    if let remote {
+                        usedBytes += Self.json(page).utf8.count
+                        guard usedBytes <= remote.maxBatchOutputBytes else {
+                            outputs.append([
+                                "tabID": rawID,
+                                "error": "Left out: this answer is full. Read it alone, or with a smaller `maxChars`.",
+                            ])
+                            continue
+                        }
+                    }
                     outputs.append(page)
                 } catch { outputs.append(["tabID": rawID, "error": "\(error)"]) }
             }
@@ -1486,6 +1496,11 @@ public actor AgentToolDispatcher {
         }
     }
     private func executeBrowserScreenshot(args: [String: Any], context: AgentPolicyContext) async throws -> String {
+        let annotated = Self.flag("annotated", args)
+        // Only a picture without refs drawn on it has what is secret covered.
+        guard remote == nil || !annotated else {
+            throw Self.blocked("Another device can't take an annotated screenshot. Take it without `annotated`.")
+        }
         let (bridge, tabID) = try await tabToUse(from: args)
         try await waitForHumanChallengeIfPresent(tabID: tabID, context: context)
         if (Self.str("format", args))?.lowercased() == "pdf" {
@@ -1495,7 +1510,6 @@ public actor AgentToolDispatcher {
             try enforceTrustDial(toolName: "browser_act", mode: await context.currentPermissions().mode)
             return Self.json(["ok": true, "path": try await bridge.savePDF(tabID: tabID).path])
         }
-        let annotated = Self.flag("annotated", args)
         let requested =
             ((Self.str("format", args))?.lowercased()).flatMap {
                 $0 == "jpg" ? .jpeg : ScreenshotFormat(rawValue: $0)
@@ -1518,7 +1532,7 @@ public actor AgentToolDispatcher {
         let isPart = ref != nil || selector != nil
         let needsCustomView = viewportWidth != nil || colorScheme != nil
         // Another device gets the picture `show` would save here, with what is secret in it covered.
-        let isShareable = shows || (remote != nil && !annotated)
+        let isShareable = shows || remote != nil
         let picture =
             isShareable || isPart || needsCustomView
             ? try await bridge.picture(
@@ -3887,8 +3901,13 @@ public actor AgentToolDispatcher {
         }
         try await authorizeOpening(url, toolName: "browser_open", context: context)
         let tab =
-            background
-            ? try await bridge.openBackgroundTab(url: url) : try await bridge.openTab(url: url, background: false)
+            if !background {
+                try await bridge.openTab(url: url, background: false)
+            } else if remote != nil {
+                try await bridge.openTabForDevice(url: url)
+            } else {
+                try await bridge.openBackgroundTab(url: url)
+            }
         attachedTabIDs.insert(tab.id)
         if !background || attachedTabID == nil { (attachedTabID, usedTab) = (tab.id, (tab.id, true)) }
         if !context.isPrivateSpace, !scopeTaintGate.readCredentialed {
@@ -3990,13 +4009,15 @@ public actor AgentToolDispatcher {
     }
 
     /// The element a stale ref named, found again as it is now: by the query that came with the ref, or by the role and
-    /// name it had. One of another origin is not the same element.
+    /// name it had. One of another origin is not the same element, and neither is one for a ref of no known origin.
     private func freshTarget(
         for prior: PageRef?, fallback: AgentElementQuery?, tabID: UUID, bridge: any OhmBrowserBridge
     ) async -> PageRef? {
-        if let query = fallback?.exactly { return try? await bridge.resolveRef(query, in: tabID) }
-        guard let prior, !prior.role.isEmpty, !prior.name.isEmpty,
-            let query = AgentElementQuery(role: prior.role, name: prior.name, isExactName: true),
+        guard let prior else { return nil }
+        let own =
+            prior.role.isEmpty || prior.name.isEmpty
+            ? nil : AgentElementQuery(role: prior.role, name: prior.name, isExactName: true)
+        guard let query = fallback?.exactly ?? own,
             let fresh = try? await bridge.resolveRef(query, in: tabID), fresh.origin == prior.origin
         else { return nil }
         return fresh

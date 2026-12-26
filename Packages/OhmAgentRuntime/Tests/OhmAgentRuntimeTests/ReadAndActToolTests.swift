@@ -472,8 +472,10 @@ struct ReadAndActToolTests {
         #expect(request.actionSummary.contains(name), "\(request.actionSummary)")
     }
 
-    @Test("A stale ref isn't followed to a like-named element of another origin")
-    func staleRefsStayInTheirOrigin() async throws {
+    @Test(
+        "A stale ref isn't followed to an element of another origin, even by the query that came with it",
+        arguments: [[:], ["selector": "#next"], ["role": "button", "name": "Show details"]])
+    func staleRefsStayInTheirOrigin(fallback: [String: String]) async throws {
         let bridge = ResilientTestBridge()
         await bridge.show(
             .test(index: 1, role: "button", name: "Show details", tag: "button", origin: "https://demo.test"),
@@ -485,13 +487,15 @@ struct ReadAndActToolTests {
             approvalHandler: { _ in true }, permissions: { AgentPermissions(mode: .handsFree) })
         _ = await dispatcher.dispatch(AgentToolCall(name: "browser_snapshot", argumentsJSON: "{}"), context: context)
         await bridge.failNextActAsStale()
-        _ = await dispatcher.dispatch(
-            AgentToolCall(name: "browser_act", argumentsJSON: OhmJSON.string(["ref": "e1", "action": "click"])),
-            context: context)
+        let arguments = ["ref": "e1", "action": "click"].merging(fallback) { $1 }
+        let result = await dispatcher.dispatch(
+            AgentToolCall(name: "browser_act", argumentsJSON: OhmJSON.string(arguments)), context: context)
+        #expect(await bridge.resolvedQueries.count == 1)
         #expect(await bridge.actedRefs.isEmpty)
+        #expect(result.contentJSON.contains("disconnected from DOM"), "\(result.contentJSON)")
     }
 
-    @Test("Another device sees only tabs with an address to share, at that address, and leaves no file behind")
+    @Test("Another device sees only the person's tabs with an address to share, and leaves no file behind")
     func remoteServing() async throws {
         let bridge = SharedTabsBridge()
         let pictures = FileManager.default.temporaryDirectory.appending(path: "ohm-remote-\(UUID().uuidString)")
@@ -506,7 +510,9 @@ struct ReadAndActToolTests {
             await dispatcher.dispatch(
                 AgentToolCall(name: tool, argumentsJSON: OhmJSON.string(arguments)), context: context)
         }
-        let (webID, fileID) = (bridge.webID.uuidString, bridge.fileID.uuidString)
+        let (webID, fileID, agentID) = (
+            bridge.webID.uuidString, bridge.fileID.uuidString, bridge.agentTabID.uuidString
+        )
 
         let tabs = await call("browser_tabs")
         let read = await call("browser_read", ["tabID": webID])
@@ -515,11 +521,13 @@ struct ReadAndActToolTests {
             #expect(result.contentJSON.contains("https://news.test/story"))
             #expect(!result.contentJSON.contains("utm_source"), "\(result.contentJSON)")
             #expect(!result.contentJSON.contains("Private Plans"), "\(result.contentJSON)")
+            #expect(!result.contentJSON.contains("Agent Research"), "\(result.contentJSON)")
         }
-        for id in [fileID, String(fileID.prefix(8))] {
+        for id in [fileID, String(fileID.prefix(8)), agentID, String(agentID.prefix(8))] {
             let refused = await call("browser_read", ["tabID": id])
             #expect(refused.isError)
             #expect(!refused.contentJSON.contains("Private Plans"))
+            #expect(!refused.contentJSON.contains("Agent Research"))
         }
         #expect(await call("browser_open", ["url": "file:///etc/hosts"]).isError)
 
@@ -528,12 +536,39 @@ struct ReadAndActToolTests {
         _ = await call("browser_read", ["tabIDs": [webID, webID, webID]])
         #expect(await bridge.reads == readsBefore + 1)
 
+        // The page that would overfill it is left out too.
+        let full = await call("browser_read", ["tabIDs": [webID, webID]])
+        #expect(!full.contentJSON.contains("Hello"), "\(full.contentJSON)")
+
+        // What one read may ask for has a limit. The page never hears of more.
+        _ = await call("browser_read", ["tabID": webID, "offset": 1_000_000, "maxChars": Int.max])
+        #expect(await bridge.lastOptions?.offset == 1_000_000)
+        #expect(await bridge.lastOptions?.maxChars == 250_000)
+        let readsBeforeLimit = await bridge.reads
+        #expect(await call("browser_read", ["tabID": webID, "offset": Int.max]).isError)
+        #expect(await bridge.reads == readsBeforeLimit)
+
+        // Refs drawn on a picture would leave what is secret in it uncovered.
+        let annotated = await call("browser_screenshot", ["tabID": webID, "annotated": true])
+        #expect(annotated.isError)
+        #expect(annotated.contentJSON.contains("annotated"), "\(annotated.contentJSON)")
+        #expect(await bridge.uncoveredPictures == 0)
+
         let shot = await call("browser_screenshot", ["tabID": webID, "show": true, "format": "png"])
         #expect(!shot.isError, "\(shot.contentJSON)")
         #expect(shot.contentJSON.contains("base64"))
         #expect(OhmJSON.parseObject(shot.contentJSON)?["path"] == nil)
         #expect(!FileManager.default.fileExists(atPath: pictures.path))
         #expect(await call("browser_screenshot", ["tabID": webID, "format": "pdf"]).isError)
+    }
+
+    @Test("Where a read ends is unknown, not a crash, past what a number holds")
+    func readEndsWithinNumbers() {
+        var options = AgentPageReadOptions()
+        options.offset = 12_000
+        #expect(options.end(ofReading: 14_000) == 26_000)
+        options.offset = .max
+        #expect(options.end(ofReading: 1) == nil)
     }
 
     @Test("ohm act and ohm screenshot CLI flags forward selector/role/name, width, and color-scheme over MCP")
@@ -628,11 +663,14 @@ struct ReadAndActToolTests {
     }
 }
 
-/// A page on the web, opened from a link with a tracker, and a file of this Mac's.
+/// A page on the web, opened from a link with a tracker, a file of this Mac's, and a tab an agent keeps to itself.
 private actor SharedTabsBridge: StubOhmBrowserBridge {
     let webID = UUID()
     let fileID = UUID()
+    let agentTabID = UUID()
     private(set) var reads = 0
+    private(set) var lastOptions: AgentPageReadOptions?
+    private(set) var uncoveredPictures = 0
 
     func listTabs(includePrivate: Bool) async -> [AgentTabSummary] {
         [
@@ -640,6 +678,9 @@ private actor SharedTabsBridge: StubOhmBrowserBridge {
                 id: webID, title: "Story", urlString: "https://news.test/story?utm_source=mail", isActive: true,
                 copiedURLString: "https://news.test/story"),
             AgentTabSummary(id: fileID, title: "Private Plans", urlString: "file:///Users/me/Private%20Plans.html"),
+            AgentTabSummary(
+                id: agentTabID, title: "Agent Research", urlString: "https://research.test/", isBackground: true,
+                isAgentTab: true, isPersons: false, copiedURLString: "https://research.test/"),
         ]
     }
     func activeTabID() async -> UUID? { webID }
@@ -647,6 +688,14 @@ private actor SharedTabsBridge: StubOhmBrowserBridge {
         reads += 1
         return AgentPageReadResult(
             title: "Story", url: "https://news.test/story?utm_source=mail", paragraphs: ["Hello"], links: [])
+    }
+    func readPage(tabID: UUID, options: AgentPageReadOptions) async throws -> AgentPageReadResult {
+        lastOptions = options
+        return try await readPage(tabID: tabID)
+    }
+    func screenshot(tabID: UUID, annotated: Bool) async throws -> Data {
+        uncoveredPictures += 1
+        return Data()
     }
     func picture(tabID: UUID, fullPage: Bool, ref: String?, selector: String?) async throws -> BrowserPagePicture {
         BrowserPagePicture(data: Data([0x89, 0x50, 0x4e, 0x47]), title: "Story", address: "https://news.test/story")

@@ -188,14 +188,17 @@ extension OhmOhmBrowserBridge {
         else { return nil }
         let first =
             options.fromTop ? 1 : BrowserFetchService.pdfPages(fragment: page.live.documentURL?.fragment)?.lowerBound
-        let budget = options.maxChars ?? 14_000
+        let budget = max(options.maxChars ?? 14_000, 1)
+        let end = options.end(ofReading: budget)
         guard
             let read = BrowserFetchService.extractPDFPages(
                 data: data, pages: min(first ?? 1, document.pageCount)...document.pageCount,
-                maxChars: options.offset + budget)
+                maxChars: end ?? .max)
         else { return nil }
+        let rest = read.text.dropFirst(options.offset)
+        let shown = rest.prefix(budget)
         return AgentPageReadResult(
-            title: page.live.title, url: page.live.url ?? "", paragraphs: [String(read.text.dropFirst(options.offset))],
-            links: [], nextOffset: read.truncated ? options.offset + budget : nil)
+            title: page.live.title, url: page.live.url ?? "", paragraphs: [String(shown)], links: [],
+            nextOffset: read.truncated || shown.endIndex < rest.endIndex ? end : nil)
     }
 }

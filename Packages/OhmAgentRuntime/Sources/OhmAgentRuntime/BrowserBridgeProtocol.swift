@@ -25,6 +25,8 @@ public struct AgentTabSummary: Sendable, Codable, Identifiable, Hashable {
     public let isAgentTab: Bool
     /// A hidden copy an agent explores: in no window, tab list or history, silent, and gone when its work ends.
     public let isHiddenCopy: Bool
+    /// Whether the tab is among the person's own, not one an agent keeps apart from them.
+    public let isPersons: Bool
     /// Core-prepared Super Copy URL for sharing outside Ohm; nil for Private Spaces.
     public let copiedURLString: String?
 
@@ -32,20 +34,21 @@ public struct AgentTabSummary: Sendable, Codable, Identifiable, Hashable {
         id: UUID, title: String, urlString: String, isPrivate: Bool = false, isActive: Bool = false,
         isBackground: Bool = false, engine: BrowserEngine = .webkit, spaceID: UUID? = nil, spaceName: String? = nil,
         splitSide: String? = nil, isPinned: Bool = false, isMuted: Bool = false, isPlayingAudio: Bool = false,
-        customTitle: String? = nil, isAgentTab: Bool = false, isHiddenCopy: Bool = false, copiedURLString: String? = nil
+        customTitle: String? = nil, isAgentTab: Bool = false, isHiddenCopy: Bool = false, isPersons: Bool = true,
+        copiedURLString: String? = nil
     ) {
         (self.id, self.title, self.urlString) = (id, title, urlString)
         (self.isPrivate, self.isActive, self.isBackground, self.engine) = (isPrivate, isActive, isBackground, engine)
         (self.spaceID, self.spaceName, self.splitSide) = (spaceID, spaceName, splitSide)
         (self.isPinned, self.isMuted, self.isPlayingAudio) = (isPinned, isMuted, isPlayingAudio)
         (self.customTitle, self.isAgentTab, self.isHiddenCopy) = (customTitle, isAgentTab, isHiddenCopy)
-        self.copiedURLString = copiedURLString
+        (self.isPersons, self.copiedURLString) = (isPersons, copiedURLString)
     }
 
     private enum CodingKeys: String, CodingKey {
         case id, title, urlString, isPrivate, isActive, isBackground, engine
         case spaceID, spaceName, splitSide, isPinned, isMuted, isPlayingAudio, customTitle, isAgentTab
-        case isHiddenCopy, copiedURLString
+        case isHiddenCopy, isPersons, copiedURLString
     }
 
     public init(from decoder: Decoder) throws {
@@ -66,6 +69,7 @@ public struct AgentTabSummary: Sendable, Codable, Identifiable, Hashable {
         customTitle = try c.decodeIfPresent(String.self, forKey: .customTitle)
         isAgentTab = try c.decodeIfPresent(Bool.self, forKey: .isAgentTab) ?? false
         isHiddenCopy = try c.decodeIfPresent(Bool.self, forKey: .isHiddenCopy) ?? false
+        isPersons = try c.decodeIfPresent(Bool.self, forKey: .isPersons) ?? true
         copiedURLString = try c.decodeIfPresent(String.self, forKey: .copiedURLString)
     }
 
@@ -92,6 +96,7 @@ public struct AgentTabSummary: Sendable, Codable, Identifiable, Hashable {
         ] where flag {
             try c.encode(true, forKey: key)
         }
+        if !isPersons { try c.encode(false, forKey: .isPersons) }
     }
 
     func asBackgroundAgentTab() -> AgentTabSummary {
@@ -99,12 +104,13 @@ public struct AgentTabSummary: Sendable, Codable, Identifiable, Hashable {
             id: id, title: title, urlString: urlString, isPrivate: isPrivate, isActive: false, isBackground: true,
             engine: engine, spaceID: spaceID, spaceName: spaceName, splitSide: splitSide, isPinned: isPinned,
             isMuted: isMuted, isPlayingAudio: isPlayingAudio, customTitle: customTitle, isAgentTab: true,
-            isHiddenCopy: isHiddenCopy, copiedURLString: copiedURLString)
+            isHiddenCopy: isHiddenCopy, isPersons: false, copiedURLString: copiedURLString)
     }
 
-    /// The tab as another device may see it, at its Super Copy address alone. Nil when it has none, as a file has not.
+    /// The tab as another device may see it, at its Super Copy address alone. Nil when it has none, as a file has not,
+    /// and for a tab that isn't the person's, whichever agent keeps it.
     func preparedForSharing() -> AgentTabSummary? {
-        guard !isPrivate, let copiedURLString else { return nil }
+        guard !isPrivate, isPersons, let copiedURLString else { return nil }
         return AgentTabSummary(
             id: id, title: title, urlString: copiedURLString, isActive: isActive, isBackground: isBackground,
             engine: engine, spaceID: spaceID, spaceName: spaceName, splitSide: splitSide, isPinned: isPinned,
@@ -116,6 +122,11 @@ public struct AgentTabSummary: Sendable, Codable, Identifiable, Hashable {
 /// How a dispatcher answers another device: page addresses leave only as the core prepares them, nothing is saved
 /// here for it, and a call on several pages stops once its answer is large enough.
 public struct AgentRemoteServing: Sendable {
+    // MARK: - Static Variables
+
+    static let maxReadOffset = 1_000_000
+    static let maxReadChars = 250_000
+
     // MARK: - Variables
 
     public let maxBatchOutputBytes: Int
@@ -131,6 +142,18 @@ public struct AgentRemoteServing: Sendable {
     }
 
     // MARK: - Actions
+
+    /// `options` within what one answer reads. An offset past the end is refused, as moving it back would read the same
+    /// text again.
+    func bounded(_ options: AgentPageReadOptions) throws -> AgentPageReadOptions {
+        guard (0...Self.maxReadOffset).contains(options.offset) else {
+            throw AgentDispatchError.invalidArguments(
+                "`offset` goes up to \(Self.maxReadOffset) from another device.")
+        }
+        var bounded = options
+        bounded.maxChars = options.maxChars.map { min(max($0, 1), Self.maxReadChars) }
+        return bounded
+    }
 
     func address(_ raw: String) async -> String { raw.isEmpty ? "" : await linkToShare(raw) ?? "" }
 
@@ -272,6 +295,12 @@ public struct AgentPageReadOptions: Sendable, Hashable {
     public var fromTop = false
 
     public init() {}
+
+    /// Where a read of `budget` characters ends, or nil when that is past any text.
+    public func end(ofReading budget: Int) -> Int? {
+        let (end, overflows) = offset.addingReportingOverflow(budget)
+        return overflows ? nil : end
+    }
 }
 
 public enum AgentShowTarget: Sendable, Hashable {
@@ -627,6 +656,8 @@ public protocol OhmBrowserBridge: Sendable {
     func activeTabID() async -> UUID?
     func openTab(url: URL, background: Bool) async throws -> AgentTabSummary
     func openBackgroundTab(url: URL) async throws -> AgentTabSummary
+    /// Opens `url` for another device, which reaches only the person's tabs, as one of them behind what they look at.
+    func openTabForDevice(url: URL) async throws -> AgentTabSummary
     func closeTab(id: UUID) async -> Bool
     func focusTab(id: UUID) async -> Bool
     func switchEngine(tabID: UUID, compatibility: Bool) async -> Bool
@@ -784,6 +815,9 @@ extension OhmBrowserBridge {
     }
     public func openBackgroundTab(url: URL) async throws -> AgentTabSummary {
         try await openTab(url: url, background: true).asBackgroundAgentTab()
+    }
+    public func openTabForDevice(url: URL) async throws -> AgentTabSummary {
+        try await openTab(url: url, background: true)
     }
     public func navigate(tabID: UUID, action: String, url: URL?) async throws -> AgentTabSummary {
         throw BrowserBridgeError.unsupportedAction("navigate(\(action))")

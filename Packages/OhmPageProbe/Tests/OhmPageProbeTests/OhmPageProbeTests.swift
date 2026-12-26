@@ -2057,6 +2057,14 @@ struct OhmPageProbeTests {
                 as? [String: Any]
             #expect((missing?["error"] as? String)?.contains("No element matches selector") == true)
 
+            // A selector that matches several elements names none of them.
+            let several =
+                await page.run(ProbeScript.refForSelectorScript(".dup", role: nil, name: nil))
+                as? [String: Any]
+            #expect(
+                (several?["error"] as? String)?.contains("Ambiguous match: 2") == true,
+                "\(String(describing: several))")
+
             // Hidden element rejected cleanly.
             let hidden =
                 await page.run(ProbeScript.refForSelectorScript("#hidden-btn", role: nil, name: nil))

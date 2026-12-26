@@ -55,13 +55,13 @@ extension EnginePage {
     // MARK: - Actions - Input
 
     /// Delivers `input` to the page, and answers how it went, or nil when
-    /// the engine refused it, the page went away, or it took longer than
-    /// `timeout`.
+    /// the engine refused it, the page went away, it took longer than
+    /// `timeout`, or the caller was cancelled before it went out.
     func deliver(_ input: EnginePageInput, timeout: Duration) async -> PageInputDelivered? {
         let inputID = UUID()
         return await withCheckedContinuation { continuation in
             agentWaits.wait(forInput: inputID, continuation)
-            guard !closed, input.send(to: pages, pageID: id, inputID: inputID) else {
+            guard !Task.isCancelled, !closed, input.send(to: pages, pageID: id, inputID: inputID) else {
                 agentWaits.refuse(inputID)
                 return
             }

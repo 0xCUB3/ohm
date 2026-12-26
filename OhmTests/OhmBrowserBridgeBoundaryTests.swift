@@ -360,6 +360,86 @@ final class OhmBrowserBridgeBoundaryTests: XCTestCase {
         XCTAssertFalse(isRestricted(UUID().uuidString))
     }
 
+    /// Another device lists and reaches the tabs the Mac shares with it, and no other: not one an agent keeps apart, its
+    /// own included. A page it opens is the person's, behind what they look at, so it can go on using it.
+    func testAnotherDeviceReachesOnlyTheTabsTheMacShares() async throws {
+        let app = try BrowserMacApplication()
+        let space = try XCTUnwrap(app.browser.shownSpace)
+        let server = try await OhmHiddenCopyTests.Server(html: "<title>Opened</title><main><p>Hello.</p></main>")
+        defer { server.listener.cancel() }
+        let device = UUID()
+        let bridge = OhmOhmBrowserBridge(
+            application: app, agentClient: "ohm-device-link", agentID: device, opensForPerson: true,
+            keepsBackgroundAgentTabs: true)
+        let dispatcher = AgentToolDispatcher(bridge: bridge, remote: AgentRemoteServing(linkToShare: { $0 }))
+        let policy = AgentPolicyContext(permissions: { AgentPermissions(mode: .handsFree) })
+        func call(_ tool: String, _ arguments: [String: Any] = [:]) async -> AgentToolResult {
+            await dispatcher.dispatch(
+                AgentToolCall(name: tool, argumentsJSON: OhmJSON.string(arguments)), context: policy)
+        }
+        func listed() async throws -> Set<String> {
+            let json = await call("browser_tabs").contentJSON
+            let tabs = try JSONSerialization.jsonObject(with: Data(json.utf8)) as? [[String: Any]]
+            return Set(try XCTUnwrap(tabs, json).compactMap { $0["id"] as? String })
+        }
+        func shared() -> Set<String> {
+            Set(
+                OhmMacDeviceLinkHost.shareableTabs(in: app.browser, spaceAccess: app.spaceAccess).map(\.id.uuidString))
+        }
+        let shownID = try Self.openTab("https://shown.ohm.test/", in: space, of: app.browser)
+        for agent in [device, UUID()] {
+            let hidden = try XCTUnwrap(
+                app.browser.openAgentTab(try Self.url("https://agent.ohm.test/"), for: agent, in: space.id))
+            let tabs = try await listed()
+            XCTAssertEqual(tabs, shared())
+            XCTAssertTrue(tabs.contains(shownID.uuidString))
+            for name in [hidden.uuidString, String(hidden.uuidString.prefix(8))] {
+                let answer = await call("browser_snapshot", ["tabID": name])
+                XCTAssertTrue(answer.isError, answer.contentJSON)
+            }
+        }
+
+        let opened = await call("browser_open", ["url": server.url.absoluteString, "returnSnapshot": false])
+        XCTAssertFalse(opened.isError, opened.contentJSON)
+        let id = try XCTUnwrap(OhmJSON.parseObject(opened.contentJSON)?["id"] as? String)
+        XCTAssertEqual(app.browser.selectedTabID(in: space.id), shownID)
+        let tabs = try await listed()
+        XCTAssertTrue(tabs.contains(id))
+        XCTAssertEqual(tabs, shared())
+        let read = await call("browser_read", ["tabID": id])
+        XCTAssertTrue(read.contentJSON.contains("Hello."), read.contentJSON)
+    }
+
+    /// Keys left when a call is cancelled are never pressed, by the engine or by a script in its place.
+    func testCancellingAPressLeavesTheOtherKeysUnpressed() async throws {
+        let app = try BrowserMacApplication()
+        let bridge = OhmOhmBrowserBridge(application: app)
+        let space = try XCTUnwrap(app.browser.shownSpace)
+        let (tabID, page) = try await signInPage(in: space, of: app)
+        let outline = try await bridge.snapshot(tabID: tabID, interactiveOnly: true, showHidden: false, selector: nil)
+            .tree
+        let email = try XCTUnwrap(Self.ref(of: "Email", in: outline), outline)
+        _ = try await page.webView.evaluateJavaScript(
+            "window.pressed = 0; addEventListener('keydown', () => { window.pressed += 1; }, true); 0")
+        func pressed() async throws -> Int {
+            try await page.webView.evaluateJavaScript("window.pressed") as? Int ?? 0
+        }
+        let keys = Array(repeating: "a", count: 60).joined(separator: " ")
+        let press = Task { try await bridge.act(tabID: tabID, ref: email, action: "press", text: keys) }
+        try await waitUntil("the first keys") { try await pressed() > 0 }
+        press.cancel()
+        do {
+            let result = try await press.value
+            XCTFail("A cancelled press should throw: \(result)")
+        } catch { XCTAssertTrue(error is CancellationError, "\(error)") }
+        try await Task.sleep(for: .milliseconds(200))
+        let count = try await pressed()
+        XCTAssertLessThan(count, 60)
+        try await Task.sleep(for: .milliseconds(300))
+        let later = try await pressed()
+        XCTAssertEqual(later, count)
+    }
+
     // MARK: - Actions - Pages taken out
 
     /// A tab the person took out of the chat leaves every listing and refuses every tool, until it is back.
