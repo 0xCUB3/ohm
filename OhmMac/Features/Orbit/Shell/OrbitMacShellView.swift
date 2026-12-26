@@ -471,7 +471,7 @@ struct OrbitMacShellView: View {
                 VStack(spacing: 0) {
                     if layout.showsSidebar { sidebarNavigation() }
                     OrbitSidebarView(model: model, paletteController: paletteController)
-                    if layout.showsSidebar { sidebarActions }
+                    if layout.showsSidebar { sidebarActions() }
                 }
                 .ignoresSafeArea(.container, edges: layout.showsSidebar ? .top : [])
                 .frame(minWidth: currentMinimumSidebarWidth)
@@ -530,7 +530,7 @@ struct OrbitMacShellView: View {
         ) { margin in
             sidebarNavigation(margin: margin)
             OrbitSidebarView(model: model, paletteController: paletteController)
-            sidebarActions
+            sidebarActions(isFloating: margin > 0)
         }
         .ignoresSafeArea(.container, edges: .top)
     }
@@ -550,16 +550,7 @@ struct OrbitMacShellView: View {
                 .contextMenu { BrowserLayoutPicker(layout: $layout).labelStyle(.titleAndIcon) }
                 .help(title)
             Spacer(minLength: 0)
-            if isFloating {
-                Group {
-                    BrowserHistoryMenu(model: model, direction: .back)
-                    BrowserHistoryMenu(model: model, direction: .forward)
-                }
-                .labelStyle(.iconOnly).menuIndicator(.hidden).menuStyle(.button)
-                .buttonStyle(BrowserFieldButtonStyle.titlebar)
-            } else {
-                BrowserHistoryButtons(model: model)
-            }
+            BrowserHistoryButtons(model: model, showsSurface: !isFloating)
             BrowserReloadButton(model: model, style: .titlebar)
                 .modifier(OrbitTabStripSurface(isShown: !isFloating, isInteractive: true))
                 .padding(.leading, isFloating ? 0 : 8)
@@ -584,35 +575,55 @@ struct OrbitMacShellView: View {
         return window.frame.intersects(frame)
     }
 
-    private var sidebarActions: some View {
+    private func sidebarActions(isFloating: Bool = false) -> some View {
         VStack(alignment: .leading, spacing: 0) {
             WebKitExtensionActions(model: model).buttonStyle(.borderless).padding(.horizontal, 12)
-            sidebarFooter
+            sidebarFooter(isFloating: isFloating)
         }
     }
 
-    private var sidebarFooter: some View {
+    private var hasMultipleVisibleSpaces: Bool {
+        model.browser.spaceModels.count { !model.browser.isDeleting($0.id) } > 1
+    }
+
+    private func sidebarFooter(isFloating: Bool = false) -> some View {
         let downloads = OrbitDownloadsButton(model: model, arrowEdge: .top)
         let activity = OrbitAgentBeadsButton(
             ohm: ohm, controller: agentBeads, currentSpaceID: model.browser.shownSpace?.id)
-        return HStack(spacing: 8) {
+        let showsActivity = canShowAskDrawer && activity.isShown
+        return SidebarFooterLayout(spacing: 8) {
             if downloads.isShown {
                 downloads.buttonStyle(BrowserFieldButtonStyle.titlebar)
-                    .modifier(OrbitTabStripSurface(isShown: true, isInteractive: true))
+                    .modifier(OrbitTabStripSurface(isShown: !isFloating, isInteractive: true))
+                    .layoutValue(key: SidebarFooterSlot.self, value: .leading)
             }
-            SidebarSpaceIndicators(model: model).frame(maxWidth: .infinity)
-            if canShowAskDrawer, activity.isShown {
-                activity.frame(width: OrbitTokens.titlebarControlSize, height: OrbitTokens.titlebarControlSize)
-                    .modifier(OrbitTabStripSurface(isShown: true, isInteractive: true))
+            if hasMultipleVisibleSpaces {
+                SidebarSpaceIndicators(model: model)
+                    .padding(.horizontal, 10)
+                    .frame(height: 26)
+                    .clipShape(.capsule)
+                    .modifier(SidebarSpaceCapsuleSurface(usesGlass: !isFloating))
+                    .layoutValue(key: SidebarFooterSlot.self, value: .center)
             }
-            if canUseAsk {
-                HStack(spacing: 0) {
-                    OrbitAskPlaceButtons(
-                        shown: model.isShowingAskSurface ? .tab : isAskDrawerVisible ? .sidebar : nil,
-                        offersSidebar: offersAskSidebar, toggle: toggleAsk)
+            if showsActivity || canUseAsk {
+                HStack(spacing: 8) {
+                    if showsActivity {
+                        activity.frame(
+                            width: OrbitTokens.titlebarControlSize, height: OrbitTokens.titlebarControlSize
+                        )
+                        .modifier(OrbitTabStripSurface(isShown: !isFloating, isInteractive: true))
+                    }
+                    if canUseAsk {
+                        HStack(spacing: 0) {
+                            OrbitAskPlaceButtons(
+                                shown: model.isShowingAskSurface ? .tab : isAskDrawerVisible ? .sidebar : nil,
+                                offersSidebar: offersAskSidebar, toggle: toggleAsk)
+                        }
+                        .labelStyle(.iconOnly).buttonStyle(BrowserFieldButtonStyle.titlebar)
+                        .modifier(OrbitTabStripSurface(isShown: !isFloating, isInteractive: true))
+                    }
                 }
-                .labelStyle(.iconOnly).buttonStyle(BrowserFieldButtonStyle.titlebar)
-                .modifier(OrbitTabStripSurface(isShown: true, isInteractive: true))
+                .layoutValue(key: SidebarFooterSlot.self, value: .trailing)
             }
         }
         .padding(8)
@@ -2402,6 +2413,75 @@ private struct CollapsedSidebarControls: View {
                     MainActor.assumeIsolated { then?() }
                 }
             }
+        }
+    }
+}
+
+private enum SidebarFooterSlot: LayoutValueKey {
+    case leading
+    case center
+    case trailing
+    static let defaultValue: Self = .center
+}
+
+/// Keeps the Space-dot capsule centered when room allows, and clamps it cleanly between leading and trailing
+/// controls at narrow widths so nothing overlaps or crowds.
+private struct SidebarFooterLayout: Layout {
+    var spacing: CGFloat = 8
+
+    func sizeThatFits(proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) -> CGSize {
+        let leading = size(of: .leading, in: subviews)
+        let trailing = size(of: .trailing, in: subviews)
+        let center = size(of: .center, in: subviews)
+        let height = max(leading.height, max(trailing.height, center.height))
+        let count = [leading, center, trailing].count { $0.width > 0 }
+        let naturalWidth = leading.width + center.width + trailing.width + CGFloat(max(0, count - 1)) * spacing
+        return CGSize(width: proposal.width ?? naturalWidth, height: height)
+    }
+
+    func placeSubviews(in bounds: CGRect, proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) {
+        let leadingSize = size(of: .leading, in: subviews)
+        let trailingSize = size(of: .trailing, in: subviews)
+        let leadingWidth = leadingSize.width > 0 ? leadingSize.width + spacing : 0
+        let trailingWidth = trailingSize.width > 0 ? trailingSize.width + spacing : 0
+        let minCenterX = bounds.minX + leadingWidth
+        let maxCenterX = bounds.maxX - trailingWidth
+        let available = max(0, maxCenterX - minCenterX)
+
+        for view in subviews {
+            switch view[SidebarFooterSlot.self] {
+            case .leading:
+                view.place(at: CGPoint(x: bounds.minX, y: bounds.midY), anchor: .leading, proposal: .unspecified)
+            case .trailing:
+                view.place(at: CGPoint(x: bounds.maxX, y: bounds.midY), anchor: .trailing, proposal: .unspecified)
+            case .center:
+                let ideal = view.sizeThatFits(.unspecified)
+                let width = min(ideal.width, available)
+                let idealOrigin = bounds.midX - width / 2
+                let clampedOrigin = max(minCenterX, min(idealOrigin, maxCenterX - width))
+                view.place(
+                    at: CGPoint(x: clampedOrigin + width / 2, y: bounds.midY), anchor: .center,
+                    proposal: ProposedViewSize(width: width, height: ideal.height))
+            }
+        }
+    }
+
+    private func size(of slot: SidebarFooterSlot, in subviews: Subviews) -> CGSize {
+        subviews.first { $0[SidebarFooterSlot.self] == slot }?.sizeThatFits(.unspecified) ?? .zero
+    }
+}
+
+/// Glass capsule wrapping the vertical sidebar's Space dots on macOS 26+, with a subtle neutral fill on macOS 15
+/// and inside the floating hover-peek panel so glass is not nested.
+private struct SidebarSpaceCapsuleSurface: ViewModifier {
+    var usesGlass = true
+    @Environment(\.colorScheme) private var colorScheme
+
+    func body(content: Content) -> some View {
+        if #available(macOS 26, *), usesGlass {
+            content.orbitGlassSurface(in: .capsule)
+        } else {
+            content.background(OrbitTokens.hoverFill(for: colorScheme), in: .capsule)
         }
     }
 }

@@ -676,20 +676,42 @@ struct BrowserHistoryDirection: Sendable {
     let navigateToItem: @MainActor @Sendable (BrowserPagePool, BrowserNavigationHistoryItem) -> Void
 }
 
-/// Back and Forward in one glass, where no toolbar reaches.
+/// Back and Forward in one glass, where no toolbar reaches. Forward collapses away when there is nowhere to go.
 struct BrowserHistoryButtons: View {
     let model: BrowserRootModel
+    var showsSurface = true
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+
+    private var showsForward: Bool {
+        !model.selectedSpaceIsLocked && model.pages.canGoForward
+    }
+
     private var canNavigate: Bool {
         !model.selectedSpaceIsLocked && (model.pages.canGoBack || model.pages.canGoForward)
     }
+
     var body: some View {
+        let motion = OhmMotion.resolved(OhmMotion.hoverFade, reduceMotion: reduceMotion)
         HStack(spacing: 0) {
             BrowserHistoryMenu(model: model, direction: .back)
-            BrowserHistoryMenu(model: model, direction: .forward)
+            if showsForward {
+                BrowserHistoryMenu(model: model, direction: .forward)
+                    .transition(
+                        reduceMotion
+                            ? .opacity
+                            : .scale(scale: OhmMotion.entranceScale).combined(with: .opacity))
+            }
         }
         .labelStyle(.iconOnly).menuIndicator(.hidden).menuStyle(.button).buttonStyle(BrowserFieldButtonStyle.titlebar)
-        .overlay { if #available(macOS 26, *) { HStack { Divider().frame(height: 20) } } }
-        .modifier(OrbitTabStripSurface(isShown: true, isInteractive: canNavigate))
+        .overlay {
+            if #available(macOS 26, *), showsSurface, showsForward {
+                Divider().frame(height: 20)
+                    .allowsHitTesting(false)
+                    .transition(.opacity)
+            }
+        }
+        .modifier(OrbitTabStripSurface(isShown: showsSurface, isInteractive: canNavigate))
+        .animation(motion, value: showsForward)
     }
 }
 
