@@ -399,12 +399,16 @@ final class OhmBrowserBridgeBoundaryTests: XCTestCase {
             }
         }
 
+        let sameURLHidden = try XCTUnwrap(app.browser.openAgentTab(server.url, for: device, in: space.id))
         let opened = await call("browser_open", ["url": server.url.absoluteString, "returnSnapshot": false])
         XCTAssertFalse(opened.isError, opened.contentJSON)
         let id = try XCTUnwrap(OhmJSON.parseObject(opened.contentJSON)?["id"] as? String)
+        XCTAssertNotEqual(id, sameURLHidden.uuidString)
+        XCTAssertEqual(space.tabs.model(sameURLHidden)?.placement, .agent)
         XCTAssertEqual(app.browser.selectedTabID(in: space.id), shownID)
         let tabs = try await listed()
         XCTAssertTrue(tabs.contains(id))
+        XCTAssertFalse(tabs.contains(sameURLHidden.uuidString))
         XCTAssertEqual(tabs, shared())
         let read = await call("browser_read", ["tabID": id])
         XCTAssertTrue(read.contentJSON.contains("Hello."), read.contentJSON)

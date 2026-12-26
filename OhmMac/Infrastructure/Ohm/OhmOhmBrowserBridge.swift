@@ -283,10 +283,14 @@ final class OhmOhmBrowserBridge: OhmBrowserBridge {
 
     /// Opens `url` as an agent tab (reusing an idle background agent tab at the same URL); never steals focus when `background`.
     func openTab(url: URL, background: Bool) async throws -> AgentTabSummary {
+        try await openTab(url: url, background: background, allowAgentTabReuse: true)
+    }
+
+    private func openTab(url: URL, background: Bool, allowAgentTabReuse: Bool) async throws -> AgentTabSummary {
         guard !hasEnded, let space = workingSpace, !application.spaceAccess.isLocked(space),
             let store = store(for: space)
         else { throw BrowserBridgeError.navigationFailed(url.absoluteString) }
-        if background,
+        if background, allowAgentTabReuse,
             let reusable = space.tabs.models.first(where: {
                 $0.placement == .agent && $0.agentID == agentID && $0.url == url.absoluteString
                     && !isShown($0.id) && desks[$0.id]?.question == nil
@@ -321,7 +325,7 @@ final class OhmOhmBrowserBridge: OhmBrowserBridge {
     }
 
     func openTabForDevice(url: URL) async throws -> AgentTabSummary {
-        let opened = try await openTab(url: url, background: true)
+        let opened = try await openTab(url: url, background: true, allowAgentTabReuse: false)
         if let space = space(of: opened.id) { keep(opened.id, in: space) }
         return try await summary(ofTab: opened.id)
     }
