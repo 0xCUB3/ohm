@@ -317,9 +317,7 @@ final class OrbitAskTextView: OrbitAskPlatformTextView {
                 } else if unit == 0x5D {  // ']'
                     if bracketDepth > 0 {
                         bracketDepth -= 1
-                    } else if !pastAuthority || cursor + 1 >= length
-                        || Self.isMarkdownAfterBracketUnit(text.character(at: cursor + 1))
-                    {
+                    } else if !pastAuthority || Self.isClosingDelimiterBoundary(at: cursor + 1, in: text) {
                         break
                     }
                 } else if unit == 0x28 {  // '('
@@ -327,9 +325,7 @@ final class OrbitAskTextView: OrbitAskPlatformTextView {
                 } else if unit == 0x29 {  // ')'
                     if parenDepth > 0 {
                         parenDepth -= 1
-                    } else if !pastAuthority || cursor + 1 >= length
-                        || Self.isMarkdownAfterBracketUnit(text.character(at: cursor + 1))
-                    {
+                    } else if !pastAuthority || Self.isClosingDelimiterBoundary(at: cursor + 1, in: text) {
                         break
                     }
                 }
@@ -357,9 +353,17 @@ final class OrbitAskTextView: OrbitAskPlatformTextView {
         }
     }
 
-    private static func isMarkdownAfterBracketUnit(_ unit: unichar) -> Bool {
-        if isExplicitURLStopUnit(unit) || isTrailingSentenceUnit(unit) { return true }
-        return unit == 0x28 || unit == 0x5B || unit == 0x29 || unit == 0x5D  // ( [ ) ]
+    private static func isClosingDelimiterBoundary(at index: Int, in text: NSString) -> Bool {
+        guard index < text.length else { return true }
+        let unit = text.character(at: index)
+        if unit == 0x2060 || isExplicitURLStopUnit(unit)
+            || unit == 0x28 || unit == 0x5B || unit == 0x29 || unit == 0x5D
+        {
+            return true
+        }
+        guard isTrailingSentenceUnit(unit) else { return false }
+        return index + 1 >= text.length || text.character(at: index + 1) == 0x2060
+            || isExplicitURLStopUnit(text.character(at: index + 1))
     }
 
     private static func isTrailingSentenceUnit(_ unit: unichar) -> Bool {
