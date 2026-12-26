@@ -9,6 +9,8 @@ import plistlib
 import subprocess
 import tempfile
 import unittest
+from datetime import datetime
+from unittest import mock
 
 REPOSITORY_ROOT = pathlib.Path(__file__).resolve().parents[2]
 RELEASE_WORKFLOW = REPOSITORY_ROOT / ".github" / "workflows" / "release-publish.yml"
@@ -84,6 +86,64 @@ class DirectDistributionContractTests(unittest.TestCase):
                 (helpers / name / "Contents/Info.plist").write_bytes(plistlib.dumps({"CFBundleIdentifier": identifier}))
             with self.assertRaisesRegex(SystemExit, "org.example.helper"):
                 PACKAGING.identify_engine_helpers(frameworks, "org.chromium.Chromium", "com.pauldavis.ohm")
+
+    def test_the_credential_provider_is_signed_as_its_profile_allows_or_only_sandboxed(self) -> None:
+        def profile(suffix="", certificate=b"release", year=2099, autofill=True):
+            return {"DeveloperCertificates": [certificate], "ExpirationDate": datetime(year, 1, 1), "Entitlements": {
+                PACKAGING.APPLICATION_ID: f"TEAM.app.example{suffix}", PACKAGING.TEAM_ID: "TEAM",
+                PACKAGING.AUTOFILL_ENTITLEMENT: autofill}}
+
+        app, suffix = profile(), ".credential-provider"
+        with tempfile.TemporaryDirectory() as temporary:
+            folder = pathlib.Path(temporary)
+            profiles = {folder / f"{name}.provisionprofile": value for name, value in {
+                "app": app, "denied": profile(suffix, autofill=False), "development": profile(suffix, b"development"),
+                "expired": profile(suffix, year=2020), "other": profile(".other"), "junk": {}}.items()}
+            fitting = folder / "provider.provisionprofile"
+            for path in (*profiles, fitting):
+                path.touch()
+
+            def find(explicit=None):
+                return PACKAGING.find_provider_profile(explicit, folder / "app.provisionprofile", app, "app.example")
+
+            with mock.patch.object(PACKAGING, "read_profile", lambda path: profiles.get(path, {})):
+                self.assertEqual(find(), (None, None))
+                for path in profiles:
+                    with self.subTest(profile=path.stem), self.assertRaisesRegex(ValueError, path.stem):
+                        find(path)
+                profiles[fitting] = profile(suffix)
+                self.assertEqual(find(), (fitting, profiles[fitting]))
+                self.assertEqual(find(fitting), find())
+
+            extension = folder / "Provider.appex"
+            (extension / "Contents/MacOS").mkdir(parents=True)
+            (extension / "Contents/Info.plist").write_bytes(plistlib.dumps(
+                {"CFBundleExecutable": "Provider", "CFBundleIdentifier": f"app.example{suffix}"}))
+            (folder / "main.c").write_text("int main(void) { return 0; }\n")
+            subprocess.run(["clang", str(folder / "main.c"), "-o", str(extension / "Contents/MacOS/Provider")], check=True)
+            sandboxed = PACKAGING.provider_entitlements(REPOSITORY_ROOT, None)
+            entitlements = PACKAGING.provider_entitlements(REPOSITORY_ROOT, profiles[fitting])
+            self.assertEqual(sandboxed, {"com.apple.security.app-sandbox": True})
+            self.assertEqual(entitlements, {
+                "com.apple.application-identifier": "TEAM.app.example.credential-provider",
+                "com.apple.developer.authentication-services.autofill-credential-provider": True,
+                "com.apple.developer.team-identifier": "TEAM", "com.apple.security.app-sandbox": True,
+                "keychain-access-groups": ["TEAM.app.ohm.browser"]})
+
+            def sign(signed):
+                (folder / "signed.plist").write_bytes(plistlib.dumps(signed))
+                subprocess.run(["codesign", "--force", "--sign", "-", "--entitlements", str(folder / "signed.plist"),
+                                str(extension)], check=True, capture_output=True)
+
+            sign({})
+            with self.assertRaisesRegex(SystemExit, "app-sandbox"):
+                PACKAGING.require_provider_entitlements(extension, sandboxed)
+            (extension / "Contents/embedded.provisionprofile").touch()
+            sign({**entitlements, "keychain-access-groups": ["TEAM.other"]})
+            with self.assertRaisesRegex(SystemExit, "keychain-access-groups"):
+                PACKAGING.require_provider_entitlements(extension, entitlements)
+            sign(entitlements)
+            PACKAGING.require_provider_entitlements(extension, entitlements)
 
     def test_the_launcher_loads_the_core_at_launch_where_its_header_has_room(self) -> None:
         core = b"@executable_path/../Frameworks/OhmKernel.Native.dylib"

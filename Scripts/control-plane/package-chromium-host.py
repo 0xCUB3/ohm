@@ -40,6 +40,11 @@ MACHO_MAGICS = {b"\xcf\xfa\xed\xfe", b"\xce\xfa\xed\xfe", b"\xca\xfe\xba\xbe", b
 ENGINE_ALERTS_HELPER_SUFFIX = "Alerts).app"
 # How the engine's localized InfoPlist.strings spell its product name.
 ENGINE_PRODUCT_NAMES = ("Chromium", "क्रोमियम")
+APPLICATION_ID = "com.apple.application-identifier"
+TEAM_ID = "com.apple.developer.team-identifier"
+SANDBOX_ENTITLEMENT = "com.apple.security.app-sandbox"
+AUTOFILL_ENTITLEMENT = "com.apple.developer.authentication-services.autofill-credential-provider"
+CREDENTIAL_PROVIDER = Path("Contents/PlugIns/OhmCredentialProviderExtension.appex")
 
 
 def is_macho(path):
@@ -66,12 +71,77 @@ def require_known_engine_helpers(frameworks):
                          "with the entitlements chrome/installer/mac/signing/parts.py gives it")
 
 
+def signed_entitlements(path):
+    """The entitlements `path` is signed with; unsigned code has none."""
+    signed = subprocess.run(["codesign", "-d", "--entitlements", ":-", str(path)], capture_output=True).stdout
+    return plistlib.loads(signed) if signed.strip() else {}
+
+
+def read_profile(path):
+    """The provisioning profile at `path`, or nothing when it isn't one."""
+    decoded = subprocess.run(["security", "cms", "-D", "-i", str(path)], capture_output=True)
+    return plistlib.loads(decoded.stdout) if decoded.returncode == 0 and decoded.stdout.strip() else {}
+
+
+def provider_profile_problem(profile, identity, app_profile):
+    """Why `profile` can't provision the credential provider of the app
+    `identity`, whose own profile is `app_profile` if it has one."""
+    granted = profile.get("Entitlements", {})
+    team = (app_profile or profile).get("Entitlements", {}).get(TEAM_ID, "")
+    expected = f"{team}.{identity}.credential-provider"
+    if not team or granted.get(APPLICATION_ID) != expected or granted.get(TEAM_ID) != team:
+        return f"it is for {granted.get(APPLICATION_ID, 'no app')}, not {expected}"
+    if granted.get(AUTOFILL_ENTITLEMENT) is not True:
+        return f"it does not grant {AUTOFILL_ENTITLEMENT}"
+    expiration = profile.get("ExpirationDate")
+    if not expiration or expiration.replace(tzinfo=timezone.utc) <= datetime.now(timezone.utc):
+        return f"it expired on {expiration}"
+    # One signature signs both, so a development profile can't serve a Developer ID app.
+    if app_profile and not set(profile.get("DeveloperCertificates", [])) & set(
+            app_profile.get("DeveloperCertificates", [])):
+        return "it shares no signing certificate with the app's profile"
+    return None
+
+
+def find_provider_profile(explicit, app_path, app_profile, identity):
+    """The credential provider's profile and its path: the `explicit` one, which
+    must fit, or else the longest valid one beside the app's own at `app_path`."""
+    if explicit:
+        profile = read_profile(explicit)
+        if problem := provider_profile_problem(profile, identity, app_profile):
+            raise ValueError(f"{explicit} can't provision the credential provider: {problem}")
+        return explicit, profile
+    beside = app_path.parent.glob("*.provisionprofile") if app_path else ()
+    fitting = [(path, profile) for path in sorted(beside)
+               if not provider_profile_problem(profile := read_profile(path), identity, app_profile)]
+    return max(fitting, key=lambda found: found[1]["ExpirationDate"], default=(None, None))
+
+
+def provider_entitlements(repo, profile):
+    """What the credential provider is signed with. macOS registers no
+    extension outside the sandbox, and kills one that claims AutoFill
+    without a profile granting it."""
+    if not profile:
+        return {SANDBOX_ENTITLEMENT: True}
+    granted = profile["Entitlements"]
+    declared = (repo / "OhmCredentialProviderExtension/CredentialExchange.entitlements").read_text()
+    return {**plistlib.loads(declared.replace("$(AppIdentifierPrefix)", f"{granted[TEAM_ID]}.").encode()),
+            SANDBOX_ENTITLEMENT: True, APPLICATION_ID: granted[APPLICATION_ID], TEAM_ID: granted[TEAM_ID]}
+
+
+def require_provider_entitlements(provider, expected):
+    """Without these, macOS never lists Ohm in AutoFill or in Passwords, and says nothing."""
+    signed = signed_entitlements(provider)
+    if missing := sorted(key for key, value in expected.items() if signed.get(key) != value):
+        raise SystemExit(f"{provider.name} is signed without its {', '.join(missing)}")
+    if AUTOFILL_ENTITLEMENT in expected and not (provider / "Contents/embedded.provisionprofile").is_file():
+        raise SystemExit(f"{provider.name} claims AutoFill without a provisioning profile")
+
+
 def require_helper_entitlements(frameworks):
     """A signed helper missing the JIT entitlement crashes as soon as V8 starts."""
     for helper in engine_helpers(frameworks):
-        signed = subprocess.run(["codesign", "-d", "--entitlements", ":-", str(helper)],
-                                capture_output=True, check=True).stdout
-        has_jit = bool(signed.strip()) and plistlib.loads(signed).get(JIT_ENTITLEMENT, False)
+        has_jit = signed_entitlements(helper).get(JIT_ENTITLEMENT, False)
         if has_jit != needs_jit(helper):
             raise SystemExit(f"{helper.name} is signed {'with' if has_jit else 'without'} the JIT entitlement")
 
@@ -87,6 +157,8 @@ def probe_copy(output, probe, identity, markers=()):
     for marker in markers:
         (probe / "Contents/Resources" / marker).write_text("Package probe.\n")
     (probe / "Contents/embedded.provisionprofile").unlink(missing_ok=True)
+    # Launching the probe would register its copy as the installed Ohm's AutoFill.
+    shutil.rmtree(probe / CREDENTIAL_PROVIDER, ignore_errors=True)
     info_path = probe / "Contents/Info.plist"
     with info_path.open("rb") as stream:
         info = plistlib.load(stream)
@@ -308,11 +380,11 @@ def signing_order(output):
     return sorted(loose, key=depth, reverse=True) + sorted(bundles, key=depth, reverse=True)
 
 
-def sign_for_distribution(output, identity, app_entitlements):
+def sign_for_distribution(output, identity, entitlements):
     """Sign every piece of code for notarization, innermost first: loose
     executables and libraries, then bundles, then the app. Everything gets the
     hardened runtime and a secure timestamp; the engine's JIT helpers keep the
-    one exception they need."""
+    one exception they need, and `entitlements` holds other bundles' by path."""
     def codesign(path, entitlements=None):
         command = ["codesign", "--force", "--timestamp", "--options", "runtime", "--sign", identity]
         with tempfile.TemporaryDirectory(prefix="ohm-distribution-sign-") as temporary:
@@ -323,8 +395,8 @@ def sign_for_distribution(output, identity, app_entitlements):
             subprocess.run(command + [str(path)], check=True)
 
     for path in signing_order(output):
-        codesign(path, {JIT_ENTITLEMENT: True} if path.is_dir() and needs_jit(path) else None)
-    codesign(output, app_entitlements)
+        codesign(path, {JIT_ENTITLEMENT: True} if path.is_dir() and needs_jit(path) else entitlements.get(path))
+    codesign(output, entitlements.get(output))
 
 
 def set_engine_apart(output, destination, identity, base_url, codesign_options, key, archive=None):
@@ -418,6 +490,9 @@ def main():
     parser.add_argument("--signing-identity", required=True,
                         help="Stable Apple Development or Developer ID signing identity; ad-hoc is rejected")
     parser.add_argument("--provisioning-profile", type=Path, help="Profile granting this app access to Ohm CloudKit")
+    parser.add_argument("--extension-provisioning-profile", type=Path,
+                        help="Profile granting the product's credential provider AutoFill "
+                             "(default: a valid one beside --provisioning-profile)")
     parser.add_argument("--baseline", action="store_true", help="Package the stock baseline without the Ohm host libraries")
     parser.add_argument("--product", action="store_true",
                         help="Package Ohm's own desktop identity from OhmChromiumUIProduct: browser registration, "
@@ -454,6 +529,8 @@ def main():
         parser.error("A baseline package must not include host libraries")
     if args.baseline and args.product:
         parser.error("The stock baseline has no Ohm product identity")
+    if args.extension_provisioning_profile and not args.product:
+        parser.error("Only the product identity carries the credential provider")
     if args.engine_apart and not (args.product and args.distribution):
         parser.error("Only a product's distribution package leaves its engine apart")
     if args.entitlements and not args.product:
@@ -499,7 +576,7 @@ def main():
             if isinstance(value, str) and "$(" in value)
         if unexpanded:
             parser.error(f"Expand these entitlement build settings before packaging: {', '.join(unexpanded)}")
-    cloud_entitlements = None
+    cloud_entitlements = profile = None
     if args.provisioning_profile:
         if args.baseline:
             parser.error("CloudKit is only supported by the native Ohm composition")
@@ -542,6 +619,16 @@ def main():
             "com.apple.developer.icloud-services": ["CloudKit"],
             "com.apple.developer.aps-environment": push,
         }
+    provider_profile_path = provider_profile = None
+    if args.product:
+        try:
+            provider_profile_path, provider_profile = find_provider_profile(
+                args.extension_provisioning_profile, args.provisioning_profile, profile, identity)
+        except ValueError as error:
+            parser.error(str(error))
+        if args.distribution and not provider_profile:
+            parser.error(f"No valid profile for {identity}.credential-provider is beside the app's; without one, "
+                         "macOS never lists Ohm in AutoFill or Passwords. Pass --extension-provisioning-profile")
     # APFS clones avoid another complete copy of Chromium's framework while
     # retaining independent files for signing. No input bundle is modified.
     output.parent.mkdir(parents=True, exist_ok=True)
@@ -575,9 +662,9 @@ def main():
         # What lists Ohm in the system's AutoFill settings and as a place the
         # Passwords app can export to. An experiment never registers for either.
         if args.product:
-            provider = ui.parent / "OhmCredentialProviderExtension.appex"
+            provider = ui.parent / CREDENTIAL_PROVIDER.name
             if not provider.is_dir():
-                parser.error("The native UI build must supply OhmCredentialProviderExtension.appex")
+                parser.error(f"The native UI build must supply {provider.name}")
             subprocess.run(["ditto", str(provider), str(plugins / provider.name)], check=True)
         # Ask's agents reach the browser through `ohm`, and other Macs through
         # `ohmd`. The framework target builds both as the app target does.
@@ -683,26 +770,28 @@ def main():
         strip_local_symbols(output)
     if cloud_entitlements:
         shutil.copy2(args.provisioning_profile, output / "Contents/embedded.provisionprofile")
+    if provider_profile:
+        shutil.copy2(provider_profile_path, output / CREDENTIAL_PROVIDER / "Contents/embedded.provisionprofile")
+    entitlements = {output: {**(product_entitlements or {}), **(cloud_entitlements or {})}}
+    if args.product:
+        entitlements[output / CREDENTIAL_PROVIDER] = provider_entitlements(repo, provider_profile)
     if args.distribution:
-        sign_for_distribution(output, args.signing_identity, {
-            **(ENGINE_APP_ENTITLEMENTS if args.product else {}),
-            **(product_entitlements or {}), **(cloud_entitlements or {})})
+        if args.product:
+            entitlements[output] = {**ENGINE_APP_ENTITLEMENTS, **entitlements[output]}
+        sign_for_distribution(output, args.signing_identity, entitlements)
     else:
         for target in [*signing_order(output), output]:
-            if target == output and (cloud_entitlements or product_entitlements):
-                existing = subprocess.run(["codesign", "-d", "--entitlements", ":-", str(output)],
-                                          capture_output=True, check=True).stdout
-                entitlements = plistlib.loads(existing) if existing.strip() else {}
-                entitlements.update(product_entitlements or {})
-                entitlements.update(cloud_entitlements or {})
-                with tempfile.TemporaryDirectory(prefix="ohm-cloud-sign-") as temporary:
+            if added := entitlements.get(target):
+                with tempfile.TemporaryDirectory(prefix="ohm-local-sign-") as temporary:
                     path = Path(temporary) / "entitlements.plist"
-                    path.write_bytes(plistlib.dumps(entitlements))
+                    path.write_bytes(plistlib.dumps({**signed_entitlements(target), **added}))
                     subprocess.run(["codesign", "--force", "--sign", args.signing_identity,
                                     "--preserve-metadata=flags,runtime", "--entitlements", str(path), str(target)], check=True)
                 continue
             subprocess.run(["codesign", "--force", "--sign", args.signing_identity, "--preserve-metadata=entitlements,flags,runtime", str(target)], check=True)
     subprocess.run(["codesign", "--verify", "--deep", "--strict", str(output)], check=True)
+    if args.product:
+        require_provider_entitlements(output / CREDENTIAL_PROVIDER, entitlements[output / CREDENTIAL_PROVIDER])
     if args.distribution and not args.baseline:
         require_helper_entitlements(frameworks)
         try:

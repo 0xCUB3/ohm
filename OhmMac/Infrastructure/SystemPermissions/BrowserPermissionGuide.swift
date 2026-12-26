@@ -3,14 +3,14 @@ import OhmAgentRuntime
 import SwiftUI
 
 /// Walks the person through a permission macOS grants only from a list in
-/// System Settings: it opens that list and floats Ohm's icon below it, ready
-/// to drag in. The guide goes once Ohm is allowed, or when the person closes
-/// it or System Settings.
+/// System Settings: it opens that list and floats what to do there next to
+/// the window, clear of the list's controls. The guide goes once Ohm is
+/// allowed, or when the person closes it or System Settings.
 @MainActor
 final class BrowserPermissionGuide {
     // MARK: - Types
 
-    /// A list in System Settings that takes an app dropped on it.
+    /// A list of apps in System Settings that a person adds Ohm to.
     struct Permission: Identifiable, Sendable {
         // MARK: - Static Variables
 
@@ -157,7 +157,7 @@ final class BrowserPermissionGuide {
         }
     }
 
-    /// Keeps the guide under the settings window until it has done its work.
+    /// Keeps the guide next to the settings window until it has done its work.
     private func follow(_ permission: Permission) async {
         let asked = Date.now
         while !Task.isCancelled {
@@ -167,7 +167,7 @@ final class BrowserPermissionGuide {
                 return
             }
             if let frame = Self.settingsFrame() {
-                place(panel ?? makePanel(for: permission), under: frame)
+                place(panel ?? makePanel(for: permission), nextTo: frame)
             } else if panel != nil || Date.now.timeIntervalSince(asked) > Self.patience {
                 return close()
             }
@@ -207,16 +207,29 @@ final class BrowserPermissionGuide {
         return panel
     }
 
-    /// Under the list, or over the window's lower edge when the screen ends there.
-    private func place(_ panel: NSPanel, under settings: NSRect) {
+    /// Under the list, or beside the window when the screen ends there. With
+    /// room for neither, over the window's lower corner away from the list's
+    /// add and remove buttons.
+    private func place(_ panel: NSPanel, nextTo settings: NSRect) {
+        guard
+            let screen = (NSScreen.screens.first { $0.frame.intersects(settings) } ?? NSScreen.main)?.visibleFrame
+        else { return }
         let size = panel.frame.size
-        let list = NSRect(
-            x: settings.minX + Self.sidebarWidth, y: settings.minY, width: settings.width - Self.sidebarWidth,
-            height: settings.height)
-        let visible = (NSScreen.screens.first { $0.frame.intersects(settings) } ?? NSScreen.main)?.visibleFrame
+        let free = screen.insetBy(dx: Self.gap, dy: Self.gap)
         let below = settings.minY - Self.gap - size.height
-        let origin = NSPoint(
-            x: (list.midX - size.width / 2).rounded(), y: max(below, (visible?.minY ?? below) + Self.gap))
+        let right = settings.maxX + Self.gap
+        let left = settings.minX - Self.gap - size.width
+        let beside = max(settings.minY, free.minY)
+        let origin =
+            if below >= free.minY {
+                NSPoint(x: ((settings.minX + Self.sidebarWidth + settings.maxX - size.width) / 2).rounded(), y: below)
+            } else if right + size.width <= free.maxX {
+                NSPoint(x: right, y: beside)
+            } else if left >= free.minX {
+                NSPoint(x: left, y: beside)
+            } else {
+                NSPoint(x: min(settings.maxX, free.maxX) - size.width, y: free.minY)
+            }
         if panel.frame.origin != origin { panel.setFrameOrigin(origin) }
         if !panel.isVisible { panel.orderFrontRegardless() }
     }
@@ -247,7 +260,6 @@ private struct BrowserPermissionGuideView: View {
     let close: () -> Void
     let relaunch: () -> Void
     let resetPermission: () -> Void
-    @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @State private var confirmsReset = false
 
     private var name: String { FileManager.default.displayName(atPath: Bundle.main.bundlePath) }
@@ -255,12 +267,8 @@ private struct BrowserPermissionGuideView: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 10) {
             HStack(alignment: .top, spacing: 8) {
-                Image(systemName: "arrow.up")
-                    .font(.system(size: 17, weight: .semibold))
-                    .foregroundStyle(.tint)
-                    .symbolEffect(.bounce.up, options: .repeat(.periodic(delay: 1.2)), isActive: !reduceMotion)
                 VStack(alignment: .leading, spacing: 2) {
-                    Text("Drag \(name) into the list above to allow \(permission.title).")
+                    Text("Turn on \(name) in System Settings, or click + and choose \(name) from Applications.")
                         .fixedSize(horizontal: false, vertical: true)
                     Text(verbatim: permission.settingsPath)
                         .font(.caption)
@@ -272,9 +280,17 @@ private struct BrowserPermissionGuideView: View {
                     .labelStyle(.iconOnly)
                     .buttonStyle(.borderless)
             }
-            BrowserDraggableApp(name: name)
-                .frame(height: 52)
-                .background(.quaternary, in: RoundedRectangle(cornerRadius: 10, style: .continuous))
+            HStack(spacing: 8) {
+                BrowserDraggableApp(name: name)
+                Button("Reveal in Finder") {
+                    NSWorkspace.shared.activateFileViewerSelecting([Bundle.main.bundleURL])
+                }
+                .controlSize(.small)
+                .buttonStyle(.bordered)
+            }
+            .padding(.trailing, 10)
+            .frame(height: 44)
+            .background(.quaternary, in: RoundedRectangle(cornerRadius: 10, style: .continuous))
             if permission.requiresRelaunch {
                 Text("macOS requires Quit & Reopen \(name) after turning on \(permission.title).")
                     .font(.caption)
@@ -311,7 +327,7 @@ private struct BrowserPermissionGuideView: View {
     }
 }
 
-/// Ohm's icon and name, which drag as the app itself.
+/// Ohm's icon and name, which drag as the app itself for a list that takes a drop.
 private struct BrowserDraggableApp: NSViewRepresentable {
     // MARK: - Types
 
@@ -328,12 +344,12 @@ private struct BrowserDraggableApp: NSViewRepresentable {
             row.translatesAutoresizingMaskIntoConstraints = false
             addSubview(row)
             NSLayoutConstraint.activate([
-                icon.widthAnchor.constraint(equalToConstant: 36), icon.heightAnchor.constraint(equalToConstant: 36),
+                icon.widthAnchor.constraint(equalToConstant: 28), icon.heightAnchor.constraint(equalToConstant: 28),
                 row.leadingAnchor.constraint(equalTo: leadingAnchor, constant: 12),
                 row.centerYAnchor.constraint(equalTo: centerYAnchor),
             ])
             setAccessibilityElement(true)
-            setAccessibilityLabel(String(localized: "Drag \(name) to System Settings"))
+            setAccessibilityLabel(name)
         }
 
         @available(*, unavailable)
