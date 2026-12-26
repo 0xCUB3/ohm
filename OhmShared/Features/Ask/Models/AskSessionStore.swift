@@ -3049,6 +3049,7 @@ final class AskSessionStore {
             previewTabIDs[id] = Array((ids.sorted { $0.uuidString < $1.uuidString } + previous).prefix(6))
         case .stepFinished(let callID, let isError, let failure):
             var pictureToMeasure: String?
+            var finished: ProblemReportEvent?
             let workspacePath = threadMetadata(id)?.workspacePath
             let isLocalThread = threadMetadata(id)?.hostDeviceID == nil
             setTurn(turnID, in: id, syncsShell: false) { turn in
@@ -3061,7 +3062,9 @@ final class AskSessionStore {
                 if isLocalThread, !isError, turn.steps[index].pictureSize == nil {
                     pictureToMeasure = turn.steps[index].picture(in: workspacePath)
                 }
+                finished = ProblemReportEvent(step: turn.steps[index])
             }
+            if let finished { noteForReport(finished, in: id) }
             if let picturePath = pictureToMeasure {
                 Task { [weak self] in
                     guard let measured = await Self.measureImageDimensions(at: picturePath) else { return }
@@ -3162,6 +3165,7 @@ final class AskSessionStore {
             markUnreadIfUnseen(id)
         case .failed(let message):
             endTurn(turnID, in: id, as: .failed(message), steps: .failed)
+            noteForReport(.askFailed(AskFailure(message).category), in: id)
             notifyParentOfDelegatedChange(childThreadID: id)
             if threadMetadata(id)?.turns.last?.id == turnID { pauseQueue(in: id) }
             markUnreadIfUnseen(id)
@@ -3177,6 +3181,13 @@ final class AskSessionStore {
             rejoin(id)
         }
         onTurnEvent?(id, turnID, event)
+    }
+
+    /// Keeps `event` for a problem report made in the next moments, unless the chat touched a private or locked Space.
+    private func noteForReport(_ event: ProblemReportEvent, in id: UUID) {
+        guard let chat = threadMetadata(id), canReport(chat) else { return }
+        let spaces = chat.touchedSpaceIDs(spaceIDForTab: spaceIDForTab ?? { _ in nil }).union([spaceID(of: chat)])
+        ProblemReportRecorder.shared.record(event, in: Set(spaces.compactMap(\.self)))
     }
 
     private func finish(_ turnID: UUID, in id: UUID, generation: UInt64? = nil) {

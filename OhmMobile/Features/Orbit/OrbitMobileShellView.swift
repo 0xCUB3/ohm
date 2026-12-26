@@ -297,6 +297,9 @@ private struct OrbitMobileShellSheets: ViewModifier {
                 .presentationDetents([.medium, .large])
         case .customizeToolbar:
             OrbitIPadToolbarSheet(model: model, arrangement: .shared, dismiss: dismiss)
+        case .problemReport(let draft):
+            OrbitProblemReportSheet(draft: draft) { model.open($0.absoluteString, inNewTab: true) }
+                .presentationDetents([.medium, .large])
         }
     }
 }

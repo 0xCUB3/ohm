@@ -129,5 +129,7 @@
 	</array>
 	<key>OhmCloudKitContainerIdentifier</key>
 	<string>iCloud.app.ohm.browser</string>
+	<key>OhmGitCommit</key>
+	<string>$(OHM_GIT_COMMIT)</string>
 </dict>
 </plist>

@@ -42,6 +42,8 @@ final class BrowserChromeState {
     private(set) var askModeSwitchRequest: BrowserCommandPaletteAskSwitchRequest?
     var isDownloadsPresented = false
     var isHistoryPresented = false
+    /// The report the window's sheet shows.
+    var problemReport: ProblemReportDraft?
     /// The download shown in Quick Look, which goes when its Space locks or another shows.
     var downloadPreviewURL: URL?
     var isAskDrawerPresented = false

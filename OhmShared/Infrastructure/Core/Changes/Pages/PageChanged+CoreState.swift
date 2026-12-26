@@ -9,6 +9,11 @@ extension PageChanged {
         guard let existing = state.pagesStorage[self.page.id] else { return }
         let oldTabID = existing.tabID
         let oldPhase = existing.phase
+        if existing.live.failure == nil, let failure = self.page.live.failure {
+            ProblemReportRecorder.shared.record(
+                .pageFailed(failure.error, code: failure.code), in: self.page.spaceID, of: self.page.workspaceID,
+                state: state)
+        }
         existing.update(self.page)
         state.indexPageChanged(
             pageID: self.page.id, from: oldTabID, to: self.page.tabID, phaseChanged: oldPhase != self.page.phase)

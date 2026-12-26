@@ -16,6 +16,14 @@ extension BrowserPlatformPage {
         load(URLRequest(url: url))
     }
 
+    /// Keeps that the page's process stopped, for a problem report made in the next moments. The system ends the process
+    /// of a page no window shows to take its memory back, which is no problem.
+    func noteProcessStopped() {
+        guard let state = corePage.state, state.windowID != nil else { return }
+        ProblemReportRecorder.shared.record(
+            .rendererStopped, in: state.spaceID, of: state.workspaceID, state: downloadCenter.core.state)
+    }
+
     // MARK: - Actions - Sharing & Links
 
     /// The page's address as copying or sharing it hands it out.

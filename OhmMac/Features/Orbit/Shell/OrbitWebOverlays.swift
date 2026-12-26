@@ -398,9 +398,20 @@ private struct OrbitPageFailureView: View {
 
     let report: (BrowserNotice) -> Void
 
+    /// The window the page is in. A Quick Window has none, and offers no report.
+    @Environment(BrowserRootModel.self) private var model: BrowserRootModel?
+
     private var copyLink: (() -> Void)? {
         guard page.linkToCopy != nil else { return nil }
         return { if page.copyPageLink() { report(.urlCopied) } }
+    }
+
+    private var reportProblem: (() -> Void)? {
+        model.map { model in
+            {
+                model.commandActions(windows: nil, layoutDirection: .leftToRight).reportProblem(failedPage: page)
+            }
+        }
     }
 
     var body: some View {
@@ -410,14 +421,15 @@ private struct OrbitPageFailureView: View {
                 symbol: "exclamationmark.triangle",
                 message: message,
                 onRetry: { page.retryAfterProcessFailure() },
-                onGoBack: page.live.canGoBack ? { page.goBack() } : nil, onCopyLink: copyLink
+                onGoBack: page.live.canGoBack ? { page.goBack() } : nil, onCopyLink: copyLink,
+                onReportProblem: reportProblem
             )
         } else if let failure = page.live.failure {
             OrbitPageFailureCardView(
                 failure: failure,
                 onRetry: { page.retryAfterNavigationFailure() },
                 onGoBack: page.canReturnFromNavigationFailure ? { page.returnFromNavigationFailure() } : nil,
-                onVisit: page.visitUnverifiedSite, onCopyLink: copyLink
+                onVisit: page.visitUnverifiedSite, onCopyLink: copyLink, onReportProblem: reportProblem
             )
         }
     }

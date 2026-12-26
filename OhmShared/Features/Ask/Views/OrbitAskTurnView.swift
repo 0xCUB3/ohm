@@ -26,6 +26,8 @@ struct OrbitAskTurnView: View, Equatable {
 
     /// Opens another chat, in its own Space.
     var onOpenChat: ((UUID) -> Void)?
+    /// Reports this turn, or, for a chat that touched a private or locked Space, a problem without one.
+    var onReportProblem: ((BrowserAskTurn?) -> Void)?
 
     @Environment(\.orbitAskPace) private var pace
     @Environment(\.orbitAskFileOpener) private var fileOpener
@@ -325,7 +327,14 @@ struct OrbitAskTurnView: View, Equatable {
                 if isRemoteAccessError, let hostID = thread.hostDeviceID {
                     remoteAccessRequest(of: hostID)
                 } else {
-                    remedyButton(for: failure)
+                    HStack(spacing: 8) {
+                        remedyButton(for: failure)
+                        if isLast, failure.remedy != .signIn, let onReportProblem {
+                            Button("Report a Problem") { onReportProblem(ask.canReport(thread) ? turn : nil) }
+                                .buttonStyle(.borderless)
+                                .controlSize(.small)
+                        }
+                    }
                 }
             }
         case .stopped:

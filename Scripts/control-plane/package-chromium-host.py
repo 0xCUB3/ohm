@@ -396,6 +396,13 @@ def default_update_channel(repo):
     return override or project_setting(repo, "OHM_DEFAULT_UPDATE_CHANNEL")
 
 
+def source_commit(repo):
+    """The short hash of the commit the product is built from, which its problem reports name."""
+    override = os.environ.get("OHM_GIT_COMMIT", "").strip()
+    return override or subprocess.run(["git", "-C", str(repo), "rev-parse", "--short", "HEAD"],
+                                      capture_output=True, text=True, check=True).stdout.strip()
+
+
 def minimum_system_version(engine_info, ui_info):
     """Launch Services and Sparkle must require every bundled component's OS."""
     versions = [info["LSMinimumSystemVersion"] for info in (engine_info, ui_info)]
@@ -648,6 +655,7 @@ def main():
         # a packaged product follows that same default, read from project.yml
         # unless OHM_DEFAULT_UPDATE_CHANNEL overrides it.
         info["OhmDefaultUpdateChannel"] = default_update_channel(repo)
+        info["OhmGitCommit"] = source_commit(repo)
         # A local product may ship with updates off, as the WebKit app does; a
         # distributed one must be able to update.
         if args.distribution and not args.without_updates and (

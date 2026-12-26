@@ -1167,7 +1167,13 @@ private struct OrbitAskTabContent: View, Equatable {
                             }
                         },
                         onOpenLink: { openLink($0, from: $1, in: thread) },
-                        onOpenChat: selectThread)
+                        onOpenChat: selectThread,
+                        onReportProblem: model.map { model in
+                            {
+                                model.commandActions(windows: nil, layoutDirection: .leftToRight)
+                                    .reportProblem(turn: $0)
+                            }
+                        })
                 }
             } footer: {
                 if showsInlineRemoteDeck {

@@ -48,6 +48,17 @@ struct BrowserRootView: View {
         ) {
             OrbitMacHistorySheet(model: model)
         }
+        .sheet(
+            item: Binding(get: { model.chrome.problemReport }, set: { model.chrome.problemReport = $0 })
+        ) { draft in
+            OrbitProblemReportSheet(draft: draft) { url in
+                guard !model.selectedSpaceIsLocked, model.browser.openNewTab(url: url) != nil else { return false }
+                model.pages.select()
+                return true
+            }
+        }
+        // A report made in a Space goes when the Space locks.
+        .onChange(of: model.selectedSpaceIsLocked) { _, isLocked in if isLocked { model.chrome.problemReport = nil } }
         .preferredColorScheme(BrowserDeviceAppearanceStore.shared.colorScheme)
         .modifier(BrowserRootLifecycleModifier(model: model))
         .environment(model.extensionSidePanel)

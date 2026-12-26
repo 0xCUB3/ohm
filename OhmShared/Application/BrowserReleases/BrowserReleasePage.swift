@@ -4,6 +4,8 @@ struct BrowserAboutBuildInformation: Equatable, Sendable {
     let version: String
     let build: String
     let bundleIdentifier: String
+    /// The short hash of the commit the build was made from, or nil when the build doesn't name one.
+    let commit: String?
 
     static let current = BrowserAboutBuildInformation(bundle: .main)
 
@@ -12,6 +14,8 @@ struct BrowserAboutBuildInformation: Equatable, Sendable {
         version = info["CFBundleShortVersionString"] as? String ?? "—"
         build = info["CFBundleVersion"] as? String ?? "—"
         bundleIdentifier = bundle.bundleIdentifier ?? ProductIdentity.bundleIdentifier
+        let commit = (info["OhmGitCommit"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines)
+        self.commit = commit?.wholeMatch(of: /[0-9a-f]{7,40}/) == nil ? nil : commit
     }
 }
 

@@ -341,7 +341,8 @@ struct OrbitMobileAskConversation: View {
                             }
                             return model.openLink(url, from: page)
                         },
-                        onOpenChat: { if let chat = ask.thread($0) { model.openChat(chat) } }
+                        onOpenChat: { if let chat = ask.thread($0) { model.openChat(chat) } },
+                        onReportProblem: { model.reportProblem(turn: $0) }
                     )
                     if UIDevice.current.userInterfaceIdiom == .pad,
                         index == totalTurns - 1,

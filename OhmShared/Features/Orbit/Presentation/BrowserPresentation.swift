@@ -22,6 +22,7 @@ struct BrowserPresentation: Equatable, Sendable {
         case archive
         case adBlocker
         case customizeToolbar
+        case problemReport(ProblemReportDraft)
         var id: Self { self }
     }
 

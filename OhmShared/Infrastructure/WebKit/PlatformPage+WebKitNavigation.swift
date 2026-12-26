@@ -10,6 +10,7 @@ extension BrowserPlatformPage {
     /// decides whether WebKit reloads it now, once a window shows it, or
     /// whether the page shows the failure.
     func reportWebContentProcessStopped() {
+        noteProcessStopped()
         corePage.report(
             PageCrashed(
                 pageID: corePage.id, domain: WKError.errorDomain,

@@ -246,6 +246,9 @@ struct OrbitMobileTabMenu: View {
                 model.startAsking(attachingPage: true)
             }
         }
+        if page != nil, !isInList {
+            Button("Report a Problem", systemImage: "exclamationmark.bubble") { model.reportProblem() }
+        }
     }
 
     @ViewBuilder private func tabItems(in space: SpaceModel) -> some View {

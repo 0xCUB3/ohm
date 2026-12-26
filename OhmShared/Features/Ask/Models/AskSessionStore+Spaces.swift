@@ -25,6 +25,9 @@ extension AskSessionStore {
         return areUnlocked(chat.touchedSpaceIDs(spaceIDForTab: lookup).union([spaceID(of: chat)]))
     }
 
+    /// Whether a problem report may tell how `chat` went. One that touched a private or a locked Space may not.
+    func canReport(_ chat: BrowserAskThread) -> Bool { isVisible(chat) && !touchesPrivateSpace(chat) }
+
     func visibleThread(_ id: UUID) -> BrowserAskThread? {
         thread(id).flatMap { isVisible($0) ? $0 : nil }
     }

@@ -202,6 +202,15 @@ extension BrowserMacShell {
         application?.openSettings(in: context.windowID)
     }
 
+    /// Reports a problem with what the browser window the person is using shows, opening one only when none is open.
+    func reportProblem() {
+        guard let windows, let application, let context = windows.contextBringingBrowserWindowForward() else { return }
+        BrowserCommandActions(
+            browser: context.browser, pages: context.pages, chrome: context.chrome, windows: windows,
+            spaceAccess: application.spaceAccess, targetWindowID: context.windowID
+        ).reportProblem()
+    }
+
     /// Opens the passwords of the Space the person is using.
     func openPasswords() {
         application?.openPasswords()

@@ -298,6 +298,16 @@ enum OrbitPaletteBrowserCommands {
             )
         )
 
+        appendUnique(
+            OrbitPaletteBrowserCommand(
+                id: "cmd-report-problem",
+                title: String(localized: "Report a Problem"),
+                symbol: "exclamationmark.bubble",
+                keywords: ["bug", "issue", "feedback", "help", "broken"],
+                action: { actions.reportProblem() }
+            )
+        )
+
         if let onOpenSettings {
             appendUnique(
                 OrbitPaletteBrowserCommand(

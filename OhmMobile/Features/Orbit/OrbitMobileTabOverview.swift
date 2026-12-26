@@ -205,6 +205,7 @@ struct OrbitMobileTabOverview: View {
                 OrbitMobilePrivateBrowsingButton(
                     isPrivate: model.browser.isPrivateBrowsing, toggle: model.togglePrivateTabs)
                 Button("Settings", systemImage: "gearshape") { model.openSettings() }
+                Button("Report a Problem", systemImage: "exclamationmark.bubble") { model.reportProblem() }
             }
             .labelStyle(.titleAndIcon)
         } label: {
