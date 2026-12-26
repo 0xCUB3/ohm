@@ -199,7 +199,7 @@ struct PageDevToolsTests {
                 <p id="high" style="color:rgb(255,255,255); font-size:16px;">Hello</p>
                 <p id="low" style="color:rgb(60,60,60); font-size:14px;">Dim</p>
               </div>
-              <div id="links" data-href="https://bob:secret456@shop.example/next">
+              <div id="links" data-href="https://bob:it'ssecret@shop.example/next">
                 <a href="https://alice:sample123@shop.example/cart?utm_source=mail">Cart</a>
                 <img srcset="/thumb?query=private 1x, /large?query=private 2x">
                 <svg><use xlink:href="/icon?query=private"></use></svg>
@@ -229,7 +229,7 @@ struct PageDevToolsTests {
         let markup = try #require(PageDevToolsScript.parseInspection(from: links)?.outerHTML)
         #expect(markup.contains("Cart"))
         #expect(!markup.contains("alice") && !markup.contains("sample123"))
-        #expect(!markup.contains("bob") && !markup.contains("secret456"))
+        #expect(!markup.contains("bob") && !markup.contains("it'ssecret"))
         #expect(!markup.contains("utm_source") && !markup.contains("query=private"))
 
         let pw = try #require(
@@ -331,22 +331,24 @@ struct PageDevToolsTests {
     func fragmentFetchRedactsInheritedQuery() async throws {
         let host = TestWebView(handlerName: PageDevToolsScript.loopbackHandlerName)
         await host.load(
-            "<!doctype html><html><body><input type=\"password\" value=\"vault sample\"></body></html>",
-            baseURL: URL(string: "http://localhost:5173/app/callback?code=demo12345&q=vault%20sample")!)
+            "<!doctype html><html><body><input type=\"password\" value=\"p@ss word\"></body></html>",
+            baseURL: URL(string: "http://localhost:5173/app/callback?code=demo12345&q=p%40ss+word")!)
         _ = try await host.exec("window.fetch = async () => new Response(''); return true;")
         #expect(try await host.eval(PageDevToolsScript.devTelemetryScript()) as? Bool == true)
         _ = try await host.exec(
             """
             await fetch('#retry');
-            await fetch('/api?q=vault sample');
+            await fetch('/api?q=p@ss word');
+            await fetch('/api?q=p%40ss+word');
             return true;
             """)
         let requests = host.messages.filter { $0["kind"] as? String == "network" }
-        #expect(requests.count == 2)
+        #expect(requests.count == 3)
         #expect(
             requests[0]["url"] as? String
                 == "http://localhost:5173/app/callback?code=[REDACTED]&q=[REDACTED]#retry")
         #expect(requests[1]["url"] as? String == "http://localhost:5173/api?q=[REDACTED]")
+        #expect(requests[2]["url"] as? String == "http://localhost:5173/api?q=[REDACTED]")
         #expect(requests.allSatisfy { $0["isSameOrigin"] as? Bool == true })
 
         let baseHost = TestWebView(handlerName: PageDevToolsScript.loopbackHandlerName)

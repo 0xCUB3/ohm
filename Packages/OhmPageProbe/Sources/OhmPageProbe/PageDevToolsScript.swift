@@ -816,7 +816,7 @@ public enum PageDevToolsScript {
                 out = out.replace(/\\bxox[abposr]-[A-Za-z0-9-]{10,}/g, '[REDACTED]');
                 out = out.replace(/\\b(?:AKIA|ASIA)[0-9A-Z]{16}\\b/g, '[REDACTED]');
                 out = out.replace(/\\b(Bearer|Basic)\\s+[A-Za-z0-9._~+\\/=-]{16,}/gi, '$1 [REDACTED]');
-                out = out.replace(/(\\b[a-z][a-z0-9+.-]*:\\/\\/)[^\\s"'<>\\/?#]+@/gi, '$1');
+                out = out.replace(/(\\b[a-z][a-z0-9+.-]*:\\/\\/)[^\\s"<>\\/?#]+@/gi, '$1');
                 out = out.replace(/([?&#;]\(secretParameters)=)[^&#;\\s"']*/gi, '$1[REDACTED]');
                 return out;
               };
@@ -1956,8 +1956,17 @@ public enum PageDevToolsScript {
                     const v = node.value;
                     if (typeof v === 'string' && v.length >= 4) {
                       const variants = new Set([v]);
-                      try { variants.add(encodeURIComponent(v)); } catch (_) {}
+                      try {
+                        const enc = encodeURIComponent(v);
+                        variants.add(enc);
+                        variants.add(enc.replace(/%20/g, '+'));
+                      } catch (_) {}
                       try { variants.add(encodeURI(v)); } catch (_) {}
+                      try {
+                        if (typeof URLSearchParams === 'function') {
+                          variants.add(new URLSearchParams([['k', v]]).toString().slice(2));
+                        }
+                      } catch (_) {}
                       if (v.includes(' ')) variants.add(v.replace(/ /g, '+'));
                       for (const variant of variants) {
                         if (variant && variant.length >= 4 && s.includes(variant)) {
@@ -1967,7 +1976,7 @@ public enum PageDevToolsScript {
                     }
                   }
                 } catch (_) {}
-                s = s.replace(/(\\b[a-z][a-z0-9+.-]*:\\/\\/)[^\\s"'<>\\/?#]+@/gi, '$1');
+                s = s.replace(/(\\b[a-z][a-z0-9+.-]*:\\/\\/)[^\\s"<>\\/?#]+@/gi, '$1');
                 return clamp(s);
               };
 
