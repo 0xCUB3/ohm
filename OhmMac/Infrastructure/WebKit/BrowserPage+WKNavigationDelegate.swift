@@ -30,7 +30,6 @@ extension BrowserPage: WKNavigationDelegate {
         beginHostedWebNotificationNavigation()
         // WebKit accepted the navigation Ohm asked for, so the authorization
         // that came with it is spent.
-        webKitAdapter?.webKitPage.engine.bindAppInitiatedNavigation(navigation)
         consumeAppInitiatedURL()
         pendingServerTrustIdentity = nil
         credentialState.didStartNavigation()
@@ -59,7 +58,7 @@ extension BrowserPage: WKNavigationDelegate {
         committedNavigationCount += 1
         // A new document drops the supplements that described the old one; a
         // return to history keeps the entries the person may go forward to.
-        webKitAdapter?.webKitPage.engine.documentDidCommit(for: navigation)
+        webKitAdapter?.webKitPage.engine.documentDidCommit()
         navigationHistory.documentDidCommit(in: webView.backForwardList)
         if !pageEngine.reportsNavigationState {
             webKitAdapter?.reporter?.stateChanged()
@@ -91,7 +90,6 @@ extension BrowserPage: WKNavigationDelegate {
         guard isCurrentNavigation(navigation),
             let redirectedURL = webView.url
         else { return }
-        webKitAdapter?.webKitPage.engine.recordAppInitiatedRedirect(redirectedURL, for: navigation)
         prepareStorefront(for: redirectedURL)
         navigationHistory.redirectLink(to: redirectedURL)
         webKitAdapter?.reporter?.redirected(to: redirectedURL)
@@ -110,21 +108,8 @@ extension BrowserPage: WKNavigationDelegate {
                 Self.installNoteBridge(in: webView.configuration.userContentController)
             }
         }
-        let isApp = isAppInitiated(navigationAction)
-        if navigationAction.targetFrame?.isMainFrame == true, isApp, let url = navigationAction.request.url {
-            webKitAdapter?.webKitPage.engine.recordAppInitiatedWebNavigation(url)
-        }
-        let decision =
-            !isApp && isAppInitiatedRedirect(navigationAction)
-            ? BrowserNavigationDecision.classify(
-                url: navigationAction.request.url,
-                hasTargetFrame: navigationAction.targetFrame != nil,
-                shouldPerformDownload: navigationAction.shouldPerformDownload,
-                isAppInitiated: false,
-                navigationType: navigationAction.navigationType,
-                isAppInitiatedRedirect: true
-            )
-            : navigationDecider.decision(for: navigationAction, isAppInitiated: isApp)
+        let decision = navigationDecider.decision(
+            for: navigationAction, isAppInitiated: isAppInitiated(navigationAction))
         decision.apply(to: self, for: navigationAction, in: webView, decisionHandler: decisionHandler)
     }
 
@@ -262,7 +247,6 @@ extension BrowserPage: WKNavigationDelegate {
 
     func webViewWebContentProcessDidTerminate(_ webView: WKWebView) {
         webKitAdapter?.webKitPage.engine.cancelPendingRestoreReload()
-        webKitAdapter?.webKitPage.engine.clearAppInitiatedRedirect()
         sitePermissionSession.resetMediaGrants()
         sitePermissionRequests.cancelAll()
         faviconSession?.invalidate()
@@ -342,7 +326,6 @@ extension BrowserPage: WKNavigationDelegate {
         withError error: any Error
     ) {
         webKitAdapter?.webKitPage.engine.cancelPendingRestoreReload()
-        webKitAdapter?.webKitPage.engine.clearAppInitiatedRedirect(for: navigation)
         if isCurrentNavigation(navigation) {
             navigationHistory.clearPendingLink()
             linkHover?.didFailNavigation()
@@ -363,7 +346,6 @@ extension BrowserPage: WKNavigationDelegate {
         withError error: any Error
     ) {
         webKitAdapter?.webKitPage.engine.cancelPendingRestoreReload()
-        webKitAdapter?.webKitPage.engine.clearAppInitiatedRedirect(for: navigation)
         if isCurrentNavigation(navigation) {
             navigationHistory.clearPendingLink()
             linkHover?.didFailNavigation()

@@ -26,6 +26,9 @@ final class WebKitDownloads: NSObject {
         let spaceID: UUID?
         let isPrivate: Bool
         let isUserInitiated: Bool
+        /// Shows the page that answered a link Ohm took for a file by its
+        /// address; nil for a download the link or its server asked for.
+        let openPage: (@MainActor () -> Void)?
         var isApprovedRetry = false
         var filename: String
         var download: WKDownload?
@@ -43,7 +46,7 @@ final class WebKitDownloads: NSObject {
 
         init(
             page: WebKitEnginePage, download: WKDownload, origin: SiteOrigin?, spaceID: UUID?, userInitiated: Bool,
-            documentGeneration: Int
+            documentGeneration: Int, openPage: (@MainActor () -> Void)?
         ) {
             let request = download.originalRequest
             profileID = page.profileID
@@ -55,6 +58,7 @@ final class WebKitDownloads: NSObject {
             self.spaceID = spaceID
             isPrivate = page.isPrivate
             isUserInitiated = userInitiated
+            self.openPage = openPage
             filename = request?.url?.lastPathComponent.nilIfEmpty ?? "download"
         }
     }
@@ -95,16 +99,22 @@ final class WebKitDownloads: NSObject {
 
     // MARK: - Actions - Starting
 
-    func start(_ download: WKDownload, from page: WebKitEnginePage, isUserInitiated: Bool) {
+    /// Runs `download` as the engine's own. With `openPage`, the link was only
+    /// taken for a file: nothing is reported until the server answers, and an
+    /// answer that is a web page goes to `openPage` instead of a file.
+    func start(
+        _ download: WKDownload, from page: WebKitEnginePage, isUserInitiated: Bool,
+        openPage: (@MainActor () -> Void)? = nil
+    ) {
         guard byDownload[ObjectIdentifier(download)] == nil else { return }
         let transfer = Transfer(
             page: page, download: download, origin: Self.origin(of: download, in: page.webView),
             spaceID: binding.core?.state.pages[page.id]?.spaceID,
             userInitiated: Self.isUserInitiated(download) || isUserInitiated,
-            documentGeneration: documentGenerations[page.id, default: 0])
+            documentGeneration: documentGenerations[page.id, default: 0], openPage: openPage)
         transfers[transfer.engineID] = transfer
         register(download, for: transfer)
-        report(transfer, .preparing)
+        if openPage == nil { report(transfer, .preparing) }
     }
 
     func resetAutomaticSequence(of pageID: UUID) {
@@ -198,6 +208,16 @@ final class WebKitDownloads: NSObject {
         for download: WKDownload, response: URLResponse, suggestedFilename: String
     ) async -> URL? {
         guard let transfer = byDownload[ObjectIdentifier(download)] else { return nil }
+        if let openPage = transfer.openPage, !transfer.isApprovedRetry {
+            guard !BrowserNavigationResponseIntent.bringsPage(response) else {
+                // The core never heard of it, so it ends without a report.
+                transfers[transfer.engineID] = nil
+                end(transfer, .canceled)
+                openPage()
+                return nil
+            }
+            report(transfer, .preparing)
+        }
         let allowed = await allowsAutomatically(transfer)
         guard transfer.download === download, !transfer.hasEnded, !transfer.isCanceling else { return nil }
         guard allowed else {

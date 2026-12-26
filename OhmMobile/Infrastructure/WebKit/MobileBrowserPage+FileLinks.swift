@@ -23,6 +23,13 @@ extension MobileBrowserPage {
         return isFile(type)
     }
 
+    /// Whether `navigationAction` is a tapped link to a new tab that downloads
+    /// for its address alone, before the server says what it is.
+    static func guessesFile(_ navigationAction: WKNavigationAction) -> Bool {
+        navigationAction.navigationType == .linkActivated && navigationAction.targetFrame == nil
+            && !navigationAction.shouldPerformDownload && namesFile(navigationAction.request.url)
+    }
+
     /// Whether `url` is a web address whose name ends in a file's type, as a
     /// link to a PDF or a Word document is. One with a query is left to the
     /// server, since sharing services answer `report.pdf?dl=0` with a page.

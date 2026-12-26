@@ -1,28 +1,58 @@
 import Foundation
+import UniformTypeIdentifiers
 
 enum BrowserNavigationResponseIntent: Equatable {
     case display
     case download
 
+    // MARK: - Static Variables
+
+    private static let pageMIMETypes: Set<String> = ["text/html", "application/xhtml+xml"]
+    /// The HTTP statuses whose responses carry no body to save.
+    private static let bodilessStatuses: Set<Int> = [204, 205, 304]
+
+    // MARK: - Actions - Classification
+
+    /// A response downloads when its server sends an attachment, or when it
+    /// brings a file WebKit cannot show. A web page never downloads for any
+    /// other reason, whichever frame it loads in.
     static func classify(
         canShowMIMEType: Bool,
         response: URLResponse?,
         isForMainFrame: Bool = true
     ) -> BrowserNavigationResponseIntent {
-        if requestsDownload(response) {
-            return .download
-        }
-        if !canShowMIMEType && !(isForMainFrame && isHTMLDocument(response)) {
-            return .download
-        }
-        return .display
+        if requestsDownload(response) { return .download }
+        if canShowMIMEType || isPage(response) || hasNoBody(response) { return .display }
+        return isForMainFrame || namesFile(response) ? .download : .display
     }
 
-    private static func isHTMLDocument(_ response: URLResponse?) -> Bool {
-        guard let mimeType = response?.mimeType?.trimmingCharacters(in: .whitespacesAndNewlines).lowercased() else {
+    /// Whether `response` brings a web page to show rather than a file to keep.
+    static func bringsPage(_ response: URLResponse) -> Bool {
+        isPage(response) && !requestsDownload(response)
+    }
+
+    private static func isPage(_ response: URLResponse?) -> Bool {
+        guard let mimeType = response?.mimeType else { return false }
+        return pageMIMETypes.contains(mimeType.trimmingCharacters(in: .whitespacesAndNewlines).lowercased())
+    }
+
+    private static func hasNoBody(_ response: URLResponse?) -> Bool {
+        guard let response = response as? HTTPURLResponse else { return false }
+        return bodilessStatuses.contains(response.statusCode)
+    }
+
+    /// Whether an embedded frame's response is a file. WebKit calls a response
+    /// binary when its server names no type, as an empty beacon does, so only
+    /// a stated type counts, and not on something named as a page.
+    private static func namesFile(_ response: URLResponse?) -> Bool {
+        guard let response else { return false }
+        if let response = response as? HTTPURLResponse,
+            response.value(forHTTPHeaderField: "Content-Type").nonEmpty == nil
+        {
             return false
         }
-        return mimeType == "text/html" || mimeType == "application/xhtml+xml"
+        let name = (response.suggestedFilename ?? "") as NSString
+        return UTType(filenameExtension: name.pathExtension)?.conforms(to: .html) != true
     }
 
     private static func requestsDownload(_ response: URLResponse?) -> Bool {
