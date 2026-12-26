@@ -105,6 +105,7 @@ final class OrbitSettingsWindowController: NSObject, NSWindowDelegate, NSToolbar
             }
         )
         .environment(application.ohm)
+        .environment(application.softwareUpdates)
         .environment(application.vault)
         .environment(application.sync)
         .environment(resolvedBrowser.core)
