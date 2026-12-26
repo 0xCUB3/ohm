@@ -246,6 +246,7 @@ final class OrbitCommandPaletteTests: XCTestCase {
 
         for (copied, pasted) in [
             ("https://example.com/a/long\r\n  path?q=1\n&r=2\n", "https://example.com/a/longpath?q=1&r=2"),
+            ("https://example.com/docs/\nindex.html", "https://example.com/docs/index.html"),
             ("example.com/docs\n/guide", "example.com/docs/guide"),
             ("https://example.com\n", "https://example.com"),
             ("\nbest pizza\n\n  near me\n", "best pizza near me"),

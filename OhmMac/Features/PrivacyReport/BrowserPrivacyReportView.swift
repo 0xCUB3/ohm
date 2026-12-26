@@ -102,7 +102,7 @@ struct BrowserPrivacyReportView: View {
                         Button("Try Again", action: refresh)
                     }
                     .frame(maxWidth: .infinity, maxHeight: .infinity)
-                case .loaded(let report, let loadedAssignment) where loadedAssignment != assignment:
+                case .loaded(_, let loadedAssignment) where loadedAssignment != assignment:
                     ProgressView()
                         .controlSize(.regular)
                         .frame(maxWidth: .infinity, maxHeight: .infinity)

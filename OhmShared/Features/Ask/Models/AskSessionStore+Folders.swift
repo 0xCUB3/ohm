@@ -49,7 +49,9 @@ extension AskSessionStore {
     }
 
     func hearFolders(of mac: UUID) async {
-        guard let list = try? await remote.chats(on: mac) else { return }
+        let generation = macGenerations[mac, default: 0]
+        guard isCurrent(mac, generation), let list = try? await remote.chats(on: mac), isCurrent(mac, generation)
+        else { return }
         macModels[mac, default: .init()].entries = list.folders
         macModels[mac]?.folders = Dictionary(
             list.chats.compactMap { chat in chat.thread.workspacePath.map { ($0, chat.thread.updatedAt) } },
@@ -152,7 +154,10 @@ extension AskSessionStore {
             keep(settings, for: path)
             return true
         }
-        guard await remote.changeFolder(path, settings, on: mac) else { return false }
+        let generation = macGenerations[mac, default: 0]
+        guard isCurrent(mac, generation), await remote.changeFolder(path, settings, on: mac),
+            isCurrent(mac, generation)
+        else { return false }
         var entry = entry(of: folder)
         entry.settings = settings
         macModels[mac, default: .init()].entries = (macModels[mac]?.entries ?? []).filter { $0.path != path } + [entry]

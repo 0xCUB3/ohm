@@ -60,10 +60,18 @@ final class OrbitAddressPasteboard {
     private static func isWrappedAddress(_ lines: [String]) -> Bool {
         guard lines.count > 1, startsAddress(lines[0]),
             !lines.contains(where: { $0.contains(where: \.isWhitespace) }),
-            !lines.dropFirst().contains(where: startsAddress)
+            !lines.dropFirst().contains(where: hasAddressPrefix)
         else { return false }
-        // A bare domain is whole at its line's end unless a path is under way.
-        return hasAddressPrefix(lines[0]) || lines[0].contains("/") || lines[1].hasPrefix("/")
+        // A line with only a scheme and host (`https://one.example`) followed by another domain (`two.example`)
+        // is a list of addresses, while a URL already inside a path or query (`.../docs/\nindex.html`) joins cleanly.
+        let hasPathOrQuery =
+            if let schemeEnd = lines[0].range(of: "://") {
+                lines[0][schemeEnd.upperBound...].contains { $0 == "/" || $0 == "?" || $0 == "#" }
+            } else {
+                lines[0].contains { $0 == "/" || $0 == "?" || $0 == "#" }
+            }
+        if !hasPathOrQuery, lines.dropFirst().contains(where: startsAddress) { return false }
+        return hasAddressPrefix(lines[0]) || hasPathOrQuery || lines[1].hasPrefix("/")
     }
 
     private static func startsAddress(_ text: String) -> Bool {
