@@ -12,6 +12,7 @@ enum OrbitSidebarMetrics {
     static let rowRadius: CGFloat = 10
     static let folderIndent: CGFloat = 14
     static let titleFont = Font.system(size: 13, weight: .regular)
+    static let folderTitleFont = Font.system(size: 13, weight: .medium)
     static let rowShape = RoundedRectangle(cornerRadius: rowRadius, style: .continuous)
 }
 
@@ -146,7 +147,7 @@ struct OrbitSidebarView: View {
     // MARK: - Static Variables
 
     private static let favoriteColumns: [Int: [GridItem]] = Dictionary(
-        uniqueKeysWithValues: (1...4).map { ($0, Array(repeating: GridItem(.flexible(), spacing: 8), count: $0)) })
+        uniqueKeysWithValues: (2...4).map { ($0, Array(repeating: GridItem(.flexible(), spacing: 8), count: $0)) })
 
     // MARK: - Variables
 
@@ -320,13 +321,16 @@ struct OrbitSidebarView: View {
     }
 
     private func favoritesGrid(pins: [TabStateModel], in space: SpaceModel, selectedTabID: UUID?) -> some View {
-        let columns = Self.favoriteColumns[max(1, min(4, pins.count))] ?? Self.favoriteColumns[1]!
+        let columnCount = pins.count <= 2 ? 2 : min(4, pins.count)
+        let columns = Self.favoriteColumns[columnCount] ?? Self.favoriteColumns[2]!
+        let tileRadius = columnCount == 2 ? OrbitTokens.floatCornerRadius : OrbitTokens.favoriteTileRadius
         let isDragging = OrbitTabDragTracker.shared.isDragging
         return HStack(spacing: isDragging ? 4 : 0) {
             LazyVGrid(columns: columns, spacing: 8) {
                 ForEach(pins) { tab in
                     OrbitFavoriteTile(
-                        height: 44, tab: tab, space: space, model: model, isActive: tab.id == selectedTabID)
+                        height: 44, cornerRadius: tileRadius, tab: tab, space: space, model: model,
+                        isActive: tab.id == selectedTabID)
                 }
             }
             if isDragging {
@@ -364,14 +368,36 @@ private struct OrbitSpacePagerScrollLock: ViewModifier {
     func body(content: Content) -> some View { content.scrollDisabled(paletteController?.isPresented == true) }
 }
 
-/// The address field's glass, as the window toolbar draws it.
+/// The address field's capsule glass surface, as the window toolbar draws it.
 private struct SidebarFieldSurface: ViewModifier {
     @Environment(\.colorScheme) private var colorScheme
+
     func body(content: Content) -> some View {
+        let isDark = colorScheme == .dark
+        let shape = Capsule()
+        let border = isDark ? Color.white.opacity(0.12) : Color.black.opacity(0.08)
+        let insetContent = content.padding(.horizontal, 4)
         if #available(macOS 26, *) {
-            content.clipShape(Capsule()).modifier(OrbitTabStripSurface(isShown: true))
+            insetContent
+                .frame(minHeight: OrbitTokens.titlebarControlSize)
+                .contentShape(shape)
+                .clipShape(shape)
+                .modifier(OrbitTabStripSurface(isShown: true))
+                .overlay {
+                    shape
+                        .strokeBorder(border, lineWidth: 0.5)
+                        .allowsHitTesting(false)
+                }
         } else {
-            content.background(OrbitTokens.hoverFill(for: colorScheme), in: OrbitSidebarMetrics.rowShape)
+            insetContent
+                .frame(minHeight: OrbitSidebarMetrics.rowHeight)
+                .background(OrbitTokens.hoverFill(for: colorScheme), in: shape)
+                .overlay {
+                    shape
+                        .strokeBorder(border, lineWidth: 0.5)
+                        .allowsHitTesting(false)
+                }
+                .clipShape(shape)
         }
     }
 }
@@ -436,6 +462,7 @@ private struct OrbitFavoriteTile: View {
     // MARK: - Variables
 
     let height: CGFloat
+    var cornerRadius: CGFloat = OrbitTokens.favoriteTileRadius
     let tab: TabStateModel
     let space: SpaceModel
     let model: BrowserRootModel
@@ -472,10 +499,10 @@ private struct OrbitFavoriteTile: View {
                 cornerRadius: 4, isLoading: isLoading
             )
             .orbitSidebarFavoriteTileChrome(
-                cornerRadius: OrbitSidebarMetrics.rowRadius, height: height, fill: tileFill,
+                cornerRadius: cornerRadius, height: height, fill: tileFill,
                 activeRim: isActive
-                    ? (colorScheme == .dark ? Color.white.opacity(0.14) : Color.black.opacity(0.07))
-                    : nil)
+                    ? (colorScheme == .dark ? Color.white.opacity(0.18) : Color.black.opacity(0.09))
+                    : (colorScheme == .dark ? Color.white.opacity(0.07) : Color.black.opacity(0.05)))
         }
         .buttonStyle(OrbitFavoriteTileButtonStyle(pressedScale: 0.97))
         .onGeometryChange(for: CGFloat.self) {
@@ -554,18 +581,30 @@ private struct OrbitSidebarFolderRow: View {
                 Button(action: toggleExpanded) {
                     HStack(spacing: OrbitSidebarMetrics.iconSpacing) {
                         folderIcon
-                        HStack(spacing: 5) {
-                            Text(verbatim: folder.title).lineLimit(1).truncationMode(.tail)
-                            Image(systemName: "chevron.right").font(.system(size: 10, weight: .semibold))
-                                .foregroundStyle(.secondary).rotationEffect(.degrees(folder.isCollapsed ? 0 : 90))
-                                .opacity(isHovered ? 1 : (folder.isCollapsed ? 0.45 : 0))
-                        }
-                        Spacer(minLength: 0)
+                        Text(verbatim: folder.title)
+                            .font(OrbitSidebarMetrics.folderTitleFont)
+                            .lineLimit(1)
+                            .truncationMode(.tail)
+                        Spacer(minLength: 4)
+                        Image(systemName: "chevron.right")
+                            .font(.system(size: 10.5, weight: .semibold))
+                            .foregroundStyle(.secondary)
+                            .rotationEffect(.degrees(folder.isCollapsed ? 0 : 90))
+                            .opacity(isHovered ? 0.9 : 0.55)
+                            .animation(
+                                OhmMotion.resolved(OrbitTokens.disclosureSpring, reduceMotion: reduceMotion),
+                                value: folder.isCollapsed)
                     }
-                    .font(OrbitSidebarMetrics.titleFont).padding(.horizontal, OrbitSidebarMetrics.rowInset)
-                    .frame(height: OrbitSidebarMetrics.rowHeight).contentShape(Rectangle())
+                    .padding(.horizontal, OrbitSidebarMetrics.rowInset)
+                    .frame(height: OrbitSidebarMetrics.rowHeight)
+                    .contentShape(Rectangle())
                 }
-                .buttonStyle(SidebarActionStyle()).onHover { isHovered = $0 }
+                .buttonStyle(SidebarActionStyle())
+                .onHover { hovering in
+                    withAnimation(OhmMotion.resolved(OhmMotion.hoverFade, reduceMotion: reduceMotion)) {
+                        isHovered = hovering
+                    }
+                }
                 .background {
                     if dropZone == .into {
                         OrbitSidebarMetrics.rowShape.fill(Color.accentColor.opacity(0.14))
@@ -646,8 +685,18 @@ private struct OrbitSidebarFolderRow: View {
 
     // MARK: - Actions - Subviews & Menus
 
+    private var folderTint: Color {
+        if let color = folder.color, !color.matches(.folderDefault) {
+            return Color(.sRGB, red: color.red, green: color.green, blue: color.blue, opacity: color.alpha)
+        }
+        return space.settings.accent.color
+    }
+
     private var folderIcon: some View {
-        Image(systemName: folder.isCollapsed ? "folder.fill" : "folder").foregroundStyle(.secondary)
+        let symbol = folder.symbol.flatMap { $0.isEmpty ? nil : $0 } ?? "folder.fill"
+        return Image(systemName: symbol)
+            .font(.system(size: 13.5, weight: .medium))
+            .foregroundStyle(folderTint)
             .frame(width: OrbitSidebarMetrics.iconSize, height: OrbitSidebarMetrics.iconSize)
     }
 
@@ -660,7 +709,7 @@ private struct OrbitSidebarFolderRow: View {
                 .onSubmit(commitRename).onExitCommand(perform: cancelRename)
                 .onChange(of: isRenameFocused) { _, focused in if !focused && isRenaming { commitRename() } }
         }
-        .font(OrbitSidebarMetrics.titleFont)
+        .font(OrbitSidebarMetrics.folderTitleFont)
         .padding(.horizontal, OrbitSidebarMetrics.rowInset).frame(height: OrbitSidebarMetrics.rowHeight)
     }
 

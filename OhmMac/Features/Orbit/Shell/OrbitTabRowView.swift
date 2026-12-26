@@ -487,12 +487,18 @@ private struct OrbitSelectedTabGround: View {
             OrbitSelectedTabPill()
         } else {
             let isDark = colorScheme == .dark
+            let rim = LinearGradient(
+                colors: isDark
+                    ? [.white.opacity(0.24), .white.opacity(0.08)]
+                    : [.white.opacity(0.85), .black.opacity(0.10)],
+                startPoint: .top,
+                endPoint: .bottom)
             OrbitSidebarMetrics.rowShape
-                .fill(.white.opacity(isDark ? 0.14 : 0.72))
-                .shadow(color: .black.opacity(isDark ? 0.24 : 0.07), radius: 3, x: 0, y: 1)
+                .fill(.white.opacity(isDark ? 0.15 : 0.78))
+                .shadow(color: .black.opacity(isDark ? 0.28 : 0.08), radius: 3, x: 0, y: 1)
                 .overlay {
                     OrbitSidebarMetrics.rowShape
-                        .strokeBorder(isDark ? .white.opacity(0.14) : .black.opacity(0.07), lineWidth: 0.5)
+                        .strokeBorder(rim, lineWidth: 0.5)
                         .allowsHitTesting(false)
                 }
         }
