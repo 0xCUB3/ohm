@@ -34,6 +34,13 @@ extension BrowserPage {
         _ = await enginePage.evaluate(script, in: .page, timeout: .seconds(5))
     }
 
+    func choosePasskey(
+        among accounts: [PasskeyAccount], for site: String, dismissal: BrowserPromptDismissal
+    ) async -> UUID? {
+        guard let window = nativeView.window else { return nil }
+        return await dialogPresenter.presentPasskeyChoice(accounts, site: site, on: window, dismissal: dismissal)
+    }
+
     func explain(_ refusal: PasskeyRefusal, to site: String) async {
         guard let window = nativeView.window else { return }
         if await dialogPresenter.presentPasskeyRefusal(refusal, site: site, on: window) { Self.importPasskeys?(self) }

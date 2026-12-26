@@ -16,6 +16,10 @@ final class AutofillMenu {
     /// The most accounts that all show at once, and how many show before Show
     /// More where there are more.
     private static let accountLimits = (all: 5, collapsed: 4)
+    /// The symbols of the rows that aren't accounts, by their IDs.
+    fileprivate static let commandSymbols = [
+        "passwords": "key.fill", "strong": "wand.and.stars", "more": "chevron.down",
+    ]
 
     // MARK: - Variables
 
@@ -94,7 +98,9 @@ final class AutofillMenu {
             panel.setFrame(frame, display: true)
         }
         if panel.parent !== window { window.addChildWindow(panel, ordered: .above) }
+        let opens = !panel.isVisible
         panel.orderFront(nil)
+        if opens { announceOpening() }
     }
 
     func close() {
@@ -136,6 +142,7 @@ final class AutofillMenu {
         let index = rows.firstIndex { $0.id == selectedID }
         let next = index.map { $0 + step } ?? (step > 0 ? 0 : rows.count - 1)
         selectedID = rows[min(max(next, 0), rows.count - 1)].id
+        announce([selectionDescription])
     }
 
     /// Takes the selected row; false when the list stays, as there is none,
@@ -162,6 +169,34 @@ final class AutofillMenu {
         rebuildRows()
         selectedID = accounts[shown].id
         resized?()
+        announce([selectionDescription])
+    }
+
+    // MARK: - Actions - Announcing
+
+    /// The selected row as VoiceOver reads it: the account, its kind and its place in the list. A row holds no
+    /// password or code, so none can be read out.
+    private var selectionDescription: String? {
+        guard let index = rows.firstIndex(where: { $0.id == selectedID }) else { return nil }
+        let place = String(localized: "\(index + 1) of \(rows.count)")
+        return [rows[index].title, rows[index].detail, place].compactMap(\.self).joined(separator: ", ")
+    }
+
+    private func announceOpening() {
+        let count = rows.count
+        announce([
+            count == 1 ? String(localized: "1 suggestion") : String(localized: "\(count) suggestions"),
+            selectionDescription,
+        ])
+    }
+
+    /// Says `parts` aloud, since the list's window never takes the focus VoiceOver follows.
+    private func announce(_ parts: [String?]) {
+        let words = parts.compactMap(\.self).joined(separator: ". ")
+        guard !words.isEmpty else { return }
+        NSAccessibility.post(
+            element: NSApp as Any, notification: .announcementRequested,
+            userInfo: [.announcement: words, .priority: NSAccessibilityPriorityLevel.high.rawValue])
     }
 }
 
@@ -238,8 +273,13 @@ private struct AutofillMenuList: View {
                 if let mark = choice.mark {
                     AutofillAccountRow(choice: choice, mark: mark)
                 } else {
-                    Text(verbatim: choice.title)
-                        .frame(maxWidth: .infinity, minHeight: 22, alignment: .leading)
+                    HStack(spacing: 7) {
+                        if let symbol = AutofillMenu.commandSymbols[choice.id] {
+                            Image(systemName: symbol).font(.system(size: 12)).frame(width: 16)
+                        }
+                        Text(verbatim: choice.title)
+                    }
+                    .frame(maxWidth: .infinity, minHeight: 22, alignment: .leading)
                 }
             }
             .font(.system(size: 13))

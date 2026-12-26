@@ -14,6 +14,30 @@ enum VaultAsker: Sendable {
     case fullAccess
 }
 
+/// Has the person pick among the passkeys a page takes, and says where that page is by the time they did.
+struct PasskeyChooser {
+    // MARK: - Variables
+
+    /// Answers the record the person picked, or nil once they cancelled.
+    let choose: @MainActor (_ passkeys: [VaultPasskeyMetadata]) async -> UUID?
+    let isSameDocument: @MainActor () -> Bool
+    let origin: @MainActor () -> String?
+    let isLocked: @MainActor () -> Bool
+}
+
+/// Whether a passkey picked for a page may still sign it in. The page and its Space can change while the
+/// person decides, so everything that let the page ask is read again after the choice.
+struct PasskeyChoiceCheck {
+    // gdp: law Only an offered passkey signs: !isOffered implies !result
+    // gdp: law Another document gets nothing: !isSameDocument implies !result
+    // gdp: law Another origin gets nothing: !isSameOrigin implies !result
+    // gdp: law A locked Space gets nothing: isLocked implies !result
+    // gdp: law A standing choice signs: (isOffered && isSameDocument && isSameOrigin && !isLocked) implies result
+    func stands(isOffered: Bool, isSameDocument: Bool, isSameOrigin: Bool, isLocked: Bool) -> Bool {
+        return isOffered && isSameDocument && isSameOrigin && !isLocked
+    }
+}
+
 /// Coordinates Ohm Vault's agentic credentials, policies, audit log, redaction tracking,
 /// imports/exports, and local WebAuthn virtual authenticator requests.
 @Observable
@@ -436,7 +460,8 @@ final class OhmAgentVaultController {
     /// Handles a forwarded `navigator.credentials.get` or `.create` request, or returns `["fallback": true]`.
     func handleWebAuthnMessage(
         _ body: Any, tabID: UUID?, tabOrigin: String?, spaceID: UUID, isPrivate: Bool, isLocked: Bool,
-        isMainFrame: Bool = true, isPersonsOwn: Bool = false, answersAlone: Bool = false
+        isMainFrame: Bool = true, isPersonsOwn: Bool = false, answersAlone: Bool = false,
+        chooser: PasskeyChooser? = nil
     ) async -> [String: Any] {
         let fallback = ["fallback": true]
         let refused = ["refused": "NotAllowedError"]
@@ -487,6 +512,14 @@ final class OhmAgentVaultController {
             }
             let policies = overrides
             let isPerson = isPersonsOwn && armed == nil
+            var picked: UUID?
+            if isPerson, let chooser {
+                do {
+                    picked = try await pick(
+                        from: candidates, allowing: allowIDs, for: rpId, at: verifiedOrigin, in: spaceID,
+                        with: chooser)
+                } catch { return refused }
+            }
             let context = VirtualAuthenticatorContext(
                 spaceID: spaceID, isPrivateSpace: false, isSpaceLocked: false,
                 spaceDefaultPolicy: defaultPolicy ?? .never,
@@ -501,7 +534,7 @@ final class OhmAgentVaultController {
             do {
                 let response = try await authenticator.assert(
                     rpId: rpId, tabOrigin: verifiedOrigin, challenge: challenge, allowCredentialIDs: allowIDs,
-                    preferredRecordID: armed?.credentialID, preAuthorized: armed?.preAuthorized ?? false,
+                    preferredRecordID: armed?.credentialID ?? picked, preAuthorized: armed?.preAuthorized ?? false,
                     preAuthorizedUserVerified: armed.map {
                         $0.preAuthorizedUserVerified || standsIn(for: $0.asker, using: $0.credentialID)
                     } ?? false,
@@ -511,15 +544,42 @@ final class OhmAgentVaultController {
                     "authenticatorData": response.authenticatorDataBase64URL,
                     "clientDataJSON": response.clientDataJSONBase64URL, "userHandle": response.userHandleBase64URL,
                 ]
-            } catch OhmVaultError.credentialNotFound {
+            } catch OhmVaultError.credentialNotFound where picked == nil {
                 return fallback
             } catch {
-                return answersAlone ? refused : fallback
+                return answersAlone || picked != nil ? refused : fallback
             }
         }
         guard kind == "create", answersAlone else { return fallback }
         guard isPersonsOwn else { return refused }
         return await createPasskey(dict, site: rpId, origin: verifiedOrigin, challenge: challenge, in: spaceID)
+    }
+
+    /// The passkey the person picked for a page that takes several, or nil when there is nothing to pick
+    /// between. Throws once they cancelled, or the page that asked is gone or locked by the time they chose.
+    private func pick(
+        from candidates: [VaultPasskeyMetadata], allowing allowed: [Data], for rpId: String, at origin: String,
+        in spaceID: UUID, with chooser: PasskeyChooser
+    ) async throws -> UUID? {
+        // A page that may not use the site's passkeys never has them listed; the authenticator turns it down.
+        guard (try? VaultOriginMatcher.validateRPID(rpId, forTabOrigin: origin)) != nil else { return nil }
+        let offered = candidates.filter { allowed.isEmpty || allowed.contains($0.credentialID) }
+            .sorted { ($0.lastUsedAt ?? $0.createdAt) > ($1.lastUsedAt ?? $1.createdAt) }
+        guard offered.count > 1 else { return nil }
+        let picked = await chooser.choose(offered)
+        let isLocked = chooser.isLocked() || isSpaceLocked(spaceID)
+        let stands = PasskeyChoiceCheck().stands(
+            isOffered: offered.contains { $0.id == picked }, isSameDocument: chooser.isSameDocument(),
+            isSameOrigin: chooser.origin() == origin, isLocked: isLocked)
+        guard stands, let picked else {
+            await recordDenial(
+                of: .signPasskey, in: spaceID, at: origin, rpId: rpId, credentialID: picked, actor: "person",
+                detail: isLocked
+                    ? "Locked Space blocked"
+                    : picked == nil ? "User declined confirmation" : "Page changed during passkey choice")
+            throw isLocked ? OhmVaultError.lockedSpaceBlocked : OhmVaultError.userDeclined
+        }
+        return picked
     }
 
     private func createPasskey(

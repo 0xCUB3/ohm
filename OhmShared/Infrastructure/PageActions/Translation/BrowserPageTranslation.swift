@@ -46,6 +46,8 @@ final class BrowserPageTranslation {
     /// The page's language and the one it is translated to, as identifiers.
     private(set) var sourceID = ""
     private(set) var targetID = ""
+    /// Every language the person reads that Apple translates the page to, their first one first.
+    private(set) var targetIDs: [String] = []
     private(set) var problem: Problem?
     /// Starts Apple's session in the view that shows the page.
     private(set) var configuration: TranslationSession.Configuration?
@@ -62,6 +64,10 @@ final class BrowserPageTranslation {
     @ObservationIgnored private var runID: UUID?
     @ObservationIgnored private var restoration: Task<Void, Error>?
     @ObservationIgnored private var lookAgain: Task<Void, Never>?
+    /// Whether the page left the screen while it was translated, so the translation goes on once it is back.
+    @ObservationIgnored private(set) var isInterrupted = false
+    /// The host the page is at.
+    @ObservationIgnored private(set) var site: String?
 
     var isWorking: Bool {
         if case .translating = phase { return true }
@@ -70,6 +76,20 @@ final class BrowserPageTranslation {
 
     /// Whether a page in another language shows, which its menus then name.
     var isOffered: Bool { phase != .none }
+
+    /// The languages the page can be translated to now, without the one it shows in.
+    var choices: [String] {
+        switch phase {
+        case .none, .unavailable, .translating: []
+        case .offered: targetIDs
+        case .translated: targetIDs.filter { $0 != targetID }
+        }
+    }
+
+    /// Why the page can't be translated, or nil when it can.
+    var unavailableReason: String? {
+        phase == .unavailable ? Self.unavailableMessage(from: sourceName, to: targetName) : nil
+    }
 
     /// How much is done, or nil while that isn't known.
     var progress: Double? {
@@ -114,25 +134,31 @@ final class BrowserPageTranslation {
         guard !BrowserTranslationPreference.reads(source, preferred: preferred) else { return }
         // Most people's first language is one Apple has; where it isn't, the
         // next they read may be.
-        var target = preferred.first ?? TranslationChoice.fallbackPreferredLanguage
-        var isAvailable = false
-        for language in preferred.isEmpty ? [target] : preferred {
-            guard await support(source, language) != .unsupported else { continue }
-            target = language
-            isAvailable = true
-            break
+        let first = preferred.first ?? TranslationChoice.fallbackPreferredLanguage
+        var targets: [String] = []
+        var names: Set<String> = []
+        for language in preferred.isEmpty ? [first] : preferred {
+            // Regions of one language read the same in a menu, so the first of them stands for all.
+            guard !names.contains(Self.name(of: language)), await support(source, language) != .unsupported
+            else { continue }
+            names.insert(Self.name(of: language))
+            targets.append(language)
         }
         guard revision == self.revision, phase == .none else { return }
-        offer(from: source, to: target, in: document, isAvailable: isAvailable)
+        offer(
+            from: source, to: targets.first ?? first, in: document, isAvailable: !targets.isEmpty,
+            others: Array(targets.dropFirst()))
     }
 
-    /// Offers the page in `document`, which is in `source`, in `target`.
+    /// Offers the page in `document`, which is in `source`, in `target` and in `others`.
     func offer(
-        from source: String, to target: String, in document: BrowserTranslationDocument, isAvailable: Bool = true
+        from source: String, to target: String, in document: BrowserTranslationDocument, isAvailable: Bool = true,
+        others: [String] = []
     ) {
         self.document = document
         sourceID = source
         targetID = target
+        targetIDs = isAvailable ? [target] + others : []
         phase = isAvailable ? .offered : .unavailable
     }
 
@@ -149,11 +175,23 @@ final class BrowserPageTranslation {
 
     // MARK: - Actions - Translating
 
+    /// Translates the page to `target`, one of `targetIDs`, from its own words even when it shows in another.
+    func translate(to target: String) {
+        guard targetIDs.contains(target), phase == .offered || phase == .translated else { return }
+        showOriginal()
+        targetID = target
+        Task { await start() }
+    }
+
     /// Has the view that shows the page begin a session with Apple's models.
     func start() async {
         guard phase == .offered else { return }
+        isInterrupted = false
         phase = .translating(completed: 0, total: 0)
         let revision = revision
+        // The page has its own words back before the next translation reads them.
+        try? await restoration?.value
+        guard revision == self.revision, isWorking else { return }
         let support = await support(sourceID, targetID)
         guard revision == self.revision, isWorking else { return }
         var next = TranslationSession.Configuration(
@@ -196,7 +234,9 @@ final class BrowserPageTranslation {
         } catch {
             guard self.runID == runID, revision == self.revision, isWorking else { return }
             end()
-            if !(error is CancellationError) { report(message(for: error)) }
+            // The view that ran it left the screen, which the page's own words wait out.
+            isInterrupted = Task.isCancelled
+            if !(error is CancellationError), !isInterrupted { report(message(for: error)) }
         }
     }
 
@@ -233,14 +273,23 @@ final class BrowserPageTranslation {
 
     /// Stops translating, or takes the translation back.
     func showOriginal() {
+        isInterrupted = false
         guard isWorking || phase == .translated else { return }
         end()
     }
 
     /// The page left the screen. A translation under way ends, since its
-    /// session goes with the view, and one that is done stays.
+    /// session goes with the view, until `resume`, and one that is done stays.
     func suspend() {
-        if isWorking { end() }
+        guard isWorking else { return }
+        end()
+        isInterrupted = true
+    }
+
+    /// The page is back on screen. Goes on with a translation that leaving it interrupted.
+    func resume() {
+        guard isInterrupted, phase == .offered else { return }
+        translate(to: targetID)
     }
 
     /// Puts the page's own words back and offers the translation again.
@@ -263,6 +312,7 @@ final class BrowserPageTranslation {
     // MARK: - Actions - Navigation
 
     func documentURLDidChange(from previous: URL?, to next: URL?) {
+        site = next?.host()
         // In-document anchors retain their translation; a new route does not.
         guard Self.withoutFragment(previous) != Self.withoutFragment(next) else { return }
         let document = document
@@ -287,6 +337,7 @@ final class BrowserPageTranslation {
         phase = .none
         sourceID = ""
         targetID = ""
+        targetIDs = []
         problem = nil
     }
 
@@ -320,7 +371,7 @@ final class BrowserPageTranslation {
 
     /// The language as the person calls it, without its region, and with its
     /// script only where the identifier says one, as for Chinese.
-    private static func name(of identifier: String) -> String {
+    static func name(of identifier: String) -> String {
         let language = Locale.Language.Components(identifier: identifier)
         let name = [language.languageCode?.identifier, language.script?.identifier].compactMap(\.self).joined(
             separator: "-")

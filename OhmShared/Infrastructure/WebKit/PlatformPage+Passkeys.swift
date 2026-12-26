@@ -1,4 +1,5 @@
 import Foundation
+import Observation
 import OhmCore
 import OhmPageProbe
 import WebKit
@@ -40,6 +41,27 @@ struct PasskeyRefusal: Sendable {
         self =
             message["isForSecurityKey"] as? Bool == true
             ? .securityKey : message["kind"] as? String == "create" ? .uncreatable : .missing
+    }
+}
+
+/// A passkey as the person tells it from their others for the same site.
+struct PasskeyAccount: Identifiable, Sendable {
+    // MARK: - Variables
+
+    let id: UUID
+    let title: String
+    let detail: String
+
+    // MARK: - Initializers
+
+    init(_ passkey: VaultPasskeyMetadata) {
+        id = passkey.id
+        title = AutofillAccount(passkey).title
+        let name = passkey.userDisplayName == title ? nil : passkey.userDisplayName.nilIfEmpty
+        let day = (passkey.lastUsedAt ?? passkey.createdAt).formatted(date: .abbreviated, time: .omitted)
+        let used =
+            passkey.lastUsedAt == nil ? String(localized: "Saved \(day)") : String(localized: "Last used \(day)")
+        detail = [name, used].compactMap(\.self).joined(separator: " · ")
     }
 }
 
@@ -163,13 +185,21 @@ extension BrowserPlatformPage {
                     isLocked: isSpaceLockedForVault,
                     isMainFrame: isMainFrame,
                     isPersonsOwn: !isUsedByAgent,
-                    answersAlone: answersAlone
+                    answersAlone: answersAlone,
+                    chooser: PasskeyChooser(
+                        choose: { [weak self] in
+                            await self?.choosePasskey(from: $0, for: dict["rpId"] as? String ?? "", in: document)
+                        },
+                        isSameDocument: { [weak self] in self?.committedNavigationCount == document },
+                        origin: { [weak self] in ProbeScript.originString(for: self?.live.documentURL) },
+                        isLocked: { [weak self] in self?.isLockedForPasskeys ?? true })
                 )
             }
             guard committedNavigationCount == document,
-                ProbeScript.originString(for: live.documentURL) == senderOrigin, !isPrivateBrowsing,
-                !isSpaceLockedForVault
+                ProbeScript.originString(for: live.documentURL) == senderOrigin, !isPrivateBrowsing
             else { return }
+            // The page still hears that it gets nothing, rather than wait for an answer that never comes.
+            if isSpaceLockedForVault { response = ["refused": "NotAllowedError"] }
             if let waiting {
                 guard response["fallback"] == nil, response["refused"] == nil else { return }
                 if passkeySuggestions?.passkeyRequest?.id == waiting.id { passkeySuggestions?.passkeyRequest = nil }
@@ -179,6 +209,30 @@ extension BrowserPlatformPage {
             }
             answerPasskeyRequest(requestID, with: response, expectedOrigin: senderOrigin)
         }
+    }
+
+    private var isLockedForPasskeys: Bool { isPrivateBrowsing || isSpaceLockedForVault }
+
+    /// Has the person pick one of `passkeys`, last used first, while they look at the page. The question closes
+    /// by itself, as cancelled, once `document` is gone or its Space locks.
+    private func choosePasskey(from passkeys: [VaultPasskeyMetadata], for site: String, in document: Int) async -> UUID?
+    {
+        guard isSeen else { return nil }
+        let dismissal = BrowserPromptDismissal()
+        dismissOnceGone(dismissal, document: document)
+        return await choosePasskey(among: passkeys.map(PasskeyAccount.init), for: site, dismissal: dismissal)
+    }
+
+    private func dismissOnceGone(_ dismissal: BrowserPromptDismissal, document: Int) {
+        let isGone = withObservationTracking {
+            committedNavigationCount != document || isLockedForPasskeys
+        } onChange: { [weak self, weak dismissal] in
+            Task { @MainActor in
+                guard let dismissal else { return }
+                if let self { self.dismissOnceGone(dismissal, document: document) } else { dismissal.dismiss() }
+            }
+        }
+        if isGone { dismissal.dismiss() }
     }
 
     /// Says why a page's request went unanswered, while the person looks at

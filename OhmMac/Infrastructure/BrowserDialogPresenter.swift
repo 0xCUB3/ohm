@@ -126,11 +126,31 @@ final class BrowserDialogPresenter {
             buttons: refusal.offersImport
                 ? [String(localized: "Import Passkey…"), String(localized: PromptLabel.cancel.text)]
                 : [String(localized: PromptLabel.cancel.text)])
-        alert.icon = NSImage(systemSymbolName: "person.badge.key.fill", accessibilityDescription: nil)?
-            .withSymbolConfiguration(.init(pointSize: 40, weight: .regular))
+        alert.icon = Self.passkeyIcon
         alert.buttons.last?.keyEquivalent = "\u{1b}"
         let response = await run(alert, on: window)
         return refusal.offersImport && response == .alertFirstButtonReturn
+    }
+
+    /// Asks which of `accounts` signs in to `site`, the first one selected, and answers nil once cancelled.
+    func presentPasskeyChoice(
+        _ accounts: [PasskeyAccount], site: String, on window: NSWindow, dismissal: BrowserPromptDismissal
+    ) async -> UUID? {
+        let alert = makeAlert(
+            title: String(localized: "Choose a Passkey for “\(site)”"),
+            buttons: [String(localized: "Continue"), String(localized: PromptLabel.cancel.text)])
+        alert.icon = Self.passkeyIcon
+        alert.buttons.last?.keyEquivalent = "\u{1b}"
+        let list = PasskeyAccountList(accounts) { [weak alert] in alert?.buttons.first?.performClick(nil) }
+        alert.accessoryView = list
+        alert.window.initialFirstResponder = list.table
+        let response = await run(alert, on: window, dismissal: dismissal)
+        return response == .alertFirstButtonReturn ? list.selectedID : nil
+    }
+
+    private static var passkeyIcon: NSImage? {
+        NSImage(systemSymbolName: "person.badge.key.fill", accessibilityDescription: nil)?
+            .withSymbolConfiguration(.init(pointSize: 40, weight: .regular))
     }
 
     // MARK: - Actions - Files
@@ -487,5 +507,96 @@ final class BrowserDialogPresenter {
         guard let window = hostWindow else { return completion(panel.runModal()) }
         guard window.isVisible else { return completion(.cancel) }
         panel.beginSheetModal(for: window, completionHandler: completion)
+    }
+}
+
+/// A table that takes Return as its question's default button would, which a focused table keeps to itself.
+private final class ReturnTakingTable: NSTableView {
+    var confirm: () -> Void = {}
+
+    override func keyDown(with event: NSEvent) {
+        guard ["\r", "\u{3}"].contains(event.charactersIgnoringModifiers) else { return super.keyDown(with: event) }
+        if !event.isARepeat { confirm() }
+    }
+}
+
+/// The accounts of a passkey question, one of which is always selected. A double-click takes one at once.
+private final class PasskeyAccountList: NSScrollView, NSTableViewDataSource, NSTableViewDelegate {
+    // MARK: - Static Variables
+
+    private static let rowHeight: CGFloat = 40
+    /// The rows that show before the list scrolls, with half of the next one to say so.
+    private static let shownRows: CGFloat = 5.5
+
+    // MARK: - Variables
+
+    let table = ReturnTakingTable()
+    private let accounts: [PasskeyAccount]
+    private let confirm: () -> Void
+
+    var selectedID: UUID? { accounts.indices.contains(table.selectedRow) ? accounts[table.selectedRow].id : nil }
+
+    // MARK: - Initializers
+
+    init(_ accounts: [PasskeyAccount], confirm: @escaping () -> Void) {
+        self.accounts = accounts
+        self.confirm = confirm
+        let height = Self.rowHeight * min(CGFloat(accounts.count), Self.shownRows)
+        super.init(frame: NSRect(x: 0, y: 0, width: 280, height: height + 2))
+        let column = NSTableColumn()
+        column.width = 260
+        table.addTableColumn(column)
+        table.headerView = nil
+        table.rowHeight = Self.rowHeight
+        table.intercellSpacing = .zero
+        table.style = .plain
+        table.allowsEmptySelection = false
+        table.dataSource = self
+        table.delegate = self
+        table.target = self
+        table.doubleAction = #selector(confirmRow)
+        table.confirm = confirm
+        table.setAccessibilityLabel(String(localized: "Passkeys"))
+        documentView = table
+        hasVerticalScroller = CGFloat(accounts.count) > Self.shownRows
+        borderType = .lineBorder
+        table.reloadData()
+        table.selectRowIndexes([0], byExtendingSelection: false)
+    }
+
+    @available(*, unavailable)
+    required init?(coder: NSCoder) { fatalError("init(coder:) is unavailable") }
+
+    // MARK: - Actions - Rows
+
+    @objc private func confirmRow() { if table.clickedRow >= 0 { confirm() } }
+
+    func numberOfRows(in tableView: NSTableView) -> Int { accounts.count }
+
+    func tableView(_ tableView: NSTableView, viewFor tableColumn: NSTableColumn?, row: Int) -> NSView? {
+        let account = accounts[row]
+        let title = NSTextField(labelWithString: account.title)
+        title.font = .systemFont(ofSize: 13)
+        let detail = NSTextField(labelWithString: account.detail)
+        detail.font = .systemFont(ofSize: 11)
+        detail.textColor = .secondaryLabelColor
+        for label in [title, detail] {
+            label.lineBreakMode = .byTruncatingMiddle
+            label.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
+        }
+        let labels = NSStackView(views: [title, detail])
+        labels.orientation = .vertical
+        labels.alignment = .leading
+        labels.spacing = 0
+        labels.translatesAutoresizingMaskIntoConstraints = false
+        let cell = NSTableCellView()
+        cell.textField = title
+        cell.addSubview(labels)
+        NSLayoutConstraint.activate([
+            labels.leadingAnchor.constraint(equalTo: cell.leadingAnchor, constant: 8),
+            labels.trailingAnchor.constraint(equalTo: cell.trailingAnchor, constant: -8),
+            labels.centerYAnchor.constraint(equalTo: cell.centerYAnchor),
+        ])
+        return cell
     }
 }

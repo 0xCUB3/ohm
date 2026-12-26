@@ -219,6 +219,115 @@ final class OhmAgentVaultControllerTests: XCTestCase {
         XCTAssertEqual(declined["refused"] as? String, "NotAllowedError")
     }
 
+    /// The person picks between several passkeys, last used first. What the page and its Space became while they
+    /// decided counts, not what it was when the page asked.
+    func testAPageThatTakesSeveralPasskeysSignsOnlyWithTheOneThePersonPicks() async throws {
+        let (controller, owner, spaceID) = passkeyFixture()
+        func save(_ id: UInt8, used: TimeInterval?) async throws -> VaultPasskeyMetadata {
+            var record = Self.passkey(for: "example.com", in: spaceID, credentialID: [id])
+            record.metadata.lastUsedAt = used.map { Date(timeIntervalSince1970: $0) }
+            try await controller.passkeyStore.savePasskey(record)
+            return record.metadata
+        }
+        let personal = try await save(1, used: 100)
+        let work = try await save(2, used: 200)
+        let page = AskingPage(origin: "https://example.com")
+        func ask(
+            naming ids: [Data] = [], from origin: String = "https://example.com", isPersonsOwn: Bool = true,
+            pick: @escaping @MainActor () -> UUID?
+        ) async -> [String: Any] {
+            page.reset(to: origin)
+            return await controller.handleWebAuthnMessage(
+                [
+                    "kind": "get", "rpId": "example.com", "challenge": VaultBase64URL.encode(Data("c".utf8)),
+                    "allowCredentials": ids.map(VaultBase64URL.encode),
+                ],
+                tabID: UUID(), tabOrigin: origin, spaceID: spaceID, isPrivate: false, isLocked: false,
+                isPersonsOwn: isPersonsOwn, answersAlone: true, chooser: page.chooser(pick))
+        }
+
+        let picked = await ask { personal.id }
+        XCTAssertEqual(page.offered, [work.id, personal.id])
+        XCTAssertEqual(picked["credentialID"] as? String, personal.credentialIDBase64URL)
+        XCTAssertEqual(owner.asked, 1)
+
+        // Nothing to pick between: one passkey the page takes, an agent's page, and a page of another site.
+        let single = await ask(naming: [work.credentialID, Data([9])]) { nil }
+        XCTAssertEqual(single["credentialID"] as? String, work.credentialIDBase64URL)
+        XCTAssertNil(page.offered)
+        XCTAssertEqual(owner.asked, 2)
+        _ = await ask(isPersonsOwn: false) { personal.id }
+        XCTAssertNil(page.offered)
+        let elsewhere = await ask(from: "https://other.test") { personal.id }
+        XCTAssertNil(page.offered, "Another site learned nothing, and the person was shown nothing.")
+        XCTAssertEqual(elsewhere["refused"] as? String, "NotAllowedError")
+
+        let refusals: [(name: String, pick: @MainActor () -> UUID?)] = [
+            ("cancelled", { nil }),
+            ("a passkey that wasn't offered", { UUID() }),
+            (
+                "another document",
+                {
+                    page.isSameDocument = false
+                    return personal.id
+                }
+            ),
+            (
+                "another origin",
+                {
+                    page.origin = "https://login.example.com"
+                    return personal.id
+                }
+            ),
+            (
+                "the page's Space locked",
+                {
+                    page.isLocked = true
+                    return personal.id
+                }
+            ),
+            (
+                "the vault's Space locked",
+                {
+                    controller.spaceLockChecker = { $0 == spaceID }
+                    return personal.id
+                }
+            ),
+        ]
+        for (name, pick) in refusals {
+            controller.spaceLockChecker = { _ in false }
+            let answer = await ask(pick: pick)
+            XCTAssertEqual(page.offered?.count, 2, name)
+            XCTAssertEqual(answer["refused"] as? String, "NotAllowedError", name)
+            XCTAssertNil(answer["signature"], name)
+        }
+        XCTAssertEqual(owner.asked, 2, "A choice that no longer stands never gets to verify the person.")
+    }
+
+    /// A page as it is when the person has picked a passkey for it.
+    @MainActor
+    private final class AskingPage {
+        var origin: String
+        var isSameDocument = true
+        var isLocked = false
+        private(set) var offered: [UUID]?
+
+        init(origin: String) { self.origin = origin }
+
+        func reset(to origin: String) {
+            (self.origin, isSameDocument, isLocked, offered) = (origin, true, false, nil)
+        }
+
+        func chooser(_ pick: @escaping @MainActor () -> UUID?) -> PasskeyChooser {
+            PasskeyChooser(
+                choose: {
+                    self.offered = $0.map(\.id)
+                    return pick()
+                },
+                isSameDocument: { self.isSameDocument }, origin: { self.origin }, isLocked: { self.isLocked })
+        }
+    }
+
     func testAPasskeyIsCreatedOnlyForThePersonAndOncePerAccount() async throws {
         let (controller, auth, spaceID) = passkeyFixture()
         func create(

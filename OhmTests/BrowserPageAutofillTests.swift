@@ -388,6 +388,43 @@ final class BrowserPageAutofillTests: XCTestCase {
         XCTAssertEqual(asker.asked, 1)
     }
 
+    // MARK: - Actions - Saving
+
+    /// A question that has to wait for another sheet is asked by the rules that hold once it can show, so a
+    /// Space that locked meanwhile is asked nothing.
+    func testASaveQuestionWaitsForAnotherSheetAndAsksNothingOnceTheSpaceLocks() async throws {
+        let window = showPage()
+        defer { window.close() }
+        let origin = try XCTUnwrap(CredentialOrigin(url: Self.site))
+        for locks in [false, true] {
+            unlock()
+            let other = NSWindow(
+                contentRect: .init(x: 0, y: 0, width: 80, height: 40), styleMask: .titled, backing: .buffered,
+                defer: false)
+            other.isReleasedWhenClosed = false
+            window.beginSheet(other) { _ in }
+            try await waitUntil { window.attachedSheet === other }
+            await autofill.offerSaving(
+                BrowserCredentialSaveCandidate(
+                    id: UUID(), origin: origin, topLevelOrigin: origin, username: "newcomer", password: "secret",
+                    passwordKind: .current, isCrossOriginFrame: false, submittedAt: .now))
+            XCTAssertTrue(window.attachedSheet === other)
+            if locks { spaceAccess.lock(page.spaceID) }
+            window.endSheet(other)
+            guard !locks else {
+                try await Task.sleep(for: .milliseconds(900))
+                XCTAssertNil(window.attachedSheet)
+                break
+            }
+            try await waitUntil { window.attachedSheet.map { $0 !== other } ?? false }
+            window.endSheet(try XCTUnwrap(window.attachedSheet), returnCode: .cancel)
+            try await waitUntil { window.attachedSheet == nil }
+        }
+        unlock()
+        let saved = try await browser.credentialSuggestions(for: Self.site, in: page.spaceID)
+        XCTAssertTrue(saved.isEmpty)
+    }
+
     // MARK: - Actions - Order
 
     func testTheBestMatchComesFirst() throws {
@@ -443,6 +480,18 @@ final class BrowserPageAutofillTests: XCTestCase {
     }
 
     // MARK: - Mutators
+
+    /// Puts the page in a window of its own, where its questions can show.
+    private func showPage() -> NSWindow {
+        let window = NSWindow(
+            contentRect: NSRect(x: 0, y: 0, width: 640, height: 480), styleMask: .titled, backing: .buffered,
+            defer: false)
+        window.isReleasedWhenClosed = false
+        page.nativeView.frame = window.contentLayoutRect
+        window.contentView?.addSubview(page.nativeView)
+        window.orderFront(nil)
+        return window
+    }
 
     @discardableResult
     private func save(

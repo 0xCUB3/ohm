@@ -7,6 +7,7 @@ import UIKit
 final class MobilePageAutofill: PageAutofilling {
     // MARK: - Types
 
+    /// What the bar holds before its Passwords key, which it always ends with.
     enum Offer: Equatable {
         case accounts([AutofillAccount])
         case newPassword
@@ -86,7 +87,7 @@ final class MobilePageAutofill: PageAutofilling {
         let found = await found(for: request, from: browser)
         let holdsFocus = await holdsFocus(in: frame, marks: true)
         guard !Task.isCancelled, requestID == request.id, store(offering: request) != nil else { return }
-        guard holdsFocus, let found else { return hide() }
+        guard holdsFocus else { return hide() }
         offer = found
         while !Task.isCancelled {
             try? await Task.sleep(for: Self.watchInterval)
@@ -100,7 +101,7 @@ final class MobilePageAutofill: PageAutofilling {
         }
     }
 
-    private func found(for request: BrowserCredentialFillRequest, from browser: BrowserStore) async -> Offer? {
+    private func found(for request: BrowserCredentialFillRequest, from browser: BrowserStore) async -> Offer {
         if takesNewPassword(request) { return .newPassword }
         let accounts =
             request.codeFields != nil
@@ -109,7 +110,7 @@ final class MobilePageAutofill: PageAutofilling {
                 await passkeys(for: request).map(AutofillAccount.init)
                     + logins(for: request, from: browser).map { AutofillAccount($0) }
                     + providerSignIns(for: request, from: browser).map { AutofillAccount($0) }, for: request)
-        return accounts.isEmpty ? nil : .accounts(accounts)
+        return .accounts(accounts)
     }
 
     private func takesNewPassword(_ request: BrowserCredentialFillRequest) -> Bool {
@@ -169,6 +170,17 @@ final class MobilePageAutofill: PageAutofilling {
         }
     }
 
+    /// Opens the person's saved passwords, by the rules the bar itself was offered under.
+    func openPasswords() {
+        guard let page, let request = page.credentialState.fillRequest, store(offering: request) != nil else {
+            return hide()
+        }
+        // The field lets go of the keyboard, so coming back to it looks for what was saved meanwhile.
+        page.webView.endEditing(true)
+        hide()
+        page.host?.openPasswords?()
+    }
+
     private func postFailure() {
         BrowserNoticeCenter.shared.post(
             BrowserNotice(message: String(localized: "Couldn’t fill this page."), systemImage: "key.fill"))
@@ -194,7 +206,8 @@ final class MobilePageAutofill: PageAutofilling {
             MobileAutofillBar(
                 offer: offer,
                 take: { [weak self] account in Task { await self?.take(account) } },
-                takeStrongPassword: { [weak self] in Task { await self?.takeStrongPassword() } })
+                takeStrongPassword: { [weak self] in Task { await self?.takeStrongPassword() } },
+                openPasswords: { [weak self] in self?.openPasswords() })
         }
         .margins(.all, 0).makeContentView()
         view.backgroundColor = .clear
@@ -214,7 +227,16 @@ final class MobilePageAutofill: PageAutofilling {
     }
 
     private func items(for offer: Offer) -> [UIBarButtonItem] {
-        guard case .accounts(let accounts) = offer, let best = accounts.first else {
+        let passwords = UIBarButtonItem(
+            title: String(localized: "Passwords"), image: UIImage(systemName: "key.fill"),
+            primaryAction: UIAction(title: String(localized: "Passwords"), image: UIImage(systemName: "key.fill")) {
+                [weak self] _ in self?.openPasswords()
+            })
+        return choices(for: offer) + [passwords]
+    }
+
+    private func choices(for offer: Offer) -> [UIBarButtonItem] {
+        guard case .accounts(let accounts) = offer else {
             return [
                 item(
                     UIAction(title: String(localized: "Suggest New Password"), image: UIImage(systemName: "key.fill")) {
@@ -222,6 +244,7 @@ final class MobilePageAutofill: PageAutofilling {
                     })
             ]
         }
+        guard let best = accounts.first else { return [] }
         func action(_ account: AutofillAccount) -> UIAction {
             UIAction(title: account.title, subtitle: account.detail, image: UIImage(systemName: account.mark.symbol)) {
                 [weak self] _ in Task { await self?.take(account) }
@@ -257,6 +280,7 @@ private struct MobileAutofillBar: View {
     let offer: MobilePageAutofill.Offer
     let take: (AutofillAccount) -> Void
     let takeStrongPassword: () -> Void
+    let openPasswords: () -> Void
 
     var body: some View {
         ScrollView(.horizontal, showsIndicators: false) {
@@ -276,12 +300,26 @@ private struct MobileAutofillBar: View {
                         Text("Suggest New Password").font(.subheadline.weight(.medium))
                     }
                 }
+                passwordsKey
             }
             .padding(.horizontal, 12)
         }
         .scrollClipDisabled().scrollBounceBehavior(.basedOnSize, axes: .horizontal)
         .accessibilityElement(children: .contain).accessibilityLabel("AutoFill")
         .accessibilityIdentifier("ohm-autofill-bar")
+    }
+
+    /// A bare key beside suggestions, and one that says what it opens where nothing matched.
+    private var passwordsKey: some View {
+        Button(action: openPasswords) {
+            HStack(spacing: 9) {
+                Image(systemName: "key.fill").font(.body.weight(.semibold))
+                if offer == .accounts([]) { Text("Passwords…").font(.subheadline.weight(.medium)) }
+            }
+            .padding(.horizontal, 14).frame(height: 46).contentShape(.capsule)
+        }
+        .buttonStyle(.plain).glassEffect(.regular.interactive(), in: .capsule)
+        .accessibilityLabel("Passwords").accessibilityIdentifier("ohm-autofill-passwords")
     }
 
     private func capsule(

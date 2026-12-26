@@ -17,6 +17,9 @@ struct SavePasswordQuestion {
     let saveTitle: String
     /// Whether the person may ask never to be asked on the site again.
     var offersNever = false
+    /// Asks from the start, by every rule again, for a question that had to
+    /// wait before it could show.
+    var askAgain: (@MainActor () async -> Void)?
 
     // MARK: - Initializers
 
@@ -27,8 +30,12 @@ struct SavePasswordQuestion {
         switch plan.kind {
         case .create:
             title = String(localized: "Do you want to save your password for “\(site)”?")
-            message = String(
+            let username = candidate.username.trimmingCharacters(in: .whitespacesAndNewlines)
+            let account =
+                username.isEmpty ? String(localized: "No username") : String(localized: "Username: \(username)")
+            let promise = String(
                 localized: "Your passwords can be securely stored in Ohm and filled automatically when you sign in.")
+            message = "\(account)\n\n\(promise)"
             saveTitle = String(localized: "Save Password")
             offersNever = true
         case .update:
@@ -60,9 +67,11 @@ extension PageAutofilling {
             candidate = candidate.naming(account)
         }
         guard let plan = try? await browser.credentialSavePlan(for: candidate, in: page.spaceID),
-            let question = SavePasswordQuestion(plan, for: candidate), store(saving: candidate) === browser
+            var question = SavePasswordQuestion(plan, for: candidate), store(saving: candidate) === browser
         else { return }
         let asked = candidate
+        // Waiting may take longer than a submission lasts.
+        question.askAgain = { [weak self] in await self?.offerSaving(asked.reoffered(at: .now)) }
         askToSave(question) { [weak self] answer in Task { await self?.finish(asked, with: answer, in: browser) } }
     }
 
