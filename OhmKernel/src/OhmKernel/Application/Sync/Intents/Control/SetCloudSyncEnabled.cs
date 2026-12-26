@@ -30,6 +30,7 @@ public sealed record SetCloudSyncEnabled(bool IsEnabled) : CloudSyncControlInten
             steps.Add(control.Step(CloudSyncStepKind.StopTransport));
         }
         control.Conflict = null;
+        control.CloudDataRemoved = false;
         control.AccountRestartRequested = false;
         control.Phase = CloudSyncPhase.Disabled;
         control.ClearFailure();

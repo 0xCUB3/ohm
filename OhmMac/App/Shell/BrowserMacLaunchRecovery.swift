@@ -15,21 +15,10 @@ final class BrowserMacLaunchRecovery {
         let launched: @MainActor (BrowserMacApplication) -> Void
 
         var body: some View {
-            VStack(spacing: 12) {
-                Text("Ohm couldn’t open your session.")
-                    .font(.headline)
-                if let message = launch.failure?.localizedDescription {
-                    Text(message)
-                        .font(.caption)
-                        .foregroundStyle(.secondary)
-                        .multilineTextAlignment(.center)
+            BrowserLaunchRecoveryView(launch: launch)
+                .onChange(of: launch.value != nil, initial: true) {
+                    if let application = launch.value { launched(application) }
                 }
-                Button("Try Again") { launch.retry() }
-            }
-            .padding(24)
-            .onChange(of: launch.value != nil, initial: true) {
-                if let application = launch.value { launched(application) }
-            }
         }
     }
 

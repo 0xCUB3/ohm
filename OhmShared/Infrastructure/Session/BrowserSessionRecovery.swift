@@ -2,7 +2,17 @@ import Foundation
 
 /// A launch that could not open the core's session file, and what the recovery
 /// screen may offer for it.
-struct BrowserSessionStartupFailure: Error {
+struct BrowserSessionStartupFailure: LocalizedError {
+    // MARK: - Variables
+
+    var errorDescription: String? {
+        if requiresNewerApp {
+            return String(localized: "A newer version of Ohm saved this session. Update Ohm to open it.")
+        }
+        return String(
+            localized: "Ohm couldn’t read your saved session. Check that your storage is available and try again.")
+    }
+
     /// The directory the core keeps its session in, when the launch got as far
     /// as naming one.
     let storageDirectory: URL?

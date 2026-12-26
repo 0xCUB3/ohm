@@ -21,8 +21,16 @@ struct OrbitGeneralSettingsPane: View {
         @AppStorage(BrowserTabLayout.storageKey) private var tabLayout = BrowserTabLayout.standard
         @State private var isDefaultBrowser = Self.checkMobileDefaultBrowser()
     #endif
+    @Bindable private var zoom = BrowserDefaultPageZoomStore.shared
     @State private var preferences = BrowserAppPreferenceStore.shared
     @State private var appearance = BrowserDeviceAppearanceStore.shared
+    private var zoomOptions: some View {
+        let levels = Set(DescribePageZoomStep.levels + [Double(zoom.defaultZoom)])
+        return ForEach(levels.sorted(), id: \.self) { level in
+            Text(level, format: .percent).tag(CGFloat(level))
+        }
+    }
+
     private var aiFeatures: OhmAIFeatures { OhmAIFeatures.shared }
     private var aiFeaturesBinding: Binding<Bool> {
         Binding(get: { aiFeatures.isEnabled }, set: { aiFeatures.setEnabled($0) })
@@ -39,6 +47,8 @@ struct OrbitGeneralSettingsPane: View {
                         ForEach([StartupBehavior.lastActiveTab, .showStartPage], id: \.self) { Text($0.title).tag($0) }
                     }
                     Toggle(isOn: $preferences.confirmsQuit) { Text(SettingsItem.confirmsQuit.title) }
+                    OrbitSettingsPopUp("Default Page Zoom", selection: $zoom.defaultZoom) { zoomOptions }
+                        .orbitSettingsGroup()
                     OrbitSettingsPictures(
                         title: "Appearance", choices: BrowserAppearanceMode.all, selection: $appearance.mode
                     ) {
@@ -89,6 +99,7 @@ struct OrbitGeneralSettingsPane: View {
                         ForEach(BrowserAppearanceMode.all, id: \.self) { Text($0.title).tag($0) }
                     }
                     .pickerStyle(.segmented)
+                    Picker("Default Page Zoom", selection: $zoom.defaultZoom) { zoomOptions }
                 }
                 Section {
                     OhmIconPicker(selection: $appearance.iconBackground)

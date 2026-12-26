@@ -20,18 +20,7 @@ struct OhmMobileApp: App {
                 if let application = launch.value, application.presentsInstalledApplicationUI {
                     application.windowContent(id: request.id)
                 } else if launch.failure != nil {
-                    VStack(spacing: 12) {
-                        Text("Ohm couldn’t open your session.")
-                            .font(.headline)
-                        if let message = launch.failure?.localizedDescription {
-                            Text(message)
-                                .font(.caption)
-                                .foregroundStyle(.secondary)
-                                .multilineTextAlignment(.center)
-                        }
-                        Button("Try Again") { launch.retry() }
-                    }
-                    .padding()
+                    BrowserLaunchRecoveryView(launch: launch)
                 } else {
                     EmptyView()
                 }

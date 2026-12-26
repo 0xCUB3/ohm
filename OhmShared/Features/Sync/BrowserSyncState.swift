@@ -107,7 +107,12 @@ enum BrowserSyncState: Hashable, Sendable {
         case .needsYou(.unsavedChanges(let reason)): reason
         case .needsYou(.updateApp): String(localized: "Update Ohm to sync newer changes from your other devices.")
         case .needsYou(.iCloudErased): String(localized: "Ohm’s iCloud data was removed from another device.")
-        case .needsYou(.signInToICloud): String(localized: "Sign in to iCloud in System Settings, or connect to a Mac.")
+        case .needsYou(.signInToICloud):
+            #if os(iOS)
+                String(localized: "Sign in to iCloud in Settings, or connect to a Mac.")
+            #else
+                String(localized: "Sign in to iCloud in System Settings, or connect to a Mac.")
+            #endif
         case .needsYou(.iCloudNotAllowed):
             String(localized: "This device doesn’t allow iCloud. Connect to a Mac to sync.")
         case .needsYou(.linkDevice): String(localized: "Connect to a Mac to sync.")

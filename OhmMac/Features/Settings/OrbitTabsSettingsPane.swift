@@ -29,6 +29,23 @@ struct OrbitTabsSettingsPane: View {
             }
             .orbitSettingsGroup()
 
+            OrbitSettingsRow("Picture in Picture") {
+                VStack(alignment: .leading, spacing: 6) {
+                    Toggle(isOn: $preferences.automaticallyEntersPictureInPicture) {
+                        Text(SettingsItem.automaticallyEntersPictureInPicture.title)
+                    }
+                    Toggle(isOn: $preferences.floatsVideoOnAppSwitch) {
+                        Text(SettingsItem.floatsVideoOnAppSwitch.title)
+                    }
+                    Toggle(isOn: $preferences.floatsVideoOnDesktopSwitch) {
+                        Text(SettingsItem.floatsVideoOnDesktopSwitch.title)
+                    }
+                    Toggle(isOn: $preferences.floatsMutedVideo) { Text(SettingsItem.floatsMutedVideo.title) }
+                    Toggle(isOn: $preferences.redocksVideoOnFocus) { Text(SettingsItem.redocksVideoOnFocus.title) }
+                }
+            }
+            .orbitSettingsGroup()
+
             OrbitSettingsRow("Ask") {
                 Toggle("Group background chats in Working", isOn: $workingShelfEnabled)
             }
