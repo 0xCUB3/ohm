@@ -442,6 +442,49 @@
       "platforms": [
         "mac"
       ]
+    },
+    {
+      "id": "edge-hover-sidebar-and-translucent-start-page",
+      "category": "new",
+      "message": "Hover over the left or right edge of the window to peek at a hidden sidebar or Agents panel without shifting the page, with a softly translucent Start Page.",
+      "platforms": [
+        "mac"
+      ]
+    },
+    {
+      "id": "vertical-sidebar-quickswitch-and-settings-polish",
+      "category": "improved",
+      "message": "Updated the Mac vertical sidebar with adaptive Back and Forward controls, a capsule address pill, a Liquid Glass Space switcher, updated QuickSwitch cards, slim Peek headers, and refreshed Settings layout and shortcut controls.",
+      "platforms": [
+        "mac"
+      ]
+    },
+    {
+      "id": "agents-rename-whats-new-deck-and-ios-accent-color",
+      "category": "new",
+      "message": "Renamed Ask to Agents (keeping Ask for actions), added a stacked What's New deck and live update status in Settings, and added an Accent Color picker on iPhone and iPad.",
+      "platforms": [
+        "mac",
+        "ios"
+      ]
+    },
+    {
+      "id": "unified-waiting-bar-folded-steps-and-remote-simulators",
+      "category": "improved",
+      "message": "Agents now group subagents, watched commands, PR checks, and scheduled tasks into one compact waiting bar with remote Stop, fold finished steps while working, and show linked Mac iOS simulators and Android emulators in the right rail.",
+      "platforms": [
+        "mac",
+        "ios"
+      ]
+    },
+    {
+      "id": "memory-capture-claude-sync-and-html-download-fixes",
+      "category": "fixed",
+      "message": "Fixed Memory saving, recall, and added folders, fixed Claude chats getting out of sync after background notices, hardened Device Link streaming reconnects, and stopped web pages from downloading as HTML files.",
+      "platforms": [
+        "mac",
+        "ios"
+      ]
     }
   ]
 }
