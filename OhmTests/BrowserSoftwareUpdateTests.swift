@@ -76,4 +76,25 @@ final class BrowserSoftwareUpdateTests: XCTestCase {
         XCTAssertFalse(replacement.offeredChannels.contains(.experimental))
     }
 
+    func testOnlyANewerReleaseReplacesTheRunningOne() {
+        typealias Release = BrowserSoftwareUpdateService.Release
+        let running = Release(version: "0.11.165", build: "167")
+        let offers: [(version: String, build: String, isNewer: Bool)] = [
+            ("0.11.165", "168", true),
+            ("0.11.166", "168", true),
+            ("0.11.165", "167", false),
+            ("0.11.165", "166", false),
+            ("0.11.164", "168", false),
+            ("0.11.166", "166", false),
+            // A build that is no number leaves the version to decide.
+            ("0.11.166", "beta", true),
+            ("0.11.165", "beta", false),
+            ("0.11.164", "beta", false),
+        ]
+        for offer in offers {
+            XCTAssertEqual(
+                Release(version: offer.version, build: offer.build).isNewer(than: running), offer.isNewer,
+                "\(offer.version) (\(offer.build))")
+        }
+    }
 }

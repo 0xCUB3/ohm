@@ -16,7 +16,9 @@ struct OrbitGeneralSettingsPane: View {
     // MARK: - Variables
 
     let searchCatalog: BrowserSearchCatalog
-    #if os(iOS)
+    #if os(macOS)
+        @Environment(BrowserSoftwareUpdateService.self) private var softwareUpdates: BrowserSoftwareUpdateService?
+    #else
         let core: OhmKernel
         @AppStorage(BrowserTabLayout.storageKey) private var tabLayout = BrowserTabLayout.standard
         @State private var isDefaultBrowser = Self.checkMobileDefaultBrowser()
@@ -81,6 +83,7 @@ struct OrbitGeneralSettingsPane: View {
                         OrbitSettingsCaption(Text("Ask, agents, and memory"), underCheckbox: true)
                     }
                     .orbitSettingsGroup()
+                    if let softwareUpdates { OrbitSoftwareUpdateRows(updates: softwareUpdates) }
                 }
             }
         #else
@@ -240,6 +243,86 @@ struct OrbitGeneralSettingsPane: View {
         }
     #endif
 }
+
+// MARK: - Software Updates
+
+#if os(macOS)
+    /// Which Ohm runs, where its next update stands, and how it looks for one.
+    private struct OrbitSoftwareUpdateRows: View {
+        // MARK: - Variables
+
+        @Bindable var updates: BrowserSoftwareUpdateService
+        private let about = BrowserAboutBuildInformation.current
+
+        // MARK: - Body
+
+        var body: some View {
+            OrbitSettingsRow("Software Update") {
+                VStack(alignment: .leading, spacing: 8) {
+                    HStack(alignment: .firstTextBaseline, spacing: 6) {
+                        Text("Version \(about.version) (\(about.build))")
+                        if let commit = about.commit {
+                            Text(verbatim: String(commit.prefix(7))).monospaced().foregroundStyle(.secondary)
+                        }
+                    }
+                    .textSelection(.enabled)
+                    if updates.isEnabled {
+                        status
+                    } else {
+                        OrbitSettingsCaption(failure: updates.startErrorDescription)
+                            ?? OrbitSettingsCaption(Text("This copy of Ohm doesn’t update itself."))
+                    }
+                }
+                .frame(width: OrbitSettingsMetrics.captionWidth, alignment: .leading)
+            }
+            .orbitSettingsGroup()
+            if updates.isEnabled {
+                if updates.offeredChannels.count > 1 {
+                    OrbitSettingsPopUp("Update channel", selection: $updates.channel) {
+                        ForEach(updates.offeredChannels) { Text($0.title).tag($0) }
+                    }
+                    OrbitSettingsCaption(Text(updates.channel.guidance))
+                }
+                Toggle("Check for updates automatically", isOn: $updates.automaticallyChecksForUpdates)
+                Toggle("Download updates automatically", isOn: $updates.automaticallyDownloadsUpdates)
+                    .disabled(!updates.automaticallyChecksForUpdates)
+            }
+        }
+
+        @ViewBuilder
+        private var status: some View {
+            switch updates.status {
+            case .idle:
+                Button("Check for Updates…", action: updates.checkForUpdates)
+            case .checking:
+                HStack(spacing: 6) {
+                    ProgressView().controlSize(.small)
+                    Text("Checking for Updates").foregroundStyle(.secondary)
+                }
+            case .upToDate(let checkedAt):
+                OrbitSettingsCaption(
+                    Text("Up to date. Last checked \(checkedAt.formatted(date: .abbreviated, time: .shortened))."))
+                Button("Check for Updates…", action: updates.checkForUpdates)
+            case .available(let version, _, let notes):
+                VStack(alignment: .leading, spacing: 2) {
+                    Text("Update Available")
+                    OrbitSettingsCaption(Text("Version \(version)"))
+                    if let notes { OrbitSettingsCaption(Text(verbatim: notes)).lineLimit(3) }
+                }
+                Button("Install Update", action: updates.installAvailableUpdate).buttonStyle(.borderedProminent)
+            case .downloading(let version, let fraction):
+                ProgressView(value: fraction) { Text("Downloading Ohm \(version)") }
+                    .progressViewStyle(.linear)
+            case .readyToInstall(let version):
+                Text("Ohm \(version) is ready to install.")
+                Button("Restart to Update", action: updates.restartToInstall).buttonStyle(.borderedProminent)
+            case .failed(let message):
+                OrbitSettingsCaption(failure: message)
+                Button("Try Again", action: updates.checkForUpdates)
+            }
+        }
+    }
+#endif
 
 // MARK: - Spaces
 
