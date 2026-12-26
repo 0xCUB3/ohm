@@ -1,4 +1,6 @@
 import Foundation
+import LocalAuthentication
+import OhmCore
 
 /// The device owner's one approval for Ask to sign in by itself in Full Access. They prove who they are
 /// once, with Touch ID or a password, when Full Access first needs it on this device; leaving Full Access
@@ -104,12 +106,34 @@ final class VaultFullAccess {
     private func answer(to question: UUID) async -> Standing {
         let reason = String(
             localized: "let Ask sign in for you with your saved passwords and passkeys, without asking each time")
-        guard (try? await authenticator.authenticate(reason: reason)) == true else { return .declined }
+        do {
+            guard try await authenticator.authenticate(reason: reason) else { return .declined }
+        } catch {
+            return Self.isExplicitDecline(error) ? .declined : .unasked
+        }
         guard isAsking(question), isOn() else { return .unasked }
         let approval = UUID().uuidString
         let item = CredentialKeychainItem(
             account: Self.account, metadata: Data(), secret: Data(approval.utf8), isSynchronizable: false)
         return (try? await store.upsert(item, in: service)) == nil ? .unasked : .confirmed(approval)
+    }
+
+    /// Distinguishes an explicit no from transient or system authentication failures so they can be retried.
+    private static func isExplicitDecline(_ error: any Error) -> Bool {
+        if case OhmVaultError.userDeclined = error { return true }
+        let nsError = error as NSError
+        guard nsError.domain == LAErrorDomain, let code = LAError.Code(rawValue: nsError.code) else {
+            return false
+        }
+        switch code {
+        case .userCancel:
+            return true
+        case .appCancel, .systemCancel, .biometryLockout, .passcodeNotSet, .biometryNotAvailable, .biometryNotEnrolled,
+            .notInteractive, .authenticationFailed:
+            return false
+        default:
+            return false
+        }
     }
 
     private func isAsking(_ question: UUID) -> Bool {

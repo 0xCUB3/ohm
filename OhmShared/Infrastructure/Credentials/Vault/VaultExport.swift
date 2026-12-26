@@ -2,6 +2,7 @@ import Foundation
 import LocalAuthentication
 import Observation
 import OhmCore
+import Security
 
 #if canImport(AuthenticationServices)
     import AuthenticationServices
@@ -146,8 +147,55 @@ final class VaultExport {
         case CocoaError.xpcConnectionInvalid:
             // How the system turns away an app without the AutoFill Credential Provider entitlement.
             String(localized: "The system doesn’t let this copy of Ohm export passwords.")
+        case SecurityCredentialKeychainError.status(let status):
+            keychainMessage(for: status)
+        case let error as NSError where error.domain == LAErrorDomain:
+            authenticationMessage(for: LAError.Code(rawValue: error.code), fallback: error.localizedDescription)
         default:
             error.localizedDescription
+        }
+    }
+
+    private static func keychainMessage(for status: OSStatus) -> String {
+        switch status {
+        case errSecInteractionNotAllowed:
+            #if os(macOS)
+                String(localized: "The Keychain is locked. Unlock this Mac, then try again.")
+            #else
+                String(localized: "The Keychain is locked. Unlock this device, then try again.")
+            #endif
+        case errSecAuthFailed:
+            String(localized: "The Keychain rejected authorization. Try again.")
+        case errSecMissingEntitlement:
+            String(localized: "This copy of Ohm doesn’t have Keychain permission.")
+        default:
+            String(localized: "Ohm couldn’t read the Keychain. Nothing was exported.")
+        }
+    }
+
+    private static func authenticationMessage(for code: LAError.Code?, fallback: String) -> String {
+        switch code {
+        case .passcodeNotSet:
+            #if os(macOS)
+                String(
+                    localized: "Set a login password in System Settings > Touch ID & Password to export passwords."
+                )
+            #else
+                String(localized: "Set a passcode in Settings > Face ID & Passcode to export passwords.")
+            #endif
+        case .biometryLockout:
+            #if os(macOS)
+                String(
+                    localized:
+                        "Touch ID is locked after too many failed attempts. Unlock with your password, then try again.")
+            #else
+                String(
+                    localized:
+                        "Biometrics are locked after too many failed attempts. Unlock with your passcode, then try again."
+                )
+            #endif
+        default:
+            fallback
         }
     }
 }

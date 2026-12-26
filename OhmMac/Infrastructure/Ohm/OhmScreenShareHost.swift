@@ -207,10 +207,27 @@ final class OhmScreenShareHost: NSObject, ScreenShareHosting {
         }
         let alert = NSAlert()
         alert.messageText = String(localized: "Share your screen with \(peer.peerName)?")
-        alert.informativeText = String(
-            localized:
-                "This device can choose a display, window or browser tab. Full Desktop shows visible screen content. Control also lets this device use your mouse and keyboard."
-        )
+        var info = [
+            String(
+                localized:
+                    "This device can choose a display, window or browser tab. Full Desktop shows visible screen content. Control also lets this device use your mouse and keyboard."
+            )
+        ]
+        if !CGPreflightScreenCaptureAccess() {
+            info.append(
+                String(
+                    localized:
+                        "Sharing a display or window requires permission in System Settings > Privacy & Security > Screen & System Audio Recording."
+                ))
+        }
+        if request.mode == .control && !AXIsProcessTrusted() {
+            info.append(
+                String(
+                    localized:
+                        "Control requires permission in System Settings > Privacy & Security > Accessibility."
+                ))
+        }
+        alert.informativeText = info.joined(separator: "\n\n")
         alert.addButton(withTitle: String(localized: "Decline")).keyEquivalent = "\r"
         alert.addButton(withTitle: String(localized: "Allow Viewing"))
         if request.mode == .control { alert.addButton(withTitle: String(localized: "Allow Control")) }
@@ -223,7 +240,10 @@ final class OhmScreenShareHost: NSObject, ScreenShareHosting {
         if response == .alertSecondButtonReturn {
             mode = .view
         } else if response == .alertThirdButtonReturn && request.mode == .control {
-            guard AXIsProcessTrusted() else { return reject(.accessibilityRequired) }
+            guard AXIsProcessTrusted() else {
+                BrowserPermissionGuide.shared.show(.accessibility)
+                return reject(.accessibilityRequired)
+            }
             guard
                 (try? await SystemBrowserDeviceAuthenticator().authenticate(
                     reason: String(localized: "Allow \(peer.peerName) to control this Mac."))) == true

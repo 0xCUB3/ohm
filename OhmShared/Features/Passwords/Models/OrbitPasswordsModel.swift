@@ -2,6 +2,7 @@ import Foundation
 import LocalAuthentication
 import Observation
 import OhmCore
+import Security
 
 /// A login being added or changed.
 struct OrbitPasswordDraft: Identifiable {
@@ -308,7 +309,10 @@ final class OrbitPasswordsModel {
     static func message(for error: any Error) -> String? {
         switch error {
         case is CancellationError, OhmVaultError.userDeclined: nil
-        case let error as NSError where error.domain == LAErrorDomain: nil
+        case let error as NSError where error.domain == LAErrorDomain:
+            authenticationMessage(for: LAError.Code(rawValue: error.code))
+        case SecurityCredentialKeychainError.status(let status):
+            keychainMessage(for: status)
         case let error as VaultSecrets.Failure: error.errorDescription
         case CredentialVaultError.missingCredential:
             String(localized: "This password is no longer saved.")
@@ -317,6 +321,56 @@ final class OrbitPasswordsModel {
         case CredentialVaultError.credentialManagerDisabled:
             String(localized: "Passwords are turned off in this Space.")
         default: String(localized: "Ohm couldn’t reach the Keychain. Nothing was changed.")
+        }
+    }
+
+    private static func authenticationMessage(for code: LAError.Code?) -> String? {
+        switch code {
+        case .userCancel, .appCancel, .systemCancel:
+            nil
+        case .passcodeNotSet:
+            #if os(macOS)
+                String(
+                    localized:
+                        "Set a login password in System Settings > Touch ID & Password to unlock saved passwords.")
+            #else
+                String(localized: "Set a passcode in Settings > Face ID & Passcode to unlock saved passwords.")
+            #endif
+        case .biometryLockout:
+            #if os(macOS)
+                String(localized: "Touch ID is locked after too many failed attempts. Unlock with your password.")
+            #else
+                String(localized: "Biometrics are locked after too many failed attempts. Unlock with your passcode.")
+            #endif
+        case .authenticationFailed:
+            String(localized: "Verification didn’t match. Try again.")
+        case .notInteractive:
+            #if os(macOS)
+                String(localized: "Ohm couldn’t ask for verification right now. Unlock this Mac and try again.")
+            #else
+                String(localized: "Ohm couldn’t ask for verification right now. Unlock this device and try again.")
+            #endif
+        default:
+            String(localized: "Ohm couldn’t verify your identity. Try again.")
+        }
+    }
+
+    private static func keychainMessage(for status: OSStatus) -> String? {
+        switch status {
+        case errSecUserCanceled:
+            nil
+        case errSecInteractionNotAllowed:
+            #if os(macOS)
+                String(localized: "The Keychain is locked. Unlock this Mac and try again.")
+            #else
+                String(localized: "The Keychain is locked. Unlock this device and try again.")
+            #endif
+        case errSecAuthFailed:
+            String(localized: "The Keychain rejected authorization. Try again.")
+        case errSecMissingEntitlement:
+            String(localized: "This copy of Ohm doesn’t have Keychain permission.")
+        default:
+            String(localized: "Ohm couldn’t reach the Keychain. Nothing was changed.")
         }
     }
 }

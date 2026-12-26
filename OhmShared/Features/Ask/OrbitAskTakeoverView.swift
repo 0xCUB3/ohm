@@ -171,6 +171,50 @@ struct OrbitAskTakeoverView: View {
         let stays: Bool
     }
 
+    private enum PermissionIssue {
+        case screenRecording
+        case accessibility
+        case screenSharingDisabled
+
+        func detail(for mac: String) -> String {
+            switch self {
+            case .screenRecording:
+                String(
+                    localized:
+                        "On \(mac), open System Settings > Privacy & Security > Screen & System Audio Recording and allow Ohm."
+                )
+            case .accessibility:
+                String(
+                    localized:
+                        "On \(mac), open System Settings > Privacy & Security > Accessibility and allow Ohm.")
+            case .screenSharingDisabled:
+                String(
+                    localized:
+                        "On \(mac), open Ohm Settings > Devices and turn on Allow Screen Sharing for this device.")
+            }
+        }
+
+        #if os(macOS)
+            var actionTitle: LocalizedStringKey {
+                switch self {
+                case .screenRecording, .accessibility: "Open System Settings"
+                case .screenSharingDisabled: "Open Devices Settings"
+                }
+            }
+
+            var systemSettingsURL: URL? {
+                switch self {
+                case .screenRecording:
+                    URL(string: "x-apple.systempreferences:com.apple.preference.security?Privacy_ScreenCapture")
+                case .accessibility:
+                    URL(string: "x-apple.systempreferences:com.apple.preference.security?Privacy_Accessibility")
+                case .screenSharingDisabled:
+                    nil
+                }
+            }
+        #endif
+    }
+
     // MARK: - Static Variables
 
     #if os(macOS)
@@ -191,6 +235,9 @@ struct OrbitAskTakeoverView: View {
     let onDismiss: () -> Void
 
     @Environment(OhmAgentVaultController.self) private var vault: OhmAgentVaultController?
+    #if os(macOS)
+        @Environment(\.browserMacWindows) private var windows
+    #endif
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @Environment(\.accessibilityVoiceOverEnabled) private var voiceOver
     @Environment(\.horizontalSizeClass) private var horizontalSizeClass
@@ -517,13 +564,19 @@ struct OrbitAskTakeoverView: View {
     @ViewBuilder private var status: some View {
         switch controller.phase {
         case .stopped(let problem):
+            let issue = permissionIssue(for: problem)
             ContentUnavailableView {
                 Label(problem.title, systemImage: problem.symbol).foregroundStyle(.primary)
             } description: {
-                if let detail = problem.detail { Text(verbatim: detail) }
+                if let detail = issue?.detail(for: mac) ?? problem.detail { Text(verbatim: detail) }
             } actions: {
                 HStack {
                     Button("Close", action: close)
+                    #if os(macOS)
+                        if let issue {
+                            Button(issue.actionTitle) { openSettings(for: issue) }
+                        }
+                    #endif
                     if offersResume {
                         Button("Resume", action: resume)
                     } else {
@@ -557,6 +610,32 @@ struct OrbitAskTakeoverView: View {
     }
 
     // MARK: - Actions
+
+    private func permissionIssue(for problem: AskLiveProblem) -> PermissionIssue? {
+        guard !session.isHandoff else { return nil }
+        switch problem.symbol {
+        case "record.circle":
+            return .screenRecording
+        case "accessibility":
+            return .accessibility
+        default:
+            if problem.title == String(localized: "Screen Sharing is off on \(mac)") {
+                return .screenSharingDisabled
+            }
+            return nil
+        }
+    }
+
+    #if os(macOS)
+        private func openSettings(for issue: PermissionIssue) {
+            if let url = issue.systemSettingsURL {
+                OrbitSettingsPlatform.openURL(url)
+                return
+            }
+            guard let space = browser.shownSpace ?? browser.spaceModels.first else { return }
+            windows?.openSettings(.devices, for: BrowserSpaceRuntimeAssignment(space: space), in: browser.windowID)
+        }
+    #endif
 
     private func wake() {
         isPillShown = true
