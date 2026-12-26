@@ -61,9 +61,10 @@ struct OrbitAskComposerView: View {
 
         private func layout(subviews: Subviews, width: CGFloat, origin: CGPoint?) -> CGSize {
             var (place, rowHeight, maxX, maxY) = (CGPoint.zero, CGFloat.zero, CGFloat.zero, CGFloat.zero)
-            let proposed = ProposedViewSize(width: width.isFinite ? width : nil, height: nil)
+            let bounded = ProposedViewSize(width: width.isFinite ? width : nil, height: nil)
             for subview in subviews {
-                let size = subview.sizeThatFits(proposed)
+                let ideal = subview.sizeThatFits(.unspecified)
+                let size = width.isFinite && ideal.width > width ? subview.sizeThatFits(bounded) : ideal
                 let clampedWidth = width.isFinite ? min(size.width, width) : size.width
                 if place.x > 0, place.x + clampedWidth > width + 0.5 {
                     (place, rowHeight) = (CGPoint(x: 0, y: place.y + rowHeight + lineSpacing), 0)
