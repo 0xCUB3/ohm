@@ -66,7 +66,7 @@ extension AskSessionStore {
         var waitingSince: Date? = nil
         var isWaitingForBackground: Bool { waitingSince != nil }
         /// Whether the panel below the last turn has something its timeline doesn't already show.
-        var showsPanel: Bool { isWaitingForBackground || hasChildPendingApproval }
+        var showsPanel: Bool { isWaitingForBackground || hasChildPendingApproval || backgroundTaskCount > 0 }
     }
 
     struct PendingWake: Sendable {

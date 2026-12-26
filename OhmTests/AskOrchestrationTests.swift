@@ -1038,6 +1038,19 @@ final class AskOrchestrationTests: XCTestCase {
         XCTAssertEqual(store.awaitedBackgroundTasks(for: parent.id).map(\.id), ["sched-1", "custom-2"])
         XCTAssertEqual(store.effectiveLifecycleState(of: try XCTUnwrap(store.thread(parent.id))), .waiting)
 
+        // A turn that runs meanwhile keeps the jobs in sight, and the chat waits again once it ends.
+        let firstTurnID = backend.lastRequest(for: parent.id)?.turnID
+        store.send("How is it going?", in: parent.id)
+        while backend.lastRequest(for: parent.id)?.turnID == firstTurnID { await Task.yield() }
+        XCTAssertEqual(store.effectiveLifecycleState(of: try XCTUnwrap(store.thread(parent.id))), .working)
+        XCTAssertFalse(store.isWaitingForBackgroundWork(for: parent.id))
+        XCTAssertTrue(store.subagentSummary(for: parent.id).showsPanel)
+        XCTAssertEqual(store.awaitedBackgroundTasks(for: parent.id).map(\.id), ["sched-1", "custom-2"])
+        backend.emit(.completed("Still going."), threadID: parent.id)
+        backend.finish(threadID: parent.id)
+        while store.thread(parent.id)?.isRunning == true { await Task.yield() }
+        XCTAssertEqual(store.effectiveLifecycleState(of: try XCTUnwrap(store.thread(parent.id))), .waiting)
+
         store.cancelBackgroundTask(id: "sched-1", in: parent.id)
         XCTAssertEqual(store.awaitedBackgroundTasks(for: parent.id).map(\.id), ["custom-2"])
         XCTAssertTrue(store.isWaitingForBackgroundWork(for: parent.id))

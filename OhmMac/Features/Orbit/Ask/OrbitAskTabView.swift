@@ -788,7 +788,9 @@ private struct OrbitAskTabContent: View, Equatable {
             if !room.canToggleHistory {
                 historyButton
             } else if !room.inlineHistory {
-                Button("Show Chat List", systemImage: "bubble.left.and.bubble.right") { hidesHistory = false }
+                // The window's button for its own sidebar lies right before it there.
+                if clearsControls { Divider().frame(height: 16) }
+                Button("Show Chat List", systemImage: "sidebar.left") { hidesHistory = false }
                     .help("Show Chat List").accessibilityIdentifier("orbit-ask-toggle-history")
             }
             if let thread, !thread.turns.isEmpty {

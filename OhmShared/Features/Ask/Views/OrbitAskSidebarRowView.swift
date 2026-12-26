@@ -229,8 +229,12 @@ struct OrbitAskRowTime: View {
     var body: some View {
         Group {
             if let since = snapshot.busySince {
-                TimelineView(.periodic(from: .now, by: 15)) { context in
-                    Text(verbatim: BrowserAskThread.shortElapsed(since: since, relativeTo: context.date))
+                TimelineView(.periodic(from: .now, by: 1)) { context in
+                    // It counts its first minute, where "now" would read as a chat that just ended.
+                    Text(
+                        verbatim: context.date.timeIntervalSince(since) < 60
+                            ? AskSessionStore.elapsedClock(since: since, relativeTo: context.date)
+                            : BrowserAskThread.shortElapsed(since: since, relativeTo: context.date))
                 }
             } else {
                 Text(verbatim: snapshot.relativeTime)

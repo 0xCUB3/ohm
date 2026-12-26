@@ -156,13 +156,6 @@ struct OrbitAskThreadSidebar: View {
 
     private func header(folders: [AskFolderGroup]) -> some View {
         HStack(spacing: 2) {
-            if let onHide {
-                Button("Hide Chat List", systemImage: "bubble.left.and.bubble.right", action: onHide)
-                    .labelStyle(.iconOnly)
-                    .help("Hide Chat List")
-                    .accessibilityIdentifier("orbit-ask-toggle-history")
-                    .padding(.trailing, 4)
-            }
             // ⌘F finds in the chat.
             OrbitSettingsSearchField(
                 text: $searchText, accessibilityLabel: String(localized: "Search Chats"), takesFind: false,
@@ -180,6 +173,13 @@ struct OrbitAskThreadSidebar: View {
                         .help("New Chat")
                         .accessibilityIdentifier("orbit-ask-new-thread")
                 }
+            }
+            // At the list's own edge, away from the window's button for its sidebar.
+            if let onHide {
+                Button("Hide Chat List", systemImage: "sidebar.left", action: onHide)
+                    .labelStyle(.iconOnly)
+                    .help("Hide Chat List")
+                    .accessibilityIdentifier("orbit-ask-toggle-history")
             }
         }
         .buttonStyle(BrowserFieldButtonStyle(symbolSize: 14, size: CGSize(width: 28, height: 28)))

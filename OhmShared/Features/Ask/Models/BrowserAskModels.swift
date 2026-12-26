@@ -762,7 +762,7 @@ struct BrowserAskLifecycleState: Hashable, Sendable {
         id: "working", title: String(localized: "Working"), pluralSuffix: String(localized: "working"),
         tone: .working, shellRank: 1, settleBlocker: String(localized: "Stop it before settling"))
     static let waiting = Self(
-        id: "waiting", title: String(localized: "Waiting"), pluralSuffix: String(localized: "waiting"),
+        id: "waiting", title: String(localized: "Waiting…"), pluralSuffix: String(localized: "waiting"),
         tone: .working, shellRank: 1, settleBlocker: String(localized: "Stop it before settling"))
     static let unreachable = Self(
         id: "unreachable", title: String(localized: "Offline"), symbol: "wifi.slash",
