@@ -12,7 +12,39 @@ struct OrbitMobileAddressSuggestions {
         let title: String
         var subtitle: String? = nil
         var faviconData: Data? = nil
-        let action: @MainActor () -> Void
+        var canOpenInSplit = false
+        let action: @MainActor (PaletteOpening) -> Void
+
+        init(
+            id: String,
+            symbol: String,
+            title: String,
+            subtitle: String? = nil,
+            faviconData: Data? = nil,
+            canOpenInSplit: Bool = false,
+            action: @escaping @MainActor (PaletteOpening) -> Void
+        ) {
+            self.id = id
+            self.symbol = symbol
+            self.title = title
+            self.subtitle = subtitle
+            self.faviconData = faviconData
+            self.canOpenInSplit = canOpenInSplit
+            self.action = action
+        }
+
+        init(
+            id: String,
+            symbol: String,
+            title: String,
+            subtitle: String? = nil,
+            faviconData: Data? = nil,
+            action: @escaping @MainActor () -> Void
+        ) {
+            self.init(
+                id: id, symbol: symbol, title: title, subtitle: subtitle, faviconData: faviconData,
+                canOpenInSplit: false, action: { _ in action() })
+        }
     }
 
     struct Section: Identifiable {
@@ -95,15 +127,29 @@ struct OrbitMobileAddressSuggestions {
             }
         }
         let isAddress = Self.looksLikeAddress(raw)
+        let typedAction = OrbitPaletteNavigationAction.openAddress(raw)
         var suggestions = [
-            Row(id: "typed", symbol: isAddress ? "globe" : "magnifyingglass", title: raw) { model.send(.submit) }
+            Row(
+                id: "typed", symbol: isAddress ? "globe" : "magnifyingglass", title: raw,
+                canOpenInSplit: canOpenInSplit(typedAction)
+            ) { opening in
+                if opening == .here {
+                    model.send(.submit)
+                } else {
+                    perform(typedAction, opening: opening)
+                }
+            }
         ]
         if let completion {
             let address = completion.typed + completion.suffix
             let known = library.first { $0.subtitle.map { address.hasPrefix($0) } == true }
+            let completionAction = OrbitPaletteNavigationAction.openAddress(completion.accepted)
             suggestions.insert(
-                Row(id: "completion", symbol: "globe", title: address, faviconData: known?.faviconData) {
-                    perform(.openAddress(completion.accepted))
+                Row(
+                    id: "completion", symbol: "globe", title: address, faviconData: known?.faviconData,
+                    canOpenInSplit: canOpenInSplit(completionAction)
+                ) { opening in
+                    perform(completionAction, opening: opening)
                 }, at: 0)
         }
         suggestions += guesses.prefix(Self.sectionLimit - 1).map(row(from:))
@@ -178,8 +224,37 @@ struct OrbitMobileAddressSuggestions {
     // MARK: - Actions - Rows
 
     private func row(from item: OrbitPaletteNavigationItem) -> Row {
-        Row(id: item.id, symbol: item.symbol, title: item.title, subtitle: item.subtitle, faviconData: item.faviconData)
-        { perform(item.action) }
+        Row(
+            id: item.id, symbol: item.symbol, title: item.title, subtitle: item.subtitle,
+            faviconData: item.faviconData, canOpenInSplit: canOpenInSplit(item.action)
+        ) { opening in
+            perform(item.action, opening: opening)
+        }
+    }
+
+    func openTyped(opening: PaletteOpening) {
+        let raw = trimmedText
+        guard !raw.isEmpty else { return }
+        if opening == .here {
+            model.send(.submit)
+        } else {
+            perform(.openAddress(raw), opening: opening)
+        }
+    }
+
+    private func canOpenInSplit(_ action: OrbitPaletteNavigationAction) -> Bool {
+        guard supportsSplit, let space = browser.shownSpace, !model.spaceAccess.isLocked(space),
+            let shown = browser.shownTab, !shown.isStartPage
+        else { return false }
+        let assignment = BrowserSpaceRuntimeAssignment(space: space)
+        switch action {
+        case .switchToTab(let tabID):
+            return browser.canSplitTabWithSelectedTab(tabID, matching: assignment)
+        case .commitPick, .openAddress:
+            return browser.canOpenLinkInSplit(joining: shown.id, matching: assignment)
+        case .copyText, .switchToSpace, .commitDirect:
+            return false
+        }
     }
 
     private func findRow(_ query: String) -> [Row] {
@@ -267,37 +342,95 @@ struct OrbitMobileAddressSuggestions {
 
     // MARK: - Actions - Choosing
 
-    private func perform(_ action: OrbitPaletteNavigationAction) {
+    private func perform(_ action: OrbitPaletteNavigationAction, opening requested: PaletteOpening = .here) {
+        let opening = requested == .splitView && !canOpenInSplit(action) ? .newTab : requested
         switch action {
         case .copyText(let text):
             UIPasteboard.general.string = text
             UINotificationFeedbackGenerator().notificationOccurred(.success)
             pages.notices.show(.copied)
             model.send(.close)
-        case .switchToTab(let tabID): showTab(tabID)
-        case .switchToSpace(let spaceID, let commit): commitPick(commit, leavingFor: spaceID)
-        case .commitDirect(let commit): commitPick(commit)
-        case .commitPick(let commit, _):
-            commitPick(
-                CommitPalettePick(
-                    origin: commit.origin, text: commit.text, target: commit.target,
-                    opening: model.presentation.search?.opensNewTab == true ? .newTab : .here,
-                    remember: commit.remember))
+        case .switchToTab(let tabID):
+            if opening == .splitView {
+                splitWithTab(tabID)
+            } else {
+                showTab(tabID)
+            }
+        case .switchToSpace(let spaceID, let commit):
+            commitPick(commit, leavingFor: spaceID)
+        case .commitDirect(let commit):
+            commitPick(commit)
+        case .commitPick(let commit, let fallback):
+            let effective =
+                opening == .here
+                ? (model.presentation.search?.opensNewTab == true ? .newTab : .here)
+                : opening
+            let updated = CommitPalettePick(
+                origin: commit.origin, text: commit.text, target: commit.target,
+                opening: effective, remember: commit.remember)
+            commitPick(updated, fallback: fallback)
         case .openAddress(let input):
-            model.send(.typedSearch(input))
-            model.send(.submit)
+            if opening == .here {
+                model.send(.typedSearch(input))
+                model.send(.submit)
+            } else {
+                openAddress(input, opening: opening)
+            }
         }
     }
 
-    private func commitPick(_ commit: CommitPalettePick, leavingFor spaceID: UUID? = nil) {
+    private func openAddress(_ input: String, opening: PaletteOpening) {
+        let trimmed = input.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else { return model.send(.close) }
+        if opening == .splitView, let space = browser.shownSpace, !model.spaceAccess.isLocked(space),
+            let shown = browser.shownTab
+        {
+            let query = ResolveAddress(
+                workspaceID: browser.family.workspaceID, spaceID: space.id, input: trimmed)
+            if let url = (try? browser.core.query(query))?.url.flatMap(URL.init(string:)),
+                browser.openLinkInSplit(
+                    url: url, joining: shown.id, matching: BrowserSpaceRuntimeAssignment(space: space)) != nil
+            {
+                model.send(.opened)
+                model.prepareSplitCardPages()
+                return
+            }
+        }
+        if opening == .newTab {
+            model.send(.opened)
+            model.open(trimmed, inNewTab: true)
+            return
+        }
+        model.send(.typedSearch(trimmed))
+        model.send(.submit)
+    }
+
+    private func splitWithTab(_ tabID: UUID) {
+        model.send(.close)
+        guard let space = browser.shownSpace, !model.spaceAccess.isLocked(space),
+            browser.splitTabWithSelectedTab(tabID, matching: BrowserSpaceRuntimeAssignment(space: space))
+        else { return showTab(tabID) }
+        model.prepareSplitCardPages()
+    }
+
+    private func commitPick(
+        _ commit: CommitPalettePick, leavingFor spaceID: UUID? = nil, fallback: String? = nil
+    ) {
         guard !isLocked(commit.origin.spaceID), spaceID.map(isLocked) != true,
             commit.origin.spaceID == browser.selectedSpaceID,
             spaceID != nil || commit.origin.tabID == browser.shownTab?.id,
             commit.text == text || commit.text == autocompleteText
         else { return model.send(.close) }
+        guard (try? browser.core.send(commit)) != nil else {
+            if let fallback { openAddress(fallback, opening: commit.opening) }
+            return
+        }
         model.send(.opened)
-        guard (try? browser.core.send(commit)) != nil else { return }
-        pages.select()
+        if commit.opening == .splitView {
+            model.prepareSplitCardPages()
+        } else {
+            pages.select()
+        }
     }
 
     private func isLocked(_ spaceID: UUID) -> Bool {

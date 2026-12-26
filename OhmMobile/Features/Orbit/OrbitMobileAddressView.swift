@@ -1,3 +1,4 @@
+import GameController
 import SwiftUI
 
 /// The address field while presented and until back in its bar, mounted early so building it never stalls animation.
@@ -12,7 +13,11 @@ struct OrbitMobileAddressPresenter<Field: View>: View {
     var body: some View {
         ZStack {
             if isPresented || isOnScreen {
-                field(isOpen).allowsHitTesting(isPresented).transition(.identity).onAppear { follow(isPresented) }
+                field(isOpen)
+                    .allowsHitTesting(isPresented)
+                    .accessibilityHidden(!isPresented)
+                    .transition(.identity)
+                    .onAppear { follow(isPresented) }
             }
         }
         // Only this makes the field ride down with the keyboard as it leaves.
@@ -21,7 +26,10 @@ struct OrbitMobileAddressPresenter<Field: View>: View {
     }
 
     private func follow(_ isPresented: Bool) {
-        guard isPresented != isOpen else { return }
+        guard isPresented != isOpen else {
+            if !isPresented { isOnScreen = false }
+            return
+        }
         if isPresented { isOnScreen = true }
         withAnimation(motion) {
             isOpen = isPresented
@@ -74,8 +82,8 @@ struct OrbitMobileAddressView: View {
     @State private var isSearchingChats = false
     @State private var showsChatList = false
     @State private var width: CGFloat = 0
-    @State private var compactBarHeight = OrbitMobileTokens.iphoneCapsuleHeight + 16
     @State private var wasAsking = false
+    @State private var holdsSplitKeys = false
 
     private var presentation: BrowserPresentation { model.presentation }
     private var isAsking: Bool {
@@ -105,13 +113,25 @@ struct OrbitMobileAddressView: View {
     var body: some View {
         let offer = offer
         Group { if isCompact { compactBody(offer) } else { regularBody(offer) } }
-            .accessibilityElement(children: .contain).accessibilityAddTraits(.isModal)
+            .accessibilityElement(children: .contain)
+            .accessibilityAddTraits(isOpen ? .isModal : [])
+            .accessibilityHidden(!isOpen && !presentation.isComposing)
             .accessibilityAction(.escape) { model.send(.close) }
             .onKeyPress(.escape) {
                 model.send(.close)
                 return .handled
             }
+            .onKeyPress(.return, phases: .down) { press in
+                guard !isAsking, !isCompact, press.modifiers == .shift else { return .ignored }
+                submitSelection(.splitView)
+                return .handled
+            }
             .onKeyPress(.upArrow) { moveSelection(by: -1) }.onKeyPress(.downArrow) { moveSelection(by: 1) }
+            .background {
+                if !isCompact, presentation.isComposing, !isAsking {
+                    OrbitMobileSplitKeyObserver(isHeld: $holdsSplitKeys)
+                }
+            }
             .onChange(of: presentation.search?.text, initial: true) {
                 selectedIndex = nil
                 suggestions.refresh()
@@ -121,12 +141,18 @@ struct OrbitMobileAddressView: View {
                 if presentation.isComposing { wasAsking = isAsking }
             }
             .onChange(of: presentation.isComposing) { _, composing in
-                if !composing { showsChatList = false }
+                if !composing {
+                    showsChatList = false
+                    holdsSplitKeys = false
+                }
             }
             .onChange(of: model.openedChatID) { _, id in
                 if id != nil { showsChatList = false }
             }
-            .onDisappear { engine.cancel() }
+            .onDisappear {
+                holdsSplitKeys = false
+                engine.cancel()
+            }
             .sensoryFeedback(.selection, trigger: switchCount)
             .animation(OhmMotion.resolved(OrbitMobileTokens.contentMotion, reduceMotion: reduceMotion), value: isAsking)
     }
@@ -134,12 +160,17 @@ struct OrbitMobileAddressView: View {
     // MARK: - Actions - iPhone
 
     private func compactBody(_ offer: Offer) -> some View {
-        ZStack(alignment: .bottom) {
-            compactStack(offer)
-            if !isFindingChat {
-                compactBar(offer).onGeometryChange(for: CGFloat.self, of: \.size.height) { compactBarHeight = $0 }
+        compactStack(offer)
+            .safeAreaInset(edge: .bottom, spacing: 0) {
+                if !isFindingChat {
+                    compactBar(offer)
+                }
             }
-        }
+            .background {
+                Color(uiColor: isAsking || !offer.sections.isEmpty ? .systemBackground : .systemGroupedBackground)
+                    .opacity(isOpen ? 1 : 0)
+                    .ignoresSafeArea()
+            }
     }
 
     private func compactStack(_ offer: Offer) -> some View {
@@ -150,10 +181,6 @@ struct OrbitMobileAddressView: View {
                 if model.openedChatID == nil, !isSearchingChats, !showsChatList || !hasChats {
                     NavigationStack {
                         OrbitMobileAskConversation(model: model, chatID: model.shownChat?.id)
-                            .safeAreaInset(edge: .bottom, spacing: 0) {
-                                Color.clear.frame(height: isFindingChat ? 0 : compactBarHeight)
-                                    .allowsHitTesting(false)
-                            }
                             .containerBackground(Color(uiColor: .systemBackground), for: .navigation)
                             .navigationBarTitleDisplayMode(.inline)
                             .toolbar {
@@ -175,13 +202,12 @@ struct OrbitMobileAddressView: View {
                     }
                 } else {
                     OrbitMobileAskStack(
-                        model: model, isSearching: $isSearchingChats, bottomInset: isFindingChat ? 0 : compactBarHeight,
+                        model: model, isSearching: $isSearchingChats, bottomInset: 0,
                         expand: model.openAskTab)
                 }
             } else {
                 NavigationStack {
                     compactContent(offer)
-                        .safeAreaBar(edge: .bottom, spacing: 0) { Color.clear.frame(height: compactBarHeight) }
                         .toolbar(offer.showsLibrary ? .visible : .hidden, for: .navigationBar)
                         .containerBackground(
                             Color(uiColor: offer.sections.isEmpty ? .systemGroupedBackground : .systemBackground),
@@ -194,7 +220,8 @@ struct OrbitMobileAddressView: View {
         }
         // Take back the keyboard's room at once so contents do not shift while fading out.
         .transaction(value: presentation.isComposing) { $0.animation = nil }
-        .opacity(isOpen ? 1 : 0).ignoresSafeArea()
+        .opacity(isOpen ? 1 : 0)
+        .ignoresSafeArea(edges: .top)
     }
 
     @ViewBuilder private func compactContent(_ offer: Offer) -> some View {
@@ -264,8 +291,8 @@ struct OrbitMobileAddressView: View {
                         .buttonStyle(.plain).glassEffect(.regular.interactive(), in: .circle)
                         .scaleEffect(isExpanded ? 1 : OrbitMobileTokens.entranceScale)
                         .opacity(isOpen ? 1 : 0).frame(width: isExpanded ? height : 0)
-                        .allowsHitTesting(isExpanded)
-                        .accessibilityHidden(!isExpanded)
+                        .allowsHitTesting(isOpen)
+                        .accessibilityHidden(!isOpen)
                 }
             }
             .modifier(OrbitMobileFieldHandover(progress: isOpen ? 1 : 0, isArrival: true))
@@ -379,7 +406,9 @@ struct OrbitMobileAddressView: View {
             }
             .frame(height: minHeight).frame(width: frameWidth).clipShape(.rect(cornerRadius: minHeight / 2))
             .glassEffect(.regular.interactive(), in: .rect(cornerRadius: minHeight / 2))
+            .allowsHitTesting(isOpen)
             .accessibilityElement(children: .contain)
+            .accessibilityHidden(!isOpen)
     }
 
     private func field(_ offer: Offer) -> some View {
@@ -402,7 +431,10 @@ struct OrbitMobileAddressView: View {
             } else {
                 OrbitMobileSearchField(
                     model: model, completes: $completes,
-                    completion: selectedIndex ?? 0 == 0 ? offer.completion : nil, submit: submitSelection
+                    completion: selectedIndex ?? 0 == 0 ? offer.completion : nil,
+                    isCompact: isCompact,
+                    holdsSplitKeys: holdsSplitKeys,
+                    submit: submitSelection
                 )
                 .frame(height: fieldHeight)
                 if canSwitchMode {
@@ -446,7 +478,7 @@ struct OrbitMobileAddressView: View {
     }
 
     private func suggestionRow(_ row: OrbitMobileAddressSuggestions.Row, isSelected: Bool) -> some View {
-        Button(action: row.action) {
+        Button(action: { row.action(holdsSplitKeys ? .splitView : .here) }) {
             HStack(spacing: 12) {
                 suggestionIcon(row)
                 VStack(alignment: .leading, spacing: 2) {
@@ -456,6 +488,13 @@ struct OrbitMobileAddressView: View {
                     }
                 }
                 .lineLimit(1).frame(maxWidth: .infinity, alignment: .leading)
+                if isSelected, holdsSplitKeys, row.canOpenInSplit, let title = PaletteOpening.splitView.title {
+                    Text(title)
+                        .font(.caption.weight(.medium))
+                        .foregroundStyle(.secondary)
+                        .lineLimit(1)
+                        .fixedSize()
+                }
             }
             .padding(.horizontal, 16).padding(.vertical, 8).frame(minHeight: 52)
             .background {
@@ -497,8 +536,14 @@ struct OrbitMobileAddressView: View {
         return nil
     }
 
-    private func submitSelection() {
-        if let row = selectedRow(in: offer.sections) { row.action() } else { model.send(.submit) }
+    private func submitSelection(_ opening: PaletteOpening = .here) {
+        if let row = selectedRow(in: offer.sections) {
+            row.action(opening)
+        } else if opening == .splitView {
+            suggestions.openTyped(opening: .splitView)
+        } else {
+            model.send(.submit)
+        }
     }
 
     private func moveSelection(by step: Int) -> KeyPress.Result {
@@ -514,7 +559,9 @@ private struct OrbitMobileSearchField: View {
     let model: MobileBrowserRootModel
     @Binding var completes: Bool
     let completion: AddressCompletion?
-    let submit: () -> Void
+    let isCompact: Bool
+    let holdsSplitKeys: Bool
+    let submit: (PaletteOpening) -> Void
     @State private var selection: TextSelection?
     @State private var lastText = ""
     @FocusState private var isFocused: Bool
@@ -536,7 +583,12 @@ private struct OrbitMobileSearchField: View {
                 selection: $selection
             )
             .keyboardType(.webSearch).textInputAutocapitalization(.never).autocorrectionDisabled()
-            .submitLabel(.go).focused($isFocused).onSubmit(submit)
+            .submitLabel(.go).focused($isFocused).onSubmit { submit(holdsSplitKeys ? .splitView : .here) }
+            .onKeyPress(.return, phases: .down) { press in
+                guard !isCompact, press.modifiers == .shift else { return .ignored }
+                submit(.splitView)
+                return .handled
+            }
             .onKeyPress(.rightArrow) {
                 guard completion != nil else { return .ignored }
                 accept()
@@ -578,5 +630,99 @@ private struct OrbitMobileSearchField: View {
         let address = completion.typed + completion.suffix
         model.send(.typedSearch(address))
         selection = TextSelection(insertionPoint: address.endIndex)
+    }
+}
+
+/// Tracks whether only the Shift key is held on a hardware keyboard so iPad
+/// shows the Split View badge on the selected suggestion row, matching Mac.
+private struct OrbitMobileSplitKeyObserver: View {
+    @Binding var isHeld: Bool
+    @State private var monitor = Monitor()
+
+    var body: some View {
+        Color.clear
+            .frame(width: 0, height: 0)
+            .allowsHitTesting(false)
+            .accessibilityHidden(true)
+            .onAppear {
+                monitor.start { held in
+                    if isHeld != held { isHeld = held }
+                }
+            }
+            .onDisappear {
+                monitor.stop()
+                isHeld = false
+            }
+    }
+
+    @MainActor
+    private final class Monitor {
+        private var onChange: ((Bool) -> Void)?
+        private var observers: [NSObjectProtocol] = []
+        private weak var attachedInput: GCKeyboardInput?
+
+        func start(onChange: @escaping (Bool) -> Void) {
+            stop()
+            self.onChange = onChange
+            let center = NotificationCenter.default
+            observers = [
+                center.addObserver(forName: .GCKeyboardDidConnect, object: nil, queue: .main) { [weak self] _ in
+                    MainActor.assumeIsolated { self?.attach() }
+                },
+                center.addObserver(forName: .GCKeyboardDidDisconnect, object: nil, queue: .main) { [weak self] _ in
+                    MainActor.assumeIsolated {
+                        self?.detach()
+                        self?.onChange?(false)
+                    }
+                },
+                center.addObserver(forName: UIApplication.willResignActiveNotification, object: nil, queue: .main) {
+                    [weak self] _ in
+                    MainActor.assumeIsolated { self?.onChange?(false) }
+                },
+            ]
+            attach()
+        }
+
+        func stop() {
+            detach()
+            for observer in observers { NotificationCenter.default.removeObserver(observer) }
+            observers.removeAll()
+            onChange = nil
+        }
+
+        private func attach() {
+            detach()
+            guard let input = GCKeyboard.coalesced?.keyboardInput else {
+                onChange?(false)
+                return
+            }
+            attachedInput = input
+            input.keyChangedHandler = { [weak self] keyboard, _, _, _ in
+                let holdsOnlyShift = Self.holdsOnlyShift(keyboard)
+                Task { @MainActor [weak self] in
+                    self?.onChange?(holdsOnlyShift)
+                }
+            }
+            onChange?(Self.holdsOnlyShift(input))
+        }
+
+        private func detach() {
+            attachedInput?.keyChangedHandler = nil
+            attachedInput = nil
+        }
+
+        nonisolated private static func holdsOnlyShift(_ keyboard: GCKeyboardInput) -> Bool {
+            let holdsShift =
+                keyboard.button(forKeyCode: .leftShift)?.isPressed == true
+                || keyboard.button(forKeyCode: .rightShift)?.isPressed == true
+            let holdsOther =
+                keyboard.button(forKeyCode: .leftGUI)?.isPressed == true
+                || keyboard.button(forKeyCode: .rightGUI)?.isPressed == true
+                || keyboard.button(forKeyCode: .leftAlt)?.isPressed == true
+                || keyboard.button(forKeyCode: .rightAlt)?.isPressed == true
+                || keyboard.button(forKeyCode: .leftControl)?.isPressed == true
+                || keyboard.button(forKeyCode: .rightControl)?.isPressed == true
+            return holdsShift && !holdsOther
+        }
     }
 }

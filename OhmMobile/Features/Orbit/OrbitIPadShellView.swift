@@ -62,13 +62,13 @@ struct OrbitIPadShellView: View {
     var body: some View {
         NavigationSplitView(columnVisibility: columns) {
             sidebar
-                .accessibilityHidden(overview.phase.isOpenOrOpening || isComposing)
+                .accessibilityHidden(overview.phase.hidesPage || isComposing)
                 .navigationTitle(isSpaceLocked ? String(localized: "Locked") : "")
                 .navigationBarTitleDisplayMode(.inline)
                 .toolbar {
                     ToolbarItemGroup(placement: .topBarLeading) {
                         historyButtons
-                            .accessibilityHidden(overview.phase.isOpenOrOpening || isComposing)
+                            .accessibilityHidden(overview.phase.hidesPage || isComposing)
                     }
                 }
                 .navigationSplitViewColumnWidth(min: 220, ideal: 280, max: 380)
@@ -114,7 +114,7 @@ struct OrbitIPadShellView: View {
                 }
                 .gesture(OrbitMobilePagePinch(page: model.selectedPage, drag: overview.drag))
                 .opacity(overview.phase.hidesPage ? 0 : 1).allowsHitTesting(!overview.phase.hidesPage)
-                .accessibilityHidden(overview.phase.isOpenOrOpening).zIndex(1)
+                .accessibilityHidden(overview.phase.hidesPage || (isComposing && !model.showsSidebar)).zIndex(1)
             ZStack {
                 if stripHeight > 0, overview.phase == .closed {
                     OrbitIPadTabStrip(model: model, entries: entries, pins: pins)
@@ -186,8 +186,15 @@ struct OrbitIPadShellView: View {
             if let openSpace {
                 OrbitUnboxedTabListView(model: model, space: openSpace)
                     .frame(maxHeight: .infinity)
+            } else if let space = browser.shownSpace {
+                ContentUnavailableView {
+                    Label(space.settings.name, systemImage: "lock.fill")
+                } actions: {
+                    SpaceUnlockButton(space: space, access: model.spaceAccess)
+                        .buttonStyle(.borderedProminent).buttonBorderShape(.capsule).controlSize(.small)
+                }
+                .frame(maxHeight: .infinity)
             } else {
-                OrbitSpacePicker(model: model)
                 Spacer(minLength: 0)
             }
             HStack(spacing: 4) {

@@ -97,7 +97,7 @@ struct OrbitIPhoneShellView: View {
             .ignoresSafeArea(.container)
             .opacity(overview.phase.hidesPage ? 0 : 1)
             .allowsHitTesting(!overview.phase.hidesPage)
-            .accessibilityHidden(overview.phase.isOpenOrOpening)
+            .accessibilityHidden(overview.phase.hidesPage)
             .zIndex(2)
 
             if showsBar {
@@ -119,7 +119,8 @@ struct OrbitIPhoneShellView: View {
                         Rectangle().fill(.bar).ignoresSafeArea()
                     }
                 }
-                .allowsHitTesting(!overview.phase.isOpenOrOpening)
+                .allowsHitTesting(!overview.phase.hidesPage)
+                .accessibilityHidden(overview.phase.hidesPage)
                 .frame(maxHeight: .infinity, alignment: barIsOnTop ? .top : .bottom)
                 .ignoresSafeArea(.keyboard)
                 .transition(.identity)

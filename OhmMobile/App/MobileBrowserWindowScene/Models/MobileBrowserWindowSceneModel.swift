@@ -155,10 +155,6 @@ final class MobileBrowserWindowSceneModel {
         else { return false }
         let assignment = BrowserSpaceRuntimeAssignment(space: space)
         guard browser.spaceModel(matching: assignment) != nil else { return false }
-        if placement.opensQuickWindow {
-            transientBrowsing.presentQuickWindow(BrowserQuickWindowRequest(url: url, spaceAssignment: assignment))
-            return true
-        }
         guard browser.openNewTab(url: url, matching: assignment) != nil else { return false }
         pages.selectAndNavigate(to: url.absoluteString)
         return true

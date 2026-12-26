@@ -49,10 +49,22 @@ struct OrbitMobileTabOverview: View {
         }
         .opacity(overview.phase == .closed ? 0 : 1)
         .allowsHitTesting(overview.phase.isOpenOrOpening)
-        .accessibilityHidden(overview.phase == .closed)
         .accessibilityElement(children: .contain)
+        .accessibilityHidden(overview.phase == .closed || overview.phase == .closing)
         .accessibilityAddTraits(overview.phase.isOpenOrOpening ? .isModal : [])
         .accessibilityAction(.escape) { if isSearching { endSearch() } else { overview.close() } }
+        .background {
+            if overview.phase.isOpenOrOpening {
+                Button("Close Tab Overview") {
+                    if isSearching { endSearch() } else { overview.close() }
+                }
+                .keyboardShortcut(.cancelAction)
+                .frame(width: 0, height: 0)
+                .opacity(0)
+                .allowsHitTesting(false)
+                .accessibilityHidden(true)
+            }
+        }
         .onChange(of: overview.phase) { _, phase in
             if phase == .closing { isFieldFocused = false }
             if phase == .closed { endSearch() }
@@ -289,6 +301,7 @@ private struct OrbitMobileOverviewGrid: UIViewControllerRepresentable {
         controller.sync = sync
         controller.query = query
         controller.insets = insets
+        controller.applyVisibility(for: model.overview.phase)
         model.overview.grid = controller
     }
 }

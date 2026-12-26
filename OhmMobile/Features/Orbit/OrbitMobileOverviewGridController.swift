@@ -81,6 +81,7 @@ final class OrbitMobileOverviewGridController: UIViewController {
             recognizer.delegate = self
             collectionView.addGestureRecognizer(recognizer)
         }
+        applyVisibility(for: model.overview.phase)
     }
 
     override func viewDidLayoutSubviews() {
@@ -98,10 +99,20 @@ final class OrbitMobileOverviewGridController: UIViewController {
 
     // MARK: - Actions - Tabs
 
+    func applyVisibility(for phase: OrbitMobileOverviewTransition.Phase) {
+        guard isViewLoaded else { return }
+        let isClosed = phase == .closed
+        let hidesAX = isClosed || phase == .closing
+        view.isHidden = isClosed
+        collectionView.isHidden = isClosed
+        view.accessibilityElementsHidden = hidesAX
+        collectionView.accessibilityElementsHidden = hidesAX
+    }
+
     override func updateProperties() {
         super.updateProperties()
         let phase = model.overview.phase
-        collectionView.isHidden = phase == .closed
+        applyVisibility(for: phase)
         guard phase != .closed else {
             listing = nil
             return

@@ -50,6 +50,12 @@ final class OrbitMobileCardFace: UIView {
         closeButton.configuration?.cornerStyle = .capsule
         closeButton.configuration?.contentInsets = .zero
         addSubview(closeButton)
+        if isFlying {
+            isUserInteractionEnabled = false
+            isAccessibilityElement = false
+            accessibilityElementsHidden = true
+            closeButton.isAccessibilityElement = false
+        }
         drawRim()
         registerForTraitChanges([UITraitUserInterfaceStyle.self]) { (face: Self, _) in face.drawRim() }
     }

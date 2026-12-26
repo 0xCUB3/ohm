@@ -38,7 +38,9 @@ struct MobileBrowserCommand {
         .mostRecentTabBackward: .init(
             isEnabled: { $0.canJumpToRecentTab }, run: { $0.change { $0.showLeastRecentTab() } }),
         .splitWithNextTab: .init(
-            isEnabled: { $0.browser.allows(.splitWithNextTab) }, run: { $0.splitWithNextTab() }),
+            isEnabled: { $0.browser.allows(.splitWithNextTab) },
+            defaultShortcut: KeyboardShortcut("s", modifiers: [.option, .command]),
+            run: { $0.splitWithNextTab() }),
         .focusNextSplitCard: .init(isEnabled: isInSplit, run: { $0.focusSplitCard(offset: 1) }),
         .focusPreviousSplitCard: .init(isEnabled: isInSplit, run: { $0.focusSplitCard(offset: -1) }),
         .removeTabFromSplit: .init(isEnabled: isInSplit, run: { $0.removeTabFromSplit() }),
@@ -61,7 +63,9 @@ struct MobileBrowserCommand {
         .reloadFromOrigin: .init(isEnabled: hasPage, run: { $0.page?.performReload(.fromOrigin) }),
         .toggleReaderMode: .init(
             menuTitle: { $0?.page?.readerModeState.actionTitle ?? "Show Reader" },
-            isEnabled: { $0.page?.readerModeState.canToggle == true }, run: { $0.page?.toggleReaderMode() }),
+            isEnabled: { $0.page?.readerModeState.canToggle == true },
+            defaultShortcut: KeyboardShortcut("r", modifiers: [.option, .command]),
+            run: { $0.page?.toggleReaderMode() }),
         .toggleContentBlocking: .init(
             menuTitle: { context in
                 context.map { $0.blockingSwitch?.title ?? "Turn Off Blocking on This Site" } ?? "Content Blocking"
@@ -128,6 +132,8 @@ struct MobileBrowserCommand {
     let isAvailable: @MainActor (Context) -> Bool
     /// Whether it can run in a window it is available in.
     let isEnabled: @MainActor (Context) -> Bool
+    /// Fallback shortcut when the core catalog defines no default for this command.
+    let defaultShortcut: KeyboardShortcut?
     let run: @MainActor (Context) -> Void
 
     // MARK: - Initializers
@@ -136,11 +142,13 @@ struct MobileBrowserCommand {
         menuTitle: @escaping @MainActor (Context?) -> LocalizedStringResource? = { _ in nil },
         isAvailable: @escaping @MainActor (Context) -> Bool = { _ in true },
         isEnabled: @escaping @MainActor (Context) -> Bool = { _ in true },
+        defaultShortcut: KeyboardShortcut? = nil,
         run: @escaping @MainActor (Context) -> Void
     ) {
         self.menuTitle = menuTitle
         self.isAvailable = isAvailable
         self.isEnabled = isEnabled
+        self.defaultShortcut = defaultShortcut
         self.run = run
     }
 }

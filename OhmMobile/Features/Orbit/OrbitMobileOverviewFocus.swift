@@ -15,11 +15,16 @@ final class OrbitMobileOverviewFocus: UIVisualEffectView {
 
     override init(effect: UIVisualEffect?) {
         super.init(effect: nil)
+        isUserInteractionEnabled = false
+        isHidden = true
+        accessibilityElementsHidden = true
         scrim.frame = contentView.bounds
         scrim.autoresizingMask = [.flexibleWidth, .flexibleHeight]
         scrim.backgroundColor = OrbitMobileTokens.canvas
         scrim.alpha = 0
         scrim.isUserInteractionEnabled = false
+        scrim.isAccessibilityElement = false
+        scrim.accessibilityElementsHidden = true
         contentView.addSubview(scrim)
     }
 
@@ -31,6 +36,8 @@ final class OrbitMobileOverviewFocus: UIVisualEffectView {
     /// Holds the overview as clear as `clarity`, from 0 (dimmed) to 1 (clear).
     func hold(at clarity: CGFloat) {
         let clamped = min(1, max(0, clarity))
+        isHidden = false
+        accessibilityElementsHidden = true
         scrim.alpha = Self.maxDimOpacity * (1 - clamped)
     }
 
@@ -38,6 +45,8 @@ final class OrbitMobileOverviewFocus: UIVisualEffectView {
     func clear() {
         scrim.layer.removeAllAnimations()
         scrim.alpha = 0
+        isHidden = true
+        accessibilityElementsHidden = true
     }
 
     override func willMove(toWindow window: UIWindow?) {

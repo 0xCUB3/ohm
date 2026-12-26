@@ -63,6 +63,7 @@ private struct MobileBrowserCommandMenu: View {
             let commands = group.filter { command in
                 guard command != excluded, command.selects == nil else { return false }
                 if command == .newWindow { return true }
+                if command == .closeWindow { return UIDevice.current.userInterfaceIdiom == .pad }
                 guard let action = MobileBrowserCommand.all[command] else { return false }
                 return context.map(action.isAvailable) ?? true
             }
@@ -114,6 +115,7 @@ private struct MobileBrowserCommandButton: View {
     let context: MobileBrowserCommandContext?
 
     @Environment(\.openWindow) private var openWindow
+    @Environment(\.dismissWindow) private var dismissWindow
 
     // MARK: - Body
 
@@ -121,18 +123,29 @@ private struct MobileBrowserCommandButton: View {
         if command == .newWindow {
             Button("New Window", systemImage: command.symbol) { openWindow(value: MobileWindowRequest()) }
                 .keyboardShortcut(shortcuts.keyboardShortcut(for: command))
+        } else if command == .closeWindow {
+            Button("Close Window", systemImage: command.symbol) { dismissWindow() }
+                .keyboardShortcut(
+                    shortcuts.keyboardShortcut(for: command)
+                        ?? (shortcuts.isCustomized(command)
+                            ? nil : KeyboardShortcut("w", modifiers: [.command, .shift]))
+                )
+                .disabled(context == nil)
         } else if let action = MobileBrowserCommand.all[command] {
             let isEnabled = context.flatMap { action.isEnabled($0) } == true
             Button(action.menuTitle(context) ?? command.menuTitle ?? command.title, systemImage: command.symbol) {
                 if let context { action.run(context) }
             }
-            .keyboardShortcut(shortcuts.keyboardShortcut(for: command))
+            .keyboardShortcut(
+                shortcuts.keyboardShortcut(for: command)
+                    ?? (shortcuts.isCustomized(command) ? nil : action.defaultShortcut)
+            )
             .disabled(!isEnabled)
         }
     }
 }
 
-/// Registers secondary hardware-keyboard chords (`⌘←/→`, `⇧⌘[/]`) outside the visible menu bar.
+/// Registers secondary hardware-keyboard chords (`⌘←/→`, `⇧⌘[/]`, `⇧⌘\`) outside the visible menu bar.
 struct MobileBrowserShortcutAliases: View {
     // MARK: - Variables
 
@@ -150,13 +163,22 @@ struct MobileBrowserShortcutAliases: View {
                 Button("Forward") { model.selectedPage?.goForward() }
                     .keyboardShortcut(.rightArrow)
                     .disabled(model.selectedPage?.live.canGoForward != true)
+                Button("Previous Tab") { _ = model.showNeighbor(-1) }
+                    .keyboardShortcut("[", modifiers: [.command, .shift])
+                    .disabled(model.selectedSpaceIsLocked || model.neighboringTabs.count < 2)
+                Button("Next Tab") { _ = model.showNeighbor(1) }
+                    .keyboardShortcut("]", modifiers: [.command, .shift])
+                    .disabled(model.selectedSpaceIsLocked || model.neighboringTabs.count < 2)
+                Button("Tab Overview") {
+                    if model.overview.phase.isOpenOrOpening {
+                        model.overview.close()
+                    } else {
+                        model.overview.open()
+                    }
+                }
+                .keyboardShortcut("\\", modifiers: [.command, .shift])
+                .disabled(model.selectedSpaceIsLocked)
             }
-            Button("Previous Tab") { _ = model.showNeighbor(-1) }
-                .keyboardShortcut("[", modifiers: [.command, .shift])
-                .disabled(model.selectedSpaceIsLocked || model.neighboringTabs.count < 2)
-            Button("Next Tab") { _ = model.showNeighbor(1) }
-                .keyboardShortcut("]", modifiers: [.command, .shift])
-                .disabled(model.selectedSpaceIsLocked || model.neighboringTabs.count < 2)
         }
         .frame(width: 0, height: 0)
         .opacity(0)

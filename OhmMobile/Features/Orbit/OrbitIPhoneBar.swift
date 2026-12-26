@@ -24,8 +24,6 @@ struct OrbitIPhoneBar: View {
     @Environment(\.colorScheme) private var colorScheme
     @State private var width = OrbitMobileTokens.iphoneBarWidth
     @State private var labelWidths: [UUID: CGFloat] = [:]
-    @State private var leadingControlWidth: CGFloat = 0
-    @State private var trailingControlWidth: CGFloat = 0
     @GestureState private var isDragging = false
 
     private var browser: BrowserStore { model.browser }
@@ -72,6 +70,8 @@ struct OrbitIPhoneBar: View {
             }
         }
         .dynamicTypeSize(OrbitMobileTokens.barTextLimit)
+        .allowsHitTesting(bars != .field && !model.overview.phase.hidesPage)
+        .accessibilityHidden(bars == .field || model.overview.phase.hidesPage)
         .sensoryFeedback(.selection, trigger: browser.shownTab?.id) { _, _ in drag.isMoving }
         .animation(OhmMotion.resolved(OrbitMobileTokens.contentMotion, reduceMotion: reduceMotion)) {
             $0.opacity(drag.hidesBar ? 0 : 1)
@@ -194,17 +194,13 @@ struct OrbitIPhoneBar: View {
             dragGesture: dragGesture
         ) {
             if isShown {
+                OrbitIPhonePageMenuButton(model: model, canAsk: effectiveCanAsk, height: barHeight)
+            }
+        } trailing: {
+            if isShown {
                 HStack(spacing: 0) {
-                    HStack(spacing: 0) {
-                        OrbitIPhonePageMenuButton(model: model, canAsk: effectiveCanAsk, height: barHeight)
-                    }
-                    .onGeometryChange(for: CGFloat.self, of: \.size.width) { leadingControlWidth = $0 }
-                    Spacer(minLength: 0)
-                    HStack(spacing: 0) {
-                        if effectiveCanAsk { OrbitMobileAgentBeadsPill(model: model) }
-                        OrbitIPhoneReloadButton(model: model, canAsk: effectiveCanAsk && !isOnTop, height: barHeight)
-                    }
-                    .onGeometryChange(for: CGFloat.self, of: \.size.width) { trailingControlWidth = $0 }
+                    if effectiveCanAsk { OrbitMobileAgentBeadsPill(model: model) }
+                    OrbitIPhoneReloadButton(model: model, canAsk: effectiveCanAsk && !isOnTop, height: barHeight)
                 }
             }
         } progress: {
@@ -241,26 +237,16 @@ struct OrbitIPhoneBar: View {
 
     private func slotLabel(_ slot: OrbitMobilePageDrag.Slot, baseWidth: CGFloat, away: CGFloat) -> some View {
         let isPlaceholder = isSpaceLocked || (slot.tab.map(OrbitMobileTokens.isStartSurface) ?? true)
-        let activeWeight = (1 - min(1, away * 8)) * (1 - currentTuck)
-        let pillWidth = away == 0 ? fullWidth : baseWidth
-        let leadingSafe = leadingControlWidth > 1 ? leadingControlWidth + 2 : 12
-        let trailingSafe = trailingControlWidth > 1 ? trailingControlWidth + 2 : 12
-        let leadingInset = isPlaceholder ? 14 : 12 + (leadingSafe - 12) * activeWeight
-        let trailingInset = isPlaceholder ? 14 + barHeight : 12 + (trailingSafe - 12) * activeWeight
-        let availableWidth = max(40, pillWidth - leadingInset - trailingInset)
-        let horizontalOffset =
-            isPlaceholder && !isSpaceLocked ? -barHeight / 2 : (leadingInset - trailingInset) / 2
+        let alignsLeading = isPlaceholder && !isSpaceLocked && currentTuck < 0.5 && away == 0
         return OrbitIPhoneAddressLabel(
             model: model, tab: slot.tab, isShown: slot.side == 0, isPlaceholder: isPlaceholder
         )
         .onGeometryChange(for: CGFloat.self, of: \.size.width) { newWidth in
             if away == 0 { labelWidths[slot.id] = newWidth }
         }
-        .frame(
-            width: availableWidth,
-            alignment: isPlaceholder && !isSpaceLocked ? .leading : .center
-        )
-        .offset(x: horizontalOffset)
+        .padding(.leading, alignsLeading ? 14 : 6)
+        .padding(.trailing, alignsLeading ? 8 : 6)
+        .frame(maxWidth: .infinity, alignment: alignsLeading ? .leading : .center)
     }
 
     // MARK: - Actions - Gestures
@@ -449,7 +435,11 @@ private struct OrbitIPhoneAddressPillTuck: ViewModifier {
 }
 
 private struct OrbitIPhonePillShell<
-    LabelContent: View, DragContent: Gesture, ControlsContent: View, ProgressContent: View
+    LabelContent: View,
+    DragContent: Gesture,
+    LeadingContent: View,
+    TrailingContent: View,
+    ProgressContent: View
 >: View {
     let scroll: OrbitWebViewScrollObserver
     let bars: BrowserPresentation.Bars
@@ -462,9 +452,12 @@ private struct OrbitIPhonePillShell<
     let barHeight: CGFloat
     let label: LabelContent
     let dragGesture: DragContent
-    let controls: ControlsContent
+    let leading: LeadingContent
+    let trailing: TrailingContent
     let progress: ProgressContent
     @Environment(\.colorScheme) private var colorScheme
+    @State private var leadingWidth: CGFloat = 0
+    @State private var trailingWidth: CGFloat = 0
 
     init(
         scroll: OrbitWebViewScrollObserver,
@@ -478,7 +471,8 @@ private struct OrbitIPhonePillShell<
         barHeight: CGFloat,
         label: LabelContent,
         dragGesture: DragContent,
-        @ViewBuilder controls: () -> ControlsContent,
+        @ViewBuilder leading: () -> LeadingContent,
+        @ViewBuilder trailing: () -> TrailingContent,
         @ViewBuilder progress: () -> ProgressContent
     ) {
         self.scroll = scroll
@@ -492,7 +486,8 @@ private struct OrbitIPhonePillShell<
         self.barHeight = barHeight
         self.label = label
         self.dragGesture = dragGesture
-        self.controls = controls()
+        self.leading = leading()
+        self.trailing = trailing()
         self.progress = progress()
     }
 
@@ -501,12 +496,39 @@ private struct OrbitIPhonePillShell<
             scroll: scroll, bars: bars, isOnTop: isOnTop, fullWidth: fullWidth, labelWidth: labelWidth)
         let tuck = metrics.tuck
         let width = max(0, metrics.pillWidth * (1 - away) - OrbitIPhoneBar.spacing * away)
-        ZStack {
-            label
+        let controlsOpacity = Double(1 - min(1, max(tuck * 2, away * 8)))
+        let collapsesControls = tuck > 0 || away > 0
+        let controlsWeight = 1 - min(1, max(tuck, away * 4))
+        let hidesControls = tuck > 0.05 || away > 0.05
+        let allowsControlTaps = tuck < 0.5 && away <= 0.05
+        HStack(spacing: 0) {
             if isShown {
-                controls
-                    .opacity(Double(1 - min(1, max(tuck * 2, away * 8))))
-                    .allowsHitTesting(tuck < 0.5).accessibilityHidden(tuck > 0.05 || away > 0.05)
+                leading
+                    .fixedSize(horizontal: true, vertical: false)
+                    .onGeometryChange(for: CGFloat.self, of: \.size.width) { leadingWidth = $0 }
+                    .frame(
+                        width: collapsesControls ? leadingWidth * controlsWeight : nil,
+                        height: barHeight,
+                        alignment: .leading
+                    )
+                    .opacity(controlsOpacity)
+                    .allowsHitTesting(allowsControlTaps)
+                    .accessibilityHidden(hidesControls)
+            }
+            label
+                .frame(maxWidth: .infinity, maxHeight: .infinity)
+            if isShown {
+                trailing
+                    .fixedSize(horizontal: true, vertical: false)
+                    .onGeometryChange(for: CGFloat.self, of: \.size.width) { trailingWidth = $0 }
+                    .frame(
+                        width: collapsesControls ? trailingWidth * controlsWeight : nil,
+                        height: barHeight,
+                        alignment: .trailing
+                    )
+                    .opacity(controlsOpacity)
+                    .allowsHitTesting(allowsControlTaps)
+                    .accessibilityHidden(hidesControls)
             }
         }
         .frame(width: width, height: barHeight + (OrbitMobileTokens.iphoneTuckedHeight - barHeight) * tuck)
@@ -764,6 +786,8 @@ struct OrbitMobileFieldHandover: ViewModifier, Animatable {
 
     func body(content: Content) -> some View {
         let ramp = min(1, max(0, progress) * 8)
-        content.animation(nil) { $0.opacity(Double(isArrival ? ramp : 1 - ramp)) }
+        content
+            .animation(nil) { $0.opacity(Double(isArrival ? ramp : 1 - ramp)) }
+            .accessibilityHidden(isArrival ? ramp <= 0.05 : ramp >= 0.95)
     }
 }
