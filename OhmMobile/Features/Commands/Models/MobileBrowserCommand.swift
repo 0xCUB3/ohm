@@ -70,7 +70,8 @@ struct MobileBrowserCommand {
         .toggleContentBlocking: .init(
             menuTitle: { context in
                 context.map { $0.blockingSwitch?.title ?? "Turn Off Blocking on This Site" } ?? "Content Blocking"
-            }, isEnabled: hasPage, run: { $0.toggleContentBlocking() }),
+            }, isAvailable: canToggleContentBlocking, isEnabled: canToggleContentBlocking,
+            run: { $0.toggleContentBlocking() }),
         .blockElement: .init(
             isEnabled: hasPage, run: { context in Task { await context.page?.pickElementToBlock() } }),
         .showBlockedElements: .init(
@@ -96,7 +97,7 @@ struct MobileBrowserCommand {
         // The window
         .toggleSidebar: .init(
             menuTitle: { $0?.model.showsSidebar == true ? "Hide Sidebar" : "Show Sidebar" },
-            run: { $0.toggleSidebar() }),
+            isAvailable: isWide, isEnabled: isWide, run: { $0.toggleSidebar() }),
         .collapseAllFolders: .init(
             isEnabled: { $0.browser.canCollapseShownSpaceFolders(accessController: $0.model.spaceAccess) },
             run: { $0.collapseAllFolders() }),
@@ -118,12 +119,14 @@ struct MobileBrowserCommand {
 
     private static let hasPage = { @MainActor (context: Context) in context.page != nil }
     private static let hasTabPage = { @MainActor (context: Context) in !context.showsPeek && context.page != nil }
+    private static let canToggleContentBlocking = { @MainActor (context: Context) in context.blockingSwitch != nil }
     private static let showsSite = { @MainActor (context: Context) in
         context.page?.live.displayURL?.host()?.isEmpty == false
     }
     private static let canFindAgain = { @MainActor (context: Context) in context.page?.find.canFindAgain == true }
     private static let isInSplit = { @MainActor (context: Context) in context.browser.allows(.separateSplitTabs) }
     private static let hasOtherSpaces = { @MainActor (context: Context) in context.browser.spaceModels.count > 1 }
+    private static let isWide = { @MainActor (context: Context) in context.model.isWide }
 
     // MARK: - Variables
 

@@ -544,6 +544,29 @@ struct OrbitMobileAddressView: View {
         }
     }
 
+    // MARK: - Actions - Completion
+
+    /// Whether a hardware-keyboard press should accept the inline completion
+    /// rather than letting `UITextField` handle cursor or selection movement.
+    static func shouldAcceptCompletion(
+        for key: KeyEquivalent,
+        modifiers: EventModifiers,
+        selection: TextSelection?,
+        text: String,
+        hasCompletion: Bool,
+        layoutDirection: LayoutDirection
+    ) -> Bool {
+        guard hasCompletion,
+            key == .rightArrow,
+            modifiers.isEmpty,
+            layoutDirection == .leftToRight,
+            let selection,
+            selection.isInsertion,
+            case .selection(let range) = selection.indices
+        else { return false }
+        return range.lowerBound == text.endIndex && range.upperBound == text.endIndex
+    }
+
     // MARK: - Actions - Choosing
 
     private func selectedRow(
@@ -584,6 +607,7 @@ private struct OrbitMobileSearchField: View {
     let isCompact: Bool
     let holdsSplitKeys: Bool
     let submit: (PaletteOpening) -> Void
+    @Environment(\.layoutDirection) private var layoutDirection
     @State private var selection: TextSelection?
     @State private var lastText = ""
     @FocusState private var isFocused: Bool
@@ -611,8 +635,12 @@ private struct OrbitMobileSearchField: View {
                 submit(.splitView)
                 return .handled
             }
-            .onKeyPress(.rightArrow) {
-                guard completion != nil else { return .ignored }
+            .onKeyPress(.rightArrow, phases: .down) { press in
+                guard
+                    OrbitMobileAddressView.shouldAcceptCompletion(
+                        for: press.key, modifiers: press.modifiers, selection: selection,
+                        text: self.text, hasCompletion: completion != nil, layoutDirection: layoutDirection)
+                else { return .ignored }
                 accept()
                 return .handled
             }

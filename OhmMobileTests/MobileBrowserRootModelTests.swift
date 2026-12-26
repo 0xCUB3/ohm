@@ -1,3 +1,4 @@
+import SwiftUI
 import WebKit
 import XCTest
 
@@ -204,6 +205,61 @@ final class MobileBrowserRootModelTests: XCTestCase {
         access.lock(space.id)
         XCTAssertEqual(model.tabs(matching: host).map(\.id), [])
         XCTAssertEqual(model.tabSources([mine.id]).map(\.id), [])
+    }
+
+    func testAddressFieldCompletionAcceptsOnlyUnmodifiedRightArrowAtCollapsedEnd() {
+        let text = "exam"
+        let mid = text.index(text.startIndex, offsetBy: 2)
+        let end = TextSelection(insertionPoint: text.endIndex)
+        let accept: (KeyEquivalent, EventModifiers, TextSelection?, String, Bool, LayoutDirection) -> Bool =
+            OrbitMobileAddressView.shouldAcceptCompletion(
+                for:modifiers:selection:text:hasCompletion:layoutDirection:)
+
+        XCTAssertTrue(accept(.rightArrow, [], end, text, true, .leftToRight))
+        XCTAssertFalse(accept(.rightArrow, [], end, text, false, .leftToRight))
+        XCTAssertFalse(accept(.leftArrow, [], end, text, true, .leftToRight))
+        XCTAssertFalse(accept(.rightArrow, [], nil, text, true, .leftToRight))
+        XCTAssertFalse(
+            accept(.rightArrow, [], TextSelection(insertionPoint: text.startIndex), text, true, .leftToRight))
+        XCTAssertFalse(accept(.rightArrow, [], TextSelection(insertionPoint: mid), text, true, .leftToRight))
+        XCTAssertFalse(
+            accept(.rightArrow, [], TextSelection(range: text.startIndex..<text.endIndex), text, true, .leftToRight))
+        XCTAssertFalse(accept(.rightArrow, [], TextSelection(range: mid..<text.endIndex), text, true, .leftToRight))
+        XCTAssertFalse(accept(.rightArrow, .shift, end, text, true, .leftToRight))
+        XCTAssertFalse(accept(.rightArrow, .option, end, text, true, .leftToRight))
+        XCTAssertFalse(accept(.rightArrow, .command, end, text, true, .leftToRight))
+        XCTAssertFalse(accept(.rightArrow, .control, end, text, true, .leftToRight))
+        XCTAssertFalse(accept(.rightArrow, [], end, text, true, .rightToLeft))
+
+        let composed = "cafe\u{0301}"
+        let lastChar = composed.index(before: composed.endIndex)
+        XCTAssertTrue(
+            accept(.rightArrow, [], TextSelection(insertionPoint: composed.endIndex), composed, true, .leftToRight))
+        XCTAssertFalse(accept(.rightArrow, [], TextSelection(insertionPoint: lastChar), composed, true, .leftToRight))
+    }
+
+    func testCommandsGateContentBlockingOnSwitchAndSidebarOnWidth() throws {
+        let space = makeSpace(index: 58)
+        let fixture = makeFixture(spaces: [space], selectedSpaceID: space.id, startupBehavior: .lastActiveTab)
+        fixture.model.prepareBrowser()
+        let window = MobileBrowserCommandContext(
+            model: fixture.model, transientBrowsing: BrowserTransientBrowsingCoordinator(),
+            layoutDirection: .leftToRight, toggleSidebar: {}, togglePrivateBrowsing: {}, openInPrivateBrowsing: nil)
+
+        XCTAssertNotNil(window.page)
+        XCTAssertNil(window.blockingSwitch)
+        let blocking = try XCTUnwrap(MobileBrowserCommand.all[.toggleContentBlocking])
+        XCTAssertFalse(blocking.isAvailable(window))
+        XCTAssertFalse(blocking.isEnabled(window))
+
+        let sidebar = try XCTUnwrap(MobileBrowserCommand.all[.toggleSidebar])
+        fixture.model.isWide = false
+        XCTAssertFalse(sidebar.isAvailable(window))
+        XCTAssertFalse(sidebar.isEnabled(window))
+
+        fixture.model.isWide = true
+        XCTAssertTrue(sidebar.isAvailable(window))
+        XCTAssertTrue(sidebar.isEnabled(window))
     }
 
     private func makeFixture(
