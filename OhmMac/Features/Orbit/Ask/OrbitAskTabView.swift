@@ -219,6 +219,7 @@ private struct OrbitAskTabContent: View, Equatable {
         let holdsWindowControls: Bool
         let isDrawer: Bool
         let usesWindowToolbar: Bool
+        let canDock: Bool
         let isComposerFocused: Bool
         let focusRequest: Int
         let scrollToBottomTrigger: Int
@@ -352,6 +353,7 @@ private struct OrbitAskTabContent: View, Equatable {
         return sameThread && one.isDrawerPresented == other.isDrawerPresented
             && one.externalFocusRequest == other.externalFocusRequest
             && one.usesWindowToolbar == other.usesWindowToolbar
+            && (one.onDockToSidebar == nil) == (other.onDockToSidebar == nil)
     }
 
     // MARK: - Body
@@ -377,7 +379,7 @@ private struct OrbitAskTabContent: View, Equatable {
                     let conversationKey = ConversationKey(
                         room: room, thread: threadKey, items: itemKeys, workingID: workingID,
                         parentID: parent?.id, parentTitle: parent?.title, holdsWindowControls: holdsWindowControls,
-                        isDrawer: isDrawer, usesWindowToolbar: usesWindowToolbar,
+                        isDrawer: isDrawer, usesWindowToolbar: usesWindowToolbar, canDock: onDockToSidebar != nil,
                         isComposerFocused: isComposerFocused, focusRequest: focusRequest,
                         scrollToBottomTrigger: scrollToBottomTrigger, hidesHistory: hidesHistory,
                         hidesPages: hidesPages, isDrawerPresented: isDrawerPresented)
@@ -773,15 +775,12 @@ private struct OrbitAskTabContent: View, Equatable {
         -> some View
     {
         HStack(spacing: 6) {
-            if room.canToggleHistory {
-                Button(
-                    hidesHistory ? "Show Chat List" : "Hide Chat List",
-                    systemImage: "bubble.left.and.bubble.right"
-                ) { hidesHistory.toggle() }
-                .help(hidesHistory ? "Show Chat List" : "Hide Chat List")
-                .accessibilityIdentifier("orbit-ask-toggle-history")
-            } else {
+            // An open list hides itself, from its own header.
+            if !room.canToggleHistory {
                 historyButton
+            } else if !room.inlineHistory {
+                Button("Show Chat List", systemImage: "bubble.left.and.bubble.right") { hidesHistory = false }
+                    .help("Show Chat List").accessibilityIdentifier("orbit-ask-toggle-history")
             }
             if let thread, !thread.turns.isEmpty {
                 Text(verbatim: thread.title).lineLimit(1).font(.body.weight(.medium))
@@ -936,6 +935,7 @@ private struct OrbitAskTabContent: View, Equatable {
                 header.showsThreadList = false
                 requestComposerFocus()
             },
+            onHide: inline ? { hidesHistory = true } : nil,
             onPrefetch: { ask.prefetchThread($0) })
     }
 
@@ -1105,7 +1105,7 @@ private struct OrbitAskTabContent: View, Equatable {
             scrollToBottomTrigger: scrollToBottomTrigger, finder: finder, quoting: quoting, pace: pace,
             onMove: isDrawer
                 ? nil : { railPlace.move(to: $0, revision: places.topsRevision) { places.visibleTops() } },
-            places: places
+            reading: reading(of: thread.id), places: places
         ) {
             OrbitAskTurns(turns: thread.turns, places: places, spacing: 16) { index, turn in
                 VStack(alignment: .leading, spacing: isDrawer ? 14 : 18) {
@@ -1177,6 +1177,17 @@ private struct OrbitAskTabContent: View, Equatable {
         }
         .modifier(
             OrbitAskFinding(finder: finder, thread: thread, ask: ask, isEnabled: !isDrawer || isComposerFocused))
+    }
+
+    /// Where the person reads in chat `id`, the same in the sidebar and the Ask tab.
+    private func reading(of id: UUID) -> OrbitAskReading {
+        OrbitAskReading(
+            turnID: { index in
+                let turns = ask.threadMetadata(id)?.turns ?? []
+                return turns.indices.contains(index) ? turns[index].id : nil
+            },
+            saved: { ask.readingPlaces[id] },
+            save: { if ask.readingPlaces[id] != $0 { ask.readingPlaces[id] = $0 } })
     }
 
     private func forgetMemoryNote(blockID: String, spaceID: UUID) {

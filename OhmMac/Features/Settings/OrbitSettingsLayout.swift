@@ -14,6 +14,7 @@ enum OrbitSettingsMetrics {
     static let listWidth: CGFloat = 205
     static let listSpacing: CGFloat = 10
     static let listHeight: CGFloat = 443
+    static let borderRadius: CGFloat = 6
 }
 
 // MARK: - Form
@@ -135,10 +136,13 @@ extension View {
     }
     func orbitSettingsGroup() -> some View { padding(.top, OrbitSettingsMetrics.groupSpacing) }
     func orbitSettingsBorder() -> some View {
-        scrollContentBackground(.hidden)
+        let shape = RoundedRectangle(cornerRadius: OrbitSettingsMetrics.borderRadius, style: .continuous)
+        return scrollContentBackground(.hidden)
             .background(Color(nsColor: .controlBackgroundColor))
-            .border(Color(nsColor: .controlBackgroundColor))
-            .border(Color(nsColor: .tertiaryLabelColor))
+            .clipShape(shape)
+            // A bordered list draws a square line of its own, which lies under the background here.
+            .overlay { shape.strokeBorder(Color(nsColor: .controlBackgroundColor)).allowsHitTesting(false) }
+            .overlay { shape.strokeBorder(.separator).allowsHitTesting(false) }
     }
     func orbitSettingsTableRow() -> some View {
         frame(height: 22).listRowInsets(EdgeInsets(top: 0, leading: 8, bottom: 0, trailing: 8))
@@ -200,9 +204,21 @@ struct OrbitSettingsTable<Rows: View, Footer: View>: View {
     }
 }
 
-/// System search field that invokes `onExit` on Escape when empty.
+/// System search field that takes the keyboard on ⌘F and invokes `onExit` on Escape when empty.
 struct OrbitSettingsSearchField: NSViewRepresentable {
     // MARK: - Types
+
+    final class Field: NSSearchField {
+        var takesFind = true
+
+        override func performKeyEquivalent(with event: NSEvent) -> Bool {
+            guard takesFind, event.modifierFlags.intersection(.deviceIndependentFlagsMask) == .command,
+                event.charactersIgnoringModifiers?.lowercased() == "f", !isHiddenOrHasHiddenAncestor, isEnabled,
+                let window, window.isKeyWindow, window.attachedSheet == nil
+            else { return super.performKeyEquivalent(with: event) }
+            return window.makeFirstResponder(self)
+        }
+    }
 
     final class Coordinator: NSObject, NSSearchFieldDelegate {
         var parent: OrbitSettingsSearchField
@@ -223,20 +239,23 @@ struct OrbitSettingsSearchField: NSViewRepresentable {
 
     @Binding var text: String
     var accessibilityLabel: String?
+    /// Whether ⌘F goes to the field. Off beside something else that finds.
+    var takesFind = true
     var onExit: (() -> Void)?
 
     // MARK: - Actions - Representing
 
     func makeCoordinator() -> Coordinator { Coordinator(parent: self) }
-    func makeNSView(context: Context) -> NSSearchField {
-        let field = NSSearchField()
+    func makeNSView(context: Context) -> Field {
+        let field = Field()
         field.delegate = context.coordinator
         if let accessibilityLabel { field.setAccessibilityLabel(accessibilityLabel) }
         field.setContentHuggingPriority(.defaultLow, for: .horizontal)
         return field
     }
-    func updateNSView(_ field: NSSearchField, context: Context) {
+    func updateNSView(_ field: Field, context: Context) {
         context.coordinator.parent = self
+        field.takesFind = takesFind
         if field.stringValue != text { field.stringValue = text }
     }
 }

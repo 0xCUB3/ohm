@@ -13,7 +13,9 @@ extension OrbitAskText: NSViewRepresentable {
     }
 
     func updateNSView(_ view: NSView, context: Context) {
-        Self.text(in: view).map { update($0, in: context.environment) }
+        guard let text = Self.text(in: view) else { return }
+        update(text, in: context.environment)
+        text.takeHost(context.environment[BrowserRootModel.self])
     }
 
     func sizeThatFits(_ proposal: ProposedViewSize, nsView: NSView, context: Context) -> CGSize? {
@@ -27,7 +29,37 @@ extension OrbitAskText: NSViewRepresentable {
 }
 
 extension OrbitAskTextView {
+    // MARK: - Types
+
+    private final class Host {
+        weak var model: BrowserRootModel?
+        init(_ model: BrowserRootModel?) { self.model = model }
+    }
+
+    // MARK: - Static Variables
+
+    private static var hostKey: UInt8 = 0
+
     // MARK: - Actions
+
+    /// Takes the window the text is in, beside whose tab its links can open.
+    func takeHost(_ model: BrowserRootModel?) {
+        guard model !== (objc_getAssociatedObject(self, &Self.hostKey) as? Host)?.model else { return }
+        objc_setAssociatedObject(self, &Self.hostKey, Host(model), .OBJC_ASSOCIATION_RETAIN_NONATOMIC)
+    }
+
+    /// Opens `link` beside the tab shown, or nil where it can't.
+    private func splitAction(for link: URL) -> OrbitAskTextAction? {
+        guard ExternalWebLink.accepts(link),
+            let browser = (objc_getAssociatedObject(self, &Self.hostKey) as? Host)?.model?.browser,
+            let space = browser.shownSpace, let shown = browser.shownTab,
+            browser.canOpenLinkInSplit(joining: shown.id, matching: .init(space: space))
+        else { return nil }
+        return OrbitAskTextAction(title: String(localized: "Open in Split View"), symbol: "rectangle.split.2x1") {
+            [weak browser] in
+            browser?.openLinkInSplit(url: link, joining: shown.id, matching: .init(space: space))
+        }
+    }
 
     func configure() {
         isEditable = false
@@ -72,7 +104,9 @@ extension OrbitAskTextView {
         let quote = OrbitAskTextAction(title: String(localized: "Quote"), symbol: "text.quote") { [weak self] in
             self.map { $0.quoting?.quote(from: $0) }
         }
-        let own = (quoting?.canQuote(in: self) == true ? [quote] : []) + actions
+        OrbitAskLinkCard.shared.hide()
+        let split = link(at: convert(event.locationInWindow, from: nil)).flatMap { splitAction(for: $0.url) }
+        let own = [split].compactMap(\.self) + (quoting?.canQuote(in: self) == true ? [quote] : []) + actions
         for (index, action) in own.enumerated() {
             let item = NSMenuItem(title: action.title, action: #selector(act), keyEquivalent: "")
             item.image = NSImage(systemSymbolName: action.symbol, accessibilityDescription: nil)

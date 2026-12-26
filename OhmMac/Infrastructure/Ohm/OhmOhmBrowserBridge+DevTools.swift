@@ -17,7 +17,6 @@ extension OhmOhmBrowserBridge {
 
     private static let maxNewDevErrors = 8
     private static let maxDevErrorChars = 240
-    private static let maxHeadlineChars = 120
 
     // MARK: - Actions - Inspection
 
@@ -146,6 +145,9 @@ extension OhmOhmBrowserBridge {
         cursor.place.request = networkLog.requests.last?.sequence ?? cursor.place.request
         devErrorCursors[tabID] = cursor
         guard !consoleLog.messages.isEmpty || !networkLog.requests.isEmpty else { return [] }
+        // A request's repeat may come a while after it, and what a hot update fixed is no news.
+        let repeats = enginePage.network(after: page.devDocumentStart.request).repeats
+        let updated = consoleLog.lastHotUpdate ?? .distantPast
 
         let knownSecrets = application.vault.recentSecrets(forTab: tabID)
         let pageOrigin = page.live.url.flatMap(URL.init(string:)).flatMap(ProbeScript.originString(for:))?.lowercased()
@@ -167,14 +169,14 @@ extension OhmOhmBrowserBridge {
             }
         }
 
-        for msg in consoleLog.messages where msg.level == .error {
+        for msg in consoleLog.messages where msg.level == .error && msg.at >= updated {
             let prefix = PageDevToolsScript.isHydrationError(msg.text) ? "[hydration] " : ""
             push("\(prefix)\(msg.text)")
         }
 
-        for req in networkLog.requests {
+        for req in networkLog.requests where !repeats.contains(req.sequence) {
             let isFailed = req.failure != nil || req.status >= 500
-            guard isFailed else { continue }
+            guard isFailed, req.started.addingTimeInterval(req.duration / 1000) >= updated else { continue }
             guard Self.isSameOrigin(req.url, pageOrigin: pageOrigin) else { continue }
             let method = req.method.isEmpty ? "GET" : req.method.uppercased()
             let detail = req.failure.map { " (\($0))" } ?? ""
@@ -185,65 +187,10 @@ extension OhmOhmBrowserBridge {
         return items
     }
 
-    /// Compact summary of live errors on a loopback dev tab, ready for composer ghost-text whispers.
+    /// Compact summary of the errors a loopback dev tab still has, as the composer offers to fix them.
     func loopbackErrorSummary(for tabID: UUID) async -> PageDevToolsErrorSummary? {
-        guard shouldKeepTelemetryAlive(for: tabID),
-            let page = application.pages.residentPage(ofTab: tabID)
-        else { return nil }
-
-        let enginePage = page.enginePage
-        let start = page.devDocumentStart
-        let consoleLog = enginePage.console(after: max(start.message, consoleRead[tabID] ?? 0))
-        let networkLog = enginePage.network(after: max(start.request, networkRead[tabID] ?? 0))
-        let knownSecrets = application.vault.recentSecrets(forTab: tabID)
-        let pageOrigin = page.live.url.flatMap(URL.init(string:)).flatMap(ProbeScript.originString(for:))?.lowercased()
-
-        var seenConsole: Set<String> = []
-        var hydrationCount = 0
-        var headline: String?
-
-        for msg in consoleLog.messages where msg.level == .error {
-            let redacted = SecretRedactor.redact(msg.text, knownSecrets: knownSecrets)
-                .replacingOccurrences(of: "\n", with: " ")
-                .trimmingCharacters(in: .whitespacesAndNewlines)
-            guard !redacted.isEmpty, seenConsole.insert(redacted).inserted else { continue }
-            let isHydration = PageDevToolsScript.isHydrationError(msg.text)
-            if isHydration { hydrationCount += 1 }
-            if headline == nil {
-                let prefix = isHydration ? "[hydration] " : ""
-                let raw = "\(prefix)\(redacted)"
-                headline =
-                    raw.count > Self.maxHeadlineChars
-                    ? String(raw.prefix(Self.maxHeadlineChars - 1)) + "…"
-                    : raw
-            }
-        }
-
-        var seenRequests: Set<String> = []
-        for req in networkLog.requests {
-            guard req.failure != nil || req.status >= 500,
-                Self.isSameOrigin(req.url, pageOrigin: pageOrigin)
-            else { continue }
-            let method = req.method.isEmpty ? "GET" : req.method.uppercased()
-            let safeURL = SecretRedactor.redact(req.url, knownSecrets: knownSecrets)
-            let statusText = req.status > 0 ? "HTTP \(req.status)" : "failed"
-            let key = "\(method) \(safeURL) -> \(statusText)"
-            guard seenRequests.insert(key).inserted else { continue }
-            if headline == nil {
-                headline =
-                    key.count > Self.maxHeadlineChars
-                    ? String(key.prefix(Self.maxHeadlineChars - 1)) + "…"
-                    : key
-            }
-        }
-
-        let total = seenConsole.count + seenRequests.count
-        guard total > 0 else { return nil }
-        return PageDevToolsErrorSummary(
-            consoleErrors: seenConsole.count,
-            hydrationErrors: hydrationCount,
-            failedRequests: seenRequests.count,
-            headline: headline)
+        guard shouldKeepTelemetryAlive(for: tabID) else { return nil }
+        return application.pages.residentPage(ofTab: tabID)?.devErrorSummary()
     }
 
     func clearDevToolsCursors(for tabID: UUID) {

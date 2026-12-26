@@ -25,19 +25,118 @@ final class BrowserPage: NSObject, BrowserMediaSessionCommandEndpoint {
         var request: Int64 = 0
     }
 
-    /// The distinct errors a local dev page's document met, read as far as the last messages and requests here.
+    /// What the person did with an element they reached from the page's menu, for the window to hand to Ask.
+    enum ElementForAsk: Equatable {
+        case picked(BrowserAskElement)
+        /// They took back the picked element with this ID.
+        case takenBack(UUID)
+    }
+
+    /// The distinct errors a local dev page's document met, oldest first, read as far as the last messages and
+    /// requests here.
     private struct DevErrors {
+        // MARK: - Types
+
+        private struct Found {
+            /// What tells it from another, without any credential.
+            let text: String
+            let headline: String
+            let sourceLine: String?
+            let detail: String
+            /// The request that failed, or nil for a console error.
+            let request: Int64?
+            var at: Date
+        }
+
+        // MARK: - Static Variables
+
         private static let maximumBytes = 512
+        private static let maximumDetails = 8
 
-        var read = DevActivityPlace()
-        var found: Set<String> = []
+        // MARK: - Variables
 
-        /// Adds an error as far as the composer needs it to tell one from another, without any credential.
-        mutating func add(_ error: String) {
-            guard found.count < PageDevToolsScript.maxTelemetryEntries else { return }
-            let text = SecretRedactor.redact(error).trimmingCharacters(in: .whitespacesAndNewlines)
-            if !text.isEmpty {
-                found.insert(PageDevToolsScript.truncateUTF8(text, maxBytes: Self.maximumBytes))
+        private var read: DevActivityPlace
+        private var found: [Found] = []
+        /// The errors the person wants to hear no more of, on this document and those after it.
+        private var dismissed: Set<String>
+
+        /// What is left to fix, or nil when nothing is.
+        var summary: PageDevToolsErrorSummary? {
+            let left = found.filter { !dismissed.contains($0.text) }
+            guard let first = left.first else { return nil }
+            let console = left.filter { $0.request == nil }
+            return PageDevToolsErrorSummary(
+                consoleErrors: console.count,
+                hydrationErrors: console.count { PageDevToolsScript.isHydrationError($0.text) },
+                failedRequests: left.count - console.count, headline: first.headline, sourceLine: first.sourceLine,
+                details: left.prefix(Self.maximumDetails).map(\.detail))
+        }
+
+        // MARK: - Initializers
+
+        init(read: DevActivityPlace = .init(), after earlier: DevErrors? = nil) {
+            (self.read, dismissed) = (read, earlier?.dismissed ?? [])
+        }
+
+        // MARK: - Actions
+
+        mutating func dismiss() { dismissed.formUnion(found.map(\.text)) }
+
+        /// Takes what `console` and `network` hold since the last time, of a page at `origin`. Requests of other
+        /// origins and those the page canceled are no errors of its own.
+        mutating func take(_ console: PageConsoleLog, _ network: PageNetworkLog, origin: String?, secrets: [String]) {
+            let (updated, repeats) = (console.lastHotUpdate ?? .distantPast, network.repeats)
+            // What the new code fixed is gone, and so is a request its own hook told of since.
+            found.removeAll { $0.at < updated || $0.request.map(repeats.contains) == true }
+            for message in console.messages where message.sequence > read.message && message.level == .error {
+                let line = message.line > 0 ? ":\(message.line)" : ""
+                let place = message.source.map { "(\(PageDevToolsScript.sanitizeAddress($0))\(line))" }
+                add(
+                    message.text, detailed: place,
+                    sourceLine: PageDevToolsScript.sourceLine(of: message.source, line: message.line),
+                    at: message.at, since: updated, secrets: secrets)
+            }
+            for request in network.requests
+            where request.sequence > read.request && !repeats.contains(request.sequence)
+                && (request.failure != nil || request.status >= 500)
+            {
+                let failure = request.failure?.lowercased() ?? ""
+                guard !failure.contains("abort"), !failure.contains("cancel"), let url = URL(string: request.url),
+                    ProbeScript.originString(for: url)?.lowercased() == origin
+                else { continue }
+                let method = request.method.isEmpty ? "GET" : request.method.uppercased()
+                let answer = request.status > 0 ? "\(request.status)" : "failed"
+                add(
+                    "\(method) \(answer) \(PageDevToolsScript.sanitizeAddress(request.url))",
+                    headline: "\(method) \(url.path) → \(answer)",
+                    detailed: request.failure.map { "(\($0))" }, request: request.sequence,
+                    at: request.started.addingTimeInterval(request.duration / 1000), since: updated, secrets: secrets)
+            }
+            read.message = console.messages.last?.sequence ?? read.message
+            read.request = network.requests.last?.sequence ?? read.request
+        }
+
+        private mutating func add(
+            _ error: String, headline: String? = nil, detailed place: String?, sourceLine: String? = nil,
+            request: Int64? = nil, at date: Date, since updated: Date, secrets: [String]
+        ) {
+            func clean(_ text: String) -> String {
+                let safe = SecretRedactor.redact(text, knownSecrets: secrets)
+                return PageDevToolsScript.truncateUTF8(
+                    safe.trimmingCharacters(in: .whitespacesAndNewlines), maxBytes: Self.maximumBytes)
+            }
+            let text = clean(error)
+            guard !text.isEmpty, date >= updated else { return }
+            if let known = found.firstIndex(where: { $0.text == text }) {
+                found[known].at = date
+            } else if found.count < PageDevToolsScript.maxTelemetryEntries {
+                found.append(
+                    Found(
+                        text: text, headline: PageDevToolsScript.headline(of: headline.map(clean) ?? text),
+                        sourceLine: sourceLine,
+                        detail: (text.split(whereSeparator: \.isWhitespace).map(String.init)
+                            + [place.map(clean)].compactMap(\.self)).joined(separator: " "),
+                        request: request, at: date))
             }
         }
     }
@@ -195,8 +294,8 @@ final class BrowserPage: NSObject, BrowserMediaSessionCommandEndpoint {
     private var elementPicking: ElementPicking?
     /// Whether the person is pointing at an element for Ask.
     var isPickingElement: Bool { elementPicking != nil }
-    /// The element the person asked about from the page's menu, which the window hands to Ask.
-    var elementForAsk: BrowserAskElement?
+    /// The element the person asked about from the page's menu, or took back, which the window hands to Ask.
+    var elementForAsk: ElementForAsk?
     @ObservationIgnored private var devErrors = DevErrors()
     @ObservationIgnored private var committedURL: URL?
     /// The engine page whose activity is kept for being a local dev page.
@@ -705,29 +804,23 @@ final class BrowserPage: NSObject, BrowserMediaSessionCommandEndpoint {
         devDocumentStart = DevActivityPlace(
             message: enginePage.console(after: 0).messages.last?.sequence ?? 0,
             request: enginePage.network(after: 0).requests.last?.sequence ?? 0)
-        devErrors = DevErrors(read: devDocumentStart)
+        devErrors = DevErrors(read: devDocumentStart, after: devErrors)
     }
 
-    /// How many distinct errors the local dev page's document met: console errors, and requests to its own origin that
-    /// failed. The rules are `OhmOhmBrowserBridge.loopbackErrorSummary(for:)`'s, less the requests the page canceled.
-    func devErrorCount() -> Int {
-        guard devObservedPageID == enginePage.id, isOpenToAsk else { return 0 }
-        let messages = enginePage.console(after: devErrors.read.message).messages
-        let requests = enginePage.network(after: devErrors.read.request).requests
-        devErrors.read.message = messages.last?.sequence ?? devErrors.read.message
-        devErrors.read.request = requests.last?.sequence ?? devErrors.read.request
-        let origin = committedURL.flatMap(ProbeScript.originString(for:))?.lowercased()
-        for message in messages where message.level == .error { devErrors.add(message.text) }
-        for request in requests where request.failure != nil || request.status >= 500 {
-            let failure = request.failure?.lowercased() ?? ""
-            guard !failure.contains("abort"), !failure.contains("cancel"),
-                URL(string: request.url).flatMap(ProbeScript.originString(for:))?.lowercased() == origin
-            else { continue }
-            let method = request.method.isEmpty ? "GET" : request.method.uppercased()
-            devErrors.add("\(method) \(request.status) \(request.url)")
-        }
-        return devErrors.found.count
+    /// The distinct errors the local dev page's document met and still has: console errors, and requests to its own
+    /// origin that failed. A hot update that went through clears the ones before it. Nil when none is left, or the
+    /// person dismissed them all.
+    func devErrorSummary() -> PageDevToolsErrorSummary? {
+        guard devObservedPageID == enginePage.id, isOpenToAsk else { return nil }
+        let secrets = navigationContext.flatMap { OhmAgentVaultController.active?.recentSecrets(forTab: $0.tabID) }
+        devErrors.take(
+            enginePage.console(after: devDocumentStart.message), enginePage.network(after: devDocumentStart.request),
+            origin: committedURL.flatMap(ProbeScript.originString(for:))?.lowercased(), secrets: secrets ?? [])
+        return devErrors.summary
     }
+
+    /// Keeps the errors found so far out of the summary, until another one comes.
+    func dismissDevErrors() { devErrors.dismiss() }
 
     // MARK: - Actions - Elements for Ask
 
@@ -749,8 +842,12 @@ final class BrowserPage: NSObject, BrowserMediaSessionCommandEndpoint {
     }
 
     /// Lets the person point at an element, and hands `onPick` each one they pick: one for a click, and more for as
-    /// long as they hold Shift. `isPickingElement` is already false for the last.
-    func pickElements(_ onPick: @escaping @MainActor (BrowserAskElement) -> Void) {
+    /// long as they hold Shift. `isPickingElement` is already false for the last. `onTakeBack` hears of each one they
+    /// Shift-click again. ⌘C copies the element under the pointer for another app's agent instead.
+    func pickElements(
+        _ onPick: @escaping @MainActor (BrowserAskElement) -> Void,
+        onTakeBack: @escaping @MainActor (_ id: BrowserAskElement.ID) -> Void
+    ) {
         guard offersElements else { return }
         cancelElementPicking()
         elementPicker.finish()
@@ -759,20 +856,38 @@ final class BrowserPage: NSObject, BrowserMediaSessionCommandEndpoint {
         let session = UUID()
         let task = Task { [weak self] in
             var picks = true
+            var marked: [Int: BrowserAskElement.ID] = [:]
             while picks, let self {
                 let document = self.committedNavigationCount
                 let pick = await self.pick(
                     PageDevToolsScript.pickElementScript(session: session), within: Self.pickingLimit)
                 guard !Task.isCancelled else { return }
+                if pick?.status == .takenBack {
+                    if let id = pick?.mark.flatMap({ marked.removeValue(forKey: $0) }) { onTakeBack(id) }
+                    continue
+                }
                 let element = await self.element(of: pick, in: document)
                 guard !Task.isCancelled else { return }
                 picks = pick?.continuePicking == true
                 if !picks { self.elementPicking = nil }
                 if pick == nil { self.endPicker(session) }
-                if let element, self.offersElements { onPick(element) }
+                guard let element, self.offersElements else { continue }
+                if pick?.status == .copied {
+                    self.copyForAgent(element)
+                } else {
+                    if let mark = pick?.mark { marked[mark] = element.id }
+                    onPick(element)
+                }
             }
         }
         elementPicking = ElementPicking(task: task, session: session)
+    }
+
+    /// Copies `element` for an agent outside Ohm, its source by its place in the folder Ask works in here.
+    private func copyForAgent(_ element: BrowserAskElement) {
+        let copied = element.located(in: Self.askFolder(spaceID)).copied(through: downloadCenter.core)
+        OrbitAskMarkdownView.copyString(copied)
+        BrowserNoticeCenter.shared.post(.copied)
     }
 
     func cancelElementPicking() {
@@ -792,12 +907,16 @@ final class BrowserPage: NSObject, BrowserMediaSessionCommandEndpoint {
                 let script = PageDevToolsScript.pickElementScript(atX: point.x, y: point.y)
                 let pick = await pick(script, within: Self.inspectionLimit)
                 if let element = await element(of: pick, in: document), offersElements {
-                    elementForAsk = element
+                    elementForAsk = .picked(element)
                     element.inspection.selector.map(highlightElement)
                     return
                 }
             }
-            pickElements { [weak self] in self?.elementForAsk = $0 }
+            pickElements { [weak self] in
+                self?.elementForAsk = .picked($0)
+            } onTakeBack: { [weak self] in
+                self?.elementForAsk = .takenBack($0)
+            }
         }
     }
 
@@ -843,7 +962,7 @@ final class BrowserPage: NSObject, BrowserMediaSessionCommandEndpoint {
         let address = isSameDocument ? linkToCopy?.url?.absoluteString : nil
         // A picture can't be redacted, so none is kept unless it may be taken both before and after.
         var picture: Data?
-        if let crop = pick.crop, mayLookCloser(at: inspection, in: document) {
+        if pick.status == .picked, let crop = pick.crop, mayLookCloser(at: inspection, in: document) {
             picture = await self.picture(of: crop)
             if !mayLookCloser(at: inspection, in: document) { picture = nil }
         }
@@ -1143,3 +1262,30 @@ final class BrowserPage: NSObject, BrowserMediaSessionCommandEndpoint {
 }
 
 extension BrowserPage: BrowserStoreFirstObservable {}
+
+// MARK: - Dev Activity
+
+extension PageConsoleLog {
+    /// When the last hot update that went through began, or was in place where the dev server says no more. What the
+    /// page's old code did wrong is behind it.
+    var lastHotUpdate: Date? {
+        var (began, last): (Date?, Date?) = (nil, nil)
+        for message in messages {
+            switch PageDevToolsHotUpdate(message.text) {
+            case .began: began = message.at
+            case .applied: (last, began) = (began ?? message.at, nil)
+            case nil: break
+            }
+        }
+        return last
+    }
+}
+
+extension PageNetworkLog {
+    /// The sequences of the requests that only repeat another, as WebKit's resource timing repeats what a dev page's
+    /// own hooks told of.
+    var repeats: Set<Int64> {
+        let made = requests.map { PageDevToolsRequest(url: $0.url, method: $0.method, started: $0.started) }
+        return Set(PageDevToolsRequest.repeats(in: made).map { requests[$0].sequence })
+    }
+}

@@ -94,14 +94,86 @@ public struct PageDevToolsErrorSummary: Codable, Sendable, Hashable {
     public let hydrationErrors: Int
     public let failedRequests: Int
     public let total: Int
+    /// The first error in a few words.
     public let headline: String?
+    /// Where the first error is, as in `Cart.tsx:42`.
+    public let sourceLine: String?
+    /// Each error with where it is, the first ones only.
+    public let details: [String]
 
-    public init(consoleErrors: Int, hydrationErrors: Int, failedRequests: Int, headline: String?) {
+    public init(
+        consoleErrors: Int, hydrationErrors: Int, failedRequests: Int, headline: String?, sourceLine: String? = nil,
+        details: [String] = []
+    ) {
         self.consoleErrors = max(0, consoleErrors)
         self.hydrationErrors = max(0, hydrationErrors)
         self.failedRequests = max(0, failedRequests)
         self.total = self.consoleErrors + self.failedRequests
         self.headline = headline
+        self.sourceLine = sourceLine
+        self.details = details
+    }
+}
+
+/// A request a page made, as far as it takes to tell one from another.
+public struct PageDevToolsRequest: Sendable, Hashable {
+    /// How far apart the page's hook and its resource timing may say that one request began.
+    private static let startTolerance: TimeInterval = 1
+
+    /// The address without what one of the two records may leave out: its fragment and the values of its secrets.
+    private let address: String
+    private let method: String
+    private let started: Date
+
+    public init(url: String, method: String, started: Date) {
+        address = PageDevToolsScript.sanitizeAddress(String(url.prefix { $0 != "#" }))
+        (self.method, self.started) = (method, started)
+    }
+
+    /// The places in `requests` of those that only repeat another. WebKit's resource timing tells of each request the
+    /// page's hooks told of already, and knows no method. Each hooked request takes one such entry, the nearest.
+    public static func repeats(in requests: [PageDevToolsRequest]) -> Set<Int> {
+        var timings: [String: [Int]] = [:]
+        for (index, request) in requests.enumerated() where request.method.isEmpty {
+            timings[request.address, default: []].append(index)
+        }
+        var repeats: Set<Int> = []
+        guard !timings.isEmpty else { return repeats }
+        for hooked in requests where !hooked.method.isEmpty {
+            let distance = { abs(requests[$0].started.timeIntervalSince(hooked.started)) }
+            let nearest = (timings[hooked.address] ?? []).filter { !repeats.contains($0) }
+                .min { distance($0) < distance($1) }
+            if let nearest, distance(nearest) <= startTolerance { repeats.insert(nearest) }
+        }
+        return repeats
+    }
+}
+
+/// What a dev server's script in the page says of a hot update.
+public enum PageDevToolsHotUpdate: Sendable {
+    /// One began. What goes wrong from here on is the new code's.
+    case began
+    /// One is in place, and the page runs the new code.
+    case applied
+
+    private static let beginnings = [
+        "[fast refresh] rebuilding", "[webpack-dev-server] app updated. recompiling", "[hmr] checking for updates",
+    ]
+    private static let endings = [
+        "[vite] hot updated", "[fast refresh] done", "[hmr] app is up to date", "[hmr] updated modules",
+    ]
+
+    /// Nil when `message`, one of the page's console, says no such thing.
+    public init?(_ message: String) {
+        guard message.hasPrefix("[") else { return nil }
+        let start = message.prefix(64).lowercased()
+        if Self.endings.contains(where: start.hasPrefix) {
+            self = .applied
+        } else if Self.beginnings.contains(where: start.hasPrefix) {
+            self = .began
+        } else {
+            return nil
+        }
     }
 }
 
@@ -211,12 +283,18 @@ public struct PageDevToolsInspection: Codable, Sendable, Hashable {
 public struct PageDevToolsPick: Codable, Sendable, Hashable {
     public enum Status: String, Codable, Sendable {
         case picked
+        /// The person took back the element with the same `mark` by Shift-clicking it again.
+        case takenBack
+        /// The person pressed ⌘C to copy the element rather than ask about it.
+        case copied
         case cancelled
     }
 
     public let status: Status
     /// The person held Shift, so the picker stays for another element.
     public let continuePicking: Bool
+    /// Names an element that stays marked on the page while the person picks more.
+    public let mark: Int?
     /// The part of the view that shows the element, or nil when nothing there may be pictured.
     public let crop: PageDevToolsBounds?
     /// The way to the element from the document's root, by which the page's own world finds it again.
@@ -224,11 +302,12 @@ public struct PageDevToolsPick: Codable, Sendable, Hashable {
     public let inspection: PageDevToolsInspection?
 
     public init(
-        status: Status, continuePicking: Bool = false, crop: PageDevToolsBounds? = nil,
+        status: Status, continuePicking: Bool = false, mark: Int? = nil, crop: PageDevToolsBounds? = nil,
         path: [PageDevToolsDOMStep]? = nil, inspection: PageDevToolsInspection? = nil
     ) {
         self.status = status
         self.continuePicking = continuePicking
+        self.mark = mark
         self.crop = crop
         self.path = path
         self.inspection = inspection
@@ -245,6 +324,7 @@ public enum PageDevToolsScript {
     public static let maxOwnerStackFrames = 6
     public static let maxComponentNameChars = 160
     public static let maxSourcePathChars = 512
+    public static let maxHeadlineChars = 72
     public static let loopbackHandlerName = "ohmDevTelemetry"
 
     private static let hydrationMarkers: [String] = [
@@ -309,6 +389,25 @@ public enum PageDevToolsScript {
     public static func isHydrationError(_ text: String) -> Bool {
         let lower = text.lowercased()
         return hydrationMarkers.contains { lower.contains($0) }
+    }
+
+    /// An error's own words in one short line: without what every uncaught one starts with, or what JavaScriptCore adds.
+    public static func headline(of error: String) -> String {
+        let line = error.split(whereSeparator: \.isNewline).first.map(String.init) ?? ""
+        let words = line.trimmingCharacters(in: .whitespaces)
+            .replacing(#/^Uncaught (?:\(in promise\) )?/#, with: "")
+            .replacing(#/^(?:[A-Z]\w*)?Error: /#, with: "")
+            .replacing(#/\.? \((?:In '|evaluating ').*$/#, with: "")
+        guard words.count > maxHeadlineChars else { return words }
+        return words.prefix(maxHeadlineChars - 1).trimmingCharacters(in: .whitespaces) + "…"
+    }
+
+    /// The file's name and line of an error's `source`, or nil when that is the page's own document.
+    public static func sourceLine(of source: String?, line: Int) -> String? {
+        guard line > 0, let path = source.flatMap(normalizeSourcePath),
+            let name = path.split(separator: "/").last, name.contains("."), !path.hasSuffix("/")
+        else { return nil }
+        return "\(name):\(line)"
     }
 
     /// Normalizes an untrusted framework source path from the page, rejecting control chars and dangerous schemes.
@@ -489,11 +588,15 @@ public enum PageDevToolsScript {
             let data = try? JSONSerialization.data(withJSONObject: raw),
             let pick = try? JSONDecoder().decode(PageDevToolsPick.self, from: data)
         else { return nil }
-        guard pick.status == .picked else { return PageDevToolsPick(status: .cancelled) }
+        switch pick.status {
+        case .cancelled: return PageDevToolsPick(status: .cancelled)
+        case .takenBack: return PageDevToolsPick(status: .takenBack, continuePicking: true, mark: pick.mark)
+        case .picked, .copied: break
+        }
         guard let inspection = pick.inspection, inspection.found else { return nil }
         let sanitized = sanitizeInspection(inspection, knownSecrets: knownSecrets, workspaceRoot: workspaceRoot)
         return PageDevToolsPick(
-            status: .picked, continuePicking: pick.continuePicking,
+            status: pick.status, continuePicking: pick.continuePicking, mark: pick.mark,
             crop: sanitized.isPasswordOrVaultMasked || sanitized.isSensitive ? nil : pick.crop?.plausible,
             path: pick.path,
             inspection: sanitized)
@@ -1331,9 +1434,9 @@ public enum PageDevToolsScript {
           return { x: left, y: top, width: right - left, height: bottom - top };
         };
 
-        const picked = (el, continuePicking) => {
+        const picked = (el, continuePicking, status = 'picked') => {
           const inspection = inspectElement(el);
-          return { status: 'picked', continuePicking, crop: cropOf(el, inspection), path: pathTo(el), inspection };
+          return { status, continuePicking, crop: cropOf(el, inspection), path: pathTo(el), inspection };
         };
 
         """#
@@ -1376,6 +1479,9 @@ public enum PageDevToolsScript {
         let frame = 0;
         let glides = false;
         let isShown = false;
+        // The elements picked with Shift so far, each under a thin outline with its number.
+        let badges = [];
+        let marks = 0;
 
         const label = (el) => {
           const tag = el.tagName.toLowerCase();
@@ -1411,6 +1517,37 @@ public enum PageDevToolsScript {
           isShown = true;
         };
 
+        const layBadges = () => {
+          for (const [index, { el, ring, number }] of badges.entries()) {
+            const rect = el.isConnected && !isHeld ? el.getBoundingClientRect() : null;
+            const isSeen = rect && rect.width + rect.height > 0;
+            style(ring, { display: isSeen ? 'block' : 'none' });
+            if (!isSeen) continue;
+            style(ring, {
+              transform: `translate(${rect.left}px, ${rect.top}px)`, width: `${rect.width}px`, height: `${rect.height}px`
+            });
+            number.textContent = String(index + 1);
+          }
+        };
+
+        const badge = (el) => {
+          const ring = make({
+            position: 'fixed', left: '0', top: '0', display: 'none', 'box-sizing': 'border-box',
+            'pointer-events': 'none', border: '1px solid rgba(0, 122, 255, 0.7)', 'border-radius': '3px'
+          });
+          const number = make({
+            position: 'absolute', left: '-1px', top: '-1px', 'box-sizing': 'border-box', 'min-width': '15px',
+            padding: '0 4px', font: '600 10px/14px -apple-system, "SF Pro Text", system-ui, sans-serif',
+            'font-variant-numeric': 'tabular-nums', 'text-align': 'center', color: 'white',
+            background: 'rgb(0, 122, 255)', 'border-radius': '3px 0 3px 0'
+          });
+          ring.append(number);
+          root.insertBefore(ring, box);
+          marks += 1;
+          badges.push({ el, ring, number, mark: marks });
+          return marks;
+        };
+
         const select = (el) => {
           current = el;
           name.textContent = label(el);
@@ -1434,6 +1571,7 @@ public enum PageDevToolsScript {
           if (isOver || isHeld) return;
           aim();
           place();
+          layBadges();
         };
         const schedule = () => { frame = frame || requestAnimationFrame(update); };
 
@@ -1476,16 +1614,32 @@ public enum PageDevToolsScript {
             style(pill, { transition: 'opacity 100ms ease-out' });
           }
           hide();
+          layBadges();
           if (!still) await pause(100);
           await drawn();
         };
 
-        const pick = (keeps) => {
+        const takeBack = (taken) => {
+          taken.ring.remove();
+          badges = badges.filter((other) => other !== taken);
+          layBadges();
+          if (isHeld) hide();
+          turn = turn.then(() => answer({ status: 'takenBack', continuePicking: true, mark: taken.mark }));
+        };
+
+        // What is picked while the last element is pictured leaves the badges away, as `next` shows them again.
+        const pick = (keeps, status) => {
+          const wasHeld = isHeld;
           isHeld = false;
-          update();
+          aim();
+          place();
+          isHeld = wasHeld;
           if (!current) return;
-          const result = picked(current, keeps);
+          const taken = keeps && badges.find((other) => other.el === current);
+          if (taken) return takeBack(taken);
+          const result = picked(current, keeps, status);
           if (!keeps) return end(result);
+          result.mark = badge(current);
           const flashed = flash();
           turn = turn.then(() => flashed).then(() => answer(result));
         };
@@ -1568,6 +1722,14 @@ public enum PageDevToolsScript {
           schedule();
         });
         listen(['keydown', 'keyup'], (event) => {
+          const copies = event.metaKey && !event.ctrlKey && !event.altKey && !event.shiftKey &&
+            event.key.toLowerCase() === 'c';
+          if (copies) {
+            event.preventDefault();
+            event.stopImmediatePropagation();
+            if (event.type === 'keydown' && !event.repeat) pick(false, 'copied');
+            return;
+          }
           if (event.metaKey || event.ctrlKey || event.altKey || !Object.hasOwn(keys, event.key)) return;
           event.preventDefault();
           event.stopImmediatePropagation();
@@ -1687,6 +1849,12 @@ public enum PageDevToolsScript {
                 try { return new URL(urlStr, location.href).origin === location.origin; } catch (_) { return false; }
               };
 
+              // The whole address of a request, as resource timing names it too, without its secrets.
+              const wholeURL = (raw) => {
+                const safe = scrub(raw);
+                try { return clamp(new URL(safe, document.baseURI || location.href).href); } catch (_) { return safe; }
+              };
+
               const formatArg = (arg) => {
                 if (typeof arg === 'string') return arg;
                 if (arg instanceof Error) return arg.message || String(arg);
@@ -1706,7 +1874,8 @@ public enum PageDevToolsScript {
                   const t = line.trim();
                   if (!t || t === 'Error') continue;
                   let m = /\\(?([^\\s()]+):(\\d+):(\\d+)\\)?$/.exec(t);
-                  if (m) return { source: scrub(m[1]), line: parseInt(m[2], 10) || 0 };
+                  // WebKit writes the function's name and an @ before the address.
+                  if (m) return { source: scrub(m[1].replace(/^[^\\/@]*@/, '')), line: parseInt(m[2], 10) || 0 };
                 }
                 return { source: null, line: 0 };
               };
@@ -1777,7 +1946,7 @@ public enum PageDevToolsScript {
                   const startWall = Date.now();
                   const startPerf = performance.now();
                   const sameOrigin = isSameOriginURL(rawURL);
-                  const safeURL = scrub(rawURL);
+                  const safeURL = wholeURL(rawURL);
                   return origFetch.apply(this, arguments).then((response) => {
                     post({
                       kind: 'network',
@@ -1820,7 +1989,7 @@ public enum PageDevToolsScript {
                     const rawURL = String(url ?? '');
                     xhrMeta.set(this, {
                       method: String(method || 'GET').toUpperCase(),
-                      url: scrub(rawURL),
+                      url: wholeURL(rawURL),
                       isSameOrigin: isSameOriginURL(rawURL),
                       startWall: 0,
                       startPerf: 0

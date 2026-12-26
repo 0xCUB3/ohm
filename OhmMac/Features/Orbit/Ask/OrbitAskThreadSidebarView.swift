@@ -93,6 +93,8 @@ struct OrbitAskThreadSidebar: View {
     /// Whether the list has its own button for a new chat.
     let showsNewThread: Bool
     let onExitSearch: () -> Void
+    /// Hides the list, where it stays open beside the chat.
+    var onHide: (() -> Void)? = nil
     var onPrefetch: ((UUID) -> Void)? = nil
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @FocusState private var renamingFieldFocused: Bool
@@ -152,8 +154,17 @@ struct OrbitAskThreadSidebar: View {
 
     private func header(folders: [AskFolderGroup]) -> some View {
         HStack(spacing: 2) {
+            if let onHide {
+                Button("Hide Chat List", systemImage: "bubble.left.and.bubble.right", action: onHide)
+                    .labelStyle(.iconOnly)
+                    .help("Hide Chat List")
+                    .accessibilityIdentifier("orbit-ask-toggle-history")
+                    .padding(.trailing, 4)
+            }
+            // ⌘F finds in the chat.
             OrbitSettingsSearchField(
-                text: $searchText, accessibilityLabel: String(localized: "Search Chats"), onExit: onExitSearch
+                text: $searchText, accessibilityLabel: String(localized: "Search Chats"), takesFind: false,
+                onExit: onExitSearch
             )
             .controlSize(.large)
             .padding(.trailing, 4)
@@ -168,8 +179,8 @@ struct OrbitAskThreadSidebar: View {
                         .accessibilityIdentifier("orbit-ask-new-thread")
                 }
             }
-            .buttonStyle(BrowserFieldButtonStyle(symbolSize: 14, size: CGSize(width: 28, height: 28)))
         }
+        .buttonStyle(BrowserFieldButtonStyle(symbolSize: 14, size: CGSize(width: 28, height: 28)))
         .padding(.horizontal, 10)
         .padding(.vertical, 8)
     }

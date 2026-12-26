@@ -39,6 +39,7 @@ struct AskComposer: Equatable {
     var tabs: [UUID] = []
     var quotes: [ChatQuote] = []
     var elements: [BrowserAskElement] = []
+    var errors: BrowserAskPageErrors?
     var files: [BrowserAskAttachment] = []
     var omitsPage = false
     var takenOut = BrowserAskTakenOut()
@@ -46,8 +47,25 @@ struct AskComposer: Equatable {
     /// Whether it holds nothing the person wrote or added.
     var isEmpty: Bool {
         draft.allSatisfy(\.isWhitespace) && page == nil && tabs.isEmpty && quotes.isEmpty && elements.isEmpty
-            && files.isEmpty
+            && errors == nil && files.isEmpty
     }
+}
+
+/// The model a message field named last for one choice of agent and model, for the next time it shows before the agents
+/// are found.
+struct AskModelLabel: Codable, Equatable {
+    let providerID: String?
+    let symbol: String
+    let title: String
+}
+
+/// Where the person reads in a chat that they scrolled up in.
+struct AskReadingPlace: Equatable {
+    let turnID: UUID
+    /// The turn's place among all of the chat's.
+    let index: Int
+    /// How far into the turn the top of the view is, as a part of its height, which the width of the chat changes.
+    let depth: CGFloat
 }
 
 /// What a chat's message field held before a sent prompt took its place there.
@@ -120,6 +138,7 @@ final class AskSessionStore {
     private static let remoteProgressLimit = 12
     private static let maxConcurrentLocalTurns = 4
     private static let newDraftKey = "new"
+    private static let modelLabelsKey = "ohm.ask.modelLabels"
     static let autoOffloadDefaultsKey = "ohm.ask.autoOffloadWhenBusy"
     static let remoteRetryDelays: [Duration] = [.seconds(5), .seconds(15), .seconds(30), .seconds(60)]
     static let reconnectDelays: [Duration] = [.seconds(1), .seconds(4), .seconds(10)]
@@ -165,6 +184,11 @@ final class AskSessionStore {
     private(set) var previewTabIDs: [UUID: [UUID]] = [:]
     var shown: [UUID: Shown] = [:]
     @ObservationIgnored var chatsBesideTabs: [UUID: UUID] = [:]
+    /// Where the person left each chat they aren't at the end of, for the sidebar and the Ask tab alike.
+    @ObservationIgnored var readingPlaces: [UUID: AskReadingPlace] = [:]
+    @ObservationIgnored private var modelLabels: [String: AskModelLabel] =
+        UserDefaults.standard.data(forKey: modelLabelsKey)
+        .flatMap { try? JSONDecoder().decode([String: AskModelLabel].self, from: $0) } ?? [:]
     var composers: [UUID?: AskComposer] = [:]
     private var offers: [UUID: AskOffer] = [:]
     /// The message field a sent prompt was last put back in, as it was left then, and what the prompt took the place of.
@@ -700,6 +724,27 @@ final class AskSessionStore {
         return (id, settings.modelID, settings.effortID)
     }
 
+    /// The label a message field showed last for `thread`'s choice of model, or for `folder`'s in a new chat.
+    func modelLabel(of thread: BrowserAskThread?, in folder: AskFolder) -> AskModelLabel? {
+        modelLabels[modelLabelKey(of: thread, in: folder)]
+    }
+
+    func rememberModelLabel(_ label: AskModelLabel, of thread: BrowserAskThread?, in folder: AskFolder) {
+        let key = modelLabelKey(of: thread, in: folder)
+        guard modelLabels[key] != label else { return }
+        modelLabels[key] = label
+        UserDefaults.standard.set(try? JSONEncoder().encode(modelLabels), forKey: Self.modelLabelsKey)
+    }
+
+    /// What was chosen, before the agents say what that comes to.
+    private func modelLabelKey(of thread: BrowserAskThread?, in folder: AskFolder) -> String {
+        let settings = thread == nil ? entry(of: folder).settings : nil
+        let (providerID, modelID) = (
+            thread?.providerID ?? settings?.providerID, thread?.modelID ?? settings?.modelID
+        )
+        return [folder.hostID?.uuidString, providerID, modelID].map { $0 ?? "" }.joined(separator: "|")
+    }
+
     static func isOnDeviceOnlyProvider(_ providerID: String?) -> Bool {
         providerID == "apple-intelligence"
     }
@@ -1152,6 +1197,15 @@ final class AskSessionStore {
         composers[id, default: .init()].elements = elements
     }
 
+    func pageErrors(for id: UUID?) -> BrowserAskPageErrors? { composers[id]?.errors }
+    func setPageErrors(_ errors: BrowserAskPageErrors?, for id: UUID?) {
+        composers[id, default: .init()].errors = errors
+    }
+
+    func detachElement(_ elementID: BrowserAskElement.ID, for id: UUID?) {
+        setElements(elements(for: id).filter { $0.id != elementID }, for: id)
+    }
+
     /// Adds an element picked for composer `id`, a chat or the Space of a new one, in place of the same one picked
     /// before. Its sources are checked against the folder the chat works in.
     func attach(_ element: BrowserAskElement, for id: UUID?) {
@@ -1180,8 +1234,11 @@ final class AskSessionStore {
         composer.tabs = turn.attachedPage?.tabs.map(\.id) ?? []
         composer.quotes = turn.quotes
         composer.elements = turn.elements
+        composer.errors = turn.attachedPage?.errors
         composer.files = turn.attachments
         #if os(iOS)
+            // Nor has it one for a page's errors.
+            composer.errors = nil
             // The field there has no page chip of its own, so a whole open tab moves into tabs; preserve any
             // selection, excerpt, or address that cannot be represented by a tab ID.
             if let page = composer.page, page.selection == nil, page.excerpts.isEmpty, let tabID = page.tabID {
@@ -1207,6 +1264,7 @@ final class AskSessionStore {
         rest.sources = page.excerpts.isEmpty ? nil : page.excerpts
         rest.quotes = nil
         rest.elements = nil
+        rest.errors = nil
         guard rest.address != nil || rest.selection != nil || rest.sources != nil else { return nil }
         return hasAuthorizedPage(rest) ? rest : nil
     }
@@ -1614,6 +1672,7 @@ final class AskSessionStore {
         forgetWorks(of: turns)
         composers[id] = nil
         saveDrafts()
+        readingPlaces[id] = nil
         offers[id] = nil
         clearedWorkspaces.remove(id)
         leaseGates.removeValue(forKey: id)
@@ -1648,7 +1707,7 @@ final class AskSessionStore {
             && (thread.workspacePath == nil || thread.workspacePath == lastFolders[thread.spaceID])
             && draft(for: thread.id).allSatisfy(\.isWhitespace) && composers[thread.id]?.page == nil
             && attachedTabs(for: thread.id).isEmpty && attachments(for: thread.id).isEmpty
-            && elements(for: thread.id).isEmpty && thread.queue.isEmpty
+            && elements(for: thread.id).isEmpty && pageErrors(for: thread.id) == nil && thread.queue.isEmpty
     }
 
     func setWorkspace(_ path: String?, for id: UUID) {
@@ -1969,7 +2028,9 @@ final class AskSessionStore {
         var rest = BrowserAskPageContext(link: nil, title: "", sources: page.tabs)
         rest.quotes = page.quotes
         rest.elements = page.elements
-        return page.tabs.isEmpty && turn.quotes.isEmpty && page.elements?.isEmpty != false ? nil : rest
+        rest.errors = page.errors
+        return page.tabs.isEmpty && turn.quotes.isEmpty && page.elements?.isEmpty != false && page.errors == nil
+            ? nil : rest
     }
 
     func continueTurn(_ turnID: UUID, in id: UUID) {

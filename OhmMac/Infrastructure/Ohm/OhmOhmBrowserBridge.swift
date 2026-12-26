@@ -406,9 +406,9 @@ final class OhmOhmBrowserBridge: OhmBrowserBridge {
 
     func switchEngine(tabID: UUID, compatibility: Bool) async -> Bool {
         guard let page = try? page(tabID), let current = page.corePage.state?.engine else { return false }
-        let standard = defaultEngine
-        let target = compatibility ? core.state.engines?.engines.map(\.kind).first { $0 != standard } : standard
-        guard let target else { return false }
+        // Agents ask for Chromium as `compatibility` and for WebKit as `default`, whichever one the person made theirs.
+        let target: EngineKind = compatibility ? .chromium : .webKit
+        guard core.state.engines?.engines.contains(where: { $0.kind == target }) == true else { return false }
         if current == target {
             guard reloadPage(page) else { return false }
             forget(tabID)
@@ -1515,11 +1515,13 @@ final class OhmOhmBrowserBridge: OhmBrowserBridge {
     func networkEntries(tabID: UUID, statusMin: Int?, urlContains: String?, limit: Int, clear: Bool) async throws
         -> [AgentNetworkEntry]
     {
-        let log = try page(tabID, reading: true).enginePage.network(after: networkRead[tabID] ?? 0)
+        let enginePage = try page(tabID, reading: true).enginePage
+        let log = enginePage.network(after: networkRead[tabID] ?? 0)
         guard !log.requests.isEmpty else { return [] }
         if clear, let last = log.requests.last { networkRead[tabID] = last.sequence }
+        let repeats = enginePage.network(after: 0).repeats
         let knownSecrets = application.vault.recentSecrets(forTab: tabID)
-        return log.requests.map { request in
+        return log.requests.filter { !repeats.contains($0.sequence) }.map { request in
             AgentNetworkEntry(
                 method: request.method.isEmpty ? "GET" : request.method,
                 url: SecretRedactor.redact(request.url, knownSecrets: knownSecrets),
@@ -1999,8 +2001,10 @@ final class OhmOhmBrowserBridge: OhmBrowserBridge {
         }
     }
 
+    /// The engine a page runs in as agents name it, where `compatibility` is Chromium. A tab without a page goes to the
+    /// engine the person made the default.
     private func engineKind(of engine: EngineKind?) -> BrowserEngine {
-        engine.map { $0 == defaultEngine ? .webkit : .compatibility } ?? .webkit
+        (engine ?? defaultEngine) == .chromium ? .compatibility : .webkit
     }
 
     private func copySummary(_ id: UUID) -> AgentTabSummary? {

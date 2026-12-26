@@ -50,9 +50,15 @@ struct OrbitAskComposerView: View {
         var quote: ChatQuote?
         var help: String?
         var open: (() -> Void)?
+        /// Copies what the chip stands for to an agent outside Ohm.
+        var copy: (() -> Void)?
         var remove: (() -> Void)?
 
-        var isPage: Bool { if case .tab = icon { true } else { false } }
+        /// All of what the chip has no room for.
+        var fullTitle: String {
+            guard case .tab = icon else { return help ?? quote?.text ?? title }
+            return title + "\n" + String(localized: "Ask can see this page")
+        }
     }
 
     // MARK: - Variables
@@ -90,7 +96,7 @@ struct OrbitAskComposerView: View {
     @State private var selectedChipID: String?
     @State private var composerCardHeight: CGFloat = 0
     @State private var isMovingToWorktree = false
-    @State private var devErrorCount = 0
+    @State private var devErrors: PageDevToolsErrorSummary?
     @State private var cachedFolderProbe = FolderProbe(path: nil, exists: true, isGitRepo: false)
     @AppStorage(AskFollowUpBehavior.storageKey) private var followUpBehavior = AskFollowUpBehavior.standard
 
@@ -99,8 +105,9 @@ struct OrbitAskComposerView: View {
     private var elements: [BrowserAskElement] { ask.elements(for: chatID) }
     private var draftText: String { ask.draft(for: chatID) }
     private var trimmedPrompt: String { draftText.trimmingCharacters(in: .whitespacesAndNewlines) }
+    private var pageErrors: BrowserAskPageErrors? { ask.pageErrors(for: chatID) }
     private var hasNothingToSend: Bool {
-        trimmedPrompt.isEmpty && attachments.isEmpty && quotes.isEmpty && elements.isEmpty
+        trimmedPrompt.isEmpty && attachments.isEmpty && quotes.isEmpty && elements.isEmpty && pageErrors == nil
     }
     private var draftBinding: Binding<String> {
         Binding(get: { ask.draft(for: chatID) }, set: { ask.setDraft($0, for: chatID) })
@@ -138,15 +145,25 @@ struct OrbitAskComposerView: View {
         guard let page = devPage, let tabID = shownWebTab?.id else { return nil }
         return ErrorWatch(tabID: tabID, document: page.committedNavigationCount)
     }
-    private var errorOffer: String? {
-        guard devErrorCount > 0, draftText.isEmpty, thread?.isRunning != true, devPage != nil else { return nil }
-        return devErrorCount == 1
-            ? String(localized: "Fix 1 error on this page")
-            : String(localized: "Fix \(devErrorCount) errors on this page")
+    /// The errors the field offers to fix, while it is empty.
+    private var offeredErrors: PageDevToolsErrorSummary? {
+        guard draftText.isEmpty, pageErrors == nil, thread?.isRunning != true, devPage != nil else { return nil }
+        return devErrors
+    }
+    /// Says what `errors` are about: the first one, where it is, and how many more there are.
+    private static func offer(to errors: PageDevToolsErrorSummary) -> String? {
+        errors.headline.map { headline in
+            [
+                String(localized: "Fix “\(headline)”"), errors.sourceLine.map { "· " + $0 },
+                errors.total > 1 ? "+\(errors.total - 1)" : nil,
+            ].compactMap(\.self).joined(separator: " ")
+        }
     }
     private var ghost: OrbitAskComposerTextView.Ghost {
         let text = draftText
-        if let suggestion = suggestion ?? errorOffer { return .init(text: "", words: suggestion, takesTab: true) }
+        if let suggestion = suggestion ?? offeredErrors.flatMap(Self.offer) {
+            return .init(text: "", words: suggestion, takesTab: true)
+        }
         guard text.hasPrefix("/"), text.hasSuffix(" "), caretOffset == text.utf16.count,
             let command = offer.commands.first(where: { text == "/\($0.name) " })
         else { return .init(text: "", words: composerPlaceholder) }
@@ -401,11 +418,11 @@ struct OrbitAskComposerView: View {
             if !Task.isCancelled { files = found }
         }
         .task(id: errorWatch) {
-            devErrorCount = 0
+            devErrors = nil
             guard let page = devPage else { return }
             while !Task.isCancelled {
-                let count = page.devErrorCount()
-                if devErrorCount != count { devErrorCount = count }
+                let errors = page.devErrorSummary()
+                if devErrors != errors { devErrors = errors }
                 try? await Task.sleep(for: .seconds(2))
             }
         }
@@ -599,6 +616,7 @@ struct OrbitAskComposerView: View {
                     title: isThere ? ask.name(of: folder) : String(localized: "\(ask.name(of: folder)) (Missing)"),
                     site: mac?.name ?? "",
                     icon: isThere ? .folder(ask.entry(of: folder)) : .symbol("folder.badge.questionmark"),
+                    truncation: .tail,
                     remove: { ask.setFolder(AskFolder(hostID: folder.hostID), for: ensureActiveThread().id) }))
         } else if let mac {
             chips.append(ContextChip(id: "folder", title: mac.name, icon: .symbol(mac.symbol)))
@@ -615,7 +633,9 @@ struct OrbitAskComposerView: View {
                 chips.append(ContextChip(page: tab, title: page.displayTitle, remove: removePage))
             } else {
                 chips.append(
-                    ContextChip(id: "page", title: page.displayTitle, icon: .symbol("doc.text"), remove: removePage))
+                    ContextChip(
+                        id: "page", title: page.displayTitle, icon: .symbol("doc.text"), truncation: .tail,
+                        remove: removePage))
             }
         }
         chips += attachedTabs.map { tab in ContextChip(page: tab, title: tab.displayTitle) { toggleTab(tab.id) } }
@@ -629,7 +649,15 @@ struct OrbitAskComposerView: View {
             ContextChip(
                 id: element.id.uuidString, title: element.title,
                 icon: .symbol("chevron.left.forwardslash.chevron.right"), help: element.place,
-                open: { show(element) }, remove: { ask.setElements(elements.filter { $0.id != element.id }, for: id) })
+                open: { show(element) }, copy: { copyForAgent(element) },
+                remove: { ask.detachElement(element.id, for: id) })
+        }
+        if let errors = pageErrors {
+            chips.append(
+                ContextChip(
+                    id: "errors", title: errors.headline, site: errors.count > 1 ? "+\(errors.count - 1)" : "",
+                    icon: .symbol("exclamationmark.triangle"), truncation: .tail,
+                    help: errors.details.joined(separator: "\n"), remove: { ask.setPageErrors(nil, for: id) }))
         }
         chips += attachments.map { file in
             ContextChip(id: file.id.uuidString, title: file.filename, icon: .symbol(file.symbolName)) {
@@ -715,7 +743,12 @@ struct OrbitAskComposerView: View {
         .foregroundStyle(isSelected ? AnyShapeStyle(.white) : AnyShapeStyle(.secondary))
         .padding(.horizontal, 8).frame(height: 22)
         .background(isSelected ? AnyShapeStyle(Color.accentColor) : AnyShapeStyle(.fill.tertiary), in: Capsule())
-        .help(chip.isPage ? String(localized: "Ask can see this page") : chip.help ?? chip.quote?.text ?? "")
+        .help(chip.fullTitle)
+        .contextMenu {
+            if let copy = chip.copy {
+                Button("Copy for Agent", systemImage: "doc.on.doc", action: copy).labelStyle(.titleAndIcon)
+            }
+        }
         .id(chip.id)
     }
 
@@ -736,7 +769,15 @@ struct OrbitAskComposerView: View {
         page.pickElements { element in
             ask.attach(element, for: composerID())
             if !page.isPickingElement { isComposerFocused = true }
+        } onTakeBack: {
+            ask.detachElement($0, for: composerID())
         }
+    }
+
+    private func copyForAgent(_ element: BrowserAskElement) {
+        guard let core = model?.browser.core else { return }
+        OrbitAskMarkdownView.copyString(element.copied(through: core))
+        model?.chrome.showNotice(.copied)
     }
 
     /// Outlines `element` on its page, while the page still shows it.
@@ -886,8 +927,15 @@ struct OrbitAskComposerView: View {
     }
 
     private func takeSuggestion() -> Bool {
-        guard let suggestion = suggestion ?? errorOffer else { return false }
-        replaceDraft(suggestion)
+        if let suggestion {
+            replaceDraft(suggestion)
+            return true
+        }
+        guard let errors = offeredErrors, let words = Self.offer(to: errors), let tab = shownWebTab, let page = devPage
+        else { return false }
+        ask.setPageErrors(
+            BrowserAskPageErrors(errors, tabID: tab.id, spaceID: page.spaceID, link: page.linkToCopy), for: chatID)
+        replaceDraft(words)
         return true
     }
 
@@ -915,6 +963,9 @@ struct OrbitAskComposerView: View {
             selectedRowID = nil
         } else if let thread, suggestion != nil {
             ask.dismissSuggestion(for: thread.id)
+        } else if offeredErrors != nil {
+            devPage?.dismissDevErrors()
+            devErrors = nil
         } else if let thread, let turn = thread.runningTurn {
             ask.stop(thread.id, turn: turn.id)
         } else if !isFullTab, let onCloseDrawer {
@@ -980,7 +1031,16 @@ struct OrbitAskComposerView: View {
         let actual =
             selection.model?.id == "default"
             ? selection.provider?.models.first { $0.id == thread?.turns.last?.modelTitle } : nil
-        let label = actual?.title ?? selection.model?.title ?? selection.provider?.title ?? "Model"
+        let resolved = selection.provider.map { provider in
+            AskModelLabel(
+                providerID: provider.id, symbol: provider.symbol,
+                title: actual?.title ?? selection.model?.title ?? provider.title)
+        }
+        // Until the agents are found, what the field said last for this choice stands in, or nothing.
+        let shown =
+            resolved ?? ask.modelLabel(of: thread, in: askFolder)
+            ?? (ask.hasFoundProviders
+                ? AskModelLabel(providerID: selection.providerID, symbol: selection.symbol, title: "Model") : nil)
         let activeEffort =
             selection.provider?.isReady == true && (selection.model?.efforts.count ?? 0) > 1
             ? (selection.model?.efforts.first { $0.id == effortID } ?? selection.model?.efforts.first) : nil
@@ -997,13 +1057,13 @@ struct OrbitAskComposerView: View {
                 }
                 .buttonStyle(.borderless)
             }
-        } else {
+        } else if let shown {
             Button {
                 showsModels.toggle()
             } label: {
                 HStack(spacing: 4) {
-                    OrbitProviderIcon(providerID: selection.providerID, fallbackSymbol: selection.symbol)
-                    choiceLabel(label)
+                    OrbitProviderIcon(providerID: shown.providerID, fallbackSymbol: shown.symbol)
+                    choiceLabel(shown.title)
                 }
             }
             .buttonStyle(.plain)
@@ -1024,8 +1084,10 @@ struct OrbitAskComposerView: View {
                         } : nil)
             }
             .help(thread?.isRunning == true ? "Change model for your next message" : "Change model")
-            .accessibilityLabel(Text("Model: \(label)"))
+            .accessibilityLabel(Text("Model: \(shown.title)"))
             .accessibilityIdentifier("orbit-ask-model-picker")
+            .onChange(of: resolved, initial: true) { _, resolved in remember(resolved) }
+            .onChange(of: chatID) { remember(resolved) }
             if let provider = selection.provider, let model = selection.model, let activeEffort {
                 Menu {
                     Picker(
@@ -1040,6 +1102,10 @@ struct OrbitAskComposerView: View {
                 .help("Change effort").accessibilityLabel(Text("Effort: \(activeEffort.title)"))
             }
         }
+    }
+
+    private func remember(_ label: AskModelLabel?) {
+        if let label { ask.rememberModelLabel(label, of: thread, in: askFolder) }
     }
 
     private func choiceLabel(_ title: String) -> some View {
@@ -1166,7 +1232,9 @@ struct OrbitAskComposerView: View {
     private func submitAsk(steer: Bool = false) {
         quoting.save()
         guard canSubmitAsk else { return }
-        let (pendingID, typedPrompt, quotes, pageTab) = (chatID, trimmedPrompt, quotes, pageTab)
+        let (pendingID, typedPrompt, quotes, pageTab, pageErrors) = (
+            chatID, trimmedPrompt, quotes, pageTab, pageErrors
+        )
         let files = attachments + elements.compactMap(\.picture)
         let elements = elements.map { element in
             var sent = element
@@ -1178,8 +1246,10 @@ struct OrbitAskComposerView: View {
         let prompt =
             !typedPrompt.isEmpty || !quotes.isEmpty
             ? typedPrompt
-            : elements.isEmpty
-                ? String(localized: "What’s in the attached files?") : String(localized: "Explain what I picked.")
+            : !elements.isEmpty
+                ? String(localized: "Explain what I picked.")
+                : pageErrors.map { String(localized: "Fix “\($0.headline)”") }
+                    ?? String(localized: "What’s in the attached files?")
         let isOwnTab = !active.turns.isEmpty && pageTab?.id == active.boundTabID && active.hostDeviceID == nil
         var page = ask.attachedPage(for: active.id)
         if page == nil, !isOwnTab || !tabs.isEmpty { page = pageTab.flatMap { model?.askPageContext($0.id) } }
@@ -1195,6 +1265,10 @@ struct OrbitAskComposerView: View {
             page = page ?? BrowserAskPageContext(link: nil, title: "")
             page?.elements = elements
         }
+        if let pageErrors {
+            page = page ?? BrowserAskPageContext(link: nil, title: "")
+            page?.errors = pageErrors
+        }
         let boundTabID = isFullTab || active.isRunning || page?.selection != nil ? nil : page?.tabID
         if ask.submit(
             prompt: prompt, steer: steer, in: active.id, page: page, attachments: files, boundTabID: boundTabID)
@@ -1203,6 +1277,7 @@ struct OrbitAskComposerView: View {
             ask.setAttachments([], for: pendingID)
             ask.setQuotes([], for: pendingID)
             ask.setElements([], for: pendingID)
+            ask.setPageErrors(nil, for: pendingID)
         }
     }
 }
@@ -1210,6 +1285,8 @@ struct OrbitAskComposerView: View {
 extension OrbitAskComposerView.ContextChip {
     @MainActor fileprivate init(page tab: TabStateModel, title: String, remove: @escaping () -> Void) {
         let site = OrbitPaletteNavigationItem.stripWWW(tab.address?.host() ?? "")
-        self.init(id: tab.id.uuidString, title: title, site: site == title ? "" : site, icon: .tab(tab), remove: remove)
+        self.init(
+            id: tab.id.uuidString, title: title, site: site == title ? "" : site, icon: .tab(tab), truncation: .tail,
+            remove: remove)
     }
 }

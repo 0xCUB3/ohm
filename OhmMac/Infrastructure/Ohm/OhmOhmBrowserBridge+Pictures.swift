@@ -22,6 +22,7 @@ extension OhmOhmBrowserBridge {
 
     /// Takes a picture of `tabID`. When `viewportWidth` or `colorScheme` is given, renders a disposable hidden copy in
     /// the same Space/profile at the requested size and appearance so the user's live visible tab is never disturbed.
+    /// Chromium takes no color scheme from its view, so a copy of a Chromium page in another scheme runs in WebKit.
     func picture(
         tabID: UUID, fullPage: Bool, ref: String?, selector: String?, viewportWidth: Int?, colorScheme: String?
     ) async throws -> BrowserPagePicture {
@@ -75,6 +76,14 @@ extension OhmOhmBrowserBridge {
             throw BrowserBridgeError.navigationFailed(url.absoluteString)
         }
         defer { closeCopy(copyID) }
+        if appearance != nil, let opened = hiddenCopies.page(copyID), opened.corePage.state?.engine != .webKit {
+            guard await opened.move(to: .webKit), opened.corePage.state?.engine == .webKit else {
+                throw BrowserBridgeError.scriptError(
+                    "This page runs in Chromium, which can't show a copy in another color scheme, and WebKit can't open it. Leave out `colorScheme`."
+                )
+            }
+            opened.runAtDocumentStart(PageMediaScript.silenceScript)
+        }
         let copy = try page(copyID, reading: true)
         if !WebKitPageAgents.configureStage(for: copy.nativeView, size: targetSize, appearance: appearance) {
             copy.nativeView.frame = CGRect(origin: .zero, size: targetSize)

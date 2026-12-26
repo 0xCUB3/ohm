@@ -265,7 +265,7 @@ struct OrbitMacShellView: View {
                     setReaderFocusMode(false)
                     if wasOpen { return }
                 }
-                toggleAskDrawer()
+                if focusesOpenAskDrawer() { askFocusRequest &+= 1 } else { toggleAskDrawer() }
             }
             .onReceive(NotificationCenter.default.publisher(for: .orbitToggleReaderFocus)) { note in
                 // A window ID names one window; without one only the focused window answers.
@@ -538,7 +538,8 @@ struct OrbitMacShellView: View {
 
     private var browserDetail: some View {
         let shellSpace = shellSpace
-        let offersDock = canDockAsk
+        // The window's toolbar has the button already where it shows.
+        let offersDock = canDockAsk && !usesToolbar
         return VStack(spacing: 0) {
             if !isReaderFocusMode && !layout.showsSidebar {
                 OrbitSeparateStripHost(model: model, layout: layout, usesToolbar: usesToolbar)
@@ -643,8 +644,14 @@ struct OrbitMacShellView: View {
 
     /// Opens Ask beside the page with the element the person picked there. Its field takes the keyboard once they have
     /// picked their last, since the page has it until then.
-    private func askAboutElement(_ element: BrowserAskElement) {
+    private func askAboutElement(_ asked: BrowserPage.ElementForAsk) {
         guard canShowAskDrawer, let ask = ohm?.activate().ask else { return }
+        guard case .picked(let element) = asked else {
+            if case .takenBack(let id) = asked {
+                ask.detachElement(id, for: currentChatID ?? model.browser.shownSpace?.id)
+            }
+            return
+        }
         if !isAskDrawerVisible { toggleAskDrawer() }
         ask.attach(element, for: currentChatID ?? model.browser.shownSpace?.id)
         if model.pages.activePage?.isPickingElement != true { askFocusRequest &+= 1 }
@@ -744,6 +751,14 @@ struct OrbitMacShellView: View {
             settlePages(insetBy: .init(top: 0, leading: 0, bottom: 0, trailing: -ask - Self.dividerWidth))
         }
         showsAskDrawer = shown
+    }
+
+    /// Whether ⌥⌘A goes to an Ask sidebar that is open while the keyboard is elsewhere, rather than closing it. The
+    /// menu's own item, clicked, does what it says.
+    private func focusesOpenAskDrawer() -> Bool {
+        guard isAskDrawerVisible, let window = askDrawerAnchor.view?.window else { return false }
+        let isClick = NSApp.currentEvent.map { [.leftMouseDown, .leftMouseUp].contains($0.type) } == true
+        return !isClick && !isResponderInsideAskDrawer(window.firstResponder, in: window)
     }
 
     private func toggleAskDrawer() {
@@ -915,11 +930,15 @@ struct OrbitMacShellView: View {
         else { return }
         model.browser.selectTab(webTab.id)
         model.pages.select()
-        if let threadID {
-            openAskInDrawer(threadID, focuses: true)
-        } else if !isAskDrawerVisible {
-            toggleAskDrawer()
-        }
+        // The person chose what goes beside the tab, whoever works in it.
+        drawerPlace = shownPlace
+        if let threadID { return openAskInDrawer(threadID, focuses: true) }
+        guard let ask = ohm?.activate().ask, canShowAskDrawer else { return }
+        ask.clearNotificationDestination(in: model.windowID)
+        ask.showNew(in: model.browser.shownSpace?.id)
+        moveAskDrawer(toShown: true)
+        askFocusRequest &+= 1
+        agentBeads.close()
     }
 
     /// Opens chat `threadID` in its Space's full Ask tab.
@@ -1009,7 +1028,7 @@ private struct OrbitShellEventBridge: View {
     let onPutAwayDownloads: () -> Void
     let onExitReaderFocus: () -> Void
     let onCloseAskDrawer: () -> Void
-    let onAskAboutElement: (BrowserAskElement) -> Void
+    let onAskAboutElement: (BrowserPage.ElementForAsk) -> Void
     let canDismissAskDrawerOnEscape: () -> Bool
 
     @State private var editingTabID: UUID?

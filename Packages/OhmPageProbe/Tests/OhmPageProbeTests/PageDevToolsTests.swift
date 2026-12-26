@@ -314,6 +314,90 @@ struct PageDevToolsTests {
         #expect(secondTeardown == false)
     }
 
+    @Test("A failed relative fetch and a POST 500 each count once, with whole addresses, beside what WebKit timed")
+    @MainActor
+    func requestsAreWholeAndCountOnce() async throws {
+        let host = TestWebView(handlerName: PageDevToolsScript.loopbackHandlerName)
+        await host.load(
+            "<!doctype html><html><body></body></html>", baseURL: URL(string: "http://localhost:3000/shop/cart")!)
+        _ = try await host.exec(
+            """
+            window.fetch = async (input) => {
+              if (String(input).includes('/broken')) return new Response('', { status: 500 });
+              throw new TypeError('Load failed');
+            };
+            return true;
+            """)
+        #expect(try await host.eval(PageDevToolsScript.devTelemetryScript()) as? Bool == true)
+        _ = try await host.exec(
+            """
+            try { await fetch('/api/x?token=supersecret123'); } catch (_) {}
+            await fetch('http://localhost:3000/api/broken', { method: 'POST' });
+            await new Promise((resolve) => {
+              const xhr = new XMLHttpRequest();
+              xhr.open('PUT', 'api/y');
+              xhr.addEventListener('loadend', resolve);
+              xhr.send();
+            });
+            return true;
+            """)
+        try await Task.sleep(for: .milliseconds(100))
+
+        let hooked = host.messages.filter { $0["kind"] as? String == "network" }
+        #expect(
+            hooked.compactMap { $0["url"] as? String } == [
+                "http://localhost:3000/api/x?token=[REDACTED]", "http://localhost:3000/api/broken",
+                "http://localhost:3000/shop/api/y",
+            ])
+        #expect(hooked.allSatisfy { $0["isSameOrigin"] as? Bool == true })
+        #expect(hooked.first?["failure"] as? String == "Load failed")
+        #expect(hooked.dropFirst().first?["status"] as? Int == 500)
+
+        func requests(_ method: (String) -> String, later: TimeInterval = 0) throws -> [PageDevToolsRequest] {
+            try hooked.map {
+                PageDevToolsRequest(
+                    url: try #require($0["url"] as? String), method: method(try #require($0["method"] as? String)),
+                    started: Date(timeIntervalSince1970: try #require($0["start"] as? Double) / 1000 + later))
+            }
+        }
+        let own = try requests { $0 }
+        let timed = try requests({ _ in "" }, later: 0.02)
+        #expect(PageDevToolsRequest.repeats(in: own + timed) == [3, 4, 5])
+        // The same address asked for again, or at another time, is another request.
+        #expect(PageDevToolsRequest.repeats(in: own + own).isEmpty)
+        #expect(PageDevToolsRequest.repeats(in: timed + timed + own) == [0, 1, 2])
+        #expect(try PageDevToolsRequest.repeats(in: own + requests({ _ in "" }, later: 30)).isEmpty)
+        let start = try #require(hooked[0]["start"] as? Double)
+        let bare = PageDevToolsRequest(
+            url: "http://localhost:3000/api/x?token=supersecret123#top", method: "",
+            started: Date(timeIntervalSince1970: start / 1000))
+        #expect(PageDevToolsRequest.repeats(in: own + [bare]) == [3])
+    }
+
+    @Test("An error's headline is its own words, its place a file's line, and a dev server's update is told apart")
+    func errorSummaryWords() {
+        #expect(
+            PageDevToolsScript.headline(
+                of: "Uncaught TypeError: x is not a function. (In 'x()', 'x' is undefined)\nat Cart")
+                == "x is not a function")
+        #expect(PageDevToolsScript.headline(of: "Uncaught (in promise) Error: No cart") == "No cart")
+        #expect(PageDevToolsScript.headline(of: String(repeating: "word ", count: 40)).count <= 72)
+        #expect(
+            PageDevToolsScript.sourceLine(of: "http://localhost:5173/src/Cart.tsx?t=17", line: 42) == "Cart.tsx:42")
+        #expect(PageDevToolsScript.sourceLine(of: "http://localhost:5173/", line: 42) == nil)
+        #expect(PageDevToolsScript.sourceLine(of: nil, line: 42) == nil)
+
+        for message in [
+            "[vite] hot updated: /src/Cart.tsx", "[Fast Refresh] done in 48ms", "[HMR] App is up to date.",
+        ] {
+            #expect(PageDevToolsHotUpdate(message) == .applied)
+        }
+        #expect(PageDevToolsHotUpdate("[Fast Refresh] rebuilding") == .began)
+        for message in ["[vite] Internal Server Error", "[HMR] Cannot apply update.", "Cart hot updated"] {
+            #expect(PageDevToolsHotUpdate(message) == nil)
+        }
+    }
+
     // MARK: - Element inspection
 
     @Test("Bounds no page could have are left out, as NaN, infinite, negative or huge ones")
@@ -537,6 +621,30 @@ struct PageDevToolsTests {
         let second = try #require(try await pick(in: host, "", session: session))
         #expect(second.inspection?.id == "outer" && !second.continuePicking)
         #expect(try await isClean(host))
+    }
+
+    @Test("A second Shift-click takes an element back, and ⌘C answers the element under the pointer to copy")
+    @MainActor
+    func pickerTakesBackAndCopies() async throws {
+        let host = TestWebView()
+        await host.load(Self.pickerPage)
+        let session = UUID()
+        let shiftClick = "send('click', 104, 104, { shiftKey: true })"
+
+        let first = try #require(try await pick(in: host, shiftClick, session: session))
+        #expect(first.status == .picked && first.continuePicking && first.mark != nil)
+        let taken = try #require(try await pick(in: host, shiftClick, session: session))
+        #expect(taken.status == .takenBack && taken.continuePicking && taken.mark == first.mark)
+        let again = try #require(try await pick(in: host, shiftClick, session: session))
+        #expect(again.status == .picked && again.mark != first.mark)
+
+        let copied = try #require(
+            try await pick(
+                in: host, "send('pointermove', 250, 200); send('keydown', 250, 200, { key: 'c', metaKey: true })",
+                session: session))
+        #expect(copied.status == .copied && !copied.continuePicking && copied.inspection?.id == "outer")
+        #expect(try await isClean(host))
+        #expect(try await host.eval("seen.length === 0") as? Bool == true)
     }
 
     @Test("Arrow keys walk to the parent and back, and Escape, a right-click or Ohm ends the picker without a trace")

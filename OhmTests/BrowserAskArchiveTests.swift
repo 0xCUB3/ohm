@@ -349,6 +349,11 @@ final class BrowserAskArchiveTests: XCTestCase {
         var page = makePage(selection: "Five rides", tabID: UUID(), spaceID: spaceID, sources: [tab])
         page.quotes = [quote]
         page.elements = [element]
+        let summary = PageDevToolsErrorSummary(
+            consoleErrors: 1, hydrationErrors: 0, failedRequests: 0, headline: "x is not a function",
+            details: ["TypeError: x is not a function"])
+        let errors = try XCTUnwrap(BrowserAskPageErrors(summary, tabID: tab.id, spaceID: spaceID, link: nil))
+        page.errors = errors
         let file = BrowserAskAttachment(fileURL: dir.appending(path: "notes.txt"))
         let sent = makeTurn("Which one?", page: page, attachments: [file])
         let other = makeTurn("And then?")
@@ -367,13 +372,14 @@ final class BrowserAskArchiveTests: XCTestCase {
         XCTAssertEqual(store.draft(for: chat.id), "Which one?")
         XCTAssertEqual(store.quotes(for: chat.id), [quote])
         XCTAssertEqual(store.elements(for: chat.id), [element])
+        XCTAssertEqual(store.pageErrors(for: chat.id), errors)
         XCTAssertEqual(store.attachments(for: chat.id), [file])
         XCTAssertEqual(store.attachedTabs(for: chat.id), [tab.id])
         let restored = try XCTUnwrap(store.attachedPage(for: chat.id))
         XCTAssertEqual(restored.selection, "Five rides")
         XCTAssertEqual(restored.tabID, page.tabID)
         XCTAssertTrue(
-            restored.tabs.isEmpty && restored.quotes == nil && restored.elements == nil,
+            restored.tabs.isEmpty && restored.quotes == nil && restored.elements == nil && restored.errors == nil,
             "What the person takes out of the message field must not be sent with its page.")
 
         // Another prompt over an untouched one still leads back to the person's own words.
@@ -392,6 +398,34 @@ final class BrowserAskArchiveTests: XCTestCase {
         // An empty message field has nothing to give back.
         let blank = store.startThread(in: spaceID)
         XCTAssertNil(store.restoreForEditing(sent, in: blank.id))
+    }
+
+    /// What leaves Ohm for another app's agent names none of Ohm's tabs and carries the address Super Copy hands out.
+    /// A page's errors go to Ask with their tab on this Mac alone, and hold their Space to its lock.
+    func testAPickedElementAndAPagesErrorsSayOnlyWhatTheirReaderMayKnow() throws {
+        let core = BrowserStore.hostingPages().core
+        let (tabID, spaceID) = (UUID(), UUID())
+        let element = BrowserAskElement(
+            tabID: tabID, spaceID: spaceID, address: "https://shop.example/cart?utm_source=mail&item=9",
+            inspection: PageDevToolsInspection(
+                found: true, tag: "button", source: PageDevToolsSource(file: "/repo/src/Buy.tsx", line: 4),
+                selector: "#buy"))
+        let copied = element.copied(through: core)
+        XCTAssertTrue(copied.hasPrefix("[Picked Element]"))
+        XCTAssertTrue(copied.contains("Page: https://shop.example/cart?item=9\n"))
+        XCTAssertTrue(copied.contains("Source: Buy.tsx:4"))
+        XCTAssertFalse(copied.contains(tabID.uuidString) || copied.contains("/repo"))
+
+        let summary = PageDevToolsErrorSummary(
+            consoleErrors: 2, hydrationErrors: 0, failedRequests: 1, headline: "x is not a function",
+            details: ["TypeError: x is not a function (Cart.tsx:42)"])
+        var page = BrowserAskPageContext(link: nil, title: "")
+        page.errors = BrowserAskPageErrors(summary, tabID: tabID, spaceID: spaceID, link: nil)
+        XCTAssertEqual(page.spaceIDs(spaceIDForTab: { _ in nil }), [spaceID])
+        let (here, away) = (page.modelPrompt(for: "Fix it"), page.modelPrompt(for: "Fix it", onThisMac: false))
+        XCTAssertTrue(here.hasPrefix("Fix it" + BrowserAskTurn.contextMarker))
+        XCTAssertTrue(away.contains("- TypeError: x is not a function (Cart.tsx:42)\n- and 2 more"))
+        XCTAssertFalse(away.contains(tabID.uuidString))
     }
 
     func testAttachedTabsAreNamedToTheAgentAndGoWithOnePrompt() async throws {

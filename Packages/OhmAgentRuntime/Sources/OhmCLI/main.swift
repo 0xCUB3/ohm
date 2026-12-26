@@ -55,7 +55,7 @@ struct OhmCLI {
           ohm [--device <name|id>] <tabs|open|navigate|snapshot|act|read|screenshot|console|network|inspect> ...
           ohm tabs [--agent] [--json]
           ohm open <url> [--background|--show|--foreground] [--json]   (default: background; prints tab ID)
-          ohm close <tabID> [--json]
+          ohm close (<tabID> | --tab <tabID>) [--json]
           ohm navigate <url|back|forward|reload> [--tab <id>] [--json]
           ohm read [--tab <id>] [--max-chars <n>] [--offset <n>] [--hidden] [--from-top] [--json]
           ohm eval <js> [--tab <id>] [--world agent|page] [--json]
@@ -361,10 +361,10 @@ struct OhmCLI {
     }
 
     private static func handleClose(_ args: [String], target: OhmLiveTarget) {
-        let usage = "Usage: ohm close <tabID> [--json]"
-        let parsed = parseFlags(args, bools: ["--json"], usage: usage)
-        guard parsed.positional.count == 1, !parsed.positional[0].hasPrefix("-") else { fail(usage, code: 2) }
-        let tabID = parsed.positional[0]
+        let usage = "Usage: ohm close (<tabID> | --tab <tabID>) [--json]"
+        let parsed = parseFlags(args, bools: ["--json"], valued: ["--tab"], usage: usage)
+        let named = parsed.positional + (parsed.values["--tab"] ?? [])
+        guard named.count == 1, let tabID = named.first, !tabID.hasPrefix("-") else { fail(usage, code: 2) }
         let reply = callTool("browser_close", command: "close", arguments: ["tabID": tabID], target: target)
         guard OhmJSON.parseObject(reply)?["ok"] as? Bool == true else {
             fail("ohm close: Ohm didn't close tab \(tabID).")
