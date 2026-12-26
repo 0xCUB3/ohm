@@ -644,7 +644,13 @@ struct OhmReactiveWatchersTests {
                 onJobRegistered: { job in registeredIDs.withLock { $0.append(job.id.uuidString) } },
                 onJobUnwatched: { id in unwatchedIDs.withLock { $0.append(id) } })
 
-            let secondary = ["watch_job", "watch_pull_request", "thread_fork", "thread_merge_back", "worktree_handoff"]
+            let coreWatchers = ["watch_job", "watch_pull_request", "schedule_task"]
+            let secondary = ["thread_fork", "thread_merge_back", "worktree_handoff"]
+            for tool in coreWatchers {
+                #expect(AgentToolCatalog.coreToolNames.contains(tool))
+                #expect(AgentToolCatalog.askMCPToolNames.contains(tool))
+                #expect(!AgentToolCatalog.mcpToolNames.contains(tool))
+            }
             for tool in secondary {
                 #expect(!AgentToolCatalog.coreToolNames.contains(tool))
                 #expect(AgentToolCatalog.askMCPToolNames.contains(tool))
@@ -663,7 +669,7 @@ struct OhmReactiveWatchersTests {
             let privateCtx = AgentPolicyContext(isPrivateSpace: true)
             let privateSearch = await dispatcher.dispatch(
                 AgentToolCall(name: "tool_search", argumentsJSON: #"{"query":"*"}"#), context: privateCtx)
-            for tool in secondary { #expect(!privateSearch.contentJSON.contains("\"\(tool)\"")) }
+            for tool in coreWatchers + secondary { #expect(!privateSearch.contentJSON.contains("\"\(tool)\"")) }
             #expect(
                 await dispatcher.dispatch(
                     AgentToolCall(name: "watch_job", argumentsJSON: #"{"action":"list"}"#), context: privateCtx
@@ -734,6 +740,81 @@ struct OhmReactiveWatchersTests {
                 "params": ["name": "watch_pull_request", "arguments": ["action": "list"]],
             ])
             #expect(callReply["error"] == nil && (callReply["result"] as? [String: Any])?["isError"] as? Bool == false)
+        }
+    }
+
+    @Test("Allows watch_job and watch_pull_request in Look mode while blocking Private Spaces")
+    func reactiveWatchersAllowedInLookModeAndBlockedInPrivateSpace() async throws {
+        try await withTempDir { dir in
+            let threadID = UUID()
+            let processWatcher = OhmProcessWatcher { _ in }
+            defer { processWatcher.stop() }
+            let prWatcher = OhmPullRequestWatcher(
+                storeURL: dir.appendingPathComponent("pr-watches.json"), runner: { _, _ in makeSnapshot() },
+                onEvent: { _ in })
+            defer { prWatcher.stop() }
+
+            let dispatcher = AgentToolDispatcher(artifactsDirectory: dir)
+            await dispatcher.setReactiveWatcherProviders(
+                threadID: threadID, processWatcher: { processWatcher }, pullRequestWatcher: { prWatcher })
+
+            let lookCtx = AgentPolicyContext(trustDialMode: .look)
+            let privateLookCtx = AgentPolicyContext(isPrivateSpace: true, trustDialMode: .look)
+
+            let listJobs = await dispatcher.dispatch(
+                AgentToolCall(name: "watch_job", argumentsJSON: #"{"action":"list"}"#), context: lookCtx)
+            #expect(!listJobs.isError)
+
+            let proc = try runShell("sleep 5")
+            defer {
+                if proc.isRunning { proc.terminate() }
+                proc.waitUntilExit()
+            }
+            let watchJob = await dispatcher.dispatch(
+                AgentToolCall(
+                    name: "watch_job",
+                    argumentsJSON: #"{"action":"watch","pid":\#(proc.processIdentifier),"label":"look-watch"}"#),
+                context: lookCtx)
+            #expect(!watchJob.isError)
+            let jobID = try #require(OhmJSON.parseObject(watchJob.contentJSON)?["id"] as? String)
+            let unwatchJob = await dispatcher.dispatch(
+                AgentToolCall(name: "watch_job", argumentsJSON: #"{"action":"unwatch","id":"\#(jobID)"}"#),
+                context: lookCtx)
+            #expect(!unwatchJob.isError)
+
+            let watchPR = await dispatcher.dispatch(
+                AgentToolCall(
+                    name: "watch_pull_request",
+                    argumentsJSON: #"{"action":"watch","repository":"ohm/ohm","prNumber":99,"until":"merged"}"#),
+                context: lookCtx)
+            #expect(!watchPR.isError && prWatcher.activeWatchCount == 1)
+
+            // Private Spaces still block both watchers even in Look mode.
+            #expect(
+                await dispatcher.dispatch(
+                    AgentToolCall(name: "watch_job", argumentsJSON: #"{"action":"list"}"#), context: privateLookCtx
+                ).isError)
+            #expect(
+                await dispatcher.dispatch(
+                    AgentToolCall(
+                        name: "watch_job",
+                        argumentsJSON: #"{"action":"watch","pid":\#(proc.processIdentifier),"label":"private"}"#),
+                    context: privateLookCtx
+                ).isError)
+            #expect(
+                await dispatcher.dispatch(
+                    AgentToolCall(
+                        name: "watch_pull_request",
+                        argumentsJSON: #"{"action":"watch","repository":"ohm/ohm","prNumber":100,"until":"merged"}"#),
+                    context: privateLookCtx
+                ).isError)
+            #expect(prWatcher.activeWatchCount == 1)
+
+            // schedule_task stays blocked in Look mode.
+            #expect(
+                await dispatcher.dispatch(
+                    AgentToolCall(name: "schedule_task", argumentsJSON: #"{"action":"list"}"#), context: lookCtx
+                ).isError)
         }
     }
 

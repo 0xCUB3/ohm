@@ -863,7 +863,8 @@ public enum AgentToolCatalog {
         "browser_tabs", "browser_open", "browser_close", "browser_copy", "browser_snapshot", "browser_act",
         "browser_batch", "browser_read", "browser_screenshot", "browser_navigate", "browser_inspect",
         "browser_sign_in", "browser_fetch", "browser_search", "browser_repl", "orchestrator_capabilities",
-        "delegate_task", "task_status", "task_cancel", "thread_read", "tool_search", "tool_call",
+        "delegate_task", "task_status", "task_cancel", "thread_read", "watch_job", "watch_pull_request",
+        "schedule_task", "tool_search", "tool_call",
     ]
     /// Accepted keys for strict `browser_*` argument validation (including internal/legacy aliases).
     fileprivate static let validBrowserArguments: [String: Set<String>] = {
@@ -3388,6 +3389,7 @@ public actor AgentToolDispatcher {
         "activity_search",
         "workspace_locate", "workspace_list", "workspace_read",
         "orchestrator_capabilities", "delegate_task", "task_status", "thread_list", "thread_read",
+        "watch_job", "watch_pull_request",
         "device_list", "device_snapshot", "tool_search", "tool_call",
     ]
 
