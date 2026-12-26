@@ -56,7 +56,7 @@ struct OhmCLI {
           ohm tabs [--agent] [--json]
           ohm open <url> [--background|--show|--foreground] [--json]   (default: background; prints tab ID)
           ohm close (<tabID> | --tab <tabID>) [--json]
-          ohm navigate <url|back|forward|reload> [--tab <id>] [--json]
+          ohm navigate <url|back|forward|reload> [--tab <id>] [--engine chromium|webkit|default|compatibility] [--json] (engine requires reload)
           ohm read [--tab <id>] [--max-chars <n>] [--offset <n>] [--hidden] [--from-top] [--json]
           ohm eval <js> [--tab <id>] [--world agent|page] [--json]
           ohm ask <prompt> [--folder <path>] [--json]
@@ -75,7 +75,7 @@ struct OhmCLI {
           ohm act (<ref> | --selector <css> | --role <role> [--name <text>] | --name <text>) <click|fill|type|press|select|hover|focus|scroll|upload> [text|path...] [--path <file>]... [--tab <id>] [--json]
           ohm repl <js-code>
           ohm browse script [-e <code> | --file <path>] [--close]
-          ohm screenshot [--tab <id>] [--annotated] [--width <px>] [--color-scheme light|dark] [--format jpeg|png] [--out <path>] [--json]
+          ohm screenshot [--tab <id>] [--annotated] [--full-page [--part <n>] | --ref <ref> | --selector <css>] [--width <px>] [--color-scheme light|dark] [--format jpeg|png] [--out <path>] [--json]
           ohm devices [list | host --on|--off | pair [<invite-url>] | access <device> tabs|ask | revoke <device> | tabs <device> | open <device> <url> | send <device> <prompt> [--cwd <path>] [--session <id>] | steer <device> <session-id> <prompt> | stop <device> <session-id>] [--json]
           ohm sync [status | on | off] [--json]
           ohm adblock [status | lists | rules | on | off | update | add <url|file>... | enable <list>... | disable <list>...
@@ -124,16 +124,8 @@ struct OhmCLI {
 
     // MARK: - Actions
 
-    private static let devToolsSubcommands: Set<String> = ["console", "network", "inspect"]
-
     static func main() async {
         let (target, rawArgs) = OhmCLIArgParser.extractLiveTarget(Array(CommandLine.arguments.dropFirst()))
-        if let first = rawArgs.first, devToolsSubcommands.contains(first) {
-            let rest = Array(rawArgs.dropFirst())
-            if rest.contains("--help") || rest.contains("-h") { return print(usage(for: first)) }
-            await dispatch(first, args: rest, target: target)
-            return
-        }
         if rawArgs.first == "--ask" {
             let rest = Array(rawArgs.dropFirst())
             if rest.isEmpty { fail("Usage: ohm --ask <prompt>", code: 2) }
@@ -164,7 +156,7 @@ struct OhmCLI {
 
     private static func closestCommand(to input: String) -> String? {
         let lower = input.lowercased()
-        let all = OhmCLIArgParser.knownSubcommands.union(devToolsSubcommands)
+        let all = OhmCLIArgParser.knownSubcommands
         var best: (name: String, distance: Int)?
         for command in all {
             let d = levenshtein(lower, command)
@@ -347,6 +339,12 @@ struct OhmCLI {
         guard process.terminationStatus == 0 else {
             fail("ohm open: couldn't find the Ohm app. Install Ohm, then try again.")
         }
+        if asJSON {
+            return print(
+                OhmJSON.string([
+                    "ok": true, "url": url.absoluteString, "background": background, "via": "launchServices",
+                ]))
+        }
         print("Opened \(url.absoluteString) in Ohm.")
     }
 
@@ -374,10 +372,13 @@ struct OhmCLI {
 
     private static func handleNavigate(_ args: [String], target: OhmLiveTarget) {
         let usage =
-            "Usage: ohm navigate <url|back|forward|reload> [--tab <id>] [--engine default|compatibility] [--json]"
+            "Usage: ohm navigate <url|back|forward|reload> [--tab <id>] [--engine chromium|webkit|default|compatibility] [--json]"
         let parsed = parseFlags(args, bools: ["--json"], valued: ["--tab", "--engine"], usage: usage)
         guard parsed.positional.count == 1, !parsed.positional[0].hasPrefix("-") else { fail(usage, code: 2) }
         let dest = parsed.positional[0]
+        if parsed.value("--engine") != nil, dest.lowercased() != "reload" {
+            fail("ohm navigate: --engine requires reload", code: 2)
+        }
         var arguments: [String: Any] = [:]
         parsed.copy(strings: ["--tab": "tabID", "--engine": "engine"], to: &arguments)
         switch dest.lowercased() {
@@ -534,8 +535,9 @@ struct OhmCLI {
         if parsed.has("--json") { return onlyAgent ? printJSON(tabs) : print(json) }
         if tabs.isEmpty { print(onlyAgent ? "No open agent tabs." : "No open tabs.") }
         for tab in tabs {
+            let engine = tab.engine == .compatibility ? "[Chromium] " : ""
             print(
-                "\(tab.isActive ? "*" : " ") \(tab.id.uuidString)  \(tab.title.isEmpty ? "(untitled)" : tab.title)  \(tab.urlString)"
+                "\(tab.isActive ? "*" : " ") \(tab.id.uuidString)  \(engine)\(tab.title.isEmpty ? "(untitled)" : tab.title)  \(tab.urlString)"
             )
         }
     }
@@ -751,15 +753,24 @@ struct OhmCLI {
 
     private static func handleScreenshot(_ args: [String], target: OhmLiveTarget) {
         let parsed = parseFlags(
-            args, bools: ["--annotated", "--json"],
-            valued: ["--tab", "--format", "--out", "--width", "--color-scheme"], strict: true,
+            args, bools: ["--annotated", "--json", "--full-page"],
+            valued: ["--tab", "--format", "--out", "--width", "--color-scheme", "--ref", "--selector", "--part"],
+            strict: true,
             usage:
-                "Usage: ohm screenshot [--tab <id>] [--annotated] [--width <px>] [--color-scheme light|dark] [--format jpeg|png] [--out <path>] [--json]"
+                "Usage: ohm screenshot [--tab <id>] [--annotated] [--full-page [--part <n>] | --ref <ref> | --selector <css>] [--width <px>] [--color-scheme light|dark] [--format jpeg|png] [--out <path>] [--json]"
         )
         var arguments: [String: Any] = [
             "annotated": parsed.has("--annotated"), "format": parsed.value("--format")?.lowercased() ?? "png",
         ]
-        parsed.copy(strings: ["--tab": "tabID"], to: &arguments)
+        parsed.copy(
+            strings: ["--tab": "tabID", "--ref": "ref", "--selector": "selector"],
+            bools: ["--full-page": "fullPage"], to: &arguments)
+        if let raw = parsed.value("--part") {
+            guard parsed.has("--full-page"), let part = Int(raw), part > 0 else {
+                fail("ohm screenshot: --part requires --full-page and a positive integer", code: 2)
+            }
+            arguments["part"] = part
+        }
         if let rawWidth = parsed.value("--width") {
             guard let width = Int(rawWidth), width >= 240, width <= 3840 else {
                 fail("ohm screenshot: --width must be an integer between 240 and 3840", code: 2)
@@ -792,6 +803,7 @@ struct OhmCLI {
             "path": destination, "byteCount": data.count,
             "mimeType": isPNG ? "image/png" : "image/jpeg", "tabID": (obj["tabID"] as? String) ?? "",
         ]
+        for key in ["engine", "fallbackNote", "parts"] { result[key] = obj[key] }
         if let markdown = obj["markdown"] as? String, !markdown.isEmpty { result["markdown"] = markdown }
         printJSONOr(parsed.has("--json"), result) { print(destination) }
     }
@@ -877,14 +889,15 @@ struct OhmCLI {
                 requireCount(1, "Usage: ohm devices tabs <device> [--json]")
                 print(OhmJSON.prettyString(try control(["action": "tabs", "device": rest[0]], allowDaemon: true)))
             case "open":
-                requireCount(2, "Usage: ohm devices open <device> <url>")
-                _ = try control(["action": "open", "device": rest[0], "url": rest[1]], allowDaemon: true)
-                print("Sent \(rest[1]) to \(rest[0]).")
+                requireCount(2, "Usage: ohm devices open <device> <url> [--json]")
+                let reply = try control(["action": "open", "device": rest[0], "url": rest[1]], allowDaemon: true)
+                printJSONOr(asJSON, reply) { print("Sent \(rest[1]) to \(rest[0]).") }
             case "stop":
-                requireCount(2, "Usage: ohm devices stop <device> <session-id>")
+                requireCount(2, "Usage: ohm devices stop <device> <session-id> [--json]")
                 let sid = requireUUID(rest[1], context: "ohm devices stop", label: "session ID")
-                _ = try control(["action": "stop", "device": rest[0], "sessionID": sid.uuidString], allowDaemon: true)
-                print("Stopped session \(rest[1]) on \(rest[0]).")
+                let reply = try control(
+                    ["action": "stop", "device": rest[0], "sessionID": sid.uuidString], allowDaemon: true)
+                printJSONOr(asJSON, reply) { print("Stopped session \(rest[1]) on \(rest[0]).") }
             case "send", "steer":
                 let usage =
                     action == "steer"

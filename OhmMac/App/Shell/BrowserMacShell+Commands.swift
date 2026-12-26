@@ -45,6 +45,7 @@ extension BrowserMacShell {
             confirmPersonsQuit()
             return true
         }
+        guard application.browser.core.state.setupCompleted != false else { return false }
         guard !isQuitting else { return true }
         // A focused Chromium page keeps the window-cycling key from AppKit,
         // so it cycles here for every page.
@@ -125,7 +126,9 @@ extension BrowserMacShell {
     /// commands say. A new window needs no window, and any other window that
     /// has a close button, such as Settings, can close itself.
     func canPerform(_ command: ShortcutCommand) -> Bool {
-        guard !isQuitting, NSApp.modalWindow == nil, NSApp.keyWindow?.attachedSheet == nil else { return false }
+        guard application?.browser.core.state.setupCompleted != false, !isQuitting,
+            NSApp.modalWindow == nil, NSApp.keyWindow?.attachedSheet == nil
+        else { return false }
         if let windowless = BrowserMacCommand.of(command)?.withoutWindow, let windows {
             return actions(for: command) != nil || windowless.isAvailable(windows)
         }

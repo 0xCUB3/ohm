@@ -408,7 +408,8 @@ public enum OhmCLIArgParser {
     private static let jsonDecoder = JSONDecoder()
     public static let knownSubcommands: Set<String> = [
         "guide", "skills", "memory", "activity", "doctor", "session", "repl", "mcp", "connect", "exec", "status",
-        "tabs", "open", "close", "eval", "read", "navigate", "ask", "thread", "browse", "snapshot", "act", "screenshot",
+        "console", "network", "inspect", "tabs", "open", "close", "eval", "read", "navigate", "ask", "thread", "browse",
+        "snapshot", "act", "screenshot",
         "devices", "sync", "adblock", "service", "computer", "sign-in", "space", "device", "schedule",
     ]
     private static let execValueFlags: Set<String> = [

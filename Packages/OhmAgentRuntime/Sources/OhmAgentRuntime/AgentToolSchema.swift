@@ -598,8 +598,8 @@ public enum AgentToolCatalog {
                 [
                     "action": en(["goto", "back", "forward", "reload"], "goto"), "url": s,
                     "engine": en(
-                        ["compatibility", "default"], nil,
-                        "'compatibility' switches to built-in Chromium (CDP, WebGPU, Chrome APIs, cross-engine checks); 'default' uses WebKit"
+                        ["compatibility", "default", "chromium", "webkit"], nil,
+                        "Reload only. Use 'chromium' or 'compatibility' for Chromium, 'webkit' or 'default' for WebKit."
                     ),
                 ], additional: false, tab: true),
             ro(
@@ -631,7 +631,9 @@ public enum AgentToolCatalog {
                 [
                     "annotated": f, "fullPage": f, "ref": str("Target element"), "selector": s, "part": int(1),
                     "width": int(min: 240, max: 3840, "Viewport width in CSS px (renders in a hidden copy)"),
-                    "colorScheme": en(["light", "dark"], nil, "Color scheme override (renders in a hidden copy)"),
+                    "colorScheme": en(
+                        ["light", "dark"], nil,
+                        "Render in a hidden WebKit copy. The response reports the rendering engine and any fallback."),
                     "format": en(["jpeg", "png", "pdf"], "jpeg"),
                     "show": bool(false, "Save sharp image; include returned markdown"),
                 ], additional: false, tab: true),
@@ -1258,12 +1260,18 @@ public actor AgentToolDispatcher {
             let (bridge, tabID) = try await tabToUse(from: args, uses: context)
             let action = ((Self.str("action", args)) ?? "goto").lowercased()
             let rawEngine = Self.trimmed(Self.str("engine", args)).lowercased()
-            if action == "reload", !rawEngine.isEmpty {
-                guard rawEngine == "compatibility" || rawEngine == "default" else {
-                    throw Self.invalid("browser_navigate reload engine must be 'compatibility' or 'default'")
+            if args["engine"] != nil {
+                guard action == "reload" else {
+                    throw Self.invalid("browser_navigate supports engine only with action 'reload'")
+                }
+                let compatibility: Bool
+                switch rawEngine {
+                case "compatibility", "chromium": compatibility = true
+                case "default", "webkit": compatibility = false
+                default: throw Self.invalid("Use 'chromium', 'webkit', 'compatibility' or 'default' for engine")
                 }
                 try await checkStillAllowed(name, context: context)
-                let ok = await bridge.switchEngine(tabID: tabID, compatibility: rawEngine == "compatibility")
+                let ok = await bridge.switchEngine(tabID: tabID, compatibility: compatibility)
                 invalidatePendingGrantsOnMutation()
                 if ok, let tab = await visibleTabs(on: bridge).first(where: { $0.id == tabID }) {
                     var payload: [String: Any] = [
@@ -1564,6 +1572,12 @@ public actor AgentToolDispatcher {
             Self.strictCanonicalOrigin(forURLString: await resolveTabURLString(tabID: tabID, bridge: bridge)))
         var output = Self.imagePayload(
             idKey: "tabID", id: tabID.uuidString, data: image.data, format: image.format, extra: ["parts": parts])
+        if let engine = picture?.engine {
+            output["engine"] = engine
+        } else if let tab = await visibleTabs(on: bridge).first(where: { $0.id == tabID }) {
+            output["engine"] = tab.engine == .compatibility ? "chromium" : "webkit"
+        }
+        if let note = picture?.fallbackNote { output["fallbackNote"] = note }
         if shows, remote == nil, let picture {
             let folder = picturesFolder()
             let saved = try await Task.detached { try picture.saveFile(in: folder) }.value

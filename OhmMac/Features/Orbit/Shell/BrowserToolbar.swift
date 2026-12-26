@@ -490,7 +490,17 @@ struct BrowserLocationButton: View {
             .accessibilityLabel("Smart Search Field").accessibilityValue(text)
             .optionalContextMenu(enabled: !inSidebar) { locationContextMenu(isLocked: isLocked, tab: tab, page: page) }
             if let page {
-                if isRoomy { BrowserEngineIndicator(page: page) }
+                if isRoomy {
+                    BrowserEngineIndicator(page: page)
+                } else if let engine = page.corePage.unusualEngine {
+                    Menu {
+                        BrowserEngineMenuRows(page: page).labelStyle(.titleAndIcon)
+                    } label: {
+                        Text(String(localized: engine.title).prefix(1)).font(.caption.bold())
+                    }
+                    .menuStyle(.button).menuIndicator(.hidden).buttonStyle(BrowserFieldButtonStyle())
+                    .accessibilityLabel(Text(engine.pageDescription)).help(engine.pageDescription)
+                }
                 BrowserTranslationButton(page: page)
             }
             if inSidebar {
@@ -582,6 +592,7 @@ struct BrowserLocationButton: View {
         if !isLocked {
             let actions = model.commandActions(windows: windows, layoutDirection: layoutDirection)
             Group {
+                if inSidebar, let page { BrowserEngineMenuRows(page: page) }
                 if actions.hasCommandPage {
                     if actions.canPerform(.toggleReaderMode), let reader = page?.readerModeState {
                         Button(

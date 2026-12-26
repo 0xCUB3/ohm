@@ -36,7 +36,10 @@ enum MobileBrowserDialogPresenter {
                     settle(choice.answer(alert?.textFields?.map { $0.text ?? "" } ?? []))
                 })
         }
-        guard let presenter = topViewController() else {
+        guard let presenter = topViewController(), !presenter.isBeingPresented, !presenter.isBeingDismissed,
+            !(presenter is UIAlertController), presenter.presentedViewController == nil,
+            presenter.viewIfLoaded?.window != nil
+        else {
             settle(otherwise)
             return
         }
@@ -45,6 +48,7 @@ enum MobileBrowserDialogPresenter {
             alert?.presentingViewController?.dismiss(animated: true)
         }
         presenter.present(alert, animated: true)
+        if alert.presentingViewController == nil { settle(otherwise) }
     }
 
     static func ask<Answer: Sendable>(
@@ -61,13 +65,23 @@ enum MobileBrowserDialogPresenter {
     /// Keeps the originating web request alive while the person repairs the
     /// app-level permission in Settings, then lets the coordinator recheck it.
     static func recoverGeolocationSystemAuthorization() async {
+        await recover(
+            title: String(localized: "Location Access Is Off for Ohm"),
+            message: String(localized: "Turn on Location for Ohm in Settings, then return to continue."))
+    }
+
+    static func recoverCapture(_ device: SitePermission) async {
+        await recover(
+            title: device == .camera
+                ? String(localized: "Camera Access Is Off for Ohm")
+                : String(localized: "Microphone Access Is Off for Ohm"),
+            message: String(localized: "Allow access in Settings, then return to Ohm to continue."))
+    }
+
+    private static func recover(title: String, message: String) async {
         guard let settingsURL = URL(string: UIApplication.openSettingsURLString) else { return }
         let shouldOpen = await ask(
-            String(localized: "Location Access Is Off for Ohm"),
-            message: String(
-                localized:
-                    "iOS is blocking Ohm from receiving a location, even when this site is allowed. Turn on Location for Ohm in Settings. This request will continue when you return."
-            ),
+            title, message: message,
             choices: [
                 Choice(title: String(localized: "Not Now"), style: .cancel) { _ in false },
                 Choice(title: String(localized: "Open Settings")) { _ in true },
@@ -186,7 +200,10 @@ enum MobileBrowserDialogPresenter {
     /// Presents `viewController` over the top view controller. Where it shows
     /// as a popover, it floats at the bottom of the window.
     static func present(_ viewController: UIViewController) {
-        guard let presenter = topViewController() else { return }
+        guard let presenter = topViewController(), !presenter.isBeingPresented, !presenter.isBeingDismissed,
+            !(presenter is UIAlertController), presenter.presentedViewController == nil,
+            presenter.viewIfLoaded?.window != nil
+        else { return }
         if let popover = viewController.popoverPresentationController {
             popover.sourceView = presenter.view
             popover.sourceRect = CGRect(

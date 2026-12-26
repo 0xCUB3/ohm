@@ -149,7 +149,10 @@ struct BrowserCommandActions: BrowserNumberedSelectionPerformer {
     // MARK: - Actions - Chrome
 
     func toggleSidebar() { chrome.toggleSidebar() }
-    func openLocation() { chrome.openLocation(browser.shownTab?.url ?? "") }
+    func openLocation() {
+        guard quickWindowPage == nil else { return }
+        chrome.openLocation(browser.shownTab?.url ?? "")
+    }
     func copy(_ text: String) { chrome.copy(text) }
 
     /// Opens local documents as ordinary tabs using the active engine's supported archive format.

@@ -11,9 +11,7 @@ struct BrowserMacCommand {
     ) { $0.openNewWindow() }
     static let newBlankWindow = cmd(.newBlankWindow) { $0.openBlankWindow() }
     static let newTab = cmd(.newTab, palette: true) { $0.openNewTab() }
-    static let openLocation = page(.openLocation, withoutWindow: .opensLocationInKeyQuickWindow, palette: true) {
-        $0.openLocation()
-    }
+    static let openLocation = cmd(.openLocation, palette: true) { $0.openLocation() }
     static let toggleCommandBar = cmd(.toggleCommandBar, palette: true) { $0.chrome.toggleCommandBar() }
     static let openFile = cmd(.openFile, { $0.supportsEngineCapability(.localFiles) }, { $0.openFile() })
     static let newPrivateWindow = cmd(.newPrivateWindow, withoutWindow: .always { $0.openPrivateWindow() }) {
@@ -215,7 +213,6 @@ struct BrowserMacWindowlessCommand {
     static let opensNextExtensionOverKeyPopup = Self(
         isAvailable: { $0.keyChildParentPageActions?.canOpenNextExtension == true },
         run: { $0.keyChildParentPageActions?.openNextExtension() })
-    static let opensLocationInKeyQuickWindow = Self(isAvailable: { _ in false }, run: { _ in })
 
     // MARK: - Variables
 

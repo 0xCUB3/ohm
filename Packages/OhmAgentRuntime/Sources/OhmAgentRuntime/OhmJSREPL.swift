@@ -916,6 +916,14 @@ public final class OhmJSREPL: @unchecked Sendable {
                 setInputFiles: (file) => act(tabID, ref, 'upload', fileArgs(file)),
                 textContent: () => refText(tabID, ref), innerText: () => refText(tabID, ref)
               });
+              const screenshotArgs = (opts) => {
+                if (typeof opts === 'boolean') return { annotated: opts };
+                const args = { annotated: Boolean(opts?.annotated) };
+                for (const key of ['fullPage', 'ref', 'selector', 'part', 'format', 'width', 'colorScheme', 'show']) {
+                  if (opts?.[key] != null) args[key] = opts[key];
+                }
+                return args;
+              };
               const makePage = (tabID, metadata) => {
                 const id = tabID ?? metadata?.id ?? null;
                 const call = (tool, extra) => __ohmDispatch(tool, scope(tabID, extra));
@@ -942,7 +950,7 @@ public final class OhmJSREPL: @unchecked Sendable {
                   console: (opts) => call('browser_console', opts), network: (opts) => call('browser_network', opts),
                   snapshot: (opts) => __ohmDispatch('browser_snapshot', buildSnapshotArgs(tabID, opts)),
                   read: () => call('browser_read'),
-                  screenshot: (opts) => call('browser_screenshot', { annotated: Boolean(opts?.annotated) }),
+                  screenshot: (opts) => call('browser_screenshot', screenshotArgs(opts)),
                   annotatedScreenshot: () => call('browser_screenshot', { annotated: true }),
                   goto: (url) => nav('goto', { url: str(url) }), goBack: () => nav('back'), goForward: () => nav('forward'),
                   reload: (opts) => nav('reload', opt(opts, 'engine')), close: () => call('browser_close'),
@@ -1026,7 +1034,7 @@ public final class OhmJSREPL: @unchecked Sendable {
                 setInputFiles: (ref, file) => act(undefined, ref, 'upload', fileArgs(file)),
                 batch: (actions) => __ohmDispatch('browser_batch', { actions: Array.isArray(actions) ? actions : [] }),
                 navigate: (url) => __ohmDispatch('browser_navigate', { action: 'goto', url: str(url) }),
-                read: () => __ohmDispatch('browser_read', {}), screenshot: (annotated) => __ohmDispatch('browser_screenshot', { annotated: Boolean(annotated) }),
+                read: () => __ohmDispatch('browser_read', {}), screenshot: (opts) => __ohmDispatch('browser_screenshot', screenshotArgs(opts)),
                 computer: (action, opts) => __ohmDispatch('computer', { nodes: true, ...(opts || {}), action: str(action) }),
                 memorySearch: (query, limit) => __ohmDispatch('memory_search', { query: str(query), limit: limit === undefined ? 10 : Number(limit) })
               });

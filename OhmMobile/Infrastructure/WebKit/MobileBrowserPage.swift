@@ -112,9 +112,14 @@ final class MobileBrowserPage: NSObject, BrowserMediaSessionCommandEndpoint {
     @ObservationIgnored private var monitorsUserActivity = false
     @ObservationIgnored var mediaSessionCoordinator: BrowserMediaSessionPageCoordinator?
     @ObservationIgnored var geolocationCoordinator: BrowserGeolocationCoordinator?
-    @ObservationIgnored lazy var systemConsent: any BrowserSystemConsenting = BrowserSystemConsent(
-        location: { [weak self] in await self?.geolocationCoordinator?.systemAuthorizes() ?? false },
-        notifications: { false })
+    @ObservationIgnored lazy var systemConsent: any BrowserSystemConsenting = BrowserRecoveringConsent(
+        BrowserSystemConsent(
+            location: { [weak self] in await self?.geolocationCoordinator?.systemAuthorizes() ?? false },
+            notifications: { false })
+    ) { [weak self] device in
+        guard self?.webView.window != nil else { return }
+        await MobileBrowserDialogPresenter.recoverCapture(device)
+    }
     @ObservationIgnored private var userActivityHandler: (() -> Void)?
     @ObservationIgnored let httpAuthenticationSession: BrowserHTTPAuthenticationSession
     @ObservationIgnored private let contentRuleSession: BrowserPageContentRuleSession
@@ -388,14 +393,27 @@ final class MobileBrowserPage: NSObject, BrowserMediaSessionCommandEndpoint {
         Task { @MainActor [weak self] in
             await Task.yield()
             guard let self, self.webView.window != nil else { return }
+            let presented: Bool
             if UIDevice.current.userInterfaceIdiom == .pad {
-                controller.present(
+                presented = controller.present(
                     from: CGRect(x: self.webView.bounds.maxX - 1, y: 1, width: 1, height: 1),
-                    in: self.webView, animated: true, completionHandler: nil)
+                    in: self.webView, animated: true, completionHandler: Self.printFinished)
             } else {
-                controller.present(animated: true, completionHandler: nil)
+                presented = controller.present(animated: true, completionHandler: Self.printFinished)
+            }
+            if !presented {
+                Self.reportPrintFailure()
             }
         }
+    }
+
+    static func printFinished(_ controller: UIPrintInteractionController, completed: Bool, error: Error?) {
+        if error != nil { reportPrintFailure() }
+    }
+
+    static func reportPrintFailure() {
+        BrowserNoticeCenter.shared.post(
+            BrowserNotice(message: String(localized: "The document couldn’t be printed."), systemImage: "printer"))
     }
 
     // MARK: - Actions - Observation & navigation state

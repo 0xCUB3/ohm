@@ -57,6 +57,7 @@ extension OhmOhmBrowserBridge {
         else {
             throw BrowserBridgeError.scriptError("This page cannot be captured in a resized or re-themed copy.")
         }
+        let sourceEngine = source.corePage.state?.engine
         let targetSize: CGSize
         if let width = clampedWidth {
             targetSize = CGSize(width: width, height: Self.screenshotHeight(forWidth: width))
@@ -96,11 +97,14 @@ extension OhmOhmBrowserBridge {
         _ = try? await probe(copy, timeout: .seconds(2)).evaluate(
             "new Promise((resolve) => requestAnimationFrame(() => requestAnimationFrame(() => resolve('ok'))))")
         return try await capturePicture(
-            of: copy, secretTabID: tabID, fullPage: fullPage, ref: nil, selector: selector)
+            of: copy, secretTabID: tabID, fullPage: fullPage, ref: nil, selector: selector,
+            fallbackNote: appearance != nil && sourceEngine == .chromium && copy.corePage.state?.engine == .webKit
+                ? "The live tab uses Chromium. A hidden WebKit copy rendered the requested color scheme." : nil)
     }
 
     private func capturePicture(
-        of page: BrowserPage, secretTabID: UUID, fullPage: Bool, ref: String?, selector: String?
+        of page: BrowserPage, secretTabID: UUID, fullPage: Bool, ref: String?, selector: String?,
+        fallbackNote: String? = nil
     ) async throws -> BrowserPagePicture {
         let script = PagePart.script(ref: ref, selector: selector)
         guard let place = PagePart(answer: try? await probe(page, timeout: .seconds(6)).evaluate(script)) else {
@@ -146,7 +150,7 @@ extension OhmOhmBrowserBridge {
                 isPlace
                     ? PageReference(page: link, place: .passage(start: place.words, end: nil)).url.absoluteString
                     : link.absoluteString
-            } ?? "")
+            } ?? "", engine: page.corePage.state?.engine.name, fallbackNote: fallbackNote)
     }
 
     /// The part `area` of the picture in `data`, which shows a page `pageWidth` wide, without what is in `secrets`.

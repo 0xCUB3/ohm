@@ -237,6 +237,17 @@ final class BrowserDialogPresenter {
 
     // MARK: - Actions - System permissions
 
+    func recoverCapture(_ device: SitePermission, on window: NSWindow) async {
+        let camera = device == .camera
+        guard let url = camera ? BrowserSystemSettingsPage.camera : BrowserSystemSettingsPage.microphone else { return }
+        await presentSystemPermissionRecovery(
+            title: camera
+                ? String(localized: "Camera Access Is Off for Ohm")
+                : String(localized: "Microphone Access Is Off for Ohm"),
+            message: String(localized: "Allow access in System Settings, then return to Ohm to continue."),
+            openButtonTitle: String(localized: "Open System Settings"), settingsURL: url, window: window)
+    }
+
     func recoverGeolocationSystemAuthorization() async {
         guard let url = BrowserSystemSettingsPage.location else { return }
         await presentSystemPermissionRecovery(
@@ -260,12 +271,14 @@ final class BrowserDialogPresenter {
     }
 
     private func presentSystemPermissionRecovery(
-        title: String, message: String, openButtonTitle: String, settingsURL: URL
+        title: String, message: String, openButtonTitle: String, settingsURL: URL, window: NSWindow? = nil
     ) async {
         let alert = makeAlert(
             title: title, message: message, style: .warning,
             buttons: [openButtonTitle, String(localized: "Not Now")])
-        guard await run(alert) == .alertFirstButtonReturn, NSWorkspace.shared.open(settingsURL) else { return }
+        guard await run(alert, on: window) == .alertFirstButtonReturn, NSWorkspace.shared.open(settingsURL) else {
+            return
+        }
         await waitForApplicationReturn()
     }
 
@@ -453,6 +466,7 @@ final class BrowserDialogPresenter {
             completion(alert.runModal())
             return
         }
+        guard window.isVisible else { return completion(.cancel) }
         dismissal?.attach { [weak window, weak alert] in
             guard let window, let alert, alert.window.sheetParent === window else { return }
             window.endSheet(alert.window, returnCode: .cancel)
@@ -471,6 +485,7 @@ final class BrowserDialogPresenter {
         _ panel: NSOpenPanel, completion: @escaping @MainActor @Sendable (NSApplication.ModalResponse) -> Void
     ) {
         guard let window = hostWindow else { return completion(panel.runModal()) }
+        guard window.isVisible else { return completion(.cancel) }
         panel.beginSheetModal(for: window, completionHandler: completion)
     }
 }

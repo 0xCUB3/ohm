@@ -4,6 +4,16 @@ import Testing
 
 @Suite("Local Control Socket & Sync CLI Routing")
 struct LocalControlAndSyncCLITests {
+    @Test("Dev tools route through both help forms and preserve command flags")
+    func routesDevTools() {
+        for command in ["console", "network", "inspect"] {
+            #expect(OhmCLIArgParser.knownSubcommands.contains(command))
+            #expect(OhmCLIArgParser.routeTopLevel(["help", command]) == .help(command))
+            #expect(OhmCLIArgParser.routeTopLevel([command, "--help"]) == .help(command))
+            #expect(OhmCLIArgParser.routeTopLevel([command, "--json"]) == .subcommand(command, ["--json"]))
+        }
+    }
+
     @Test("OhmCLIArgParser routes sync subcommand and --help cleanly")
     func routesSyncSubcommand() {
         #expect(

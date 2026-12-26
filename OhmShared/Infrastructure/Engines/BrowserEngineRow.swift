@@ -11,7 +11,7 @@ struct BrowserEngineRow: Identifiable, Equatable {
     /// Whether a checkable row is checked; nil for a row that only acts.
     let isOn: Bool?
 
-    var id: String { title }
+    var id: String { "\(symbol):\(title)" }
 
     // MARK: - Initializers
 

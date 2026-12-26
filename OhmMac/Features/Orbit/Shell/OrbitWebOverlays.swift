@@ -18,13 +18,41 @@ struct OrbitLiveWebPane: View {
                 isPageActive: isPageActive,
                 focusRestorationGate: focusRestorationGate
             )
-            .modifier(BrowserPagePermissionPrompts(page: page))
+            .modifier(BrowserPagePermissionPrompts(page: page, report: report))
             .modifier(BrowserPageTranslationHost(translation: page.translation, report: report))
             .frame(maxWidth: .infinity, maxHeight: .infinity)
 
             if page.showsFailure {
-                OrbitPageFailureView(page: page)
+                OrbitPageFailureView(page: page, report: report)
             }
+
+            VStack(spacing: 0) {
+                ForEach(page.engineInfoBars.filter { !page.minimizedInfoBarIDs.contains($0.id) }) { bar in
+                    HStack {
+                        Text(verbatim: bar.message)
+                        Spacer()
+                        if !bar.cancelTitle.isEmpty {
+                            Button(bar.cancelTitle) { page.answer(bar, with: .cancel) }
+                        }
+                        if !bar.acceptTitle.isEmpty {
+                            Button(bar.acceptTitle) { page.answer(bar, with: .accept) }
+                        }
+                        if bar.isMinimizable {
+                            OrbitButton(systemImage: "minus", accessibilityLabel: "Minimize", size: 22, iconSize: 11) {
+                                page.minimizedInfoBarIDs.insert(bar.id)
+                            }
+                        }
+                        if bar.isCloseable {
+                            OrbitButton(systemImage: "xmark", accessibilityLabel: "Close", size: 22, iconSize: 11) {
+                                page.answer(bar, with: .dismiss)
+                            }
+                        }
+                    }
+                    .padding(8)
+                    .background(Color(nsColor: .windowBackgroundColor))
+                }
+            }
+            .padding(.top, page.isFindPresented ? 48 : 0)
 
             if page.isFindPresented {
                 OrbitFloatingFindPill(page: page, isPageActive: isPageActive)
@@ -311,20 +339,28 @@ struct OrbitPeekOverlayView: View {
 private struct OrbitPageFailureView: View {
     let page: BrowserPage
 
+    let report: (BrowserNotice) -> Void
+
+    private var copyLink: (() -> Void)? {
+        guard page.linkToCopy != nil else { return nil }
+        return { if page.copyPageLink() { report(.urlCopied) } }
+    }
+
     var body: some View {
         if let message = page.webContentFailureMessage {
             OrbitPageFailureCardView(
                 title: page.live.displayURL?.host() ?? String(localized: "Page Couldn’t Load"),
                 symbol: "exclamationmark.triangle",
                 message: message,
-                onRetry: { page.retryAfterProcessFailure() }
+                onRetry: { page.retryAfterProcessFailure() },
+                onGoBack: page.live.canGoBack ? { page.goBack() } : nil, onCopyLink: copyLink
             )
         } else if let failure = page.live.failure {
             OrbitPageFailureCardView(
                 failure: failure,
                 onRetry: { page.retryAfterNavigationFailure() },
                 onGoBack: page.canReturnFromNavigationFailure ? { page.returnFromNavigationFailure() } : nil,
-                onVisit: page.visitUnverifiedSite
+                onVisit: page.visitUnverifiedSite, onCopyLink: copyLink
             )
         }
     }
@@ -346,7 +382,7 @@ struct OrbitLockedSpaceCard: View {
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity)
         .background {
-            Color(nsColor: .controlBackgroundColor).opacity(0.45)
+            Color(nsColor: .windowBackgroundColor)
         }
     }
 }

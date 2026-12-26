@@ -42,7 +42,7 @@ struct OrbitEngineDownloadRow: View {
                 Text("Takes \(amount(engine.sizeOnDisk)) on this Mac, and nothing else until a page uses it."))
         case .missing, .fetching, .unpacking:
             OrbitSettingsCaption(
-                Text("For sites that don’t work in WebKit. A \(amount(engine.size)) download."))
+                Text("For sites that need a different engine. A \(amount(engine.size)) download."))
         }
     }
 }

@@ -18,6 +18,7 @@ final class BrowserMacWindows {
 
     @MainActor
     private final class QuickWindowEntry {
+        let chrome = BrowserChromeState()
         let pageID: UUID
         let lease: BrowserTransientPageLease
         let sourcePool: BrowserPagePool
@@ -62,7 +63,7 @@ final class BrowserMacWindows {
     var activeQuickWindowActions: BrowserCommandActions? {
         guard let entry = quickWindow(showing: NSApp.keyWindow), let page = entry.lease.page else { return nil }
         return BrowserCommandActions(
-            browser: entry.sourcePool.browser, pages: entry.sourcePool, chrome: chrome(for: entry.sourcePool),
+            browser: entry.sourcePool.browser, pages: entry.sourcePool, chrome: entry.chrome,
             windows: self, spaceAccess: application.spaceAccess, targetWindowID: entry.sourcePool.windowID,
             quickWindowPage: page)
     }
@@ -153,11 +154,6 @@ final class BrowserMacWindows {
 
     private func quickWindow(showing window: NSWindow?) -> QuickWindowEntry? {
         controller(showing: window).flatMap { quickWindows[$0.windowID] }
-    }
-
-    private func chrome(for pool: BrowserPagePool) -> BrowserChromeState {
-        if pool === application.privatePages { return application.privateChrome }
-        return application.windowCoordinator.existingModel(for: pool.windowID)?.chrome ?? application.chrome
     }
 
     func isOpen(_ kind: BrowserMacWindowKind) -> Bool { controller(kind) != nil }
@@ -308,6 +304,7 @@ final class BrowserMacWindows {
         show(
             .quickWindow, id: shellWindowID,
             placing: { [weak sourceWindow = sourcePages.presentationWindow] window in
+                if request.geometry?.allowsResizing == false { window.styleMask.remove(.resizable) }
                 window.setFrame(
                     Self.popupFrame(
                         for: request.geometry, relativeTo: sourceWindow,
@@ -319,8 +316,24 @@ final class BrowserMacWindows {
             },
             activation: .key,
             content: {
-                BrowserQuickWindowView(page: page, fallbackURL: request.url, window: $0)
-                    .modifier(ShownColorScheme(isPrivate: page.isPrivateBrowsing))
+                BrowserQuickWindowView(page: page, fallbackURL: request.url, window: $0, notices: entry.chrome.notices)
+                {
+                    [weak self, weak entry] in
+                    guard let self, let entry, !entry.isClosing,
+                        let destination = sourcePages.browser.spaceModel(matching: request.assignment),
+                        !application.spaceAccess.isLocked(destination),
+                        BrowserTransientPagePromotion(
+                            page: page.corePage, url: page.live.documentURL ?? request.url,
+                            destinationAssignment: request.assignment
+                        ).perform(
+                            in: sourcePages.browser, isLocked: application.spaceAccess.isLocked,
+                            adoptPage: { sourcePages.adoptTransientPage(lease, as: $0, in: $1) }) != nil
+                    else { return }
+                    sourcePages.select()
+                    closeQuickWindow(entry)
+                    sourcePages.presentationWindow?.makeKeyAndOrderFront(nil)
+                }
+                .modifier(ShownColorScheme(isPrivate: page.isPrivateBrowsing))
             },
             closed: { [weak self] in self?.quickWindowClosed($0) })
         entry.controller = controller(.quickWindow, id: shellWindowID)
@@ -370,8 +383,8 @@ final class BrowserMacWindows {
         let defaultSize = BrowserMacWindowKind.quickWindowContentSize
         let minContent = BrowserMacWindowKind.quickWindowMinimumContentSize
         let requested = NSSize(
-            width: geometry?.width.map { CGFloat($0) } ?? defaultSize.width,
-            height: geometry?.height.map { CGFloat($0) } ?? defaultSize.height)
+            width: geometry?.width.flatMap { $0.isFinite && $0 > 0 ? CGFloat($0) : nil } ?? defaultSize.width,
+            height: geometry?.height.flatMap { $0.isFinite && $0 > 0 ? CGFloat($0) : nil } ?? defaultSize.height)
         let primaryTop = screens.first?.frame.maxY ?? fallbackScreen?.frame.maxY ?? 0
         let screen = targetScreen(for: geometry, primaryTop: primaryTop, fallback: fallbackScreen, screens: screens)
         guard let visible = screen?.visibleFrame else {

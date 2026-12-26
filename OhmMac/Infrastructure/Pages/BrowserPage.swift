@@ -339,9 +339,15 @@ final class BrowserPage: NSObject, BrowserMediaSessionCommandEndpoint {
     @ObservationIgnored var webNotificationIdentifiers: Set<String> = []
     @ObservationIgnored var webNotificationGeneration = 0
     @ObservationIgnored let recoverNotificationSystemAuthorization: @MainActor () async -> Void
-    @ObservationIgnored lazy var systemConsent: any BrowserSystemConsenting = BrowserSystemConsent(
-        location: { [weak self] in await self?.systemAuthorizesLocation() ?? false },
-        notifications: { [weak self] in await self?.authorizedForSystemNotifications(requestIfNeeded: true) ?? false })
+    @ObservationIgnored lazy var systemConsent: any BrowserSystemConsenting = BrowserRecoveringConsent(
+        BrowserSystemConsent(
+            location: { [weak self] in await self?.systemAuthorizesLocation() ?? false },
+            notifications: { [weak self] in await self?.authorizedForSystemNotifications(requestIfNeeded: true) ?? false
+            })
+    ) { [weak self] device in
+        guard let self, let window = nativeView.window, window.isVisible else { return }
+        await dialogPresenter.recoverCapture(device, on: window)
+    }
     @ObservationIgnored let serverTrustOverrides: BrowserServerTrustOverrideStore
     @ObservationIgnored let spaceID: UUID
     @ObservationIgnored var cosmeticFilters: BrowserCosmeticFilterSession?
@@ -1070,6 +1076,12 @@ final class BrowserPage: NSObject, BrowserMediaSessionCommandEndpoint {
 
     func refreshReaderModeAvailability() async { await readerModeSession?.refreshAvailability() }
     func toggleReaderMode() { readerModeSession?.toggle() }
+    func answer(_ bar: BrowserEngineInfoBar, with response: BrowserEngineInfoBar.Response) {
+        guard engineInfoBars.contains(bar) else { return }
+        _ = enginePage.pages.request(
+            AnswerInfoBar(pageID: enginePage.id, infoBarID: bar.id, answer: InfoBarAnswer(response)))
+    }
+
     func restoreMinimizedInfoBars() { minimizedInfoBarIDs = [] }
 
     // MARK: - Actions - Credentials
@@ -1164,7 +1176,10 @@ final class BrowserPage: NSObject, BrowserMediaSessionCommandEndpoint {
 
     func pdfData() async throws -> Data {
         guard live.url != nil else { throw BrowserPageExportError.pageUnavailable }
-        if let document = try await shownPDFDocument() { return document }
+        let original = live.documentURL
+        if let document = try? await shownPDFDocument() { return document }
+        try Task.checkCancellation()
+        guard original == live.documentURL else { throw BrowserPageExportError.pageUnavailable }
         return try await enginePage.export(.pdf)
     }
 
@@ -1240,7 +1255,12 @@ final class BrowserPage: NSObject, BrowserMediaSessionCommandEndpoint {
     @objc private func printOperationDidRun(
         _ operation: NSPrintOperation, success: Bool, contextInfo: UnsafeMutableRawPointer?
     ) {
-        if printOperation === operation { printOperation = nil }
+        guard printOperation === operation else { return }
+        printOperation = nil
+        if !success, operation.printInfo.jobDisposition != .cancel {
+            BrowserNoticeCenter.shared.post(
+                BrowserNotice(message: String(localized: "The page couldn’t be printed."), systemImage: "printer"))
+        }
     }
 
     // MARK: - Actions - Navigation state

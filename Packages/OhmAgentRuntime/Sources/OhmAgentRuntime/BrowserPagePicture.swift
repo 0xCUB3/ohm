@@ -12,13 +12,18 @@ public struct BrowserPagePicture: Sendable {
     public let title: String
     /// Where the page is, down to the place shown.
     public let address: String
+    /// The engine that actually rendered the pixels, including a hidden copy.
+    public let engine: String?
+    public let fallbackNote: String?
 
     // MARK: - Initializers
 
-    public init(data: Data, title: String, address: String) {
+    public init(data: Data, title: String, address: String, engine: String? = nil, fallbackNote: String? = nil) {
         self.data = data
         self.title = title
         self.address = address
+        self.engine = engine
+        self.fallbackNote = fallbackNote
     }
 
     // MARK: - Actions

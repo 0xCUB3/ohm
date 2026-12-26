@@ -36,7 +36,11 @@ final class BrowserSitePermissionAlert {
         self.answer = answer
         guard var presenter = window.rootViewController else { return finish(nil) }
         while let presented = presenter.presentedViewController, !presented.isBeingDismissed { presenter = presented }
+        guard !presenter.isBeingPresented, !presenter.isBeingDismissed, !(presenter is UIAlertController),
+            presenter.presentedViewController == nil, presenter.viewIfLoaded?.window === window
+        else { return finish(nil) }
         presenter.present(alert, animated: true)
+        if alert.presentingViewController == nil { finish(nil) }
     }
 
     /// The view that shows the page went, or the request did. The person

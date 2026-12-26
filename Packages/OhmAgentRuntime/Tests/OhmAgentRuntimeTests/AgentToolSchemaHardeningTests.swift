@@ -730,10 +730,17 @@ struct AgentToolSchemaHardeningTests {
             AgentToolCall(
                 name: "browser_navigate",
                 argumentsJSON: #"{"action":"reload","engine":"webkit"}"#))
-        #expect(webkitAlias.isError)
+        #expect(!webkitAlias.isError)
+        let chromium = await dispatcher.dispatch(
+            AgentToolCall(name: "browser_navigate", argumentsJSON: #"{"action":"reload","engine":"chromium"}"#))
+        #expect(!chromium.isError)
+        for args in [#"{"action":"reload","engine":"unknown"}"#, #"{"action":"back","engine":"chromium"}"#] {
+            let result = await dispatcher.dispatch(AgentToolCall(name: "browser_navigate", argumentsJSON: args))
+            #expect(result.isError)
+        }
 
         let switches = await bridge.recordedEngineSwitches
-        #expect(switches.count == 2)
+        #expect(switches.map(\.compatibility) == [true, false, false, true])
         #expect(switches[0].compatibility == true && switches[0].tabID == bridge.tabID)
         #expect(switches[1].compatibility == false && switches[1].tabID == bridge.tabID)
     }

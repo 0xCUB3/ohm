@@ -345,9 +345,18 @@ struct ReadAndActToolTests {
                 argumentsJSON: OhmJSON.string(["width": 390, "colorScheme": "dark", "format": "png"])),
             context: context)
         #expect(!mobile.isError, "\(mobile.contentJSON)")
+        let payload = try #require(OhmJSON.parseObject(mobile.contentJSON))
+        #expect(payload["engine"] as? String == "webkit")
+        #expect(payload["fallbackNote"] as? String == "Hidden copy")
         let first = try #require(await bridge.pictureRequests.last)
         #expect(first.viewportWidth == 390)
         #expect(first.colorScheme == "dark")
+
+        let repl = OhmJSREPL(dispatcher: dispatcher, timeoutSeconds: 5)
+        _ = try await repl.evaluate(
+            "await page.screenshot({selector: 'article', width: 720, format: 'png'})", context: context)
+        #expect(await bridge.pictureRequests.last?.selector == "article")
+        #expect(await bridge.pictureRequests.last?.viewportWidth == 720)
 
         // Clamps width into 240...3840.
         _ = await dispatcher.dispatch(
@@ -651,6 +660,22 @@ struct ReadAndActToolTests {
             #expect(lastShot.viewportWidth == 390)
             #expect(lastShot.colorScheme == "dark")
 
+            let result = try #require(OhmJSON.parseObject(shot.stdout))
+            #expect(result["engine"] as? String == "webkit")
+            #expect(result["fallbackNote"] as? String == "Hidden copy")
+            for flags in [["--full-page", "--part", "1"], ["--ref", "e1"], ["--selector", "main"]] {
+                let capture = try await runCLI(["screenshot", "--out", outPath] + flags)
+                #expect(capture.status == 0)
+            }
+            let requests = await bridge.pictureRequests.suffix(3)
+            #expect(requests.first?.fullPage == true)
+            #expect(requests.dropFirst().first?.ref == "e1")
+            #expect(requests.last?.selector == "main")
+            let invalid = try await runCLI(["navigate", "back", "--engine", "chromium"])
+            #expect(invalid.status == 2)
+            let badPart = try await runCLI(["screenshot", "--full-page", "--part", "0"])
+            #expect(badPart.status == 2)
+
             let badWidth = try await runCLI(["screenshot", "--width", "100"])
             #expect(badWidth.status == 2)
             let badScheme = try await runCLI(["screenshot", "--color-scheme", "sepia"])
@@ -706,6 +731,9 @@ private actor ResilientTestBridge: StubOhmBrowserBridge {
     struct PictureRequest: Sendable {
         let viewportWidth: Int?
         let colorScheme: String?
+        let fullPage: Bool
+        let ref: String?
+        let selector: String?
     }
     let tabID = UUID()
     private(set) var pictureRequests: [PictureRequest] = []
@@ -753,7 +781,12 @@ private actor ResilientTestBridge: StubOhmBrowserBridge {
     func picture(
         tabID: UUID, fullPage: Bool, ref: String?, selector: String?, viewportWidth: Int?, colorScheme: String?
     ) async throws -> BrowserPagePicture {
-        pictureRequests.append(PictureRequest(viewportWidth: viewportWidth, colorScheme: colorScheme))
-        return BrowserPagePicture(data: Data([0x89, 0x50, 0x4e, 0x47]), title: "Demo", address: "https://demo.test/")
+        pictureRequests.append(
+            PictureRequest(
+                viewportWidth: viewportWidth, colorScheme: colorScheme, fullPage: fullPage, ref: ref, selector: selector
+            ))
+        return BrowserPagePicture(
+            data: Data([0x89, 0x50, 0x4e, 0x47]), title: "Demo", address: "https://demo.test/", engine: "webkit",
+            fallbackNote: "Hidden copy")
     }
 }
