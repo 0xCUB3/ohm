@@ -122,7 +122,8 @@ struct AskScreenSource: Identifiable, Hashable, Sendable {
         let displays = catalog.displays.filter(\.isMain) + catalog.displays.filter { !$0.isMain }
         return displays.enumerated().map { index, display in
             Self(
-                kind: .display, name: String(localized: "Display \(index + 1)"), detail: display.name,
+                kind: .display, name: display.name.isEmpty ? String(localized: "Display \(index + 1)") : display.name,
+                detail: String(localized: "Display \(index + 1)"),
                 target: .display(display.id))
         }
             + catalog.windows.map {
@@ -548,6 +549,7 @@ final class AskTakeoverController {
     private(set) var returnRequests = 0
     private(set) var phase = AskLivePhase.idle
     private(set) var isControlling = false
+    private(set) var isReconnecting = false
     private(set) var isWaitingApproval = false
     private(set) var textInputFocused = false
     private(set) var hasPicture = false
@@ -579,6 +581,7 @@ final class AskTakeoverController {
     @ObservationIgnored private var lastSequence = 0
     /// Tells a still that was decoded too late from the newest frame.
     @ObservationIgnored private var frameCount = 0
+    @ObservationIgnored private(set) var lastPictureAt: ContinuousClock.Instant?
     @ObservationIgnored private var latestStill: TakeoverFrameEvent?
     @ObservationIgnored private var decodingStill = false
     @ObservationIgnored private var viewport = CGSize(width: 1440, height: 900)
@@ -732,9 +735,7 @@ final class AskTakeoverController {
     func setControlling(_ controls: Bool) {
         guard let session, controls != isControlling, downgrading == nil else { return }
         guard controls else {
-            held = HeldInputs()
-            pending.relinquishControl()
-            drain()
+            releaseInputs(discardPending: true)
             downgrading = Task { [weak self] in
                 guard let self else { return }
                 await sending?.value
@@ -894,7 +895,7 @@ final class AskTakeoverController {
         heartbeat = Task { [weak self] in
             while (try? await Task.sleep(for: TakeoverWire.heartbeatInterval)) != nil {
                 guard let self, takeoverID == id else { return }
-                await send(needsKeyFrame: picture.recoverRenderer() || !hasPicture)
+                await send(needsKeyFrame: picture.recoverRenderer() || !hasPicture, isHeartbeat: true)
             }
         }
     }
@@ -933,6 +934,7 @@ final class AskTakeoverController {
         (takeoverID, grantID, catalogID) = (nil, nil, nil)
         (generation, firstGeneration, shownGeneration, lastSequence) = (0, 0, 0, 0)
         (awaitedGeneration, sentSize) = (nil, nil)
+        (isReconnecting, lastPictureAt) = (false, nil)
         (pending, held, textInputFocused, hasPicture) = (InputQueue(), HeldInputs(), false, false)
         frameCount &+= 1
         latestStill = nil
@@ -970,6 +972,12 @@ final class AskTakeoverController {
         }
         phase = .stopped(problem)
     }
+
+    #if os(macOS)
+        func showReleaseHint() {
+            if notice == nil { tell(String(localized: "Hold Esc to release")) }
+        }
+    #endif
 
     private func tell(_ message: String) {
         notice = message
@@ -1106,6 +1114,8 @@ final class AskTakeoverController {
     }
 
     private func shown(_ frame: TakeoverFrameEvent) {
+        lastPictureAt = .now
+        if isReconnecting { isReconnecting = false }
         shownGeneration = frame.geometryGeneration
         let size = CGSize(width: max(1, frame.width), height: max(1, frame.height))
         if pictureSize != size { pictureSize = size }
@@ -1156,7 +1166,13 @@ final class AskTakeoverController {
     }
 
     /// Lets go of every key and button, as when the view loses the keyboard.
-    func releaseInputs() {
+    func releaseInputs(discardPending: Bool = false) {
+        if discardPending {
+            held = HeldInputs()
+            pending.relinquishControl()
+            drain()
+            return
+        }
         let releases = held.releases
         held = HeldInputs()
         for release in releases { queue(release) }
@@ -1180,7 +1196,9 @@ final class AskTakeoverController {
 
     // MARK: - Actions - Updates
 
-    private func send(events: [TakeoverInputEvent] = [], needsKeyFrame: Bool = false) async {
+    private func send(
+        events: [TakeoverInputEvent] = [], needsKeyFrame: Bool = false, isHeartbeat: Bool = false
+    ) async {
         guard let session, let id = takeoverID else { return }
         let wanted = wireSize(for: session)
         let size = resizing == nil && wanted != sentSize ? wanted : nil
@@ -1197,8 +1215,12 @@ final class AskTakeoverController {
                 }
         } catch ScreenShareAvailability.unauthorized {
             return finish(.disconnected, of: id)
-        } catch { return }
+        } catch {
+            if isHeartbeat, !Task.isCancelled, takeoverID == id, hasPicture { isReconnecting = true }
+            return
+        }
         guard takeoverID == id else { return }
+        if isReconnecting { isReconnecting = false }
         if !session.isHandoff, !response.accepted, response.geometryGeneration == 0 {
             // It is over there. Why comes as an event of its own, a moment later.
             try? await Task.sleep(for: .milliseconds(500))

@@ -232,7 +232,55 @@ final class OhmDeviceLinkBridgeTests: XCTestCase {
 
     // MARK: - Actions - Screen Sharing
 
-    func testStoppedDesktopCannotReuseALateSampleForAForcedKeyFrame() throws {
+    func testHoldingEscapeReleasesLocalInputUntilThePictureIsClicked() async throws {
+        let controller = AskTakeoverController(bridge: OhmDeviceLinkBridge())
+        let view = TakeoverNSView(controller: controller)
+        let size = CGSize(width: 640, height: 360)
+        view.frame = CGRect(origin: .zero, size: CGSize(width: 640, height: 480))
+        func update(controlling: Bool) {
+            view.update(
+                OrbitLiveSurfaceState(
+                    picture: size, remote: size, isControlling: controlling, isShown: true, hasPicture: true,
+                    showsRemoteCursor: true, isPillHovered: false, mac: "Mac"), showsActualSize: false)
+        }
+        func escape(_ type: NSEvent.EventType, repeating: Bool = false) throws -> NSEvent {
+            try XCTUnwrap(
+                NSEvent.keyEvent(
+                    with: type, location: .zero, modifierFlags: [], timestamp: 0, windowNumber: 0, context: nil,
+                    characters: "\u{1B}", charactersIgnoringModifiers: "\u{1B}", isARepeat: repeating, keyCode: 53))
+        }
+        func click(y: CGFloat) throws {
+            view.mouseDown(
+                with: try XCTUnwrap(
+                    NSEvent.mouseEvent(
+                        with: .leftMouseDown, location: CGPoint(x: 320, y: y), modifierFlags: [], timestamp: 0,
+                        windowNumber: 0, context: nil, eventNumber: 1, clickCount: 1, pressure: 1)))
+        }
+        var dismissed = false
+        view.onEscape = { dismissed = true }
+        update(controlling: true)
+        view.keyDown(with: try escape(.keyDown))
+        view.keyUp(with: try escape(.keyUp))
+        XCTAssertTrue(view.sendsKeysToRemote)
+        view.keyDown(with: try escape(.keyDown))
+        try await Task.sleep(for: .milliseconds(700))
+        XCTAssertFalse(view.capturesInput)
+        XCTAssertFalse(view.sendsKeysToRemote)
+        view.keyDown(with: try escape(.keyDown, repeating: true))
+        view.keyUp(with: try escape(.keyUp))
+        XCTAssertFalse(dismissed)
+        update(controlling: true)
+        try click(y: 10)
+        XCTAssertFalse(view.sendsKeysToRemote)
+        try click(y: 240)
+        XCTAssertTrue(view.capturesInput)
+        XCTAssertTrue(view.sendsKeysToRemote)
+        update(controlling: false)
+        try click(y: 240)
+        XCTAssertFalse(view.sendsKeysToRemote)
+    }
+
+    func testStoppedDesktopCannotReuseALateSampleForAForcedKeyFrame() async throws {
         let output = OhmTakeoverCapture.DesktopOutput(failed: {})
         var buffer: CVPixelBuffer?
         XCTAssertEqual(CVPixelBufferCreate(nil, 16, 16, kCVPixelFormatType_32BGRA, nil, &buffer), kCVReturnSuccess)
@@ -240,8 +288,13 @@ final class OhmDeviceLinkBridgeTests: XCTestCase {
         output.store(sample)
         XCTAssertNotNil(output.take(force: false))
         XCTAssertNotNil(output.take(force: true))
+        XCTAssertNil(output.take(force: false))
+        try await Task.sleep(for: .milliseconds(180))
+        XCTAssertNotNil(output.take(force: false))
         output.invalidate()
         output.store(sample)
+        try await Task.sleep(for: .milliseconds(180))
+        XCTAssertNil(output.take(force: false))
         XCTAssertNil(output.take(force: true))
     }
 

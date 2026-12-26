@@ -34,6 +34,7 @@ final class OhmTakeoverEncoder: @unchecked Sendable {
     private let lock = NSLock()
     private var session: VTCompressionSession?
     private var configuredSize: (width: Int, height: Int) = (0, 0)
+    private var desktopBitrate = 0
     private var frameIndex: Int64 = 0
     private var lastEncoded: EncodedFrame?
     private var invalidated = false
@@ -124,11 +125,17 @@ final class OhmTakeoverEncoder: @unchecked Sendable {
         let buffer: CVPixelBuffer
     }
 
-    func encode(_ sample: DesktopSample, forceKeyFrame: Bool) async -> EncodedFrame? {
+    enum DesktopResult: Sendable {
+        case frame(EncodedFrame)
+        case oversized
+        case dropped
+    }
+
+    func encode(_ sample: DesktopSample, forceKeyFrame: Bool) async -> DesktopResult {
         let buffer = sample.buffer
         let width = CVPixelBufferGetWidth(buffer)
         let height = CVPixelBufferGetHeight(buffer)
-        guard let session = ensureSession(width: width, height: height, desktop: true) else { return nil }
+        guard let session = ensureSession(width: width, height: height, desktop: true) else { return .dropped }
         let props: CFDictionary? =
             forceKeyFrame ? [kVTEncodeFrameOptionKey_ForceKeyFrame: kCFBooleanTrue] as CFDictionary : nil
         let pts = CMClockGetTime(CMClockGetHostTimeClock())
@@ -137,10 +144,14 @@ final class OhmTakeoverEncoder: @unchecked Sendable {
                 session, imageBuffer: buffer, presentationTimeStamp: pts,
                 duration: CMTime(value: 1, timescale: 60), frameProperties: props, infoFlagsOut: nil
             ) { result, _, output in
-                guard result == noErr, let output else { return continuation.resume(returning: nil) }
-                continuation.resume(returning: Self.extractH264(from: output, width: width, height: height))
+                guard result == noErr, let output else { return continuation.resume(returning: .dropped) }
+                guard CMSampleBufferGetTotalSampleSize(output) <= Self.maxPayloadBytes else {
+                    return continuation.resume(returning: .oversized)
+                }
+                let frame = Self.extractH264(from: output, width: width, height: height)
+                continuation.resume(returning: frame.map(DesktopResult.frame) ?? .dropped)
             }
-            if status != noErr { continuation.resume(returning: nil) }
+            if status != noErr { continuation.resume(returning: .dropped) }
         }
     }
 
@@ -160,7 +171,7 @@ final class OhmTakeoverEncoder: @unchecked Sendable {
             ? [
                 kVTVideoEncoderSpecification_RequireHardwareAcceleratedVideoEncoder: true
             ] as CFDictionary : nil
-        let bitrate = min(8_000_000, max(4_500_000, width * height * 3))
+        let bitrate = min(20_000_000, max(4_500_000, width * height * 5))
         var created: VTCompressionSession?
         let status = VTCompressionSessionCreate(
             allocator: kCFAllocatorDefault, width: Int32(width), height: Int32(height),
@@ -175,8 +186,12 @@ final class OhmTakeoverEncoder: @unchecked Sendable {
             (kVTCompressionPropertyKey_ProfileLevel, kVTProfileLevel_H264_High_AutoLevel),
             (kVTCompressionPropertyKey_MaxKeyFrameInterval, 60 as CFNumber),
             (kVTCompressionPropertyKey_ExpectedFrameRate, (desktop ? 60 : 6) as CFNumber),
-            (kVTCompressionPropertyKey_AverageBitRate, (desktop ? bitrate : 2_200_000) as CFNumber),
         ] { VTSessionSetProperty(created, key: key, value: value) }
+        if desktop {
+            Self.configureDesktopRate(created, bitrate: bitrate)
+        } else {
+            VTSessionSetProperty(created, key: kVTCompressionPropertyKey_AverageBitRate, value: 2_200_000 as CFNumber)
+        }
         VTCompressionSessionPrepareToEncodeFrames(created)
         return lock.withLock {
             guard !invalidated else {
@@ -184,8 +199,24 @@ final class OhmTakeoverEncoder: @unchecked Sendable {
                 return nil
             }
             session = created
+            desktopBitrate = bitrate
             configuredSize = (width, height)
             return created
+        }
+    }
+
+    private static func configureDesktopRate(_ session: VTCompressionSession, bitrate: Int) {
+        VTSessionSetProperty(session, key: kVTCompressionPropertyKey_AverageBitRate, value: bitrate as CFNumber)
+        // A fifth of a second at 20 Mbps fits even if a single IDR uses the entire allowance.
+        let limits: [NSNumber] = [NSNumber(value: min(maxPayloadBytes, bitrate / 40)), 0.2]
+        VTSessionSetProperty(session, key: kVTCompressionPropertyKey_DataRateLimits, value: limits as CFArray)
+    }
+
+    func reduceDesktopRate() {
+        lock.withLock {
+            guard let session, !invalidated else { return }
+            desktopBitrate = max(1_000_000, desktopBitrate * 3 / 4)
+            Self.configureDesktopRate(session, bitrate: desktopBitrate)
         }
     }
 
@@ -279,6 +310,7 @@ final class OhmTakeoverCapture {
         private let lock = NSLock()
         private var latest: OhmTakeoverEncoder.DesktopSample?
         private var dirty = false
+        private var refinement: Task<Void, Never>?
         private var invalidated = false
         private let failed: @Sendable () -> Void
         var isValid: Bool { lock.withLock { !invalidated } }
@@ -293,6 +325,8 @@ final class OhmTakeoverCapture {
         func invalidate() {
             lock.withLock {
                 invalidated = true
+                refinement?.cancel()
+                refinement = nil
                 latest = nil
                 dirty = false
             }
@@ -324,8 +358,25 @@ final class OhmTakeoverCapture {
                 guard !invalidated else { return }
                 latest = sample
                 dirty = true
+                refinement?.cancel()
+                // Never retain a surface in a timer. Each pass needs the usual credit and protection checks.
+                refinement = Task { [weak self] in
+                    for pass in 0..<3 {
+                        let delay: Duration = pass == 0 ? .milliseconds(150) : .milliseconds(35)
+                        guard (try? await Task.sleep(for: delay)) != nil else { return }
+                        self?.refine()
+                    }
+                }
             }
             wake.continuation.yield()
+        }
+
+        private func refine() {
+            lock.withLock {
+                guard !Task.isCancelled, !invalidated, latest != nil else { return }
+                dirty = true
+                wake.continuation.yield()
+            }
         }
 
         func take(force: Bool) -> OhmTakeoverEncoder.DesktopSample? {
@@ -447,17 +498,24 @@ final class OhmTakeoverCapture {
                 guard hasCredit(), let sample = output.take(force: forceNextKeyFrame) else { continue }
                 let force = forceNextKeyFrame
                 forceNextKeyFrame = false
-                let frame = await encoder.encode(sample, forceKeyFrame: force)
+                let result = await encoder.encode(sample, forceKeyFrame: force)
                 guard !isStopped, !Task.isCancelled, output.isValid else { return }
-                guard let frame else {
+                switch result {
+                case .oversized:
+                    // The peer never saw this reference. Give the rate window time to clear before a fresh IDR.
+                    drops = 0
+                    encoder.reduceDesktopRate()
+                    guard (try? await Task.sleep(for: .milliseconds(200))) != nil, output.isValid else { return }
+                    requestKeyFrame()
+                case .dropped:
                     // A real-time encoder can drop a sample. Retry a bounded number of times even on a static screen.
                     drops += 1
                     guard drops < 3 else { return streamFailed() }
                     requestKeyFrame()
-                    continue
+                case .frame(let frame):
+                    drops = 0
+                    if await onFrame(frame, first) { first = false } else { forceNextKeyFrame = true }
                 }
-                drops = 0
-                if await onFrame(frame, first) { first = false } else { forceNextKeyFrame = true }
             }
         }
     }

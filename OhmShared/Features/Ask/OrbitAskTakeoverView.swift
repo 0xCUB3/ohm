@@ -101,6 +101,9 @@ struct OrbitLiveSurfaceState: Equatable {
     let isControlling: Bool
     /// Whether anything is up to look at.
     let isShown: Bool
+    let hasPicture: Bool
+    let showsRemoteCursor: Bool
+    let isPillHovered: Bool
     let mac: String
 }
 
@@ -143,6 +146,7 @@ struct OrbitAskTakeoverView: View {
     @State private var isPillShown = true
     @State private var isPillHovered = false
     @State private var isAtTopEdge = false
+    @State private var didShowReleaseHint = false
     @State private var wakes = 0
 
     private var request: AskTakeoverRequest? { if case .handoff(let request) = session { request } else { nil } }
@@ -185,11 +189,27 @@ struct OrbitAskTakeoverView: View {
                 controller: controller,
                 state: OrbitLiveSurfaceState(
                     picture: controller.pictureSize, remote: controller.remoteSize,
-                    isControlling: controller.isControlling && isLive, isShown: isLive, mac: mac),
+                    isControlling: controller.isControlling && isLive, isShown: isLive,
+                    hasPicture: controller.hasPicture && controller.phase == .live,
+                    showsRemoteCursor: controller.source?.kind == .display && !controller.isReconnecting,
+                    isPillHovered: isPillHovered, mac: mac),
                 wantsKeyboard: $wantsKeyboard, showsActualSize: $showsActualSize,
                 onTopEdge: { isAtTopEdge = $0 }, onTap: wake, onEscape: close
             )
             .ignoresSafeArea(.container)
+            .opacity(controller.isReconnecting ? 0.65 : 1)
+            .animation(
+                OhmMotion.resolved(OhmMotion.chrome, reduceMotion: reduceMotion), value: controller.isReconnecting
+            )
+            #if os(macOS)
+                .onChange(
+                    of: controller.isControlling && controller.hasPicture && controller.phase == .live, initial: true
+                ) { _, captures in
+                    guard captures, !didShowReleaseHint else { return }
+                    didShowReleaseHint = true
+                    controller.showReleaseHint()
+                }
+            #endif
             if !isLive || !controller.hasPicture {
                 status.frame(maxWidth: .infinity, maxHeight: .infinity)
             }
@@ -243,9 +263,11 @@ struct OrbitAskTakeoverView: View {
         .animation(OhmMotion.resolved(OhmMotion.chrome, reduceMotion: reduceMotion), value: isPillShown)
         .animation(OhmMotion.resolved(OhmMotion.chrome, reduceMotion: reduceMotion), value: controller.notice)
         .onAppear(perform: wake)
-        .task(id: PillRest(wakes: wakes, stays: isPillHovered || voiceOver)) {
-            if voiceOver { isPillShown = true }
-            guard !isPillHovered, !voiceOver, (try? await Task.sleep(for: .seconds(2))) != nil else { return }
+        .task(id: PillRest(wakes: wakes, stays: isPillHovered || voiceOver || controller.isReconnecting)) {
+            if voiceOver || controller.isReconnecting { isPillShown = true }
+            guard !isPillHovered, !voiceOver, !controller.isReconnecting,
+                (try? await Task.sleep(for: .seconds(2))) != nil
+            else { return }
             isPillShown = false
         }
         // Only a pointer that rests at the top is after the pill. One on its way through is after the menu bar there.
@@ -257,7 +279,11 @@ struct OrbitAskTakeoverView: View {
 
     private var pill: some View {
         HStack(spacing: Self.pillGap) {
-            if !session.isHandoff { sourceMenu }
+            if controller.isReconnecting {
+                Text("Reconnecting…").font(.callout).foregroundStyle(.secondary).padding(.horizontal, 6)
+            } else if !session.isHandoff {
+                sourceMenu
+            }
             control(
                 controller.isControlling ? "Only Watch" : "Take Control",
                 symbol: controller.isControlling ? "cursorarrow.motionlines" : "eye", isOn: controller.isControlling
@@ -341,7 +367,9 @@ struct OrbitAskTakeoverView: View {
             }
         }
         .menuStyle(.button).menuIndicator(.hidden)
-        .buttonStyle(OrbitLivePillButtonStyle(height: Self.pillHeight - 8, isWide: true))
+        .buttonStyle(
+            OrbitLivePillButtonStyle(height: Self.pillHeight - 8, isWide: true, onPress: controller.refreshSources)
+        )
         .disabled(controller.phase != .live)
         .accessibilityLabel("Source")
         .accessibilityValue(Text(verbatim: controller.source?.name ?? mac))
@@ -472,6 +500,7 @@ private struct OrbitLivePillButtonStyle: ButtonStyle {
     let height: CGFloat
     var isWide = false
     var isOn = false
+    var onPress: (() -> Void)?
     @Environment(\.isEnabled) private var isEnabled
     @State private var isHovered = false
 
@@ -488,6 +517,9 @@ private struct OrbitLivePillButtonStyle: ButtonStyle {
             .contentShape(.capsule)
             .opacity(isEnabled ? 1 : 0.4)
             .onHover { isHovered = $0 }
+            .onChange(of: configuration.isPressed) { _, pressed in
+                if pressed { onPress?() }
+            }
     }
 }
 
