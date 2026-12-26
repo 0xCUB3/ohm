@@ -28,8 +28,6 @@ struct OrbitMacShellView: View {
     @Environment(OhmIntelligenceHost.self) private var ohm: OhmIntelligenceHost?
 
     @AppStorage(BrowserTabLayout.storageKey) private var layout = BrowserTabLayout.standard
-    @AppStorage(BrowserMacWindowController.fullScreenToolbarKey) private var alwaysShowsToolbar =
-        BrowserMacWindowController.defaultAlwaysShowsToolbar
     @State private var isWindowFullScreen = false
     @State private var windowButtonsRevealed = false
     @Namespace private var shellSpace
@@ -512,7 +510,7 @@ struct OrbitMacShellView: View {
 
     private var sidebarNavigation: some View {
         HStack(spacing: 2) {
-            let reservesButtons = !isWindowFullScreen || alwaysShowsToolbar || windowButtonsRevealed
+            let reservesButtons = !isWindowFullScreen || windowButtonsRevealed
             Color.clear.frame(width: reservesButtons ? OrbitTokens.trafficLightsSpacerWidth + 14 : 8)
                 .animation(OhmMotion.resolved(OhmMotion.hoverFade, reduceMotion: reduceMotion), value: reservesButtons)
             navigationButton("Hide Sidebar", symbol: "sidebar.left", action: toggleSidebarLayout)
@@ -527,7 +525,7 @@ struct OrbitMacShellView: View {
         .padding(.trailing, 8)
         .frame(height: OrbitTokens.titlebarHeight)
         .onReceive(NotificationCenter.default.publisher(for: NSWindow.didUpdateNotification)) { note in
-            guard isWindowFullScreen, !alwaysShowsToolbar,
+            guard isWindowFullScreen,
                 let window = note.object as? BrowserMacWindow, window.windowID == model.windowID
             else { return }
             let revealed = buttonsOverlapSidebar(in: window)

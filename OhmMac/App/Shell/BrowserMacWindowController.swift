@@ -71,7 +71,9 @@ final class BrowserMacWindowController: NSObject, NSWindowDelegate {
     func window(
         _ window: NSWindow, willUseFullScreenPresentationOptions proposedOptions: NSApplication.PresentationOptions
     ) -> NSApplication.PresentationOptions {
-        Self.alwaysShowsToolbar || !proposedOptions.contains(.autoHideMenuBar)
+        let hasToolbar = window.toolbar?.isVisible == true && !(window.toolbar?.items.isEmpty ?? true)
+        let keepToolbar = Self.alwaysShowsToolbar && hasToolbar
+        return keepToolbar || !proposedOptions.contains(.autoHideMenuBar)
             ? proposedOptions.subtracting(.autoHideToolbar) : proposedOptions.union(.autoHideToolbar)
     }
 
