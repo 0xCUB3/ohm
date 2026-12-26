@@ -256,8 +256,14 @@ final class MobileBrowserPageStore: BrowserPageOwner, BrowserDefaultPageZoomObse
     func resetZoom() { adjustZoom { $0.resetZoom() } }
 
     private func adjustZoom(_ apply: (MobileBrowserPage) -> Bool) {
-        guard let activePage, apply(activePage) else { return }
-        notices.show(.pageZoom(pageZoomLabel))
+        guard let page = activePage else { return }
+        _ = apply(page)
+        let url = page.live.documentURL
+        notices.show(
+            .pageZoom(page.pageZoom, defaultZoom: pageZoomPreferences.defaultZoom) { [weak self, weak page] in
+                guard let self, let page, activePage === page, page.live.documentURL == url else { return }
+                resetZoom()
+            })
     }
 
     @discardableResult

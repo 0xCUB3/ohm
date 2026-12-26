@@ -28,6 +28,9 @@ struct OrbitMacShellView: View {
     @Environment(OhmIntelligenceHost.self) private var ohm: OhmIntelligenceHost?
 
     @AppStorage(BrowserTabLayout.storageKey) private var layout = BrowserTabLayout.standard
+    @AppStorage(BrowserMacWindowController.fullScreenToolbarKey) private var alwaysShowsToolbar = false
+    @State private var isWindowFullScreen = false
+    @State private var windowButtonsRevealed = false
     @Namespace private var shellSpace
     @State private var detail = OrbitShellDetail()
     @State private var showsAskDrawer = false
@@ -360,6 +363,16 @@ struct OrbitMacShellView: View {
                 .zIndex(100)
         }
         .coordinateSpace(name: shellSpace)
+        .onAppear { isWindowFullScreen = windows?.window(for: model.windowID)?.styleMask.contains(.fullScreen) == true }
+        .onReceive(NotificationCenter.default.publisher(for: NSWindow.didEnterFullScreenNotification)) { note in
+            if (note.object as? BrowserMacWindow)?.windowID == model.windowID { isWindowFullScreen = true }
+        }
+        .onReceive(NotificationCenter.default.publisher(for: NSWindow.willExitFullScreenNotification)) { note in
+            if (note.object as? BrowserMacWindow)?.windowID == model.windowID {
+                isWindowFullScreen = false
+                windowButtonsRevealed = false
+            }
+        }
     }
 
     // MARK: - Actions - Window layout
@@ -497,7 +510,9 @@ struct OrbitMacShellView: View {
 
     private var sidebarNavigation: some View {
         HStack(spacing: 2) {
-            Color.clear.frame(width: OrbitTokens.trafficLightsSpacerWidth + 14)
+            let reservesButtons = !isWindowFullScreen || alwaysShowsToolbar || windowButtonsRevealed
+            Color.clear.frame(width: reservesButtons ? OrbitTokens.trafficLightsSpacerWidth + 14 : 8)
+                .animation(OhmMotion.resolved(OhmMotion.hoverFade, reduceMotion: reduceMotion), value: reservesButtons)
             navigationButton("Hide Sidebar", symbol: "sidebar.left", action: toggleSidebarLayout)
                 .contextMenu { BrowserLayoutPicker(layout: $layout) }
             Spacer(minLength: 0)
@@ -509,6 +524,21 @@ struct OrbitMacShellView: View {
         }
         .padding(.trailing, 8)
         .frame(height: OrbitTokens.titlebarHeight)
+        .onReceive(NotificationCenter.default.publisher(for: NSWindow.didUpdateNotification)) { note in
+            guard isWindowFullScreen, !alwaysShowsToolbar,
+                let window = note.object as? BrowserMacWindow, window.windowID == model.windowID
+            else { return }
+            let revealed = buttonsOverlapSidebar(in: window)
+            if windowButtonsRevealed != revealed { windowButtonsRevealed = revealed }
+        }
+    }
+
+    private func buttonsOverlapSidebar(in window: NSWindow) -> Bool {
+        guard let button = window.standardWindowButton(.closeButton), let host = button.window,
+            host.isVisible, !button.isHiddenOrHasHiddenAncestor, button.alphaValue > 0
+        else { return false }
+        let frame = host.convertToScreen(button.convert(button.bounds, to: nil))
+        return window.frame.intersects(frame)
     }
 
     private var sidebarActions: some View {

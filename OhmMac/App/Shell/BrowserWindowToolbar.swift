@@ -213,8 +213,7 @@ final class BrowserWindowToolbar: NSObject {
         let isHidden = !kind.isShown(state)
         if item.isHidden != isHidden { withoutAnimation { item.isHidden = isHidden } }
         (item.view as? BrowserToolbarLocationHost)?.fit(locationWidths)
-        guard item.view == nil else { return }
-        let isEnabled = kind.isEnabled(state)
+        let isEnabled = state.setupCompleted && (item.view != nil || kind.isEnabled(state))
         if item.isEnabled != isEnabled { item.isEnabled = isEnabled }
     }
 
@@ -317,6 +316,7 @@ final class BrowserWindowToolbar: NSObject {
     // MARK: - Actions - Items
 
     @objc func press(_ sender: Any) {
+        guard state.setupCompleted else { return }
         let raw = (sender as? NSToolbarItem)?.itemIdentifier.rawValue ?? (sender as? NSMenuItem)?.representedObject
         guard let name = raw as? String, let kind = BrowserToolbarItem.named(name, in: state) else { return }
         guard let popover = kind.popover, let item = toolbar.items.first(where: { $0.itemIdentifier.rawValue == name })
@@ -334,7 +334,9 @@ final class BrowserWindowToolbar: NSObject {
 
 extension BrowserWindowToolbar: NSMenuItemValidation {
     func validateMenuItem(_ menuItem: NSMenuItem) -> Bool {
-        (menuItem.representedObject as? String).flatMap { BrowserToolbarItem.named($0, in: state) }?.isEnabled(state)
+        guard state.setupCompleted else { return false }
+        return (menuItem.representedObject as? String).flatMap { BrowserToolbarItem.named($0, in: state) }?.isEnabled(
+            state)
             ?? false
     }
 }

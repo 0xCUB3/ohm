@@ -67,10 +67,13 @@ struct BrowserNotice: Equatable, Hashable {
         message: String(localized: "Your password manager extension handles passwords here"),
         systemImage: "puzzlepiece.extension.fill")
 
-    /// The page's zoom, as `label` names it.
-    static func pageZoom(_ label: String) -> BrowserNotice {
-        BrowserNotice(
+    static func pageZoom(_ zoom: CGFloat, defaultZoom: CGFloat, reset: @escaping @MainActor () -> Void) -> BrowserNotice
+    {
+        let label = zoom.pageZoomPercentage
+        return BrowserNotice(
             message: label, systemImage: "textformat.size",
+            action: zoom.matchesPageZoom(defaultZoom)
+                ? nil : BrowserNoticeAction(title: String(localized: "Reset"), perform: reset),
             accessibilityLabel: String(localized: "Page zoom \(label)"))
     }
 

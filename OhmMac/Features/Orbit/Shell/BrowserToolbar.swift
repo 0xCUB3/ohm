@@ -45,6 +45,7 @@ final class BrowserToolbarState {
     }
     @ObservationIgnored private var pageWidth: CGFloat = BrowserMacWindowKind.browserContentSize.width
 
+    var setupCompleted: Bool { model.browser.core.state.setupCompleted != false }
     var isLocked: Bool { model.selectedSpaceIsLocked }
     var extensions: WebKitExtensionActions { WebKitExtensionActions(model: model) }
     var commandActions: BrowserCommandActions {
@@ -198,7 +199,8 @@ struct BrowserToolbarBridge: NSViewRepresentable {
 struct BrowserToolbarContext: ViewModifier {
     let state: BrowserToolbarState
     func body(content: Content) -> some View {
-        content.environment(state.model).environment(state.ohm).environment(\.browserMacWindows, state.windows)
+        content.disabled(!state.setupCompleted).allowsHitTesting(state.setupCompleted).environment(state.model)
+            .environment(state.ohm).environment(\.browserMacWindows, state.windows)
     }
 }
 
@@ -615,9 +617,10 @@ struct BrowserLocationButton: View {
                 if actions.canZoom {
                     Button("Zoom In", systemImage: "plus.magnifyingglass", action: actions.zoomIn)
                     Button("Zoom Out", systemImage: "minus.magnifyingglass", action: actions.zoomOut)
-                    let zoom = actions.commandPage?.pageZoom ?? 1
+                    let zoom = actions.commandPage?.pageZoom ?? actions.defaultZoom
                     Button("Actual Size", systemImage: "1.magnifyingglass", action: actions.resetZoom)
-                        .badge(zoom.matchesPageZoom(1) ? nil : Text(verbatim: zoom.pageZoomPercentage))
+                        .badge(
+                            zoom.matchesPageZoom(actions.defaultZoom) ? nil : Text(verbatim: zoom.pageZoomPercentage))
                     Divider()
                 }
                 Button("Settings…", systemImage: "gearshape") {
@@ -674,10 +677,44 @@ struct BrowserHistoryMenu: View {
     let model: BrowserRootModel
     let direction: BrowserHistoryDirection
     private var canNavigate: Bool { !model.selectedSpaceIsLocked && direction.canNavigate(model.pages) }
+
+    @State private var keptIcons: [String: NSImage] = [:]
+
+    private var historyHosts: Set<String> {
+        guard canNavigate, !model.browser.isPrivateBrowsing else { return [] }
+        return Set(direction.history(model.pages).compactMap { $0.url.host() })
+    }
+
+    /// Match only icons this Space already holds. Scan its tabs once for the whole menu.
+    private func cachedIcons(for items: [BrowserNavigationHistoryItem]) -> [String: NSImage] {
+        guard let space = model.browser.shownSpace else { return [:] }
+        var remaining = Set(items.compactMap { $0.url.host() })
+        var found = model.browser.isPrivateBrowsing ? [:] : keptIcons
+        func include(_ address: String?, id: UUID) {
+            guard let address, let host = URL(string: address)?.host(), remaining.contains(host),
+                let icon = model.browser.core.state.favicons.icon(of: id),
+                let image = OrbitFaviconCache.shared.image(for: icon) ?? NSImage(data: icon.data)
+            else { return }
+            found[host] = image
+            remaining.remove(host)
+        }
+        for tab in space.tabs.models {
+            if remaining.isEmpty { return found }
+            include(tab.url, id: tab.id)
+        }
+        for entry in space.archive.entries {
+            if remaining.isEmpty { break }
+            include(entry.tab.url, id: entry.tab.id)
+        }
+        return found
+    }
+
     var body: some View {
         Menu {
             if canNavigate, let page = model.pages.activePage {
-                ForEach(direction.history(model.pages)) { item in
+                let items = direction.history(model.pages)
+                let icons = cachedIcons(for: items)
+                ForEach(items) { item in
                     Button {
                         guard canNavigate, model.pages.activePage === page,
                             direction.history(model.pages).contains(item)
@@ -685,11 +722,22 @@ struct BrowserHistoryMenu: View {
                         model.chrome.dismissCommandPalette()
                         direction.navigateToItem(model.pages, item)
                     } label: {
-                        Label(item.title, systemImage: "globe")
+                        Label {
+                            Text(verbatim: item.title)
+                        } icon: {
+                            if let host = item.url.host(), let icon = icons[host] {
+                                Image(nsImage: icon).resizable().frame(width: 16, height: 16)
+                            } else {
+                                Image(systemName: "globe")
+                            }
+                        }
                     }
                     .help(item.url.absoluteString)
                 }
                 .labelStyle(.titleAndIcon)
+                Divider()
+                Button("Show History", systemImage: "clock", action: model.chrome.showHistory)
+                    .labelStyle(.titleAndIcon)
             }
         } label: {
             Label(direction.title, systemImage: direction.symbol)
@@ -699,6 +747,15 @@ struct BrowserHistoryMenu: View {
             direction.navigate(model.pages)
         }
         .disabled(!canNavigate).help(direction.title)
+        .task(id: historyHosts) {
+            let hosts = historyHosts
+            keptIcons = keptIcons.filter { hosts.contains($0.key) }
+            for host in hosts where keptIcons[host] == nil {
+                let data = await BrowserSiteIconStore.shared.keptIcon(of: host)
+                guard !Task.isCancelled else { return }
+                if let data { keptIcons[host] = NSImage(data: data) }
+            }
+        }
     }
 }
 

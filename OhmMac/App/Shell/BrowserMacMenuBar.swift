@@ -67,6 +67,10 @@ final class BrowserMacMenuBar: NSObject, NSMenuDelegate, NSMenuItemValidation {
                 deviceSimulatorItem = deviceItem
                 items.addItem(deviceItem)
                 items.addItem(.separator())
+                items.addItem(
+                    makeItem(
+                        String(localized: "Always Show Toolbar in Full Screen"), #selector(toggleFullScreenToolbar(_:)),
+                        symbol: "rectangle.topthird.inset.filled"))
                 standard(
                     String(localized: "Enter Full Screen"), #selector(NSWindow.toggleFullScreen(_:)),
                     key: "f", modifiers: [.command, .control], in: items)
@@ -136,6 +140,10 @@ final class BrowserMacMenuBar: NSObject, NSMenuDelegate, NSMenuItemValidation {
         let window = submenu(String(localized: "Window"), in: bar)
         standard(String(localized: "Minimize"), #selector(NSWindow.performMiniaturize(_:)), key: "m", in: window)
         standard(String(localized: "Zoom"), #selector(NSWindow.performZoom(_:)), in: window)
+        window.addItem(
+            makeItem(
+                String(localized: "Enter Picture in Picture"), #selector(togglePictureInPicture(_:)),
+                symbol: "pip.enter"))
         window.addItem(.separator())
         standard(
             String(localized: "Bring All to Front"), #selector(NSApplication.arrangeInFront(_:)),
@@ -165,6 +173,17 @@ final class BrowserMacMenuBar: NSObject, NSMenuDelegate, NSMenuItemValidation {
             item.title = action.title(in: shell)
             return action.isEnabled(in: shell)
         }
+        if item.action == #selector(toggleFullScreenToolbar(_:)) {
+            item.state = BrowserMacWindowController.alwaysShowsToolbar ? .on : .off
+            return true
+        }
+        if item.action == #selector(togglePictureInPicture(_:)) {
+            let controller = shell.pageActions?.pictureInPicture
+            item.title = controller?.commandTitle ?? String(localized: "Enter Picture in Picture")
+            item.image = NSImage(
+                systemSymbolName: controller?.commandSymbol ?? "pip.enter", accessibilityDescription: nil)
+            return controller?.canTogglePictureInPicture == true
+        }
         if item.action == #selector(toggleDeviceSimulator(_:)) { return OhmAIFeatures.shared.isEnabled }
         if item.action == #selector(useSelectionForFind(_:)) {
             return findBarText != nil || shell.canPerform(.findInPage)
@@ -190,6 +209,14 @@ final class BrowserMacMenuBar: NSObject, NSMenuDelegate, NSMenuItemValidation {
         if let validating = target as? NSMenuItemValidation { return validating.validateMenuItem(item) }
         if let validating = target as? NSUserInterfaceValidations { return validating.validateUserInterfaceItem(item) }
         return true
+    }
+
+    @objc private func toggleFullScreenToolbar(_ item: NSMenuItem) {
+        BrowserMacWindowController.alwaysShowsToolbar.toggle()
+    }
+
+    @objc private func togglePictureInPicture(_ item: NSMenuItem) {
+        shell.pageActions?.togglePictureInPicture()
     }
 
     @objc private func quit(_ item: NSMenuItem) { shell.confirmPersonsQuit() }

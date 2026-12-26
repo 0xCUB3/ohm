@@ -25,7 +25,8 @@ struct BrowserNavigationHistoryItem: Identifiable, Equatable, Sendable {
         guard let url = URL(address: entry.url) else { return nil }
         let title = entry.title.trimmingCharacters(in: .whitespacesAndNewlines)
         id = entry.id
-        self.title = title.isEmpty ? url.host() ?? url.absoluteString : title
+        let name = title.isEmpty ? url.host() ?? url.absoluteString : title
+        self.title = name.count > 60 ? "\(name.prefix(30))…\(name.suffix(29))" : name
         self.url = url
     }
 

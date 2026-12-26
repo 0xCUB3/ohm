@@ -41,7 +41,10 @@ final class BrowserAutomaticPictureInPictureCoordinator {
     private let floatsMutedVideo: @MainActor () -> Bool
     private let isSystemOccupied: @MainActor () -> Bool
     private let clients = NSHashTable<AnyObject>.weakObjects()
-    private(set) weak var pendingClient: (any BrowserAutomaticPictureInPictureClient)?
+    /// The presenter uses this to distinguish automatic departures from an explicit command.
+    var pendingClient: (any BrowserAutomaticPictureInPictureClient)? { isManual ? nil : reservedClient }
+    private var isManual = false
+    private weak var reservedClient: (any BrowserAutomaticPictureInPictureClient)?
     private var reservation: UUID?
     private weak var returningClient: (any BrowserAutomaticPictureInPictureClient)?
     private var departure: Departure?
@@ -73,15 +76,23 @@ final class BrowserAutomaticPictureInPictureCoordinator {
     ) {
         guard isEnabled(trigger), authorize() else { return }
         let isActive = client.isPictureInPictureActive
-        if returningClient === client, pendingClient === client || isActive {
+        if returningClient === client, reservedClient === client || isActive {
             // A new departure can arrive before the previous entry or return
             // settles. Keep only the latest request from that source.
             departure = Departure(client: client, trigger: trigger, awaitsEntry: !isActive, authorize: authorize)
             return
         }
 
-        let includesMuted = floatsMutedVideo()
-        guard pendingClient == nil, client.canAutomaticallyEnterPictureInPicture(includesMuted: includesMuted),
+        beginEntry(from: client, manual: false)
+    }
+
+    func requestManualEntry(from client: any BrowserAutomaticPictureInPictureClient) {
+        beginEntry(from: client, manual: true)
+    }
+
+    private func beginEntry(from client: any BrowserAutomaticPictureInPictureClient, manual: Bool) {
+        let includesMuted = manual || floatsMutedVideo()
+        guard reservedClient == nil, client.canAutomaticallyEnterPictureInPicture(includesMuted: includesMuted),
             !clients.allObjects.contains(where: {
                 ($0 as? any BrowserAutomaticPictureInPictureClient)?.isPictureInPictureActive == true
             }), !isSystemOccupied()
@@ -90,11 +101,12 @@ final class BrowserAutomaticPictureInPictureCoordinator {
         if returningClient === client { returningClient = nil }
         if departure?.client === client { departure = nil }
         let token = UUID()
-        pendingClient = client
+        isManual = manual
+        reservedClient = client
         reservation = token
         client.beginAutomaticPictureInPicture(includesMuted: includesMuted) { [weak self, weak client] entered in
             guard let self, reservation == token else { return }
-            pendingClient = nil
+            reservedClient = nil
             reservation = nil
             guard let client, returningClient === client else { return }
             if entered, departure?.client === client, departure?.awaitsEntry == true {
@@ -109,13 +121,13 @@ final class BrowserAutomaticPictureInPictureCoordinator {
 
     func returnToSource(_ client: any BrowserAutomaticPictureInPictureClient) {
         if departure?.client === client { departure = nil }
-        if pendingClient === client || client.isPictureInPictureActive {
+        if reservedClient === client || client.isPictureInPictureActive {
             returningClient = client
         }
     }
 
     func presentationEnded(for client: any BrowserAutomaticPictureInPictureClient) {
-        guard returningClient === client, pendingClient !== client, !client.isPictureInPictureActive else { return }
+        guard returningClient === client, reservedClient !== client, !client.isPictureInPictureActive else { return }
         returningClient = nil
         guard let departure, departure.client === client else { return }
         self.departure = nil
@@ -125,8 +137,8 @@ final class BrowserAutomaticPictureInPictureCoordinator {
     func cancel(_ client: any BrowserAutomaticPictureInPictureClient) {
         if returningClient === client { returningClient = nil }
         if departure?.client === client { departure = nil }
-        if pendingClient === client {
-            pendingClient = nil
+        if reservedClient === client {
+            reservedClient = nil
             reservation = nil
         }
         client.cancelAutomaticPictureInPicture()

@@ -33,6 +33,7 @@ struct BrowserCommandActions: BrowserNumberedSelectionPerformer {
     var canFind: Bool { commandPageSupports(.find) }
     var canFindAgain: Bool { commandPageSupports(.find) && commandPage?.canFindAgain == true }
     var hasCommandPage: Bool { commandPage?.live.documentURL != nil }
+    var defaultZoom: CGFloat { CGFloat(browser.core.state.pagePreferences.defaultZoom) }
     var canZoom: Bool { commandPageSupports(.zoom) }
     var numberedSelections: [ShortcutCommand: NumberedSelection] {
         browser.core.numberedSelections(windowID: browser.windowID)
@@ -82,6 +83,24 @@ struct BrowserCommandActions: BrowserNumberedSelectionPerformer {
     }
 
     // MARK: - Actions - Capabilities
+
+    var pictureInPicture: (any BrowserPagePictureInPictureController)? {
+        guard browser.core.state.setupCompleted != false, let space = shownPageSpace, !spaceAccess.isLocked(space)
+        else {
+            return nil
+        }
+        return shownPage?.pictureInPicture
+    }
+
+    func togglePictureInPicture() {
+        guard let controller = pictureInPicture, controller.canTogglePictureInPicture else { return }
+        chrome.dismissCommandPalette()
+        if controller.isPictureInPictureActive {
+            controller.exitPictureInPicture()
+        } else {
+            controller.enterPictureInPicture()
+        }
+    }
 
     func presentFind() { commandPage?.presentFind() }
     func commandPageSupports(_ capability: EngineCapability) -> Bool { supports(capability, on: commandPage) }
@@ -243,8 +262,13 @@ struct BrowserCommandActions: BrowserNumberedSelectionPerformer {
     }
 
     private func changeZoom(_ apply: (BrowserPage) -> Bool) {
-        guard let page = commandPage, apply(page) else { return }
-        chrome.showPageZoomFeedback(page.pageZoom.pageZoomPercentage)
+        guard let page = commandPage else { return }
+        _ = apply(page)
+        let url = page.live.documentURL
+        chrome.showPageZoomFeedback(page.pageZoom, defaultZoom: defaultZoom) { [weak page] in
+            guard let page, commandPage === page, page.live.documentURL == url else { return }
+            resetZoom()
+        }
     }
 
     // MARK: - Actions - Tabs

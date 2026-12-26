@@ -122,8 +122,8 @@ final class BrowserChromeState {
         showNotice(.urlCopied)
     }
 
-    func showPageZoomFeedback(_ label: String) {
-        showNotice(.pageZoom(label))
+    func showPageZoomFeedback(_ zoom: CGFloat, defaultZoom: CGFloat, reset: @escaping @MainActor () -> Void) {
+        showNotice(.pageZoom(zoom, defaultZoom: defaultZoom, reset: reset))
     }
 }
 

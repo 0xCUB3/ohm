@@ -5,8 +5,21 @@ import SwiftUI
 /// hosts, where it is placed and the frame it keeps, how active it is, and
 /// what goes when it closes.
 @MainActor
-final class BrowserMacWindowController: NSObject {
+final class BrowserMacWindowController: NSObject, NSWindowDelegate {
     // MARK: - Static Variables
+
+    static let fullScreenToolbarKey = "ohm.alwaysShowsToolbarInFullScreen"
+    static var alwaysShowsToolbar: Bool {
+        get { UserDefaults.standard.bool(forKey: fullScreenToolbarKey) }
+        set {
+            UserDefaults.standard.set(newValue, forKey: fullScreenToolbarKey)
+            guard let window = NSApp.keyWindow, let controller = window.delegate as? BrowserMacWindowController,
+                window.styleMask.contains(.fullScreen), NSApp.presentationOptions.contains(.fullScreen)
+            else { return }
+            NSApp.presentationOptions = controller.window(
+                window, willUseFullScreenPresentationOptions: NSApp.presentationOptions)
+        }
+    }
 
     /// What a window keeps its frame under, after its identity.
     private static let frameNamePrefix = "ohm.window."
@@ -42,6 +55,7 @@ final class BrowserMacWindowController: NSObject {
         window.closeGate = closeGate
         activity = BrowserMacWindowActivity(following: window)
         super.init()
+        if kind.hasWindowModel { window.delegate = self }
         kind.host(
             content(window)
                 .modifier(BrowserMacWindowActivity.Phase(activity: activity)),
@@ -51,6 +65,13 @@ final class BrowserMacWindowController: NSObject {
     }
 
     // MARK: - Actions - Presenting
+
+    func window(
+        _ window: NSWindow, willUseFullScreenPresentationOptions proposedOptions: NSApplication.PresentationOptions
+    ) -> NSApplication.PresentationOptions {
+        Self.alwaysShowsToolbar
+            ? proposedOptions.subtracting(.autoHideToolbar) : proposedOptions.union(.autoHideToolbar)
+    }
 
     /// Places the window: at the frame it kept, or cascaded from `source`, the
     /// window the person is using, at that window's size, as new windows open
