@@ -94,25 +94,33 @@ final class OhmTakeoverInput {
     private var globalMonitor: Any?
     private var lastHumanInput: ContinuousClock.Instant?
     private var released = false
+    var permitsDesktopEvent: ((TakeoverInputEvent, NSRunningApplication?) -> Bool)?
     private var heldKeyCodes: Set<UInt16> = []
     private var heldMouseButtons: Set<Int> = []
     private(set) var lastPointerPoint: CGPoint = .zero
 
     // MARK: - Actions - Input Dispatch
 
+    @discardableResult
     func apply(
         _ events: [TakeoverInputEvent], to target: Target, authorized: () -> Bool = { true }
-    ) async {
+    ) async -> Bool {
+        // Reject a batch with a focus-changing prefix before posting even its first press.
+        if case .display = target, events.dropLast().contains(where: \.endsDesktopBatch) { return false }
         for event in events {
-            guard !released, authorized(), !Task.isCancelled else { return }
+            guard !released, authorized(), !Task.isCancelled else { return false }
             if let button = event.button, !Self.mouseDown.indices.contains(button) { continue }
             if let count = event.clickCount, !(0...3).contains(count) { continue }
             switch target {
-            case .display(let id): applyToDisplay(event, display: id)
+            case .display(let id):
+                let destination = NSWorkspace.shared.frontmostApplication
+                guard permitsDesktopEvent?(event, destination) == true else { return false }
+                applyToDisplay(event, display: id, destination: destination)
             case .browserPage(let page): await applyToBrowserPage(event, page: page)
             case .appWindow(let window): applyToAppWindow(event, window: window)
             }
         }
+        return true
     }
 
     func submitCode(_ code: String, into page: BrowserPage) async -> Bool {
@@ -195,11 +203,16 @@ final class OhmTakeoverInput {
         releaseDesktopInputs()
     }
 
-    private func post(_ event: CGEvent?, flags: CGEventFlags = []) {
+    private func post(_ event: CGEvent?, flags: CGEventFlags = [], to destination: NSRunningApplication? = nil) {
         guard let event else { return }
         event.flags = flags
         event.setIntegerValueField(.eventSourceUserData, value: marker)
-        event.post(tap: .cgSessionEventTap)
+        if let destination {
+            guard !destination.isTerminated, NSWorkspace.shared.frontmostApplication == destination else { return }
+            event.postToPid(destination.processIdentifier)
+        } else {
+            event.post(tap: .cgSessionEventTap)
+        }
     }
 
     private func desktopMouse(
@@ -217,16 +230,22 @@ final class OhmTakeoverInput {
 
     func releaseDesktopInputs() {
         for button in heldMouseButtons {
+            guard permitsDesktopEvent?(.init(kind: .pointerUp, button: button), nil) == true else { continue }
             desktopMouse(Self.mouseUp[button], button: button)
         }
         for key in heldKeyCodes {
-            post(CGEvent(keyboardEventSource: desktopSource, virtualKey: key, keyDown: false))
+            guard let app = NSWorkspace.shared.frontmostApplication,
+                permitsDesktopEvent?(.init(kind: .keyUp, keyCode: key), app) == true
+            else { continue }
+            post(CGEvent(keyboardEventSource: desktopSource, virtualKey: key, keyDown: false), to: app)
         }
         heldMouseButtons.removeAll()
         heldKeyCodes.removeAll()
     }
 
-    private func applyToDisplay(_ event: TakeoverInputEvent, display: CGDirectDisplayID) {
+    private func applyToDisplay(
+        _ event: TakeoverInputEvent, display: CGDirectDisplayID, destination: NSRunningApplication?
+    ) {
         guard CGDisplayIsActive(display) != 0, AXIsProcessTrusted() else { return }
         if let lastHumanInput, ContinuousClock.now - lastHumanInput < .milliseconds(350) { return }
         let flags: CGEventFlags = Self.mapModifiers(
@@ -257,18 +276,20 @@ final class OhmTakeoverInput {
             scroll?.setIntegerValueField(.scrollWheelEventIsContinuous, value: 1)
             post(scroll, flags: flags)
         case .keyDown, .keyUp:
-            guard let key = event.keyCode, key < 128 else { return }
+            guard let destination, let key = event.keyCode, key < 128 else { return }
             let down = event.kind == .keyDown
             if down { heldKeyCodes.insert(key) } else if heldKeyCodes.remove(key) == nil { return }
-            post(CGEvent(keyboardEventSource: desktopSource, virtualKey: key, keyDown: down), flags: flags)
+            post(
+                CGEvent(keyboardEventSource: desktopSource, virtualKey: key, keyDown: down), flags: flags,
+                to: destination)
         case .text:
-            guard let text = event.text, text.utf16.count <= 4096 else { return }
+            guard let destination, let text = event.text, text.utf16.count <= 4096 else { return }
             for scalar in text.unicodeScalars {
                 let units = Array(scalar.utf16)
                 for down in [true, false] {
                     let key = CGEvent(keyboardEventSource: desktopSource, virtualKey: 0, keyDown: down)
                     key?.keyboardSetUnicodeString(stringLength: units.count, unicodeString: units)
-                    post(key)
+                    post(key, to: destination)
                 }
             }
         }

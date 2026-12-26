@@ -35,13 +35,30 @@ final class OhmScreenShareHost: NSObject, ScreenShareHosting {
     }
 
     @MainActor
-    private final class DesktopProtection {
-        let excluded: Set<CGWindowID>
-        var approvedApps: [pid_t: NSRunningApplication] = [:]
-        var hiddenRegions: [CGRect] = []
+    final class DesktopProtection {
+        struct Snapshot: Equatable {
+            var protectedWindows: [CGWindowID: pid_t] = [:]
+            var allowedOhmWindows: Set<CGWindowID> = []
+        }
 
-        init(hidden: [SCWindow]) {
-            excluded = Set(hidden.map(\.windowID))
+        let approved: [pid_t: NSRunningApplication]
+        private var initial: Snapshot?
+        private var invalidated = false
+        var windows: [(bounds: CGRect, included: Bool)] = []
+
+        init(approved: [pid_t: NSRunningApplication]) {
+            self.approved = approved
+        }
+
+        /// A stale filter never becomes usable again, even if the window disappears.
+        func accepts(_ snapshot: Snapshot) -> Bool {
+            if initial == nil { initial = snapshot }
+            if initial != snapshot { invalidated = true }
+            return !invalidated
+        }
+
+        func permits(_ point: CGPoint) -> Bool {
+            windows.first { $0.bounds.contains(point) }?.included == true
         }
     }
 
@@ -90,8 +107,8 @@ final class OhmScreenShareHost: NSObject, ScreenShareHosting {
         }
 
         func close() {
-            input.releaseHeldInputs(on: target)
             capture.stop()
+            input.releaseHeldInputs(on: target)
         }
     }
 
@@ -338,6 +355,21 @@ final class OhmScreenShareHost: NSObject, ScreenShareHosting {
         guard let stream = active, stream.id == request.takeoverID,
             stream.generation == request.geometryGeneration
         else { throw ScreenShareAvailability.staleCatalog }
+        if request.relinquishControl == true {
+            guard let owner = grant, owner.id == request.grantID, owner.peer.ownsScreenShare(peer),
+                await current(peer), active === stream, grant === owner, !owner.changing, !stream.applying
+            else { throw ScreenShareAvailability.unauthorized }
+            guard permitted(peer), unlocked, stream.eligible() else {
+                end(.permissionRevoked)
+                throw ScreenShareAvailability.unauthorized
+            }
+            owner.mode = .view
+            owner.authenticated = false
+            stream.input.releaseHeldInputs(on: stream.target)
+            return .init(
+                takeoverID: stream.id, geometryGeneration: stream.generation, contentWidth: Int(stream.size.width),
+                contentHeight: Int(stream.size.height), title: "", mode: .view)
+        }
         let selection = ScreenShareOpenRequest(
             grantID: request.grantID, catalogID: request.catalogID, target: request.target,
             viewportWidth: request.viewportWidth, viewportHeight: request.viewportHeight)
@@ -377,17 +409,24 @@ final class OhmScreenShareHost: NSObject, ScreenShareHosting {
             guard let content, let display = content.displays.first(where: { $0.displayID == id }) else {
                 throw ScreenShareAvailability.targetUnavailable
             }
-            let allowed = allowedOhmWindows()
-            let hidden = content.windows.filter { window in
-                guard let app = window.owningApplication else { return true }
-                if app.processID == getpid() { return !allowed.contains(window.windowID) }
-                return refused(app)
+            // Including approved processes also excludes apps that launch and disappear between
+            // two Window Server snapshots. No Ohm window can opt back in, even on another layer.
+            var approved: [pid_t: NSRunningApplication] = [:]
+            let included = content.applications.filter { candidate in
+                let pid = candidate.processID
+                guard pid != getpid(), !refused(candidate),
+                    let app = NSRunningApplication(processIdentifier: pid), !app.isTerminated,
+                    BrowserComputerAppProtection(bundleID: app.bundleIdentifier, appName: app.localizedName) != .refused
+                else { return false }
+                approved[pid] = app
+                return true
             }
-            let protection = DesktopProtection(hidden: hidden)
+            guard !included.isEmpty else { throw ScreenShareAvailability.targetUnavailable }
+            let protection = DesktopProtection(approved: approved)
             desktop = protection
             let bounds = CGDisplayBounds(id)
             target = .display(id)
-            source = .desktop(SCContentFilter(display: display, excludingWindows: hidden))
+            source = .desktop(SCContentFilter(display: display, including: included, exceptingWindows: []))
             title = String(localized: "Full Desktop")
             eligible = { [weak self] in
                 guard let self, CGDisplayIsActive(id) != 0, CGDisplayBounds(id) == bounds,
@@ -431,13 +470,28 @@ final class OhmScreenShareHost: NSObject, ScreenShareHosting {
             capture: capture, eligible: eligible)
         active = stream
         stream.desktop = desktop
-        if case .display = target, mode == .control { stream.input.watchLocalInput() }
+        if case .display(let display) = target, let desktop, mode == .control {
+            stream.input.permitsDesktopEvent = { [weak self, weak stream] event, destination in
+                guard let self, let stream, unlocked, stream.eligible() else { return false }
+                return permitsDesktopInput(
+                    event, destination: destination, display: display, protection: desktop,
+                    lastPoint: stream.input.lastPointerPoint)
+            }
+            stream.input.watchLocalInput()
+        }
         capture.onFailure = { [weak self, weak stream] in
             guard let self, let stream, active === stream else { return }
             end(.hostStopped)
         }
         capture.start(
-            hasCredit: { [weak stream] in stream?.credits.hasCredit == true },
+            hasCredit: { [weak self, weak stream] in
+                guard let self, let stream, active === stream else { return false }
+                if stream.desktop != nil && (!unlocked || !stream.eligible()) {
+                    end(.permissionRevoked)
+                    return false
+                }
+                return stream.credits.hasCredit
+            },
             onFrame: {
                 [weak self, weak stream, weak owner] frame, _ in
                 guard let self, let stream, let owner else { return false }
@@ -448,68 +502,59 @@ final class OhmScreenShareHost: NSObject, ScreenShareHosting {
             contentHeight: Int(stream.size.height), title: title, mode: mode)
     }
 
-    /// The filter is a snapshot. Stop before sending if a newly protected window isn't covered by it.
+    /// Inspect every layer. Quartz input can reach a window even when the compositor omitted it.
     private func desktopSafe(_ protection: DesktopProtection) -> Bool {
-        guard
-            let windows = CGWindowListCopyWindowInfo([.optionOnScreenOnly, .excludeDesktopElements], kCGNullWindowID)
-                as? [[String: Any]]
+        guard let windows = CGWindowListCopyWindowInfo(.optionOnScreenOnly, kCGNullWindowID) as? [[String: Any]]
         else { return false }
-        let allowed = allowedOhmWindows()
-        var checked = Set<pid_t>()
-        protection.hiddenRegions.removeAll(keepingCapacity: true)
+        var snapshot = DesktopProtection.Snapshot(allowedOhmWindows: allowedOhmWindows())
+        var protectedApps: [pid_t: Bool] = [:]
+        protection.windows.removeAll(keepingCapacity: true)
         for info in windows {
             guard let id = info[kCGWindowNumber as String] as? CGWindowID,
-                let pid = info[kCGWindowOwnerPID as String] as? pid_t
+                let pid = info[kCGWindowOwnerPID as String] as? pid_t,
+                let bounds = info[kCGWindowBounds as String] as? NSDictionary,
+                let rect = CGRect(dictionaryRepresentation: bounds)
             else { return false }
-            if protection.excluded.contains(id) {
-                guard let bounds = info[kCGWindowBounds as String] as? NSDictionary,
-                    let rect = CGRect(dictionaryRepresentation: bounds)
-                else { return false }
-                protection.hiddenRegions.append(rect)
-            } else if pid == getpid() {
-                if !allowed.contains(id) && info[kCGWindowLayer as String] as? Int == 0 { return false }
-            } else if checked.insert(pid).inserted {
-                if protection.approvedApps[pid]?.isTerminated == false { continue }
-                let app = NSRunningApplication(processIdentifier: pid)
+            if protectedApps[pid] == nil {
+                let app = protection.approved[pid] ?? NSRunningApplication(processIdentifier: pid)
                 let name = app?.localizedName ?? info[kCGWindowOwnerName as String] as? String
-                guard name != nil || app?.bundleIdentifier != nil,
-                    BrowserComputerAppProtection(bundleID: app?.bundleIdentifier, appName: name) != .refused
-                else { return false }
-                protection.approvedApps[pid] = app
+                protectedApps[pid] =
+                    pid == getpid() || app?.isTerminated == true
+                    || BrowserComputerAppProtection(bundleID: app?.bundleIdentifier, appName: name) == .refused
             }
+            let hidden = protectedApps[pid] != false
+            if hidden {
+                guard protection.approved[pid] == nil else { return false }
+                snapshot.protectedWindows[id] = pid
+            }
+            protection.windows.append((rect, !hidden && protection.approved[pid] != nil))
         }
-        return true
+        return protection.accepts(snapshot)
     }
 
-    /// Quartz posts to the actual desktop. An excluded window can still receive input there.
     private func permitsDesktopInput(
-        _ events: [TakeoverInputEvent], display: CGDirectDisplayID, protection: DesktopProtection,
-        lastPoint: CGPoint
+        _ event: TakeoverInputEvent, destination: NSRunningApplication?, display: CGDirectDisplayID,
+        protection: DesktopProtection, lastPoint: CGPoint
     ) -> Bool {
-        if events.contains(where: { $0.kind == .keyDown || $0.kind == .text }) {
-            guard let app = NSWorkspace.shared.frontmostApplication else { return false }
-            if app.processIdentifier == getpid() {
-                guard let key = NSApp.keyWindow, let number = CGWindowID(exactly: key.windowNumber),
-                    allowedOhmWindows().contains(number), !protection.excluded.contains(number)
-                else { return false }
-            } else if BrowserComputerAppProtection(bundleID: app.bundleIdentifier, appName: app.localizedName)
-                == .refused
-            {
-                return false
-            }
+        switch event.kind {
+        case .keyDown, .keyUp, .text:
+            guard let app = destination, protection.approved[app.processIdentifier] == app, !app.isTerminated
+            else { return false }
+            return BrowserComputerAppProtection(bundleID: app.bundleIdentifier, appName: app.localizedName) != .refused
+        case .pointerMove, .pointerDown, .pointerUp, .scroll:
+            let bounds = CGDisplayBounds(display)
+            let point = event.displayPoint(in: bounds) ?? lastPoint
+            // A floating window may pass clicks through its visible bounds. Check the actual
+            // accessibility hit as well as the frontmost Window Server rectangle.
+            var hit: AXUIElement?
+            var pid: pid_t = 0
+            guard bounds.contains(point), protection.permits(point),
+                AXUIElementCopyElementAtPosition(AXUIElementCreateSystemWide(), Float(point.x), Float(point.y), &hit)
+                    == .success,
+                let hit, AXUIElementGetPid(hit, &pid) == .success
+            else { return false }
+            return protection.approved[pid]?.isTerminated == false
         }
-        guard !protection.hiddenRegions.isEmpty else { return true }
-        let bounds = CGDisplayBounds(display)
-        var point = lastPoint
-        for event in events {
-            if let location = event.displayPoint(in: bounds) {
-                point = location
-            } else if event.kind != .scroll {
-                continue
-            }
-            if protection.hiddenRegions.contains(where: { $0.contains(point) }) { return false }
-        }
-        return true
     }
 
     // MARK: - Actions - Delivery
@@ -517,7 +562,7 @@ final class OhmScreenShareHost: NSObject, ScreenShareHosting {
     private func emit(_ frame: OhmTakeoverEncoder.EncodedFrame, stream: Stream, owner: Grant) async -> Bool {
         let peer = owner.peer
         let live = await current(peer)
-        guard active === stream, let server else { return false }
+        guard active === stream, stream.capture.isActive, let server else { return false }
         guard authorized(owner, peer: peer, current: live, eligible: stream.eligible()) else {
             end(.permissionRevoked)
             return false
@@ -573,24 +618,18 @@ final class OhmScreenShareHost: NSObject, ScreenShareHosting {
             else {
                 return .init(accepted: false, geometryGeneration: stream.generation)
             }
-            if case .display(let display) = stream.target, let protection = stream.desktop,
-                !permitsDesktopInput(
-                    request.events, display: display, protection: protection,
-                    lastPoint: stream.input.lastPointerPoint)
-            {
-                stream.input.releaseDesktopInputs()
-                return .init(accepted: false, geometryGeneration: stream.generation)
-            }
             stream.applying = true
             defer { stream.applying = false }
-            await stream.input.apply(request.events, to: stream.target) {
-                guard self.active === stream, !owner.changing, stream.generation == request.geometryGeneration
+            let applied = await stream.input.apply(request.events, to: stream.target) {
+                guard self.active === stream, !owner.changing, owner.mode == .control,
+                    owner.authenticated, AXIsProcessTrusted(), stream.generation == request.geometryGeneration
                 else { return false }
-                // Only page input can suspend between events in the batch.
-                if case .browserPage = stream.target {
-                    return self.unlocked && self.permitted(peer) && stream.eligible()
-                }
-                return true
+                return self.unlocked && self.permitted(peer) && (stream.desktop != nil || stream.eligible())
+            }
+            guard applied else {
+                if active === stream, !stream.eligible() { end(.permissionRevoked) }
+                if stream.desktop != nil { stream.input.releaseDesktopInputs() }
+                return .init(accepted: false, geometryGeneration: stream.generation)
             }
             stream.capture.nudge()
         }

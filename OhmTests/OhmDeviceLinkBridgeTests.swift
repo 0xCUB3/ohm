@@ -1,3 +1,5 @@
+import CoreGraphics
+import CoreVideo
 import Foundation
 import OhmCore
 import OhmDeviceLink
@@ -225,6 +227,125 @@ final class OhmDeviceLinkBridgeTests: XCTestCase {
         XCTAssertEqual(reconnected.access, .tabsOnly)
         XCTAssertFalse(reconnected.allowsRemoteTakeover)
         await bridge.closeAll()
+    }
+
+    // MARK: - Actions - Screen Sharing
+
+    func testStoppedDesktopCannotReuseALateSampleForAForcedKeyFrame() throws {
+        let output = OhmTakeoverCapture.DesktopOutput(failed: {})
+        var buffer: CVPixelBuffer?
+        XCTAssertEqual(CVPixelBufferCreate(nil, 16, 16, kCVPixelFormatType_32BGRA, nil, &buffer), kCVReturnSuccess)
+        let sample = OhmTakeoverEncoder.DesktopSample(buffer: try XCTUnwrap(buffer))
+        output.store(sample)
+        XCTAssertNotNil(output.take(force: false))
+        XCTAssertNotNil(output.take(force: true))
+        output.invalidate()
+        output.store(sample)
+        XCTAssertNil(output.take(force: true))
+    }
+
+    func testVideoRecoveryRequiresAValidKeyFrameAfterARejectedFrame() async throws {
+        let context = try XCTUnwrap(
+            CGContext(
+                data: nil, width: 640, height: 360, bitsPerComponent: 8, bytesPerRow: 0,
+                space: CGColorSpaceCreateDeviceRGB(), bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue))
+        let image = try XCTUnwrap(context.makeImage())
+        let frame = await Task.detached {
+            OhmTakeoverEncoder().encode(image: image, prefersH264: true, forceKeyFrame: true)
+        }.value
+        let encoded = try XCTUnwrap(frame)
+        let sps = try XCTUnwrap(encoded.sps)
+        let pps = try XCTUnwrap(encoded.pps)
+        let id = UUID()
+        func key(_ sequence: Int, width: Int = 640, sequenceSet: Data? = nil, pictureSet: Data? = nil)
+            -> TakeoverFrameEvent
+        {
+            .init(
+                takeoverID: id, sequence: sequence, geometryGeneration: 1, encoding: .h264AVCC, isKeyFrame: true,
+                width: width, height: 360, sps: sequenceSet ?? sps, pps: pictureSet ?? pps, payload: encoded.payload)
+        }
+        XCTAssertFalse(key(1, width: 638).hasValidAVCC)
+        for invalid in [Data(), Data(repeating: 0, count: 4097)] {
+            XCTAssertFalse(key(1, sequenceSet: invalid).hasValidAVCC)
+            XCTAssertFalse(key(1, pictureSet: invalid).hasValidAVCC)
+        }
+        let picture = AskLivePicture()
+        XCTAssertTrue(picture.accept(key(1)))
+        XCTAssertTrue(picture.show(key(1)))
+        XCTAssertFalse(picture.needsKeyFrame)
+        let malformed = TakeoverFrameEvent(
+            takeoverID: id, sequence: 2, geometryGeneration: 1, encoding: .h264AVCC, isKeyFrame: false,
+            width: 640, height: 360, payload: Data([0, 0, 0, 20, 1]))
+        XCTAssertTrue(picture.accept(malformed))
+        XCTAssertFalse(picture.show(malformed))
+        XCTAssertTrue(picture.needsKeyFrame)
+        XCTAssertFalse(picture.accept(key(1)))
+        XCTAssertFalse(picture.accept(key(Int.max)))
+        XCTAssertTrue(picture.accept(key(3)))
+        XCTAssertTrue(picture.show(key(3)))
+        XCTAssertFalse(picture.needsKeyFrame)
+    }
+
+    func testOnlyWatchDropsPendingInputAndReleasesOnlySentPresses() {
+        var queue = AskTakeoverController.InputQueue()
+        queue.append(.init(kind: .keyDown, keyCode: 4))
+        queue.append(.init(kind: .pointerDown, u: 0.2, v: 0.5))
+        XCTAssertEqual(queue.takeBatch(desktop: true)?.map(\.kind), [.keyDown])
+        XCTAssertEqual(queue.takeBatch(desktop: true)?.map(\.kind), [.pointerDown])
+        queue.append(.init(kind: .text, text: "unsent"))
+        queue.append(.init(kind: .keyUp, keyCode: 4))
+        queue.append(.init(kind: .keyDown, keyCode: 7))
+        queue.append(.init(kind: .pointerMove, u: 0.8, v: 0.1))
+        queue.relinquishControl()
+        XCTAssertEqual(queue.takeBatch(desktop: true), [.init(kind: .keyUp, keyCode: 4)])
+        XCTAssertEqual(
+            queue.takeBatch(desktop: true), [.init(kind: .pointerUp, u: 0.2, v: 0.5, button: 0, clickCount: 1)])
+        XCTAssertNil(queue.takeBatch(desktop: true))
+    }
+
+    func testDesktopRefusesInputAfterFocusChangesOrAProtectedWindowAppears() async {
+        let protection = OhmScreenShareHost.DesktopProtection(approved: [:])
+        let rect = CGRect(x: 0, y: 0, width: 100, height: 100)
+        protection.windows = [(rect, false), (rect, true)]
+        XCTAssertFalse(protection.permits(CGPoint(x: 20, y: 20)))
+        XCTAssertTrue(protection.accepts(.init()))
+        XCTAssertFalse(protection.accepts(.init(protectedWindows: [123: 456])))
+        XCTAssertFalse(protection.accepts(.init()))
+
+        let input = OhmTakeoverInput()
+        var attempts = 0
+        input.permitsDesktopEvent = { _, _ in
+            attempts += 1
+            return attempts == 1
+        }
+        for change in [
+            TakeoverInputEvent(kind: .keyDown, keyCode: 48, modifiers: .command),
+            TakeoverInputEvent(kind: .pointerDown, u: 0.5, v: 0.5),
+        ] {
+            let applied = await input.apply([change, .init(kind: .text, text: "private")], to: .display(0))
+            XCTAssertFalse(applied)
+        }
+        XCTAssertEqual(attempts, 0)
+        // An empty move has no native effect. A changed destination must still block the next event.
+        let blocked = await input.apply(
+            [.init(kind: .pointerMove), .init(kind: .text, text: "private")], to: .display(0))
+        XCTAssertFalse(blocked)
+        XCTAssertEqual(attempts, 2)
+    }
+
+    func testSourceRefreshRequiresAUniqueMatch() throws {
+        func windows(_ count: Int) -> [AskScreenSource] {
+            AskScreenSource.all(
+                in: .init(
+                    catalogID: UUID(), displays: [],
+                    windows: (0..<count).map { _ in .init(id: UUID(), title: "Document", appName: "Editor") }, tabs: [])
+            )
+        }
+        let original = try XCTUnwrap(windows(1).first)
+        let fresh = windows(1)
+        XCTAssertEqual(original.uniqueMatch(in: fresh), fresh.first)
+        XCTAssertNil(original.uniqueMatch(in: windows(2)))
+        XCTAssertNil(original.uniqueMatch(in: []))
     }
 
     private func serverFinishedOrTimeout(_ transport: GatedDirectTransport) async {

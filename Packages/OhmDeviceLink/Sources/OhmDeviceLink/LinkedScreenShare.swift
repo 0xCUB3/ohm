@@ -157,11 +157,14 @@ public struct ScreenShareSwitchRequest: Codable, Sendable, Equatable {
     public let target: ScreenShareTarget
     public let viewportWidth: Int
     public let viewportHeight: Int
+    /// A one-way change on the current stream. Older hosts must still answer with their actual mode.
+    public let relinquishControl: Bool?
 
     public init(
         takeoverID: UUID, geometryGeneration: Int, grantID: UUID, catalogID: UUID, target: ScreenShareTarget,
-        viewportWidth: Int = 1920, viewportHeight: Int = 1080
+        viewportWidth: Int = 1920, viewportHeight: Int = 1080, relinquishControl: Bool? = nil
     ) {
+        self.relinquishControl = relinquishControl
         self.takeoverID = takeoverID
         self.geometryGeneration = geometryGeneration
         self.grantID = grantID
@@ -248,6 +251,15 @@ extension PeerContext {
 }
 
 extension TakeoverInputEvent {
+    /// A click or keyboard shortcut can activate a different process. Wait for the next
+    /// acknowledged batch before accepting more input for the desktop.
+    public var endsDesktopBatch: Bool {
+        switch kind {
+        case .pointerDown, .pointerUp, .keyDown, .keyUp: true
+        case .pointerMove, .scroll, .text: false
+        }
+    }
+
     /// CGDisplayBounds already uses top-left Quartz points, including negative origins. Stay inside the final pixel.
     public func displayPoint(in bounds: CGRect) -> CGPoint? {
         guard hasValidNormalizedPoint, let u, let v, bounds.width >= 1, bounds.height >= 1,
@@ -256,6 +268,125 @@ extension TakeoverInputEvent {
         return CGPoint(
             x: bounds.minX + min(bounds.width - 1, u * bounds.width),
             y: bounds.minY + min(bounds.height - 1, v * bounds.height))
+    }
+}
+
+extension TakeoverFrameEvent {
+    /// Sequence numbers restart only when the host replaces the source.
+    public func follows(_ previous: Int) -> Bool {
+        sequence > 0 && sequence < Int.max && sequence > previous
+    }
+
+    public var hasValidMediaSize: Bool {
+        (1...8192).contains(width) && (1...8192).contains(height)
+            && !payload.isEmpty && payload.count <= TakeoverWire.maxFramePayloadBytes
+    }
+
+    /// The host sends four-byte AVCC lengths and out-of-band parameter sets. Never let an
+    /// in-band parameter set replace the dimensions we validated for this decoder.
+    public var hasValidAVCC: Bool {
+        guard encoding == .h264AVCC, hasValidMediaSize else { return false }
+        if isKeyFrame {
+            guard let sps, let pps, (5...4096).contains(sps.count), (2...4096).contains(pps.count),
+                sps.first.map({ $0 & 0x9f == 7 }) == true, pps.first.map({ $0 & 0x9f == 8 }) == true,
+                SequenceParameters(sps).describes(width: width, height: height)
+            else { return false }
+        } else if sps != nil || pps != nil {
+            return false
+        }
+        return payload.withUnsafeBytes { (bytes: UnsafeRawBufferPointer) in
+            var offset = 0
+            var hasSlice = false
+            while offset < bytes.count {
+                guard bytes.count - offset >= 4 else { return false }
+                let size = Int(bytes.loadUnaligned(fromByteOffset: offset, as: UInt32.self).bigEndian)
+                offset += 4
+                guard size > 0, size <= bytes.count - offset, bytes[offset] & 0x80 == 0 else { return false }
+                switch bytes[offset] & 0x1f {
+                case 1, 5:
+                    guard size > 1, (bytes[offset] & 0x1f == 5) == isKeyFrame else { return false }
+                    hasSlice = true
+                case 6, 9, 12: break  // SEI, access unit delimiter, filler
+                default: return false
+                }
+                offset += size
+            }
+            return hasSlice
+        }
+    }
+
+    /// Read just the geometry of the progressive 8-bit 4:2:0 stream produced by our encoder
+    /// (H.264 section 7.3.2.1.1). Bound coded dimensions before passing the SPS to CoreMedia.
+    private struct SequenceParameters {
+        private enum Failure: Error { case malformed }
+        private let bytes: [UInt8]
+
+        init(_ sps: Data) {
+            var rbsp: [UInt8] = []
+            var zeros = 0
+            for byte in sps.dropFirst() {
+                if zeros == 2 && byte == 3 {
+                    zeros = 0
+                    continue
+                }
+                rbsp.append(byte)
+                zeros = byte == 0 ? zeros + 1 : 0
+            }
+            bytes = rbsp
+        }
+
+        func describes(width: Int, height: Int) -> Bool {
+            var offset = 24  // profile, constraints and level
+            func bit() throws -> Int {
+                guard offset < bytes.count * 8 else { throw Failure.malformed }
+                defer { offset += 1 }
+                return Int(bytes[offset / 8] >> (7 - offset % 8)) & 1
+            }
+            func unsigned() throws -> Int {
+                var zeros = 0
+                while try bit() == 0 {
+                    zeros += 1
+                    guard zeros <= 30 else { throw Failure.malformed }
+                }
+                var value = 1
+                for _ in 0..<zeros { value = try value * 2 + bit() }
+                return value - 1
+            }
+            do {
+                guard let profile = bytes.first, try unsigned() <= 31 else { return false }
+                if profile == 100 {
+                    guard try unsigned() == 1, try unsigned() == 0, try unsigned() == 0,
+                        try bit() == 0, try bit() == 0
+                    else { return false }
+                } else if profile != 66 && profile != 77 {
+                    return false
+                }
+                guard try unsigned() <= 12 else { return false }
+                switch try unsigned() {
+                case 0: guard try unsigned() <= 12 else { return false }
+                case 1:
+                    _ = try bit()
+                    _ = try unsigned()
+                    _ = try unsigned()
+                    let cycle = try unsigned()
+                    guard cycle <= 255 else { return false }
+                    for _ in 0..<cycle { _ = try unsigned() }
+                case 2: break
+                default: return false
+                }
+                _ = try unsigned()
+                _ = try bit()
+                var codedWidth = try (unsigned() + 1) * 16
+                var codedHeight = try (unsigned() + 1) * 16
+                guard codedWidth <= 8192, codedHeight <= 8192, try bit() == 1 else { return false }
+                _ = try bit()
+                if try bit() == 1 {
+                    codedWidth -= try 2 * (unsigned() + unsigned())
+                    codedHeight -= try 2 * (unsigned() + unsigned())
+                }
+                return codedWidth == width && codedHeight == height
+            } catch { return false }
+        }
     }
 }
 
@@ -288,9 +419,8 @@ public enum ScreenShareWire {
         if wire.kind == frameKind,
             wire.payload.count <= TakeoverWire.maxFramePayloadBytes + 16_384,
             let frame = try? PropertyListDecoder().decode(TakeoverFrameEvent.self, from: wire.payload),
-            frame.takeoverID == wire.sessionID, frame.sequence == wire.sequence, frame.sequence > 0,
-            frame.geometryGeneration > 0, (1...2560).contains(frame.width), (1...8192).contains(frame.height),
-            !frame.payload.isEmpty, frame.payload.count <= TakeoverWire.maxFramePayloadBytes
+            frame.takeoverID == wire.sessionID, frame.sequence == wire.sequence, frame.follows(0),
+            frame.geometryGeneration > 0, frame.width <= 2560, frame.hasValidMediaSize
         {
             return .frame(frame)
         }

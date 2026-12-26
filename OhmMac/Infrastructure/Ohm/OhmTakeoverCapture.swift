@@ -274,16 +274,30 @@ final class OhmTakeoverCapture {
     }
 
     /// Only the newest dirty surface waits behind the encoder or the peer's three credits.
-    private final class DesktopOutput: NSObject, SCStreamOutput, SCStreamDelegate, @unchecked Sendable {
+    final class DesktopOutput: NSObject, SCStreamOutput, SCStreamDelegate, @unchecked Sendable {
         let wake = AsyncStream<Void>.makeStream(bufferingPolicy: .bufferingNewest(1))
         private let lock = NSLock()
         private var latest: OhmTakeoverEncoder.DesktopSample?
         private var dirty = false
+        private var invalidated = false
         private let failed: @Sendable () -> Void
+        var isValid: Bool { lock.withLock { !invalidated } }
 
         init(failed: @escaping @Sendable () -> Void) { self.failed = failed }
 
-        func stream(_ stream: SCStream, didStopWithError error: any Error) { failed() }
+        func stream(_ stream: SCStream, didStopWithError error: any Error) {
+            invalidate()
+            failed()
+        }
+
+        func invalidate() {
+            lock.withLock {
+                invalidated = true
+                latest = nil
+                dirty = false
+            }
+            wake.continuation.finish()
+        }
 
         func stream(
             _ stream: SCStream, didOutputSampleBuffer sampleBuffer: CMSampleBuffer, of type: SCStreamOutputType
@@ -292,13 +306,23 @@ final class OhmTakeoverCapture {
                 let info =
                     (CMSampleBufferGetSampleAttachmentsArray(sampleBuffer, createIfNecessary: false)
                     as? [[SCStreamFrameInfo: Any]])?.first,
-                let raw = info[.status] as? Int, SCFrameStatus(rawValue: raw) == .complete,
-                (info[.dirtyRects] as? NSArray)?.count != 0,
+                let raw = info[.status] as? Int, let status = SCFrameStatus(rawValue: raw)
+            else { return }
+            if status == .blank || status == .suspended || status == .stopped {
+                invalidate()
+                return failed()
+            }
+            guard status == .complete, (info[.dirtyRects] as? NSArray)?.count != 0,
                 let buffer = sampleBuffer.imageBuffer, CVPixelBufferGetIOSurface(buffer) != nil,
                 CVPixelBufferGetPixelFormatType(buffer) == kCVPixelFormatType_420YpCbCr8BiPlanarVideoRange
             else { return }
+            store(.init(buffer: buffer))
+        }
+
+        func store(_ sample: OhmTakeoverEncoder.DesktopSample) {
             lock.withLock {
-                latest = .init(buffer: buffer)
+                guard !invalidated else { return }
+                latest = sample
                 dirty = true
             }
             wake.continuation.yield()
@@ -306,7 +330,7 @@ final class OhmTakeoverCapture {
 
         func take(force: Bool) -> OhmTakeoverEncoder.DesktopSample? {
             lock.withLock {
-                guard dirty || force else { return nil }
+                guard !invalidated, dirty || force else { return nil }
                 dirty = false
                 return latest
             }
@@ -358,6 +382,7 @@ final class OhmTakeoverCapture {
     private var sleepTask: Task<Void, Never>?
     private var lastFrameDigest: Data?
     private var isStopped = false
+    var isActive: Bool { !isStopped && desktopOutput?.isValid != false }
     private var lastInputAt: ContinuousClock.Instant = .now
 
     // MARK: - Initializers
@@ -423,7 +448,7 @@ final class OhmTakeoverCapture {
                 let force = forceNextKeyFrame
                 forceNextKeyFrame = false
                 let frame = await encoder.encode(sample, forceKeyFrame: force)
-                guard !isStopped, !Task.isCancelled else { return }
+                guard !isStopped, !Task.isCancelled, output.isValid else { return }
                 guard let frame else {
                     // A real-time encoder can drop a sample. Retry a bounded number of times even on a static screen.
                     drops += 1
@@ -519,7 +544,7 @@ final class OhmTakeoverCapture {
         sleepTask = nil
         captureTask?.cancel()
         captureTask = nil
-        desktopOutput?.wake.continuation.finish()
+        desktopOutput?.invalidate()
         desktopOutput = nil
         desktopConfiguration = nil
         encoder.invalidate()
