@@ -2628,8 +2628,11 @@ final class BrowserAskArchiveTests: XCTestCase {
         let mismatchedLabel = "https://other.example/post?utm_source=label&id=12"
         let mismatchedTarget = try XCTUnwrap(URL(string: "https://target.example/dest?utm_source=dest&id=13"))
         let unattributedText =
-            "Visit https://plain.example/item?utm_source=plain&id=14. IPv6 https://[2001:db8::1]/?utm_source=v6&id=15"
+            "Visit https://plain.example/item?utm_source=plain&id=14. IPv6 https://[2001:db8::1]/?utm_source=v6&id=15 "
+            + "[https://a.example/#ref](https://b.example/?utm_source=md&id=16) "
+            + "[https://a.example](https://c.example/?utm_source=md2&id=17)"
         let nextJSURL = try XCTUnwrap(URL(string: "https://nextjs.org"))
+        let reutersURL = try XCTUnwrap(URL(string: "https://reuters.com"))
         let siteMark = OrbitAskSiteMark.letter
 
         let rich = NSMutableAttributedString()
@@ -2655,6 +2658,8 @@ final class BrowserAskArchiveTests: XCTestCase {
         rich.append(NSAttributedString(string: " "))
         rich.append(NSAttributedString(string: "Next.js", attributes: [.link: nextJSURL]))
         rich.append(NSAttributedString(string: " "))
+        rich.append(NSAttributedString(string: "reuters.com", attributes: [.link: reutersURL]))
+        rich.append(NSAttributedString(string: " "))
         rich.append(NSAttributedString(string: unattributedText))
         rich.append(NSAttributedString(string: " "))
         rich.append(NSAttributedString(string: "x=1.5", attributes: [.orbitSource: "$x=1.5$"]))
@@ -2679,8 +2684,12 @@ final class BrowserAskArchiveTests: XCTestCase {
         XCTAssertTrue(plain.contains("https://other.example/post?id=12"), plain)
         XCTAssertTrue(plain.contains(" Next.js "), plain)
         XCTAssertFalse(plain.contains("http://Next.js"), plain)
+        XCTAssertTrue(plain.contains(" reuters.com "), plain)
+        XCTAssertFalse(plain.contains("https://reuters.com"), plain)
         XCTAssertTrue(plain.contains("Visit https://plain.example/item?id=14."), plain)
         XCTAssertTrue(plain.contains("IPv6 https://[2001:db8::1]/?id=15"), plain)
+        XCTAssertTrue(plain.contains("[https://a.example/#ref](https://b.example/?id=16)"), plain)
+        XCTAssertTrue(plain.contains("[https://a.example](https://c.example/?id=17)"), plain)
         XCTAssertTrue(plain.contains("$x=1.5$"), plain)
 
         pasteboard.clearContents()
@@ -2693,6 +2702,8 @@ final class BrowserAskArchiveTests: XCTestCase {
         XCTAssertFalse(decodedRTF.string.contains("utm_source"), decodedRTF.string)
         XCTAssertTrue(decodedRTF.string.contains(" Next.js "), decodedRTF.string)
         XCTAssertFalse(decodedRTF.string.contains("http://Next.js"), decodedRTF.string)
+        XCTAssertTrue(decodedRTF.string.contains(" reuters.com "), decodedRTF.string)
+        XCTAssertFalse(decodedRTF.string.contains("https://reuters.com"), decodedRTF.string)
         var rtfWebLinks: [URL] = []
         var rtfFileLinks: [URL] = []
         decodedRTF.enumerateAttribute(.link, in: NSRange(location: 0, length: decodedRTF.length)) { value, _, _ in
@@ -2711,6 +2722,10 @@ final class BrowserAskArchiveTests: XCTestCase {
         XCTAssertFalse(strippedPlain.contains("utm_source"), strippedPlain)
         XCTAssertTrue(strippedPlain.contains(" Next.js "), strippedPlain)
         XCTAssertFalse(strippedPlain.contains("http://Next.js"), strippedPlain)
+        XCTAssertTrue(strippedPlain.contains(" reuters.com "), strippedPlain)
+        XCTAssertFalse(strippedPlain.contains("https://reuters.com"), strippedPlain)
+        XCTAssertTrue(strippedPlain.contains("[a.example](b.example)"), strippedPlain)
+        XCTAssertTrue(strippedPlain.contains("[a.example](c.example)"), strippedPlain)
         XCTAssertTrue(strippedPlain.hasPrefix("1. "), strippedPlain)
         XCTAssertTrue(strippedPlain.contains("$x=1.5$"), strippedPlain)
 

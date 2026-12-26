@@ -272,9 +272,11 @@ final class OrbitAskTextView: OrbitAskPlatformTextView {
         Self.plainText(of: sanitizedSelection(in: range))
     }
 
-    /// Explicit web URLs embedded in plain or unattributed text.
+    /// Explicit web URLs embedded in plain or unattributed text, allowing balanced bracket groups for IPv6 hosts
+    /// and query parameters without merging adjacent Markdown URLs joined by `](`.
     private static let explicitWebURLPattern = try? NSRegularExpression(
-        pattern: "https?://[^\\s<>\"{}|\\\\^`\u{2060}]+", options: [.caseInsensitive])
+        pattern: "https?://(?:[^\\s<>\"{}|\\\\^`\\[\\]\u{2060}]|\\[[^\\s<>\"{}|\\\\^`\\[\\]\u{2060}]*\\])+",
+        options: [.caseInsensitive])
 
     /// Cleans every HTTP(S) `.link` attribute, `.orbitSource` URL, and bare URL text through
     /// `prepareLink`, failing closed when preparation fails so neither RTF nor plain text leaks
@@ -348,8 +350,16 @@ final class OrbitAskTextView: OrbitAskPlatformTextView {
                 let visibleRange = NSRange(location: visibleStart, length: visibleEnd - visibleStart)
                 let shown = nsString.substring(with: visibleRange)
                 if Self.matchesWebURL(shown, rawURL: entry.rawURL) {
-                    let replacement = entry.cleanedURL?.absoluteString ?? (entry.rawURL.host() ?? "")
-                    mutable.replaceCharacters(in: visibleRange, with: replacement)
+                    if let cleanedURL = entry.cleanedURL {
+                        if cleanedURL != entry.rawURL {
+                            mutable.replaceCharacters(in: visibleRange, with: cleanedURL.absoluteString)
+                        }
+                    } else {
+                        let fallback = entry.rawURL.host() ?? ""
+                        if shown.lowercased() != fallback.lowercased() {
+                            mutable.replaceCharacters(in: visibleRange, with: fallback)
+                        }
+                    }
                 } else if let shownURL = Self.parseURLWithPathOrScheme(shown) {
                     let cleaned = prepareLink(shownURL)?.url
                     if let cleaned {
@@ -393,9 +403,7 @@ final class OrbitAskTextView: OrbitAskPlatformTextView {
                     let isTrailingPunctuation = ".,;:!?".contains(last)
                     let isUnmatchedParen =
                         last == ")" && candidate.count(where: { $0 == ")" }) > candidate.count(where: { $0 == "(" })
-                    let isUnmatchedBracket =
-                        last == "]" && candidate.count(where: { $0 == "]" }) > candidate.count(where: { $0 == "[" })
-                    guard isTrailingPunctuation || isUnmatchedParen || isUnmatchedBracket else { break }
+                    guard isTrailingPunctuation || isUnmatchedParen else { break }
                     range.length -= 1
                 }
                 guard range.length > 0 else { continue }
