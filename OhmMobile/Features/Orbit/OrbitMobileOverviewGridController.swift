@@ -102,21 +102,41 @@ final class OrbitMobileOverviewGridController: UIViewController {
     func applyVisibility(for phase: OrbitMobileOverviewTransition.Phase) {
         guard isViewLoaded else { return }
         let isClosed = phase == .closed
-        let hidesAX = isClosed || phase == .closing
+        let isLocked = model.selectedSpaceIsLocked
+        let hidesAX = isClosed || phase == .closing || isLocked
         view.isHidden = isClosed
         collectionView.isHidden = isClosed
+        view.isUserInteractionEnabled = !hidesAX
+        collectionView.isUserInteractionEnabled = !hidesAX
         view.accessibilityElementsHidden = hidesAX
         collectionView.accessibilityElementsHidden = hidesAX
+        collectionView.accessibilityElements = hidesAX ? [] : nil
+        for cell in collectionView.visibleCells {
+            if let card = cell as? OrbitMobileOverviewCell {
+                card.setPrivacyHidden(hidesAX)
+            } else {
+                cell.accessibilityElementsHidden = hidesAX
+                if hidesAX { cell.accessibilityLabel = nil }
+            }
+        }
+        if isClosed || isLocked { clearSnapshot() }
+    }
+
+    private func clearSnapshot() {
+        listing = nil
+        openTabs = []
+        savedEntries = [:]
+        devices = [:]
+        if dataSource.snapshot().numberOfItems > 0 || dataSource.snapshot().numberOfSections > 0 {
+            dataSource.apply(NSDiffableDataSourceSnapshot<Section, Item>(), animatingDifferences: false)
+        }
     }
 
     override func updateProperties() {
         super.updateProperties()
         let phase = model.overview.phase
         applyVisibility(for: phase)
-        guard phase != .closed else {
-            listing = nil
-            return
-        }
+        guard phase != .closed, !model.selectedSpaceIsLocked else { return }
         guard !isDragging else { return }
         let next = Listing(
             place: model.place, isLocked: model.selectedSpaceIsLocked,
@@ -182,22 +202,40 @@ final class OrbitMobileOverviewGridController: UIViewController {
 
     private func makeDataSource() -> UICollectionViewDiffableDataSource<Section, Item> {
         let card = UICollectionView.CellRegistration<OrbitMobileOverviewCell, UUID> { [unowned self] cell, _, id in
-            guard let tab = openTabsByID[id] else { return }
+            guard !model.selectedSpaceIsLocked, let tab = openTabsByID[id] else {
+                cell.setPrivacyHidden(true)
+                return
+            }
             cell.show(tab, in: model) { [weak self] step in self?.moving(id, by: step) }
+            if model.overview.phase == .closed || model.overview.phase == .closing {
+                cell.setPrivacyHidden(true)
+            }
         }
         let row = UICollectionView.CellRegistration<UICollectionViewCell, Item> { [unowned self] cell, path, item in
-            cell.contentConfiguration = UIHostingConfiguration {
-                self.row(for: item, in: dataSource.sectionIdentifier(for: path.section))
-            }.margins(.all, 0)
+            let hidesContent = model.selectedSpaceIsLocked || model.overview.phase == .closed
+            cell.contentConfiguration =
+                hidesContent
+                ? nil
+                : UIHostingConfiguration {
+                    self.row(for: item, in: dataSource.sectionIdentifier(for: path.section))
+                }.margins(.all, 0)
+            cell.accessibilityElementsHidden = hidesContent || model.overview.phase == .closing
         }
         let header = UICollectionView.SupplementaryRegistration<UICollectionViewCell>(
             elementKind: UICollectionView.elementKindSectionHeader
         ) { [unowned self] header, _, path in
+            let hidesContent = model.selectedSpaceIsLocked || model.overview.phase == .closed
+            if hidesContent {
+                header.contentConfiguration = nil
+                header.accessibilityElementsHidden = true
+                return
+            }
             let device = dataSource.sectionIdentifier(for: path.section).flatMap(device(in:))
             header.contentConfiguration = UIHostingConfiguration {
                 Text(device?.heading ?? "Saved").font(.title3.bold())
                     .frame(maxWidth: .infinity, alignment: .leading).accessibilityAddTraits(.isHeader)
             }.margins(.horizontal, 6).margins(.vertical, 6)
+            header.accessibilityElementsHidden = model.overview.phase == .closing
         }
         let source = UICollectionViewDiffableDataSource<Section, Item>(collectionView: collectionView) {
             collection, path, item in

@@ -322,16 +322,24 @@ struct OrbitSidebarView: View {
 
     private func favoritesGrid(pins: [TabStateModel], in space: SpaceModel, selectedTabID: UUID?) -> some View {
         let columns = Self.favoriteColumns[max(1, min(4, pins.count))] ?? Self.favoriteColumns[1]!
-        return LazyVGrid(columns: columns, spacing: 8) {
-            ForEach(pins) { tab in
-                OrbitFavoriteTile(height: 44, tab: tab, space: space, model: model, isActive: tab.id == selectedTabID)
+        let isDragging = OrbitTabDragTracker.shared.isDragging
+        return HStack(spacing: isDragging ? 4 : 0) {
+            LazyVGrid(columns: columns, spacing: 8) {
+                ForEach(pins) { tab in
+                    OrbitFavoriteTile(
+                        height: 44, tab: tab, space: space, model: model, isActive: tab.id == selectedTabID)
+                }
+            }
+            if isDragging {
+                OrbitTabTrailingDropZone(axis: .horizontal, placement: .pinned, space: space, model: model, length: 14)
+                    .frame(height: 44)
             }
         }
     }
 
     private var newTabRow: some View {
         Menu {
-            BrowserClosedTabsMenuItems(model: model)
+            Group { BrowserClosedTabsMenuItems(model: model) }.labelStyle(.titleAndIcon)
         } label: {
             HStack(spacing: OrbitSidebarMetrics.iconSpacing) {
                 Image(systemName: "plus")
@@ -346,7 +354,7 @@ struct OrbitSidebarView: View {
         }
         .menuStyle(.button).menuIndicator(.hidden)
         .buttonStyle(SidebarActionStyle()).foregroundStyle(.secondary)
-        .contextMenu { BrowserClosedTabsMenuItems(model: model) }
+        .contextMenu { Group { BrowserClosedTabsMenuItems(model: model) }.labelStyle(.titleAndIcon) }
         .accessibilityIdentifier("orbit-sidebar-new-tab")
     }
 }
@@ -425,6 +433,8 @@ private struct OrbitFavoriteTile: View {
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @Environment(\.colorScheme) private var colorScheme
     @State private var isHovered = false
+    @State private var dropEdge: OrbitTabDropEdge?
+    @State private var tileWidth: CGFloat = 60
 
     private var isLoading: Bool {
         let assignment = BrowserTabRuntimeAssignment(tabID: tab.id, spaceID: space.id, profileID: space.profileID)
@@ -457,8 +467,26 @@ private struct OrbitFavoriteTile: View {
                     : nil)
         }
         .buttonStyle(OrbitFavoriteTileButtonStyle(pressedScale: 0.97))
+        .onGeometryChange(for: CGFloat.self) {
+            $0.size.width
+        } action: {
+            if tileWidth != $0 { tileWidth = $0 }
+        }
         .onHover { hovering in withAnimation(reduceMotion ? nil : OrbitTokens.microSpring) { isHovered = hovering } }
         .draggable(OrbitTabDragTracker.shared.beginDrag(dragItem))
+        .orbitTabReorderDrop(
+            axis: .horizontal, edge: $dropEdge, gap: 4, reduceMotion: reduceMotion,
+            resolveEdge: { $0.x < tileWidth / 2 ? .before : .after },
+            canAccept: { !model.spaceAccess.isLocked(space) && $0.tabID != tab.id },
+            onDropItem: { item, edge in
+                guard !model.spaceAccess.isLocked(space), item.tabID != tab.id else { return false }
+                let pins = space.shownPins.filter { $0.id != item.tabID }
+                guard let index = pins.firstIndex(where: { $0.id == tab.id }) else { return false }
+                let before = edge == .before ? tab.id : pins.dropFirst(index + 1).first?.id
+                return model.browser.moveTab(
+                    item, to: .pinned, before: before, matching: BrowserSpaceRuntimeAssignment(space: space))
+            }
+        )
         .contextMenu { OrbitTabContextMenuContent(tab: tab, space: space, model: model) }
         .help(title).accessibilityLabel(title).accessibilityAddTraits(isActive ? .isSelected : [])
     }
@@ -486,13 +514,23 @@ private struct OrbitSidebarFolderRow: View {
     @State private var isRenaming = false
     @State private var renameDraft = ""
     @State private var isHovered = false
+    @State private var dropZone: OrbitFolderDropZone?
     @FocusState private var isRenameFocused: Bool
 
     private var isSpaceLocked: Bool { model.spaceAccess.isLocked(space) }
     private var spaceAssignment: BrowserSpaceRuntimeAssignment { BrowserSpaceRuntimeAssignment(space: space) }
+    private var folderLocation: BrowserFolderLocation { folder.location == .saved ? .saved : .current }
     private var childRows: [SidebarRow] { space.sidebar.inside(folder.id).rows }
     private var canAddNestedFolder: Bool {
         !isSpaceLocked && !folder.isGroup && model.browser.canAddFolder(inside: folder.id, matching: spaceAssignment)
+    }
+
+    private var insertionEdge: OrbitTabDropEdge? {
+        switch dropZone {
+        case .before: .before
+        case .after: .after
+        case .into, nil: nil
+        }
     }
 
     // MARK: - Body
@@ -509,7 +547,7 @@ private struct OrbitSidebarFolderRow: View {
                             Text(verbatim: folder.title).lineLimit(1).truncationMode(.tail)
                             Image(systemName: "chevron.right").font(.system(size: 10, weight: .semibold))
                                 .foregroundStyle(.secondary).rotationEffect(.degrees(folder.isCollapsed ? 0 : 90))
-                                .opacity(isHovered ? 1 : 0)
+                                .opacity(isHovered ? 1 : (folder.isCollapsed ? 0.45 : 0))
                         }
                         Spacer(minLength: 0)
                     }
@@ -517,12 +555,80 @@ private struct OrbitSidebarFolderRow: View {
                     .frame(height: OrbitSidebarMetrics.rowHeight).contentShape(Rectangle())
                 }
                 .buttonStyle(SidebarActionStyle()).onHover { isHovered = $0 }
+                .background {
+                    if dropZone == .into {
+                        OrbitSidebarMetrics.rowShape.fill(Color.accentColor.opacity(0.14))
+                            .overlay {
+                                OrbitSidebarMetrics.rowShape
+                                    .strokeBorder(Color.accentColor.opacity(0.55), lineWidth: 1)
+                            }
+                            .allowsHitTesting(false)
+                    }
+                }
+                .modifier(OrbitTabInsertionLine(axis: .vertical, edge: insertionEdge))
+                .orbitTabDrop(
+                    zone: $dropZone, reduceMotion: reduceMotion,
+                    resolveZone: { location in
+                        let height = OrbitSidebarMetrics.rowHeight
+                        if location.y < height * 0.25 { return .before }
+                        if location.y > height * 0.75 { return .after }
+                        return .into
+                    },
+                    canAccept: { _ in !isSpaceLocked },
+                    onDropItem: { item, zone in commitDrop(of: item, zone: zone) }
+                )
+                .task(id: dropZone) {
+                    guard dropZone == .into, folder.isCollapsed, !isSpaceLocked else { return }
+                    try? await Task.sleep(for: .milliseconds(500))
+                    guard !Task.isCancelled, dropZone == .into, folder.isCollapsed, !isSpaceLocked else { return }
+                    setExpanded(true)
+                }
                 .accessibilityValue(folder.isCollapsed ? "Collapsed" : "Expanded")
                 .contextMenu { folderContextMenu }
             }
         }
-        .onChange(of: isSpaceLocked) { _, locked in if locked { cancelRename() } }
+        .onChange(of: isSpaceLocked) { _, locked in
+            if locked {
+                cancelRename()
+                dropZone = nil
+            }
+        }
         .onDisappear(perform: cancelRename)
+    }
+
+    // MARK: - Actions - Drop Ordering
+
+    @MainActor
+    private func commitDrop(of item: BrowserTabDragItem, zone: OrbitFolderDropZone) -> Bool {
+        guard !isSpaceLocked else { return false }
+        if zone == .into {
+            if item.spaceAssignment == spaceAssignment {
+                return model.browser.fileTabs(
+                    [item.tabID], matching: spaceAssignment, into: folder.id, location: folderLocation)
+            }
+            return model.browser.moveTab(
+                item, to: folder.location, folderID: folder.id, before: nil, matching: spaceAssignment)
+        }
+        guard item.spaceAssignment == spaceAssignment else {
+            return model.browser.moveTab(
+                item, to: folder.location, folderID: folder.parentID, before: nil, matching: spaceAssignment)
+        }
+        if zone == .before {
+            return model.browser.fileTabs(
+                [item.tabID], matching: spaceAssignment, into: folder.parentID,
+                location: folderLocation, before: nil, beforeFolderID: folder.id)
+        }
+        let rows = (folder.parentID.map(space.sidebar.inside) ?? space.sidebar.section(folder.location)).rows
+        let next = rows.firstIndex(where: { $0.id == folder.id }).flatMap { index in
+            rows[(index + 1)...].first {
+                $0.kind.opensList || ($0.id != item.tabID && !$0.members.contains(item.tabID))
+            }
+        }
+        let beforeTab = next.flatMap { $0.kind.opensList ? nil : ($0.members.first ?? $0.id) }
+        let beforeFolder = next.flatMap { $0.kind.opensList ? $0.id : nil }
+        return model.browser.fileTabs(
+            [item.tabID], matching: spaceAssignment, into: folder.parentID,
+            location: folderLocation, before: beforeTab, beforeFolderID: beforeFolder)
     }
 
     // MARK: - Actions - Subviews & Menus
@@ -593,7 +699,24 @@ private struct OrbitSidebarFolderRow: View {
         }
     }
 
-    private func deleteFolder() { _ = model.browser.deleteFolder(folder.id, matching: spaceAssignment) }
+    private func deleteFolder() {
+        let title = folder.title.trimmingCharacters(in: .whitespacesAndNewlines)
+        let isGroup = folder.isGroup
+        guard model.browser.deleteFolder(folder.id, matching: spaceAssignment) else { return }
+        let message: String
+        if isGroup {
+            message =
+                title.isEmpty
+                ? String(localized: "Folder Ungrouped") : String(localized: "Ungrouped “\(title)”")
+        } else {
+            message =
+                title.isEmpty ? String(localized: "Folder Deleted") : String(localized: "Deleted “\(title)”")
+        }
+        model.chrome.showNotice(
+            BrowserNotice(
+                message: message, systemImage: isGroup ? FolderMenuAction.ungroup.symbol : "folder.badge.minus")
+        )
+    }
 
     private func deleteFolderAndTabs() {
         guard model.browser.deleteFolderAndContents(folder.id, matching: spaceAssignment) else { return }

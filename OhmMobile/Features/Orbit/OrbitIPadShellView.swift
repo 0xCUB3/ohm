@@ -373,7 +373,8 @@ private struct OrbitIPadHistoryButton: View {
         let isEnabled = (isForward ? page?.live.canGoForward : page?.live.canGoBack) == true
         if let page, !(isForward ? page.forwardHistory : page.backHistory).isEmpty {
             Menu {
-                OrbitMobileHistoryItems(model: model, page: page, isForward: isForward)
+                Group { OrbitMobileHistoryItems(model: model, page: page, isForward: isForward) }
+                    .labelStyle(.titleAndIcon)
             } label: {
                 Label(title, systemImage: symbol)
             } primaryAction: {
@@ -533,9 +534,12 @@ private struct OrbitIPadLocationField: View {
         HStack(spacing: 0) {
             if let shownTab, let page {
                 Menu {
-                    OrbitMobileExtensionsMenuSection(model: model)
-                    OrbitMobileTabMenu(tab: shownTab, model: model, offersSplit: true)
-                    if !inSidebar { Section { OrbitIPadCustomizeToolbarButton(model: model) } }
+                    Group {
+                        OrbitMobileExtensionsMenuSection(model: model)
+                        OrbitMobileTabMenu(tab: shownTab, model: model, offersSplit: true)
+                        if !inSidebar { Section { OrbitIPadCustomizeToolbarButton(model: model) } }
+                    }
+                    .labelStyle(.titleAndIcon)
                 } label: {
                     icon(page.readerModeState.canToggle ? "line.3.horizontal" : "text.page")
                 }
@@ -828,7 +832,9 @@ private struct OrbitIPadTab: View {
             }
         }
         .onHover { isHovered = $0 }
-        .contextMenu { OrbitMobileTabMenu(tab: tab, model: model, offersSplit: true) }
+        .contextMenu {
+            Group { OrbitMobileTabMenu(tab: tab, model: model, offersSplit: true) }.labelStyle(.titleAndIcon)
+        }
     }
 }
 
@@ -850,6 +856,7 @@ private struct OrbitIPadFolderTab: View {
                     systemImage: tab.id == shownID ? "checkmark" : "globe"
                 ) { model.selectTab(tab.id) }
             }
+            .labelStyle(.titleAndIcon)
         } label: {
             Label(
                 folder.title.isEmpty ? String(localized: "Folder") : folder.title,

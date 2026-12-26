@@ -522,9 +522,12 @@ private struct OrbitCompactAddressPill: View {
             }
         }
         .contextMenu {
-            OrbitTabContextMenuContent(tab: tab, space: space, model: model, isInStrip: true)
-            Divider()
-            BrowserCustomizeToolbarButton()
+            Group {
+                OrbitTabContextMenuContent(tab: tab, space: space, model: model, isInStrip: true)
+                Divider()
+                BrowserCustomizeToolbarButton()
+            }
+            .labelStyle(.titleAndIcon)
         }
         .orbitMiddleClick(isEnabled: tab.placement != .pinned) {
             OrbitTabActions.close(tab: tab, in: space, model: model)

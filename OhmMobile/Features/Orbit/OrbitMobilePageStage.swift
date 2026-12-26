@@ -255,14 +255,25 @@ private struct OrbitIPadSplitCard: View {
     let model: MobileBrowserRootModel
     let tab: TabStateModel
     let space: SpaceModel
+    @Environment(\.colorScheme) private var colorScheme
 
     var body: some View {
+        let isFocused = tab.id == model.browser.shownTab?.id
         OrbitMobilePageCardView(
             model: model, tab: tab,
             page: model.pages.residentPage(
                 matching: BrowserTabRuntimeAssignment(tabID: tab.id, spaceID: space.id, profileID: space.profileID)),
             cornerRadius: OrbitMobileTokens.ipadWebViewCornerRadius,
-            onFocusTap: tab.id == model.browser.shownTab?.id ? nil : { model.focusSplitCard(tab.id) })
+            onFocusTap: isFocused ? nil : { model.focusSplitCard(tab.id) }
+        )
+        .overlay {
+            if isFocused {
+                RoundedRectangle(cornerRadius: OrbitMobileTokens.ipadWebViewCornerRadius, style: .continuous)
+                    .strokeBorder(Color.accentColor.opacity(colorScheme == .dark ? 0.65 : 0.45), lineWidth: 1.5)
+                    .allowsHitTesting(false)
+                    .accessibilityHidden(true)
+            }
+        }
     }
 }
 

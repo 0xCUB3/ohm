@@ -169,7 +169,7 @@ private struct OrbitSplitPanesView: View {
     fileprivate static let paneCornerRadius: CGFloat = 10
     private static let coordinateSpace = "orbit-split-panes"
     /// Where the pointer brings out a pane's handle.
-    private static let handleArea = CGSize(width: 160, height: 24)
+    private static let handleArea = CGSize(width: 180, height: 28)
 
     // MARK: - Variables
 
@@ -186,6 +186,7 @@ private struct OrbitSplitPanesView: View {
     @State private var liveSplitFractions: [CGFloat]?
     @GestureState private var paneDrag: PaneDrag?
 
+    @Environment(\.colorScheme) private var colorScheme
     private var assignment: BrowserSpaceRuntimeAssignment { BrowserSpaceRuntimeAssignment(space: space) }
 
     // MARK: - Body
@@ -227,7 +228,7 @@ private struct OrbitSplitPanesView: View {
                 }
                 if !isOverlayActive {
                     ForEach(cards.indices, id: \.self) { index in
-                        paneHandle(index: index, widths: widths, gap: gap)
+                        paneHandle(index: index, widths: widths, gap: gap, isFocused: cards[index].id == focusedTabID)
                     }
                 }
             }
@@ -244,10 +245,10 @@ private struct OrbitSplitPanesView: View {
         return shape.fill(Color.accentColor.opacity(0.14)).allowsHitTesting(false).transition(.opacity)
     }
 
-    private func paneHandle(index: Int, widths: [CGFloat], gap: CGFloat) -> some View {
+    private func paneHandle(index: Int, widths: [CGFloat], gap: CGFloat, isFocused: Bool) -> some View {
         OrbitSplitPaneHandle(
-            dragOffset: paneDrag?.index == index ? paneDrag?.offset : nil, area: Self.handleArea,
-            menu: { paneMenu(for: cards[index], at: index) }
+            dragOffset: paneDrag?.index == index ? paneDrag?.offset : nil, isFocused: isFocused,
+            area: Self.handleArea, menu: { paneMenu(for: cards[index], at: index) }
         )
         .gesture(
             DragGesture(minimumDistance: 4, coordinateSpace: .named(Self.coordinateSpace))
@@ -275,7 +276,7 @@ private struct OrbitSplitPanesView: View {
                 model.pages.select()
             }
             Divider()
-            Button("Close Split Pane", systemImage: "xmark") {
+            Button("Close Split Pane", systemImage: "xmark", role: .destructive) {
                 OrbitTabActions.close(tab: tab, in: space, model: model)
             }
         }
@@ -418,6 +419,7 @@ private struct OrbitSplitPaneHandle<MenuContent: View>: View {
 
     /// How far a drag has taken the capsule, or nil when none is under way.
     let dragOffset: CGFloat?
+    let isFocused: Bool
     let area: CGSize
     @ViewBuilder let menu: () -> MenuContent
 
@@ -426,8 +428,9 @@ private struct OrbitSplitPaneHandle<MenuContent: View>: View {
     @State private var isHovered = false
     @State private var isMenuOpen = false
 
-    private var isShown: Bool { isNear || dragOffset != nil || isMenuOpen }
+    private var isRevealed: Bool { isNear || dragOffset != nil || isMenuOpen }
     private var isActive: Bool { isHovered || dragOffset != nil || isMenuOpen }
+    private var handleOpacity: Double { isRevealed ? 1 : (isFocused ? 0.45 : 0) }
 
     // MARK: - Body
 
@@ -435,16 +438,17 @@ private struct OrbitSplitPaneHandle<MenuContent: View>: View {
         Capsule()
             // Both show on a light and a dark page, whatever the window's own appearance.
             .fill(isActive ? Color.accentColor : Color(nsColor: .systemGray))
-            .frame(width: 28, height: 5)
-            .padding(.horizontal, 10).padding(.vertical, 6)
+            .frame(width: isActive ? 34 : 28, height: 5)
+            .padding(.horizontal, 14).padding(.vertical, 8)
             .contentShape(Rectangle())
             .onHover { isHovered = $0 }
             .onTapGesture { openMenu() }
             .pointerStyle(dragOffset == nil ? .grabIdle : .grabActive)
             .offset(x: dragOffset ?? 0)
-            .opacity(isShown ? 1 : 0)
-            .allowsHitTesting(isShown)
-            .animation(reduceMotion ? nil : OrbitTokens.hoverFade, value: isShown)
+            .opacity(handleOpacity)
+            .allowsHitTesting(isRevealed || isFocused)
+            .animation(reduceMotion ? nil : OrbitTokens.hoverFade, value: handleOpacity)
+            .animation(reduceMotion ? nil : OrbitTokens.microSpring, value: isActive)
             .frame(width: area.width, height: area.height, alignment: .top)
             // Stays put while the capsule is dragged, or it would never hear the pointer leave.
             .background { OrbitPassiveHoverArea(isHovered: $isNear) }
@@ -575,6 +579,9 @@ private struct OrbitPaneCardContent: View, Equatable {
                         .id(ObjectIdentifier(page))
                     }
                     .overlay { OhmAgentPointerView(mark: OhmPageMarks.shared.marks[tab.id]) }
+                } else if tab.surface.showsPage, !tab.isStartPage {
+                    BrowserStartPageCard.ground
+                        .accessibilityIdentifier("orbit-loading-page-canvas")
                 } else {
                     OrbitEmptyWebView(onOpenCommandPalette: onOpenCommandPalette)
                 }
@@ -598,6 +605,7 @@ private struct OrbitSplitPaneCard<Content: View>: View {
     let isOverlayActive: Bool
     @ViewBuilder let content: Content
 
+    @Environment(\.colorScheme) private var colorScheme
     private var assignment: BrowserSpaceRuntimeAssignment { BrowserSpaceRuntimeAssignment(space: space) }
     private var acceptsFocusClick: Bool { isSplit && !isFocused && !isOverlayActive }
 
@@ -619,7 +627,10 @@ private struct OrbitSplitPaneCard<Content: View>: View {
             }
             .overlay {
                 if isSplit && isFocused {
-                    shape.strokeBorder(Color.accentColor.opacity(0.25), lineWidth: 1).allowsHitTesting(false)
+                    shape.strokeBorder(
+                        Color.accentColor.opacity(colorScheme == .dark ? 0.65 : 0.45), lineWidth: 1.5
+                    )
+                    .allowsHitTesting(false)
                 }
             }
             .accessibilityActions {

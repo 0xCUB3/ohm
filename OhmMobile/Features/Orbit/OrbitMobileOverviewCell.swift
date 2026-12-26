@@ -39,6 +39,8 @@ final class OrbitMobileOverviewCell: UICollectionViewCell {
     /// Moves the card by so many places, or answers nil where there is none.
     private var move: (Int) -> (() -> Void)? = { _ in nil }
 
+    private var isPrivacyHidden = false
+
     private var canClose: Bool { tab?.placement.isDurable == false }
 
     // MARK: - Initializers
@@ -80,6 +82,34 @@ final class OrbitMobileOverviewCell: UICollectionViewCell {
     override func prepareForReuse() {
         super.prepareForReuse()
         labelFavicon.cancelPendingFetch()
+        tab = nil
+        model = nil
+        move = { _ in nil }
+        isPrivacyHidden = false
+        clearPrivacyContent()
+    }
+
+    func setPrivacyHidden(_ hidden: Bool) {
+        isPrivacyHidden = hidden
+        if hidden {
+            clearPrivacyContent()
+        } else {
+            setNeedsUpdateProperties()
+        }
+    }
+
+    private func clearPrivacyContent() {
+        labelFavicon.isHidden = true
+        titleLabel.isHidden = true
+        titleLabel.text = nil
+        speaker.isHidden = true
+        isAccessibilityElement = false
+        accessibilityElementsHidden = true
+        accessibilityLabel = nil
+        accessibilityValue = nil
+        accessibilityTraits = .none
+        accessibilityCustomActions = nil
+        if model?.selectedSpaceIsLocked == true { face.show(nil) }
     }
 
     func show(_ tab: TabStateModel, in model: MobileBrowserRootModel, move: @escaping (Int) -> (() -> Void)?) {
@@ -90,15 +120,26 @@ final class OrbitMobileOverviewCell: UICollectionViewCell {
             slide(to: 0)
         }
         (self.tab, self.model, self.move) = (tab, model, move)
+        isPrivacyHidden =
+            model.selectedSpaceIsLocked || model.overview.phase == .closed
+            || model.overview.phase == .closing
         setNeedsUpdateProperties()
     }
 
     override func updateProperties() {
         super.updateProperties()
         guard let tab, let model else {
-            labelFavicon.isHidden = true
-            titleLabel.isHidden = true
-            speaker.isHidden = true
+            clearPrivacyContent()
+            return
+        }
+        let isLocked = model.selectedSpaceIsLocked
+        let hidesAX =
+            isPrivacyHidden || isLocked || model.overview.phase == .closed
+            || model.overview.phase == .closing
+        if isLocked {
+            clearPrivacyContent()
+            face.closeButton.isHidden = true
+            swipe.isEnabled = false
             return
         }
         let favicons = model.browser.core.state.favicons
@@ -138,6 +179,17 @@ final class OrbitMobileOverviewCell: UICollectionViewCell {
             speaker.image = UIImage(systemName: audio.isMuted ? "speaker.slash.fill" : "speaker.wave.2.fill")
         }
 
+        if hidesAX {
+            isAccessibilityElement = false
+            accessibilityElementsHidden = true
+            accessibilityLabel = nil
+            accessibilityValue = nil
+            accessibilityTraits = .none
+            accessibilityCustomActions = nil
+            return
+        }
+        isAccessibilityElement = true
+        accessibilityElementsHidden = false
         accessibilityLabel = title
         accessibilityValue = audio.map {
             $0.isMuted ? String(localized: "Muted") : String(localized: "Playing Audio")

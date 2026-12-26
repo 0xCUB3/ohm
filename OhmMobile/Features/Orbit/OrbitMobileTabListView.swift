@@ -22,6 +22,7 @@ struct OrbitSpacePicker: View {
                 ).tag(space.id)
             }
         }
+        .labelStyle(.titleAndIcon)
     }
 }
 
@@ -89,6 +90,7 @@ struct OrbitMobileHistoryItems: View {
                 page.goToHistory(item)
             }) { Label(item.title, systemImage: "globe") }
         }
+        .labelStyle(.titleAndIcon)
     }
 }
 
@@ -202,8 +204,9 @@ struct OrbitMobileTabMenu: View {
                     systemImage: tab.placement == .pinned ? "pin.slash" : "pin"
                 ) { _ = try? browser.togglePin(tab.id) }
             }
-            if tab.surface == .webPage { Section { pageItems(in: space) } }
-            Section { tabItems(in: space) }
+            .labelStyle(.titleAndIcon)
+            if tab.surface == .webPage { Section { pageItems(in: space) }.labelStyle(.titleAndIcon) }
+            Section { tabItems(in: space) }.labelStyle(.titleAndIcon)
         }
     }
 
@@ -214,9 +217,12 @@ struct OrbitMobileTabMenu: View {
             if !page.readerModeState.isActive { BrowserTranslationMenuItem(translation: page.translation) }
             Button("Find on Page", systemImage: "text.page.badge.magnifyingglass") { model.findOnPage() }
             Menu("Page Zoom", systemImage: "plus.magnifyingglass") {
-                Button("Zoom In", systemImage: "plus.magnifyingglass") { page.zoomIn() }
-                Button("Actual Size", systemImage: "1.magnifyingglass") { page.resetZoom() }
-                Button("Zoom Out", systemImage: "minus.magnifyingglass") { page.zoomOut() }
+                Group {
+                    Button("Zoom In", systemImage: "plus.magnifyingglass") { page.zoomIn() }
+                    Button("Actual Size", systemImage: "1.magnifyingglass") { page.resetZoom() }
+                    Button("Zoom Out", systemImage: "minus.magnifyingglass") { page.zoomOut() }
+                }
+                .labelStyle(.titleAndIcon)
             }
         }
         if let url = documentURL(in: space),

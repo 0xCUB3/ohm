@@ -299,7 +299,12 @@ private struct OrbitIPhoneBackButton: View {
         .contentShape(.rect)
         .buttonStyle(.plain).disabled(page?.live.canGoBack != true)
         .accessibilityLabel("Back")
-        .contextMenu { if let page { OrbitMobileHistoryItems(model: model, page: page, isForward: false) } }
+        .contextMenu {
+            if let page {
+                Group { OrbitMobileHistoryItems(model: model, page: page, isForward: false) }
+                    .labelStyle(.titleAndIcon)
+            }
+        }
     }
 }
 
@@ -317,7 +322,12 @@ private struct OrbitIPhoneForwardButton: View {
         .contentShape(.rect)
         .buttonStyle(.plain).disabled(page?.live.canGoForward != true)
         .accessibilityLabel("Forward")
-        .contextMenu { if let page { OrbitMobileHistoryItems(model: model, page: page, isForward: true) } }
+        .contextMenu {
+            if let page {
+                Group { OrbitMobileHistoryItems(model: model, page: page, isForward: true) }
+                    .labelStyle(.titleAndIcon)
+            }
+        }
     }
 }
 
@@ -587,7 +597,9 @@ private struct OrbitIPhoneAddressControls: ViewModifier {
 
     func body(content: Content) -> some View {
         content
-            .contextMenu { OrbitIPhoneAddressMenu(model: model, canAsk: canAsk) }
+            .contextMenu {
+                Group { OrbitIPhoneAddressMenu(model: model, canAsk: canAsk) }.labelStyle(.titleAndIcon)
+            }
             .accessibilityLabel(Text(model.addressTitle))
             .modifier(
                 OrbitIPhoneAddressHint(
@@ -634,21 +646,26 @@ private struct OrbitIPhoneAddressMenu: View {
     let canAsk: Bool
 
     var body: some View {
-        if let page = model.selectedPage, let url = page.live.displayURL {
-            let copied = model.browser.core.linkToCopy(url, title: page.live.title)
-            if let cleanURL = copied.url {
-                ShareLink(item: cleanURL) { Label("Share", systemImage: "square.and.arrow.up") }
-                Button("Copy", systemImage: "doc.on.doc") { BrowserPageLinkClipboard.copy(copied) }
+        Group {
+            if let page = model.selectedPage, let url = page.live.displayURL {
+                let copied = model.browser.core.linkToCopy(url, title: page.live.title)
+                if let cleanURL = copied.url {
+                    ShareLink(item: cleanURL) { Label("Share", systemImage: "square.and.arrow.up") }
+                    Button("Copy", systemImage: "doc.on.doc") { BrowserPageLinkClipboard.copy(copied) }
+                }
             }
-        }
-        if !model.selectedSpaceIsLocked, UIPasteboard.general.hasStrings || UIPasteboard.general.hasURLs {
-            Button("Paste and Go", systemImage: "doc.on.clipboard") {
-                guard let text = UIPasteboard.general.string ?? UIPasteboard.general.url?.absoluteString else { return }
-                model.open(text, inNewTab: !model.opensInShownTab)
+            if !model.selectedSpaceIsLocked, UIPasteboard.general.hasStrings || UIPasteboard.general.hasURLs {
+                Button("Paste and Go", systemImage: "doc.on.clipboard") {
+                    guard let text = UIPasteboard.general.string ?? UIPasteboard.general.url?.absoluteString else {
+                        return
+                    }
+                    model.open(text, inNewTab: !model.opensInShownTab)
+                }
             }
+            if canAsk { Button("Ask Ohm", systemImage: "sparkles", action: model.startAsking) }
+            OrbitIPhoneCloseItems(model: model)
         }
-        if canAsk { Button("Ask Ohm", systemImage: "sparkles", action: model.startAsking) }
-        OrbitIPhoneCloseItems(model: model)
+        .labelStyle(.titleAndIcon)
     }
 }
 
@@ -696,8 +713,11 @@ private struct OrbitIPhonePageMenuButton: View {
             let showsMark = showsMark(over: page)
             let isReaderActive = page.readerModeState.isActive
             Menu {
-                OrbitMobileExtensionsMenuSection(model: model)
-                OrbitMobileTabMenu(tab: tab, model: model, onAskAboutPage: canAsk ? { model.startAsking() } : nil)
+                Group {
+                    OrbitMobileExtensionsMenuSection(model: model)
+                    OrbitMobileTabMenu(tab: tab, model: model, onAskAboutPage: canAsk ? { model.startAsking() } : nil)
+                }
+                .labelStyle(.titleAndIcon)
             } label: {
                 barIcon(
                     isReaderActive
