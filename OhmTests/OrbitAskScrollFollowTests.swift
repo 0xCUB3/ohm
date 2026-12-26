@@ -97,7 +97,7 @@ final class OrbitAskScrollFollowTests: XCTestCase {
 
         // At 120 Hz from 20pt behind with zero speed, spring advances smoothly (< 1pt on first frame).
         var offset: CGFloat = 580
-        let first = keeper.glide(from: offset, room: 400, start: 0, seconds: 1.0 / 120)
+        let first = keeper.glide(from: offset, height: 1000, room: 400, start: 0, seconds: 1.0 / 120)
         XCTAssertNotNil(first)
         XCTAssertEqual(first?.continues, true)
         let firstDelta = (first?.offset ?? offset) - offset
@@ -108,7 +108,7 @@ final class OrbitAskScrollFollowTests: XCTestCase {
         offset = first?.offset ?? offset
         var settled = false
         for _ in 0..<240 {
-            guard let step = keeper.glide(from: offset, room: 400, start: 0, seconds: 1.0 / 120) else {
+            guard let step = keeper.glide(from: offset, height: 1000, room: 400, start: 0, seconds: 1.0 / 120) else {
                 settled = true
                 break
             }
@@ -122,6 +122,33 @@ final class OrbitAskScrollFollowTests: XCTestCase {
         }
         XCTAssertTrue(settled)
         XCTAssertEqual(offset, 600, accuracy: 0.001)
+    }
+
+    @MainActor
+    func testStreamingTracksLiveHeightUntilTheReaderTakesOver() throws {
+        let keeper = OrbitAskScrollKeeper()
+        let pace = OrbitAskPace()
+        keeper.pace = pace
+        let opened = ContinuousClock.now
+        keeper.open(at: opened)
+        _ = keeper.offset(from: 0, height: 1000, width: 700, room: 400, start: 0, now: opened)
+        let streaming = opened + .seconds(1)
+        let first = try XCTUnwrap(
+            keeper.offset(from: 600, height: 1020, width: 700, room: 400, start: 0, now: streaming))
+        XCTAssertGreaterThan(first, 600)
+        XCTAssertLessThan(first, 620)
+
+        // The native document can shrink before its frame notification arrives.
+        let pinned = try XCTUnwrap(keeper.glide(from: first, height: 1000, room: 400, start: 0, seconds: 1.0 / 60))
+        XCTAssertEqual(pinned.offset, 600)
+        XCTAssertTrue(pinned.continues)
+        XCTAssertNil(keeper.offset(from: 600, height: 1000, width: 700, room: 400, start: 0, now: streaming))
+        XCTAssertTrue(pace.isGliding)
+
+        keeper.follows = false
+        XCTAssertFalse(pace.isGliding)
+        XCTAssertNil(keeper.glide(from: 580, height: 1040, room: 400, start: 0, seconds: 1.0 / 60))
+        XCTAssertNil(keeper.offset(from: 580, height: 1040, width: 700, room: 400, start: 0, now: streaming))
     }
 
     @MainActor

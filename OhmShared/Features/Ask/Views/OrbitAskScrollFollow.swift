@@ -77,7 +77,14 @@ final class OrbitAskScrollKeeper {
 
     // MARK: - Variables
 
-    var follows = true
+    var follows = true {
+        didSet {
+            if !follows {
+                speed = 0
+                pace?.stopGliding()
+            }
+        }
+    }
     weak var places: OrbitAskTurnPlaces?
     weak var pace: OrbitAskPace?
     private(set) var isKeeping = false
@@ -114,6 +121,7 @@ final class OrbitAskScrollKeeper {
         from offset: CGFloat, height: CGFloat, width: CGFloat, room: CGFloat, start: CGFloat,
         now: ContinuousClock.Instant = .now
     ) -> CGFloat? {
+        let grew = height > self.height
         let isReflowed = width != self.width
         (self.height, self.width) = (height, width)
         let shift = places?.takeShift() ?? 0
@@ -128,11 +136,17 @@ final class OrbitAskScrollKeeper {
         if follows {
             let end = max(start, height - room)
             let remaining = end - offset
-            if let pace, !isReflowed, remaining > Self.settleDistance,
-                pace.isGliding || (remaining < room && now - opening > Self.settleDelay)
-            {
-                pace.glide()
-                return nil
+            if let pace, !isReflowed {
+                // Layout can deliver several heights between frames. Retarget an active glide once per display tick.
+                if pace.isGliding { return remaining < 0 ? end : nil }
+                if remaining > Self.settleDistance, remaining < room, now - opening > Self.settleDelay {
+                    speed = 0
+                    pace.glide()
+                    // SwiftUI lays out new words after the display callback. Start moving before this layout draws.
+                    guard grew else { return nil }
+                    return glide(from: offset, height: height, room: room, start: start, seconds: pace.frameDuration)?
+                        .offset
+                }
             }
             speed = 0
             pace?.stopGliding()
@@ -167,16 +181,15 @@ final class OrbitAskScrollKeeper {
             AskReadingPlace(turnID: turnID, index: index, depth: max(0, metrics.contentOffsetY - top) / (end - top)))
     }
 
-    func glide(from offset: CGFloat, room: CGFloat, start: CGFloat, seconds: Double) -> GlideStep? {
+    func glide(from offset: CGFloat, height: CGFloat, room: CGFloat, start: CGFloat, seconds: Double) -> GlideStep? {
+        guard follows else { return nil }
         let end = max(start, height - room)
         let left = end - offset
-        guard follows, left > 0 else {
-            speed = 0
-            return nil
-        }
         guard left > Self.settleDistance else {
-            speed = 0
-            return GlideStep(offset: end, continues: false)
+            // A folding row can briefly bring the end back to us. Let momentum decay while pinned.
+            speed *= exp(-Self.stiffness * max(0, seconds))
+            if speed < Self.stiffness * Self.settleDistance { speed = 0 }
+            return GlideStep(offset: end, continues: speed > 0)
         }
         guard seconds > 0 else { return GlideStep(offset: offset, continues: true) }
         // Critically damped spring: starts and stops softly without overshoot regardless of frame duration.
@@ -184,10 +197,6 @@ final class OrbitAskScrollKeeper {
         let rest = exp(-Self.stiffness * seconds)
         let still = (left + push * seconds) * rest
         let step = min(left, max(left - still, 0))
-        if step >= left - 0.001 {
-            speed = 0
-            return GlideStep(offset: end, continues: false)
-        }
         speed = Self.stiffness * still - push * rest
         return GlideStep(offset: offset + step, continues: true)
     }
@@ -236,7 +245,7 @@ private struct OrbitAskScrollKeeperView {
             private var isAdjustingBounds = false
             private var lastUserScrollTime: CFTimeInterval = 0
             private var lastClipY: CGFloat = 0
-            private var lastReflectedY: CGFloat = 0
+            private var roundingError: CGFloat = 0
             private var lastMetrics: OrbitAskScrollFollow.Metrics?
             private var lastReportedMetrics: OrbitAskScrollFollow.Metrics?
             private var lastReportedAtEnd: Bool?
@@ -253,14 +262,14 @@ private struct OrbitAskScrollKeeperView {
 
             func resetForNewThread() {
                 (lastMetrics, lastReportedMetrics, lastReportedAtEnd) = (nil, nil, nil)
-                (lastClipY, lastReflectedY, isLiveScrolling, lastUserScrollTime) = (0, 0, false, 0)
+                (lastClipY, roundingError, isLiveScrolling, lastUserScrollTime) = (0, 0, false, 0)
                 keeper?.pace?.stopGliding()
                 keeper?.open()
                 guard keeper?.returning == nil else { return keep() }
                 if let scroll = watched, let content = scroll.documentView {
                     let room = scroll.contentView.bounds.height - scroll.contentInsets.bottom
                     let end = max(-scroll.contentInsets.top, content.frame.height - room)
-                    move(scroll.contentView, in: scroll, to: end, reflect: true)
+                    move(scroll.contentView, in: scroll, to: end, gliding: false)
                     syncMetricsAfterProgrammaticMove()
                 }
             }
@@ -279,7 +288,7 @@ private struct OrbitAskScrollKeeperView {
                 }
                 watched = scroll
                 lastClipY = scroll.contentView.bounds.minY
-                lastReflectedY = lastClipY
+                roundingError = 0
                 keeper?.open()
                 let center = NotificationCenter.default
                 center.removeObserver(self)
@@ -341,7 +350,6 @@ private struct OrbitAskScrollKeeperView {
                         scrollingDeltaY: event.scrollingDeltaY, contentHeight: contentHeight, viewportHeight: room)
                 {
                     keeper.follows = false
-                    keeper.pace?.stopGliding()
                     onUserScrollUp?()
                 }
             }
@@ -388,9 +396,9 @@ private struct OrbitAskScrollKeeperView {
                     max(-insets.top, content.frame.height - room) - y > 2
                 {
                     keeper.follows = false
-                    keeper.pace?.stopGliding()
                     onUserScrollUp?()
                 }
+                if lastClipY != y { roundingError = 0 }
                 lastClipY = y
                 guard newMetrics != lastMetrics else { return }
                 let oldMetrics = lastMetrics
@@ -410,12 +418,22 @@ private struct OrbitAskScrollKeeperView {
                 reportMoveIfNeeded(newMetrics)
                 keeper?.isAtEnd = newMetrics.distanceFromBottom <= OrbitAskScrollFollow.threshold
                 if scrolls { keeper?.places?.arrive() }
-                if let oldMetrics { onMetrics?(oldMetrics, newMetrics, scrolls) }
+                if let oldMetrics, !fromKeep || keeper?.isKeeping != true {
+                    onMetrics?(oldMetrics, newMetrics, scrolls)
+                }
                 keeper?.note(newMetrics)
             }
 
             private func reportMoveIfNeeded(_ metrics: OrbitAskScrollFollow.Metrics) {
                 guard let onMove else { return }
+                // The rail follows the destination, so each new line doesn't toggle its next arrow twice.
+                var metrics = metrics
+                if keeper?.pace?.isGliding == true, !isUserScrollingActive {
+                    let end = max(0, metrics.contentHeight - metrics.viewportHeight)
+                    metrics = .init(
+                        contentOffsetY: end, contentHeight: metrics.contentHeight,
+                        viewportHeight: metrics.viewportHeight)
+                }
                 let atEnd = metrics.distanceFromBottom < 2
                 let shouldReport =
                     lastReportedMetrics == nil
@@ -446,14 +464,16 @@ private struct OrbitAskScrollKeeperView {
             }
 
             func glide(_ seconds: Double) -> Bool {
-                guard !isUserScrollingActive, let scroll = watched, let keeper else { return false }
+                guard !isUserScrollingActive, let scroll = watched, let content = scroll.documentView, let keeper
+                else { return false }
                 let clip = scroll.contentView
                 guard
                     let step = keeper.glide(
-                        from: clip.bounds.minY, room: clip.bounds.height - scroll.contentInsets.bottom,
+                        from: clip.bounds.minY + roundingError, height: content.frame.height,
+                        room: clip.bounds.height - scroll.contentInsets.bottom,
                         start: -scroll.contentInsets.top, seconds: seconds)
                 else { return false }
-                move(clip, in: scroll, to: step.offset, reflect: !step.continues)
+                move(clip, in: scroll, to: step.offset, gliding: step.continues)
                 if !step.continues { syncMetricsAfterProgrammaticMove() }
                 return step.continues
             }
@@ -464,7 +484,7 @@ private struct OrbitAskScrollKeeperView {
                 let room = clip.bounds.height - scroll.contentInsets.bottom
                 let end = content.frame.height - room
                 if end - clip.bounds.minY > 2 * room {
-                    move(clip, in: scroll, to: end - room / 2, reflect: true)
+                    move(clip, in: scroll, to: end - room / 2, gliding: false)
                     syncMetricsAfterProgrammaticMove()
                 }
             }
@@ -475,24 +495,25 @@ private struct OrbitAskScrollKeeperView {
                 let clip = scroll.contentView
                 let insets = scroll.contentInsets
                 if isUserScrollingActive, keeper.follows { return }
+                if !keeper.follows || keeper.pace?.isGliding != true { roundingError = 0 }
                 guard
                     let y = keeper.offset(
                         from: clip.bounds.minY, height: content.frame.height, width: clip.bounds.width,
-                        room: clip.bounds.height - insets.bottom, start: -insets.top),
-                    abs(y - clip.bounds.minY) > 0.25
+                        room: clip.bounds.height - insets.bottom, start: -insets.top)
                 else { return }
-                move(clip, in: scroll, to: y, reflect: true)
+                move(clip, in: scroll, to: y, gliding: keeper.pace?.isGliding == true)
             }
 
-            private func move(_ clip: NSClipView, in scroll: NSScrollView, to y: CGFloat, reflect: Bool) {
-                let priorY = clip.bounds.origin.y
+            private func move(_ clip: NSClipView, in scroll: NSScrollView, to y: CGFloat, gliding: Bool) {
+                // Keep fractional progress in the spring even when the clip hasn't moved a whole pixel yet.
+                let scale = window?.backingScaleFactor ?? 1
+                let target = gliding ? (y * scale).rounded() / scale : y
+                roundingError = y - target
+                guard target != clip.bounds.minY else { return }
                 isAdjustingBounds = true
-                clip.setBoundsOrigin(NSPoint(x: clip.bounds.minX, y: y))
-                lastClipY = clip.bounds.origin.y
-                if clip.bounds.origin.y != priorY, reflect || abs(clip.bounds.origin.y - lastReflectedY) >= 4 {
-                    lastReflectedY = clip.bounds.origin.y
-                    scroll.reflectScrolledClipView(clip)
-                }
+                clip.setBoundsOrigin(NSPoint(x: clip.bounds.minX, y: target))
+                lastClipY = clip.bounds.minY
+                scroll.reflectScrolledClipView(clip)
                 isAdjustingBounds = false
             }
         }
@@ -561,7 +582,8 @@ private struct OrbitAskScrollKeeperView {
                 let insets = scroll.adjustedContentInset
                 guard
                     let step = keeper.glide(
-                        from: scroll.contentOffset.y, room: scroll.bounds.height - insets.bottom,
+                        from: scroll.contentOffset.y, height: scroll.contentSize.height,
+                        room: scroll.bounds.height - insets.bottom,
                         start: -insets.top, seconds: seconds)
                 else { return false }
                 isAdjustingBounds = true
@@ -596,7 +618,6 @@ private struct OrbitAskScrollKeeperView {
                     maxY - y > 2
                 {
                     keeper.follows = false
-                    keeper.pace?.stopGliding()
                     onUserScrollUp?()
                 }
                 lastOffsetY = y
@@ -617,7 +638,9 @@ private struct OrbitAskScrollKeeperView {
                 }
                 onMove?(newMetrics)
                 keeper?.isAtEnd = newMetrics.distanceFromBottom <= OrbitAskScrollFollow.threshold
-                if let oldMetrics { onMetrics?(oldMetrics, newMetrics, !fromKeep && isUserScrolling) }
+                if let oldMetrics, !isAdjustingBounds && !fromKeep || keeper?.isKeeping != true {
+                    onMetrics?(oldMetrics, newMetrics, !fromKeep && isUserScrolling)
+                }
                 keeper?.note(newMetrics)
             }
 
@@ -710,6 +733,10 @@ struct OrbitAskTranscriptScrollView<Content: View>: View {
                 }
             }
             .defaultScrollAnchor(keeper.openingAnchor, for: .initialOffset)
+            // SwiftUI otherwise moves to the new end after the keeper has positioned the clip during layout.
+            .transaction { transaction in
+                if isRunning { transaction.scrollContentOffsetAdjustmentBehavior = .disabled }
+            }
             #if os(iOS)
                 // The message field growing or the keyboard coming up leaves less room without resizing the chat.
                 .onScrollGeometryChange(for: CGFloat.self) {

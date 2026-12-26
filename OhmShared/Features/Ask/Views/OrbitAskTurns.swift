@@ -273,10 +273,9 @@ final class OrbitAskTurnPlaces {
             let isAbove = top + slot.height <= offset || ((slot.isGuess || slot.growsAbove) && top < offset)
             slot.growsAbove = false
             if isAbove, self.width > 0 { (owed, highest) = (owed + height - slot.height, highest ?? index) }
-            if slot.height != height { changed = true }
             (slot.height, slot.isGuess) = (height, false)
         }
-        if self.width == 0, improveGuesses() { changed = true }
+        if self.width == 0 { improveGuesses() }
         self.width = width
         if let highest, owed != 0 {
             var remaining = 0
@@ -287,7 +286,7 @@ final class OrbitAskTurnPlaces {
                 let height = max(Self.least, slot.height - owed / CGFloat(remaining))
                 remaining -= 1
                 owed -= slot.height - height
-                if slot.height != height { (slot.height, changed) = (height, true) }
+                slot.height = height
             }
             shift += owed
         }
@@ -310,20 +309,18 @@ final class OrbitAskTurnPlaces {
         return heights
     }
 
-    private func improveGuesses() -> Bool {
+    private func improveGuesses() {
         var (knownHeight, estimates): (CGFloat, CGFloat) = (0, 0)
         for slot in slots.values where !slot.isGuess {
             knownHeight += slot.height
             estimates += slot.estimate
         }
-        guard estimates > 0 else { return false }
+        guard estimates > 0 else { return }
         let ratio = knownHeight / estimates
-        var changed = false
         for slot in slots.values where slot.isGuess {
             let height = max(Self.least, slot.estimate * ratio)
-            if slot.height != height { (slot.height, changed) = (height, true) }
+            slot.height = height
         }
-        return changed
     }
 
     func takeShift() -> CGFloat {

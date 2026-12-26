@@ -14,27 +14,30 @@ final class OrbitAskRailPlace {
     private(set) var isLong = false
     @ObservationIgnored private var tops: [CGFloat] = []
     @ObservationIgnored private var startIndex = 0
-    @ObservationIgnored private var height: CGFloat = -1
+    @ObservationIgnored private var viewportHeight: CGFloat = -1
     @ObservationIgnored private var lastRevision = -1
     @ObservationIgnored private var lastBucket = Int.min
 
     // MARK: - Actions
 
     /// Takes in where the chat is, quantized to coarse buckets so per-pixel scrolling doesn't rebuild the rail.
-    /// `tops` says where the visible slice's turns start and is only queried when layout height or revision changes.
+    /// `tops` says where the visible slice's turns start and is only queried when turn positions change.
     func move(
         to metrics: OrbitAskScrollFollow.Metrics, revision: Int = 0,
         tops measure: () -> (startIndex: Int, tops: [CGFloat])
     ) {
         let nextIsAtEnd = metrics.distanceFromBottom < 2
         let nextIsLong = metrics.contentHeight > metrics.viewportHeight + 1
-        let heightChanged = abs(metrics.contentHeight - height) > 0.5 || revision != lastRevision || tops.isEmpty
+        let positionsChanged = revision != lastRevision || tops.isEmpty
         let step = max(24, metrics.viewportHeight / 12)
         let bucket = Int((metrics.contentOffsetY / step).rounded())
-        guard heightChanged || bucket != lastBucket || nextIsAtEnd != isAtEnd || nextIsLong != isLong else { return }
-        if heightChanged {
+        guard
+            positionsChanged || metrics.viewportHeight != viewportHeight || bucket != lastBucket
+                || nextIsAtEnd != isAtEnd || nextIsLong != isLong
+        else { return }
+        viewportHeight = metrics.viewportHeight
+        if positionsChanged {
             let measured = measure()
-            height = metrics.contentHeight
             lastRevision = revision
             startIndex = measured.startIndex
             tops = measured.tops

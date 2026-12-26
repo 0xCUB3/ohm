@@ -29,14 +29,11 @@ struct OrbitAskTurnView: View, Equatable {
 
     @Environment(\.orbitAskPace) private var pace
     @Environment(\.orbitAskFileOpener) private var fileOpener
-    @Environment(\.accessibilityReduceMotion) private var reduceMotion
-    /// A running turn as it shows, which follows `latest` with one motion as steps come, end and fold.
-    @State private var running: BrowserAskTurn?
     @State private var isActionCopied = false
     @State private var isHostCommandCopied = false
     @State private var accessRequestNote: String?
 
-    private var turn: BrowserAskTurn { running?.id == latest.id ? running ?? latest : latest }
+    private var turn: BrowserAskTurn { latest }
     private var isRemoteHost: Bool { thread.hostDeviceID != nil }
     private var isRemoteTurn: Bool { isRemoteHost || turn.remoteMessageID != nil }
     private var offloadedMacName: String? {
@@ -183,15 +180,7 @@ struct OrbitAskTurnView: View, Equatable {
         .environment(\.orbitAskHostFiles, hostFiles)
         .environment(\.orbitAskLinks, ask.links(of: turn, in: thread))
         .environment(\.orbitAskPace, pace?.isComing(turn) == true ? pace : nil)
-        .onChange(of: latest, initial: true) {
-            let next = latest.state.isRunning ? latest : nil
-            if running != next {
-                withAnimation(turn.shape == latest.shape || reduceMotion ? nil : OrbitAskWorkTimelineView.motion) {
-                    running = next
-                }
-            }
-            pace?.follow(latest)
-        }
+        .onChange(of: latest, initial: true) { pace?.follow(latest) }
     }
 
     private var stepActions: OrbitAskStepActions {
@@ -1062,13 +1051,5 @@ extension Array where Element == BrowserAskTurn {
             if self[index] != other[index] { return false }
         }
         return true
-    }
-}
-
-extension BrowserAskTurn {
-    /// What the turn is made of, which changes only as something comes, ends or folds.
-    fileprivate var shape: [String] {
-        steps.map { $0.id + ($0.isActive ? "…" : "") }
-            + ["\(state.isRunning) \(reasoning.isEmpty) \(isReconnecting) \(pendingApprovals.count)"]
     }
 }

@@ -30,6 +30,7 @@ final class OrbitAskPace: NSObject {
     /// Moves the chat on toward its end by some seconds, and answers whether it still has to go on.
     @ObservationIgnored var glides: ((Double) -> Bool)?
     @ObservationIgnored private(set) var isGliding = false
+    @ObservationIgnored private(set) var frameDuration = 1.0 / 60
     @ObservationIgnored private var frame: CFTimeInterval = 0
     @ObservationIgnored private let fading = NSHashTable<OrbitAskTextView>.weakObjects()
     @ObservationIgnored private var clock: CADisplayLink?
@@ -101,24 +102,22 @@ final class OrbitAskPace: NSObject {
 
     @objc private func tick(_ clock: CADisplayLink) {
         let now = CACurrentMediaTime()
-        if isGliding { isGliding = glides?(min(frame == 0 ? 1.0 / 60 : now - frame, 0.05)) == true }
-        frame = now
-        let activeFading = fading.allObjects
-        let rate = isGliding || !activeFading.isEmpty ? Self.glideFrameRate : Self.writeFrameRate
-        if clock.preferredFrameRateRange != rate { clock.preferredFrameRateRange = rate }
+        frameDuration = min(clock.targetTimestamp - clock.timestamp, 0.05)
+        let elapsed = frame == 0 ? frameDuration : min(clock.targetTimestamp - frame, 0.05)
+        frame = clock.targetTimestamp
         let passed = last == 0 ? Self.step : now - last
         let isBehind = isWriting && !pacer.isCaughtUp(with: reply.utf8)
         if isBehind, passed >= Self.step - 0.002 {
             last = now
             pacer.advance(in: reply.utf8, by: min(passed, 0.1))
             let words = Self.closing(reply[..<reply.utf8.index(reply.startIndex, offsetBy: pacer.shown)])
-            if words != shown {
-                // The first words take the place of what said the agent was thinking.
-                withAnimation(shown.isEmpty && !words.isEmpty ? OrbitAskWorkTimelineView.motion : nil) {
-                    shown = words
-                }
-            }
+            // The text fades independently. Only the scroll keeper animates changes in height.
+            if words != shown { shown = words }
         }
+        if isGliding { isGliding = glides?(elapsed) == true }
+        let activeFading = fading.allObjects
+        let rate = isGliding || !activeFading.isEmpty ? Self.glideFrameRate : Self.writeFrameRate
+        if clock.preferredFrameRateRange != rate { clock.preferredFrameRateRange = rate }
         var hasFading = false
         for view in activeFading {
             if view.layout.fadeOn(to: now) {
