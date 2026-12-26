@@ -51,10 +51,16 @@ struct OrbitIPhoneShellView: View {
         }
     }
 
+    private var showsReturnChip: Bool {
+        canAsk && model.returnChat != nil && bars != .field && bars != .hidden
+    }
+
     /// Kept while the bar tucks or makes way for the keyboard, so the page
     /// never moves under it.
     private var topBarInset: CGFloat {
-        if barIsOnTop { return OrbitMobileTokens.landscapeBarHeight }
+        if barIsOnTop {
+            return OrbitMobileTokens.landscapeBarHeight + (showsReturnChip ? 44 + 8 : 0)
+        }
         // A narrow iPad window has its controls over the top of the content.
         guard UIDevice.current.userInterfaceIdiom == .pad else { return 0 }
         return max(0, windowControlsHeight - safeArea.top)
@@ -62,8 +68,7 @@ struct OrbitIPhoneShellView: View {
 
     private var pageBottomInset: CGFloat {
         guard !barIsOnTop else { return 0 }
-        let returnChipHeight: CGFloat =
-            (canAsk && model.returnChat != nil && bars != .field && bars != .hidden) ? 44 + 8 : 0
+        let returnChipHeight: CGFloat = showsReturnChip ? 44 + 8 : 0
         return switch bars {
         case .full, .field: OrbitMobileTokens.iphoneCapsuleHeight + 18 + returnChipHeight
         case .collapsed: OrbitMobileTokens.iphoneTuckedHeight + 12

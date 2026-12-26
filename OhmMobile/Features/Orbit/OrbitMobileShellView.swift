@@ -142,7 +142,10 @@ private struct OrbitMobileShellStack: View {
             {
                 BrowserElementPickerBar(picker: picker)
                     .id(ObjectIdentifier(picker))
-                    .padding(.bottom, isCompact ? 64 : 0)
+                    .padding(
+                        .bottom,
+                        isCompact && verticalSizeClass != .compact ? OrbitMobileTokens.iphoneCapsuleHeight + 18 : 0
+                    )
                     .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .bottom)
                     .zIndex(20)
             }
@@ -151,7 +154,7 @@ private struct OrbitMobileShellStack: View {
                 OrbitMobileAddressView(
                     model: model,
                     isOpen: isOpen,
-                    isCompact: isCompact && verticalSizeClass != .compact,
+                    isCompact: isCompact,
                     floatsOverPage: !isCompact && model.showsSidebar,
                     windowWidth: windowWidth,
                     keyboardOverlap: keyboardOverlap,
@@ -170,8 +173,7 @@ private struct OrbitMobileShellStack: View {
                             isCompact ? 10 : (model.showsSidebar ? 12 : OrbitMobileTokens.ipadTopbarHeight + 8)
                         )
                         .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
-                        .allowsHitTesting(!isComposing && notice.action != nil)
-                        .accessibilityHidden(isComposing)
+                        .allowsHitTesting(notice.action != nil)
                         .transition(.opacity.combined(with: .move(edge: .top)))
                         .zIndex(40)
                 }
@@ -277,11 +279,17 @@ private struct OrbitMobileShellSheets: ViewModifier {
                     spaceAccess: spaceAccess)
             }
         case .history:
-            OrbitMobileLibrarySheet(title: "History", prompt: "Search History", dismiss: dismiss) {
+            OrbitMobileLibrarySheet(
+                title: "History", prompt: "Search History", notices: pages.notices,
+                isLocked: model.selectedSpaceIsLocked, dismiss: dismiss
+            ) {
                 OrbitMobileHistoryList(model: model, query: $0)
             }
         case .archive:
-            OrbitMobileLibrarySheet(title: "Archive", prompt: "Search Archive", dismiss: dismiss) {
+            OrbitMobileLibrarySheet(
+                title: "Archive", prompt: "Search Archive", notices: pages.notices,
+                isLocked: model.selectedSpaceIsLocked, dismiss: dismiss
+            ) {
                 OrbitMobileArchiveList(model: model, query: $0)
             }
         case .adBlocker:
@@ -399,6 +407,7 @@ private struct OrbitMobileChatObservers: ViewModifier {
                 model.reconcileChat()
             }
             .onChange(of: model.requestedChat, initial: true) { model.openRequestedChat() }
+            .onChange(of: model.movedChat?.id) { if let chat = model.movedChat { model.openChat(chat) } }
     }
 }
 

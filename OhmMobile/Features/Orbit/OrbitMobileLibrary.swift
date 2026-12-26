@@ -317,9 +317,12 @@ struct OrbitMobileLibrarySheet<Content: View>: View {
 
     let title: LocalizedStringKey
     let prompt: LocalizedStringKey
+    let notices: BrowserNotices
+    let isLocked: Bool
     let dismiss: () -> Void
     @ViewBuilder let content: (String) -> Content
 
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @State private var query = ""
 
     // MARK: - Body
@@ -334,6 +337,18 @@ struct OrbitMobileLibrarySheet<Content: View>: View {
                         Button("Done", action: dismiss).keyboardShortcut(.cancelAction)
                     }
                 }
+        }
+        .overlay(alignment: .top) {
+            Group {
+                if !isLocked, let notice = notices.shown {
+                    OrbitMobileNoticeToastView(notice: notice)
+                        .padding(.horizontal, 16)
+                        .padding(.top, 10)
+                        .allowsHitTesting(notice.action != nil)
+                        .transition(.opacity.combined(with: .move(edge: .top)))
+                }
+            }
+            .animation(reduceMotion ? nil : OrbitMobileTokens.contentMotion, value: notices.shown)
         }
     }
 }

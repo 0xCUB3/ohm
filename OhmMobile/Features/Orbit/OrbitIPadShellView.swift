@@ -55,6 +55,9 @@ struct OrbitIPadShellView: View {
         return (Color(uiColor: isShowingAsk ? .systemBackground : .systemGroupedBackground), colorScheme)
     }
     private var hidesSidebarForOverview: Bool { overview.phase.isOpenOrOpening }
+    private var showsReturnChip: Bool {
+        canUseAsk && !isComposing && !overview.phase.isOpenOrOpening && model.returnChat != nil
+    }
     private var columns: Binding<NavigationSplitViewVisibility> {
         Binding(
             get: { model.showsSidebar && !hidesSidebarForOverview ? .all : .detailOnly },
@@ -86,7 +89,7 @@ struct OrbitIPadShellView: View {
         }
         .navigationSplitViewStyle(.balanced)
         .onGeometryChange(for: CGFloat.self, of: \.safeAreaInsets.top) { windowTopInset = $0 }
-        .ignoresSafeArea(isShowingAsk ? [] : .keyboard)
+        .ignoresSafeArea(isShowingAsk || overview.phase.isOpenOrOpening ? [] : .keyboard)
         .onChange(of: model.showsSidebar, initial: true) { _, shows in
             BrowserAppPreferenceStore.shared.newTabPosition = shows ? .top : .bottom
         }
@@ -137,7 +140,7 @@ struct OrbitIPadShellView: View {
                 OrbitMobileTabOverview(model: model, hasDownloads: hasActiveDownloads)
                     .safeAreaPadding(.top, windowTopInset).ignoresSafeArea(.container, edges: .top)
             }
-            if canUseAsk, !isComposing, !overview.phase.isOpenOrOpening, let chat = model.returnChat {
+            if showsReturnChip, let chat = model.returnChat {
                 OrbitMobileChatReturnChip(
                     chat: chat,
                     onReturn: { model.returnToChat() },
@@ -235,7 +238,9 @@ struct OrbitIPadShellView: View {
             if let openSpace, members.count > 1 {
                 OrbitIPadSplitStage(model: model, space: openSpace, members: Array(members.prefix(2)))
             } else {
-                OrbitMobilePageCardView(model: model, tab: browser.shownTab, page: model.selectedPage)
+                OrbitMobilePageCardView(
+                    model: model, tab: browser.shownTab, page: model.selectedPage,
+                    bottomOverlayInset: showsReturnChip ? 44 + 16 : 0)
             }
         }
     }
