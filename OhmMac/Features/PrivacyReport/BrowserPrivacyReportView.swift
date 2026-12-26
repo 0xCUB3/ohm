@@ -44,6 +44,7 @@ struct BrowserPrivacyReportView: View {
     let access: BrowserSpaceAccessController
     @Environment(\.scenePhase) private var scenePhase
     @State private var report: PrivacyReport?
+    @State private var hasAttemptedLoad = false
     @State private var list = Shown.websites
     @State private var order = [KeyPathComparator(\Row.related, order: .reverse)]
 
@@ -65,11 +66,19 @@ struct BrowserPrivacyReportView: View {
             .padding(.bottom, 44)
 
             Text("Last 30 days").foregroundStyle(.secondary).padding(.leading, 20).padding(.bottom, 8)
-            if let report, !isLocked {
+            if isLocked {
+                ContentUnavailableView("This Space is locked", systemImage: "lock")
+            } else if let report {
                 summary(report)
                 table(report).padding(.top, 20)
+            } else if hasAttemptedLoad {
+                ContentUnavailableView("No trackers blocked yet", systemImage: "shield")
+                    .frame(maxWidth: .infinity, maxHeight: .infinity)
             } else {
-                ContentUnavailableView("This Space is locked", systemImage: "lock")
+                ProgressView()
+                    .controlSize(.regular)
+                    .frame(maxWidth: .infinity, maxHeight: .infinity)
+                    .accessibilityLabel("Loading")
             }
         }
         .font(.system(size: 13))
@@ -146,9 +155,14 @@ struct BrowserPrivacyReportView: View {
     // MARK: - Actions - Report
 
     private func refresh() {
-        report =
-            isLocked
-            ? nil
-            : try? browser.core.query(GetPrivacyReport(workspaceID: browser.family.workspaceID, spaceID: space.id))
+        if isLocked {
+            report = nil
+            hasAttemptedLoad = false
+        } else {
+            report =
+                try? browser.core.query(
+                    GetPrivacyReport(workspaceID: browser.family.workspaceID, spaceID: space.id))
+            hasAttemptedLoad = true
+        }
     }
 }
