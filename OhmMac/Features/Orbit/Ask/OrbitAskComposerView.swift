@@ -971,6 +971,10 @@ struct OrbitAskComposerView: View {
     }
 
     private func captureScreenArea() {
+        guard CGPreflightScreenCaptureAccess() else {
+            BrowserPermissionGuide.shared.show(.screenRecording)
+            return
+        }
         guard let file = Self.makeTempAttachmentURL(named: "Screen Capture.png") else {
             BrowserNoticeCenter.shared.post(.failure(String(localized: "Couldn’t prepare screen capture.")))
             return

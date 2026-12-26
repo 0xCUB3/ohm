@@ -16,10 +16,24 @@ final class BrowserPermissionGuide {
 
         static let accessibility = Permission(
             id: "Privacy_Accessibility", service: "Accessibility", title: String(localized: "Accessibility"),
+            settingsPath: String(localized: "System Settings > Privacy & Security > Accessibility"),
+            settingsURL: URL(string: "x-apple.systempreferences:com.apple.preference.security?Privacy_Accessibility"),
+            requiresRelaunch: false,
             isAllowed: { AXIsProcessTrusted() })
         static let screenRecording = Permission(
             id: "Privacy_ScreenCapture", service: "ScreenCapture", title: String(localized: "Screen Recording"),
+            settingsPath: String(
+                localized: "System Settings > Privacy & Security > Screen & System Audio Recording"
+            ),
+            settingsURL: URL(string: "x-apple.systempreferences:com.apple.preference.security?Privacy_ScreenCapture"),
+            requiresRelaunch: true,
             isAllowed: { CGPreflightScreenCaptureAccess() })
+        static let fullDiskAccess = Permission(
+            id: "Privacy_AllFiles", service: "SystemPolicyAllFiles", title: String(localized: "Full Disk Access"),
+            settingsPath: String(localized: "System Settings > Privacy & Security > Full Disk Access"),
+            settingsURL: BrowserSystemSettingsPage.fullDiskAccess,
+            requiresRelaunch: true,
+            isAllowed: { false })
 
         // MARK: - Variables
 
@@ -28,14 +42,23 @@ final class BrowserPermissionGuide {
         /// What macOS calls it when an app's answer is cleared.
         let service: String
         let title: String
+        let settingsPath: String
+        let settingsURL: URL?
+        let requiresRelaunch: Bool
         let isAllowed: @Sendable () -> Bool
 
         // MARK: - Initializers
 
-        private init(id: String, service: String, title: String, isAllowed: @escaping @Sendable () -> Bool) {
+        private init(
+            id: String, service: String, title: String, settingsPath: String, settingsURL: URL?,
+            requiresRelaunch: Bool, isAllowed: @escaping @Sendable () -> Bool
+        ) {
             self.id = id
             self.service = service
             self.title = title
+            self.settingsPath = settingsPath
+            self.settingsURL = settingsURL
+            self.requiresRelaunch = requiresRelaunch
             self.isAllowed = isAllowed
         }
 
@@ -46,10 +69,6 @@ final class BrowserPermissionGuide {
             case .screenRecording: self = .screenRecording
             }
         }
-
-        var settingsURL: URL? {
-            URL(string: "x-apple.systempreferences:com.apple.preference.security?\(id)")
-        }
     }
 
     // MARK: - Static Variables
@@ -57,7 +76,8 @@ final class BrowserPermissionGuide {
     static let shared = BrowserPermissionGuide()
 
     private static let settingsBundleID = "com.apple.systempreferences"
-    private static let size = NSSize(width: 340, height: 132)
+    private static let standardSize = NSSize(width: 360, height: 184)
+    private static let relaunchSize = NSSize(width: 380, height: 222)
     private static let gap: CGFloat = 10
     /// The list sits beside this much sidebar.
     private static let sidebarWidth: CGFloat = 215
@@ -70,18 +90,13 @@ final class BrowserPermissionGuide {
     private var panel: NSPanel?
     private var following: Task<Void, Never>?
     private var closed: CheckedContinuation<Void, Never>?
-    /// The permissions whose old answer went in this launch.
-    private var cleared: Set<String> = []
 
     // MARK: - Actions - Showing
 
     func show(_ permission: Permission) {
         guard !permission.isAllowed(), let url = permission.settingsURL else { return }
         close()
-        // Once a launch: a later answer is the person's own, which macOS may keep from Ohm until it opens again.
-        let isFirst = cleared.insert(permission.id).inserted
         following = Task { [weak self] in
-            if isFirst { await Self.clearStaleAnswer(to: permission) }
             guard !Task.isCancelled else { return }
             NSWorkspace.shared.open(url)
             await self?.follow(permission)
@@ -113,18 +128,33 @@ final class BrowserPermissionGuide {
         panel = nil
     }
 
-    /// An answer given to a copy of Ohm signed another way still shows as on
-    /// in the list while macOS ignores it, so it goes before Ohm is added again.
-    private static func clearStaleAnswer(to permission: Permission) async {
+    /// Clears a stale permission entry only when the person explicitly requests it.
+    private static func resetAnswer(to permission: Permission) {
         guard let bundleID = Bundle.main.bundleIdentifier else { return }
         let service = permission.service
-        await Task.detached {
+        Task.detached {
             let reset = Process()
             reset.executableURL = URL(fileURLWithPath: "/usr/bin/tccutil")
             reset.arguments = ["reset", service, bundleID]
             guard (try? reset.run()) != nil else { return }
             reset.waitUntilExit()
-        }.value
+        }
+    }
+
+    private static func relaunchApplication() {
+        guard !BrowserLaunchEnvironment.current.requiresIsolation else { return }
+        let configuration = NSWorkspace.OpenConfiguration()
+        configuration.createsNewApplicationInstance = true
+        NSWorkspace.shared.openApplication(at: Bundle.main.bundleURL, configuration: configuration) { _, error in
+            Task { @MainActor in
+                if let error {
+                    BrowserNoticeCenter.shared.post(
+                        .failure(String(localized: "Couldn’t relaunch Ohm. \(error.localizedDescription)")))
+                    return
+                }
+                NSApp.terminate(nil)
+            }
+        }
     }
 
     /// Keeps the guide under the settings window until it has done its work.
@@ -148,8 +178,9 @@ final class BrowserPermissionGuide {
     // MARK: - Actions - Panel
 
     private func makePanel(for permission: Permission) -> NSPanel {
+        let size = permission.requiresRelaunch ? Self.relaunchSize : Self.standardSize
         let panel = NSPanel(
-            contentRect: NSRect(origin: .zero, size: Self.size), styleMask: [.borderless, .nonactivatingPanel],
+            contentRect: NSRect(origin: .zero, size: size), styleMask: [.borderless, .nonactivatingPanel],
             backing: .buffered, defer: false)
         panel.level = .floating
         panel.isOpaque = false
@@ -158,8 +189,17 @@ final class BrowserPermissionGuide {
         panel.hidesOnDeactivate = false
         panel.isReleasedWhenClosed = false
         panel.collectionBehavior = [.canJoinAllSpaces, .fullScreenAuxiliary]
+        let canRelaunch = !BrowserLaunchEnvironment.current.requiresIsolation
         let content = NSHostingView(
-            rootView: BrowserPermissionGuideView(title: permission.title) { [weak self] in self?.close() })
+            rootView: BrowserPermissionGuideView(
+                permission: permission,
+                canRelaunch: canRelaunch,
+                close: { [weak self] in self?.close() },
+                relaunch: { [weak self] in
+                    self?.close()
+                    Self.relaunchApplication()
+                },
+                resetPermission: { Self.resetAnswer(to: permission) }))
         // The panel keeps its size. The content fills it.
         content.sizingOptions = []
         panel.contentView = content
@@ -169,13 +209,14 @@ final class BrowserPermissionGuide {
 
     /// Under the list, or over the window's lower edge when the screen ends there.
     private func place(_ panel: NSPanel, under settings: NSRect) {
+        let size = panel.frame.size
         let list = NSRect(
             x: settings.minX + Self.sidebarWidth, y: settings.minY, width: settings.width - Self.sidebarWidth,
             height: settings.height)
         let visible = (NSScreen.screens.first { $0.frame.intersects(settings) } ?? NSScreen.main)?.visibleFrame
-        let below = settings.minY - Self.gap - Self.size.height
+        let below = settings.minY - Self.gap - size.height
         let origin = NSPoint(
-            x: (list.midX - Self.size.width / 2).rounded(), y: max(below, (visible?.minY ?? below) + Self.gap))
+            x: (list.midX - size.width / 2).rounded(), y: max(below, (visible?.minY ?? below) + Self.gap))
         if panel.frame.origin != origin { panel.setFrameOrigin(origin) }
         if !panel.isVisible { panel.orderFrontRegardless() }
     }
@@ -201,21 +242,31 @@ final class BrowserPermissionGuide {
 private struct BrowserPermissionGuideView: View {
     // MARK: - Variables
 
-    let title: String
+    let permission: BrowserPermissionGuide.Permission
+    let canRelaunch: Bool
     let close: () -> Void
+    let relaunch: () -> Void
+    let resetPermission: () -> Void
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @State private var confirmsReset = false
 
     private var name: String { FileManager.default.displayName(atPath: Bundle.main.bundlePath) }
 
     var body: some View {
-        VStack(spacing: 10) {
-            HStack(spacing: 8) {
+        VStack(alignment: .leading, spacing: 10) {
+            HStack(alignment: .top, spacing: 8) {
                 Image(systemName: "arrow.up")
                     .font(.system(size: 17, weight: .semibold))
                     .foregroundStyle(.tint)
                     .symbolEffect(.bounce.up, options: .repeat(.periodic(delay: 1.2)), isActive: !reduceMotion)
-                Text("Drag \(name) into the list above to allow \(title).")
-                    .fixedSize(horizontal: false, vertical: true)
+                VStack(alignment: .leading, spacing: 2) {
+                    Text("Drag \(name) into the list above to allow \(permission.title).")
+                        .fixedSize(horizontal: false, vertical: true)
+                    Text(verbatim: permission.settingsPath)
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                        .fixedSize(horizontal: false, vertical: true)
+                }
                 Spacer(minLength: 0)
                 Button("Close", systemImage: "xmark", action: close)
                     .labelStyle(.iconOnly)
@@ -224,6 +275,35 @@ private struct BrowserPermissionGuideView: View {
             BrowserDraggableApp(name: name)
                 .frame(height: 52)
                 .background(.quaternary, in: RoundedRectangle(cornerRadius: 10, style: .continuous))
+            if permission.requiresRelaunch {
+                Text("macOS requires Quit & Reopen \(name) after turning on \(permission.title).")
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
+            HStack(spacing: 8) {
+                if confirmsReset {
+                    Button("Confirm Reset") {
+                        confirmsReset = false
+                        resetPermission()
+                    }
+                    .controlSize(.small)
+                    .buttonStyle(.bordered)
+                    Button("Cancel") { confirmsReset = false }
+                        .controlSize(.small)
+                        .buttonStyle(.borderless)
+                } else {
+                    Button("Reset Permission…") { confirmsReset = true }
+                        .controlSize(.small)
+                        .buttonStyle(.borderless)
+                }
+                Spacer(minLength: 0)
+                if permission.requiresRelaunch && canRelaunch {
+                    Button("Relaunch Ohm", action: relaunch)
+                        .controlSize(.small)
+                        .buttonStyle(.borderedProminent)
+                }
+            }
         }
         .padding(14)
         .frame(maxWidth: .infinity, maxHeight: .infinity)

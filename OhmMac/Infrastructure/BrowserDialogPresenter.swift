@@ -173,8 +173,7 @@ final class BrowserDialogPresenter {
     func presentFileAccessFailure(
         _ error: Error, request: URLRequest, completion: @escaping @MainActor @Sendable () -> Void
     ) {
-        let nsError = error as NSError
-        guard nsError.domain == NSCocoaErrorDomain && nsError.code == CocoaError.fileReadNoPermission.rawValue else {
+        guard Self.isPermissionDenied(error) else {
             let summary = String(localized: "Ohm couldn’t open the selected files.")
             BrowserNoticeCenter.shared.post(.failure("\(summary) \(error.localizedDescription)"))
             completion()
@@ -192,6 +191,22 @@ final class BrowserDialogPresenter {
             }
             completion()
         }
+    }
+
+    private static func isPermissionDenied(_ error: Error) -> Bool {
+        var current: NSError? = error as NSError
+        var depth = 0
+        while let nsError = current, depth < 8 {
+            if nsError.domain == NSCocoaErrorDomain && nsError.code == CocoaError.fileReadNoPermission.rawValue {
+                return true
+            }
+            if nsError.domain == NSPOSIXErrorDomain && (nsError.code == Int(EACCES) || nsError.code == Int(EPERM)) {
+                return true
+            }
+            current = nsError.userInfo[NSUnderlyingErrorKey] as? NSError
+            depth += 1
+        }
+        return false
     }
 
     // MARK: - Actions - Authentication

@@ -1,3 +1,4 @@
+import AppKit
 import SwiftUI
 
 /// Picks an installed macOS browser and profile, reads it through the core, and imports its Spaces.
@@ -37,6 +38,7 @@ struct OrbitBrowserImportSheet: View {
     @State private var profilesBySource: [Int: [InstalledImportProfile]] = [:]
     @State private var selectedProfileID: String?
     @State private var isLoadingProfiles = false
+    @State private var needsFullDiskAccess = false
     @State private var failure: String?
 
     private var selectedProfile: InstalledImportProfile? {
@@ -67,7 +69,11 @@ struct OrbitBrowserImportSheet: View {
                 default:
                     selectionView
                 }
-                OrbitSettingsCaption(failure: failure)
+                if needsFullDiskAccess {
+                    fullDiskAccessNotice
+                } else {
+                    OrbitSettingsCaption(failure: failure)
+                }
             }
             .animation(OhmMotion.resolved(OhmMotion.micro, reduceMotion: reduceMotion), value: phase)
         } actions: {
@@ -89,6 +95,22 @@ struct OrbitBrowserImportSheet: View {
             }
         }
         .task { await loadSources() }
+        .onReceive(NotificationCenter.default.publisher(for: NSApplication.didBecomeActiveNotification)) { _ in
+            recheckIfNeeded()
+        }
+    }
+
+    private var fullDiskAccessNotice: some View {
+        VStack(alignment: .leading, spacing: 8) {
+            OrbitSettingsCaption(
+                Text(
+                    "macOS requires Full Disk Access to read this browser’s data. Turn on Ohm in System Settings > Privacy & Security > Full Disk Access, then return here."
+                ),
+                isError: true
+            )
+            Button("Open Full Disk Access Settings", action: openFullDiskAccessSettings)
+                .controlSize(.small)
+        }
     }
 
     private var selectionView: some View {
@@ -192,6 +214,7 @@ struct OrbitBrowserImportSheet: View {
     private func loadSources() async {
         phase = .loading
         failure = nil
+        needsFullDiskAccess = false
         let core = browser.core
         let outcome = await Task.detached(priority: .userInitiated) {
             Result { try core.query(InstalledImportSources()) }
@@ -218,7 +241,7 @@ struct OrbitBrowserImportSheet: View {
             profilesBySource = [:]
             selectedProfileID = nil
             phase = .empty
-            failure = Self.errorMessage(error)
+            applyFailure(error, source: nil)
         }
     }
 
@@ -228,6 +251,7 @@ struct OrbitBrowserImportSheet: View {
         guard next != selectedSource else { return }
         selectedSource = next
         failure = nil
+        needsFullDiskAccess = false
         guard let next else {
             isLoadingProfiles = false
             profiles = []
@@ -239,7 +263,7 @@ struct OrbitBrowserImportSheet: View {
             profiles = cached
             selectedProfileID = cached.first?.id
             if cached.isEmpty {
-                failure = String(localized: "No readable profiles found for \(next.title).")
+                applyEmptyProfiles(for: next)
             }
             return
         }
@@ -251,6 +275,7 @@ struct OrbitBrowserImportSheet: View {
     private func loadProfiles(for source: ImportSource) async {
         isLoadingProfiles = true
         failure = nil
+        needsFullDiskAccess = false
         let core = browser.core
         let outcome = await Task.detached(priority: .userInitiated) {
             Result { try core.query(InstalledImportProfiles(source: source)) }
@@ -263,11 +288,45 @@ struct OrbitBrowserImportSheet: View {
             profiles = found
             selectedProfileID = found.first?.id
             if found.isEmpty {
-                failure = String(localized: "No readable profiles found for \(source.title).")
+                applyEmptyProfiles(for: source)
             }
         case .failure(let error):
             profiles = []
             selectedProfileID = nil
+            applyFailure(error, source: source)
+        }
+    }
+
+    private func recheckIfNeeded() {
+        guard needsFullDiskAccess, phase != .importing else { return }
+        if case .completed = phase { return }
+        if let source = selectedSource {
+            Task { await loadProfiles(for: source) }
+        } else {
+            Task { await loadSources() }
+        }
+    }
+
+    private func openFullDiskAccessSettings() {
+        guard let url = BrowserSystemSettingsPage.fullDiskAccess else { return }
+        NSWorkspace.shared.open(url)
+    }
+
+    private func applyEmptyProfiles(for source: ImportSource) {
+        if source == .safari {
+            needsFullDiskAccess = true
+            failure = nil
+        } else {
+            failure = String(localized: "No readable profiles found for \(source.title).")
+        }
+    }
+
+    private func applyFailure(_ error: any Error, source: ImportSource?) {
+        if Self.needsFullDiskAccess(for: source, error: error) {
+            needsFullDiskAccess = true
+            failure = nil
+        } else {
+            needsFullDiskAccess = false
             failure = Self.errorMessage(error)
         }
     }
@@ -305,7 +364,7 @@ struct OrbitBrowserImportSheet: View {
             }.value
             switch read {
             case .failure(let error):
-                failure = Self.errorMessage(error)
+                applyFailure(error, source: source)
                 phase = .ready
             case .success(let imported):
                 do {
@@ -375,6 +434,28 @@ struct OrbitBrowserImportSheet: View {
             )
         }
         return parts.isEmpty ? nil : parts.joined(separator: " · ")
+    }
+
+    private static func needsFullDiskAccess(for source: ImportSource?, error: any Error) -> Bool {
+        if isPermissionDenied(error) { return true }
+        if source == .safari, case .fileUnreadable? = error as? Rejection { return true }
+        return false
+    }
+
+    private static func isPermissionDenied(_ error: any Error) -> Bool {
+        var current: NSError? = error as NSError
+        var depth = 0
+        while let nsError = current, depth < 8 {
+            if nsError.domain == NSCocoaErrorDomain && nsError.code == CocoaError.fileReadNoPermission.rawValue {
+                return true
+            }
+            if nsError.domain == NSPOSIXErrorDomain && (nsError.code == Int(EPERM) || nsError.code == Int(EACCES)) {
+                return true
+            }
+            current = nsError.userInfo[NSUnderlyingErrorKey] as? NSError
+            depth += 1
+        }
+        return false
     }
 
     private static func errorMessage(_ error: any Error) -> String {
