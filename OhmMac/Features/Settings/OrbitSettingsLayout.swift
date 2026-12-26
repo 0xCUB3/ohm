@@ -204,7 +204,8 @@ struct OrbitSettingsTable<Rows: View, Footer: View>: View {
     }
 }
 
-/// System search field that takes the keyboard on ⌘F and invokes `onExit` on Escape when empty.
+/// System search field that takes the keyboard on ⌘F, invokes `onExit` on Escape when empty, and hands ↓ to
+/// `onMoveDown`.
 struct OrbitSettingsSearchField: NSViewRepresentable {
     // MARK: - Types
 
@@ -227,6 +228,10 @@ struct OrbitSettingsSearchField: NSViewRepresentable {
             if let field = notification.object as? NSSearchField { parent.text = field.stringValue }
         }
         func control(_ control: NSControl, textView: NSTextView, doCommandBy selector: Selector) -> Bool {
+            if selector == #selector(NSResponder.moveDown(_:)), let onMoveDown = parent.onMoveDown {
+                onMoveDown()
+                return true
+            }
             guard selector == #selector(NSResponder.cancelOperation(_:)), parent.text.isEmpty,
                 let onExit = parent.onExit
             else { return false }
@@ -242,6 +247,7 @@ struct OrbitSettingsSearchField: NSViewRepresentable {
     /// Whether ⌘F goes to the field. Off beside something else that finds.
     var takesFind = true
     var onExit: (() -> Void)?
+    var onMoveDown: (() -> Void)?
 
     // MARK: - Actions - Representing
 

@@ -8,6 +8,37 @@ import PDFKit
 import UniformTypeIdentifiers
 import os
 
+/// The Find pasteboard, where every app on the Mac keeps the last query.
+@MainActor
+final class BrowserFindPasteboard: BrowserSharedFindQuery {
+    // MARK: - Variables
+
+    private let pasteboard: NSPasteboard
+    /// The pasteboard as this last read or wrote it, or nil before it did either.
+    private var seenChange: Int?
+
+    var incoming: String? {
+        guard pasteboard.changeCount != seenChange else { return nil }
+        return pasteboard.string(forType: .string)?.nilIfEmpty
+    }
+
+    // MARK: - Initializers
+
+    init(_ pasteboard: NSPasteboard = NSPasteboard(name: .find)) {
+        self.pasteboard = pasteboard
+    }
+
+    // MARK: - Actions - Sharing
+
+    func share(_ query: String) {
+        pasteboard.clearContents()
+        pasteboard.setString(query, forType: .string)
+        markSeen()
+    }
+
+    func markSeen() { seenChange = pasteboard.changeCount }
+}
+
 @Observable
 @MainActor
 final class BrowserPage: NSObject, BrowserMediaSessionCommandEndpoint {
@@ -277,6 +308,7 @@ final class BrowserPage: NSObject, BrowserMediaSessionCommandEndpoint {
     var findQuery: String { findSession.query }
     var findMatchState: FindBarStatus { findSession.matchState }
     var findMatches: FindBarCount? { findSession.matches }
+    var findUnnumberedTotal: Int? { findSession.unnumberedTotal }
     var findFocusRequest: Int { findSession.focusRequest }
     var findFocusesQueryField: Bool { findSession.focusesQueryField }
     var canFindAgain: Bool { findSession.canFindAgain }
@@ -338,7 +370,7 @@ final class BrowserPage: NSObject, BrowserMediaSessionCommandEndpoint {
     @ObservationIgnored let openPeek: (BrowserPeekRequest) -> Void
     @ObservationIgnored let handleLinkDrag: (BrowserPeekInteractionEvent) -> Void
     @ObservationIgnored var navigationContext: BrowserPageNavigationContext?
-    @ObservationIgnored private let findSession = BrowserFindSession()
+    @ObservationIgnored private let findSession = BrowserFindSession(shared: BrowserFindPasteboard())
     var readerModeSession: BrowserReaderModeSession? { engineAdapter.readerModeSession }
     var faviconSession: BrowserFaviconSession? { engineAdapter.faviconSession }
     @ObservationIgnored var sharingPicker: NSSharingServicePicker?
@@ -699,6 +731,7 @@ final class BrowserPage: NSObject, BrowserMediaSessionCommandEndpoint {
 
     func setPrivateBrowsing(_ isPrivate: Bool) {
         isPrivateBrowsing = isPrivate
+        findSession.sharesQuery = !isPrivate
         engineAdapter.setPrivateBrowsing(isPrivate)
     }
     func retryAfterProcessFailure() {
@@ -733,6 +766,12 @@ final class BrowserPage: NSObject, BrowserMediaSessionCommandEndpoint {
     }
     func findAgain(_ direction: BrowserFindDirection) {
         findSession.findAgain(direction, hasLoadedPage: live.url != nil, using: enginePage)
+    }
+    /// Makes the text selected on the page the query to find next, and answers whether any was.
+    func useSelectionForFind() async -> Bool {
+        guard let text = try? await OrbitPageSelection.read(in: self)?.text else { return false }
+        findSession.adopt(text, using: enginePage)
+        return true
     }
 
     // MARK: - Actions - Agents

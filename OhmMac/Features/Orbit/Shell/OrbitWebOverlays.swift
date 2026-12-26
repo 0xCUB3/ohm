@@ -64,12 +64,16 @@ private struct OrbitFloatingFindPill: View {
         )
     }
 
-    private var matchSummary: String? {
+    private var matchSummary: Text? {
         if let matches = page.findMatches {
-            return "\(matches.ordinal)/\(matches.total)"
+            return Text(verbatim: "\(matches.ordinal.formatted())/\(matches.total.formatted())")
+        }
+        if let total = page.findUnnumberedTotal {
+            let most = WebKitCountingFind.maximumMatches
+            return Text(verbatim: total > most ? "\(most.formatted())+" : total.formatted())
         }
         if !page.findQuery.isEmpty, page.findMatchState.readsAsFailure {
-            return "0/0"
+            return Text("Not found")
         }
         return nil
     }
@@ -99,11 +103,12 @@ private struct OrbitFloatingFindPill: View {
                 }
 
             if let matchSummary {
-                Text(verbatim: matchSummary)
+                matchSummary
+                    .fixedSize()
                     .font(.system(size: 11, weight: .medium).monospacedDigit())
                     .foregroundStyle(
                         page.findMatchState.readsAsFailure
-                            ? AnyShapeStyle(.red)
+                            ? AnyShapeStyle(OhmStatusTone.danger.color)
                             : AnyShapeStyle(.secondary)
                     )
             }
@@ -149,7 +154,12 @@ private struct OrbitFloatingFindPill: View {
             guard isPageActive, page.findFocusesQueryField else { return }
             await Task.yield()
             guard !Task.isCancelled else { return }
+            let hadFocus = isFocused
             isFocused = true
+            // AppKit selects a field's text as it takes the keys, and does nothing for one that has them.
+            if hadFocus, let editor = NSApp.keyWindow?.firstResponder as? NSTextView, editor.isFieldEditor {
+                editor.selectAll(nil)
+            }
         }
         .accessibilityIdentifier("orbit-find-pill")
     }

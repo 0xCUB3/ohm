@@ -141,7 +141,7 @@ private struct OrbitPasswordDetail: View {
         #endif
         .task { lastAgentUse = await model.vault.lastAgentUse(of: item.id) }
         .task(id: item.changedAt) {
-            guard item.hasPassword || item.hasNotes, let secret = await secret() else { return }
+            guard item.hasPassword || item.hasCode || item.hasNotes, let secret = await secret() else { return }
             code = secret.code
             notes = secret.notes
             earlier = secret.earlier

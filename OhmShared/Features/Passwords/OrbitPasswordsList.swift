@@ -8,6 +8,9 @@ struct OrbitPasswordsList: View {
 
     @AppStorage("orbit.passwords.order") private var orderID = OrbitPasswordOrder.title.id
     @AppStorage("orbit.passwords.isReversed") private var isReversed = false
+    #if os(macOS)
+        @FocusState private var isListFocused: Bool
+    #endif
 
     var body: some View {
         let listed = model.listed(in: .named(orderID), reversed: isReversed)
@@ -20,7 +23,14 @@ struct OrbitPasswordsList: View {
             #if os(macOS)
                 .navigationSubtitle("\(categoryCount) Items")
                 .safeAreaInset(edge: .top, spacing: 0) {
-                    OrbitSettingsSearchField(text: $model.query)
+                    OrbitSettingsSearchField(
+                        text: $model.query,
+                        onMoveDown: {
+                            guard let first = listed.first else { return }
+                            model.selection = [first.id]
+                            isListFocused = true
+                        }
+                    )
                     .accessibilityLabel("Search passwords")
                     .padding(.horizontal, 12)
                     .padding(.vertical, 8)
@@ -34,7 +44,9 @@ struct OrbitPasswordsList: View {
             .toolbar {
                 ToolbarItem { orderMenu }
                 ToolbarItem {
-                    Button("New Password", systemImage: "plus") { model.draft = .new() }.help("New Password")
+                    Button("New Password", systemImage: "plus") { model.draft = .new() }
+                        .keyboardShortcut("n")
+                        .help("New Password")
                 }
             }
     }
@@ -47,6 +59,7 @@ struct OrbitPasswordsList: View {
                 .listStyle(.inset)
                 .scrollContentBackground(.hidden)
                 .onDeleteCommand { model.deleting = model.selected }
+                .focused($isListFocused)
         }
     #else
         private func list(of items: [VaultListItem]) -> some View {
@@ -55,11 +68,23 @@ struct OrbitPasswordsList: View {
                 selection: Binding(
                     get: { model.selection.first }, set: { model.selection = Set([$0].compactMap { $0 }) })
             ) { item in
-                row(item).swipeActions {
-                    Button("Delete", systemImage: "trash", role: .destructive) { model.deleting = [item] }
-                }
+                row(item)
+                    .swipeActions {
+                        Button("Delete", systemImage: "trash", role: .destructive) { model.deleting = [item] }
+                    }
+                    .swipeActions(edge: .leading) { copyAction(for: item).tint(.accentColor) }
             }
             .listStyle(.plain)
+        }
+
+        /// Copies the code among codes, and for an account that has no password.
+        @ViewBuilder
+        private func copyAction(for item: VaultListItem) -> some View {
+            if item.hasCode, model.category == .codes || !item.hasPassword {
+                Button("Copy Code", systemImage: "lock.badge.clock") { model.copyCode(of: item) }
+            } else if item.hasPassword {
+                Button("Copy Password", systemImage: "key") { model.copyPassword(of: item) }
+            }
         }
     #endif
 
@@ -153,10 +178,10 @@ private struct OrbitPasswordItemMenu: View {
             Button("Copy User Name", systemImage: "person") { OrbitSettingsPlatform.copyToPasteboard(item.username) }
         }
         if item.hasPassword {
-            Button("Copy Password", systemImage: "key") { copy(\.password) }
+            Button("Copy Password", systemImage: "key") { model.copyPassword(of: item) }
         }
         if item.hasCode {
-            Button("Copy Verification Code", systemImage: "lock.badge.clock") { copy { $0.code?.generateCode() } }
+            Button("Copy Verification Code", systemImage: "lock.badge.clock") { model.copyCode(of: item) }
         }
         Divider()
         #if os(macOS)
@@ -169,12 +194,6 @@ private struct OrbitPasswordItemMenu: View {
         }
         Button("Delete…", systemImage: "trash", role: .destructive) {
             model.deleting = model.selection.contains(item.id) ? model.selected : [item]
-        }
-    }
-
-    private func copy(_ value: @escaping (VaultSecret) -> String?) {
-        Task {
-            if let secret = await model.reveal(item).flatMap(value) { OrbitSettingsPlatform.copySecret(secret) }
         }
     }
 }

@@ -12,6 +12,12 @@ final class BrowserMacMenuBar: NSObject, NSMenuDelegate, NSMenuItemValidation {
         let spaceID: UUID
     }
 
+    // MARK: - Static Variables
+
+    /// Safari's keys for Use Selection for Find, which Ohm also gives Open Next Extension. Text selected on the page
+    /// decides between them.
+    private static let selectionShortcut = BrowserShortcut(key: .character("e"), modifiers: .command)
+
     // MARK: - Variables
 
     private unowned let shell: BrowserMacShell
@@ -20,6 +26,8 @@ final class BrowserMacMenuBar: NSObject, NSMenuDelegate, NSMenuItemValidation {
     private var commandItems: [(command: ShortcutCommand, item: NSMenuItem, title: String)] = []
     private var applicationItems: [(action: BrowserMacApplicationAction, item: NSMenuItem)] = []
     private var commandMenus: [NSMenu] = []
+    /// The item that shows the keys of Use Selection for Find, and the hidden one before it that answers them.
+    private var selectionItems: [NSMenuItem] = []
     private weak var deviceSimulatorItem: NSMenuItem?
     private weak var pageMenu: NSMenu?
     private var engineItems: [NSMenuItem] = []
@@ -158,6 +166,9 @@ final class BrowserMacMenuBar: NSObject, NSMenuDelegate, NSMenuItemValidation {
             return action.isEnabled(in: shell)
         }
         if item.action == #selector(toggleDeviceSimulator(_:)) { return OhmAIFeatures.shared.isEnabled }
+        if item.action == #selector(useSelectionForFind(_:)) {
+            return findBarText != nil || shell.canPerform(.findInPage)
+        }
         if item.action == #selector(pasteAsPlainText(_:)) {
             return BrowserPlainTextPaste(for: focusedResponder, validating: item) != nil
         }
@@ -206,6 +217,44 @@ final class BrowserMacMenuBar: NSObject, NSMenuDelegate, NSMenuItemValidation {
 
     @objc private func pasteAsPlainText(_ item: NSMenuItem) {
         BrowserPlainTextPaste(for: focusedResponder)?.perform()
+    }
+
+    @objc private func useSelectionForFind(_ item: NSMenuItem) {
+        if let findBarText {
+            findBarText.performTextFinderAction(item)
+        } else {
+            Task { await findPageSelection() }
+        }
+    }
+
+    /// Answers the keys whether or not anything is selected, since AppKit drops keys whose first item is disabled.
+    /// Without a selection they run the command that has them.
+    @objc private func pressSelectionShortcut(_ item: NSMenuItem) {
+        if let findBarText {
+            findBarText.performTextFinderAction(item)
+            return
+        }
+        Task {
+            if await findPageSelection() { return }
+            guard
+                let command = shortcuts.command(for: Self.selectionShortcut, isEnabled: { shell.canPerform($0) })
+            else { return }
+            shell.perform(command)
+        }
+    }
+
+    @discardableResult
+    private func findPageSelection() async -> Bool {
+        guard shell.canPerform(.findInPage), let page = shell.pageActions?.commandPage else { return false }
+        return await page.useSelectionForFind()
+    }
+
+    /// Focused text of Ohm's own with a find bar, which takes its selection itself.
+    private var findBarText: NSTextView? {
+        guard let text = focusedResponder as? NSTextView, text.usesFindBar, text.selectedRange().length > 0,
+            shell.activeActions?.browser.isPrivateBrowsing != true
+        else { return nil }
+        return text
     }
 
     private var focusedResponder: NSResponder? { (NSApp.keyWindow ?? NSApp.mainWindow)?.firstResponder }
@@ -274,6 +323,9 @@ final class BrowserMacMenuBar: NSObject, NSMenuDelegate, NSMenuItemValidation {
             item.keyEquivalent = modifiers.contains(.shift) ? rawKey.uppercased() : rawKey
             item.keyEquivalentModifierMask = modifiers
         }
+        // Keys a person gave to a command are that command's alone.
+        let isTaken = shortcuts.commands(assignedTo: Self.selectionShortcut).contains(where: shortcuts.isCustomized)
+        for item in selectionItems { item.keyEquivalent = isTaken ? "" : "e" }
         refreshAlternates()
     }
 
@@ -371,8 +423,15 @@ final class BrowserMacMenuBar: NSObject, NSMenuDelegate, NSMenuItemValidation {
         command(.findInPage, titled: String(localized: "Find…"), in: find)
         command(.findNext, in: find)
         command(.findPrevious, in: find)
-        // Command-E archives a tab in Ohm, so the selection has no chord.
-        textFinder(String(localized: "Use Selection for Find"), .setSearchString, in: find)
+        for action in [#selector(pressSelectionShortcut(_:)), #selector(useSelectionForFind(_:))] {
+            let item = makeItem(
+                String(localized: "Use Selection for Find"), action, key: "e", symbol: "text.magnifyingglass")
+            item.tag = NSTextFinder.Action.setSearchString.rawValue
+            find.addItem(item)
+            selectionItems.append(item)
+        }
+        selectionItems[0].isHidden = true
+        selectionItems[0].allowsKeyEquivalentWhenHidden = true
         standard(
             String(localized: "Jump to Selection"), #selector(NSResponder.centerSelectionInVisibleArea(_:)),
             key: "j", in: find)
@@ -417,11 +476,6 @@ final class BrowserMacMenuBar: NSObject, NSMenuDelegate, NSMenuItemValidation {
         let speech = submenu(String(localized: "Speech"), in: edit)
         standard(String(localized: "Start Speaking"), #selector(NSTextView.startSpeaking(_:)), in: speech)
         standard(String(localized: "Stop Speaking"), #selector(NSTextView.stopSpeaking(_:)), in: speech)
-    }
-
-    private func textFinder(_ title: String, _ action: NSTextFinder.Action, in menu: NSMenu) {
-        standard(title, #selector(NSResponder.performTextFinderAction(_:)), in: menu)
-        menu.items.last?.tag = action.rawValue
     }
 
     private func makeItem(

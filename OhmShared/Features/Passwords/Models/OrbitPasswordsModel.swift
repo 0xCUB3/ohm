@@ -182,6 +182,16 @@ final class OrbitPasswordsModel {
         }
     }
 
+    /// Copies what `value` reads from the login, for as long as the pasteboard keeps a secret.
+    func copy(_ value: @escaping (VaultSecret) -> String?, of item: VaultListItem) {
+        Task {
+            if let secret = await reveal(item).flatMap(value) { OrbitSettingsPlatform.copySecret(secret) }
+        }
+    }
+
+    func copyPassword(of item: VaultListItem) { copy(\.password, of: item) }
+    func copyCode(of item: VaultListItem) { copy({ $0.code?.generateCode() }, of: item) }
+
     // MARK: - Actions - Changing
 
     func edit(_ item: VaultListItem) async {
