@@ -74,14 +74,15 @@ struct BrowserToolbarItem {
             closed: { $0.agentBeads.close() })
     )
     static let askTab = BrowserToolbarItem(
-        name: "askTab", title: String(localized: "Open Ask in Tab"), symbol: OrbitAskPlace.tab.symbol,
+        name: "askTab", title: String(localized: "Open Ask in Tab"), symbol: askExpand.symbol,
         help: String(localized: "Open Ask in Tab"),
         isShown: { $0.hasAsk && !$0.model.isShowingAskSurface }, isEnabled: { $0.canShowAsk },
         perform: { $0.actions?.askTab() })
     static let ask = BrowserToolbarItem(
         name: BrowserToolbarArrangement.askToggle, title: String(localized: "Ask"), symbol: "sparkles",
-        isShown: { $0.hasAsk }, isEnabled: { $0.canUseAsk },
-        view: { $0.host(BrowserToolbarAskButton(state: $0)) }, perform: { $0.actions?.ask() })
+        showsViewInPalette: true, isShown: { $0.hasAsk }, isEnabled: { $0.canUseAsk },
+        view: { $0.host(BrowserToolbarAsk(state: $0)) },
+        menu: { $0.menu(BrowserAskCommands(state: $0).labelStyle(.titleAndIcon)) })
     static let newTab = BrowserToolbarItem(
         name: "newTab", title: String(localized: "New Tab"), symbol: "plus", isEnabled: { !$0.isLocked },
         view: { $0.host(BrowserToolbarNewTabButton(state: $0)) }, perform: { $0.model.openNewTab() })
@@ -94,8 +95,9 @@ struct BrowserToolbarItem {
         name: BrowserToolbarArrangement.askItems[1], title: String(localized: "New Chat"), symbol: "square.and.pencil",
         help: String(localized: "New Chat"), perform: { $0.askHeader.content?.newThread() })
     static let askExpand = BrowserToolbarItem(
-        name: BrowserToolbarArrangement.askItems[2], title: OrbitAskPlace.tab.title, symbol: OrbitAskPlace.tab.symbol,
-        help: OrbitAskPlace.tab.title, perform: { $0.actions?.moveAsk(.tab) })
+        name: BrowserToolbarArrangement.askExpand, title: String(localized: "Open in Tab"),
+        symbol: "arrow.up.left.and.arrow.down.right", help: String(localized: "Open in Tab"),
+        perform: { $0.actions?.askTab() })
     static let askMore = BrowserToolbarItem(
         name: BrowserToolbarArrangement.askItems[3], title: String(localized: "More actions"), symbol: "ellipsis",
         help: String(localized: "More actions"), isEnabled: { $0.activeDrawerThreadID != nil },

@@ -821,15 +821,17 @@ private struct OrbitAskTabContent: View, Equatable {
             HStack(spacing: 0) {
                 historyButton
                 newThreadButton
-                moveButton
                 // A menu draws its icon at its own size, whatever the style asks.
                 overflowMenu.disabled(thread == nil).frame(width: 36, height: 36)
             }
             .modifier(OrbitTabStripSurface(isShown: true))
             Spacer(minLength: 8)
-            Button("Ask", systemImage: "sidebar.right", action: close)
-                .help("Toggle Ask Sidebar (⌥⌘A)").accessibilityIdentifier("orbit-ask-drawer-close")
-                .modifier(OrbitTabStripSurface(isShown: true))
+            HStack(spacing: 0) {
+                OrbitAskPlaceButtons(shown: .sidebar, offersSidebar: true) {
+                    if $0 == .sidebar { close() } else { onMove?() }
+                }
+            }
+            .modifier(OrbitTabStripSurface(isShown: true))
         }
         .buttonStyle(.borderless).labelStyle(OrbitToolbarIconStyle())
         .padding(.horizontal, 8).frame(height: OrbitTokens.titlebarHeight)
@@ -914,13 +916,13 @@ private struct OrbitAskTabContent: View, Equatable {
             .help("New Chat").accessibilityIdentifier("orbit-ask-new-thread")
     }
 
-    /// Moves Ask to its other place, from the same spot in either header.
+    /// Moves a tab's Ask to the sidebar.
     @ViewBuilder
     private var moveButton: some View {
         if let onMove {
-            let place: OrbitAskPlace = isDrawer ? .tab : .sidebar
+            let place = OrbitAskPlace.sidebar
             Button(place.title, systemImage: place.symbol, action: onMove)
-                .help(place.title).accessibilityIdentifier("orbit-ask-move-\(place.rawValue)")
+                .help(place.title).accessibilityIdentifier("orbit-ask-move-sidebar")
         }
     }
 

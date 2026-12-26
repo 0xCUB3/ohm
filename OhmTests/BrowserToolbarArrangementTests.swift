@@ -108,11 +108,13 @@ final class BrowserToolbarArrangementTests: XCTestCase {
                     BrowserToolbarArrangement.items(in: without, keeping: order), order.filter { $0 != "share" })
             }
         }
-        // The button that opens Ask keeps its place: at the far end where it is last, else among the others.
+        // The pill that opens Ask keeps its place: at the far end where it is last, else among the others. It opens Ask
+        // in a tab too, so that button only shows without it there.
         XCTAssertEqual(
             BrowserToolbarArrangement.dividing(
                 ["sidebar", "location", "newTab", space, "ask"], besideAsk: true, showingAskItems: true),
-            [flexible, "sidebar", sidebarDivider, "location", "newTab", divider] + ask + [flexible, "ask"])
+            [flexible, "sidebar", sidebarDivider, "location", "newTab", divider]
+                + ask.filter { $0 != "ask.expand" } + [flexible, "ask"])
         XCTAssertEqual(
             BrowserToolbarArrangement.dividing(["location", "ask", "newTab"], besideAsk: true, showingAskItems: true),
             [sidebarDivider, "location", "ask", "newTab", divider] + ask)

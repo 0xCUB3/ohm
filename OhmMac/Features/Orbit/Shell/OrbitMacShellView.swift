@@ -37,7 +37,6 @@ struct OrbitMacShellView: View {
     @State private var showsAskDrawer = false
     /// Whether Ask's sidebar has been open. A window makes it then, and keeps it for the next time.
     @State private var hasAskDrawer = false
-    @AppStorage(OrbitAskPlace.storageKey) private var askPlace = OrbitAskPlace.standard
     @AppStorage("ohm.ask.drawerWidth") private var askDrawerWidth = 380.0
     @AppStorage(Self.sidebarWidthStorageKey) private var storedSidebarWidth = 0.0
     /// The Space and tab the drawer last took up with, so the person can close it beside an agent's tab.
@@ -160,6 +159,7 @@ struct OrbitMacShellView: View {
 
     /// Whether the full Ask tab shows and can move beside a page.
     private var canDockAsk: Bool { model.isShowingAskSurface && dockableTab != nil }
+    private var offersAskSidebar: Bool { canShowAskDrawer || canDockAsk }
 
     private var isContentFullscreen: Bool {
         model.pages.activePage?.isContentFullscreen == true
@@ -413,9 +413,8 @@ struct OrbitMacShellView: View {
     private func updateToolbar(_ state: BrowserToolbarState, _ actions: BrowserToolbarState.Actions) {
         actions.toggleSidebar = toggleSidebarLayout
         actions.setLayout = { layout = $0 }
-        actions.ask = toggleAsk
         actions.askTab = openAskTab
-        actions.moveAsk = moveAsk
+        actions.toggleAsk = toggleAsk
         actions.editor = { palette(fieldOnly: true) }
         state.ohm = ohm
         state.windows = windows
@@ -428,8 +427,7 @@ struct OrbitMacShellView: View {
         state.set(\.hasAsk, aiEnabled && !model.browser.isPrivateBrowsing && ohm != nil)
         state.set(\.canUseAsk, canUseAsk)
         state.set(\.canShowAsk, canShowAskDrawer)
-        state.set(\.offersAskSidebar, canShowAskDrawer || canDockAsk)
-        state.set(\.askPlace, askPlace)
+        state.set(\.offersAskSidebar, offersAskSidebar)
         state.set(\.activeDrawerThreadID, activeDrawerThreadID)
     }
 
@@ -515,13 +513,8 @@ struct OrbitMacShellView: View {
     {
         Button(action: action) {
             Label(title, systemImage: symbol)
-                .labelStyle(.iconOnly)
-                .font(.system(size: 14, weight: .medium))
-                .foregroundStyle(.secondary)
-                .frame(width: 30, height: 30)
-                .contentShape(OrbitSidebarMetrics.rowShape)
         }
-        .buttonStyle(SidebarActionStyle())
+        .labelStyle(SidebarActionLabelStyle()).buttonStyle(SidebarActionStyle())
         .help(Text(title))
     }
 
@@ -574,13 +567,12 @@ struct OrbitMacShellView: View {
                     ohm: ohm, controller: agentBeads, currentSpaceID: model.browser.shownSpace?.id)
             }
             if canUseAsk {
-                let isShown = model.isShowingAskSurface || isAskDrawerVisible
-                navigationButton("Ask", symbol: "sparkles", action: toggleAsk)
-                    .help(isShown ? String(localized: "Hide Ask") : askPlace.help)
-                    .contextMenu {
-                        OrbitAskPlaceMenuItems(
-                            place: askPlace, offersSidebar: canShowAskDrawer || canDockAsk, open: moveAsk)
-                    }
+                HStack(spacing: 0) {
+                    OrbitAskPlaceButtons(
+                        shown: model.isShowingAskSurface ? .tab : isAskDrawerVisible ? .sidebar : nil,
+                        offersSidebar: offersAskSidebar, toggle: toggleAsk)
+                }
+                .labelStyle(SidebarActionLabelStyle()).buttonStyle(SidebarActionStyle())
             }
         }
         .padding(8)
@@ -601,7 +593,7 @@ struct OrbitMacShellView: View {
                     onAskAboutSelection: canShowAskDrawer ? { askAboutSelection($0) } : nil,
                     onOpenCommandPalette: { model.chrome.openLocation() },
                     onOpenSettings: openSettingsDestination,
-                    onDockAskToSidebar: canDockAsk ? { moveAsk(to: .sidebar) } : nil
+                    onDockAskToSidebar: canDockAsk ? { dockAskTabToSidebar() } : nil
                 )
                 .environment(\.browserPagePresentationWindowID, model.pages.windowID)
                 .environment(\.askHoldsWindowControls, askHoldsWindowControls)
@@ -652,7 +644,7 @@ struct OrbitMacShellView: View {
                         header: askHeader,
                         usesWindowToolbar: usesToolbar,
                         onOpenSettings: openSettingsDestination,
-                        onMove: { moveAsk(to: .tab) },
+                        onMove: { openAskTab() },
                         onCloseDrawer: { closeAskDrawer() }
                     )
                     .ignoresSafeArea(.container, edges: layout.showsSidebar ? .top : [])
@@ -821,36 +813,14 @@ struct OrbitMacShellView: View {
         return !isClick && !isResponderInsideAskDrawer(window.firstResponder, in: window)
     }
 
-    /// Shows Ask in the place the person chose last, or puts it away wherever it shows. With Option down it goes to the
-    /// other place, this once.
-    private func toggleAsk() {
-        if NSEvent.modifierFlags.contains(.option) {
-            let shown = model.isShowingAskSurface ? .tab : isAskDrawerVisible ? .sidebar : askPlace
-            openAsk(in: shown.other)
+    /// Shows Ask in `place`, or puts it away where it already shows.
+    private func toggleAsk(in place: OrbitAskPlace) {
+        if place == .sidebar {
+            if model.isShowingAskSurface { dockAskTabToSidebar() } else { toggleAskDrawer() }
         } else if model.isShowingAskSurface {
             leaveAskTab()
-        } else if isAskDrawerVisible {
-            closeAskDrawer()
         } else {
-            openAsk(in: askPlace)
-        }
-    }
-
-    /// Opens Ask in `place`, where its button opens it from now on.
-    private func moveAsk(to place: OrbitAskPlace) {
-        askPlace = place
-        openAsk(in: place)
-    }
-
-    private func openAsk(in place: OrbitAskPlace) {
-        if place == .tab {
             openAskTab()
-        } else if model.isShowingAskSurface {
-            dockAskTabToSidebar()
-        } else if isAskDrawerVisible {
-            askFocusRequest &+= 1
-        } else {
-            toggleAskDrawer()
         }
     }
 
@@ -1824,6 +1794,16 @@ private struct OrbitToolbarAccentBackground: View {
         (accent.map { Color(red: $0.red, green: $0.green, blue: $0.blue) } ?? .clear)
             .ignoresSafeArea(.container, edges: .top)
             .animation(reduceMotion ? nil : .easeOut(duration: 0.1), value: accent)
+    }
+}
+
+// MARK: - Sidebar Action Label
+
+/// An icon in the sidebar's header or footer, as large as its hover.
+private struct SidebarActionLabelStyle: LabelStyle {
+    func makeBody(configuration: Configuration) -> some View {
+        Label(configuration).labelStyle(.iconOnly).font(.system(size: 14, weight: .medium))
+            .foregroundStyle(.secondary).frame(width: 30, height: 30).contentShape(OrbitSidebarMetrics.rowShape)
     }
 }
 
