@@ -248,7 +248,7 @@ private struct OrbitSplitPanesView: View {
     private func paneHandle(index: Int, widths: [CGFloat], gap: CGFloat, isFocused: Bool) -> some View {
         OrbitSplitPaneHandle(
             dragOffset: paneDrag?.index == index ? paneDrag?.offset : nil, isFocused: isFocused,
-            area: Self.handleArea, menu: { paneMenu(for: cards[index], at: index) }
+            area: Self.handleArea, menu: { paneMenu(for: cards[index]) }
         )
         .gesture(
             DragGesture(minimumDistance: 4, coordinateSpace: .named(Self.coordinateSpace))
@@ -265,16 +265,9 @@ private struct OrbitSplitPanesView: View {
     }
 
     @ViewBuilder
-    private func paneMenu(for tab: TabStateModel, at index: Int) -> some View {
+    private func paneMenu(for tab: TabStateModel) -> some View {
         Group {
-            Button("Swap Panes", systemImage: "arrow.left.arrow.right") {
-                movePane(index, to: index + 1 < cards.count ? index + 1 : index - 1)
-            }
-            Button("Open as Tab", systemImage: "arrow.up.left.and.arrow.down.right") {
-                guard model.browser.removeTabFromSplit(tab.id, matching: assignment) else { return }
-                model.browser.selectTab(tab.id)
-                model.pages.select()
-            }
+            OrbitSplitMenuItems(tab: tab, space: space, model: model, memberCount: cards.count)
             Divider()
             Button("Close Split Pane", systemImage: "xmark", role: .destructive) {
                 OrbitTabActions.close(tab: tab, in: space, model: model)

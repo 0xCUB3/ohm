@@ -10,7 +10,9 @@ struct OrbitMacShellView: View {
     private static let minimumAskWidth: CGFloat = 270
     private static let maximumAskWidth: CGFloat = 640
     private static let minimumSidebarWidth: CGFloat = 210
+    private static let maximumSidebarWidth: CGFloat = 420
     private static let sidebarWidth: CGFloat = 256
+    private static let sidebarWidthStorageKey = "ohm.sidebar.width"
     /// What the line between the page and Ask takes from the page.
     private static var dividerWidth: CGFloat { if #available(macOS 26, *) { 0 } else { 1 } }
 
@@ -36,6 +38,7 @@ struct OrbitMacShellView: View {
     /// Whether Ask's sidebar has been open. A window makes it then, and keeps it for the next time.
     @State private var hasAskDrawer = false
     @AppStorage("ohm.ask.drawerWidth") private var askDrawerWidth = 380.0
+    @AppStorage(Self.sidebarWidthStorageKey) private var storedSidebarWidth = 0.0
     /// The Space and tab the drawer last took up with, so the person can close it beside an agent's tab.
     @State private var drawerPlace: [UUID?] = []
     /// The width a page that comes with its chat keeps until the chat's sidebar has made room for itself.
@@ -99,6 +102,16 @@ struct OrbitMacShellView: View {
 
     private var clampedAskDrawerWidth: CGFloat {
         min(Self.maximumAskWidth, max(Self.minimumAskWidth, CGFloat(askDrawerWidth)))
+    }
+
+    private var currentMinimumSidebarWidth: CGFloat {
+        layout.showsSidebar ? Self.sidebarWidth : Self.minimumSidebarWidth
+    }
+
+    private var clampedSidebarWidth: CGFloat {
+        let fallback = model.windowState?.state.sidebarWidth.flatMap { $0.isFinite && $0 > 0 ? $0 : nil }
+        let raw = storedSidebarWidth > 0 ? storedSidebarWidth : (fallback ?? Double(Self.sidebarWidth))
+        return min(Self.maximumSidebarWidth, max(currentMinimumSidebarWidth, CGFloat(raw)))
     }
 
     /// The sidebar takes its room a moment after the page shows. The page is as wide as it ends up from the start, so
@@ -449,15 +462,17 @@ struct OrbitMacShellView: View {
                     if layout.showsSidebar { sidebarActions }
                 }
                 .ignoresSafeArea(.container, edges: layout.showsSidebar ? .top : [])
-                .frame(minWidth: layout.showsSidebar ? Self.sidebarWidth : Self.minimumSidebarWidth)
+                .frame(minWidth: currentMinimumSidebarWidth)
                 .background {
-                    OrbitShellDrawerAnchorView(onHide: sidebarClosed) { sidebarAnchor.view = $0 }
-                        .allowsHitTesting(false)
-                        .accessibilityHidden(true)
+                    OrbitShellDrawerAnchorView(onHide: sidebarClosed, onResize: { rememberSidebarWidth($0) }) {
+                        sidebarAnchor.view = $0
+                    }
+                    .allowsHitTesting(false)
+                    .accessibilityHidden(true)
                 }
                 .navigationSplitViewColumnWidth(
-                    min: layout.showsSidebar ? Self.sidebarWidth : Self.minimumSidebarWidth, ideal: Self.sidebarWidth,
-                    max: 420)
+                    min: currentMinimumSidebarWidth, ideal: clampedSidebarWidth,
+                    max: Self.maximumSidebarWidth)
             } detail: {
                 browserDetail
             }
@@ -712,7 +727,9 @@ struct OrbitMacShellView: View {
         let margin = sign * (layout.showsSidebar ? SidebarPageCard.margin : 0)
         settlePages(
             insetBy: .init(
-                top: margin, leading: sign * (width > 0 ? width : Self.sidebarWidth), bottom: margin, trailing: margin))
+                top: margin, leading: sign * (width > 0 ? width : clampedSidebarWidth), bottom: margin,
+                trailing: margin)
+        )
         withAnimation(paneAnimation) {
             model.chrome.columnVisibility = opens ? .all : .detailOnly
         }
@@ -765,6 +782,15 @@ struct OrbitMacShellView: View {
         let width = raw.rounded()
         guard width >= Double(Self.minimumAskWidth), width <= Double(Self.maximumAskWidth) else { return }
         if abs(askDrawerWidth - width) >= 1 { askDrawerWidth = width }
+    }
+
+    private func rememberSidebarWidth(_ measured: Double? = nil) {
+        guard showsSidebar else { return }
+        let raw = measured ?? sidebarAnchor.view.map { Double($0.bounds.width) }
+        guard let raw, raw.isFinite, raw > 0 else { return }
+        let clamped = min(
+            Double(Self.maximumSidebarWidth), max(Double(currentMinimumSidebarWidth), raw.rounded()))
+        if abs(storedSidebarWidth - clamped) >= 1 { storedSidebarWidth = clamped }
     }
 
     private func moveAskDrawer(toShown shown: Bool) {
@@ -1881,9 +1907,15 @@ private struct OrbitShellDrawerAnchorView: NSViewRepresentable {
 
         @objc private func splitDidResize() {
             guard onResize != nil, let split = observedSplit, let window, !window.inLiveResize,
-                let pane = split.arrangedSubviews.last, !pane.isHidden,
-                (split.delegate as? NSSplitViewController)?.splitViewItems.last?.isCollapsed != true
+                let index = split.arrangedSubviews.firstIndex(where: { isDescendant(of: $0) })
             else { return }
+            let pane = split.arrangedSubviews[index]
+            if let items = (split.delegate as? NSSplitViewController)?.splitViewItems,
+                items.indices.contains(index), items[index].isCollapsed
+            {
+                return
+            }
+            guard !pane.isHidden else { return }
             // Only record user-driven divider adjustments, never collapse/expand animations.
             let isDividerGesture =
                 (NSEvent.pressedMouseButtons & 1) != 0

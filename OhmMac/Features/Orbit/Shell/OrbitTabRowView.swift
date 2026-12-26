@@ -992,19 +992,7 @@ struct OrbitTabContextMenuContent: View {
                 if model.browser.splitTabWithSelectedTab(tab.id, matching: spaceAssignment) { model.pages.select() }
             }
         } else if tab.splitGroupID != nil {
-            if model.browser.canMoveSplitMember(tab.id, by: -1, matching: spaceAssignment) {
-                item("Move Left", symbol: "arrow.left") {
-                    _ = model.browser.moveSplitMember(tab.id, by: -1, matching: spaceAssignment)
-                }
-            }
-            if model.browser.canMoveSplitMember(tab.id, by: 1, matching: spaceAssignment) {
-                item("Move Right", symbol: "arrow.right") {
-                    _ = model.browser.moveSplitMember(tab.id, by: 1, matching: spaceAssignment)
-                }
-            }
-            item("Remove from Split", symbol: "rectangle.split.2x1.slash") {
-                if model.browser.removeTabFromSplit(tab.id, matching: spaceAssignment) { model.pages.select() }
-            }
+            OrbitSplitMenuItems(tab: tab, space: space, model: model)
         }
     }
 
@@ -1034,6 +1022,68 @@ struct OrbitTabContextMenuContent: View {
                 .labelStyle(.titleAndIcon)
             }
         }
+    }
+}
+
+// MARK: - Shared Split View Menu Items
+
+struct OrbitSplitMenuItems: View {
+    // MARK: - Variables
+
+    let tab: TabStateModel
+    let space: SpaceModel
+    let model: BrowserRootModel
+    var memberCount: Int? = nil
+
+    private var assignment: BrowserSpaceRuntimeAssignment { BrowserSpaceRuntimeAssignment(space: space) }
+    private var isSpaceLocked: Bool { model.spaceAccess.isLocked(space) }
+
+    private var splitMemberCount: Int {
+        if let memberCount { return memberCount }
+        guard let groupID = tab.splitGroupID else { return 0 }
+        return space.tabs.models.reduce(into: 0) { count, candidate in
+            if candidate.splitGroupID == groupID { count += 1 }
+        }
+    }
+
+    // MARK: - Body
+
+    var body: some View {
+        let canMoveLeft = model.browser.canMoveSplitMember(tab.id, by: -1, matching: assignment)
+        let canMoveRight = model.browser.canMoveSplitMember(tab.id, by: 1, matching: assignment)
+        Group {
+            if splitMemberCount == 2, canMoveLeft || canMoveRight {
+                Button("Swap Panes", systemImage: "arrow.left.arrow.right") {
+                    move(by: canMoveRight ? 1 : -1)
+                }
+            }
+            if canMoveLeft {
+                Button("Move Left", systemImage: "arrow.left") {
+                    move(by: -1)
+                }
+            }
+            if canMoveRight {
+                Button("Move Right", systemImage: "arrow.right") {
+                    move(by: 1)
+                }
+            }
+            Button("Remove from Split", systemImage: "minus.rectangle") {
+                guard !isSpaceLocked else { return }
+                if model.browser.removeTabFromSplit(tab.id, matching: assignment) { model.pages.select() }
+            }
+            Button("Separate Split Tabs", systemImage: "rectangle.split.2x1.slash") {
+                guard !isSpaceLocked else { return }
+                if model.browser.dissolveSplit(containing: tab.id, matching: assignment) { model.pages.select() }
+            }
+        }
+        .labelStyle(.titleAndIcon)
+    }
+
+    // MARK: - Actions
+
+    private func move(by offset: Int) {
+        guard !isSpaceLocked, model.browser.moveSplitMember(tab.id, by: offset, matching: assignment) else { return }
+        OrbitHaptics.alignment()
     }
 }
 

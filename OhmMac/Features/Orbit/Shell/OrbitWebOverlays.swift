@@ -65,6 +65,9 @@ struct OrbitLiveWebPane: View {
                     .zIndex(20)
             }
         }
+        .overlay(alignment: .bottomLeading) {
+            OrbitLinkHoverOverlay(page: page)
+        }
         .animation(
             reduceMotion
                 ? nil
@@ -190,6 +193,60 @@ private struct OrbitFloatingFindPill: View {
             }
         }
         .accessibilityIdentifier("orbit-find-pill")
+    }
+}
+
+// MARK: - Transient Link Hover Preview Pill
+
+private struct OrbitLinkHoverOverlay: View {
+    let page: BrowserPage
+
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @State private var paneWidth: CGFloat = 0
+
+    private var hoveredLink: (text: String, isExpanded: Bool)? {
+        guard !page.isPickingElement,
+            let hover = page.linkHover,
+            let text = hover.destination?.text,
+            !text.isEmpty
+        else { return nil }
+        return (text, hover.isExpanded)
+    }
+
+    var body: some View {
+        let link = hoveredLink
+        let maxWidth: CGFloat? =
+            paneWidth > 0
+            ? max(0, min(paneWidth - 16, paneWidth * (link?.isExpanded == true ? 0.90 : 0.60)))
+            : nil
+        ZStack(alignment: .bottomLeading) {
+            if let link {
+                let shape = RoundedRectangle(cornerRadius: OrbitTokens.tabCornerRadius, style: .continuous)
+                Text(verbatim: link.text)
+                    .font(.caption)
+                    .foregroundStyle(.primary)
+                    .lineLimit(1)
+                    .truncationMode(.middle)
+                    .padding(.horizontal, 8)
+                    .padding(.vertical, 4)
+                    .background(.thickMaterial, in: shape)
+                    .orbitFloatingSurface(in: shape, prominence: .pill)
+                    .frame(maxWidth: maxWidth, alignment: .leading)
+                    .padding(8)
+                    .transition(.opacity)
+                    .accessibilityIdentifier("orbit-link-hover-pill")
+            }
+        }
+        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .bottomLeading)
+        .onGeometryChange(for: CGFloat.self) {
+            $0.size.width
+        } action: { width in
+            if abs(paneWidth - width) > 0.5 { paneWidth = width }
+        }
+        .allowsHitTesting(false)
+        .accessibilityHidden(true)
+        .animation(reduceMotion ? nil : OrbitTokens.hoverFade, value: link != nil)
+        .animation(reduceMotion ? nil : OrbitTokens.microSpring, value: link?.isExpanded ?? false)
     }
 }
 
