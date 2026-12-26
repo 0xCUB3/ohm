@@ -41,15 +41,29 @@ struct BrowserAskSideContext: Hashable, Sendable, Codable {
 
     // MARK: - Initializers
 
+    init(chatID: UUID, spaceIDs: [UUID], excerpt: String) {
+        self.chatID = chatID
+        self.spaceIDs = spaceIDs
+        self.excerpt = excerpt
+    }
+
     init(of chat: BrowserAskThread, spaceIDForTab: (UUID) -> UUID?) {
         chatID = chat.id
         spaceIDs = chat.touchedSpaceIDs(spaceIDForTab: spaceIDForTab).compactMap(\.self)
             .sorted { $0.uuidString < $1.uuidString }
         // A turn about a page whose Space nobody can name stays out.
-        let turns = chat.turns.filter {
-            $0.attachedPage?.spaceIDs(spaceIDForTab: spaceIDForTab).contains(nil) != true
+        var recent: [BrowserAskTurn] = []
+        recent.reserveCapacity(Self.turnLimit)
+        for turn in chat.turns.reversed() {
+            if let attached = turn.attachedPage,
+                attached.hasUnresolvedSpaceContent || attached.spaceIDs(spaceIDForTab: spaceIDForTab).contains(nil)
+            {
+                continue
+            }
+            recent.append(turn)
+            if recent.count == Self.turnLimit { break }
         }
-        excerpt = turns.suffix(Self.turnLimit).flatMap { turn in
+        excerpt = recent.reversed().flatMap { turn in
             [
                 Self.line("Person", turn.personWords, limit: Self.promptLimit),
                 Self.line(
@@ -99,6 +113,9 @@ extension AskSessionStore {
             adoptsUnsavedComposer: false)
         update(side.id) {
             $0.workspacePath = chat.workspacePath
+            $0.isFolderAgents = chat.isFolderAgents
+            $0.delegatedTrustCeiling = chat.delegatedTrustCeiling
+            $0.delegatedDepth = chat.delegatedDepth
             ($0.providerID, $0.modelID, $0.effortID) = (chat.providerID, chat.modelID, chat.effortID)
             $0.takenOut = chat.takenOut
         }

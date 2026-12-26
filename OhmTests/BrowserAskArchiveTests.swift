@@ -298,7 +298,15 @@ final class BrowserAskArchiveTests: XCTestCase {
         XCTAssertEqual(store.threads.map(\.id), [chat.id])
 
         locked = []
+        store.update(chat.id) {
+            $0.isFolderAgents = true
+            $0.delegatedTrustCeiling = .look
+            $0.delegatedDepth = 2
+        }
         let side = try XCTUnwrap(store.startSideChat("How much?", beside: chat.id))
+        XCTAssertTrue(side.isFolderAgents)
+        XCTAssertEqual(side.delegatedTrustCeiling, .look)
+        XCTAssertEqual(side.delegatedDepth, 2)
         let fork = try XCTUnwrap(store.forkThread(side.id))
         locked = [other]
         for id in [side.id, fork.id] {
@@ -306,6 +314,23 @@ final class BrowserAskArchiveTests: XCTestCase {
             let summary = AskThreadSummary(of: try XCTUnwrap(store.thread(id)))
             XCTAssertFalse(store.isVisible(summary.stub))
         }
+
+        // Remote side prompt with quotes keeps side background after the context marker.
+        var remotePage = BrowserAskPageContext(link: nil, title: "")
+        let quoteUnits = ChatQuote.folded("Quoted text")
+        let quote = try XCTUnwrap(
+            ChatQuote(
+                "Quoted text", at: 0..<quoteUnits.count, of: quoteUnits, turnID: UUID(), place: .reply,
+                prompt: "Earlier"))
+        remotePage.quotes = [quote]
+        remotePage.side = BrowserAskSideContext(chatID: chat.id, spaceIDs: [other], excerpt: "Use my tabs please")
+        let remotePrompt = remotePage.modelPrompt(for: "Quick question", onThisMac: false)
+        XCTAssertEqual(BrowserAskTurn.shown(of: remotePrompt), "Quick question")
+        XCTAssertTrue(remotePrompt.contains("Use my tabs please"))
+
+        var unattributedSide = BrowserAskPageContext(link: nil, title: "")
+        unattributedSide.side = BrowserAskSideContext(chatID: chat.id, spaceIDs: [], excerpt: "Background")
+        XCTAssertTrue(unattributedSide.hasUnresolvedSpaceContent)
     }
 
     func testMentionsLeaveOutTheTabsAPromptAlreadyCarriesAndKeepTheirOrder() throws {

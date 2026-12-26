@@ -400,6 +400,31 @@
         "mac",
         "ios"
       ]
+    },
+    {
+      "id": "ask-memory-scaled-concurrency-compaction-and-side-chats",
+      "category": "new",
+      "message": "The number of concurrent turns is proportional to your memory and memory pressure. You can choose in settings where you want to compact Claude and Codex conversations (up to 850k tokens). Added /btw and /side to ask a question in a side chat without interrupting your current turn.",
+      "platforms": [
+        "mac",
+        "ios"
+      ]
+    },
+    {
+      "id": "agent-tab-media-inspection-and-full-memory-notes",
+      "category": "new",
+      "message": "Ask and external agents can inspect a tab's audio or video with captions and a privacy-masked frame all at once, and read the full contents of memory notes across pages.",
+      "platforms": [
+        "mac"
+      ]
+    },
+    {
+      "id": "repl-keep-tab-and-dock-space-titles",
+      "category": "improved",
+      "message": "Added ohm repl --keep-tab to keep script tabs warm between runs and added the Space name to window titles in the macOS Dock and Window menus.",
+      "platforms": [
+        "mac"
+      ]
     }
   ]
 }

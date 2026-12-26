@@ -57,6 +57,7 @@ final class OhmOhmBrowserBridge: OhmBrowserBridge {
     private static let patience: Duration = .seconds(8)
     private static let noticeInterval: Duration = .seconds(6)
     private static let maxWarmAgentTabs = 6
+    private static let maxKeptWarmAgentTabs = 12
     private static let idleAgentTabTTL: Duration = .seconds(600)
     private static let freshAgentTabGrace: Duration = .seconds(30)
     private static let customScriptMessage =
@@ -331,7 +332,62 @@ final class OhmOhmBrowserBridge: OhmBrowserBridge {
             || (!isReleased && lastMoved[tabID] != nil)
     }
 
-    func keepWarm(_ ids: Set<UUID>) { Self.keptWarm.formUnion(ids) }
+    func keepWarm(_ ids: Set<UUID>) {
+        let liveAgentTabs = Set(
+            spaces().flatMap(\.tabs.models).filter { $0.placement == .agent }.map(\.id))
+        Self.keptWarm.formIntersection(liveAgentTabs)
+        Self.lastTouchedByTab = Self.lastTouchedByTab.filter { liveAgentTabs.contains($0.key) }
+        let now = ContinuousClock.now
+        for id in ids where liveAgentTabs.contains(id) {
+            Self.keptWarm.insert(id)
+            Self.lastTouchedByTab[id] = now
+        }
+        if Self.keptWarm.count > Self.maxKeptWarmAgentTabs {
+            let oldestFirst = Self.keptWarm.sorted {
+                (Self.lastTouchedByTab[$0] ?? now) < (Self.lastTouchedByTab[$1] ?? now)
+            }
+            for id in oldestFirst.prefix(Self.keptWarm.count - Self.maxKeptWarmAgentTabs) {
+                Self.keptWarm.remove(id)
+            }
+        }
+    }
+
+    static func reapIdleAgentTabsAggressively(in application: BrowserMacApplication) {
+        if let bridge = liveBridges.values.compactMap(\.value).first {
+            bridge.reapIdleAgentTabs(aggressively: true)
+            return
+        }
+        let now = ContinuousClock.now
+        let workspaces = application.browser.core.state.workspaces.values.filter(\.kind.keepsAppPreferences)
+        let normalWindows = application.normalWindowModels()
+        let shownIDs = Set(
+            normalWindows.flatMap { model in
+                model.browser.spaceModels.compactMap { model.browser.selectedTabID(in: $0.id) }
+            })
+        var liveAgentIDs = Set<UUID>()
+        for space in workspaces.flatMap(\.spaces.models) where !application.spaceAccess.isLocked(space) {
+            let store =
+                normalWindows.first { $0.browser.spaceModels.contains { $0.id == space.id } }?.browser
+                ?? application.browser
+            var closedAny = false
+            for tab in space.tabs.models where tab.placement == .agent {
+                liveAgentIDs.insert(tab.id)
+                guard !shownIDs.contains(tab.id), !isTabInUse(tab.id) else { continue }
+                let isFresh = lastTouchedByTab[tab.id].map { now - $0 < freshAgentTabGrace } ?? false
+                guard !isFresh else { continue }
+                if store.closeSessionTab(tab.id, in: space.id) {
+                    lastTouchedByTab.removeValue(forKey: tab.id)
+                    keptWarm.remove(tab.id)
+                    liveAgentIDs.remove(tab.id)
+                    application.vault.clearTrackedSecrets(forTab: tab.id)
+                    closedAny = true
+                }
+            }
+            if closedAny { application.pages.reconcile() }
+        }
+        keptWarm.formIntersection(liveAgentIDs)
+        lastTouchedByTab = lastTouchedByTab.filter { liveAgentIDs.contains($0.key) }
+    }
 
     private func touchAgentTab(_ id: UUID) { Self.lastTouchedByTab[id] = .now }
 
@@ -1187,13 +1243,17 @@ final class OhmOhmBrowserBridge: OhmBrowserBridge {
     func transcript(tabID: UUID, language: String?, offset: Int, maxChars: Int) async throws -> PageTranscript {
         let page = try page(tabID, reading: true)
         await settle(page)
-        return try await probe(page).transcript(language: language, offset: offset, maxChars: maxChars)
+        let raw = try await probe(page).transcript(language: language, offset: offset, maxChars: maxChars)
+        let known = application.vault.recentSecrets(forTab: tabID)
+        return known.isEmpty ? raw : raw.redacting { SecretRedactor.redact($0, knownSecrets: known) }
     }
 
     func mediaMoment(tabID: UUID, _ request: PageMediaMoment.Request) async throws -> PageMediaMoment {
         let page = try page(tabID, reading: true)
         await settle(page)
-        return try await probe(page).mediaMoment(request)
+        let raw = try await probe(page).mediaMoment(request)
+        let known = application.vault.recentSecrets(forTab: tabID)
+        return known.isEmpty ? raw : raw.redacting { SecretRedactor.redact($0, knownSecrets: known) }
     }
 
     func show(_ target: AgentShowTarget, tabID: UUID) async throws -> PageShowOutcome {

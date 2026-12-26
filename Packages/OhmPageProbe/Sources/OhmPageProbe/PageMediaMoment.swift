@@ -51,6 +51,20 @@ public struct PageMediaMoment: Codable, Sendable, Hashable {
 
     // MARK: - Initializers
 
+    public init(
+        url: String, title: String, media: [PageMediaItem], around: Double, transcriptStatus: TranscriptStatus,
+        language: String?, cues: [PageTranscript.Cue], isTruncated: Bool
+    ) {
+        self.url = url
+        self.title = title
+        self.media = media
+        self.around = around
+        self.transcriptStatus = transcriptStatus
+        self.language = language
+        self.cues = cues
+        self.isTruncated = isTruncated
+    }
+
     /// The answer of `PageMediaScript.momentScript`, or nil when the page gave none that can be trusted.
     public init?(decoding raw: Any?) {
         guard let raw, JSONSerialization.isValidJSONObject(raw),
@@ -58,5 +72,15 @@ public struct PageMediaMoment: Codable, Sendable, Hashable {
             let value = try? JSONDecoder().decode(Self.self, from: data)
         else { return nil }
         self = value
+    }
+
+    // MARK: - Actions
+
+    public func redacting(_ transform: (String) -> String) -> Self {
+        Self(
+            url: url, title: transform(title), media: media.map { $0.redacting(transform) }, around: around,
+            transcriptStatus: transcriptStatus, language: language,
+            cues: cues.map { PageTranscript.Cue(at: $0.at, text: transform($0.text)) },
+            isTruncated: isTruncated)
     }
 }

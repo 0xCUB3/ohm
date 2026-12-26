@@ -830,6 +830,16 @@ public struct RemoteChatAttachment: Codable, Sendable, Equatable {
     }
 }
 
+public struct RemoteChatSideContext: Codable, Sendable, Equatable {
+    public let chatID: UUID
+    public let spaceIDs: [UUID]
+    public let excerpt: String
+
+    public init(chatID: UUID, spaceIDs: [UUID], excerpt: String) {
+        (self.chatID, self.spaceIDs, self.excerpt) = (chatID, spaceIDs, excerpt)
+    }
+}
+
 public struct RemoteChatSendRequest: Codable, Sendable, Equatable {
     public let sessionID: UUID?
     public let prompt: String
@@ -845,6 +855,7 @@ public struct RemoteChatSendRequest: Codable, Sendable, Equatable {
     public let takenOutPages: [String]?
     public let spaceID: UUID?
     public let quotes: [ChatQuote]?
+    public let sideContext: RemoteChatSideContext?
     public let supportsHandwriting: Bool?
     public let attachments: [RemoteChatAttachment]?
     public let trustDial: TrustDialMode?
@@ -858,6 +869,7 @@ public struct RemoteChatSendRequest: Codable, Sendable, Equatable {
         activeTabTitle: String? = nil, workspacePath: String? = nil, clearWorkspace: Bool = false,
         turnID: String? = nil, providerID: String? = nil, modelID: String? = nil, effortID: String? = nil,
         takenOutPages: [String]? = nil, spaceID: UUID? = nil, quotes: [ChatQuote]? = nil,
+        sideContext: RemoteChatSideContext? = nil,
         supportsHandwriting: Bool? = nil, attachments: [RemoteChatAttachment]? = nil,
         trustDial: TrustDialMode? = nil, delegatedDepth: Int? = nil, isOffloaded: Bool? = nil,
         compactLimit: Int? = nil
@@ -866,8 +878,8 @@ public struct RemoteChatSendRequest: Codable, Sendable, Equatable {
         (self.activeTabURL, self.activeTabTitle, self.workspacePath) = (activeTabURL, activeTabTitle, workspacePath)
         (self.clearWorkspace, self.turnID, self.providerID) = (clearWorkspace, turnID, providerID)
         (self.modelID, self.effortID, self.takenOutPages) = (modelID, effortID, takenOutPages)
-        (self.spaceID, self.quotes, self.supportsHandwriting, self.attachments) = (
-            spaceID, quotes, supportsHandwriting, attachments
+        (self.spaceID, self.quotes, self.sideContext, self.supportsHandwriting, self.attachments) = (
+            spaceID, quotes, sideContext, supportsHandwriting, attachments
         )
         (self.trustDial, self.delegatedDepth, self.isOffloaded) = (trustDial, delegatedDepth, isOffloaded)
         self.compactLimit = compactLimit
@@ -889,6 +901,7 @@ public struct RemoteChatSendRequest: Codable, Sendable, Equatable {
         takenOutPages = try c.decodeIfPresent([String].self, forKey: .takenOutPages)
         spaceID = try c.decodeIfPresent(UUID.self, forKey: .spaceID)
         quotes = try c.decodeIfPresent([ChatQuote].self, forKey: .quotes)
+        sideContext = try c.decodeIfPresent(RemoteChatSideContext.self, forKey: .sideContext)
         supportsHandwriting = try c.decodeIfPresent(Bool.self, forKey: .supportsHandwriting)
         attachments = try c.decodeIfPresent([RemoteChatAttachment].self, forKey: .attachments)
         trustDial = try c.decodeIfPresent(TrustDialMode.self, forKey: .trustDial)

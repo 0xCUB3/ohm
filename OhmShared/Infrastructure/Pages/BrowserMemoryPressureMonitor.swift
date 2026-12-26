@@ -18,6 +18,8 @@ final class BrowserMemoryPressureMonitor {
 
     /// Ohm's intelligence when it exists; reading it never makes it.
     var ohmIntelligence: (@MainActor () -> OhmIntelligence?)?
+    /// Extra host-side cleanup that runs even when Ask was never activated (for example, CLI kept tabs).
+    var onRelieve: (@MainActor (MemoryPressureLevel) -> Void)?
 
     private weak var core: OhmKernel?
     /// Every page owner alive now, in every window and browsing mode.
@@ -96,6 +98,7 @@ final class BrowserMemoryPressureMonitor {
                 await BrowserSiteIconStore.relieveMemoryPressureIfLoaded()
             }
         }
+        onRelieve?(level)
         if let intelligence = ohmIntelligence?() { Task { await intelligence.relieveMemoryPressure() } }
         let changes = (try? core?.send(ReportMemoryPressure(level: level))) ?? []
         let unloaded = changes.compactMap(\.pageUnloaded).map(\.tabID)

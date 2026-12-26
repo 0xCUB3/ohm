@@ -337,6 +337,9 @@ final class BrowserMacApplication {
             Task { @MainActor in self?.sync.localChangesDidStage() }
         }
         memoryPressure?.ohmIntelligence = { [unowned self] in OhmAIFeatures.shared.isEnabled ? intelligence : nil }
+        memoryPressure?.onRelieve = { [unowned self] _ in
+            OhmOhmBrowserBridge.reapIdleAgentTabsAggressively(in: self)
+        }
         memoryPressure?.start()
         if !isolated {
             if OhmAIFeatures.shared.isEnabled {

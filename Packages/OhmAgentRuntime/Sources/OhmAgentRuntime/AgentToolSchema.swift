@@ -2522,22 +2522,28 @@ public actor AgentToolDispatcher {
     private func citation(of address: String, tabID: UUID, as place: String) -> String {
         "[words](\(tabID == attachedTabID ? "" : String(address.split(separator: "#").first ?? ""))#\(place))"
     }
+    private static func safeMediaSeconds(_ value: Double) -> Int {
+        guard value.isFinite else { return 0 }
+        return Int(min(max(value, 0), 1_000_000_000))
+    }
     private func executeTranscript(args: [String: Any]) async throws -> String {
         let (bridge, tabID) = try await tabToUse(from: args)
         let language = Self.optionalNonEmpty(Self.str("language", args)).map { String($0.prefix(35)) }
         let transcript = try await bridge.transcript(
             tabID: tabID, language: language, offset: max(0, Self.int("offset", args) ?? 0),
             maxChars: max(Self.int("maxChars", args) ?? 24_000, 1_000))
+        try await ensureStillReadable(tabID, bridge: bridge)
+        let redacted = transcript.redacting { SecretRedactor.redact($0) }
         await recordPageRead(
             AgentPageReadResult(
-                title: transcript.title, url: transcript.url, paragraphs: transcript.cues.map(\.text), links: []),
+                title: redacted.title, url: redacted.url, paragraphs: redacted.cues.map(\.text), links: []),
             in: tabID)
-        var output = OhmJSON.object(transcript) as? [String: Any] ?? [:]
-        output["cues"] = transcript.cues.map { ["at": Int($0.at), "text": SecretRedactor.redact($0.text)] }
-        output["cite"] = citation(of: transcript.url, tabID: tabID, as: "t=SECONDS")
-        if transcript.cues.isEmpty {
+        var output = OhmJSON.object(redacted) as? [String: Any] ?? [:]
+        output["cues"] = redacted.cues.map { ["at": Self.safeMediaSeconds($0.at), "text": $0.text] }
+        output["cite"] = citation(of: redacted.url, tabID: tabID, as: "t=SECONDS")
+        if redacted.cues.isEmpty {
             output["note"] =
-                transcript.duration == nil && transcript.tracks.isEmpty
+                redacted.duration == nil && redacted.tracks.isEmpty
                 ? "The page has no media with captions to read."
                 : "The page hands out no caption text here. If the site shows a transcript of its own, open it in a `browser_copy` and read it there, leaving the person's tab alone."
         }
@@ -2554,16 +2560,18 @@ public actor AgentToolDispatcher {
                 around: Self.dbl("aroundSeconds", args), window: Self.dbl("windowSeconds", args),
                 language: Self.optionalNonEmpty(Self.str("language", args)).map { String($0.prefix(35)) },
                 maxChars: Self.int("maxChars", args)))
+        try await ensureStillReadable(tabID, bridge: bridge)
+        let redacted = moment.redacting { SecretRedactor.redact($0) }
         await recordPageRead(
             AgentPageReadResult(
-                title: moment.title, url: moment.url,
-                paragraphs: moment.media.compactMap(\.label) + moment.cues.map(\.text), links: []),
+                title: redacted.title, url: redacted.url,
+                paragraphs: redacted.media.compactMap(\.label) + redacted.cues.map(\.text), links: []),
             in: tabID)
-        var output = OhmJSON.object(moment) as? [String: Any] ?? [:]
-        output["cues"] = moment.cues.map { ["at": Int($0.at), "text": SecretRedactor.redact($0.text)] }
-        if !moment.cues.isEmpty { output["cite"] = citation(of: moment.url, tabID: tabID, as: "t=SECONDS") }
+        var output = OhmJSON.object(redacted) as? [String: Any] ?? [:]
+        output["cues"] = redacted.cues.map { ["at": Self.safeMediaSeconds($0.at), "text": $0.text] }
+        if !redacted.cues.isEmpty { output["cite"] = citation(of: redacted.url, tabID: tabID, as: "t=SECONDS") }
         guard Self.flag("includeFrame", args, true) else { return Self.json(output) }
-        guard moment.hasVideo else {
+        guard redacted.hasVideo else {
             output["frameStatus"] = "noVideo"
             return Self.json(output)
         }
@@ -2577,6 +2585,7 @@ public actor AgentToolDispatcher {
         } catch let error where !(error is AgentDispatchError || error is CancellationError) {
             output["frameStatus"] = "unavailable"
         }
+        try await ensureStillReadable(tabID, bridge: bridge)
         recordReadOrigin(
             Self.strictCanonicalOrigin(forURLString: await resolveTabURLString(tabID: tabID, bridge: bridge)))
         return Self.json(output)
@@ -2949,6 +2958,8 @@ public actor AgentToolDispatcher {
     // MARK: - Memory Tool Implementations
 
     private static let noteChars = 100_000
+    /// Keeps JSON-encoded note pages well under the 4 MB MCP bridge transport limit even for multibyte text.
+    private static let noteMaxUTF8Bytes = 1_000_000
 
     private static func activityFilter(_ args: [String: Any]) -> (limit: Int, since: Date?, app: String?) {
         let limit = max(1, min(int("limit", args) ?? 20, 100))
@@ -2977,7 +2988,7 @@ public actor AgentToolDispatcher {
         guard let query = Self.optionalTrimmed(Self.str("query", args)) else {
             throw Self.invalid("Missing 'query'")
         }
-        let limit = max(Self.int("limit", args) ?? 10, 1)
+        let limit = min(max(Self.int("limit", args) ?? 10, 1), 100)
         let requested = Set(((args["sources"] as? [String]) ?? []).compactMap(RecallHit.Source.init(rawValue:)))
         let sources = requested.isEmpty ? Set(RecallHit.Source.allCases) : requested
         var lists: [[RecallHit]] = []
@@ -2994,8 +3005,9 @@ public actor AgentToolDispatcher {
     private func executeMemorySearch(args: [String: Any], context: AgentPolicyContext) async throws -> String {
         let access = context.effectiveMemoryAccess
         guard !access.isPrivateSpace, let memoryVault else { return "[]" }
+        let limit = min(max(1, Self.int("limit", args) ?? 10), 100)
         let hits = try await memoryVault.searchWithLegacyFallback(
-            query: try Self.req("query", args), context: access, limit: max(1, Self.int("limit", args) ?? 10))
+            query: try Self.req("query", args), context: access, limit: limit)
         return OhmJSON.string(
             hits.map { hit in
                 var item = ["path": hit.relativePath, "title": hit.section, "excerpt": hit.snippet]
@@ -4411,6 +4423,14 @@ public actor AgentToolDispatcher {
         if !hiddenCopyIDs.contains(id) { usedTab = (id, true) }
         return tab
     }
+    private func ensureStillReadable(_ id: UUID, bridge: any OhmBrowserBridge) async throws {
+        try await refuseTakenOut(id)
+        guard let tab = await bridge.listTabs(includePrivate: true).first(where: { $0.id == id }) else {
+            throw AgentDispatchError.tabClosed(address: nil)
+        }
+        guard !tab.isPrivate else { throw AgentDispatchError.privateSpaceReadBlocked }
+        guard isServed(tab) else { throw AgentDispatchError.tabClosed(address: nil) }
+    }
     private func refuseTakenOut(_ id: UUID) async throws {
         var gate = AgentTabGate()
         gate.look(isOwn: false, isGranted: false, isTakenOut: await bridge?.takenOutTabs().contains(id) ?? false)
@@ -4440,9 +4460,20 @@ public actor AgentToolDispatcher {
     /// A note whole, or in parts when it is too long for one answer to reach an agent.
     private static func encodeNote(_ about: [String: Any], content: String, from offset: Int) -> String {
         let rest = content.dropFirst(offset)
+        var end = rest.startIndex
+        var takenChars = 0
+        var utf8Bytes = 0
+        while end < rest.endIndex, takenChars < noteChars {
+            let next = rest.index(after: end)
+            let charBytes = rest[end..<next].utf8.count
+            if takenChars > 0, utf8Bytes + charBytes > noteMaxUTF8Bytes { break }
+            utf8Bytes += charBytes
+            takenChars += 1
+            end = next
+        }
         var note = about
-        note["content"] = String(rest.prefix(noteChars))
-        if rest.count > noteChars { note["nextOffset"] = offset + noteChars }
+        note["content"] = String(rest[..<end])
+        if end < rest.endIndex { note["nextOffset"] = offset + takenChars }
         return json(note)
     }
     private func settleAfterAction(mayNavigate: Bool, tabID: UUID, bridge: any OhmBrowserBridge) async {

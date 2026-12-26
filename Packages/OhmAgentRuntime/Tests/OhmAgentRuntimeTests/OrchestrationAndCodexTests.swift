@@ -98,6 +98,9 @@ struct OrchestrationAndCodexTests {
         #expect(ClaudeCodeHarness.WarmKey(request: limited) != ClaudeCodeHarness.WarmKey(request: automatic))
         #expect(CodexHarness.WarmKey(request: limited) != CodexHarness.WarmKey(request: automatic))
         #expect(AskCompactionLimit(tokens: 0) == nil)
+        #expect(AskCompactionLimit(tokens: 99_000_000)?.tokens == 2_000_000)
+        #expect(AskCompactionLimit(tokens: 400_000)?.tokens(in: 0) == 400_000)
+        #expect(AskCompactionLimit(tokens: 400_000)?.tokens(in: -100) == 400_000)
     }
 
     @Test("Codex command tool detail strips zsh wrapper into concise readable titles")

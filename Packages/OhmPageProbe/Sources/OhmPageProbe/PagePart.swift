@@ -66,8 +66,18 @@ public struct PagePart: Decodable, Equatable, Sendable {
             const place = () => {
             if (!el) return { left: 0, top: 0, right: innerWidth, bottom: innerHeight };
             const rect = el.getBoundingClientRect();
-            const at = viewportOffsetForFrameChain(entry?.frameChain);
-            return { left: rect.left + at.x, top: rect.top + at.y, right: rect.right + at.x, bottom: rect.bottom + at.y };
+            const chain = entry?.frameChain ?? [];
+            const at = viewportOffsetForFrameChain(chain);
+            let box = { left: rect.left + at.x, top: rect.top + at.y, right: rect.right + at.x, bottom: rect.bottom + at.y };
+            for (let i = 0; i < chain.length; i++) {
+            const f = chain[i].getBoundingClientRect();
+            const fa = viewportOffsetForFrameChain(chain.slice(i + 1));
+            box = {
+            left: Math.max(box.left, f.left + fa.x), top: Math.max(box.top, f.top + fa.y),
+            right: Math.min(box.right, f.right + fa.x), bottom: Math.min(box.bottom, f.bottom + fa.y),
+            };
+            }
+            return box;
             };
             const area = place();
             const shows = (rect) => rect.width > 1 && rect.height > 1 && rect.right > area.left && rect.left < area.right

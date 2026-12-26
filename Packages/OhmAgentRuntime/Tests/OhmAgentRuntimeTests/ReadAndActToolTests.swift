@@ -28,6 +28,9 @@ private actor PersonsTabBridge: StubOhmBrowserBridge {
     private var isTakenOut = false
     /// Whether the person takes the page out while the next step on it runs.
     private var isLeaving = false
+    /// Whether the tab's Space locks (removing it from `listTabs`, without `takenOutTabs`) during the next step.
+    private var isLocked = false
+    private var isLocking = false
 
     // MARK: - Initializers
 
@@ -64,13 +67,19 @@ private actor PersonsTabBridge: StubOhmBrowserBridge {
         return BrowserPagePicture(data: frame, title: "Talk", address: address)
     }
     func takeOutDuringNextStep() { isLeaving = true }
+    func lockSpaceDuringNextStep() { isLocking = true }
     private func runStep() {
         if isLeaving { isTakenOut = true }
         isLeaving = false
+        if isLocking { isLocked = true }
+        isLocking = false
     }
     func takenOutTabs() async -> Set<UUID> { isTakenOut ? [tabID] : [] }
     func listTabs(includePrivate: Bool) async -> [AgentTabSummary] {
-        (isTakenOut ? [] : [AgentTabSummary(id: tabID, title: "Talk", urlString: address, isActive: true)]) + copies
+        let base =
+            (isTakenOut || isLocked)
+            ? [] : [AgentTabSummary(id: tabID, title: "Talk", urlString: address, isActive: true)]
+        return base + copies
     }
     func activeTabID() async -> UUID? { tabID }
     func openTab(url: URL, background: Bool) async throws -> AgentTabSummary {
@@ -310,6 +319,25 @@ struct ReadAndActToolTests {
         await bridge.takeOutDuringNextStep()
         let gone = await run("browser_media", on: bridge)
         #expect(gone.isError && gone.json["cues"] == nil && gone.json["base64JPEG"] == nil)
+
+        // A Space locking mid-flight (even when frame capture fails) must still drop captions and metadata.
+        let lockBridge = PersonsTabBridge()
+        await lockBridge.play(
+            "video", status: "available", cues: [["at": 1, "text": "locked secret"]], frame: nil)
+        await lockBridge.lockSpaceDuringNextStep()
+        let locked = await run("browser_media", on: lockBridge)
+        #expect(locked.isError && locked.json["cues"] == nil && locked.json["base64JPEG"] == nil)
+
+        // Untrusted extreme or negative cue timestamps must clamp cleanly instead of crashing.
+        let extremeBridge = PersonsTabBridge()
+        await extremeBridge.play(
+            "video", status: "available",
+            cues: [["at": 1e30, "text": "huge"], ["at": -42, "text": "neg"]],
+            frame: nil)
+        let extreme = await run("browser_media", ["includeFrame": false], on: extremeBridge)
+        #expect(!extreme.isError)
+        let cueTimes = (extreme.json["cues"] as? [[String: Any]])?.compactMap { $0["at"] as? Int }
+        #expect(cueTimes == [1_000_000_000, 0])
     }
 
     @Test(

@@ -164,7 +164,11 @@ final class OhmRemoteAskBackend: BrowserAskBackend {
             workspacePath: request.workspacePath, clearWorkspace: request.clearWorkspace,
             turnID: turnID.uuidString, providerID: request.providerID, modelID: request.modelID,
             effortID: request.effortID, takenOutPages: request.takenOutPages.sorted(), spaceID: request.spaceID,
-            quotes: request.page?.quotes, supportsHandwriting: request.supportsHandwriting ? true : nil,
+            quotes: request.page?.quotes,
+            sideContext: request.page?.side.map {
+                RemoteChatSideContext(chatID: $0.chatID, spaceIDs: $0.spaceIDs, excerpt: $0.excerpt)
+            },
+            supportsHandwriting: request.supportsHandwriting ? true : nil,
             attachments: !remoteAttachments.isEmpty && RemoteChatAttachment.areValid(remoteAttachments)
                 ? remoteAttachments : nil,
             trustDial: request.trustDial,

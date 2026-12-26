@@ -1253,10 +1253,13 @@ struct BrowserAskPageContext: Hashable, Sendable, Codable {
         AskHex.encode(SHA256.hash(data: Data(address.utf8)))
     }
 
-    /// True when this context carries page content (URL, selection, or quotes) with no Space or tab attribution.
+    /// True when this context carries page or side content with no Space or tab attribution.
     var hasUnresolvedSpaceContent: Bool {
-        (address != nil || selection != nil || quotes?.isEmpty == false)
+        let unresolvedPage =
+            (address != nil || selection != nil || quotes?.isEmpty == false)
             && spaceID == nil && tabID == nil && (sources ?? []).isEmpty
+        let unresolvedSide = side.map { !$0.excerpt.isEmpty && $0.spaceIDs.isEmpty } ?? false
+        return unresolvedPage || unresolvedSide
     }
 
     func spaceIDs(spaceIDForTab: (UUID) -> UUID?) -> Set<UUID?> {
@@ -1305,10 +1308,11 @@ struct BrowserAskPageContext: Hashable, Sendable, Codable {
             return parts.joined(separator: "\n\n")
         }
         let picked = elements.isEmpty ? nil : BrowserAskElement.context(of: elements, onThisMac: onThisMac)
-        for context in [picked, errors?.context(onThisMac: onThisMac), side?.context].compactMap(\.self) {
+        for context in [picked, errors?.context(onThisMac: onThisMac)].compactMap(\.self) {
             // A paired Mac writes the context of quotes again from what the person wrote, and the rest must reach it.
             if !onThisMac, !quotes.isEmpty { parts[0] += "\n\n" + context } else { parts.append(context) }
         }
+        if let side { parts.append(side.context) }
         if !quotes.isEmpty { parts.append(ChatQuote.context(of: quotes)) }
         return parts[0] + BrowserAskTurn.contextMarker + parts.dropFirst().joined(separator: "\n\n")
     }

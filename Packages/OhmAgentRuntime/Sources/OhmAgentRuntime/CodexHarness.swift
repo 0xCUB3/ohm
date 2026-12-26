@@ -1006,7 +1006,8 @@ public actor CodexHarness: WarmSessionHarness {
         if request.folderInstructions != nil, !request.usesLeanProfile { args += ["-c", "project_doc_max_bytes=0"] }
         guard let limit = request.compactLimit else { return }
         // Codex runs a model in less than its whole window unless told to, and would compact there first.
-        let window = listedModels(codexHome: codexHome).first { $0.id == request.model }?.contextWindow
+        let listedWindow = listedModels(codexHome: codexHome).first { $0.id == request.model }?.contextWindow
+        let window = listedWindow.flatMap { $0 > 0 ? $0 : nil }
         if let window { args += ["-c", "model_context_window=\(window)"] }
         args += ["-c", "model_auto_compact_token_limit=\(limit.tokens(in: window))"]
     }

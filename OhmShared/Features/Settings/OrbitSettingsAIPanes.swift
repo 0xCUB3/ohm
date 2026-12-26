@@ -190,12 +190,13 @@ struct OrbitAIMemorySettingsPane: View {
                     ForEach(AskFollowUpBehavior.allCases) { Text(verbatim: $0.title).tag($0) }
                 }.orbitSettingsGroup()
                 OrbitSettingsCaption(Text("Return uses your default; ⌘Return uses the other."))
-                OrbitSettingsPopUp("Compact Claude and Codex chats at", selection: $compactTokens) {
+                OrbitSettingsPopUp("Compact chats at", selection: $compactTokens) {
                     Text("Automatic").tag(0)
                     ForEach(AskCompactionLimit.choices, id: \.tokens) {
                         Text("\($0.tokens.formatted(.number.notation(.compactName))) tokens").tag($0.tokens)
                     }
                 }.orbitSettingsGroup()
+                OrbitSettingsCaption(Text("Applies to Claude and Codex chats."))
             }
             if let snapshot = macs.snapshot, let choice = snapshot.titleChoice {
                 chatTitlesPicker(choice, snapshot, macs)

@@ -880,6 +880,13 @@ final class OhmMacDeviceLinkHost: BrowserDeviceLinkHosting {
         {
             return refusal(of: request)
         }
+        if let side = request.sideContext {
+            for sideSpaceID in side.spaceIDs {
+                if !Self.isShareableSpace(sideSpaceID, in: core, spaceAccess: application.spaceAccess) {
+                    return refusal(of: request)
+                }
+            }
+        }
         if let existingID = request.sessionID, let existing = ask()?.thread(existingID) {
             guard isShareableThread(existing) else { return nil }
             if hasPendingSecret(existing, in: ask()) {
@@ -902,6 +909,12 @@ final class OhmMacDeviceLinkHost: BrowserDeviceLinkHosting {
             page = page ?? BrowserAskPageContext(link: nil, title: "")
             page?.quotes = quotes
         }
+        if let side = request.sideContext {
+            page = page ?? BrowserAskPageContext(link: nil, title: "")
+            page?.side = BrowserAskSideContext(
+                chatID: side.chatID, spaceIDs: Array(side.spaceIDs.prefix(64)),
+                excerpt: String(side.excerpt.prefix(16_000)))
+        }
         let out = request.takenOutPages.flatMap { $0.isEmpty ? nil : Set($0) }
         var takenOutTabs = Set<UUID>()
         var putBackTabs = Set<UUID>()
@@ -920,7 +933,8 @@ final class OhmMacDeviceLinkHost: BrowserDeviceLinkHosting {
         guard
             let thread = ask()?.hostTurn(
                 sessionID: request.sessionID,
-                prompt: page?.quotes == nil ? request.prompt : BrowserAskTurn.shown(of: request.prompt),
+                prompt: (page?.quotes == nil && page?.side == nil)
+                    ? request.prompt : BrowserAskTurn.shown(of: request.prompt),
                 steer: request.steer, workspacePath: request.workspacePath, clearWorkspace: request.clearWorkspace,
                 page: page, turnID: request.turnID.flatMap(UUID.init(uuidString:)),
                 providerID: request.providerID, modelID: request.modelID, effortID: request.effortID,

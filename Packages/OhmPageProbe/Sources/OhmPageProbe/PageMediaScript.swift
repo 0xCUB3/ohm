@@ -7,6 +7,10 @@ public struct PageMediaItem: Codable, Sendable, Hashable {
         public let kind: String
         public let label: String
         public let language: String
+
+        public func redacting(_ transform: (String) -> String) -> Self {
+            Self(kind: kind, label: transform(label), language: language)
+        }
     }
 
     /// `video` or `audio`.
@@ -18,6 +22,12 @@ public struct PageMediaItem: Codable, Sendable, Hashable {
     public let isPaused: Bool
     public let isMuted: Bool
     public let tracks: [Track]
+
+    public func redacting(_ transform: (String) -> String) -> Self {
+        Self(
+            kind: kind, label: label.map(transform), duration: duration, position: position, isPaused: isPaused,
+            isMuted: isMuted, tracks: tracks.map { $0.redacting(transform) })
+    }
 }
 
 /// The captions of a page's main media, read from the tracks the page offers.
@@ -63,6 +73,14 @@ public struct PageTranscript: Codable, Sendable, Hashable {
         else { return nil }
         self = value
     }
+
+    public func redacting(_ transform: (String) -> String) -> Self {
+        Self(
+            url: url, title: transform(title), duration: duration, language: language,
+            tracks: tracks.map { $0.redacting(transform) },
+            cues: cues.map { Cue(at: $0.at, text: transform($0.text)) },
+            nextOffset: nextOffset)
+    }
 }
 
 /// Reads a page's media without playing it, showing its captions or changing which of its tracks is on.
@@ -107,12 +125,13 @@ public enum PageMediaScript {
         el.innerHTML = String(raw).replace(/<[^>]*>/g, '');
         return el.value.replace(/\\s+/g, ' ').trim();
         };
+        const validTime = (t) => Number.isFinite(t) && t >= 0 && t <= 1e9;
         const clock = (raw) => raw.replace(',', '.').split(':').reduce((sum, part) => sum * 60 + parseFloat(part), 0);
         const parse = (vtt) => vtt.replace(/\\r\\n?/g, '\\n').split(/\\n{2,}/).flatMap((block) => {
         const lines = block.split('\\n');
         const at = lines.findIndex((line) => line.includes('-->'));
         const [start, end] = at < 0 ? [NaN, NaN] : lines[at].split('-->').map((side) => clock(side.trim().split(/\\s/)[0]));
-        return Number.isFinite(start) ? [{ at: start, end, text: words(lines.slice(at + 1).join(' ')) }] : [];
+        return validTime(start) ? [{ at: start, end: validTime(end) ? end : start, text: words(lines.slice(at + 1).join(' ')) }] : [];
         });
         const read = async (track) => {
         const element = Array.from(media.querySelectorAll('track')).find((el) => el.track === track);
@@ -123,7 +142,7 @@ public enum PageMediaScript {
         if (cues.length) return cues;
         } catch (_) {}
         }
-        return Array.from(track.cues || []).map((cue) => ({ at: cue.startTime, end: cue.endTime, text: words(cue.text || '') }));
+        return Array.from(track.cues || []).flatMap((cue) => validTime(cue.startTime) ? [{ at: cue.startTime, end: validTime(cue.endTime) ? cue.endTime : cue.startTime, text: words(cue.text || '') }] : []);
         };
         const base = (code) => String(code || '').toLowerCase().split('-')[0];
         const rank = (t) => (wanted && t.language.toLowerCase() === wanted.toLowerCase() ? 4 : 0) + (wanted && base(t.language) === base(wanted) ? 2 : 0) + (t.mode === 'showing' ? 1 : 0);

@@ -360,6 +360,7 @@
         }
       }
     },
+    "%@ tokens" : {},
     "%@ wants to leave Ohm and open %@." : {
       "localizations" : {
         "en" : {
@@ -2051,6 +2052,7 @@
     "Applied %@" : {},
     "Applies To" : {},
     "Applies to %@" : {},
+    "Applies to Claude and Codex chats." : {},
     "Applies to every Space on this device. Doesn’t sync." : {},
     "Applies to:" : {},
     "Apply Custom Viewport" : {},
@@ -2182,6 +2184,7 @@
     "Ask can see this page" : {},
     "Ask carries on automatically once you’re done." : {},
     "Ask for Each Download" : {},
+    "Ask in a side chat" : {},
     "Ask is closing." : {},
     "Ask isn’t available in Private Browsing." : {},
     "Ask isn’t available in a private window." : {},
@@ -3323,6 +3326,7 @@
     "Community and support" : {},
     "Compact" : {},
     "Compact Phone" : {},
+    "Compact chats at" : {},
     "Compacting chat" : {},
     "Companies" : {},
     "Compare my open tabs" : {},
@@ -5438,7 +5442,9 @@
     "Inside %@" : {},
     "Inspect" : {},
     "Inspect Element" : {},
+    "Inspected media" : {},
     "Inspected page" : {},
+    "Inspecting media" : {},
     "Inspecting page" : {},
     "Install Claude Code or Codex to use Ask on this Mac." : {},
     "Install Claude Code, Codex, Antigravity, OpenCode, or Pi to ask on this Mac." : {},
@@ -12161,6 +12167,7 @@
     "privacy lock Touch ID password private history retention archive downloads records content blocking ads trackers site permissions camera microphone location notifications" : {},
     "profile name identity icon color appearance theme search cleanup isolation reorder browsing archive independence folder intensity text color light dark automatic preview" : {},
     "qr code scan camera phone send link address" : {},
+    "question" : {},
     "ran %lld commands" : {},
     "ran 1 command" : {},
     "read %@" : {},
