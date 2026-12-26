@@ -16,19 +16,37 @@ extension EnvironmentValues {
 final class BrowserMacWindows {
     // MARK: - Types
 
+    @Observable
     @MainActor
-    private final class QuickWindowEntry {
-        let chrome = BrowserChromeState()
-        let pageID: UUID
-        let lease: BrowserTransientPageLease
-        let sourcePool: BrowserPagePool
-        weak var controller: BrowserMacWindowController?
+    fileprivate final class QuickWindowEntry {
+        @ObservationIgnored let chrome = BrowserChromeState()
+        @ObservationIgnored let pageID: UUID
+        @ObservationIgnored let lease: BrowserTransientPageLease
+        @ObservationIgnored let sourcePool: BrowserPagePool
+        @ObservationIgnored weak var controller: BrowserMacWindowController?
         var isClosing = false
+        var isPromoting = false
 
         init(pageID: UUID, lease: BrowserTransientPageLease, sourcePool: BrowserPagePool) {
             self.pageID = pageID
             self.lease = lease
             self.sourcePool = sourcePool
+        }
+    }
+
+    private struct QuickWindowKeepAccessory: View {
+        let entry: QuickWindowEntry
+        let keep: () -> Void
+
+        var body: some View {
+            Button("Keep as Tab", systemImage: "rectangle.stack.badge.plus", action: keep)
+                .buttonStyle(.bordered)
+                .controlSize(.small)
+                .labelStyle(.titleAndIcon)
+                .disabled(entry.isPromoting || entry.isClosing)
+                .padding(.trailing, 8)
+                .fixedSize()
+                .help("Keep as Tab")
         }
     }
 
@@ -303,7 +321,7 @@ final class BrowserMacWindows {
         quickWindows[shellWindowID] = entry
         show(
             .quickWindow, id: shellWindowID,
-            placing: { [weak sourceWindow = sourcePages.presentationWindow] window in
+            placing: { [weak self, weak entry, weak sourceWindow = sourcePages.presentationWindow] window in
                 if request.geometry?.allowsResizing == false { window.styleMask.remove(.resizable) }
                 window.setFrame(
                     Self.popupFrame(
@@ -313,27 +331,18 @@ final class BrowserMacWindows {
                 window.title = Self.quickWindowTitle(for: page, fallbackURL: request.url)
                 window.subtitle = Self.quickWindowSubtitle(for: page, fallbackURL: request.url)
                 if page.isPrivateBrowsing { window.appearance = NSAppearance(named: .darkAqua) }
+                if let self, let entry {
+                    window.addTitlebarAccessoryViewController(
+                        self.makeKeepAsTabAccessory(entry: entry) { [weak self, weak entry] in
+                            guard let self, let entry else { return }
+                            self.promoteQuickWindow(entry, page: page, request: request, sourcePages: sourcePages)
+                        })
+                }
             },
             activation: .key,
             content: {
                 BrowserQuickWindowView(page: page, fallbackURL: request.url, window: $0, notices: entry.chrome.notices)
-                {
-                    [weak self, weak entry] in
-                    guard let self, let entry, !entry.isClosing,
-                        let destination = sourcePages.browser.spaceModel(matching: request.assignment),
-                        !application.spaceAccess.isLocked(destination),
-                        BrowserTransientPagePromotion(
-                            page: page.corePage, url: page.live.documentURL ?? request.url,
-                            destinationAssignment: request.assignment
-                        ).perform(
-                            in: sourcePages.browser, isLocked: application.spaceAccess.isLocked,
-                            adoptPage: { sourcePages.adoptTransientPage(lease, as: $0, in: $1) }) != nil
-                    else { return }
-                    sourcePages.select()
-                    closeQuickWindow(entry)
-                    sourcePages.presentationWindow?.makeKeyAndOrderFront(nil)
-                }
-                .modifier(ShownColorScheme(isPrivate: page.isPrivateBrowsing))
+                    .modifier(ShownColorScheme(isPrivate: page.isPrivateBrowsing))
             },
             closed: { [weak self] in self?.quickWindowClosed($0) })
         entry.controller = controller(.quickWindow, id: shellWindowID)
@@ -349,6 +358,43 @@ final class BrowserMacWindows {
 
     func closeQuickWindows(ownedBy pool: BrowserPagePool) {
         for entry in Array(quickWindows.values) where entry.sourcePool === pool { closeQuickWindow(entry) }
+    }
+
+    private func makeKeepAsTabAccessory(
+        entry: QuickWindowEntry, keep: @escaping () -> Void
+    ) -> NSTitlebarAccessoryViewController {
+        let accessory = NSTitlebarAccessoryViewController()
+        let hosting = NSHostingView(rootView: QuickWindowKeepAccessory(entry: entry, keep: keep))
+        hosting.sizingOptions = [.intrinsicContentSize]
+        hosting.frame = NSRect(origin: .zero, size: hosting.fittingSize)
+        accessory.view = hosting
+        accessory.layoutAttribute = .trailing
+        return accessory
+    }
+
+    private func promoteQuickWindow(
+        _ entry: QuickWindowEntry, page: BrowserPage, request: BrowserQuickWindowRequest,
+        sourcePages: BrowserPagePool
+    ) {
+        guard !entry.isClosing, !entry.isPromoting,
+            let destination = sourcePages.browser.spaceModel(matching: request.assignment),
+            !application.spaceAccess.isLocked(destination)
+        else { return }
+        entry.isPromoting = true
+        guard
+            BrowserTransientPagePromotion(
+                page: page.corePage, url: page.live.documentURL ?? request.url,
+                destinationAssignment: request.assignment
+            ).perform(
+                in: sourcePages.browser, isLocked: application.spaceAccess.isLocked,
+                adoptPage: { sourcePages.adoptTransientPage(entry.lease, as: $0, in: $1) }) != nil
+        else {
+            entry.isPromoting = false
+            return
+        }
+        sourcePages.select()
+        closeQuickWindow(entry)
+        sourcePages.presentationWindow?.makeKeyAndOrderFront(nil)
     }
 
     private func closeQuickWindow(_ entry: QuickWindowEntry) {

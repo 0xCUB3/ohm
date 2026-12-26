@@ -17,37 +17,32 @@ struct BrowserPopupWindowPresentation: ViewModifier {
 }
 
 /// Content view for a compact popup Quick Window hosting one `BrowserPage`.
+/// The native title bar shows the page title, origin/private badge, and Keep as
+/// Tab accessory; the web view fills the entire content area.
 struct BrowserQuickWindowView: View {
     let page: BrowserPage
     let fallbackURL: URL
     weak var window: NSWindow?
     let notices: BrowserNotices
-    let keep: () -> Void
 
     var body: some View {
         let title = BrowserMacWindows.quickWindowTitle(for: page, fallbackURL: fallbackURL)
         let subtitle = BrowserMacWindows.quickWindowSubtitle(for: page, fallbackURL: fallbackURL)
-        VStack(spacing: 0) {
-            Button("Keep as Tab", systemImage: "rectangle.stack.badge.plus", action: keep)
-                .controlSize(.small)
-                .frame(maxWidth: .infinity, alignment: .trailing)
-                .padding(6)
-            OrbitLiveWebPane(
-                page: page,
-                isPageActive: true,
-                focusRestorationGate: BrowserWebFocusRestorationGate(
-                    browserChromeOwnsFocus: false,
-                    pageChromeOwnsFocus: page.isFindPresented || page.showsFailure
-                ), report: notices.show
-            )
-        }
+        OrbitLiveWebPane(
+            page: page,
+            isPageActive: true,
+            focusRestorationGate: BrowserWebFocusRestorationGate(
+                browserChromeOwnsFocus: false,
+                pageChromeOwnsFocus: page.isFindPresented || page.showsFailure
+            ), report: notices.show
+        )
         .frame(maxWidth: .infinity, maxHeight: .infinity)
         .overlay(alignment: .top) {
             BrowserLoadingBar(page: page).frame(height: 2)
             if let notice = notices.shown {
                 OrbitNoticeToastView(notice: notice) { notices.dismiss(notice) }
                     .allowsHitTesting(notice.action != nil)
-                    .padding(.top, page.isFindPresented ? 84 : 38)
+                    .padding(.top, page.isFindPresented ? 56 : 10)
             }
         }
         .preferredColorScheme(

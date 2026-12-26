@@ -32,6 +32,12 @@ struct BrowserPrivacyReportView: View {
         }
     }
 
+    private enum LoadState {
+        case loading
+        case loaded(PrivacyReport)
+        case failed
+    }
+
     private enum Shown: Hashable {
         case websites
         case trackers
@@ -43,8 +49,7 @@ struct BrowserPrivacyReportView: View {
     let space: SpaceModel
     let access: BrowserSpaceAccessController
     @Environment(\.scenePhase) private var scenePhase
-    @State private var report: PrivacyReport?
-    @State private var hasAttemptedLoad = false
+    @State private var loadState = LoadState.loading
     @State private var list = Shown.websites
     @State private var order = [KeyPathComparator(\Row.related, order: .reverse)]
 
@@ -67,18 +72,33 @@ struct BrowserPrivacyReportView: View {
 
             Text("Last 30 days").foregroundStyle(.secondary).padding(.leading, 20).padding(.bottom, 8)
             if isLocked {
-                ContentUnavailableView("This Space is locked", systemImage: "lock")
-            } else if let report {
-                summary(report)
-                table(report).padding(.top, 20)
-            } else if hasAttemptedLoad {
-                ContentUnavailableView("No trackers blocked yet", systemImage: "shield")
-                    .frame(maxWidth: .infinity, maxHeight: .infinity)
+                ContentUnavailableView {
+                    Label("Space Locked", systemImage: "lock.fill")
+                } actions: {
+                    SpaceUnlockButton(space: space, access: access)
+                }
+                .frame(maxWidth: .infinity, maxHeight: .infinity)
             } else {
-                ProgressView()
-                    .controlSize(.regular)
+                switch loadState {
+                case .loading:
+                    ProgressView()
+                        .controlSize(.regular)
+                        .frame(maxWidth: .infinity, maxHeight: .infinity)
+                        .accessibilityLabel("Loading")
+                case .failed:
+                    ContentUnavailableView {
+                        Label("Couldn’t Load Report", systemImage: "exclamationmark.triangle")
+                    } actions: {
+                        Button("Try Again", action: refresh)
+                    }
                     .frame(maxWidth: .infinity, maxHeight: .infinity)
-                    .accessibilityLabel("Loading")
+                case .loaded(let report) where report.trackers.isEmpty && report.websites.isEmpty:
+                    ContentUnavailableView("No trackers blocked yet", systemImage: "shield")
+                        .frame(maxWidth: .infinity, maxHeight: .infinity)
+                case .loaded(let report):
+                    summary(report)
+                    table(report).padding(.top, 20)
+                }
             }
         }
         .font(.system(size: 13))
@@ -102,7 +122,7 @@ struct BrowserPrivacyReportView: View {
             }
             card("Most contacted tracker") {
                 if let most = report.trackers.first {
-                    Text("\(most.domain) was blocked on \(most.related.count) websites")
+                    Text("\(most.domain) was blocked on ^[\(most.related.count) website](inflect: true)")
                 } else {
                     Text("No trackers blocked yet")
                 }
@@ -155,14 +175,16 @@ struct BrowserPrivacyReportView: View {
     // MARK: - Actions - Report
 
     private func refresh() {
-        if isLocked {
-            report = nil
-            hasAttemptedLoad = false
-        } else {
-            report =
-                try? browser.core.query(
-                    GetPrivacyReport(workspaceID: browser.family.workspaceID, spaceID: space.id))
-            hasAttemptedLoad = true
+        guard !isLocked else {
+            loadState = .loading
+            return
+        }
+        do {
+            loadState = .loaded(
+                try browser.core.query(
+                    GetPrivacyReport(workspaceID: browser.family.workspaceID, spaceID: space.id)))
+        } catch {
+            loadState = .failed
         }
     }
 }
