@@ -146,11 +146,14 @@ public final class OhmProcessWatcher: Sendable {
             let needsRegistration = ids.isEmpty
             ids.insert(job.id)
             current.jobIDsByPID[validPID] = ids
-            if needsRegistration, let error = registerPIDLocked(validPID, kqueueFD: current.kqueueFD) {
-                current.entries.removeValue(forKey: job.id)
-                current.jobIDsByPID.removeValue(forKey: validPID)
-                reconcileTimerLocked(&current)
-                return error == ESRCH ? Self.alreadyExitedNote : "kevent failed (errno \(error))"
+            if needsRegistration {
+                if let error = registerPIDLocked(validPID, kqueueFD: current.kqueueFD) {
+                    current.entries.removeValue(forKey: job.id)
+                    current.jobIDsByPID.removeValue(forKey: validPID)
+                    reconcileTimerLocked(&current)
+                    return error == ESRCH ? Self.alreadyExitedNote : "kevent failed (errno \(error))"
+                }
+                SubprocessLifecycle.retainProtectedWatchedPID(validPID)
             }
             reconcileTimerLocked(&current)
             return nil
@@ -196,9 +199,12 @@ public final class OhmProcessWatcher: Sendable {
     }
 
     public func stop() {
-        let (timer, readSource, fallbackFD) = state.withLock {
-            current -> (DispatchSourceTimer?, DispatchSourceRead?, Int32) in
-            let result = (current.timeoutTimer, current.readSource, current.readSource == nil ? current.kqueueFD : -1)
+        let (timer, readSource, fallbackFD, releasedPIDs) = state.withLock {
+            current -> (DispatchSourceTimer?, DispatchSourceRead?, Int32, [pid_t]) in
+            let pids = Array(current.jobIDsByPID.keys)
+            let result = (
+                current.timeoutTimer, current.readSource, current.readSource == nil ? current.kqueueFD : -1, pids
+            )
             current.timeoutTimer = nil
             current.armedDeadline = nil
             current.readSource = nil
@@ -207,6 +213,7 @@ public final class OhmProcessWatcher: Sendable {
             current.jobIDsByPID.removeAll()
             return result
         }
+        for pid in releasedPIDs { SubprocessLifecycle.releaseProtectedWatchedPID(pid) }
         timer?.cancel()
         readSource?.cancel()
         if fallbackFD >= 0 { _ = Darwin.close(fallbackFD) }
@@ -258,6 +265,7 @@ public final class OhmProcessWatcher: Sendable {
             if ids.isEmpty {
                 current.jobIDsByPID.removeValue(forKey: entry.job.pid)
                 unregisterPIDLocked(entry.job.pid, kqueueFD: current.kqueueFD)
+                SubprocessLifecycle.releaseProtectedWatchedPID(entry.job.pid)
             } else {
                 current.jobIDsByPID[entry.job.pid] = ids
             }
@@ -284,7 +292,9 @@ public final class OhmProcessWatcher: Sendable {
             state.withLock { current in
                 for index in 0..<Int(count) {
                     let event = events[index]
-                    guard let ids = current.jobIDsByPID.removeValue(forKey: pid_t(event.ident)) else { continue }
+                    let exitedPID = pid_t(event.ident)
+                    guard let ids = current.jobIDsByPID.removeValue(forKey: exitedPID) else { continue }
+                    SubprocessLifecycle.releaseProtectedWatchedPID(exitedPID)
                     let (exitCode, note) = Self.decodeExit(event)
                     for id in ids {
                         if let entry = current.entries.removeValue(forKey: id) {

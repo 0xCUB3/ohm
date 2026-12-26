@@ -736,6 +736,45 @@ struct OhmReactiveWatchersTests {
             #expect(callReply["error"] == nil && (callReply["result"] as? [String: Any])?["isError"] as? Bool == false)
         }
     }
+
+    @Test("Terminating an agent process group preserves watched background child jobs")
+    func terminateProcessGroupPreservesWatchedBackgroundChild() async throws {
+        try await withTempDir { dir in
+            let pidFile = dir.appendingPathComponent("grandchild.pid")
+            let script = "sleep 30 & echo $! > \"\(pidFile.path)\"; exec sleep 30"
+            let parent = try SubprocessLifecycle.spawnPersistentChild(
+                arguments: ["/bin/sh", "-c", script], environment: [:], workingDirectory: dir
+            ).get()
+            var grandchildPID: pid_t = 0
+            defer {
+                if grandchildPID > 0 { _ = kill(grandchildPID, SIGKILL) }
+                SubprocessLifecycle.terminateProcessGroups(pids: [parent.pid], preserveWatchedJobs: false)
+                SubprocessLifecycle.closeAndReap(parent)
+            }
+            for _ in 0..<40 {
+                if let text = try? String(contentsOf: pidFile, encoding: .utf8)
+                    .trimmingCharacters(in: .whitespacesAndNewlines),
+                    let parsed = pid_t(text), parsed > 0
+                {
+                    grandchildPID = parsed
+                    break
+                }
+                try await Task.sleep(for: .milliseconds(25))
+            }
+            try #require(grandchildPID > 0)
+            #expect(getpgid(grandchildPID) == parent.pid)
+
+            let watcher = OhmProcessWatcher { _ in }
+            defer { watcher.stop() }
+            watcher.watch(OhmWatchedJob(threadID: UUID(), pid: grandchildPID, label: "Background build"))
+            #expect(SubprocessLifecycle.hasProtectedProcess(inProcessGroup: parent.pid))
+
+            // Tearing down the warm session leader must terminate only the leader and keep the watched child alive.
+            SubprocessLifecycle.closeAndReap(parent)
+            #expect(kill(parent.pid, 0) != 0)
+            #expect(kill(grandchildPID, 0) == 0)
+        }
+    }
 }
 
 private final class EventLog<T: Sendable>: Sendable {

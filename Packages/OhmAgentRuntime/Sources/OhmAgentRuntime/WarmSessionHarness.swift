@@ -430,6 +430,10 @@ extension WarmSessionHarness {
     }
     private func reapIfIdle() async {
         guard !Task.isCancelled, warm.streamTask == nil, warm.turn == nil, warm.prewarm == nil else { return }
+        if let pid = warm.session?.child.pid, SubprocessLifecycle.hasProtectedProcess(inProcessGroup: pid) {
+            scheduleIdleReap(after: warm.idleTimeout)
+            return
+        }
         await stop()
     }
 }

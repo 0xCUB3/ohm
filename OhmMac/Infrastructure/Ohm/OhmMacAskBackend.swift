@@ -1068,7 +1068,10 @@ final class OhmMacAskBackend: BrowserAskBackend {
     private func hibernateIdleTransports(
         excluding protectedIDs: Set<UUID>, maxIdle: Int? = nil, releaseIdleREPLs: Bool = false
     ) {
-        let activeIDs = Set(transports.keys.filter { hasActiveTurn(for: $0) })
+        let activeIDs = Set(
+            transports.keys.filter {
+                hasActiveTurn(for: $0) || !(processWatcherStorage?.pendingJobs(forThread: $0).isEmpty ?? true)
+            })
         let toHibernate = SubprocessLifecycle.idleIDsToHibernate(
             lastUsed: transportLastUsed.filter { transports[$0.key] != nil },
             activeIDs: activeIDs, protectedIDs: protectedIDs, maxIdle: maxIdle ?? maxWarmIdleTransports)

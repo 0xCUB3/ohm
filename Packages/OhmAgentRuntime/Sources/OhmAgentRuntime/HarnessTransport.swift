@@ -151,6 +151,7 @@ public enum SubprocessLifecycle {
 
     private static let trackedPIDs = Mutex<Set<pid_t>>([])
     private static let reapedPIDs = Mutex<Set<pid_t>>([])
+    private static let protectedWatchedPIDs = Mutex<[pid_t: Int]>([:])
     private static let trackedSocketDirs = Mutex<Set<URL>>([])
     private static let responsiblePIDLookup: (@convention(c) (pid_t) -> pid_t)? = dlsym(
         UnsafeMutableRawPointer(bitPattern: -2), "responsibility_get_pid_responsible_for_pid"
@@ -167,6 +168,30 @@ public enum SubprocessLifecycle {
     static func unregisterTrackedPID(_ pid: pid_t) {
         guard pid > 0 else { return }
         trackedPIDs.withLock { _ = $0.remove(pid) }
+    }
+
+    /// Marks `pid` as an active watched background job whose process group must not be group-killed during session teardown.
+    static func retainProtectedWatchedPID(_ pid: pid_t) {
+        guard pid > 0 else { return }
+        protectedWatchedPIDs.withLock { $0[pid, default: 0] += 1 }
+    }
+
+    static func releaseProtectedWatchedPID(_ pid: pid_t) {
+        guard pid > 0 else { return }
+        protectedWatchedPIDs.withLock { counts in
+            guard let count = counts[pid] else { return }
+            if count <= 1 { counts.removeValue(forKey: pid) } else { counts[pid] = count - 1 }
+        }
+    }
+
+    static func hasProtectedProcess(inProcessGroup pgid: pid_t) -> Bool {
+        guard pgid > 0 else { return false }
+        let watched = protectedWatchedPIDs.withLock { Array($0.keys) }
+        for pid in watched where pid > 0 && pid != pgid {
+            guard kill(pid, 0) == 0 else { continue }
+            if getpgid(pid) == pgid { return true }
+        }
+        return false
     }
 
     /// Whether process `pid` came from an agent this app started, however many shells down.
@@ -217,7 +242,7 @@ public enum SubprocessLifecycle {
             defer { set.removeAll() }
             return Array(set)
         }
-        terminateProcessGroups(pids: pids)
+        terminateProcessGroups(pids: pids, preserveWatchedJobs: false)
         let dirs = trackedSocketDirs.withLock { set -> [URL] in
             defer { set.removeAll() }
             return Array(set)
@@ -232,41 +257,45 @@ public enum SubprocessLifecycle {
         return res
     }
 
-    /// SIGTERMs `pid`'s whole process group, then SIGKILLs whatever is left after ~100 ms.
+    /// SIGTERMs `pid`'s whole process group (or only `pid` itself when a watched background job shares its group),
+    /// then SIGKILLs whatever is left after ~100 ms.
     static func terminateProcessGroup(pid: pid_t) { terminateProcessGroups(pids: [pid]) }
 
     /// SIGTERMs all `pids`' process groups together, waits up to ~100 ms total, then SIGKILLs survivors.
-    static func terminateProcessGroups(pids: [pid_t]) {
+    /// When `preserveWatchedJobs` is true, any group containing a live watched background job only signals its leader `pid`.
+    static func terminateProcessGroups(pids: [pid_t], preserveWatchedJobs: Bool = true) {
         guard !pids.isEmpty else { return }
         let reaped = reapedPIDs.withLock { $0 }
-        var remaining: [pid_t] = []
+        var remaining: [(pid: pid_t, signalTarget: pid_t)] = []
         remaining.reserveCapacity(pids.count)
-        func groupGone(_ pid: pid_t) -> Bool {
+        func isGone(pid: pid_t, target: pid_t) -> Bool {
             _ = waitPID(pid, blocking: false)
-            return kill(-pid, 0) != 0 && errno == ESRCH
+            return kill(target, 0) != 0 && errno == ESRCH
         }
         for pid in pids where pid > 0 && !reaped.contains(pid) {
-            if groupGone(pid) {
+            let signalTarget: pid_t =
+                preserveWatchedJobs && hasProtectedProcess(inProcessGroup: pid) ? pid : -pid
+            if isGone(pid: pid, target: signalTarget) {
                 markExited(pid)
             } else {
-                _ = kill(-pid, SIGTERM)
-                remaining.append(pid)
+                _ = kill(signalTarget, SIGTERM)
+                remaining.append((pid, signalTarget))
             }
         }
         guard !remaining.isEmpty else { return }
         for _ in 0..<10 {
             usleep(10_000)
-            remaining.removeAll { pid in
-                guard groupGone(pid) else { return false }
-                markExited(pid)
+            remaining.removeAll { item in
+                guard isGone(pid: item.pid, target: item.signalTarget) else { return false }
+                markExited(item.pid)
                 return true
             }
             if remaining.isEmpty { return }
         }
-        for pid in remaining { _ = kill(-pid, SIGKILL) }
-        for pid in remaining {
-            _ = waitPID(pid, blocking: true)
-            markExited(pid)
+        for item in remaining { _ = kill(item.signalTarget, SIGKILL) }
+        for item in remaining {
+            _ = waitPID(item.pid, blocking: true)
+            markExited(item.pid)
         }
     }
 
