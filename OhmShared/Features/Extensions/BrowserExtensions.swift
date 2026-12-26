@@ -1,5 +1,88 @@
 import Foundation
 import Observation
+import SwiftUI
+
+/// Engines supply localized descriptions without permission identifiers.
+struct ExtensionPermissionRows: View {
+    // MARK: - Static Variables
+
+    /// Match complete localized labels for decoration only. Unknown descriptions keep their original text.
+    private static let symbols = Dictionary(
+        [
+            (String(localized: "Read your browsing history"), "clock.arrow.circlepath"),
+            (String(localized: "Read and change your data on all websites"), "globe"),
+            (String(localized: "Read and change cookies on the sites it can use"), "externaldrive"),
+            (String(localized: "See the requests those sites make"), "network"),
+            (String(localized: "Block content on any page"), "shield"),
+            (String(localized: "Change what you copy and paste"), "clipboard"),
+            (String(localized: "Communicate with other apps on this Mac"), "square.stack"),
+            (String(localized: "Communicate with other apps on this device"), "square.stack"),
+        ], uniquingKeysWith: { first, _ in first })
+
+    // MARK: - Variables
+
+    let permissions: [String]
+
+    var body: some View {
+        ForEach(permissions, id: \.self) { permission in
+            Label {
+                Text(verbatim: permission)
+            } icon: {
+                Image(systemName: Self.symbols[permission] ?? "hand.raised").foregroundStyle(.secondary)
+            }
+        }
+    }
+}
+
+/// Collects a website host. The core owns the list of sites and canonicalizes each change.
+struct ExtensionSiteEntry: View {
+    // MARK: - Variables
+
+    let access: ExtensionSiteAccess
+    let choose: (ExtensionSiteAccess) -> Void
+    @State private var website = ""
+
+    private var host: String? {
+        let input = website.trimmingCharacters(in: .whitespacesAndNewlines)
+        let address = input.contains("://") ? input : "https://" + input
+        guard let url = URL(string: address), url.webScheme != nil, url.user == nil, url.password == nil,
+            var host = URLComponents(url: url, resolvingAgainstBaseURL: false)?.encodedHost?.lowercased()
+        else { return nil }
+        if host.hasSuffix(".") { host.removeLast() }
+        guard !host.isEmpty, !host.contains("%"), !host.contains("*"), !host.contains(".."),
+            !host.hasPrefix("."), !host.hasSuffix("."), !access.sites.contains(host)
+        else { return nil }
+        return host
+    }
+
+    var body: some View {
+        if access.sites.isEmpty {
+            Text("No websites allowed yet.").font(.callout).foregroundStyle(.secondary)
+        }
+        HStack {
+            TextField("Website", text: $website, prompt: Text("example.com"))
+                .autocorrectionDisabled()
+                #if os(iOS)
+                    .keyboardType(.URL)
+                    .textInputAutocapitalization(.never)
+                #endif
+                .onSubmit(add)
+            Button("Add", action: add)
+                .disabled(host == nil)
+                #if os(iOS)
+                    .buttonStyle(.borderless)
+                #endif
+        }
+    }
+
+    // MARK: - Actions - Websites
+
+    private func add() {
+        guard let host else { return }
+        choose(ExtensionSiteAccess(onlyOnSites: true, sites: access.sites + [host]))
+        website = ""
+    }
+}
 
 /// The person's extensions on this Mac, whichever engine shows the page. The
 /// core keeps the one list each Space has; this shows it, asks the person what

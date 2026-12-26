@@ -206,6 +206,10 @@ final class BrowserWindowToolbar: NSObject {
             return
         }
         guard let kind = BrowserToolbarItem.named(item.itemIdentifier.rawValue, in: state) else { return }
+        // Observe action artwork here. The deferred overflow callback runs outside observation tracking.
+        if kind.icon != nil, let row = item.menuFormRepresentation {
+            row.image = kind.overflowImage(in: state)
+        }
         let isHidden = !kind.isShown(state)
         if item.isHidden != isHidden { withoutAnimation { item.isHidden = isHidden } }
         (item.view as? BrowserToolbarLocationHost)?.fit(locationWidths)

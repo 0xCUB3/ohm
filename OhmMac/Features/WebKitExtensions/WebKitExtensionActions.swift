@@ -37,7 +37,7 @@ struct WebKitExtensionActions: View {
         model.browser.isPrivateBrowsing || model.selectedSpaceIsLocked ? nil : model.browser.shownSpace
     }
 
-    private var enabled: [InstalledExtension] {
+    fileprivate var enabled: [InstalledExtension] {
         guard let space, let extensions = model.browser.core.engines.macExtensions else { return [] }
         return extensions.installed(in: space).filter(\.enabled)
     }
@@ -59,6 +59,16 @@ struct WebKitExtensionActions: View {
 
     func title(of item: Item) -> String { enabled.first { $0.id == item.extensionID }?.name ?? "" }
 
+    func icon(for item: Item) -> NSImage? {
+        guard let space, let extensions = model.browser.core.engines.macExtensions,
+            let installed = enabled.first(where: { $0.id == item.extensionID }),
+            let image = extensions.action(of: installed, in: model.pages, space: space).icon?.copy() as? NSImage
+        else { return nil }
+        // Keep the original representations at their native resolution for Retina menus.
+        image.size = NSSize(width: 16, height: 16)
+        return image
+    }
+
     func perform(_ item: Item) {
         guard let space, let installed = enabled.first(where: { $0.id == item.extensionID }) else { return }
         model.browser.core.engines.macExtensions?.perform(installed, in: model.pages, space: space)
@@ -76,6 +86,25 @@ struct WebKitExtensionActions: View {
     private func button(_ item: InstalledExtension) -> some View {
         if let space, let extensions = model.browser.core.engines.macExtensions {
             WebKitExtensionActionButton(item: item, extensions: extensions, space: space, model: model)
+        }
+    }
+}
+
+/// Resolve the current Space when the menu opens, even when the toolbar reused the item.
+struct WebKitExtensionOverflowMenu: View {
+    let actions: WebKitExtensionActions
+    let item: WebKitExtensionActions.Item
+
+    var body: some View {
+        if let space = actions.space, let extensions = actions.model.browser.core.engines.macExtensions,
+            let installed = actions.enabled.first(where: { $0.id == item.extensionID })
+        {
+            let action = extensions.action(of: installed, in: actions.model.pages, space: space)
+            Button(action.label, systemImage: "play") { actions.perform(item) }
+                .labelStyle(.titleAndIcon)
+                .disabled(!action.isEnabled)
+            Divider()
+            BrowserExtensionMenu(item: installed, extensions: extensions, space: space, model: actions.model)
         }
     }
 }
@@ -103,12 +132,14 @@ private struct WebKitExtensionActionButton: View {
             .labelStyle(.iconOnly)
             .overlay(alignment: .bottomTrailing) {
                 if !action.badge.isEmpty {
-                    Text(verbatim: action.badge)
+                    Text(verbatim: String(action.badge.prefix(4)))
+                        .lineLimit(1)
+                        .minimumScaleFactor(0.75)
                         .font(.system(size: 8, weight: .bold))
                         .foregroundStyle(.white)
                         .padding(.horizontal, 3)
-                        .frame(minWidth: 12, minHeight: 11)
-                        .background(.red, in: Capsule())
+                        .frame(minWidth: 12, maxWidth: 26, minHeight: 11)
+                        .background(OhmStatusTone.danger.color, in: Capsule())
                 }
             }
             .contentShape(Rectangle())
@@ -118,6 +149,9 @@ private struct WebKitExtensionActionButton: View {
         .help(action.label)
         .accessibilityLabel(item.name)
         .task(id: item.version) { await extensions.loadIcon(of: item, in: space) }
-        .contextMenu { BrowserExtensionMenu(item: item, extensions: extensions, space: space, model: model) }
+        .contextMenu {
+            BrowserExtensionMenu(item: item, extensions: extensions, space: space, model: model)
+                .labelStyle(.titleAndIcon)
+        }
     }
 }

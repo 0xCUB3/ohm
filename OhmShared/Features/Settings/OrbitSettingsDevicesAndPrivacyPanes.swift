@@ -227,7 +227,9 @@ struct OrbitDevicesSettingsPane: View {
                             .swipeActions(edge: .trailing, allowsFullSwipe: false) {
                                 removeDeviceButton(device).tint(.red)
                             }
-                            .contextMenu { removeDeviceButton(device, role: .destructive) }
+                            .contextMenu {
+                                removeDeviceButton(device, role: .destructive).labelStyle(.titleAndIcon)
+                            }
                         }
                         Button("Connect to a Mac", systemImage: "plus", action: deviceLink.startLinking)
                     } header: {

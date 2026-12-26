@@ -108,6 +108,7 @@ struct BrowserToolbarItem {
     let name: String
     let title: String
     let symbol: String
+    var icon: (@MainActor (BrowserToolbarState) -> NSImage?)?
     var help: String?
     /// Whether the customization palette draws the item as the toolbar does, rather than its symbol.
     var showsViewInPalette = false
@@ -126,8 +127,11 @@ struct BrowserToolbarItem {
         let extensions = state.extensions
         guard let item = extensions.items.first(where: { $0.id == name }) else { return nil }
         return BrowserToolbarItem(
-            name: name, title: extensions.title(of: item), symbol: "puzzlepiece.extension", showsViewInPalette: true,
-            view: { $0.host($0.extensions.button(for: item)) }, perform: { $0.extensions.perform(item) })
+            name: name, title: extensions.title(of: item), symbol: "puzzlepiece.extension",
+            icon: { $0.extensions.icon(for: item) }, showsViewInPalette: true,
+            view: { $0.host($0.extensions.button(for: item)) },
+            menu: { $0.menu(WebKitExtensionOverflowMenu(actions: $0.extensions, item: item)) },
+            perform: { $0.extensions.perform(item) })
     }
 
     // MARK: - Actions - Toolbar
@@ -175,13 +179,17 @@ struct BrowserToolbarItem {
         let item = NSMenuItem(title: title, action: #selector(BrowserWindowToolbar.press), keyEquivalent: "")
         item.target = toolbar
         item.representedObject = name
+        item.image = overflowImage(in: toolbar.state)
         return item
     }
 
-    /// Gives `item` its image and its own menu, which it needs only once it is in the overflow menu.
+    func overflowImage(in state: BrowserToolbarState) -> NSImage? {
+        icon?(state) ?? NSImage(systemSymbolName: symbol, accessibilityDescription: title)
+    }
+
+    /// The toolbar can overflow before the extension finishes loading its artwork.
     func fill(_ item: NSMenuItem, in state: BrowserToolbarState) {
-        guard item.image == nil else { return }
-        item.image = NSImage(systemSymbolName: symbol, accessibilityDescription: nil)
-        item.submenu = menu?(state)
+        if icon != nil || item.image == nil { item.image = overflowImage(in: state) }
+        if item.submenu == nil { item.submenu = menu?(state) }
     }
 }

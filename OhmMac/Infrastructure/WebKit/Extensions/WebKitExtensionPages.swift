@@ -11,6 +11,7 @@ final class WebKitExtensionPages: NSObject, NSWindowDelegate, WKUIDelegate, WKNa
 
     /// How soon after a person used an extension it may open a page of its own.
     private static let actionLifetime: TimeInterval = 5
+    private static var nextTopLeft = NSPoint.zero
 
     // MARK: - Variables
 
@@ -45,6 +46,7 @@ final class WebKitExtensionPages: NSObject, NSWindowDelegate, WKUIDelegate, WKNa
         }
         guard let configuration = context.webViewConfiguration else { return }
         let webView = WKWebView(frame: NSRect(x: 0, y: 0, width: 860, height: 640), configuration: configuration)
+        webView.underPageBackgroundColor = .windowBackgroundColor
         webView.uiDelegate = self
         webView.navigationDelegate = self
         let window = NSWindow(
@@ -54,7 +56,7 @@ final class WebKitExtensionPages: NSObject, NSWindowDelegate, WKUIDelegate, WKNa
         window.isReleasedWhenClosed = false
         window.contentView = webView
         window.delegate = self
-        window.center()
+        Self.nextTopLeft = window.cascadeTopLeft(from: Self.nextTopLeft)
         windows[key] = window
         webView.load(URLRequest(url: url))
         window.makeKeyAndOrderFront(nil)

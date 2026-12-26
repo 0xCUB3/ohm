@@ -1,5 +1,6 @@
 import AppKit
 
+/// WebKit supplies the NSPopover and its content, so Ohm cannot present it with ohmPopover.
 /// The one popup of an extension WebKit shows. A click on the icon it came
 /// from closes it, as a second click on any toolbar button's popover does.
 @MainActor

@@ -1,6 +1,7 @@
 import AppKit
 import SwiftUI
 
+/// This view only anchors the WebKit-owned popover. Ohm presents its own content with ohmPopover.
 /// Marks where an extension's icon is, for its popup to point at, whether the
 /// person clicked it, pressed its shortcut or the extension opened it itself.
 struct BrowserExtensionAnchor: NSViewRepresentable {

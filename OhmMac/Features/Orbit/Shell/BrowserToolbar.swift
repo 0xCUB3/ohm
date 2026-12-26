@@ -213,8 +213,9 @@ struct BrowserToolbarSidebarButton: View {
         .labelStyle(.iconOnly)
         .contextMenu {
             BrowserLayoutPicker(layout: Binding(get: { state.layout }, set: { state.actions?.setLayout($0) }))
+                .labelStyle(.titleAndIcon)
             Divider()
-            BrowserCustomizeToolbarButton()
+            BrowserCustomizeToolbarButton().labelStyle(.titleAndIcon)
         }
     }
 }
@@ -224,7 +225,7 @@ struct BrowserToolbarAskButton: View {
     let state: BrowserToolbarState
     var body: some View {
         Menu {
-            menuItems
+            menuItems.labelStyle(.titleAndIcon)
         } label: {
             Label("Ask", systemImage: "sparkles")
         } primaryAction: {
@@ -234,16 +235,16 @@ struct BrowserToolbarAskButton: View {
         .accessibilityElement(children: .ignore).accessibilityLabel("Ask").accessibilityAddTraits(.isButton)
         .accessibilityAction { state.actions?.ask() }
         .contextMenu {
-            menuItems
+            menuItems.labelStyle(.titleAndIcon)
             Divider()
-            BrowserCustomizeToolbarButton()
+            BrowserCustomizeToolbarButton().labelStyle(.titleAndIcon)
         }
         .disabled(!state.canToggleAsk).help("Toggle Ask Sidebar (⌥⌘A)")
     }
 
     private var menuItems: some View {
         Button("Open in Tab", systemImage: "plus.square.on.square") { state.actions?.askTab() }
-            .labelStyle(.titleAndIcon).disabled(!state.canShowAsk)
+            .disabled(!state.canShowAsk)
     }
 }
 
@@ -252,7 +253,7 @@ struct BrowserToolbarNewTabButton: View {
     let state: BrowserToolbarState
     var body: some View {
         Menu {
-            BrowserClosedTabsMenuItems(model: state.model)
+            BrowserClosedTabsMenuItems(model: state.model).labelStyle(.titleAndIcon)
         } label: {
             Label("New Tab", systemImage: "plus")
         } primaryAction: {
@@ -262,9 +263,9 @@ struct BrowserToolbarNewTabButton: View {
         .accessibilityElement(children: .ignore).accessibilityLabel("New Tab").accessibilityAddTraits(.isButton)
         .accessibilityAction { state.model.openNewTab() }
         .contextMenu {
-            BrowserClosedTabsMenuItems(model: state.model)
+            BrowserClosedTabsMenuItems(model: state.model).labelStyle(.titleAndIcon)
             Divider()
-            BrowserCustomizeToolbarButton()
+            BrowserCustomizeToolbarButton().labelStyle(.titleAndIcon)
         }
         .disabled(state.isLocked).help("New Tab")
     }
@@ -505,7 +506,7 @@ struct BrowserLocationButton: View {
             }
             if inSidebar {
                 Menu {
-                    pageMenuItems(isLocked: isLocked, page: page)
+                    pageMenuItems(isLocked: isLocked, page: page).labelStyle(.titleAndIcon)
                 } label: {
                     Label("Page Menu", systemImage: "slider.horizontal.3").labelStyle(.iconOnly)
                 }
@@ -574,15 +575,15 @@ struct BrowserLocationButton: View {
                 if !isLocked {
                     Divider()
                     Menu("Page Menu", systemImage: "slider.horizontal.3") {
-                        pageMenuItems(isLocked: isLocked, page: page)
+                        pageMenuItems(isLocked: isLocked, page: page).labelStyle(.titleAndIcon)
                     }
                 }
                 Divider()
             } else if !isLocked {
-                pageMenuItems(isLocked: isLocked, page: page)
+                pageMenuItems(isLocked: isLocked, page: page).labelStyle(.titleAndIcon)
                 Divider()
             }
-            BrowserCustomizeToolbarButton()
+            BrowserCustomizeToolbarButton().labelStyle(.titleAndIcon)
         }
         .labelStyle(.titleAndIcon)
     }
