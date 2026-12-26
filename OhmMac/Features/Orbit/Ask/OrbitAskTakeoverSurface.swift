@@ -57,7 +57,7 @@ final class TakeoverNSView: NSView, @preconcurrency NSTextInputClient {
     /// Local routing only. The other Mac keeps its grant until the person chooses Only Watch or ends the session.
     private(set) var capturesInput = false
     private var escapeHold: Task<Void, Never>?
-    private var pendingEscape: NSEvent?
+    private var pendingEscape: (event: NSEvent, generation: UInt64)?
     private var cursorTimeout: Task<Void, Never>?
     private var isCursorHidden = false
     private var lastMove: ContinuousClock.Instant?
@@ -306,6 +306,7 @@ final class TakeoverNSView: NSView, @preconcurrency NSTextInputClient {
         guard sendsKeysToRemote, window?.firstResponder === self, event.type == .keyDown,
             !event.modifierFlags.isDisjoint(with: [.command, .control])
         else { return super.performKeyEquivalent(with: event) }
+        flushEscape()
         // AppKit never says when a key pressed with ⌘ comes up.
         press(event.keyCode, modifiers: Self.modifiers(event.modifierFlags), text: event.characters)
         return true
@@ -319,10 +320,11 @@ final class TakeoverNSView: NSView, @preconcurrency NSTextInputClient {
                 return
             }
             if !hasMarkedText() {
-                pendingEscape = event
+                let generation = controller.inputGeneration
+                pendingEscape = (event, generation)
                 escapeHold = Task { [weak self] in
                     guard (try? await Task.sleep(for: .milliseconds(600))) != nil,
-                        let self, sendsKeysToRemote
+                        let self, sendsKeysToRemote, controller.inputGeneration == generation
                     else { return }
                     escapeHold = nil
                     controller.releaseInputs(discardPending: true)
@@ -333,6 +335,7 @@ final class TakeoverNSView: NSView, @preconcurrency NSTextInputClient {
             }
         }
         guard sendsKeysToRemote else { return super.keyDown(with: event) }
+        flushEscape()
         let types =
             event.modifierFlags.isDisjoint(with: [.command, .control, .option])
             && !Self.specialKeyCodes.contains(event.keyCode)
@@ -344,18 +347,22 @@ final class TakeoverNSView: NSView, @preconcurrency NSTextInputClient {
                 text: event.characters))
     }
 
-    override func keyUp(with event: NSEvent) {
-        if event.keyCode == Self.escapeKeyCode, let down = pendingEscape {
-            pendingEscape = nil
-            guard let hold = escapeHold else { return }
-            hold.cancel()
-            escapeHold = nil
-            if sendsKeysToRemote {
-                press(down.keyCode, modifiers: Self.modifiers(down.modifierFlags), text: down.characters)
-            }
-            return
+    /// A second key makes the pending Escape a tap, even when the person has not lifted it yet.
+    private func flushEscape() {
+        guard let (down, generation) = pendingEscape else { return }
+        pendingEscape = nil
+        guard let hold = escapeHold else { return }
+        hold.cancel()
+        escapeHold = nil
+        if sendsKeysToRemote, controller.inputGeneration == generation {
+            press(down.keyCode, modifiers: Self.modifiers(down.modifierFlags), text: down.characters)
         }
+    }
+
+    override func keyUp(with event: NSEvent) {
+        if event.keyCode == Self.escapeKeyCode, pendingEscape != nil { return flushEscape() }
         guard sendsKeysToRemote else { return super.keyUp(with: event) }
+        flushEscape()
         controller.sendInput(
             AskTakeoverInput(
                 kind: .keyUp, keyCode: event.keyCode, modifiers: Self.modifiers(event.modifierFlags)))
@@ -378,6 +385,7 @@ final class TakeoverNSView: NSView, @preconcurrency NSTextInputClient {
         marked = NSAttributedString()
         guard sendsKeysToRemote, let text = string as? String ?? (string as? NSAttributedString)?.string, !text.isEmpty
         else { return }
+        flushEscape()
         controller.sendInput(AskTakeoverInput(kind: .text, text: text))
     }
 

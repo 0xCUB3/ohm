@@ -259,6 +259,16 @@ final class OhmDeviceLinkBridgeTests: XCTestCase {
         var dismissed = false
         view.onEscape = { dismissed = true }
         update(controlling: true)
+        // Pressing another key before Escape comes up commits a tap and cancels the local hold.
+        view.keyDown(with: try escape(.keyDown))
+        let tab = try XCTUnwrap(
+            NSEvent.keyEvent(
+                with: .keyDown, location: .zero, modifierFlags: [], timestamp: 0, windowNumber: 0, context: nil,
+                characters: "\t", charactersIgnoringModifiers: "\t", isARepeat: false, keyCode: 48))
+        view.keyDown(with: tab)
+        try await Task.sleep(for: .milliseconds(700))
+        XCTAssertTrue(view.sendsKeysToRemote)
+        view.keyUp(with: try escape(.keyUp))
         view.keyDown(with: try escape(.keyDown))
         view.keyUp(with: try escape(.keyUp))
         XCTAssertTrue(view.sendsKeysToRemote)
@@ -338,6 +348,25 @@ final class OhmDeviceLinkBridgeTests: XCTestCase {
         XCTAssertTrue(picture.accept(key(3)))
         XCTAssertTrue(picture.show(key(3)))
         XCTAssertFalse(picture.needsKeyFrame)
+    }
+
+    func testDelayedKeysExpireOnReleaseDowngradeAndStreamTeardown() async {
+        let controller = AskTakeoverController(bridge: OhmDeviceLinkBridge())
+        let session = AskLiveSession.handoff(
+            AskTakeoverRequest(
+                hostDeviceID: UUID(), hostName: "Mac", chatID: UUID(), remoteSessionID: UUID(), target: .chat,
+                title: "Test", siteHost: "example.com"))
+        controller.start(session)
+        let held = controller.inputGeneration
+        controller.releaseInputs()
+        let released = controller.inputGeneration
+        XCTAssertNotEqual(held, released)
+        controller.setControlling(false)
+        let relinquished = controller.inputGeneration
+        XCTAssertNotEqual(released, relinquished)
+        XCTAssertFalse(controller.sendInput(.init(kind: .keyDown, keyCode: 123)))
+        _ = await controller.stop(session.id)
+        XCTAssertNotEqual(relinquished, controller.inputGeneration)
     }
 
     func testOnlyWatchDropsPendingInputAndReleasesOnlySentPresses() {

@@ -400,6 +400,44 @@ final class BrowserAskArchiveTests: XCTestCase {
         XCTAssertNil(store.restoreForEditing(sent, in: blank.id))
     }
 
+    func testDevErrorOfferRedactsVaultSecretsInEncodedSourceNames() throws {
+        var errors = BrowserPage.DevErrors()
+        let message = PageConsoleMessage(
+            sequence: 1, level: .error, text: "Broken script",
+            source: "http://localhost:5173/src/%76ault%20sample.tsx", line: 42, at: .now)
+        errors.take(
+            PageConsoleLog(messages: [message], dropped: 0), PageNetworkLog(requests: [], dropped: 0),
+            origin: "http://localhost:5173", secrets: ["vault sample"])
+        let summary = try XCTUnwrap(errors.summary)
+        XCTAssertEqual(summary.sourceLine, "[REDACTED].tsx:42")
+        XCTAssertFalse(summary.details.joined().contains("sample"))
+    }
+
+    func testDevErrorsAndDismissalsKeepTheMostRecentHundred() {
+        func document(_ range: ClosedRange<Int>, after earlier: BrowserPage.DevErrors? = nil) -> BrowserPage.DevErrors {
+            var errors = BrowserPage.DevErrors(after: earlier)
+            let messages = range.enumerated().map { index, number in
+                PageConsoleMessage(
+                    sequence: Int64(index + 1), level: .error, text: "Issue \(number)", source: nil, line: 0, at: .now)
+            }
+            errors.take(
+                PageConsoleLog(messages: messages, dropped: 0), PageNetworkLog(requests: [], dropped: 0),
+                origin: "http://localhost", secrets: [])
+            return errors
+        }
+        var errors = document(1...102)
+        XCTAssertEqual(errors.summary?.consoleErrors, 100)
+        XCTAssertEqual(errors.summary?.headline, "Issue 3")
+        errors.dismiss()
+        XCTAssertNil(errors.summary)
+        var next = document(102...103, after: errors)
+        XCTAssertEqual(next.summary?.headline, "Issue 103")
+        next.dismiss()
+        let revisit = document(3...4, after: next)
+        XCTAssertEqual(revisit.summary?.consoleErrors, 1)
+        XCTAssertEqual(revisit.summary?.headline, "Issue 3")
+    }
+
     /// What leaves Ohm for another app's agent names none of Ohm's tabs and carries the address Super Copy hands out.
     /// A page's errors go to Ask with their tab on this Mac alone, and hold their Space to its lock.
     func testAPickedElementAndAPagesErrorsSayOnlyWhatTheirReaderMayKnow() throws {
@@ -409,11 +447,13 @@ final class BrowserAskArchiveTests: XCTestCase {
             tabID: tabID, spaceID: spaceID, address: "https://shop.example/cart?utm_source=mail&item=9",
             inspection: PageDevToolsInspection(
                 found: true, tag: "button", source: PageDevToolsSource(file: "/repo/src/Buy.tsx", line: 4),
-                selector: "#buy"))
+                selector: "#buy",
+                outerHTML: #"<a href="https://alice:sample123@shop.example/cart?utm_source=mail">Buy</a>"#))
         let copied = element.copied(through: core)
         XCTAssertTrue(copied.hasPrefix("[Picked Element]"))
         XCTAssertTrue(copied.contains("Page: https://shop.example/cart?item=9\n"))
         XCTAssertTrue(copied.contains("Source: Buy.tsx:4"))
+        XCTAssertFalse(copied.contains("alice") || copied.contains("sample123") || copied.contains("utm_source"))
         XCTAssertFalse(copied.contains(tabID.uuidString) || copied.contains("/repo"))
 
         let summary = PageDevToolsErrorSummary(

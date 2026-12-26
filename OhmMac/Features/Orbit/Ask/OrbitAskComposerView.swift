@@ -60,6 +60,26 @@ struct OrbitAskComposerView: View {
         var copy: (() -> Void)?
         var remove: (() -> Void)?
 
+        var maximumWidth: CGFloat { site.isEmpty ? 180 : 240 }
+
+        /// Keep whole words beside the host. A single long word still gets the native tail ellipsis.
+        @MainActor var displayTitle: String {
+            guard case .tab = icon else { return title }
+            let font = NSFont.preferredFont(forTextStyle: .subheadline)
+            let room =
+                maximumWidth - 18
+                - (site.isEmpty ? 0 : 4 + OrbitFadingTitle.measuredWidth(of: site, font: font))
+            guard OrbitFadingTitle.measuredWidth(of: title, font: font) > room else { return title }
+            var prefix = ""
+            for word in title.split(whereSeparator: \.isWhitespace) {
+                if ["|", "-", "–", "—"].contains(word), !prefix.isEmpty { return prefix }
+                let next = prefix.isEmpty ? String(word) : prefix + " " + word
+                guard OrbitFadingTitle.measuredWidth(of: next + "…", font: font) <= room else { break }
+                prefix = next
+            }
+            return prefix.isEmpty ? title : prefix + "…"
+        }
+
         /// All of what the chip has no room for.
         var fullTitle: String {
             guard case .tab = icon else { return help ?? quote?.text ?? title }
@@ -759,11 +779,13 @@ struct OrbitAskComposerView: View {
                     OrbitTabFaviconView(tab: tab, favicons: favicons, size: 14, cornerRadius: 3)
                 }
             }
-            Text(verbatim: chip.title).truncationMode(chip.truncation)
-                .foregroundStyle(chip.site.isEmpty && !isSelected ? .secondary : .primary)
+            Text(verbatim: chip.displayTitle).truncationMode(chip.truncation).accessibilityLabel(
+                Text(verbatim: chip.title)
+            )
+            .foregroundStyle(chip.site.isEmpty && !isSelected ? .secondary : .primary)
             if !chip.site.isEmpty { Text(verbatim: chip.site).layoutPriority(1) }
         }
-        .lineLimit(1).frame(maxWidth: chip.site.isEmpty ? 180 : 240).fixedSize(horizontal: false, vertical: true)
+        .lineLimit(1).frame(maxWidth: chip.maximumWidth).fixedSize(horizontal: false, vertical: true)
         .contentShape(.rect).accessibilityElement(children: .combine).accessibilityAddTraits(
             isSelected ? .isSelected : [])
         return HStack(spacing: 4) {

@@ -567,7 +567,7 @@ struct OrbitPinnedTab: View {
         } label: {
             OrbitTabFaviconView(
                 tab: tab, favicons: model.browser.core.state.favicons, size: 16, cornerRadius: 4,
-                isLoading: model.pages.residentPage(matching: assignment)?.showsLoading == true
+                isLoading: model.pages.residentPage(matching: assignment)?.showsLoading == true, isPinned: true
             )
             .frame(width: 34, height: 30)
             .background {

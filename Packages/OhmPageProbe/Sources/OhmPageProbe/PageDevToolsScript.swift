@@ -271,6 +271,15 @@ public struct PageDevToolsInspection: Codable, Sendable, Hashable {
         return joined
     }
 
+    /// Older inspections may still have address attributes, even cut off partway through a value.
+    public var exportableHTML: String? {
+        guard let outerHTML,
+            outerHTML.range(
+                of: #"(?i)\s"# + PageDevToolsScript.addressAttribute + #"\s*="#, options: .regularExpression) == nil
+        else { return nil }
+        return outerHTML
+    }
+
     /// The same element with each source that no folder vouches for down to its file's name.
     public func withoutLocalPaths() -> PageDevToolsInspection {
         var shown = self
@@ -352,6 +361,9 @@ public enum PageDevToolsScript {
         + #"session|session_?id|sid|cookie|sig|bearer|jwt|otp)"#
     private static let secretParameterRx = try! NSRegularExpression(
         pattern: #"([?&#;]"# + secretParameters + #"=)[^&#;\s"']*"#, options: .caseInsensitive)
+
+    fileprivate static let addressAttribute =
+        "(?:href|src|action|formaction|poster|cite|data|srcset|xlink:href|imagesrcset|ping|background|srcdoc)"
 
     private static let unsafeSchemes = ["javascript:", "data:", "vbscript:", "blob:"]
 
@@ -1113,6 +1125,10 @@ public enum PageDevToolsScript {
                   if (isSecret) masked = true;
                   for (const attribute of Array.from(copy.attributes)) {
                     const { name, value } = attribute;
+                    if (/^\(addressAttribute)$/i.test(name)) {
+                      copy.removeAttributeNode(attribute);
+                      continue;
+                    }
                     const isNamedSecret = /^data-(token|secret|api-?key|auth)/i.test(name);
                     if (isNamedSecret) masked = true;
                     const isKept = isSecret ? /^(type|name|id|class|role|autocomplete)$/i.test(name) : !isNamedSecret;
@@ -1920,7 +1936,7 @@ public enum PageDevToolsScript {
                 return s;
               };
 
-              const SENSITIVE_PARAMS = /([?&](?:token|key|api_?key|apikey|access_token|refresh_token|id_token|code|secret|password|passwd|auth|authorization|session|cookie|sig|signature|bearer|client_secret)=)[^&#\\s"']*/gi;
+              const SENSITIVE_PARAMS = /([?&#;]\(secretParameters)=)[^&#;\\s"']*/gi;
               const scrub = (raw) => {
                 if (raw === null || raw === undefined) return '';
                 let s = String(raw);
@@ -1962,14 +1978,16 @@ public enum PageDevToolsScript {
                   l.includes('minified react error #425');
               };
 
-              const isSameOriginURL = (urlStr) => {
-                try { return new URL(urlStr, location.href).origin === location.origin; } catch (_) { return false; }
-              };
-
-              // The whole address of a request, as resource timing names it too, without its secrets.
-              const wholeURL = (raw) => {
-                const safe = scrub(raw);
-                try { return clamp(new URL(safe, document.baseURI || location.href).href); } catch (_) { return safe; }
+              // Fragment-only requests inherit the page's query. Resolve before removing credentials and secrets.
+              const requestAddress = (raw) => {
+                try {
+                  const url = new URL(raw, location.href);
+                  url.username = '';
+                  url.password = '';
+                  return { url: scrub(url.href), isSameOrigin: url.origin === location.origin };
+                } catch (_) {
+                  return { url: scrub(raw), isSameOrigin: false };
+                }
               };
 
               const formatArg = (arg) => {
@@ -2062,34 +2080,31 @@ public enum PageDevToolsScript {
                   const method = String((init && init.method) || (input && typeof input.method === 'string' ? input.method : 'GET')).toUpperCase();
                   const startWall = Date.now();
                   const startPerf = performance.now();
-                  const sameOrigin = isSameOriginURL(rawURL);
-                  const safeURL = wholeURL(rawURL);
+                  const address = requestAddress(rawURL);
                   return origFetch.apply(this, arguments).then((response) => {
                     post({
                       kind: 'network',
                       method,
-                      url: safeURL,
+                      ...address,
                       type: 'fetch',
                       status: response ? response.status : 0,
                       duration: Math.max(0, performance.now() - startPerf),
                       bytes: 0,
                       start: startWall,
-                      failure: null,
-                      isSameOrigin: sameOrigin
+                      failure: null
                     });
                     return response;
                   }, (err) => {
                     post({
                       kind: 'network',
                       method,
-                      url: safeURL,
+                      ...address,
                       type: 'fetch',
                       status: 0,
                       duration: Math.max(0, performance.now() - startPerf),
                       bytes: 0,
                       start: startWall,
-                      failure: scrub(err?.message || String(err || 'Network error')),
-                      isSameOrigin: sameOrigin
+                      failure: scrub(err?.message || String(err || 'Network error'))
                     });
                     throw err;
                   });
@@ -2106,8 +2121,7 @@ public enum PageDevToolsScript {
                     const rawURL = String(url ?? '');
                     xhrMeta.set(this, {
                       method: String(method || 'GET').toUpperCase(),
-                      url: wholeURL(rawURL),
-                      isSameOrigin: isSameOriginURL(rawURL),
+                      ...requestAddress(rawURL),
                       startWall: 0,
                       startPerf: 0
                     });

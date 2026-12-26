@@ -16,6 +16,12 @@ import SwiftUI
 final class OrbitFaviconCache {
     // MARK: - Types
 
+    fileprivate enum Mark: Sendable {
+        case original
+        case darkColor
+        case darkMonochrome
+    }
+
     private final class CacheKey: NSObject {
         enum Source: Hashable {
             case icon(BrowserFaviconPayloadIdentity)
@@ -44,7 +50,7 @@ final class OrbitFaviconCache {
     @MainActor
     fileprivate final class Thumbnail {
         var image: OrbitPlatformImage?
-        @ObservationIgnored var isDark = false
+        @ObservationIgnored var mark = Mark.original
         @ObservationIgnored var redraws: [@MainActor () -> Void] = []
     }
 
@@ -70,7 +76,7 @@ final class OrbitFaviconCache {
     private let rawCache = NSCache<CacheKey, Thumbnail>()
     private var pending: [CacheKey: Thumbnail] = [:]
     /// Whether each icon is a dark mark on nothing, which a dark tab swallows, with an LRU access tick.
-    private var darkMarks: [BrowserFaviconPayloadIdentity: (isDark: Bool, tick: UInt64)] = [:]
+    private var darkMarks: [BrowserFaviconPayloadIdentity: (mark: Mark, tick: UInt64)] = [:]
     private var darkMarkTick: UInt64 = 0
 
     // MARK: - Initializers
@@ -98,7 +104,7 @@ final class OrbitFaviconCache {
 
     /// Drops decoded favicons and lightness cache under warning or critical memory pressure.
     func relieveMemoryPressure() {
-        pending.removeAll()
+        // Pending thumbnails still own their observers and redraw callbacks until decoding finishes.
         cache.removeAllObjects()
         rawCache.removeAllObjects()
         darkMarks.removeAll()
@@ -131,7 +137,7 @@ final class OrbitFaviconCache {
     ) -> OrbitPlatformImage? {
         if let hit = store.object(forKey: key) {
             if case .icon(let identity) = key.source, darkMarks[identity] == nil {
-                setDarkMark(hit.isDark, for: identity)
+                setDarkMark(hit.mark, for: identity)
             }
             return hit.image
         }
@@ -143,15 +149,13 @@ final class OrbitFaviconCache {
         if let onReady { request.redraws.append(onReady) }
         pending[key] = request
         Task {
-            guard pending[key] === request else { return }
             let result = await Self.decode(data, pixelSize: key.pixelSize)
-            guard pending[key] === request else { return }
             pending[key] = nil
             var cost = 0
             if case .raw = key.source { cost += data.count }
-            if let (image, dark) = result {
-                request.isDark = dark
-                if case .icon(let identity) = key.source { setDarkMark(dark, for: identity) }
+            if let (image, mark) = result {
+                request.mark = mark
+                if case .icon(let identity) = key.source { setDarkMark(mark, for: identity) }
                 cost += image.bytesPerRow * image.height
                 #if os(macOS)
                     request.image = NSImage(cgImage: image, size: NSSize(width: image.width, height: image.height))
@@ -168,50 +172,56 @@ final class OrbitFaviconCache {
 
     /// Whether `icon` is a dark mark on nothing, which needs something light
     /// behind it in dark mode, as Safari gives it.
-    func isDarkMark(_ icon: FaviconAssets.Image) -> Bool {
+    func isDarkMark(_ icon: FaviconAssets.Image) -> Bool { mark(for: icon) != .original }
+
+    fileprivate func mark(for icon: FaviconAssets.Image) -> Mark {
         if let known = darkMarks[icon.identity] {
             if known.tick != darkMarkTick {
                 darkMarkTick &+= 1
-                darkMarks[icon.identity] = (isDark: known.isDark, tick: darkMarkTick)
+                darkMarks[icon.identity] = (mark: known.mark, tick: darkMarkTick)
             }
-            return known.isDark
+            return known.mark
         }
-        return false
+        return .original
     }
 
-    private func setDarkMark(_ isDark: Bool, for identity: BrowserFaviconPayloadIdentity) {
+    private func setDarkMark(_ mark: Mark, for identity: BrowserFaviconPayloadIdentity) {
         if darkMarks[identity] == nil, darkMarks.count >= Self.darkMarkLimit {
             let ticks = darkMarks.values.map(\.tick).sorted()
             let cutoff = ticks[ticks.count / 2]
             darkMarks = darkMarks.filter { $0.value.tick >= cutoff }
         }
         darkMarkTick &+= 1
-        darkMarks[identity] = (isDark: isDark, tick: darkMarkTick)
+        darkMarks[identity] = (mark: mark, tick: darkMarkTick)
     }
 
-    private nonisolated static func isDarkMark(_ image: CGImage) -> Bool {
+    private nonisolated static func mark(of image: CGImage) -> Mark {
         let side = 16
         guard
             let context = CGContext(
                 data: nil, width: side, height: side, bitsPerComponent: 8, bytesPerRow: side * 4,
                 space: rgbColorSpace, bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue)
-        else { return false }
+        else { return .original }
         context.draw(image, in: CGRect(x: 0, y: 0, width: side, height: side))
-        guard let pixels = context.data?.assumingMemoryBound(to: UInt8.self) else { return false }
+        guard let pixels = context.data?.assumingMemoryBound(to: UInt8.self) else { return .original }
         var alpha = 0.0
         var light = 0.0
+        var color = 0.0
         for start in stride(from: 0, to: side * side * 4, by: 4) {
             alpha += Double(pixels[start + 3])
+            let (r, g, b) = (pixels[start], pixels[start + 1], pixels[start + 2])
+            color += Double(max(r, g, b) - min(r, g, b))
             light +=
-                0.2126 * Double(pixels[start]) + 0.7152 * Double(pixels[start + 1]) + 0.0722 * Double(pixels[start + 2])
+                0.2126 * Double(r) + 0.7152 * Double(g) + 0.0722 * Double(b)
         }
         // The colors are multiplied by their alpha, so this is the mark's own lightness.
-        return alpha > 0 && alpha < 0.8 * 255 * Double(side * side) && light / alpha < 0.25
+        guard alpha > 0, alpha < 0.8 * 255 * Double(side * side), light / alpha < 0.25 else { return .original }
+        return color / alpha < 0.08 ? .darkMonochrome : .darkColor
     }
 
-    @concurrent private nonisolated static func decode(_ data: Data, pixelSize: Int) async -> (CGImage, Bool)? {
+    @concurrent private nonisolated static func decode(_ data: Data, pixelSize: Int) async -> (CGImage, Mark)? {
         guard let image = decodeImage(data: data, targetPixelSize: pixelSize) else { return nil }
-        return (image, isDarkMark(image))
+        return (image, mark(of: image))
     }
 
     private nonisolated static func decodeImage(data: Data, targetPixelSize: Int) -> CGImage? {
@@ -274,6 +284,7 @@ struct OrbitTabFaviconView: View {
     var size: CGFloat = 18
     var cornerRadius: CGFloat = 4
     var isLoading: Bool = false
+    var isPinned = false
     @Environment(\.colorScheme) private var colorScheme
     @Environment(\.displayScale) private var displayScale
     /// The symbols a tab begins with, which nobody chose: a page's, and the Start Page's, now and before, which a tab
@@ -306,12 +317,16 @@ struct OrbitTabFaviconView: View {
             } else if let icon = favicons.icon(of: tab.id),
                 let image = OrbitFaviconCache.shared.image(for: icon, targetPoints: size, scale: displayScale)
             {
+                let mark = colorScheme == .dark ? OrbitFaviconCache.shared.mark(for: icon) : .original
+                let template = isPinned && mark == .darkMonochrome
                 platformImage(image)
+                    .renderingMode(template ? .template : .original)
                     .resizable()
                     .interpolation(.high)
                     .aspectRatio(contentMode: .fit)
                     .frame(width: size, height: size)
-                    .background { if colorScheme == .dark, OrbitFaviconCache.shared.isDarkMark(icon) { Color.white } }
+                    .foregroundStyle(.primary)
+                    .background { if mark != .original && !template { Color.white } }
                     .clipShape(RoundedRectangle(cornerRadius: cornerRadius, style: .continuous))
             } else if let emoji = tab.emojiIcon {
                 Text(verbatim: emoji)

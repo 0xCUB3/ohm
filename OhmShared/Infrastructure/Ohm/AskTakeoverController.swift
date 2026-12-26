@@ -549,6 +549,8 @@ final class AskTakeoverController {
     private(set) var returnRequests = 0
     private(set) var phase = AskLivePhase.idle
     private(set) var isControlling = false
+    /// A delayed key belongs only to the uninterrupted stretch of Control in which it went down.
+    @ObservationIgnored private(set) var inputGeneration: UInt64 = 0
     private(set) var isReconnecting = false
     private(set) var isWaitingApproval = false
     private(set) var textInputFocused = false
@@ -927,6 +929,7 @@ final class AskTakeoverController {
     }
 
     private func forgetStream() {
+        inputGeneration &+= 1
         for task in [run, heartbeat, sending, switching, resizing, downgrading] { task?.cancel() }
         if downgrading != nil { isControlling = false }
         downgrading = nil
@@ -1143,9 +1146,11 @@ final class AskTakeoverController {
             relinquishing: downgrading != nil)
     }
 
-    func sendInput(_ input: AskTakeoverInput) {
-        guard acceptsInput, held.take(input) else { return }
+    @discardableResult
+    func sendInput(_ input: AskTakeoverInput) -> Bool {
+        guard acceptsInput, held.take(input) else { return false }
         queue(input)
+        return true
     }
 
     /// Types `text` on the other Mac, as the person asked with a click.
@@ -1167,6 +1172,7 @@ final class AskTakeoverController {
 
     /// Lets go of every key and button, as when the view loses the keyboard.
     func releaseInputs(discardPending: Bool = false) {
+        inputGeneration &+= 1
         if discardPending {
             held = HeldInputs()
             pending.relinquishControl()

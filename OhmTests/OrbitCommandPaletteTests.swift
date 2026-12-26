@@ -203,6 +203,24 @@ final class OrbitCommandPaletteTests: XCTestCase {
         coordinator.stopMonitor()
     }
 
+    func testTopHitExcludesOnlyItsOwnTabFromOpenTabs() throws {
+        let page = TabState.Seed(title: "WebKit", url: URL(string: "https://webkit.org/"), placement: .current)
+        let space = SpaceState.Seed(name: "Work", symbol: "briefcase", accent: .indigo, folders: [], tabs: [page])
+        let model = makeModel([space])
+        let current = try XCTUnwrap(model.browser.shownTab)
+        let tab = item(.tab, .switchToTab(current.id))
+        let other = item(.tab, .switchToTab(UUID()))
+        let completion = OrbitPaletteCompletionHelper.inlineCompletion(
+            for: "w", historyURLs: [], tabURLs: ["https://webkit.org/"])
+        let below = OrbitCommandPaletteOverlay.itemsBelowTopHit(
+            [tab, other], hit: nil, completion: completion, currentTab: current)
+        XCTAssertEqual(below.map(\.id), [other.id])
+        let pinned = item(.pinnedTab, .switchToTab(current.id))
+        let ranked = OrbitCommandPaletteOverlay.itemsBelowTopHit(
+            [pinned, tab, other], hit: pinned, completion: nil, currentTab: current)
+        XCTAssertEqual(ranked.map(\.id), [other.id])
+    }
+
     func testHistoryDedupKeyNormalizesRepeatsWhilePreservingDistinctTargets() {
         let canonical = OrbitPaletteCompletionHelper.historyDedupKey(for: "https://www.Reddit.com/")
         XCTAssertEqual(canonical, "reddit.com")

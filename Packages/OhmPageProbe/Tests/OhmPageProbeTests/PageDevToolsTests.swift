@@ -199,6 +199,11 @@ struct PageDevToolsTests {
                 <p id="high" style="color:rgb(255,255,255); font-size:16px;">Hello</p>
                 <p id="low" style="color:rgb(60,60,60); font-size:14px;">Dim</p>
               </div>
+              <div id="links">
+                <a href="https://alice:sample123@shop.example/cart?utm_source=mail">Cart</a>
+                <img srcset="/thumb?query=private 1x, /large?query=private 2x">
+                <svg><use xlink:href="/icon?query=private"></use></svg>
+              </div>
               <form>
                 <input id="pw" type="password" value="hunter2-secret-value" data-api-key="sk-proj-1234567890abcdefghij1234">
                 <span id="vault" data-ohm-vault-filled="true">TopSecretToken</span>
@@ -219,6 +224,12 @@ struct PageDevToolsTests {
                 from: try await host.eval(PageDevToolsScript.inspectElementScript(selector: "#low"))))
         #expect((low.contrast?.ratio ?? 99) < 3.0)
         #expect(low.contrast?.aa == false)
+
+        let links = try await host.eval(PageDevToolsScript.inspectElementScript(selector: "#links"))
+        let markup = try #require(PageDevToolsScript.parseInspection(from: links)?.outerHTML)
+        #expect(markup.contains("Cart"))
+        #expect(!markup.contains("alice") && !markup.contains("sample123"))
+        #expect(!markup.contains("utm_source") && !markup.contains("query=private"))
 
         let pw = try #require(
             PageDevToolsScript.parseInspection(
@@ -312,6 +323,19 @@ struct PageDevToolsTests {
         // Calling teardown again returns false (cleanly removed)
         let secondTeardown = try await host.eval(PageDevToolsScript.devTelemetryTeardownScript()) as? Bool
         #expect(secondTeardown == false)
+    }
+
+    @Test("A fragment-only fetch inherits the page address but never its authorization code")
+    @MainActor
+    func fragmentFetchRedactsInheritedQuery() async throws {
+        let host = TestWebView(handlerName: PageDevToolsScript.loopbackHandlerName)
+        await host.load("<!doctype html>", baseURL: URL(string: "http://localhost:5173/callback?code=demo12345")!)
+        _ = try await host.exec("window.fetch = async () => new Response(''); return true;")
+        #expect(try await host.eval(PageDevToolsScript.devTelemetryScript()) as? Bool == true)
+        _ = try await host.exec("await fetch('#retry'); return true;")
+        let request = try #require(host.messages.first { $0["kind"] as? String == "network" })
+        #expect(request["url"] as? String == "http://localhost:5173/callback?code=[REDACTED]#retry")
+        #expect(request["isSameOrigin"] as? Bool == true)
     }
 
     @Test("A failed relative fetch and a POST 500 each count once, with whole addresses, beside what WebKit timed")

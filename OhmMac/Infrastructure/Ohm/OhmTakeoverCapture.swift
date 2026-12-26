@@ -212,11 +212,13 @@ final class OhmTakeoverEncoder: @unchecked Sendable {
         VTSessionSetProperty(session, key: kVTCompressionPropertyKey_DataRateLimits, value: limits as CFArray)
     }
 
-    func reduceDesktopRate() {
+    func reduceDesktopRate() -> Bool {
         lock.withLock {
-            guard let session, !invalidated else { return }
-            desktopBitrate = max(1_000_000, desktopBitrate * 3 / 4)
+            let minimum = 1_000_000
+            guard let session, !invalidated, desktopBitrate > minimum else { return false }
+            desktopBitrate = max(minimum, desktopBitrate * 3 / 4)
             Self.configureDesktopRate(session, bitrate: desktopBitrate)
+            return true
         }
     }
 
@@ -504,7 +506,7 @@ final class OhmTakeoverCapture {
                 case .oversized:
                     // The peer never saw this reference. Give the rate window time to clear before a fresh IDR.
                     drops = 0
-                    encoder.reduceDesktopRate()
+                    guard encoder.reduceDesktopRate() else { return streamFailed() }
                     guard (try? await Task.sleep(for: .milliseconds(200))) != nil, output.isValid else { return }
                     requestKeyFrame()
                 case .dropped:

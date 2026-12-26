@@ -1422,7 +1422,7 @@ struct BrowserAskElement: Identifiable, Hashable, Sendable, Codable {
             ("Box", box),
             ("Contrast", contrast),
             ("CSS", styles.isEmpty ? nil : styles.map { "\($0.key): \($0.value)" }.joined(separator: "; ")),
-            ("HTML", inspection.outerHTML),
+            ("HTML", inspection.exportableHTML),
         ]
         return
             (["[Picked Element] \(Self.safeLine(title))"]

@@ -181,7 +181,7 @@ extension OhmOhmBrowserBridge {
             let method = req.method.isEmpty ? "GET" : req.method.uppercased()
             let detail = req.failure.map { " (\($0))" } ?? ""
             let statusText = req.status > 0 ? "HTTP \(req.status)" : "failed"
-            push("\(method) \(req.url) -> \(statusText)\(detail)")
+            push("\(method) \(PageDevToolsScript.sanitizeAddress(req.url)) -> \(statusText)\(detail)")
         }
 
         return items

@@ -94,6 +94,7 @@ struct OrbitCommandPaletteOverlay: View {
     }
 
     private var floating: Bool { verticalPage != nil }
+    private var darkToolbar: Bool { usesToolbar && !floating && colorScheme == .dark }
     private var canUseAsk: Bool {
         OhmAIFeatures.shared.isEnabled && !model.browser.isPrivateBrowsing && !model.selectedSpaceIsLocked && ohm != nil
     }
@@ -375,7 +376,8 @@ struct OrbitCommandPaletteOverlay: View {
                     GeometryReader { proxy in
                         if proxy.size.width >= leading + 48 {
                             Text(verbatim: " – " + hit.title).font(.system(size: 13)).lineLimit(1)
-                                .foregroundStyle(.secondary).background(Color(nsColor: .selectedTextBackgroundColor))
+                                .foregroundStyle(darkToolbar ? .primary : .secondary)
+                                .background(Color(nsColor: .selectedTextBackgroundColor))
                                 .padding(.leading, leading).frame(height: proxy.size.height)
                         }
                     }
@@ -403,9 +405,9 @@ struct OrbitCommandPaletteOverlay: View {
                 HStack(spacing: 3) {
                     Image(systemName: symbol).font(.system(size: 10.5))
                     Text(label).font(.system(size: 11, weight: .medium))
-                    Text("⇥").font(.system(size: 10)).foregroundStyle(.tertiary)
+                    Text("⇥").font(.system(size: 10)).foregroundStyle(darkToolbar ? .secondary : .tertiary)
                 }
-                .foregroundStyle(.secondary).padding(.horizontal, 6).frame(height: 20)
+                .foregroundStyle(darkToolbar ? .primary : .secondary).padding(.horizontal, 6).frame(height: 20)
             }
         }
         .buttonStyle(.plain)
@@ -747,6 +749,32 @@ struct OrbitCommandPaletteOverlay: View {
             isSpaceLocked: model.spaceAccess.isLocked)
     }
 
+    /// A ranked tab and an inline completion of the current page have different row IDs.
+    /// Leave other tabs at the same address available for switching.
+    static func itemsBelowTopHit(
+        _ items: [OrbitPaletteNavigationItem], hit: OrbitPaletteNavigationItem?, completion: AddressCompletion?,
+        currentTab: TabStateModel?
+    ) -> [OrbitPaletteNavigationItem] {
+        let tabID: UUID?
+        if case .switchToTab(let id) = hit?.action {
+            tabID = id
+        } else if let address = completion?.accepted
+            ?? hit.flatMap({ OrbitPaletteCompletionHelper.targetURL(of: $0.action) }),
+            let currentTab, let url = currentTab.url,
+            OrbitPaletteCompletionHelper.historyDedupKey(for: url)
+                == OrbitPaletteCompletionHelper.historyDedupKey(for: address)
+        {
+            tabID = currentTab.id
+        } else {
+            tabID = nil
+        }
+        return items.filter { item in
+            if item.id == hit?.id { return false }
+            if case .switchToTab(let id) = item.action { return id != tabID }
+            return true
+        }
+    }
+
     private func inlineCompletionRow(
         _ c: AddressCompletion, historyMeta: [String: OrbitPaletteHistoryMetadata], favByHost: [String: Data]
     ) -> DropdownRow {
@@ -796,7 +824,7 @@ struct OrbitCommandPaletteOverlay: View {
         var (historyCandidates, excludedHistoryKeys, seenClosed) = (
             [OrbitPaletteNavigationItem](), Set<String>(), Set<UUID>()
         )
-        var topID: String?
+        var topItem: OrbitPaletteNavigationItem?
         if let c = completion {
             let key = OrbitPaletteCompletionHelper.historyDedupKey(for: c.accepted)
             if !key.isEmpty { excludedHistoryKeys.insert(key) }
@@ -804,7 +832,7 @@ struct OrbitCommandPaletteOverlay: View {
         } else if let first = allowed.first,
             Self.topEligibleKinds.contains(first.kind) || (!raw.isEmpty && first.kind == .search)
         {
-            topID = first.id
+            topItem = first
             if let key = OrbitPaletteCompletionHelper.targetURL(of: first.action).map(
                 OrbitPaletteCompletionHelper.historyDedupKey), !key.isEmpty
             {
@@ -812,7 +840,9 @@ struct OrbitCommandPaletteOverlay: View {
             }
             top.append(navRow(first, favicons: favByHost))
         }
-        for item in allowed where item.id != topID {
+        for item in Self.itemsBelowTopHit(
+            allowed, hit: topItem, completion: completion, currentTab: model.browser.shownTab)
+        {
             switch item.kind {
             case .search, .searchSuggestion:
                 if suggestions.count < 5 {

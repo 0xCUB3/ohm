@@ -34,7 +34,7 @@ final class BrowserPage: NSObject, BrowserMediaSessionCommandEndpoint {
 
     /// The distinct errors a local dev page's document met, oldest first, read as far as the last messages and
     /// requests here.
-    private struct DevErrors {
+    struct DevErrors {
         // MARK: - Types
 
         private struct Found {
@@ -57,12 +57,17 @@ final class BrowserPage: NSObject, BrowserMediaSessionCommandEndpoint {
 
         private var read: DevActivityPlace
         private var found: [Found] = []
+        private var oldest = 0
+        private var ordered: [Found] {
+            oldest == 0 ? found : Array(found[oldest...] + found[..<oldest])
+        }
         /// The errors the person wants to hear no more of, on this document and those after it.
-        private var dismissed: Set<String>
+        private var dismissed: [String]
 
         /// What is left to fix, or nil when nothing is.
         var summary: PageDevToolsErrorSummary? {
-            let left = found.filter { !dismissed.contains($0.text) }
+            let hidden = Set(dismissed)
+            let left = ordered.filter { !hidden.contains($0.text) }
             guard let first = left.first else { return nil }
             let console = left.filter { $0.request == nil }
             return PageDevToolsErrorSummary(
@@ -80,14 +85,23 @@ final class BrowserPage: NSObject, BrowserMediaSessionCommandEndpoint {
 
         // MARK: - Actions
 
-        mutating func dismiss() { dismissed.formUnion(found.map(\.text)) }
+        mutating func dismiss() {
+            let recent = ordered.map(\.text)
+            let current = Set(recent)
+            dismissed.removeAll(where: current.contains)
+            dismissed.append(contentsOf: recent)
+            dismissed = Array(dismissed.suffix(PageDevToolsScript.maxTelemetryEntries))
+        }
 
         /// Takes what `console` and `network` hold since the last time, of a page at `origin`. Requests of other
         /// origins and those the page canceled are no errors of its own.
         mutating func take(_ console: PageConsoleLog, _ network: PageNetworkLog, origin: String?, secrets: [String]) {
             let (updated, repeats) = (console.lastHotUpdate ?? .distantPast, network.repeats)
             // What the new code fixed is gone, and so is a request its own hook told of since.
-            found.removeAll { $0.at < updated || $0.request.map(repeats.contains) == true }
+            if updated != .distantPast || !repeats.isEmpty {
+                found = ordered.filter { $0.at >= updated && $0.request.map(repeats.contains) != true }
+                oldest = 0
+            }
             for message in console.messages where message.sequence > read.message && message.level == .error {
                 let line = message.line > 0 ? ":\(message.line)" : ""
                 let place = message.source.map { "(\(PageDevToolsScript.sanitizeAddress($0))\(line))" }
@@ -121,7 +135,11 @@ final class BrowserPage: NSObject, BrowserMediaSessionCommandEndpoint {
             request: Int64? = nil, at date: Date, since updated: Date, secrets: [String]
         ) {
             func clean(_ text: String) -> String {
-                let safe = SecretRedactor.redact(text, knownSecrets: secrets)
+                var safe = SecretRedactor.redact(text, knownSecrets: secrets)
+                if !secrets.isEmpty, let decoded = safe.removingPercentEncoding, decoded != safe {
+                    let redacted = SecretRedactor.redact(decoded, knownSecrets: secrets)
+                    if redacted != decoded { safe = redacted }
+                }
                 return PageDevToolsScript.truncateUTF8(
                     safe.trimmingCharacters(in: .whitespacesAndNewlines), maxBytes: Self.maximumBytes)
             }
@@ -129,14 +147,19 @@ final class BrowserPage: NSObject, BrowserMediaSessionCommandEndpoint {
             guard !text.isEmpty, date >= updated else { return }
             if let known = found.firstIndex(where: { $0.text == text }) {
                 found[known].at = date
-            } else if found.count < PageDevToolsScript.maxTelemetryEntries {
-                found.append(
-                    Found(
-                        text: text, headline: PageDevToolsScript.headline(of: headline.map(clean) ?? text),
-                        sourceLine: sourceLine,
-                        detail: (text.split(whereSeparator: \.isWhitespace).map(String.init)
-                            + [place.map(clean)].compactMap(\.self)).joined(separator: " "),
-                        request: request, at: date))
+                return
+            }
+            let entry = Found(
+                text: text, headline: PageDevToolsScript.headline(of: headline.map(clean) ?? text),
+                sourceLine: sourceLine.map(clean),
+                detail: (text.split(whereSeparator: \.isWhitespace).map(String.init)
+                    + [place.map(clean)].compactMap(\.self)).joined(separator: " "),
+                request: request, at: date)
+            if found.count < PageDevToolsScript.maxTelemetryEntries {
+                found.append(entry)
+            } else {
+                found[oldest] = entry
+                oldest = (oldest + 1) % found.count
             }
         }
     }

@@ -18,6 +18,10 @@ struct OrbitAskTakeoverSurface: UIViewRepresentable {
 
     func makeUIView(context: Context) -> TakeoverUIView { TakeoverUIView(controller: controller) }
 
+    static func dismantleUIView(_ view: TakeoverUIView, coordinator: Void) {
+        view.releaseKeyboard()
+    }
+
     func updateUIView(_ view: TakeoverUIView, context: Context) {
         view.onTap = onTap
         view.onKeyboardDismissed = { if wantsKeyboard { wantsKeyboard = false } }
@@ -183,12 +187,21 @@ final class TakeoverUIView: UIView, UIKeyInput, UIGestureRecognizerDelegate {
 
     func deleteBackward() { press(Self.deleteKeyCode) }
 
+    override func didMoveToWindow() {
+        super.didMoveToWindow()
+        if window == nil { releaseKeyboard() }
+    }
+
+    fileprivate func releaseKeyboard() {
+        stopRepeating()
+        controller.releaseInputs()
+    }
+
     @discardableResult
     override func resignFirstResponder() -> Bool {
         let resigned = super.resignFirstResponder()
         if resigned {
-            stopRepeating()
-            controller.releaseInputs()
+            releaseKeyboard()
             onKeyboardDismissed?()
         }
         return resigned
@@ -231,13 +244,16 @@ final class TakeoverUIView: UIView, UIKeyInput, UIGestureRecognizerDelegate {
 
     /// Presses a key until it is let go of. The system repeats only what it types itself, so this repeats the rest.
     private func hold(_ input: AskTakeoverInput) {
-        controller.sendInput(input)
         stopRepeating()
-        guard let keyCode = input.keyCode, keyCode != Self.escapeKeyCode else { return }
-        let task = Task { [controller] in
+        guard window != nil, controller.sendInput(input), let keyCode = input.keyCode, keyCode != Self.escapeKeyCode
+        else { return }
+        let generation = controller.inputGeneration
+        let task = Task { [weak self, weak controller] in
             var pause = Duration.milliseconds(400)
             while (try? await Task.sleep(for: pause)) != nil {
-                controller.sendInput(input)
+                guard !Task.isCancelled, self?.window != nil, let controller,
+                    controller.inputGeneration == generation, controller.isControlling, controller.sendInput(input)
+                else { return }
                 pause = .milliseconds(50)
             }
         }
