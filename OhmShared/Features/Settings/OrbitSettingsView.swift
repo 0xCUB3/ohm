@@ -194,6 +194,8 @@ struct OrbitSettingsView: View {
         @Binding var sectionSelection: SectionID
         @Binding var focusedProviderID: String?
         let onHeightChange: (CGFloat) -> Void
+        /// The height of the pane shown, which the window keeps unless What’s New needs more.
+        @State private var paneHeight: CGFloat = 0
     #else
         var initialSection: SectionID = .general
         @State private var searchQuery = ""
@@ -203,6 +205,7 @@ struct OrbitSettingsView: View {
         var onDismiss: (() -> Void)? = nil
     #endif
     @State private var searchCatalog: BrowserSearchCatalog
+    @State private var showsWhatsNew = false
     private var aiFeatures: OhmAIFeatures { OhmAIFeatures.shared }
     @Environment(OhmIntelligenceHost.self) private var ohm: OhmIntelligenceHost?
     @Environment(\.filterListUpdater) private var filterListUpdater
@@ -250,16 +253,21 @@ struct OrbitSettingsView: View {
                     .onGeometryChange(for: CGFloat.self) {
                         $0.size.height
                     } action: {
-                        onHeightChange($0)
+                        paneHeight = $0
+                        reportHeight()
                     }
             }
             .scrollBounceBehavior(.basedOnSize)
             .scrollIndicators(.never)
+            .orbitWhatsNew(isPresented: $showsWhatsNew)
+            .onChange(of: showsWhatsNew) { reportHeight() }
+            .onChange(of: sectionSelection) { showsWhatsNew = false }
             .onChange(of: aiFeatures.isEnabled, initial: true) { _, enabled in
                 if !enabled, sectionSelection == .aiAndMemory { sectionSelection = .general }
             }
         #else
             let filteredGroups = SectionID.filteredSidebarGroups(matching: searchQuery, showsAI: aiFeatures.isEnabled)
+            let offersWhatsNew = OrbitWhatsNewView.matchesSearch(searchQuery)
             NavigationSplitView {
                 List(selection: $splitSelection) {
                     ForEach(filteredGroups) { group in
@@ -271,9 +279,12 @@ struct OrbitSettingsView: View {
                             }
                         }
                     }
+                    if offersWhatsNew { Section { whatsNewButton } }
                 }
                 .tint(colorScheme == .dark ? Self.darkSelectionTint : nil)
-                .overlay { if filteredGroups.isEmpty { ContentUnavailableView.search(text: searchQuery) } }
+                .overlay {
+                    if filteredGroups.isEmpty, !offersWhatsNew { ContentUnavailableView.search(text: searchQuery) }
+                }
                 .searchable(text: $searchQuery, prompt: Text("Search"))
                 .navigationTitle("Settings")
                 .toolbar { if horizontalSizeClass == .compact { doneToolbar } }
@@ -288,6 +299,7 @@ struct OrbitSettingsView: View {
                 }
                 .id(activeSection)
             }
+            .orbitWhatsNew(isPresented: $showsWhatsNew)
             .onAppear { if horizontalSizeClass == .regular, splitSelection == nil { splitSelection = .general } }
             .onChange(of: initialSection) { _, newValue in
                 let target = (!aiFeatures.isEnabled && newValue == .aiAndMemory) ? .general : newValue
@@ -301,11 +313,21 @@ struct OrbitSettingsView: View {
 
     // MARK: - Actions - Platform Layout
 
+    private var whatsNewButton: some View {
+        Button("What’s New", systemImage: "gift") { showsWhatsNew = true }
+    }
+
     #if os(macOS)
+        private func reportHeight() {
+            onHeightChange(showsWhatsNew ? max(paneHeight, OrbitWhatsNewView.windowHeight) : paneHeight)
+        }
+
         @ViewBuilder
         private var macPane: some View {
             switch sectionSelection {
-            case .general: OrbitGeneralSettingsPane(searchCatalog: searchCatalog)
+            case .general:
+                OrbitGeneralSettingsPane(searchCatalog: searchCatalog)
+                    .overlay(alignment: .bottomTrailing) { whatsNewButton.padding(OrbitSettingsMetrics.margin) }
             case .tabs: OrbitTabsSettingsPane(core: browser.core)
             case .passwords: OrbitVaultSettingsPane(browser: browser, spaceAccess: spaceAccess)
             case .search: OrbitSearchSettingsPane(searchCatalog: searchCatalog)
