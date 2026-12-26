@@ -208,7 +208,27 @@ private final class FakeScreen: ComputerScreen {
 
 @Suite("Computer hand")
 struct ComputerHandTests {
+    // MARK: - Types
+
     private typealias Control = FakeScreen.Control
+
+    // MARK: - Actions - Tool discovery
+
+    @Test("Web app discovery and the compact computer summary direct agents to browser tools")
+    func webAppDiscovery() async throws {
+        let dispatcher = AgentToolDispatcher(artifactsDirectory: FileManager.default.temporaryDirectory)
+        let result = await dispatcher.dispatch(
+            AgentToolCall(name: "tool_search", argumentsJSON: #"{"query":"Discord","limit":1}"#))
+        let matches = try #require(OhmJSON.parseObject(result.contentJSON)?["matches"] as? [[String: Any]])
+        #expect((matches.first?["name"] as? String)?.hasPrefix("browser_") == true)
+
+        let catalog = await dispatcher.dispatch(AgentToolCall(name: "tool_search", argumentsJSON: #"{"query":"*"}"#))
+        let tools = try #require(OhmJSON.parseObject(catalog.contentJSON)?["tools"] as? [[String: String]])
+        let summary = try #require(tools.first { $0["name"] == "computer" }?["summary"])
+        #expect(summary.contains("browser_*"))
+    }
+
+    // MARK: - Actions - Controls
 
     private func hand(_ screen: FakeScreen) -> ComputerHand<FakeScreen> {
         var last = 0

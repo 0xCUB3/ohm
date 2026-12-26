@@ -54,6 +54,7 @@ final class OhmMacComputer: Sendable {
         let agentID: UUID?
         let pid: pid_t
         let windowID: CGWindowID?
+        var panelID: CGWindowID?
     }
 
     private final class Kept: @unchecked Sendable {
@@ -241,6 +242,9 @@ final class OhmMacComputer: Sendable {
     }
 
     private func hand(for key: HandKey, app: NSRunningApplication) -> ComputerHand<OhmMacComputerScreen> {
+        // Keep panel refs separate from the host and from a nested Go to Folder sheet.
+        var key = key
+        key.panelID = OhmMacComputerScreen(app, targetWindowID: key.windowID).panelWindowID
         let (hand, shouldSchedule) = state.withLock { state -> (ComputerHand<OhmMacComputerScreen>, Bool) in
             if let existing = state.hands[key] {
                 existing.lastUse = .now
@@ -412,7 +416,7 @@ final class OhmMacComputer: Sendable {
         bundleID: String?, names: [String], pid: pid_t? = nil, arguments: Arguments, changes: Bool
     ) throws {
         let protection = protection(bundleID: bundleID, names: names)
-        guard protection != .refused, pid != getpid() else {
+        guard protection != .refused, pid != getpid(), bundleID != OhmMacComputerScreen.panelService else {
             throw BrowserBridgeError.unsupportedAction(
                 "Computer use never reaches Ohm itself, password managers or system security prompts.")
         }
@@ -521,8 +525,7 @@ final class OhmMacComputer: Sendable {
 
     private func window(_ arguments: Arguments, of app: NSRunningApplication) throws -> OhmMacComputerWindow? {
         guard let id = arguments["windowId"]?.intValue else { return nil }
-        guard let found = OhmMacComputerWindow.windows(of: app.processIdentifier).first(where: { Int($0.id) == id })
-        else {
+        guard let found = OhmMacComputerScreen(app).lease(for: id) else {
             throw BrowserBridgeError.scriptError(
                 "windowId \(id) is not a window \(app.localizedName ?? "the app") shows now. Use computer windows.")
         }
@@ -539,7 +542,8 @@ final class OhmMacComputer: Sendable {
     private func readTree(_ arguments: Arguments, hand: ComputerHand<OhmMacComputerScreen>) throws -> String {
         try Self.json(
             hand.read(
-                window: try window(arguments, of: hand.screen.app).map { try element(of: $0, in: hand) },
+                window: try hand.screen.panelWindowID == nil
+                    ? window(arguments, of: hand.screen.app).map { try element(of: $0, in: hand) } : nil,
                 maxDepth: arguments["depth"]?.intValue ?? 40, maxNodes: arguments["maxNodes"]?.intValue ?? 800,
                 refsExpireInSeconds: Int(Self.refLifetime.components.seconds)))
     }
@@ -607,12 +611,8 @@ final class OhmMacComputer: Sendable {
             throw BrowserBridgeError.scriptError("That needs a `\(ref)`, or `\(x)` and `\(y)`.")
         }
         let appName = hand.screen.app.localizedName ?? "the app"
-        let leasedID = try window(arguments, of: hand.screen.app)?.id ?? hand.screen.targetWindowID
-        if let leasedID {
-            guard
-                let leased = OhmMacComputerWindow.all(of: hand.screen.app.processIdentifier)
-                    .first(where: { $0.id == leasedID })
-            else {
+        if let leasedID = hand.screen.targetWindowID {
+            guard let leased = hand.screen.displayWindow else {
                 throw BrowserBridgeError.scriptError(
                     "windowId \(leasedID) is no longer open for \(appName). Use computer windows.")
             }
@@ -742,11 +742,15 @@ final class OhmMacComputer: Sendable {
         }
         try await claimWindow(window, app: app, agentID: agentID)
         attend(to: window, by: agentID)
+        let screen = OhmMacComputerScreen(app, targetWindowID: window.id)
+        guard let display = screen.displayWindow else { throw BrowserBridgeError.scriptError("That window is gone.") }
         let sides = arguments["region"]?.arrayValue?.compactMap(\.doubleValue)
-        let region = sides.map { CGRect(x: $0[0], y: $0[1], width: $0[2], height: $0[3]) }?.intersection(window.bounds)
+        let region = sides.map { CGRect(x: $0[0], y: $0[1], width: $0[2], height: $0[3]) }?.intersection(display.bounds)
         do {
-            let pictures = try await OhmWindowPictures(window, side: region == nil ? Self.imageSide : .infinity)
+            let pictures = try await OhmWindowPictures(display, side: region == nil ? Self.imageSide : .infinity)
             guard let (image, scale) = try await pictures.picture(of: region),
+                let current = screen.displayWindow, current.id == display.id, current.pid == display.pid,
+                current.bounds == display.bounds,
                 let jpeg = NSBitmapImageRep(cgImage: image).representation(
                     using: .jpeg, properties: [.compressionFactor: 0.75])
             else {
@@ -756,7 +760,7 @@ final class OhmMacComputer: Sendable {
             return try Self.json(
                 ScreenshotReport(
                     base64JPEG: jpeg.base64EncodedString(), width: image.width, height: image.height,
-                    windowId: window.id, bounds: ComputerBounds(region ?? window.bounds),
+                    windowId: window.id, bounds: ComputerBounds(region ?? display.bounds),
                     pixelsPerPoint: Double(scale)))
         } catch let error as BrowserBridgeError {
             throw error

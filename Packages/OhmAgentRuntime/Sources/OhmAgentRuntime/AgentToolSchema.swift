@@ -693,7 +693,10 @@ public enum AgentToolCatalog {
                     ]),
                     "app": s, "bundleId": s, "windowId": i, "ref": str("Ref or exact name"), "x": n, "y": n,
                     "button": en(["left", "right"]), "count": int(nil, "2=double"), "toRef": s, "toX": n, "toY": n,
-                    "text": s, "replace": b, "key": str("e.g. Enter, Tab, s"),
+                    "text": s, "replace": b,
+                    "key": str(
+                        "Enter, Tab, s, etc. In Open or Save, use g with command and shift, type the path, then Return."
+                    ),
                     "modifiers": arr(en(["command", "shift", "option", "control", "fn"])),
                     "direction": en(["up", "down", "left", "right", "top", "bottom"]), "pages": i,
                     "path": arr(s, "Menu path"), "gone": b, "seconds": n, "full": b, "picture": b,
@@ -1928,6 +1931,7 @@ public actor AgentToolDispatcher {
             ["secret", "token", "apikey", "api", "pin", "credential", "key", "password", "auth", "login"],
             ["request_secret", "vault_new_password", "browser_sign_in"]
         ), (["mac", "desktop", "app", "finder", "notes", "native", "gui"], ["computer"]),
+        (["discord", "slack", "gmail", "notion", "linear", "github"], ["browser_open", "browser_tabs"]),
         (["file", "repo", "code", "shell", "bash", "cmd", "command", "folder", "project", "dir"], ["workspace_"]),
         (
             ["subagent", "child", "delegate", "spawn", "worker", "model", "provider"],

@@ -6,30 +6,11 @@ import Synchronization
 
 /// One running app as `ComputerHand` sees and works it, through Accessibility and Core Graphics.
 struct OhmMacComputerScreen: ComputerScreen {
-    // MARK: - Types
-
-    struct Element: Hashable {
-        let native: AXUIElement
-        static func == (one: Self, other: Self) -> Bool { CFEqual(one.native, other.native) }
-        func hash(into hasher: inout Hasher) { hasher.combine(CFHash(native)) }
-    }
-
-    private final class Earlier {
-        let foregroundOwner = UUID()
-        var isCancelled: @Sendable () -> Bool = { false }
-        var focus: OhmComputerFocus.Borrowed?
-        var windows = 0
-        var pointed: ContinuousClock.Instant?
-        var eventNumber = 1
-
-        func takeEventNumber() -> Int {
-            defer { eventNumber += 1 }
-            return eventNumber
-        }
-    }
-
     // MARK: - Static Variables
 
+    static let panelService = "com.apple.appkit.xpc.openAndSavePanelService"
+    private static let responsiblePID = symbol(
+        "responsibility_get_pid_responsible_for_pid", as: (@convention(c) (pid_t) -> pid_t).self)
     private static let describing = Mutex<Set<pid_t>>([])
     private static let secureField = "AXSecureTextField"
     private static let webArea = "AXWebArea"
@@ -77,6 +58,36 @@ struct OhmMacComputerScreen: ComputerScreen {
         return NSRunningApplication(processIdentifier: pid)
     }
 
+    // MARK: - Types
+
+    struct Element: Hashable {
+        let native: AXUIElement
+        static func == (one: Self, other: Self) -> Bool { CFEqual(one.native, other.native) }
+        func hash(into hasher: inout Hasher) { hasher.combine(CFHash(native)) }
+    }
+
+    private struct FilePanel {
+        let owner: OhmMacComputerWindow
+        let display: OhmMacComputerWindow
+        let input: OhmMacComputerWindow
+        let root: AXUIElement
+        let controls: Element
+    }
+
+    private final class Earlier {
+        let foregroundOwner = UUID()
+        var isCancelled: @Sendable () -> Bool = { false }
+        var focus: OhmComputerFocus.Borrowed?
+        var windows = 0
+        var pointed: ContinuousClock.Instant?
+        var eventNumber = 1
+
+        func takeEventNumber() -> Int {
+            defer { eventNumber += 1 }
+            return eventNumber
+        }
+    }
+
     // MARK: - Variables
 
     let app: NSRunningApplication
@@ -85,8 +96,11 @@ struct OhmMacComputerScreen: ComputerScreen {
     private let root: AXUIElement
     private let earlier = Earlier()
     private var name: String { app.localizedName ?? "The app" }
-    var isInFront: Bool { Self.frontApp?.processIdentifier == app.processIdentifier }
-    var focused: Element? { Self.element(root, kAXFocusedUIElementAttribute) }
+    var isInFront: Bool {
+        guard let front = Self.frontApp else { return false }
+        return front == app || front.processIdentifier == filePanel?.input.pid
+    }
+    var focused: Element? { keyboardFocus(in: filePanel) }
     var menuBar: Element? { Self.element(root, kAXMenuBarAttribute) }
     var hasOpenedSomething: Bool { windowCount > earlier.windows }
     private var windowCount: Int {
@@ -95,9 +109,11 @@ struct OhmMacComputerScreen: ComputerScreen {
     private var activeWindow: Element? {
         Self.element(root, kAXFocusedWindowAttribute) ?? Self.element(root, kAXMainWindowAttribute)
     }
-    var defaultButton: Element? { activeWindow.flatMap { Self.element($0.native, kAXDefaultButtonAttribute) } }
+    var defaultButton: Element? {
+        (filePanel?.controls ?? activeWindow).flatMap { Self.element($0.native, kAXDefaultButtonAttribute) }
+    }
     var isInSight: Bool {
-        guard let window = workingWindow, window.isOnScreen else { return false }
+        guard let window = displayWindow, window.isOnScreen else { return false }
         let box = window.bounds
         let windows = OhmMacComputerWindow.onScreen()
         return Self.sightSamples.contains { x in
@@ -110,7 +126,8 @@ struct OhmMacComputerScreen: ComputerScreen {
         if let targetWindowID {
             return OhmMacComputerWindow.all(of: app.processIdentifier).first(where: { $0.id == targetWindowID })
         }
-        return activeWindow.flatMap(listed) ?? OhmMacComputerWindow.windows(of: app.processIdentifier).first
+        return filePanel?.owner ?? activeWindow.flatMap(listed)
+            ?? OhmMacComputerWindow.windows(of: app.processIdentifier).first
     }
     private var isBuiltOnChromium: Bool {
         let folder = app.bundleURL?.appending(path: "Contents/Frameworks").path ?? ""
@@ -118,6 +135,65 @@ struct OhmMacComputerScreen: ComputerScreen {
             $0.hasSuffix(" Framework.framework")
         } == true
     }
+
+    // AppKit can display a sheet in the client while its controls and events belong to an offscreen
+    // window of the same size in the XPC service. The client keeps the lease, even in Go to Folder.
+    private var filePanel: FilePanel? {
+        let pid = app.processIdentifier
+        let services = NSRunningApplication.runningApplications(withBundleIdentifier: Self.panelService).filter {
+            $0.bundleURL?.path.hasPrefix("/System/Library/") == true
+                && Self.responsiblePID?($0.processIdentifier) == pid
+        }
+        guard !services.isEmpty, let active = activeWindow else { return nil }
+        let sheet = Self.string(active.native, kAXRoleAttribute) == kAXSheetRole
+        let owner = sheet ? Self.element(active.native, kAXWindowAttribute) : active
+        let windows = OhmMacComputerWindow.all()
+        // Standalone Open and Save dialogs can sit above the normal window layer.
+        let clientWindows = windows.filter { $0.pid == pid }
+        guard let owner, let host = listed(owner, among: clientWindows),
+            targetWindowID == nil || targetWindowID == host.id
+        else {
+            return nil
+        }
+        let attached =
+            sheet
+            ? active
+            : Self.elements(owner.native, kAXChildrenAttribute).first {
+                Self.string($0.native, kAXRoleAttribute) == kAXSheetRole
+            }
+        let proxy = attached ?? active
+        guard let bounds = Self.frame(proxy.native) else { return nil }
+        let visible = listed(proxy, among: clientWindows)
+        let candidates = services.compactMap { service -> FilePanel? in
+            let servicePID = service.processIdentifier
+            let serviceRoot = AXUIElementCreateApplication(servicePID)
+            let dialog =
+                Self.element(serviceRoot, kAXFocusedWindowAttribute)
+                ?? Self.element(serviceRoot, kAXMainWindowAttribute)
+            let focusedID = dialog.flatMap(Self.windowID)
+            guard
+                let input = Self.panelWindow(
+                    windows, servicePID: servicePID, matching: bounds, focusedID: focusedID,
+                    floating: attached == nil && Self.frontApp == service)
+            else { return nil }
+            if let dialog, focusedID == nil {
+                guard let frame = Self.frame(dialog.native), Self.isSame(frame, input.bounds) else { return nil }
+            }
+            let controls =
+                dialog ?? Self.elements(serviceRoot, kAXWindowsAttribute).first {
+                    Self.windowID($0) == input.id
+                } ?? proxy
+            let display = input.isOnScreen ? input : visible
+            guard let display, display.isOnScreen, Self.isSame(display.bounds, input.bounds) else { return nil }
+            return FilePanel(
+                owner: host, display: display, input: input, root: serviceRoot,
+                controls: controls)
+        }
+        return candidates.count == 1 ? candidates.first : nil
+    }
+
+    var displayWindow: OhmMacComputerWindow? { filePanel?.display ?? workingWindow }
+    var panelWindowID: CGWindowID? { filePanel?.input.id }
 
     // MARK: - Initializers
 
@@ -130,9 +206,45 @@ struct OhmMacComputerScreen: ComputerScreen {
 
     func setCancellationCheck(_ check: @escaping @Sendable () -> Bool) { earlier.isCancelled = check }
 
+    // MARK: - Actions - Open and Save panels
+
+    static func panelWindow(
+        _ windows: [OhmMacComputerWindow], servicePID: pid_t, matching bounds: CGRect,
+        focusedID: CGWindowID?, floating: Bool
+    ) -> OhmMacComputerWindow? {
+        let matches = windows.filter { window in
+            acceptsPanel(
+                sameService: window.pid == servicePID, sameBounds: isSame(window.bounds, bounds),
+                floating: floating && window.isOnScreen,
+                hasFocus: focusedID == window.id, focusKnown: focusedID != nil)
+        }
+        return matches.count == 1 ? matches.first : nil
+    }
+
+    // gdp: law Ignore panels of other apps: result implies sameService
+    // gdp: law Never take another focused window: (result && focusKnown) implies hasFocus
+    // gdp: law No unbound panel: result implies (sameBounds || (floating && hasFocus))
+    private static func acceptsPanel(
+        sameService: Bool, sameBounds: Bool, floating: Bool, hasFocus: Bool, focusKnown: Bool
+    ) -> Bool {
+        return sameService && ((sameBounds && (!focusKnown || hasFocus)) || (floating && hasFocus))
+    }
+
+    private static func windowID(_ element: Element) -> CGWindowID? {
+        var id: CGWindowID = 0
+        guard axWindowID?(element.native, &id) == .success, id != kCGNullWindowID else { return nil }
+        return id
+    }
+
+    func lease(for id: Int) -> OhmMacComputerWindow? {
+        if let panel = filePanel, Int(panel.display.id) == id || Int(panel.owner.id) == id { return panel.owner }
+        return OhmMacComputerWindow.windows(of: app.processIdentifier).first { Int($0.id) == id }
+    }
+
     // MARK: - Actions - Reading
 
     func roots() -> [Element] {
+        if let panel = filePanel { return [panel.controls] }
         var windows: [Element] = []
         var menuBars: [Element] = []
         for child in Self.elements(root, kAXChildrenAttribute) {
@@ -163,6 +275,17 @@ struct OhmMacComputerScreen: ComputerScreen {
     }
 
     func window(id: CGWindowID? = nil, filling bounds: CGRect, title: String?) -> Element? {
+        // A visible sheet can be AXFocusedWindow without being in AXWindows. Resolve it by ID
+        // for the screenshot scanner as well, so it scans the actual panel before and after capture.
+        if let id, let panel = filePanel, panel.display.id == id, Self.isSame(panel.display.bounds, bounds) {
+            guard !Self.elements(panel.controls.native, kAXChildrenAttribute).isEmpty else { return nil }
+            return panel.controls
+        }
+        if app.bundleIdentifier == Self.panelService, let id, let active = activeWindow,
+            Self.windowID(active) == id, !Self.elements(active.native, kAXChildrenAttribute).isEmpty
+        {
+            return active
+        }
         guard let windows = Self.checkedElements(root, kAXWindowsAttribute) else { return nil }
         var unmatched: [Element] = []
         if let id, let getWindow = Self.axWindowID {
@@ -187,9 +310,7 @@ struct OhmMacComputerScreen: ComputerScreen {
 
     func requireLeasedWindow() throws -> OhmMacComputerWindow? {
         guard let targetWindowID else { return nil }
-        guard
-            let found = OhmMacComputerWindow.all(of: app.processIdentifier).first(where: { $0.id == targetWindowID })
-        else {
+        guard let found = workingWindow ?? filePanel?.owner else {
             throw BrowserBridgeError.scriptError(
                 "windowId \(targetWindowID) is no longer open for \(name). Use computer windows.")
         }
@@ -197,7 +318,10 @@ struct OhmMacComputerScreen: ComputerScreen {
     }
 
     private func listed(_ window: Element) -> OhmMacComputerWindow? {
-        let all = OhmMacComputerWindow.all(of: app.processIdentifier)
+        listed(window, among: OhmMacComputerWindow.all(of: app.processIdentifier))
+    }
+
+    private func listed(_ window: Element, among all: [OhmMacComputerWindow]) -> OhmMacComputerWindow? {
         if let getWindow = Self.axWindowID {
             var windowID: CGWindowID = 0
             if getWindow(window.native, &windowID) == .success {
@@ -212,12 +336,18 @@ struct OhmMacComputerScreen: ComputerScreen {
 
     func read(_ element: Element) -> ComputerReading<Element>? {
         guard let values = Self.values(element.native, Self.readAttributes), let role = values[0] as? String,
-            Self.isAbsentOrValue(values[1]), Self.isTitleReadable(values[2]), Self.isTitleReadable(values[3]),
+            Self.isAbsentOrValue(values[1]), Self.isTitleReadable(values[2]),
             Self.isAbsentOrValue(values[7]), Self.isAbsentOrValue(values[8]),
             let children = Self.decodeChildren(values[9])
         else {
             return nil
         }
+        // File icons sometimes report AXFailure for their description. Cover the whole icon
+        // instead of treating it as readable or losing the rest of the sheet.
+        let coverIcon =
+            role == kAXImageRole && children.isEmpty && Self.axError(in: values[3]) == .failure
+            && (app.bundleIdentifier == Self.panelService || filePanel != nil)
+        guard coverIcon || Self.isTitleReadable(values[3]) else { return nil }
         let subrole = values[1] as? String
         let name = [values[2], values[3], role == kAXButtonRole ? values[1] : nil].lazy
             .compactMap { $0 as? String }.first { !$0.isEmpty }
@@ -225,9 +355,18 @@ struct OhmMacComputerScreen: ComputerScreen {
         reading.isEnabled = values[4] as? Bool != false
         reading.isFocused = values[5] as? Bool == true
         reading.isOpen = values[6] as? Bool == true
-        reading.isSecure = role == Self.secureField || subrole == Self.secureField
+        reading.isSecure = coverIcon || role == Self.secureField || subrole == Self.secureField
         reading.isWindowControl = subrole.map(Self.windowControls.contains) ?? false
         reading.frame = Self.frame(position: values[7], size: values[8])
+        // Each column in a file browser is a list. Offscreen entries can exhaust the tree
+        // budget before the Open and Cancel buttons or the next column are reached.
+        if role == kAXListRole, !children.isEmpty,
+            let visible = Self.checkedElements(element.native, kAXVisibleChildrenAttribute), !visible.isEmpty,
+            app.bundleIdentifier == Self.panelService || filePanel != nil
+        {
+            reading.children = visible
+            reading.hiddenRows = max(0, children.count - visible.count)
+        }
         if let attribute = Self.rowHolders[role], !keepRowsInView(&reading, of: element, attribute) { return nil }
         return reading
     }
@@ -309,6 +448,12 @@ struct OhmMacComputerScreen: ComputerScreen {
     }
 
     func owns(_ element: Element) -> Bool {
+        if let panel = filePanel {
+            if Self.element(panel.root, kAXFocusedUIElementAttribute) == element { return true }
+            return sequence(first: element, next: parent).prefix(32).contains {
+                $0 == panel.controls || Self.windowID($0) == panel.input.id
+            }
+        }
         guard let targetWindowID else { return true }
         guard let elementWindow = Self.window(of: element) else { return false }
         if let getWindow = Self.axWindowID {
@@ -364,10 +509,9 @@ struct OhmMacComputerScreen: ComputerScreen {
                 scrollWheelEvent2Source: CGEventSource(stateID: .privateState), units: .pixel, wheelCount: 2,
                 wheel1: delta.dy, wheel2: delta.dx, wheel3: 0)
         else { return false }
-        if let targetWindowID {
-            guard
-                let leased = OhmMacComputerWindow.all(of: app.processIdentifier)
-                    .first(where: { $0.id == targetWindowID }),
+        let panel = filePanel
+        if targetWindowID != nil || panel != nil {
+            guard let leased = panel?.input ?? workingWindow,
                 let frame, leased.bounds.contains(CGPoint(x: frame.midX, y: frame.midY))
             else { return false }
             event.location = CGPoint(x: frame.midX, y: frame.midY)
@@ -385,7 +529,7 @@ struct OhmMacComputerScreen: ComputerScreen {
         event.setIntegerValueField(.scrollWheelEventIsContinuous, value: 1)
         event.setIntegerValueField(.scrollWheelEventPointDeltaAxis1, value: Int64(delta.dy))
         event.setIntegerValueField(.scrollWheelEventPointDeltaAxis2, value: Int64(delta.dx))
-        event.postToPid(app.processIdentifier)
+        event.postToPid(panel?.input.pid ?? app.processIdentifier)
         return true
     }
 
@@ -446,7 +590,8 @@ struct OhmMacComputerScreen: ComputerScreen {
     func parent(of element: Element) -> Element? { Self.element(element.native, kAXParentAttribute) }
     func focus(_ element: Element) -> Bool {
         focused == element
-            || isInFront && owns(element) && Self.set(element.native, kAXFocusedAttribute, kCFBooleanTrue)
+            || (isInFront || filePanel != nil) && owns(element)
+                && Self.set(element.native, kAXFocusedAttribute, kCFBooleanTrue)
     }
     func isSecure(_ element: Element) -> Bool {
         Self.string(element.native, kAXSubroleAttribute) == Self.secureField
@@ -482,7 +627,7 @@ struct OhmMacComputerScreen: ComputerScreen {
 
     func pressMenuItem(for stroke: ComputerStroke) -> Bool {
         let flags = CGEventFlags(rawValue: stroke.flags)
-        guard flags.contains(.maskCommand), let character = stroke.character,
+        guard filePanel == nil, flags.contains(.maskCommand), let character = stroke.character,
             let bar = Self.element(root, kAXMenuBarAttribute)
         else { return false }
         let wanted =
@@ -506,23 +651,32 @@ struct OhmMacComputerScreen: ComputerScreen {
     // MARK: - Actions - Keyboard
 
     func send(_ text: String) throws {
+        let pid = try checkKeyboard()
         for (index, character) in text.enumerated() {
-            if index % 20 == 0 { try checkKeyboard() }
-            try post(ComputerStroke(keyCode: 0), text: Array(character.utf16.prefix(20)))
+            if index > 0, index % 20 == 0, try checkKeyboard() != pid {
+                throw BrowserBridgeError.scriptError("The keyboard target changed. Read the tree again.")
+            }
+            try post(ComputerStroke(keyCode: 0), to: pid, text: Array(character.utf16.prefix(20)))
             if index % 20 == 19 { pause(0.01) }
         }
         pause(0.01)
     }
 
     func send(_ stroke: ComputerStroke) throws {
-        try checkKeyboard()
-        try post(stroke, text: [])
+        try post(stroke, to: checkKeyboard(), text: [])
         pause(0.01)
     }
 
-    func checkKeyboardWindow() throws {
+    private func keyboardFocus(in panel: FilePanel?) -> Element? {
+        if let panel, let field = Self.element(panel.root, kAXFocusedUIElementAttribute) { return field }
+        return Self.element(root, kAXFocusedUIElementAttribute)
+    }
+
+    func checkKeyboardWindow() throws { try checkKeyboardWindow(in: filePanel) }
+
+    private func checkKeyboardWindow(in panel: FilePanel?) throws {
         guard let leased = try requireLeasedWindow() else { return }
-        guard activeWindow.flatMap(listed)?.id == leased.id else {
+        guard panel != nil || activeWindow.flatMap(listed)?.id == leased.id else {
             throw BrowserBridgeError.scriptError(
                 "Window \(leased.id) does not have \(name)'s keyboard. Choose a field by ref or request front.")
         }
@@ -533,16 +687,33 @@ struct OhmMacComputerScreen: ComputerScreen {
         try Task.checkCancellation()
     }
 
-    private func checkKeyboard() throws {
+    private func checkKeyboard() throws -> pid_t {
         try checkCancellation()
-        try checkKeyboardWindow()
-        guard !IsSecureEventInputEnabled(), focused.map(isSecure) != true else {
+        var panel = filePanel
+        try checkKeyboardWindow(in: panel)
+        try refuseSecureKeyboard(in: panel)
+        // A newly opened background sheet may not have a key window yet. Activating the
+        // client alone changes the tree and can look like the shortcut already worked.
+        if let pending = panel, !isInFront, Self.element(pending.root, kAXFocusedWindowAttribute) == nil {
+            try bringForward(for: nil)
+            guard wait(attempts: 25, until: { Self.element(pending.root, kAXFocusedWindowAttribute) != nil }),
+                let ready = filePanel, ready.input.id == pending.input.id
+            else { throw BrowserBridgeError.scriptError("The file panel did not take the keyboard.") }
+            try checkCancellation()
+            try refuseSecureKeyboard(in: ready)
+            panel = ready
+        }
+        return panel?.input.pid ?? app.processIdentifier
+    }
+
+    private func refuseSecureKeyboard(in panel: FilePanel?) throws {
+        guard !IsSecureEventInputEnabled(), keyboardFocus(in: panel).map(isSecure) != true else {
             throw BrowserBridgeError.unsupportedAction(
                 "A password field has the keyboard. Computer use never types there; ask the user to.")
         }
     }
 
-    private func post(_ stroke: ComputerStroke, text: [UInt16]) throws {
+    private func post(_ stroke: ComputerStroke, to pid: pid_t, text: [UInt16]) throws {
         let source = CGEventSource(stateID: .privateState)
         for isDown in [true, false] {
             guard let event = CGEvent(keyboardEventSource: source, virtualKey: stroke.keyCode, keyDown: isDown) else {
@@ -551,7 +722,7 @@ struct OhmMacComputerScreen: ComputerScreen {
             event.flags = event.flags.intersection([.maskNumericPad, .maskSecondaryFn])
                 .union(CGEventFlags(rawValue: stroke.flags))
             if !text.isEmpty { event.keyboardSetUnicodeString(stringLength: text.count, unicodeString: text) }
-            event.postToPid(app.processIdentifier)
+            event.postToPid(pid)
         }
     }
 
@@ -560,7 +731,10 @@ struct OhmMacComputerScreen: ComputerScreen {
     func post(_ click: ComputerClick, at point: CGPoint, on element: Element?) throws -> Bool {
         try checkCancellation()
         let window: OhmMacComputerWindow?
-        if let targetWindowID {
+        if let panel = filePanel {
+            guard panel.input.bounds.contains(point) else { return false }
+            window = panel.input
+        } else if let targetWindowID {
             guard let leased = try requireLeasedWindow() else { return false }
             guard leased.bounds.contains(point) else {
                 throw BrowserBridgeError.scriptError(
@@ -598,6 +772,7 @@ struct OhmMacComputerScreen: ComputerScreen {
     }
 
     private func targetWindow(where matches: (OhmMacComputerWindow) -> Bool) -> OhmMacComputerWindow? {
+        if let panel = filePanel { return matches(panel.input) ? panel.input : nil }
         let allOfPID = targetWindowID == nil ? [] : OhmMacComputerWindow.all(of: app.processIdentifier)
         let onScreen = targetWindowID == nil ? OhmMacComputerWindow.onScreen() : []
         if let hit = Self.selectTargetWindow(
@@ -632,9 +807,9 @@ struct OhmMacComputerScreen: ComputerScreen {
                     click.isRight ? .rightMouseUp : .leftMouseUp, at: place, in: window, flags: flags,
                     count: count, pressure: 0)
             else { throw BrowserBridgeError.scriptError("macOS refused the click.") }
-            down.postToPid(app.processIdentifier)
+            down.postToPid(window.pid)
             pause(0.02)
-            up.postToPid(app.processIdentifier)
+            up.postToPid(window.pid)
             pause(0.02)
         }
     }
@@ -654,11 +829,11 @@ struct OhmMacComputerScreen: ComputerScreen {
         guard let down = makeEvent(.leftMouseDown, at: start, pressure: 1),
             let up = makeEvent(.leftMouseUp, at: end, pressure: 0)
         else { return false }
-        down.postToPid(app.processIdentifier)
+        down.postToPid(window.pid)
         var last = start
         defer {
             let release = last == end ? up : makeEvent(.leftMouseUp, at: last, pressure: 0) ?? up
-            release.postToPid(app.processIdentifier)
+            release.postToPid(window.pid)
         }
         pause(0.05)
         for step in 1...16 {
@@ -668,7 +843,7 @@ struct OhmMacComputerScreen: ComputerScreen {
             guard let drag = makeEvent(.leftMouseDragged, at: point, pressure: 1) else {
                 throw BrowserBridgeError.scriptError("macOS interrupted the drag.")
             }
-            drag.postToPid(app.processIdentifier)
+            drag.postToPid(window.pid)
             last = point
             pause(0.015)
         }
@@ -699,7 +874,8 @@ struct OhmMacComputerScreen: ComputerScreen {
         let leased = try requireLeasedWindow()
         let window = leased == nil ? element.flatMap(Self.window(of:)) : nil
         let needsRaise =
-            leased.map { activeWindow.flatMap(listed)?.id != $0.id } ?? (window != nil && window != activeWindow)
+            leased.map { filePanel == nil && activeWindow.flatMap(listed)?.id != $0.id }
+            ?? (window != nil && window != activeWindow)
         if !isInFront || needsRaise { try waitForPause() }
         earlier.windows = windowCount
         let previous = Self.frontApp
@@ -762,7 +938,7 @@ struct OhmMacComputerScreen: ComputerScreen {
     }
 
     func click(at point: CGPoint, _ click: ComputerClick) throws {
-        if let leased = try requireLeasedWindow(), !leased.bounds.contains(point) {
+        if let leased = try filePanel?.display ?? requireLeasedWindow(), !leased.bounds.contains(point) {
             throw BrowserBridgeError.scriptError(
                 "\(Int(point.x)), \(Int(point.y)) is not inside windowId \(leased.id) of \(name).")
         }
@@ -774,7 +950,9 @@ struct OhmMacComputerScreen: ComputerScreen {
 
     func drag(from start: CGPoint, to end: CGPoint, flags: UInt64) throws {
         try Task.checkCancellation()
-        if let leased = try requireLeasedWindow(), !leased.bounds.contains(start) || !leased.bounds.contains(end) {
+        if let leased = try filePanel?.display ?? requireLeasedWindow(),
+            !leased.bounds.contains(start) || !leased.bounds.contains(end)
+        {
             throw BrowserBridgeError.scriptError(
                 "Drag coordinates must stay inside windowId \(leased.id) of \(name).")
         }
@@ -877,7 +1055,7 @@ struct OhmMacComputerScreen: ComputerScreen {
     }
 
     func show(_ gesture: ComputerGesture, at frame: CGRect) {
-        let window = workingWindow
+        let window = displayWindow
         let agentID = self.agentID
         DispatchQueue.main.async { OhmUsedApps.shared.show(gesture, at: frame, in: window, by: agentID) }
         if window?.isOnScreen == true, earlier.pointed.map({ .now - $0 > .seconds(1) }) ?? true {
@@ -887,6 +1065,17 @@ struct OhmMacComputerScreen: ComputerScreen {
     }
 
     func element(at point: CGPoint) -> Element? {
+        if let panel = filePanel {
+            guard panel.input.bounds.contains(point) else { return nil }
+            var hit: AXUIElement?
+            for source in [panel.root, root] {
+                if AXUIElementCopyElementAtPosition(source, Float(point.x), Float(point.y), &hit) == .success, let hit {
+                    let candidate = Element(native: hit)
+                    if owns(candidate) { return candidate }
+                }
+            }
+            return nil
+        }
         if let targetWindowID {
             guard
                 let leased = OhmMacComputerWindow.all(of: app.processIdentifier)
@@ -911,7 +1100,7 @@ struct OhmMacComputerScreen: ComputerScreen {
         var hit: AXUIElement?
         var pid: pid_t = 0
         let windows = OhmMacComputerWindow.onScreen()
-        if let targetWindowID {
+        if let targetWindowID = filePanel?.display.id ?? targetWindowID {
             let passed = Set(
                 NSRunningApplication.runningApplications(withBundleIdentifier: "com.apple.dock")
                     .map(\.processIdentifier))
@@ -1097,11 +1286,13 @@ struct OhmMacComputerWindow: Equatable {
     static func windows(of pid: pid_t) -> [OhmMacComputerWindow] {
         all(of: pid).filter { $0.isOnScreen || $0.title?.isEmpty == false }
     }
-    static func all(of pid: pid_t) -> [OhmMacComputerWindow] {
+    static func all(of pid: pid_t? = nil) -> [OhmMacComputerWindow] {
         var onScreen: [OhmMacComputerWindow] = []
         var offScreen: [OhmMacComputerWindow] = []
         for window in listed([.optionAll, .excludeDesktopElements], kCGNullWindowID)
-        where window.pid == pid && window.layer == 0 && window.bounds.width > 40 && window.bounds.height > 40 {
+        where (pid == nil || window.pid == pid && window.layer == 0)
+            && window.bounds.width > 40 && window.bounds.height > 40
+        {
             if window.isOnScreen { onScreen.append(window) } else { offScreen.append(window) }
         }
         return onScreen + offScreen

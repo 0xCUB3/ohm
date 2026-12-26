@@ -635,6 +635,34 @@ final class WebKitAgentStageTests: XCTestCase {
         XCTAssertNil(OhmMacComputerScreen.decodeChildren(NSNull()))
     }
 
+    func testFilePanelRoutesToTheClientsServiceEvenWhenOnlyTheSheetIsOnScreen() {
+        let sheet = CGRect(x: 10, y: 30, width: 600, height: 480)
+        let service: pid_t = 71
+        func window(_ id: CGWindowID, pid: pid_t, visible: Bool) -> OhmMacComputerWindow {
+            OhmMacComputerWindow(id: id, pid: pid, layer: 0, bounds: sheet, title: nil, isOnScreen: visible)
+        }
+        let proxy = window(1, pid: 42, visible: true)
+        let unrelated = window(2, pid: 72, visible: true)
+        let input = window(3, pid: service, visible: false)
+        let windows = [unrelated, proxy, input]
+        func route(
+            _ candidates: [OhmMacComputerWindow], focused: CGWindowID? = nil, floating: Bool = false,
+            bounds: CGRect? = nil
+        ) -> OhmMacComputerWindow? {
+            OhmMacComputerScreen.panelWindow(
+                candidates, servicePID: service, matching: bounds ?? sheet, focusedID: focused, floating: floating)
+        }
+
+        XCTAssertEqual(route(windows), input)
+        XCTAssertNil(route(windows, focused: unrelated.id, floating: true))
+        XCTAssertNil(route(windows, focused: input.id, bounds: sheet.offsetBy(dx: 100, dy: 0)))
+        let other = window(4, pid: service, visible: true)
+        XCTAssertNil(route(windows + [other]))
+        XCTAssertEqual(route(windows + [other], focused: input.id), input)
+        XCTAssertEqual(route([other], focused: other.id, floating: true, bounds: .zero), other)
+        XCTAssertNil(route([other], floating: true, bounds: .zero))
+    }
+
     func testSelectTargetWindowRespectsWindowLease() {
         let pid: pid_t = 42
         let sharedPoint = CGPoint(x: 100, y: 100)

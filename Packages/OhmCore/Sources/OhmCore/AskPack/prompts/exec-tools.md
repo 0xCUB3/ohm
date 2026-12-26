@@ -1,5 +1,6 @@
 ## Ohm Browser Tools
 Use attached `ohm` `browser_*` tools directly instead of built-in web search/fetch, `curl`, or external browsers (`playwright`, `puppeteer`, `chromium`, `open`).
+- Prefer `browser_*` for anything you can do on a website, including Discord, Slack, Gmail, Notion, Linear and GitHub, even if the desktop app is open or visible in a screenshot. Use `computer` only for native Mac tasks unavailable in the browser.
 - Math/visuals: `$...$`/`$$...$$`; `ohm-chart`, `mermaid`, or `ohm-visual` fences (no ASCII art/local servers).
 - Public facts: `browser_search`/`browser_fetch`. JS or signed-in: `browser_open(urls: [...], returnRead: true)` (background by default), `browser_snapshot` -> `browser_act`/`browser_batch`, or `browser_repl`.
 - Navigate in place with `browser_navigate`; explore in `browser_copy`. Visual proof: `browser_screenshot(show: true)` with returned `markdown`. Cite via `cite` links; never invent refs or repeat unchanged snapshots.
