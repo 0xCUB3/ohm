@@ -21,6 +21,11 @@ final class OhmTakeoverInput {
     struct Desktop {
         var frontmostApplication: () -> NSRunningApplication? = { NSWorkspace.shared.frontmostApplication }
         var isTrusted: () -> Bool = { AXIsProcessTrusted() }
+        var windowQuiet: () -> Bool = {
+            [CGEventType.leftMouseDown, .rightMouseDown, .keyDown].allSatisfy {
+                CGEventSource.secondsSinceLastEventType(.hidSystemState, eventType: $0) > 0.35
+            }
+        }
         var post: (CGEvent, pid_t?) -> Void = { event, pid in
             if let pid { event.postToPid(pid) } else { event.post(tap: .cgSessionEventTap) }
         }
@@ -121,12 +126,12 @@ final class OhmTakeoverInput {
 
     @discardableResult
     func apply(
-        _ events: [TakeoverInputEvent], to target: Target, authorized: () -> Bool = { true }
+        _ events: [TakeoverInputEvent], to target: Target, authorized: @MainActor () async -> Bool = { true }
     ) async -> Bool {
         // Reject a batch with a focus-changing prefix before posting even its first press.
         if case .display = target, events.dropLast().contains(where: \.endsDesktopBatch) { return false }
         for event in events {
-            guard !released, authorized(), !Task.isCancelled else { return false }
+            guard !released, await authorized(), !released, !Task.isCancelled else { return false }
             if let button = event.button, !Self.mouseDown.indices.contains(button) { continue }
             if let count = event.clickCount, !(0...3).contains(count) { continue }
             switch target {
@@ -457,10 +462,14 @@ final class OhmTakeoverInput {
     // MARK: - Actions - Native App Window
 
     private func applyToAppWindow(_ event: TakeoverInputEvent, window: OhmMacComputerWindow) {
-        // Yield to local host input while the person is active.
-        let localKinds: [CGEventType] = [.leftMouseDown, .rightMouseDown, .keyDown]
-        let quiet = localKinds.map { CGEventSource.secondsSinceLastEventType(.hidSystemState, eventType: $0) }.min()
-        guard (quiet ?? 1) > 0.35 else { return }
+        // Local activity blocks new presses, but never strands a remote press.
+        if event.kind == .keyUp {
+            guard let code = event.keyCode, heldKeyCodes.remove(code) != nil else { return }
+        } else if event.kind == .pointerUp {
+            guard heldMouseButtons.remove(event.button ?? 0) != nil else { return }
+        } else if !desktop.windowQuiet() {
+            return
+        }
 
         let bounds = window.boundsNow
         let mods = Self.nsModifiers(event.modifierSet)
@@ -487,8 +496,7 @@ final class OhmTakeoverInput {
 
         case .pointerUp:
             let button = event.button ?? 0
-            guard let local = Self.clampedPoint(u: event.u, v: event.v, size: bounds.size) else { return }
-            heldMouseButtons.remove(button)
+            let local = Self.clampedPoint(u: event.u, v: event.v, size: bounds.size) ?? lastPointerPoint
             lastPointerPoint = local
             postAppMouse(
                 button == 1 ? .rightMouseUp : .leftMouseUp, at: local, window: window,
@@ -496,10 +504,19 @@ final class OhmTakeoverInput {
 
         case .scroll:
             guard let (dx, dy) = Self.clampedScroll(event) else { return }
-            CGEvent(
-                scrollWheelEvent2Source: CGEventSource(stateID: .privateState), units: .pixel, wheelCount: 2,
-                wheel1: Int32(dy.rounded()), wheel2: Int32(dx.rounded()), wheel3: 0
-            )?.postToPid(window.pid)
+            if event.u != nil || event.v != nil {
+                guard let local = Self.clampedPoint(u: event.u, v: event.v, size: bounds.size) else { return }
+                lastPointerPoint = local
+            }
+            guard
+                let scroll = CGEvent(
+                    scrollWheelEvent2Source: CGEventSource(stateID: .privateState), units: .pixel, wheelCount: 2,
+                    wheel1: Int32(dy.rounded()), wheel2: Int32(dx.rounded()), wheel3: 0
+                )
+            else { return }
+            scroll.location = CGPoint(x: bounds.minX + lastPointerPoint.x, y: bounds.minY + lastPointerPoint.y)
+            scroll.flags = cgMods
+            desktop.post(scroll, window.pid)
 
         case .keyDown:
             guard let keyCode = event.keyCode else { return }
@@ -508,7 +525,6 @@ final class OhmTakeoverInput {
 
         case .keyUp:
             guard let keyCode = event.keyCode else { return }
-            heldKeyCodes.remove(keyCode)
             postAppKey(keyCode, down: false, window: window, flags: cgMods)
 
         case .text:
@@ -519,7 +535,7 @@ final class OhmTakeoverInput {
                 for isDown in [true, false] {
                     if let cg = CGEvent(keyboardEventSource: source, virtualKey: 0, keyDown: isDown) {
                         cg.keyboardSetUnicodeString(stringLength: units.count, unicodeString: units)
-                        cg.postToPid(window.pid)
+                        desktop.post(cg, window.pid)
                     }
                 }
             }
@@ -532,11 +548,14 @@ final class OhmTakeoverInput {
     ) {
         let location = OhmMacComputerScreen.windowLocalLocation(
             for: local, windowHeight: windowHeight ?? window.bounds.height)
-        NSEvent.mouseEvent(
-            with: type, location: location, modifierFlags: modifiers,
-            timestamp: ProcessInfo.processInfo.systemUptime, windowNumber: Int(window.id),
-            context: nil, eventNumber: 0, clickCount: clickCount, pressure: pressure
-        )?.cgEvent?.postToPid(window.pid)
+        guard
+            let mouse = NSEvent.mouseEvent(
+                with: type, location: location, modifierFlags: modifiers,
+                timestamp: ProcessInfo.processInfo.systemUptime, windowNumber: Int(window.id),
+                context: nil, eventNumber: 0, clickCount: clickCount, pressure: pressure
+            )?.cgEvent
+        else { return }
+        desktop.post(mouse, window.pid)
     }
 
     private func postAppKey(
@@ -547,7 +566,7 @@ final class OhmTakeoverInput {
                 keyboardEventSource: CGEventSource(stateID: .privateState), virtualKey: keyCode, keyDown: down)
         else { return }
         cg.flags = flags
-        cg.postToPid(window.pid)
+        desktop.post(cg, window.pid)
     }
 
     // MARK: - Actions - Mapping

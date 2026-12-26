@@ -29,6 +29,8 @@ struct OhmWindowPictures {
     // MARK: - Variables
 
     private let window: OhmMacComputerWindow
+    private let side: CGFloat
+    private let bounds: CGRect
     private let filter: SCContentFilter
     private let configuration = SCStreamConfiguration()
 
@@ -37,6 +39,8 @@ struct OhmWindowPictures {
     /// Pictures at most `side` pixels wide and high, for a card unless said.
     init(_ window: OhmMacComputerWindow, side: CGFloat = cardSide) async throws {
         self.window = window
+        self.side = side
+        bounds = window.boundsNow
         filter = try await Self.filter(of: window)
         let size = filter.contentRect.size
         let scale = min(CGFloat(filter.pointPixelScale), side / max(size.width, size.height, 1))
@@ -61,17 +65,20 @@ struct OhmWindowPictures {
     /// The window now, for a card that shows many. Always checks secrets before
     /// and after capture so a newly shown field is never transmitted unredacted.
     mutating func next() async throws -> CGImage? {
-        try await picture(of: nil)?.image
+        if bounds != window.boundsNow { self = try await Self(window, side: side) }
+        return try await picture(of: nil)?.image
     }
 
     /// The window for an agent, or the part `region` of it, a place on screen, with the pixels to a point.
     func picture(of region: CGRect?) async throws -> (image: CGImage, scale: CGFloat)? {
-        guard let before = await secrets() else { return nil }
+        guard bounds == window.boundsNow, let before = await secrets(), bounds == window.boundsNow else { return nil }
         let whole = try await capture()
-        guard let after = await secrets(), let image = Self.cover(before + after, on: whole) else { return nil }
-        let scale = CGFloat(image.width) / max(window.bounds.width, 1)
+        guard bounds == window.boundsNow, let after = await secrets(), bounds == window.boundsNow,
+            let image = Self.cover(before + after, on: whole)
+        else { return nil }
+        let scale = CGFloat(image.width) / max(bounds.width, 1)
         guard let region else { return (image, scale) }
-        let part = region.offsetBy(dx: -window.bounds.minX, dy: -window.bounds.minY)
+        let part = region.offsetBy(dx: -bounds.minX, dy: -bounds.minY)
         let pixels = CGRect(
             x: part.minX * scale, y: part.minY * scale, width: part.width * scale, height: part.height * scale)
         return image.cropping(to: pixels.integral).map { ($0, scale) }
@@ -90,8 +97,7 @@ struct OhmWindowPictures {
                     return continuation.resume(returning: nil)
                 }
                 let screen = OhmMacComputerScreen(app)
-                let bounds = window.boundsNow
-                guard bounds.width > 0, bounds.height > 0 else {
+                guard bounds == window.boundsNow, bounds.width > 0, bounds.height > 0 else {
                     return continuation.resume(returning: nil)
                 }
                 continuation.resume(

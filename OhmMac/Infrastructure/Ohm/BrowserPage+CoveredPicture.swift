@@ -13,12 +13,16 @@ extension BrowserPage {
     /// is covered in both places.
     func coveredPicture(width: CGFloat) async -> NSImage? {
         let document = committedNavigationCount
-        guard let before = await secretFields() else { return nil }
+        let viewport = viewportSize
+        guard let before = await secretFields(), document == committedNavigationCount, viewport == viewportSize else {
+            return nil
+        }
         let picture = await withCheckedContinuation { continuation in
             captureViewport(width: width) { continuation.resume(returning: $0) }
         }
         guard let picture, picture.size.width > 0, let after = await secretFields(),
-            document == committedNavigationCount
+            document == committedNavigationCount, viewport == viewportSize, before.width == after.width,
+            before.height == after.height
         else { return nil }
         let size = picture.size
         let covers = before.covers(in: size) + (after == before ? [] : after.covers(in: size))

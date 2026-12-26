@@ -1,5 +1,6 @@
 import AppKit
 import OhmAgentRuntime
+import OhmDeviceLink
 import ScreenCaptureKit
 import Synchronization
 import WebKit
@@ -210,6 +211,135 @@ final class WebKitAgentStageTests: XCTestCase {
             try await webView.callAsyncJavaScript("return console.log === window.origConsoleLog;", contentWorld: .page)
             as? Bool
         XCTAssertEqual(consoleUnpatched, true)
+    }
+
+    func testSuspendedLiveInputRechecksSessionLockPermissionAndOwnership() async {
+        let window = OhmMacComputerWindow(
+            id: .max, pid: -1, layer: 0, bounds: CGRect(x: 20, y: 30, width: 200, height: 100),
+            title: nil, isOnScreen: true)
+        enum Loss: CaseIterable { case replacement, revocation, lock, ownership }
+        for loss in Loss.allCases {
+            var posted: [CGEventType] = []
+            let input = OhmTakeoverInput(
+                desktop: .init(windowQuiet: { true }, post: { event, _ in posted.append(event.type) }))
+            let target = OhmTakeoverInput.Target.appWindow(window)
+            var active = UUID()
+            let original = active
+            var permitted = true
+            var unlocked = true
+            var owned = true
+            let applied = await input.apply(
+                [.init(kind: .keyDown, keyCode: 4), .init(kind: .keyDown, keyCode: 5)], to: target
+            ) {
+                if !posted.isEmpty {
+                    await withCheckedContinuation { continuation in
+                        Task { @MainActor in
+                            switch loss {
+                            case .replacement: active = UUID()
+                            case .revocation: permitted = false
+                            case .lock: unlocked = false
+                            case .ownership: owned = false
+                            }
+                            continuation.resume()
+                        }
+                    }
+                }
+                return OhmTakeoverHost.permitsAccess(
+                    sameSession: active == original, permitted: permitted, shareable: unlocked, owned: owned)
+            }
+            XCTAssertFalse(applied)
+            input.releaseHeldInputs(on: target)
+            XCTAssertEqual(posted, [.keyDown, .keyUp])
+        }
+    }
+
+    func testWindowScrollAndHeldReleasesDuringLocalInput() async throws {
+        var quiet = true
+        var posted: [CGEvent] = []
+        let input = OhmTakeoverInput(
+            desktop: .init(windowQuiet: { quiet }, post: { event, _ in posted.append(event) }))
+        let window = OhmMacComputerWindow(
+            id: .max, pid: -1, layer: 0, bounds: CGRect(x: 20, y: 30, width: 200, height: 100),
+            title: nil, isOnScreen: true)
+        let target = OhmTakeoverInput.Target.appWindow(window)
+        await input.apply(
+            [
+                .init(kind: .pointerDown, u: 0.25, v: 0.5),
+                .init(kind: .scroll, deltaY: 10, modifiers: [.shift, .option]),
+                .init(kind: .keyDown, keyCode: 4),
+            ], to: target)
+        let scroll = try XCTUnwrap(posted.first { $0.type == .scrollWheel })
+        XCTAssertEqual(scroll.location, CGPoint(x: 70, y: 80))
+        XCTAssertTrue(scroll.flags.contains([.maskShift, .maskAlternate]))
+        quiet = false
+        await input.apply(
+            [
+                .init(kind: .keyDown, keyCode: 5), .init(kind: .keyUp, keyCode: 5),
+                .init(kind: .keyUp, keyCode: 4), .init(kind: .pointerUp),
+            ], to: target)
+        XCTAssertEqual(posted.map(\.type), [.leftMouseDown, .scrollWheel, .keyDown, .keyUp, .leftMouseUp])
+        input.releaseHeldInputs(on: target)
+        XCTAssertEqual(posted.count, 5)
+    }
+
+    func testProtectedPageWaitsForCreditAndRefreshesAnUnchangedPicture() async throws {
+        let app = try BrowserMacApplication()
+        let bridge = OhmOhmBrowserBridge(application: app)
+        defer { bridge.release() }
+        let server = try await OhmHiddenCopyTests.Server(
+            html: "<title>Static</title><input type=password value=secret>")
+        defer { server.listener.cancel() }
+        let space = try XCTUnwrap(app.browser.shownSpace)
+        let id = try XCTUnwrap(app.browser.openNewTab(url: server.url, in: space.id, selecting: true))
+        let page = try bridge.page(id, reading: true)
+        await bridge.settle(page)
+        let capture = OhmTakeoverCapture(source: .browserPage(page), maxWidth: 640, prefersH264: true)
+        defer { capture.stop() }
+        var credit = false
+        var checks = 0
+        var frames = [OhmTakeoverEncoder.EncodedFrame]()
+        capture.start(
+            hasCredit: {
+                checks += 1
+                return credit
+            },
+            onFrame: { frame, _ in
+                frames.append(frame)
+                credit = false
+                return true
+            })
+        try await Task.sleep(for: .milliseconds(200))
+        XCTAssertEqual(checks, 1)
+        for count in 1...2 {
+            if count == 2 { capture.requestKeyFrame() }
+            credit = true
+            capture.creditAvailable()
+            let deadline = ContinuousClock.now + .seconds(5)
+            while frames.count < count && ContinuousClock.now < deadline {
+                try await Task.sleep(for: .milliseconds(10))
+            }
+            XCTAssertEqual(frames.count, count)
+            XCTAssertTrue(try XCTUnwrap(frames.last).isKeyFrame)
+        }
+    }
+
+    func testCaptureComparesEveryChannelAndIgnoresRowPadding() throws {
+        func image(changing offset: Int?) throws -> CGImage {
+            var bytes = Data(repeating: 100, count: 1024 * 32)
+            if let offset { bytes[offset] = 99 }
+            return try XCTUnwrap(
+                CGImage(
+                    width: 251, height: 32, bitsPerComponent: 8, bitsPerPixel: 32, bytesPerRow: 1024,
+                    space: CGColorSpaceCreateDeviceRGB(),
+                    bitmapInfo: .init(rawValue: CGImageAlphaInfo.premultipliedLast.rawValue),
+                    provider: try XCTUnwrap(CGDataProvider(data: bytes as CFData)), decode: nil,
+                    shouldInterpolate: false, intent: .defaultIntent))
+        }
+        let reference = try image(changing: nil)
+        XCTAssertTrue(OhmTakeoverCapture.identical(reference, try image(changing: 1023)))
+        for channel in 0..<4 {
+            XCTAssertFalse(OhmTakeoverCapture.identical(reference, try image(changing: 31 * 1024 + 1000 + channel)))
+        }
     }
 
     func testWindowLocalYFlipAndCursorRestoreGuard() {

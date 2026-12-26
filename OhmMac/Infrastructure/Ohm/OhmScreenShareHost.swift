@@ -601,6 +601,7 @@ final class OhmScreenShareHost: NSObject, ScreenShareHosting {
             return false
         }
         stream.checkSize()
+        guard stream.capture.frameIsCurrent else { return false }
         guard let sequence = stream.credits.consumeCredit(isKeyFrame: frame.isKeyFrame) else { return false }
         let event = TakeoverFrameEvent(
             takeoverID: stream.id, sequence: sequence, geometryGeneration: stream.generation,
@@ -654,6 +655,7 @@ final class OhmScreenShareHost: NSObject, ScreenShareHosting {
             stream.applying = true
             defer { stream.applying = false }
             let applied = await stream.input.apply(request.events, to: stream.target) {
+                stream.checkSize()
                 guard self.active === stream, !owner.changing, owner.mode == .control,
                     owner.authenticated, AXIsProcessTrusted(), stream.generation == request.geometryGeneration
                 else { return false }
