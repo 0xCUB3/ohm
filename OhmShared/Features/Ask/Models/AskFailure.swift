@@ -21,8 +21,47 @@ struct AskFailure: Sendable {
 
     // MARK: - Static Variables
 
-    /// In the order they are looked for: an expired sign-in often names the connection it broke too.
+    /// In the order they are looked for: specific macOS permissions and CLI auth come before generic sign-in errors,
+    /// and an expired sign-in often names the connection it broke too.
     private static let kinds = [
+        Kind(
+            pattern: #"-1743\b|not authorized to send apple events"#,
+            remedy: .tryAgain
+        ) { _ in String(localized: "Allow Ohm in System Settings > Privacy & Security > Automation, then try again.") },
+        Kind(
+            pattern: #"screen(?: & system audio)? recording"#,
+            remedy: .tryAgain
+        ) { _ in
+            String(
+                localized:
+                    "Allow Ohm in System Settings > Privacy & Security > Screen & System Audio Recording, then quit and reopen Ohm."
+            )
+        },
+        Kind(
+            pattern: #"\baccessibility\b"#,
+            remedy: .tryAgain
+        ) { _ in
+            String(localized: "Allow Ohm in System Settings > Privacy & Security > Accessibility, then try again.")
+        },
+        Kind(
+            pattern: #"full disk access"#,
+            remedy: .tryAgain
+        ) { _ in
+            String(localized: "Allow Ohm in System Settings > Privacy & Security > Full Disk Access, then try again.")
+        },
+        Kind(
+            pattern: #"operation not permitted|\beperm\b"#,
+            remedy: .tryAgain
+        ) { _ in
+            String(
+                localized:
+                    "macOS blocked access. Check System Settings > Privacy & Security (Files & Folders or Full Disk Access), then try again."
+            )
+        },
+        Kind(
+            pattern: #"gh auth login|not logged into (?:any )?github|gh:.*(?:auth|logged in)"#,
+            remedy: .tryAgain
+        ) { _ in String(localized: "GitHub CLI isn’t signed in. Run gh auth login in Terminal, then try again.") },
         Kind(
             pattern:
                 #"sign in to|log ?in\b|logged out|unauthori[sz]ed|authenticat|invalid (x-)?api[ _-]?key|oauth|\b401\b"#,

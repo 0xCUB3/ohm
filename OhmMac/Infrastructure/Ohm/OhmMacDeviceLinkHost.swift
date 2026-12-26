@@ -1132,7 +1132,8 @@ final class OhmMacDeviceLinkHost: BrowserDeviceLinkHosting {
             id: a.id, summary: a.summary, site: a.site, toolName: a.toolName, kind: a.kind.rawValue,
             candidatePath: a.candidatePath, detail: a.detail, fieldDiffs: a.fieldDiffs.isEmpty ? nil : a.fieldDiffs,
             actionVerb: a.actionVerb, isUndoable: a.isUndoable ? true : nil, reason: a.reason,
-            alwaysTitle: a.alwaysTitle, signInNeed: a.signInNeed, canTakeover: a.canTakeover ? true : nil)
+            alwaysTitle: a.alwaysTitle, signInNeed: a.signInNeed, appName: a.app?.name,
+            opensSettings: a.app?.opensSettings, canTakeover: a.canTakeover ? true : nil)
     }
 
     private static func actionReceipt(_ r: BrowserAskActionReceipt) -> RemoteChatActionReceipt {

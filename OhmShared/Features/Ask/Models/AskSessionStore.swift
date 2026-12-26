@@ -28,11 +28,12 @@ struct AskMacModels: Codable, Sendable {
     var hostLoad: DeviceHostLoad?
 }
 
-enum AskAnswerDelivery {
+enum AskAnswerDelivery: Equatable {
     /// The owner of this device is being asked who they are, before a yes that signs in on a paired Mac.
     case confirming
     case sending
     case failed
+    case authFailed(String)
 }
 
 /// How reading a chat's turns from its Mac went.
@@ -2320,19 +2321,55 @@ final class AskSessionStore {
         }
         answerDeliveries[approvalID] = .confirming
         Task {
-            let isOwner: Bool?
+            let outcome: Result<Bool, Error>
             do {
-                isOwner = try await authenticator.authenticate(reason: context.approval.summary)
+                outcome = .success(try await authenticator.authenticate(reason: context.approval.summary))
             } catch let error as LAError where [.userCancel, .appCancel, .systemCancel].contains(error.code) {
-                isOwner = false
+                outcome = .success(false)
             } catch {
-                isOwner = nil
+                outcome = .failure(error)
             }
             guard answerDeliveries[approvalID] == .confirming else { return }
-            answerDeliveries[approvalID] = isOwner == nil ? .failed : nil
-            // Its Space may have been locked while the person was asked.
-            guard isOwner == true, let now = approvalContext(for: approvalID), isVisible(now.thread) else { return }
-            deliver(approvalID, allowed: true, always: always)
+            switch outcome {
+            case .success(let isOwner):
+                answerDeliveries[approvalID] = nil
+                // Its Space may have been locked while the person was asked.
+                guard isOwner, let now = approvalContext(for: approvalID), isVisible(now.thread) else { return }
+                deliver(approvalID, allowed: true, always: always)
+            case .failure(let error):
+                answerDeliveries[approvalID] = .authFailed(Self.authenticationFailureMessage(for: error))
+            }
+        }
+    }
+
+    private static func authenticationFailureMessage(for error: Error) -> String {
+        guard let laError = error as? LAError else {
+            let detail = error.localizedDescription.trimmingCharacters(in: .whitespacesAndNewlines)
+            return detail.isEmpty
+                ? String(localized: "Couldn’t verify your identity on this device. Try again.") : detail
+        }
+        switch laError.code {
+        case .passcodeNotSet:
+            return String(localized: "Set a passcode on this device to approve sign-ins.")
+        case .biometryLockout:
+            #if os(macOS)
+                return String(localized: "Touch ID is locked. Unlock your Mac with your password, then try again.")
+            #else
+                return String(localized: "Biometrics are locked. Unlock with your passcode, then try again.")
+            #endif
+        case .biometryNotEnrolled:
+            #if os(macOS)
+                return String(
+                    localized: "Touch ID isn’t set up. Use your password or set up Touch ID in System Settings.")
+            #else
+                return String(localized: "Set up Face ID or Touch ID in Settings to approve sign-ins.")
+            #endif
+        case .biometryNotAvailable:
+            return String(localized: "Authentication isn’t available on this device.")
+        default:
+            let detail = laError.localizedDescription.trimmingCharacters(in: .whitespacesAndNewlines)
+            return detail.isEmpty
+                ? String(localized: "Couldn’t verify your identity on this device. Try again.") : detail
         }
     }
 

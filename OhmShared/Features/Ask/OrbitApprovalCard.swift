@@ -85,8 +85,11 @@ struct OrbitApprovalCard: View {
     }
     private var errorMessage: String? {
         if let codeError { return codeError }
-        return ask.answerDeliveries[approval.id] == .failed
-            ? String(localized: "Could not deliver decision. Try again.") : nil
+        switch ask.answerDeliveries[approval.id] {
+        case .failed: return String(localized: "Could not deliver decision. Try again.")
+        case .authFailed(let message): return message
+        case .confirming, .sending, nil: return nil
+        }
     }
     private var displayedReason: String? {
         if isRemoteHost && waitsForPerson && !canOpenRemotePage {
@@ -116,7 +119,11 @@ struct OrbitApprovalCard: View {
         case .workspaceWrite: return nil
         case .workspaceMissing: return folder
         case .action where approval.app != nil:
-            return opensSettings ? String(localized: "Ohm opens the right place and waits for you.") : nil
+            guard opensSettings else { return nil }
+            guard isRemoteHost else { return String(localized: "Ohm opens the right place and waits for you.") }
+            let hostName = ask.hostName(for: thread.hostDeviceID)
+            return String(
+                localized: "Opens System Settings on \(hostName). Allow Ohm there, then reopen Ohm if prompted.")
         case .action:
             let details = [place, approval.isUndoable ? String(localized: "Can be undone") : ""].filter { !$0.isEmpty }
             return details.isEmpty ? nil : details.joined(separator: " • ")

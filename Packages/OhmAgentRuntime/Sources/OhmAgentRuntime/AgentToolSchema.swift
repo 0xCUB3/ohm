@@ -455,7 +455,7 @@ public enum AgentDispatchError: Error, Sendable, Equatable, CustomStringConverti
         case .unknownTool(let name): "Unknown tool '\(name)'. Call tools/list to see the available Ohm tools."
         case .invalidArguments(let detail): detail
         case .deniedByTrustDial(let mode, let tool):
-            "'\(tool)' is not allowed in \(mode.title) mode, which never changes anything. The person can choose Ask or Full Access in Settings."
+            "'\(tool)' is not allowed in \(mode.title) mode, which never changes anything. The person can choose Ask or Full Access in the Ask composer permission menu or Ohm Settings > Ask."
         case .privateSpaceMemoryBlocked: "Sovereign Memory is disabled inside Private Spaces."
         case .privateSpaceReadBlocked: "Private Space tabs and data cannot be read or modified by agents."
         case .tabClosed(let address):
@@ -3247,7 +3247,15 @@ public actor AgentToolDispatcher {
         guard let handler = context.approvalHandler else { throw AgentDispatchError.approvalRequired(request) }
         guard await waitingForPerson({ await handler(request) }) else { throw computerUse.decline(question) }
         if let missing = target.missing, !(await bridge.grantComputerPermission(missing)) {
-            throw computerUse.decline(question)
+            let guidance =
+                switch missing {
+                case .accessibility:
+                    "Accessibility still isn't granted in System Settings > Privacy & Security > Accessibility. Enable Ohm there and try again."
+                case .screenRecording:
+                    "Screen & System Audio Recording still isn't granted in System Settings > Privacy & Security > Screen & System Audio Recording. Enable Ohm there, then quit and reopen Ohm before retrying."
+                }
+            throw AgentDispatchError.computerUseBlocked(
+                "The user approved using \(target.app.name), but macOS \(guidance)")
         }
     }
     private func authorizeComputer(
@@ -3427,7 +3435,8 @@ public actor AgentToolDispatcher {
         guard toolName == "computer" else { return }
         try requireNonPrivate(context)
         guard context.computerUseEnabled else {
-            throw AgentDispatchError.computerUseBlocked("Computer use is off. Enable it in Ohm Settings.")
+            throw AgentDispatchError.computerUseBlocked(
+                "Computer use is off. Enable it in Ohm Settings > Advanced > Command Line > Computer use.")
         }
     }
     private func enforceDrivingSession(for toolName: String, context: AgentPolicyContext) async throws {

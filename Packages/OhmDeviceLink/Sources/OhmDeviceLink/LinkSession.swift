@@ -553,6 +553,10 @@ public struct RemoteChatApproval: Identifiable, Codable, Sendable, Equatable, Ha
     public let reason: String?
     public let alwaysTitle: String?
     public let signInNeed: SignInNeed?
+    /// Name of the Mac app this approval is about, when it targets computer use.
+    public var appName: String? = nil
+    /// True when allowing this approval opens System Settings on the host Mac.
+    public var opensSettings: Bool? = nil
     /// True when the host can stream a live target (never carries raw PIDs, window IDs, or tab IDs).
     public let canTakeover: Bool?
 
@@ -561,12 +565,14 @@ public struct RemoteChatApproval: Identifiable, Codable, Sendable, Equatable, Ha
         kind: String = "action", candidatePath: String? = nil, detail: String? = nil,
         fieldDiffs: [String: String]? = nil, actionVerb: String? = nil, isUndoable: Bool? = nil,
         reason: String? = nil, alwaysTitle: String? = nil,
-        signInNeed: SignInNeed? = nil, canTakeover: Bool? = nil
+        signInNeed: SignInNeed? = nil, appName: String? = nil, opensSettings: Bool? = nil,
+        canTakeover: Bool? = nil
     ) {
         (self.id, self.summary, self.site, self.toolName, self.kind) = (id, summary, site, toolName, kind)
         (self.candidatePath, self.detail, self.fieldDiffs) = (candidatePath, detail, fieldDiffs)
         (self.actionVerb, self.isUndoable, self.reason) = (actionVerb, isUndoable, reason)
         (self.alwaysTitle, self.signInNeed, self.canTakeover) = (alwaysTitle, signInNeed, canTakeover)
+        (self.appName, self.opensSettings) = (appName, opensSettings)
     }
 }
 
@@ -705,7 +711,7 @@ public struct RemoteChatSessionDetail: Codable, Sendable, Equatable {
                         id: $0.id, summary: $0.summary, site: $0.site, toolName: $0.toolName, kind: $0.kind,
                         candidatePath: $0.candidatePath, actionVerb: $0.actionVerb, isUndoable: $0.isUndoable,
                         reason: $0.reason, alwaysTitle: $0.alwaysTitle, signInNeed: $0.signInNeed,
-                        canTakeover: $0.canTakeover)
+                        appName: $0.appName, opensSettings: $0.opensSettings, canTakeover: $0.canTakeover)
                 }
             default: break
             }

@@ -495,7 +495,7 @@ public final class OhmPullRequestWatcher: Sendable {
                         let outcome =
                             switch result {
                             case .success(let snapshot): Self.evaluateSnapshot(snapshot, for: latest)
-                            case .failure: Self.evaluateFailure(for: latest)
+                            case .failure(let error): Self.evaluateFailure(error, for: latest)
                             }
                         if outcome.shouldRemove {
                             current.watches.removeValue(forKey: watchID)
@@ -628,15 +628,31 @@ public final class OhmPullRequestWatcher: Sendable {
         return (next, OhmPRWatchEvent(watch: next, bullets: bullets, summary: summary, stopped: false), false)
     }
 
-    private static func evaluateFailure(for watch: OhmPRWatch) -> (
+    private static func evaluateFailure(_ error: Error, for watch: OhmPRWatch) -> (
         updated: OhmPRWatch, event: OhmPRWatchEvent?, shouldRemove: Bool
     ) {
         var next = watch
+        if case WatchError.ghUnavailable = error {
+            let summary = "Install GitHub CLI (brew install gh) and run gh auth login to watch pull requests."
+            return (next, OhmPRWatchEvent(watch: next, bullets: [.exhausted], summary: summary, stopped: true), true)
+        }
+        if case WatchError.commandFailed(_, let stderr) = error, isAuthFailure(stderr) {
+            let summary =
+                "Stopped watching PR #\(watch.prNumber): GitHub CLI isn't signed in or lacks access. Run gh auth login in Terminal and try again."
+            return (next, OhmPRWatchEvent(watch: next, bullets: [.exhausted], summary: summary, stopped: true), true)
+        }
         next.consecutiveFailures += 1
         guard next.consecutiveFailures >= maxConsecutiveFailures else { return (next, nil, false) }
         let summary =
             "Stopped watching PR #\(watch.prNumber) after \(maxConsecutiveFailures) consecutive read failures."
         return (next, OhmPRWatchEvent(watch: next, bullets: [.exhausted], summary: summary, stopped: true), true)
+    }
+
+    private static func isAuthFailure(_ stderr: String) -> Bool {
+        stderr.range(
+            of: #"not logged into|gh auth login|bad credentials|\b(401|403)\b"#,
+            options: [.regularExpression, .caseInsensitive]
+        ) != nil
     }
 
     // MARK: - Actions - Timer & Persistence

@@ -604,6 +604,9 @@ final class OhmRemoteAskBackend: BrowserAskBackend {
             actionVerb: approval.actionVerb, isUndoable: approval.isUndoable ?? false, reason: approval.reason,
             signInNeed: approval.signInNeed, canTakeover: approval.canTakeover ?? false)
         shown.alwaysTitle = approval.alwaysTitle
+        if let appName = approval.appName {
+            shown.app = BrowserAskApproval.App(name: appName, opensSettings: approval.opensSettings ?? false)
+        }
         return shown
     }
 
