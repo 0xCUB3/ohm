@@ -51,6 +51,7 @@ final class WebKitEngineBinding: EngineBinding {
     var memoryStores: [UUID: WKWebsiteDataStore] = [:]
     /// Held strongly per Space so closing the last web tab keeps in-memory session cookies alive.
     var persistentStores: [UUID: WKWebsiteDataStore] = [:]
+    var cookieFlushers: [UUID: WebKitCookieFlusher] = [:]
     let sessionCookies: WebKitSessionCookieArchive
     var pendingSessionRestores: [UUID: Task<Void, Never>] = [:]
     let contentRules: WebKitContentRules
@@ -291,9 +292,13 @@ final class WebKitEngineBinding: EngineBinding {
             memoryStores[profileID] = store
             return store
         }
-        if let store = persistentStores[profileID] { return store }
+        if let store = persistentStores[profileID] {
+            cookieFlushers[profileID]?.resume()
+            return store
+        }
         let store = BrowserWebsiteDataStore.persistent(forProfile: profileID)
         persistentStores[profileID] = store
+        cookieFlushers[profileID] = WebKitCookieFlusher(store: store)
         let saved = sessionCookies.load(for: profileID)
         if !saved.isEmpty {
             pendingSessionRestores[profileID] = Task { [weak self] in
@@ -308,8 +313,14 @@ final class WebKitEngineBinding: EngineBinding {
     func flushPersistentData() async {
         guard !keepsProfilesInMemory else { return }
         for (profileID, store) in persistentStores {
-            sessionCookies.save(await BrowserWebsiteDataStore.sessionCookies(in: store), for: profileID)
+            cookieFlushers[profileID]?.resume()
             await BrowserWebsiteDataStore.flushCookies(in: store)
+            // Saving before the restore ends would drop the cookies it has yet to bring back.
+            await pendingSessionRestores[profileID]?.value
+            let cookies = await BrowserWebsiteDataStore.sessionCookies(in: store)
+            // An erased profile keeps nothing.
+            guard persistentStores[profileID] === store else { continue }
+            sessionCookies.save(cookies, for: profileID)
         }
     }
 

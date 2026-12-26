@@ -218,9 +218,10 @@ final class MobileBrowserWindowSceneModel {
         let backgroundTask = MobileBackgroundTask(named: "Save pending edits")
         Task { [browser, pages] in
             await BrowserPersistenceFlush().run {
+                // Cookies go first, so a slow save cannot use up the time they need.
+                await browser.core.engines.flushPersistentData()
                 await browser.flushPendingSyncPersistenceUntilSettled()
                 await pages.flushPendingTabStateWrites()
-                await browser.core.engines.flushPersistentData()
             }
             backgroundTask.end()
         }

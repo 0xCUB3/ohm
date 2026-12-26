@@ -123,9 +123,9 @@ struct BrowserMacWindowScene: View {
     private func flushPendingPersistence() {
         pages.archiveResidentTabStates()
         Task {
+            await browser.core.engines.flushPersistentData()
             await browser.flushPendingSyncPersistence()
             await pages.flushPendingTabStateWrites()
-            await browser.core.engines.flushPersistentData()
         }
     }
 }

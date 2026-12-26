@@ -61,9 +61,10 @@ extension BrowserMacApplication {
         let pools = [pages] + windowCoordinator.openWindowPages
         for pool in pools { pool.archiveResidentTabStates() }
         await BrowserPersistenceFlush().run { [browser] in
+            // Cookies go first, so a slow save cannot use up the time they need.
+            await browser.core.engines.flushPersistentData()
             await browser.flushPendingSyncPersistenceUntilSettled()
             for pool in pools { await pool.flushPendingTabStateWrites() }
-            await browser.core.engines.flushPersistentData()
         }
     }
 
