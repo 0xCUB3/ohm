@@ -44,10 +44,10 @@ struct OrbitSettingsPictures<Value: Hashable, Picture: View>: View {
             .background(Color(nsColor: .textBackgroundColor))
             .clipShape(shape)
             .overlay(shape.strokeBorder(.separator))
-            .padding(3)
+            .padding(4)
             .overlay {
                 if selection == choice {
-                    RoundedRectangle(cornerRadius: 9).strokeBorder(Color.accentColor, lineWidth: 2)
+                    RoundedRectangle(cornerRadius: 10).strokeBorder(Color.accentColor, lineWidth: 2)
                 }
             }
             .accessibilityHidden(true)

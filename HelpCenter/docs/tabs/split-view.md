@@ -15,7 +15,7 @@ Use any of these paths:
 
 - Drag a sidebar tab onto the current page.
 - Open the tab context menu and choose the Split View action.
-- Right-click or touch and hold a page link, then choose **Open Link in Split View**.
+- Right-click a page link on Mac, or secondary-click it with a pointer or trackpad on iPad, then choose **Open Link in Split View**. (Touching and holding a link on iPhone or iPad opens it in Peek, where iPad also offers **Open in Split**.)
 - Run **Split With Next Tab** from the command bar or assign it a shortcut.
 
 A one-card placeholder lets you add the next tab without losing the first page.

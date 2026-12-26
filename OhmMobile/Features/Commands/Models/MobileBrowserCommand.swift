@@ -14,7 +14,8 @@ struct MobileBrowserCommand {
         // Tabs
         .newTab: .init(menuTitle: { _ in "New Tab" }, run: { $0.model.openNewTabAndSearch() }),
         .closeTabOrWindow: .init(
-            menuTitle: { _ in "Close Tab" }, isEnabled: { $0.canCloseTab }, run: { $0.closeTab() }),
+            menuTitle: { $0?.showsPeek == true ? "Close Peek" : "Close Tab" },
+            isEnabled: { $0.canCloseTab }, run: { $0.closeTab() }),
         .toggleSelectedTabPinned: .init(
             menuTitle: { $0?.browser.shownTab?.placement == .pinned ? "Unpin Tab" : "Pin Tab" },
             isEnabled: { $0.browser.shownTab != nil }, run: { $0.togglePin() }),
@@ -74,15 +75,15 @@ struct MobileBrowserCommand {
             isEnabled: hasPage, run: { context in Task { await context.page?.pickElementToBlock() } }),
         .showBlockedElements: .init(
             isEnabled: { $0.blockedElements?.exist == true }, run: { $0.showBlockedElements() }),
-        .findInPage: .init(isEnabled: hasPage, run: { $0.model.findOnPage() }),
+        .findInPage: .init(isEnabled: hasPage, run: { $0.findOnPage() }),
         .findNext: .init(isEnabled: canFindAgain, run: { $0.page?.find.findAgain(.forward) }),
         .findPrevious: .init(isEnabled: canFindAgain, run: { $0.page?.find.findAgain(.backward) }),
-        .zoomIn: .init(isEnabled: hasPage, run: { $0.model.pages.zoomIn() }),
-        .zoomOut: .init(isEnabled: hasPage, run: { $0.model.pages.zoomOut() }),
-        .actualSize: .init(isEnabled: hasPage, run: { $0.model.pages.resetZoom() }),
-        .copyPageLink: .init(isEnabled: hasPage, run: { $0.model.pages.copyPageLink() }),
-        .copyPageLinkAsMarkdown: .init(isEnabled: hasPage, run: { $0.model.pages.copyPageLinkAsMarkdown() }),
-        .copyPageTitle: .init(isEnabled: hasPage, run: { $0.model.pages.copyPageTitle() }),
+        .zoomIn: .init(isEnabled: hasTabPage, run: { $0.model.pages.zoomIn() }),
+        .zoomOut: .init(isEnabled: hasTabPage, run: { $0.model.pages.zoomOut() }),
+        .actualSize: .init(isEnabled: hasTabPage, run: { $0.model.pages.resetZoom() }),
+        .copyPageLink: .init(isEnabled: hasTabPage, run: { $0.model.pages.copyPageLink() }),
+        .copyPageLinkAsMarkdown: .init(isEnabled: hasTabPage, run: { $0.model.pages.copyPageLinkAsMarkdown() }),
+        .copyPageTitle: .init(isEnabled: hasTabPage, run: { $0.model.pages.copyPageTitle() }),
         .openPageInPrivateWindow: .init(
             menuTitle: { _ in "Open in Private Browsing" }, isAvailable: { !$0.isPrivate }, isEnabled: hasPage,
             run: { $0.openPageInPrivateBrowsing() }),
@@ -111,11 +112,12 @@ struct MobileBrowserCommand {
             isAvailable: { !$0.isPrivate && OhmAIFeatures.shared.isEnabled },
             run: { $0.model.openAskTab() }),
         .askAboutPage: .init(
-            isAvailable: { !$0.isPrivate && OhmAIFeatures.shared.isEnabled }, isEnabled: hasPage,
+            isAvailable: { !$0.isPrivate && OhmAIFeatures.shared.isEnabled }, isEnabled: hasTabPage,
             run: { $0.model.send(.ask(attachingPage: true)) }),
     ]
 
     private static let hasPage = { @MainActor (context: Context) in context.page != nil }
+    private static let hasTabPage = { @MainActor (context: Context) in !context.showsPeek && context.page != nil }
     private static let showsSite = { @MainActor (context: Context) in
         context.page?.live.displayURL?.host()?.isEmpty == false
     }

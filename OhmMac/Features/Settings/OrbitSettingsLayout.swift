@@ -15,15 +15,26 @@ enum OrbitSettingsMetrics {
     static let listSpacing: CGFloat = 10
     static let listHeight: CGFloat = 443
     static let borderRadius: CGFloat = 6
+    static let labelWidth: CGFloat = 190
 }
 
 // MARK: - Form
 
+extension EnvironmentValues {
+    @Entry fileprivate var orbitSettingsLabelWidth: CGFloat? = nil
+}
+
 struct OrbitSettingsForm<Content: View>: View {
     var margin = OrbitSettingsMetrics.margin
+    var labelWidth: CGFloat? = nil
     @ViewBuilder let content: Content
     var body: some View {
-        Form { content }.formStyle(.columns).fixedSize().padding(margin).frame(maxWidth: .infinity)
+        Form { content }
+            .formStyle(.columns)
+            .fixedSize()
+            .environment(\.orbitSettingsLabelWidth, labelWidth)
+            .padding(margin)
+            .frame(maxWidth: .infinity, alignment: labelWidth == nil ? .center : .leading)
     }
 }
 
@@ -32,6 +43,7 @@ struct OrbitSettingsRow<Content: View>: View {
 
     let title: String
     @ViewBuilder let content: Content
+    @Environment(\.orbitSettingsLabelWidth) private var labelWidth
 
     // MARK: - Initializers
 
@@ -43,7 +55,11 @@ struct OrbitSettingsRow<Content: View>: View {
         LabeledContent {
             content
         } label: {
-            Text("\(title):")
+            if let labelWidth {
+                Text("\(title):").frame(width: labelWidth, alignment: .trailing)
+            } else {
+                Text("\(title):")
+            }
         }
     }
 }

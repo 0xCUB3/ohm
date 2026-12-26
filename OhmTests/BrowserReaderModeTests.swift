@@ -116,16 +116,88 @@ final class BrowserReaderModeTests: XCTestCase {
         XCTAssertEqual(focused as? String, "ohm-reader-mode-host")
     }
 
+    func testActivateDeduplicatesHeaderBylineAndPreservesDateAndLeadImage() async throws {
+        let web = try await loadHTML(
+            """
+            <html><body><article>
+            <header>
+              <h1>Header Byline Fixture</h1>
+              <p class="byline">By Jordan Rivera</p>
+              <time datetime="2026-05-01">May 1, 2026</time>
+              <img src="https://reader.ohm.test/lead.jpg" alt="Lead photo">
+            </header>
+            <p>This first paragraph contains enough prose for the Reader Mode article extractor to recognize the page as a readable article document across both WebKit and Chromium hosts.</p>
+            <p>This second paragraph continues the article with additional body text so that the combined character count and paragraph count comfortably satisfy the Reader Mode thresholds.</p>
+            <p>This third paragraph finishes the fixture article and verifies that header metadata stays intact after removing the duplicate author byline.</p>
+            </article></body></html>
+            """)
+        let document = BrowserContentReaderModeDocument(webView: web, translation: BrowserPageTranslation())
+        try await captureShadowRoot(in: web)
+
+        try await document.activateReaderMode()
+
+        let result =
+            try await evaluate(
+                """
+                const main = readerRoot.querySelector('main');
+                const article = readerRoot.querySelector('.article');
+                const author = 'By Jordan Rivera';
+                return {
+                  headerByline: main.querySelector(':scope > .byline')?.textContent || '',
+                  authorCount: main.textContent.split(author).length - 1,
+                  articleHasDate: article.textContent.includes('May 1, 2026'),
+                  articleImages: Array.from(article.querySelectorAll('img'), (image) => image.src),
+                  headerCount: article.querySelectorAll('header').length
+                };
+                """, in: web) as? [String: Any]
+        XCTAssertEqual(result?["headerByline"] as? String, "By Jordan Rivera")
+        XCTAssertEqual(result?["authorCount"] as? Int, 1)
+        XCTAssertEqual(result?["articleHasDate"] as? Bool, true)
+        XCTAssertEqual(result?["articleImages"] as? [String], ["https://reader.ohm.test/lead.jpg"])
+        XCTAssertEqual(result?["headerCount"] as? Int, 1)
+
+        // An emptied header containing only the title and byline is removed.
+        let emptyHeaderWeb = try await loadHTML(
+            """
+            <html><body><article>
+            <header>
+              <h1>Empty Header Fixture</h1>
+              <p class="byline">By Jordan Rivera</p>
+            </header>
+            <p>This first paragraph contains enough prose for the Reader Mode article extractor to recognize the page as a readable article document across both WebKit and Chromium hosts.</p>
+            <p>This second paragraph continues the article with additional body text so that the combined character count and paragraph count comfortably satisfy the Reader Mode thresholds.</p>
+            <p>This third paragraph finishes the fixture article so Reader Mode removes a header left empty after title and byline deduplication.</p>
+            </article></body></html>
+            """)
+        let emptyHeaderDocument = BrowserContentReaderModeDocument(
+            webView: emptyHeaderWeb, translation: BrowserPageTranslation())
+        try await captureShadowRoot(in: emptyHeaderWeb)
+        try await emptyHeaderDocument.activateReaderMode()
+
+        let emptyHeaderCount =
+            try await evaluate(
+                "return readerRoot.querySelectorAll('.article header').length", in: emptyHeaderWeb) as? Int
+        XCTAssertEqual(emptyHeaderCount, 0)
+    }
+
+    private func captureShadowRoot(in web: WKWebView) async throws {
+        // Reader's shadow root is closed, so the test keeps hold of it as it is made.
+        _ = try await evaluate(
+            """
+            const attachShadow = Element.prototype.attachShadow;
+            Element.prototype.attachShadow = function (options) {
+              return globalThis.readerRoot = attachShadow.call(this, options);
+            };
+            """, in: web)
+    }
+
     private func evaluate(_ body: String, in web: WKWebView) async throws -> Any? {
         try await web.callAsyncJavaScript(
             body, arguments: [:], in: nil, contentWorld: BrowserReaderModeController.contentWorld)
     }
 
     private func fixture(extra: String = "") async throws -> WKWebView {
-        let configuration = WKWebViewConfiguration()
-        configuration.websiteDataStore = .nonPersistent()
-        let web = WKWebView(frame: CGRect(x: 0, y: 0, width: 800, height: 600), configuration: configuration)
-        web.loadHTMLString(
+        try await loadHTML(
             """
             <html style="overflow-y: scroll"><body><article>
             <h1>Reader Print Fixture</h1>
@@ -134,9 +206,14 @@ final class BrowserReaderModeTests: XCTestCase {
             <p>This third paragraph finishes the fixture article and verifies that print layout rules apply while active and that navigating away into bfcache restores the original page state cleanly.</p>
             \(extra)
             </article></body></html>
-            """,
-            baseURL: URL(string: "https://reader.ohm.test")
-        )
+            """)
+    }
+
+    private func loadHTML(_ html: String) async throws -> WKWebView {
+        let configuration = WKWebViewConfiguration()
+        configuration.websiteDataStore = .nonPersistent()
+        let web = WKWebView(frame: CGRect(x: 0, y: 0, width: 800, height: 600), configuration: configuration)
+        web.loadHTMLString(html, baseURL: URL(string: "https://reader.ohm.test"))
         try await waitForLoad(web)
         return web
     }

@@ -42,7 +42,7 @@ struct OrbitGeneralSettingsPane: View {
         #if os(macOS)
             VStack(spacing: 0) {
                 BrowserDefaultBrowserRow()
-                OrbitSettingsForm {
+                OrbitSettingsForm(labelWidth: OrbitSettingsMetrics.labelWidth) {
                     OrbitSettingsPopUp(SettingsItem.startupBehavior.title, selection: $preferences.startupBehavior) {
                         ForEach([StartupBehavior.lastActiveTab, .showStartPage], id: \.self) { Text($0.title).tag($0) }
                     }

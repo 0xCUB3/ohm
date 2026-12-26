@@ -108,7 +108,7 @@ const makeBridge = () => {
     return null;
   };
 
-  const sanitize = (source) => {
+  const sanitize = (source, removedByline = null) => {
     const wrapper = document.createElement("div");
     const clone = source.cloneNode(true);
     // Only the page's own elements know what they show, so each is matched with its copy
@@ -119,7 +119,7 @@ const makeBridge = () => {
     const imageSources = new Map();
     copies.forEach((copy, index) => {
       const original = isPaired ? originals[index] : copy;
-      if (isPaired && getComputedStyle(original).display === "none") {
+      if (isPaired && (getComputedStyle(original).display === "none" || original === removedByline)) {
         copy.remove();
       } else if (copy.tagName === "IMG") {
         imageSources.set(copy, imageAddress(original));
@@ -199,7 +199,9 @@ const makeBridge = () => {
       "[rel='author'], [itemprop='author'], .byline, .author"
     );
     const value = normalizedText(element);
-    return value.length <= 160 ? value : "";
+    return element && value && value.length <= 160
+      ? { element, text: value }
+      : { element: null, text: "" };
   };
 
   const availability = () => articleCandidate() !== null;
@@ -244,11 +246,16 @@ const makeBridge = () => {
 
     const title = articleTitle(candidate);
     const byline = articleByline(candidate);
-    const content = sanitize(candidate);
+    const content = sanitize(candidate, byline.text ? byline.element : null);
     const duplicateTitle = content.querySelector("h1");
     if (duplicateTitle && normalizedText(duplicateTitle) === title) {
       duplicateTitle.remove();
     }
+    content.querySelectorAll("header").forEach((header) => {
+      if (!normalizedText(header) && !header.querySelector("img, figure, time, picture, hr, table")) {
+        header.remove();
+      }
+    });
 
     host = document.createElement("div");
     host.id = hostIdentifier;
@@ -348,10 +355,10 @@ const makeBridge = () => {
     const heading = document.createElement("h1");
     heading.textContent = title;
     main.appendChild(heading);
-    if (byline) {
+    if (byline.text) {
       const author = document.createElement("p");
       author.className = "byline";
-      author.textContent = byline;
+      author.textContent = byline.text;
       main.appendChild(author);
     }
     articleRoot = document.createElement("div");

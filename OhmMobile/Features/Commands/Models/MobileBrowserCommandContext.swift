@@ -15,7 +15,15 @@ struct MobileBrowserCommandContext {
     let openInPrivateBrowsing: ((URL) -> Void)?
 
     var browser: BrowserStore { model.browser }
-    var page: MobileBrowserPage? { model.selectedPage }
+    var activePeekRequest: BrowserPeekRequest? {
+        transientBrowsing.peekRequests.last { $0.isSelected(in: browser) }
+    }
+    var activePeekPage: MobileBrowserPage? {
+        guard let request = activePeekRequest else { return nil }
+        return model.pages.host.peekPage(over: request.sourceTabID, where: { $0 == request })
+    }
+    var showsPeek: Bool { activePeekRequest != nil }
+    var page: MobileBrowserPage? { showsPeek ? activePeekPage : model.selectedPage }
     var isPrivate: Bool { browser.isPrivateBrowsing }
 
     private var assignment: BrowserSpaceRuntimeAssignment? {
@@ -23,12 +31,13 @@ struct MobileBrowserCommandContext {
     }
 
     private var showsTransientPage: Bool {
-        transientBrowsing.peekRequest != nil || transientBrowsing.quickWindowRequest != nil
+        showsPeek || transientBrowsing.quickWindowRequest != nil
     }
 
     // MARK: - Variables - Tabs
 
     var canCloseTab: Bool {
+        if showsPeek { return true }
         guard !showsTransientPage, let tab = browser.shownTab, let space = browser.shownSpace else { return false }
         return !browser.closingLeavesOnlyTheWindow(tab.id, in: space.id)
     }
@@ -84,6 +93,10 @@ struct MobileBrowserCommandContext {
     }
 
     func closeTab() {
+        if let request = activePeekRequest {
+            transientBrowsing.dismissPeek(request)
+            return
+        }
         guard canCloseTab, let tab = browser.shownTab, let space = browser.shownSpace else { return }
         change { browser in
             // A saved or pinned tab puts its page away, which the page host
@@ -183,6 +196,14 @@ struct MobileBrowserCommandContext {
     }
 
     // MARK: - Actions - Page
+
+    func findOnPage() {
+        if showsPeek {
+            activePeekPage?.find.present()
+        } else {
+            model.findOnPage()
+        }
+    }
 
     /// Toggles content blocking for the page the window shows, which finishes
     /// on its own once the engine applies it.

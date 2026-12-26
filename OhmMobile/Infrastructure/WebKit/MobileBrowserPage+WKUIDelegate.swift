@@ -129,6 +129,35 @@ extension MobileBrowserPage: WKUIDelegate {
                         image: UIImage(systemName: space.settings.symbol)
                     ) { _ in open(currentSpace) }
                 ]
+                if UIDevice.current.userInterfaceIdiom == .pad {
+                    if host?.transientBrowsing != nil {
+                        actions.append(
+                            UIAction(
+                                title: String(localized: "Open Link in Peek"),
+                                image: UIImage(systemName: "rectangle.on.rectangle")
+                            ) { [weak self] _ in
+                                guard let self, isCurrent() else { return }
+                                self.openPeek(
+                                    BrowserPeekRequest(
+                                        url: url, sourceTabID: source.tabID, sourceTitle: context.title,
+                                        spaceAssignment: currentSpace, trigger: .contextMenu))
+                            })
+                    }
+                    if let browser = linkDestinationHost.browser,
+                        browser.canOpenLinkInSplit(joining: source.tabID, matching: currentSpace)
+                    {
+                        actions.append(
+                            UIAction(
+                                title: String(localized: "Open Link in Split View"),
+                                image: UIImage(systemName: "rectangle.split.2x1")
+                            ) { [weak self] _ in
+                                guard let self, isCurrent(), let browser = self.linkDestinationHost.browser else {
+                                    return
+                                }
+                                _ = browser.openLinkInSplit(url: url, joining: source.tabID, matching: currentSpace)
+                            })
+                    }
+                }
                 let spaces = linkDestinationHost.otherSpaces(from: source)
                 if !spaces.isEmpty {
                     actions.append(

@@ -484,6 +484,7 @@ struct OrbitMobilePeekOverlay: View {
                 }
                 .transition(OhmMotion.inPlaceTransition)
                 .accessibilityElement(children: .contain).accessibilityAddTraits(.isModal)
+                .accessibilityAction(.escape) { dismiss(request) }
                 .task(id: request.id) { prepareLease(for: request, in: space) }
             }
         }
@@ -494,14 +495,24 @@ struct OrbitMobilePeekOverlay: View {
     // MARK: - Helpers
 
     private func peekControls(request: BrowserPeekRequest, space: SpaceModel, isCompact: Bool) -> some View {
+        let url = currentURL(for: request)
+        let copiedLink = url.map { browser.core.linkToCopy($0) }
+        let otherSpaces = browser.availableTabMoveDestinationSpaces(
+            from: BrowserSpaceRuntimeAssignment(space: space), accessController: spaceAccess)
         let close = OrbitMobileCircleIconButton(systemImage: "xmark", label: "Close Peek") { dismiss(request) }
             .keyboardShortcut(.cancelAction)
         let expand = OrbitMobileCircleIconButton(
             systemImage: "arrow.up.left.and.arrow.down.right", label: isCompact ? "Open as Tab" : "Expand to Tab"
         ) { promote(request, in: space, split: false, haptic: true) }
+        .keyboardShortcut(.return, modifiers: .command)
+        let hasLinkActions = url != nil || copiedLink?.url != nil
         return GlassEffectContainer(spacing: 8) {
             if isCompact {
                 HStack(spacing: 8) {
+                    if hasLinkActions {
+                        peekMoreMenu(
+                            request: request, space: space, url: url, copiedLink: copiedLink, otherSpaces: otherSpaces)
+                    }
                     expand
                     close
                 }
@@ -514,9 +525,86 @@ struct OrbitMobilePeekOverlay: View {
                             promote(request, in: space, split: true)
                         }
                     }
+                    if hasLinkActions {
+                        peekMoreMenu(
+                            request: request, space: space, url: url, copiedLink: copiedLink, otherSpaces: otherSpaces)
+                    }
                 }
             }
         }
+    }
+
+    private func peekMoreMenu(
+        request: BrowserPeekRequest, space: SpaceModel, url: URL?, copiedLink: BrowserCopiedLink?,
+        otherSpaces: [SpaceModel]
+    ) -> some View {
+        let size = OrbitMobileTokens.ipadPeekButtonSize - 8
+        return Menu {
+            Group {
+                if let url {
+                    Button("Open in Background Tab", systemImage: "plus.square.on.square") {
+                        openInBackgroundTab(url, request: request, in: space)
+                    }
+                    if !otherSpaces.isEmpty {
+                        Menu("Open in Other Space", systemImage: "square.stack") {
+                            ForEach(otherSpaces) { destination in
+                                Button(
+                                    destination.settings.name,
+                                    systemImage: OrbitSpacePicker.symbolName(for: destination, isLocked: false)
+                                ) {
+                                    openInOtherSpace(destination, url: url, request: request, from: space)
+                                }
+                            }
+                            .labelStyle(.titleAndIcon)
+                        }
+                    }
+                }
+                if let copiedLink, let cleanedURL = copiedLink.url {
+                    if url != nil { Divider() }
+                    Button("Copy Link", systemImage: "doc.on.doc") {
+                        if BrowserPageLinkClipboard.copy(copiedLink) { pages.notices.show(.urlCopied) }
+                    }
+                    Button("Share…", systemImage: "square.and.arrow.up") {
+                        MobileBrowserDialogPresenter.present(
+                            UIActivityViewController(activityItems: [cleanedURL], applicationActivities: nil))
+                    }
+                }
+            }
+            .labelStyle(.titleAndIcon)
+        } label: {
+            Image(systemName: "ellipsis").font(.system(size: 13, weight: .semibold)).frame(width: size, height: size)
+        }
+        .buttonStyle(.glass).buttonBorderShape(.circle).accessibilityLabel(Text("More Actions"))
+    }
+
+    private func currentURL(for request: BrowserPeekRequest) -> URL? {
+        if let documentURL = activeLease?.page?.live.documentURL, ExternalWebLink.accepts(documentURL) {
+            return documentURL
+        }
+        return ExternalWebLink.accepts(request.url) ? request.url : nil
+    }
+
+    private func openInBackgroundTab(_ url: URL, request: BrowserPeekRequest, in space: SpaceModel) {
+        guard browser.openBackgroundTab(url: url, in: space.id) != nil else { return }
+        dismiss(request)
+        pages.notices.show(
+            BrowserNotice(
+                message: String(localized: "Opened in Background Tab"),
+                systemImage: "plus.square.on.square"))
+    }
+
+    private func openInOtherSpace(
+        _ destination: SpaceModel, url: URL, request: BrowserPeekRequest, from space: SpaceModel
+    ) {
+        let source = BrowserTabRuntimeAssignment(
+            tabID: request.sourceTabID, spaceID: space.id, profileID: space.profileID)
+        let host = BrowserLinkDestinationHost(browser: browser, spaceAccess: spaceAccess)
+        guard host.openLink(url, from: source, in: BrowserSpaceRuntimeAssignment(space: destination)) else { return }
+        dismiss(request)
+        pages.notices.show(
+            BrowserNotice(
+                message: String(localized: "Opened in \(destination.settings.name)"),
+                systemImage: OrbitSpacePicker.symbolName(for: destination, isLocked: false)))
     }
 
     private func peekCard(request: BrowserPeekRequest, space: SpaceModel) -> some View {

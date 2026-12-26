@@ -10,7 +10,7 @@ struct OrbitTabsSettingsPane: View {
     @AppStorage(OrbitGeneralSettingsPane.workingShelfKey) private var workingShelfEnabled = true
 
     var body: some View {
-        OrbitSettingsForm {
+        OrbitSettingsForm(labelWidth: OrbitSettingsMetrics.labelWidth) {
             OrbitSettingsPictures(title: "Tab layout", choices: BrowserTabLayout.all, selection: $layout) {
                 $0.title
             } picture: {

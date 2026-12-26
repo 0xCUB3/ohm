@@ -116,7 +116,10 @@ struct SpaceSheet: View {
                 .focused($isNaming)
                 // Once it is on screen, or the icons after it, which take the arrow keys, would have the focus.
                 .task { isNaming = true }
-                #if os(iOS)
+                #if os(macOS)
+                    .textFieldStyle(.roundedBorder)
+                    .multilineTextAlignment(.leading)
+                #else
                     .submitLabel(.done)
                     .onSubmit(save)
                 #endif

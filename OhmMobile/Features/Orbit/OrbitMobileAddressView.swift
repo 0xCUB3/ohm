@@ -161,7 +161,8 @@ struct OrbitMobileAddressView: View {
 
     private func compactBody(_ offer: Offer) -> some View {
         compactStack(offer)
-            .safeAreaInset(edge: .bottom, spacing: 0) {
+            .scrollEdgeEffectStyle(.soft, for: .bottom)
+            .safeAreaBar(edge: .bottom, spacing: 0) {
                 if !isFindingChat {
                     compactBar(offer)
                 }
