@@ -15,6 +15,7 @@ struct OrbitAskComposerView: View {
     /// Pasted text longer than this, in characters or lines, becomes a file.
     private static let longPaste = (characters: 4000, lines: 80)
     private static let composerCornerRadius: CGFloat = 16
+    private static let maxContextChipRowHeight: CGFloat = 22 * 3 + 6 * 2
 
     // MARK: - Types
 
@@ -38,6 +39,46 @@ struct OrbitAskComposerView: View {
         let spaceID: UUID
         let revision: BrowserSessionRevision
         let query: String
+    }
+
+    /// Wraps context chips onto multiple lines while keeping each chip within the container width.
+    private struct ContextChipFlowLayout: Layout {
+        // MARK: - Variables
+
+        var spacing: CGFloat = 6
+        var lineSpacing: CGFloat = 6
+
+        // MARK: - Actions
+
+        func sizeThatFits(proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) -> CGSize {
+            let extent = layout(subviews: subviews, width: proposal.width ?? .infinity, origin: nil)
+            return CGSize(width: proposal.width ?? extent.width, height: extent.height)
+        }
+
+        func placeSubviews(in bounds: CGRect, proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) {
+            _ = layout(subviews: subviews, width: bounds.width, origin: bounds.origin)
+        }
+
+        private func layout(subviews: Subviews, width: CGFloat, origin: CGPoint?) -> CGSize {
+            var (place, rowHeight, maxX, maxY) = (CGPoint.zero, CGFloat.zero, CGFloat.zero, CGFloat.zero)
+            let proposed = ProposedViewSize(width: width.isFinite ? width : nil, height: nil)
+            for subview in subviews {
+                let size = subview.sizeThatFits(proposed)
+                let clampedWidth = width.isFinite ? min(size.width, width) : size.width
+                if place.x > 0, place.x + clampedWidth > width + 0.5 {
+                    (place, rowHeight) = (CGPoint(x: 0, y: place.y + rowHeight + lineSpacing), 0)
+                }
+                let frameSize = CGSize(width: clampedWidth, height: size.height)
+                if let origin {
+                    subview.place(
+                        at: CGPoint(x: origin.x + place.x, y: origin.y + place.y),
+                        proposal: ProposedViewSize(frameSize))
+                }
+                (maxX, maxY) = (max(maxX, place.x + frameSize.width), max(maxY, place.y + frameSize.height))
+                (place.x, rowHeight) = (place.x + frameSize.width + spacing, max(rowHeight, frameSize.height))
+            }
+            return CGSize(width: maxX, height: maxY)
+        }
     }
 
     /// One thing the next prompt goes with.
@@ -122,6 +163,7 @@ struct OrbitAskComposerView: View {
     @State private var caret = 0
     @State private var recalledPrompt: Int?
     @State private var selectedChipID: String?
+    @State private var contextChipRowHeight: CGFloat = 0
     @State private var composerCardHeight: CGFloat = 0
     @State private var isMovingToWorktree = false
     @State private var devErrors: PageDevToolsErrorSummary?
@@ -462,6 +504,7 @@ struct OrbitAskComposerView: View {
         .onChange(of: chatID) { _, _ in
             selectedRowID = nil
             selectedChipID = nil
+            contextChipRowHeight = 0
             if isVisible, thread?.hostDeviceID == nil { scheduleComposerPrewarm() }
         }
         .onChange(of: [folder, resolvedModelSelection.providerID, "\(ask.permissions)"]) { _, _ in
@@ -768,11 +811,24 @@ struct OrbitAskComposerView: View {
     private var contextChipRow: some View {
         let chips = contextChips
         if !chips.isEmpty {
-            ScrollViewReader { proxy in
-                ScrollView(.horizontal, showsIndicators: false) {
-                    HStack(spacing: 6) { ForEach(chips) { chipView($0) } }
+            let flow = ContextChipFlowLayout(spacing: 6, lineSpacing: 6) {
+                ForEach(chips) { chipView($0) }
+            }
+            .onGeometryChange(for: CGFloat.self) {
+                $0.size.height
+            } action: {
+                if abs(contextChipRowHeight - $0) > 0.5 { contextChipRowHeight = $0 }
+            }
+            if chips.count > 1, contextChipRowHeight > Self.maxContextChipRowHeight + 0.5 {
+                ScrollViewReader { proxy in
+                    ScrollView(.vertical) {
+                        flow
+                    }
+                    .frame(height: Self.maxContextChipRowHeight)
+                    .onChange(of: selectedChipID) { _, id in if let id { proxy.scrollTo(id) } }
                 }
-                .onChange(of: selectedChipID) { _, id in if let id { proxy.scrollTo(id) } }
+            } else {
+                flow
             }
         }
     }
@@ -781,22 +837,25 @@ struct OrbitAskComposerView: View {
         let isSelected = chip.id == selectedChipID
         let content = HStack(spacing: 4) {
             switch chip.icon {
-            case .symbol(let name): Image(systemName: name)
-            case .folder(let entry): OrbitAskFolderIcon(entry: entry, size: 13)
+            case .symbol(let name): Image(systemName: name).fixedSize()
+            case .folder(let entry): OrbitAskFolderIcon(entry: entry, size: 13).fixedSize()
             case .tab(let tab):
                 if let favicons = model?.browser.core.state.favicons {
-                    OrbitTabFaviconView(tab: tab, favicons: favicons, size: 14, cornerRadius: 3)
+                    OrbitTabFaviconView(tab: tab, favicons: favicons, size: 14, cornerRadius: 3).fixedSize()
                 }
             }
             Text(verbatim: chip.displayTitle).truncationMode(chip.truncation).accessibilityLabel(
                 Text(verbatim: chip.title)
             )
             .foregroundStyle(chip.site.isEmpty && !isSelected ? .secondary : .primary)
-            if !chip.site.isEmpty { Text(verbatim: chip.site).layoutPriority(1) }
+            if !chip.site.isEmpty {
+                Text(verbatim: chip.site).truncationMode(.tail).layoutPriority(0.5)
+            }
         }
         .lineLimit(1).frame(maxWidth: chip.maximumWidth).fixedSize(horizontal: false, vertical: true)
-        .contentShape(.rect).accessibilityElement(children: .combine).accessibilityAddTraits(
-            isSelected ? .isSelected : [])
+        .contentShape(.rect).accessibilityElement(children: .combine)
+        .accessibilityAddTraits(isSelected ? .isSelected : [])
+        .layoutPriority(0)
         return HStack(spacing: 4) {
             if chip.id == "folder" {
                 Menu {
@@ -816,8 +875,9 @@ struct OrbitAskComposerView: View {
                     content
                 }
                 .menuStyle(.button).buttonStyle(.plain).menuIndicator(.hidden).task { await ask.hearFolders() }
+                .layoutPriority(0)
             } else if let open = chip.open {
-                Button(action: open) { content }.buttonStyle(.plain)
+                Button(action: open) { content }.buttonStyle(.plain).layoutPriority(0)
             } else {
                 content
             }
@@ -829,6 +889,7 @@ struct OrbitAskComposerView: View {
                     Image(systemName: "pencil")
                 }
                 .buttonStyle(.plain).help(commentLabel).accessibilityLabel(commentLabel)
+                .fixedSize().layoutPriority(1)
                 .ohmPopover(isPresented: quoting.isCommenting(on: quote.id), arrowEdge: .top) {
                     OrbitAskQuoteCommentView(quoting: quoting)
                 }
@@ -836,6 +897,7 @@ struct OrbitAskComposerView: View {
             if let remove = chip.remove {
                 Button(action: remove) { Image(systemName: "xmark.circle.fill") }
                     .buttonStyle(.plain).accessibilityLabel("Remove \(chip.title)")
+                    .fixedSize().layoutPriority(1)
             }
         }
         .font(.subheadline)
@@ -846,6 +908,9 @@ struct OrbitAskComposerView: View {
         .contextMenu {
             if let copy = chip.copy {
                 Button("Copy for Agent", systemImage: "doc.on.doc", action: copy).labelStyle(.titleAndIcon)
+            }
+            if let remove = chip.remove {
+                Button("Remove", systemImage: "xmark.circle", action: remove).labelStyle(.titleAndIcon)
             }
         }
         .id(chip.id)
