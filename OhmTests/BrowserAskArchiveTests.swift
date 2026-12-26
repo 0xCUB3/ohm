@@ -2635,7 +2635,9 @@ final class BrowserAskArchiveTests: XCTestCase {
             + "https://en.wikipedia.org/wiki/Swift_(lang)?utm_source=wiki&id=19 "
             + "https://example.com/a)b?utm_source=paren&id=20 "
             + "https://example.com/a)?utm_source=q&id=22 "
-            + "[https://a.example]/[https://d.example/?utm_source=slash&id=21]"
+            + "[https://a.example]/[https://d.example/?utm_source=slash&id=21] "
+            + "[A](https://a.co/x?id=1),[B](https://b.co/y?utm_source=b&id=2) "
+            + "[A](https://a.co/x?utm_source=a),[B](https://b.co/y?id=2)"
         let nextJSURL = try XCTUnwrap(URL(string: "https://nextjs.org"))
         let reutersURL = try XCTUnwrap(URL(string: "https://reuters.com"))
         let siteMark = OrbitAskSiteMark.letter
@@ -2702,6 +2704,8 @@ final class BrowserAskArchiveTests: XCTestCase {
         XCTAssertTrue(plain.contains("https://example.com/a)b?id=20"), plain)
         XCTAssertTrue(plain.contains("https://example.com/a)?id=22"), plain)
         XCTAssertTrue(plain.contains("[https://a.example]/[https://d.example/?id=21]"), plain)
+        XCTAssertTrue(plain.contains("[A](https://a.co/x?id=1),[B](https://b.co/y?id=2)"), plain)
+        XCTAssertTrue(plain.contains("[A](https://a.co/x),[B](https://b.co/y?id=2)"), plain)
         XCTAssertTrue(plain.contains("$x=1.5$"), plain)
 
         pasteboard.clearContents()
@@ -2742,6 +2746,7 @@ final class BrowserAskArchiveTests: XCTestCase {
         XCTAssertFalse(strippedPlain.contains("bbox="), strippedPlain)
         XCTAssertTrue(strippedPlain.contains("en.wikipedia.org"), strippedPlain)
         XCTAssertTrue(strippedPlain.contains("[a.example]/[d.example]"), strippedPlain)
+        XCTAssertTrue(strippedPlain.contains("[A](a.co),[B](b.co)"), strippedPlain)
         XCTAssertTrue(strippedPlain.hasPrefix("1. "), strippedPlain)
         XCTAssertTrue(strippedPlain.contains("$x=1.5$"), strippedPlain)
 

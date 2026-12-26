@@ -306,9 +306,19 @@ final class OrbitAskTextView: OrbitAskPlatformTextView {
             var bracketDepth = 0
             var parenDepth = 0
             var pastAuthority = false
+            var firstUnmatchedCloser: Int?
             while cursor < length {
                 let unit = text.character(at: cursor)
                 if unit == 0x2060 || Self.isExplicitURLStopUnit(unit) { break }
+                if let closer = firstUnmatchedCloser, unit == 0x3A,
+                    cursor + 2 < length,
+                    text.character(at: cursor + 1) == 0x2F,
+                    text.character(at: cursor + 2) == 0x2F,
+                    Self.schemeStart(beforeColonAt: cursor, in: text) != nil
+                {
+                    cursor = closer
+                    break
+                }
                 if unit == 0x2F || unit == 0x3F || unit == 0x23 {  // / ? #
                     pastAuthority = true
                 }
@@ -319,6 +329,8 @@ final class OrbitAskTextView: OrbitAskPlatformTextView {
                         bracketDepth -= 1
                     } else if !pastAuthority || Self.isClosingDelimiterBoundary(at: cursor + 1, in: text) {
                         break
+                    } else if firstUnmatchedCloser == nil {
+                        firstUnmatchedCloser = cursor
                     }
                 } else if unit == 0x28 {  // '('
                     parenDepth += 1
@@ -327,6 +339,8 @@ final class OrbitAskTextView: OrbitAskPlatformTextView {
                         parenDepth -= 1
                     } else if !pastAuthority || Self.isClosingDelimiterBoundary(at: cursor + 1, in: text) {
                         break
+                    } else if firstUnmatchedCloser == nil {
+                        firstUnmatchedCloser = cursor
                     }
                 }
                 cursor += 1
@@ -341,6 +355,22 @@ final class OrbitAskTextView: OrbitAskPlatformTextView {
             searchStart = max(cursor, afterScheme)
         }
         return ranges
+    }
+
+    private static func schemeStart(beforeColonAt colon: Int, in text: NSString) -> Int? {
+        if colon >= 5,
+            text.compare("https", options: [.caseInsensitive], range: NSRange(location: colon - 5, length: 5))
+                == .orderedSame
+        {
+            return colon - 5
+        }
+        if colon >= 4,
+            text.compare("http", options: [.caseInsensitive], range: NSRange(location: colon - 4, length: 4))
+                == .orderedSame
+        {
+            return colon - 4
+        }
+        return nil
     }
 
     private static func isExplicitURLStopUnit(_ unit: unichar) -> Bool {
@@ -362,8 +392,10 @@ final class OrbitAskTextView: OrbitAskPlatformTextView {
             return true
         }
         guard isTrailingSentenceUnit(unit) else { return false }
-        return index + 1 >= text.length || text.character(at: index + 1) == 0x2060
-            || isExplicitURLStopUnit(text.character(at: index + 1))
+        guard index + 1 < text.length else { return true }
+        let next = text.character(at: index + 1)
+        return next == 0x2060 || isExplicitURLStopUnit(next)
+            || next == 0x28 || next == 0x5B || next == 0x29 || next == 0x5D
     }
 
     private static func isTrailingSentenceUnit(_ unit: unichar) -> Bool {

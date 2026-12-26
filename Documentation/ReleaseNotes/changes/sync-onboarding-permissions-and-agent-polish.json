@@ -289,7 +289,7 @@
     {
       "id": "reader-find-passwords-and-downloads-craft",
       "category": "improved",
-      "message": "Reader mode now includes an appearance menu and keyboard scrolling, as well as crisper images. Find on Mac now shows the number of matches in real-time and can be invoked with Command-E.",
+      "message": "You can now make the images look crisper, change the look of reader mode, and scroll with your keyboard. Find on Mac now shows how many matches there are, highlights all of the matches, and lets you select some text to find on page by pressing Command-E.",
       "platforms": [
         "mac",
         "ios"
@@ -298,7 +298,7 @@
     {
       "id": "passkey-picker-session-restore-and-sync-reset",
       "category": "new",
-      "message": "You can now choose a passkey on sites that have multiple ones. If you quit unexpectedly it will ask if you would like to restore your session. You can also sync this device again in cloud sync.",
+      "message": "You can now choose a different passkey if you have more than one passkey set up for a site, and Ohm will ask if you would like to restore your previous checkpoint if a session ever gets corrupted. A \"Sync This Device Again\" option has been added to Cloud Sync.",
       "platforms": [
         "mac",
         "ios"
