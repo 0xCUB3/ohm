@@ -9,7 +9,7 @@ struct OrbitAskTakeoverSurface: UIViewRepresentable {
     let controller: AskTakeoverController
     let state: OrbitLiveSurfaceState
     @Binding var wantsKeyboard: Bool
-    @Binding var showsActualSize: Bool
+    @Binding var zoomMode: OrbitLiveCanvas.ZoomMode
     let onTopEdge: (Bool) -> Void
     let onTap: () -> Void
     let onEscape: () -> Void
@@ -25,8 +25,8 @@ struct OrbitAskTakeoverSurface: UIViewRepresentable {
     func updateUIView(_ view: TakeoverUIView, context: Context) {
         view.onTap = onTap
         view.onKeyboardDismissed = { if wantsKeyboard { wantsKeyboard = false } }
-        view.onZoomed = { if showsActualSize { showsActualSize = false } }
-        view.update(state, showsActualSize: showsActualSize)
+        view.onZoomed = { zoomMode = $0 ? .manual : .fit }
+        view.update(state, showsActualSize: zoomMode == .actual, manual: zoomMode == .manual)
         view.updateKeyboard(isShown: wantsKeyboard)
     }
 }
@@ -66,21 +66,19 @@ final class TakeoverUIView: UIView, UIKeyInput, UIGestureRecognizerDelegate {
     private static let doubleTapTime: TimeInterval = 0.35
     private static let doubleTapDistance: CGFloat = 24
     private static let scrollSpeed: CGFloat = 1.5
-    /// From here on the picture is asked for as large as it comes.
-    private static let magnified: CGFloat = 1.5
 
     // MARK: - Variables
 
     var onTap: (() -> Void)?
     var onKeyboardDismissed: (() -> Void)?
     /// Called once the person zooms by hand.
-    var onZoomed: (() -> Void)?
+    var onZoomed: ((Bool) -> Void)?
 
     private let controller: AskTakeoverController
     private var state: OrbitLiveSurfaceState?
     private var canvas = OrbitLiveCanvas()
-    private var showsActualSize = false
     private var isPinching = false
+    private var localScroll = false
     private var lastTap: (time: TimeInterval, place: CGPoint)?
     private let drag = UIPanGestureRecognizer()
     private var touchedAt = CGPoint.zero
@@ -132,12 +130,11 @@ final class TakeoverUIView: UIView, UIKeyInput, UIGestureRecognizerDelegate {
 
     // MARK: - Actions - Layout
 
-    func update(_ state: OrbitLiveSurfaceState, showsActualSize: Bool) {
+    func update(_ state: OrbitLiveSurfaceState, showsActualSize: Bool, manual: Bool = false) {
         self.state = state
         accessibilityLabel = String(localized: "\(state.mac)’s screen")
         canvas.picture = state.picture
-        if showsActualSize != self.showsActualSize {
-            self.showsActualSize = showsActualSize
+        if !manual && !isPinching {
             let actual = state.remote.width / max(1, canvas.fitted.width)
             canvas.show(
                 at: showsActualSize ? min(OrbitLiveCanvas.zooms.upperBound, max(1, actual)) : 1)
@@ -156,9 +153,7 @@ final class TakeoverUIView: UIView, UIKeyInput, UIGestureRecognizerDelegate {
         canvas.settle()
         controller.picture.place(in: canvas.rect)
         guard !isPinching else { return }
-        let scale =
-            traitCollection.displayScale * (canvas.zoom >= Self.magnified ? OrbitLiveCanvas.zooms.upperBound : 1)
-        controller.setViewport(CGSize(width: bounds.width * scale, height: bounds.height * scale))
+        controller.setViewport(canvas.pixelSize(scale: traitCollection.displayScale))
     }
 
     // MARK: - Actions - Keyboard
@@ -349,20 +344,24 @@ final class TakeoverUIView: UIView, UIKeyInput, UIGestureRecognizerDelegate {
 
     /// Moves a magnified picture first, and scrolls on the other Mac with what is left at its edge.
     @objc private func scrolled(_ gesture: UIPanGestureRecognizer) {
+        if gesture.state == .began { localScroll = isPinching }
         guard gesture.state == .changed else { return }
         let left = move(by: gesture.translation(in: self))
         gesture.setTranslation(.zero, in: self)
-        guard !isPinching, left != .zero, let point = canvas.point(at: gesture.location(in: self)) else { return }
+        guard !localScroll, !isPinching, left != .zero, let point = canvas.point(at: gesture.location(in: self)) else {
+            return
+        }
         controller.sendInput(
             AskTakeoverInput(
                 kind: .scroll, u: point.u, v: point.v, deltaX: Double(left.width * Self.scrollSpeed),
-                deltaY: Double(left.height * Self.scrollSpeed)))
+                deltaY: Double(left.height * Self.scrollSpeed), modifiers: Self.modifiers(gesture.modifierFlags)))
     }
 
     @objc private func pinched(_ gesture: UIPinchGestureRecognizer) {
         switch gesture.state {
         case .began:
             isPinching = true
+            localScroll = true
             // A drag the first finger began isn't one any more.
             drag.isEnabled = false
             drag.isEnabled = true
@@ -372,8 +371,7 @@ final class TakeoverUIView: UIView, UIKeyInput, UIGestureRecognizerDelegate {
             place()
         case .ended, .cancelled, .failed:
             isPinching = false
-            showsActualSize = false
-            onZoomed?()
+            onZoomed?(canvas.zoom != 1)
             place()
         default: break
         }

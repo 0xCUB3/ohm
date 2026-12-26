@@ -9,6 +9,8 @@ extension EnvironmentValues {
 
 /// Where the picture lies in the view that shows it, measured from the view's top left.
 struct OrbitLiveCanvas: Equatable {
+    enum ZoomMode { case fit, actual, manual }
+
     // MARK: - Static Variables
 
     static let zooms: ClosedRange<CGFloat> = 1...4
@@ -40,6 +42,10 @@ struct OrbitLiveCanvas: Equatable {
     }
 
     // MARK: - Actions
+
+    func pixelSize(scale: CGFloat) -> CGSize {
+        CGSize(width: rect.width * scale, height: rect.height * scale)
+    }
 
     /// Where `location` is on the picture, from 0 to 1 each way. Off the picture there is none, or with `clamps` the
     /// nearest edge, as for a drag that leaves it.
@@ -142,7 +148,7 @@ struct OrbitAskTakeoverView: View {
     @Environment(\.horizontalSizeClass) private var horizontalSizeClass
     @Environment(\.scenePhase) private var scenePhase
     @State private var wantsKeyboard = false
-    @State private var showsActualSize = false
+    @State private var zoomMode = OrbitLiveCanvas.ZoomMode.fit
     @State private var isPillShown = true
     @State private var isPillHovered = false
     @State private var isAtTopEdge = false
@@ -189,11 +195,11 @@ struct OrbitAskTakeoverView: View {
                 controller: controller,
                 state: OrbitLiveSurfaceState(
                     picture: controller.pictureSize, remote: controller.remoteSize,
-                    isControlling: controller.isControlling && isLive, isShown: isLive,
+                    isControlling: controller.acceptsInput, isShown: isLive,
                     hasPicture: controller.hasPicture && controller.phase == .live,
                     showsRemoteCursor: controller.source?.kind == .display && !controller.isReconnecting,
                     isPillHovered: isPillHovered, mac: mac),
-                wantsKeyboard: $wantsKeyboard, showsActualSize: $showsActualSize,
+                wantsKeyboard: $wantsKeyboard, zoomMode: $zoomMode,
                 onTopEdge: { isAtTopEdge = $0 }, onTap: wake, onEscape: close
             )
             .ignoresSafeArea(.container)
@@ -203,14 +209,14 @@ struct OrbitAskTakeoverView: View {
             )
             #if os(macOS)
                 .onChange(
-                    of: controller.isControlling && controller.hasPicture && controller.phase == .live, initial: true
+                    of: controller.acceptsInput, initial: true
                 ) { _, captures in
                     guard captures, !didShowReleaseHint else { return }
                     didShowReleaseHint = true
                     controller.showReleaseHint()
                 }
             #endif
-            if !isLive || !controller.hasPicture {
+            if !isLive || !controller.hasPicture || controller.phase == .switching {
                 status.frame(maxWidth: .infinity, maxHeight: .infinity)
             }
             if isLive { controls }
@@ -218,9 +224,15 @@ struct OrbitAskTakeoverView: View {
         .environment(\.colorScheme, .dark)
         .task(id: session.id) { controller.start(session) }
         .onDisappear { Task { await controller.stop(session.id) } }
-        .onChange(of: controller.textInputFocused) { _, isFocused in if isFocused { wantsKeyboard = true } }
-        .onChange(of: controller.isControlling) { _, controls in if !controls { wantsKeyboard = false } }
-        .onChange(of: scenePhase) { _, phase in if phase == .active { controller.refresh() } }
+        .onChange(of: controller.textInputFocused) { _, isFocused in
+            if isFocused && controller.acceptsInput { wantsKeyboard = true }
+        }
+        .onChange(of: controller.acceptsInput) { _, controls in if !controls { wantsKeyboard = false } }
+        .onChange(of: scenePhase) { _, phase in
+            if phase == .background { controller.background(session.id) }
+            if phase == .inactive { controller.releaseInputs(discardPending: true) }
+            if phase == .active { controller.refresh() }
+        }
         .accessibilityIdentifier("orbit-live-viewer")
     }
 
@@ -263,9 +275,12 @@ struct OrbitAskTakeoverView: View {
         .animation(OhmMotion.resolved(OhmMotion.chrome, reduceMotion: reduceMotion), value: isPillShown)
         .animation(OhmMotion.resolved(OhmMotion.chrome, reduceMotion: reduceMotion), value: controller.notice)
         .onAppear(perform: wake)
-        .task(id: PillRest(wakes: wakes, stays: isPillHovered || voiceOver || controller.isReconnecting)) {
-            if voiceOver || controller.isReconnecting { isPillShown = true }
-            guard !isPillHovered, !voiceOver, !controller.isReconnecting,
+        .task(
+            id: PillRest(
+                wakes: wakes, stays: isPillHovered || voiceOver || controller.isReconnecting || !controller.hasPicture)
+        ) {
+            if voiceOver || controller.isReconnecting || !controller.hasPicture { isPillShown = true }
+            guard !isPillHovered, !voiceOver, !controller.isReconnecting, controller.hasPicture,
                 (try? await Task.sleep(for: .seconds(2))) != nil
             else { return }
             isPillShown = false
@@ -297,19 +312,19 @@ struct OrbitAskTakeoverView: View {
                     wake()
                 }
                 .labelStyle(.iconOnly).buttonBorderShape(.capsule).tint(.gray)
-                .disabled(!controller.isControlling)
+                .disabled(!controller.acceptsInput)
                 .accessibilityLabel("Send Clipboard")
                 control(
                     wantsKeyboard ? "Hide Keyboard" : "Show Keyboard",
                     symbol: wantsKeyboard ? "keyboard.chevron.compact.down" : "keyboard", isOn: wantsKeyboard
                 ) { wantsKeyboard.toggle() }
-                .disabled(!controller.isControlling)
+                .disabled(!controller.acceptsInput)
             #else
                 sizeControl
                 control("Send Clipboard", symbol: "doc.on.clipboard") {
                     if let text = OrbitAskTakeoverSurface.clipboardText { controller.sendText(text) }
                 }
-                .disabled(!controller.isControlling)
+                .disabled(!controller.acceptsInput)
             #endif
             if isConfirmingSignIn || offersResume { control("Close", symbol: "xmark", action: close) }
             doneButton
@@ -325,9 +340,9 @@ struct OrbitAskTakeoverView: View {
 
     private var sizeControl: some View {
         control(
-            showsActualSize ? "Fit" : "Actual Size",
-            symbol: showsActualSize ? "arrow.down.right.and.arrow.up.left" : "arrow.up.left.and.arrow.down.right"
-        ) { showsActualSize.toggle() }
+            zoomMode != .fit ? "Fit" : "Actual Size",
+            symbol: zoomMode != .fit ? "arrow.down.right.and.arrow.up.left" : "arrow.up.left.and.arrow.down.right"
+        ) { zoomMode = zoomMode == .fit ? .actual : .fit }
     }
 
     /// Done with Ask's page means what the chat waits for: that the person signed in, or that Ask may go on.
@@ -368,9 +383,9 @@ struct OrbitAskTakeoverView: View {
         }
         .menuStyle(.button).menuIndicator(.hidden)
         .buttonStyle(
-            OrbitLivePillButtonStyle(height: Self.pillHeight - 8, isWide: true, onPress: controller.refreshSources)
+            OrbitLivePillButtonStyle(height: Self.pillHeight - 8, isWide: true)
         )
-        .disabled(controller.phase != .live)
+        .disabled(controller.phase != .live || controller.refreshing)
         .accessibilityLabel("Source")
         .accessibilityValue(Text(verbatim: controller.source?.name ?? mac))
     }
@@ -379,7 +394,7 @@ struct OrbitAskTakeoverView: View {
     private func sourceSection(_ title: LocalizedStringKey, kind: AskScreenSource.Kind) -> some View {
         let sources = controller.sources.filter { $0.kind == kind }
         if !sources.isEmpty {
-            Section(title) {
+            Section {
                 ForEach(sources) { source in
                     Button {
                         controller.show(source)
@@ -391,6 +406,9 @@ struct OrbitAskTakeoverView: View {
                         if !source.detail.isEmpty, source.detail != source.name { Text(verbatim: source.detail) }
                     }
                 }
+                .labelStyle(.titleAndIcon)
+            } header: {
+                Label(title, systemImage: kind.symbol).labelStyle(.titleAndIcon)
             }
         }
     }
@@ -432,8 +450,10 @@ struct OrbitAskTakeoverView: View {
             waiting(Text("Waiting for approval on \(mac)…"), offersCancel: true)
         case .idle, .connecting:
             waiting(Text("Connecting to \(mac)…"), offersCancel: true)
-        case .live, .switching:
-            waiting(Text(verbatim: controller.source?.name ?? mac), offersCancel: false)
+        case .live:
+            Text("Choose a source to continue.").font(.headline)
+        case .switching:
+            waiting(Text("Switching sources…"), offersCancel: true)
         }
     }
 
@@ -500,7 +520,6 @@ private struct OrbitLivePillButtonStyle: ButtonStyle {
     let height: CGFloat
     var isWide = false
     var isOn = false
-    var onPress: (() -> Void)?
     @Environment(\.isEnabled) private var isEnabled
     @State private var isHovered = false
 
@@ -517,9 +536,6 @@ private struct OrbitLivePillButtonStyle: ButtonStyle {
             .contentShape(.capsule)
             .opacity(isEnabled ? 1 : 0.4)
             .onHover { isHovered = $0 }
-            .onChange(of: configuration.isPressed) { _, pressed in
-                if pressed { onPress?() }
-            }
     }
 }
 

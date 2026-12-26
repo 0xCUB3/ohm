@@ -14,7 +14,7 @@ struct OrbitAskTakeoverSurface: NSViewRepresentable {
     let controller: AskTakeoverController
     let state: OrbitLiveSurfaceState
     @Binding var wantsKeyboard: Bool
-    @Binding var showsActualSize: Bool
+    @Binding var zoomMode: OrbitLiveCanvas.ZoomMode
     let onTopEdge: (Bool) -> Void
     let onTap: () -> Void
     let onEscape: () -> Void
@@ -29,7 +29,8 @@ struct OrbitAskTakeoverSurface: NSViewRepresentable {
 
     func updateNSView(_ view: TakeoverNSView, context: Context) {
         (view.onTopEdge, view.onEscape) = (onTopEdge, onEscape)
-        view.update(state, showsActualSize: showsActualSize)
+        view.onZoomed = { zoomMode = $0 ? .manual : .fit }
+        view.update(state, showsActualSize: zoomMode == .actual, manual: zoomMode == .manual)
     }
 }
 
@@ -48,6 +49,9 @@ final class TakeoverNSView: NSView, @preconcurrency NSTextInputClient {
 
     var onTopEdge: ((Bool) -> Void)?
     var onEscape: (() -> Void)?
+    var onZoomed: ((Bool) -> Void)?
+    private var isPinching = false
+    private var suppressMomentum = false
 
     /// Whether the keyboard is the other Mac's, so none of Ohm's shortcuts may take a key first.
     var sendsKeysToRemote: Bool {
@@ -133,9 +137,10 @@ final class TakeoverNSView: NSView, @preconcurrency NSTextInputClient {
 
     // MARK: - Actions - Layout
 
-    func update(_ state: OrbitLiveSurfaceState, showsActualSize: Bool) {
+    func update(_ state: OrbitLiveSurfaceState, showsActualSize: Bool, manual: Bool = false) {
         let isNewlyShown = state.isShown && self.state?.isShown != true
         if state.isControlling != self.state?.isControlling { capturesInput = state.isControlling }
+        if !manual && !showsActualSize && !isPinching { canvas.show(at: 1) }
         (self.state, self.showsActualSize) = (state, showsActualSize)
         if !sendsKeysToRemote {
             escapeHold?.cancel()
@@ -160,13 +165,15 @@ final class TakeoverNSView: NSView, @preconcurrency NSTextInputClient {
         guard let state, !bounds.isEmpty else { return restoreCursor() }
         (canvas.view, canvas.picture) = (bounds.size, state.picture)
         // A point there is a point here at its actual size.
-        canvas.show(at: showsActualSize ? state.remote.width / max(1, canvas.fitted.width) : 1)
-        if showsActualSize { canvas.follow(pointer) }
+        if showsActualSize && !isPinching {
+            canvas.show(at: state.remote.width / max(1, canvas.fitted.width))
+            canvas.follow(pointer)
+        } else {
+            canvas.settle()
+        }
         if !canHideCursor { restoreCursor() }
         drawPicture()
-        let scale = window?.backingScaleFactor ?? 2
-        let shown = showsActualSize ? state.remote : bounds.size
-        controller.setViewport(CGSize(width: shown.width * scale, height: shown.height * scale))
+        if !isPinching { controller.setViewport(canvas.pixelSize(scale: window?.backingScaleFactor ?? 2)) }
     }
 
     /// The canvas measures from the top, and the layer from the bottom.
@@ -201,7 +208,29 @@ final class TakeoverNSView: NSView, @preconcurrency NSTextInputClient {
         if event.buttonNumber == 2 { send(.pointerUp, event, button: 2) }
     }
 
+    override func magnify(with event: NSEvent) {
+        if event.phase == .began || event.phase == .changed {
+            isPinching = true
+            suppressMomentum = true
+            showsActualSize = false
+            canvas.zoom(by: 1 + event.magnification, around: location(of: event))
+            drawPicture()
+        } else {
+            isPinching = false
+            onZoomed?(canvas.zoom != 1)
+            place()
+        }
+    }
+
     override func scrollWheel(with event: NSEvent) {
+        guard !isPinching else { return }
+        if event.phase == .began || !event.hasPreciseScrollingDeltas { suppressMomentum = false }
+        guard !suppressMomentum else { return }
+        if canvas.zoom > 1, !showsActualSize, event.hasPreciseScrollingDeltas {
+            _ = canvas.move(by: CGSize(width: event.scrollingDeltaX, height: event.scrollingDeltaY))
+            drawPicture()
+            return
+        }
         guard sendsKeysToRemote, let point = canvas.point(at: location(of: event)) else { return }
         let scale: Double = event.hasPreciseScrollingDeltas ? 1 : 12
         controller.sendInput(

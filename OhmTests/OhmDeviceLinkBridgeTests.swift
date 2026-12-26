@@ -481,6 +481,58 @@ final class OhmDeviceLinkBridgeTests: XCTestCase {
         XCTAssertEqual(attempts, 2)
     }
 
+    func testViewerInputRequiresAnUninterruptedCurrentPicture() {
+        let gate = AskViewerInputGate()
+        for facts in 0..<64 {
+            let admitted = gate.allowsInput(
+                live: facts & 1 != 0, connected: facts & 2 != 0, controlling: facts & 4 != 0,
+                relinquishing: facts & 8 != 0, reconnecting: facts & 16 != 0, currentPicture: facts & 32 != 0)
+            XCTAssertEqual(admitted, facts == 39)
+        }
+    }
+
+    func testFractionalScrollStaysWithItsTargetAndGesture() {
+        var queue = AskTakeoverController.InputQueue()
+        func scroll(_ u: Double, modifiers: UInt64 = 0) {
+            queue.append(.init(kind: .scroll, u: u, v: 0.5, deltaX: 0.5, deltaY: -0.5, modifiers: modifiers))
+        }
+        scroll(0.2)
+        XCTAssertNil(queue.takeBatch(desktop: true))
+        scroll(0.3)
+        scroll(0.3, modifiers: 1)
+        XCTAssertNil(queue.takeBatch(desktop: true))
+        scroll(0.3, modifiers: 1)
+        scroll(0.4, modifiers: 1)
+        scroll(0.4, modifiers: 1)
+        let batch = queue.takeBatch(desktop: true)
+        XCTAssertEqual(batch?.compactMap(\.u), [0.3, 0.4])
+        XCTAssertEqual(batch?.compactMap(\.deltaX), [1, 1])
+        XCTAssertEqual(batch?.compactMap(\.deltaY), [-1, -1])
+        scroll(0.4)
+        queue.append(.init(kind: .keyDown, keyCode: 4))
+        scroll(0.4)
+        XCTAssertEqual(queue.takeBatch(desktop: true)?.map(\.kind), [.keyDown])
+        XCTAssertNil(queue.takeBatch(desktop: true))
+    }
+
+    func testDisplayRefreshNeverUsesMainOrPositionToResolveTwins() throws {
+        func displays(_ count: Int) -> [AskScreenSource] {
+            AskScreenSource.all(
+                in: .init(
+                    catalogID: UUID(),
+                    displays: (0..<count).map {
+                        .init(
+                            id: UUID(), name: "Studio", isBuiltIn: false, isMain: $0 == 0,
+                            pixelWidth: 2560, pixelHeight: 1440)
+                    }, windows: [], tabs: []))
+        }
+        let twins = displays(2)
+        let original = try XCTUnwrap(twins.first)
+        XCTAssertNil(original.uniqueMatch(in: displays(2)))
+        XCTAssertNil(original.uniqueMatch(in: displays(1)))
+        XCTAssertNil(displays(1).first?.uniqueMatch(in: twins))
+    }
+
     func testSourceRefreshRequiresAUniqueMatch() throws {
         func windows(_ count: Int) -> [AskScreenSource] {
             AskScreenSource.all(
