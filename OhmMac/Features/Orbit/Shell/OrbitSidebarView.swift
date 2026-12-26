@@ -153,7 +153,6 @@ struct OrbitSidebarView: View {
     let model: BrowserRootModel
     @Environment(OhmIntelligenceHost.self) private var ohm: OhmIntelligenceHost?
     @Environment(\.layoutDirection) private var layoutDirection
-    @Environment(\.colorScheme) private var colorScheme
     var paletteController: OrbitCommandPaletteController?
     @AppStorage(BrowserTabLayout.storageKey) private var layout = BrowserTabLayout.standard
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
@@ -181,7 +180,7 @@ struct OrbitSidebarView: View {
             if let space = model.browser.shownSpace {
                 if layout.showsSidebar {
                     BrowserLocationButton(model: model, inSidebar: true)
-                        .background(OrbitTokens.hoverFill(for: colorScheme), in: OrbitSidebarMetrics.rowShape)
+                        .modifier(SidebarFieldSurface())
                         .padding(.horizontal, 8)
                 }
                 if layout.showsSidebar, spaces.count > 1 { spacePager(spaces) } else { spacePage(space).id(space.id) }
@@ -363,6 +362,18 @@ struct OrbitSidebarView: View {
 private struct OrbitSpacePagerScrollLock: ViewModifier {
     let paletteController: OrbitCommandPaletteController?
     func body(content: Content) -> some View { content.scrollDisabled(paletteController?.isPresented == true) }
+}
+
+/// The address field's glass, as the window toolbar draws it.
+private struct SidebarFieldSurface: ViewModifier {
+    @Environment(\.colorScheme) private var colorScheme
+    func body(content: Content) -> some View {
+        if #available(macOS 26, *) {
+            content.clipShape(Capsule()).modifier(OrbitTabStripSurface(isShown: true))
+        } else {
+            content.background(OrbitTokens.hoverFill(for: colorScheme), in: OrbitSidebarMetrics.rowShape)
+        }
+    }
 }
 
 // MARK: - Action Style & Space Indicators

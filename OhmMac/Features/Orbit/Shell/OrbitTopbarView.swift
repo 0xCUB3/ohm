@@ -585,8 +585,14 @@ struct OrbitToolbarIconStyle: LabelStyle {
 /// The glass behind a strip in the toolbar, sizing directly with the tabs.
 struct OrbitTabStripSurface: ViewModifier {
     let isShown: Bool
+    /// Whether the glass answers a press, as a button's does.
+    var isInteractive = false
     func body(content: Content) -> some View {
-        if #available(macOS 26, *), isShown { content.glassEffect(.regular, in: .capsule) } else { content }
+        if #available(macOS 26, *), isShown {
+            content.orbitGlassSurface(in: Capsule(), interactive: isInteractive)
+        } else {
+            content
+        }
     }
 }
 

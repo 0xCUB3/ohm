@@ -517,7 +517,7 @@ struct BrowserLocationButton: View {
                 }
                 .menuStyle(.button).buttonStyle(BrowserFieldButtonStyle()).menuIndicator(.hidden)
             } else if page != nil {
-                BrowserReloadButton(model: model, symbolSize: 13, frameSize: CGSize(width: 24, height: 24))
+                BrowserReloadButton(model: model)
             }
         }
         .buttonStyle(.plain).padding(.horizontal, inSidebar ? 12 : 8)
@@ -676,14 +676,20 @@ struct BrowserHistoryDirection: Sendable {
     let navigateToItem: @MainActor @Sendable (BrowserPagePool, BrowserNavigationHistoryItem) -> Void
 }
 
-struct BrowserHistoryButton: View {
+/// Back and Forward in one glass, where no toolbar reaches.
+struct BrowserHistoryButtons: View {
     let model: BrowserRootModel
-    let direction: BrowserHistoryDirection
-    let symbolSize: CGFloat
-    let frameSize: CGSize
+    private var canNavigate: Bool {
+        !model.selectedSpaceIsLocked && (model.pages.canGoBack || model.pages.canGoForward)
+    }
     var body: some View {
-        BrowserHistoryMenu(model: model, direction: direction).labelStyle(.iconOnly).menuIndicator(.hidden)
-            .menuStyle(.button).buttonStyle(BrowserFieldButtonStyle(symbolSize: symbolSize, size: frameSize))
+        HStack(spacing: 0) {
+            BrowserHistoryMenu(model: model, direction: .back)
+            BrowserHistoryMenu(model: model, direction: .forward)
+        }
+        .labelStyle(.iconOnly).menuIndicator(.hidden).menuStyle(.button).buttonStyle(BrowserFieldButtonStyle.titlebar)
+        .overlay { if #available(macOS 26, *) { HStack { Divider().frame(height: 20) } } }
+        .modifier(OrbitTabStripSurface(isShown: true, isInteractive: canNavigate))
     }
 }
 

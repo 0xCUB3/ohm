@@ -65,6 +65,9 @@ struct OrbitMacShellView: View {
         model.chrome.columnVisibility != .detailOnly
     }
 
+    /// Whether the page is a card beside a vertical sidebar, whose margins set it apart without a line.
+    private var showsPageCard: Bool { layout.showsSidebar && showsSidebar && !isReaderFocusMode }
+
     private var aiEnabled: Bool {
         OhmAIFeatures.shared.isEnabled
     }
@@ -464,7 +467,10 @@ struct OrbitMacShellView: View {
                 .ignoresSafeArea(.container, edges: layout.showsSidebar ? .top : [])
                 .frame(minWidth: currentMinimumSidebarWidth)
                 .background {
-                    OrbitShellDrawerAnchorView(onHide: sidebarClosed, onResize: { rememberSidebarWidth($0) }) {
+                    OrbitShellDrawerAnchorView(
+                        hidesDivider: layout.showsSidebar, onHide: sidebarClosed,
+                        onResize: { rememberSidebarWidth($0) }
+                    ) {
                         sidebarAnchor.view = $0
                     }
                     .allowsHitTesting(false)
@@ -508,29 +514,21 @@ struct OrbitMacShellView: View {
         }
     }
 
-    private func navigationButton(_ title: LocalizedStringKey, symbol: String, action: @escaping () -> Void)
-        -> some View
-    {
-        Button(action: action) {
-            Label(title, systemImage: symbol)
-        }
-        .labelStyle(SidebarActionLabelStyle()).buttonStyle(SidebarActionStyle())
-        .help(Text(title))
-    }
-
     private var sidebarNavigation: some View {
-        HStack(spacing: 2) {
+        HStack(spacing: 0) {
             let reservesButtons = !isWindowFullScreen || windowButtonsRevealed
-            Color.clear.frame(width: reservesButtons ? OrbitTokens.trafficLightsSpacerWidth + 14 : 8)
+            Color.clear.frame(width: reservesButtons ? OrbitTokens.titlebarControlsInset : 8)
                 .animation(OhmMotion.resolved(OhmMotion.hoverFade, reduceMotion: reduceMotion), value: reservesButtons)
-            navigationButton("Hide Sidebar", symbol: "sidebar.left", action: toggleSidebarLayout)
-                .contextMenu { BrowserLayoutPicker(layout: $layout) }
+            Button("Hide Sidebar", systemImage: "sidebar.left", action: toggleSidebarLayout)
+                .labelStyle(.iconOnly).buttonStyle(BrowserFieldButtonStyle.titlebar)
+                .modifier(OrbitTabStripSurface(isShown: true, isInteractive: true))
+                .contextMenu { BrowserLayoutPicker(layout: $layout).labelStyle(.titleAndIcon) }
+                .help("Hide Sidebar")
             Spacer(minLength: 0)
-            ForEach([BrowserHistoryDirection.back, .forward], id: \.symbol) { direction in
-                BrowserHistoryButton(
-                    model: model, direction: direction, symbolSize: 14, frameSize: CGSize(width: 30, height: 30))
-            }
-            BrowserReloadButton(model: model, symbolSize: 14, frameSize: CGSize(width: 30, height: 30))
+            BrowserHistoryButtons(model: model)
+            BrowserReloadButton(model: model, style: .titlebar)
+                .modifier(OrbitTabStripSurface(isShown: true, isInteractive: true))
+                .padding(.leading, 8)
         }
         .padding(.trailing, 8)
         .frame(height: OrbitTokens.titlebarHeight)
@@ -559,12 +557,18 @@ struct OrbitMacShellView: View {
     }
 
     private var sidebarFooter: some View {
-        HStack(spacing: 6) {
-            OrbitDownloadsButton(model: model, arrowEdge: .top).buttonStyle(.borderless)
+        let downloads = OrbitDownloadsButton(model: model, arrowEdge: .top)
+        let activity = OrbitAgentBeadsButton(
+            ohm: ohm, controller: agentBeads, currentSpaceID: model.browser.shownSpace?.id)
+        return HStack(spacing: 8) {
+            if downloads.isShown {
+                downloads.buttonStyle(BrowserFieldButtonStyle.titlebar)
+                    .modifier(OrbitTabStripSurface(isShown: true, isInteractive: true))
+            }
             SidebarSpaceIndicators(model: model).frame(maxWidth: .infinity)
-            if canShowAskDrawer {
-                OrbitAgentBeadsButton(
-                    ohm: ohm, controller: agentBeads, currentSpaceID: model.browser.shownSpace?.id)
+            if canShowAskDrawer, activity.isShown {
+                activity.frame(width: OrbitTokens.titlebarControlSize, height: OrbitTokens.titlebarControlSize)
+                    .modifier(OrbitTabStripSurface(isShown: true, isInteractive: true))
             }
             if canUseAsk {
                 HStack(spacing: 0) {
@@ -572,7 +576,8 @@ struct OrbitMacShellView: View {
                         shown: model.isShowingAskSurface ? .tab : isAskDrawerVisible ? .sidebar : nil,
                         offersSidebar: offersAskSidebar, toggle: toggleAsk)
                 }
-                .labelStyle(SidebarActionLabelStyle()).buttonStyle(SidebarActionStyle())
+                .labelStyle(.iconOnly).buttonStyle(BrowserFieldButtonStyle.titlebar)
+                .modifier(OrbitTabStripSurface(isShown: true, isInteractive: true))
             }
         }
         .padding(8)
@@ -604,7 +609,7 @@ struct OrbitMacShellView: View {
                 OrbitDeviceDockHost(
                     model: model, state: deviceDock, onSendScreenshotToAsk: attachDeviceScreenshotToAsk)
             }
-            .modifier(SidebarPageCard(enabled: layout.showsSidebar && showsSidebar && !isReaderFocusMode))
+            .modifier(SidebarPageCard(enabled: showsPageCard))
             .frame(maxWidth: isReaderFocusMode ? 1120 : pageWidthOnArrival ?? .infinity)
             .frame(maxWidth: .infinity, alignment: pageWidthOnArrival == nil ? .center : .leading)
             .overlay(alignment: .bottom) {
@@ -650,7 +655,9 @@ struct OrbitMacShellView: View {
                     .ignoresSafeArea(.container, edges: layout.showsSidebar ? .top : [])
                     .accessibilityIdentifier("orbit-ask-drawer")
                     .background {
-                        OrbitShellDrawerAnchorView(onResize: { rememberAskDrawerWidth($0) }) {
+                        OrbitShellDrawerAnchorView(
+                            hidesDivider: showsPageCard, onResize: { rememberAskDrawerWidth($0) }
+                        ) {
                             askDrawerAnchor.view = $0
                         }
                         .allowsHitTesting(false)
@@ -1806,16 +1813,6 @@ private struct OrbitToolbarAccentBackground: View {
     }
 }
 
-// MARK: - Sidebar Action Label
-
-/// An icon in the sidebar's header or footer, as large as its hover.
-private struct SidebarActionLabelStyle: LabelStyle {
-    func makeBody(configuration: Configuration) -> some View {
-        Label(configuration).labelStyle(.iconOnly).font(.system(size: 14, weight: .medium))
-            .foregroundStyle(.secondary).frame(width: 30, height: 30).contentShape(OrbitSidebarMetrics.rowShape)
-    }
-}
-
 // MARK: - Detail Frame
 
 /// Where the page's pane is in the shell. It changes with every frame a sidebar moves in, and only what reads it is
@@ -1860,12 +1857,14 @@ private final class OrbitShellDrawerAnchor {
 }
 
 private struct OrbitShellDrawerAnchorView: NSViewRepresentable {
+    var hidesDivider = false
     var onHide: @MainActor () -> Void = {}
     var onResize: (@MainActor (Double) -> Void)? = nil
     let onAttach: @MainActor (NSView) -> Void
 
     func makeNSView(context: Context) -> AnchorView {
         let view = AnchorView()
+        view.hidesDivider = hidesDivider
         view.onHide = onHide
         view.onResize = onResize
         onAttach(view)
@@ -1873,6 +1872,7 @@ private struct OrbitShellDrawerAnchorView: NSViewRepresentable {
     }
 
     func updateNSView(_ nsView: AnchorView, context: Context) {
+        nsView.hidesDivider = hidesDivider
         nsView.onHide = onHide
         nsView.onResize = onResize
         onAttach(nsView)
@@ -1881,6 +1881,8 @@ private struct OrbitShellDrawerAnchorView: NSViewRepresentable {
 
     @MainActor
     final class AnchorView: NSView {
+        /// Whether the split draws no line beside this pane. It can still be dragged there.
+        var hidesDivider = false { didSet { if hidesDivider != oldValue { dressDivider() } } }
         var onHide: @MainActor () -> Void = {}
         var onResize: (@MainActor (Double) -> Void)? {
             didSet { attachSplitObserver() }
@@ -1930,6 +1932,17 @@ private struct OrbitShellDrawerAnchorView: NSViewRepresentable {
                     self, selector: #selector(splitDidResize),
                     name: NSSplitView.didResizeSubviewsNotification, object: split)
             }
+            dressDivider()
+        }
+
+        /// AppKit draws the line in a view of its own, and hides that itself with the pane.
+        private func dressDivider() {
+            guard let split = observedSplit else { return }
+            let alpha: CGFloat = hidesDivider ? 0 : 1
+            for line in split.subviews
+            where line.frame.width <= 1 && !split.arrangedSubviews.contains(line) && line.alphaValue != alpha {
+                line.alphaValue = alpha
+            }
         }
 
         private func enclosingSplitView() -> NSSplitView? {
@@ -1942,6 +1955,7 @@ private struct OrbitShellDrawerAnchorView: NSViewRepresentable {
         }
 
         @objc private func splitDidResize() {
+            dressDivider()
             guard onResize != nil, let split = observedSplit, let window, !window.inLiveResize,
                 let index = split.arrangedSubviews.firstIndex(where: { isDescendant(of: $0) })
             else { return }
@@ -2015,6 +2029,16 @@ private struct TitlebarAppearance: NSViewRepresentable {
 private struct SidebarPageCard: ViewModifier {
     static let margin: CGFloat = 8
 
+    /// What looks like the sidebar beside it. From macOS 26 that is glass over the window's own background, which
+    /// `.sidebar`, showing the desktop, is lighter or darker than.
+    private static var ground: some View {
+        if #available(macOS 26, *) {
+            OrbitVisualEffectRepresentable(material: .popover, blendingMode: .withinWindow)
+        } else {
+            OrbitVisualEffectRepresentable(material: .sidebar, blendingMode: .behindWindow)
+        }
+    }
+
     let enabled: Bool
     @Environment(\.colorScheme) private var colorScheme
 
@@ -2033,7 +2057,7 @@ private struct SidebarPageCard: ViewModifier {
             }
             .padding(enabled ? [.vertical, .trailing] : [], Self.margin)
             .background {
-                if enabled { OrbitVisualEffectRepresentable(material: .sidebar, blendingMode: .behindWindow) }
+                if enabled { Self.ground }
             }
     }
 }
@@ -2050,12 +2074,13 @@ private struct CollapsedSidebarControls: View {
         let visible = isPinned || revealed || voiceOver
         Button("Show Sidebar", systemImage: "sidebar.left", action: show)
             .labelStyle(.iconOnly)
-            .buttonStyle(.borderless)
-            .frame(width: OrbitTokens.controlHeight)
+            .buttonStyle(isPinned ? BrowserFieldButtonStyle.titlebar : BrowserFieldButtonStyle(symbolSize: 14))
+            .modifier(OrbitTabStripSurface(isShown: isPinned, isInteractive: true))
+            .frame(width: OrbitTokens.titlebarControlSize)
             .frame(width: OrbitTokens.windowControlsWidth, alignment: .trailing)
             .frame(height: isPinned ? OrbitTokens.titlebarHeight : 34)
             .background {
-                if !isPinned { UnevenRoundedRectangle(bottomTrailingRadius: 10).fill(.regularMaterial) }
+                if !isPinned { Color.clear.orbitGlassSurface(in: UnevenRoundedRectangle(bottomTrailingRadius: 17)) }
             }
             .opacity(visible ? 1 : 0)
             .animation(OhmMotion.resolved(OhmMotion.hoverFade, reduceMotion: reduceMotion), value: visible)
