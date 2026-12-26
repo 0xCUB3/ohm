@@ -11,6 +11,14 @@ final class OrbitAddressPasteboard {
     static let shared = OrbitAddressPasteboard()
     static let symbol = "doc.on.clipboard"
     private static let addressPrefixes = ["http://", "https://", "file://", "www."]
+    /// What an address never ends with, so a line that does goes on in the next one.
+    private static let unfinishedEndings: Set<Character> = ["?", "&", "=", "#", "%", "-", "_", "+"]
+    /// Endings that make a dotted name a file in an address rather than a domain.
+    private static let fileExtensions: Set<String> = [
+        "asp", "aspx", "avif", "cgi", "css", "csv", "doc", "docx", "gif", "gz", "htm", "html", "ico", "ipynb", "jpeg",
+        "jpg", "js", "json", "jsp", "jsx", "md", "mjs", "pdf", "php", "png", "pptx", "py", "rss", "rst", "sh", "shtml",
+        "svg", "swift", "tar", "toml", "ts", "tsx", "txt", "wasm", "webp", "xhtml", "xlsx", "xml", "yaml", "yml", "zip",
+    ]
 
     // MARK: - Variables
 
@@ -59,19 +67,30 @@ final class OrbitAddressPasteboard {
     /// Whether the lines are one address rather than a list of them or an address among words.
     private static func isWrappedAddress(_ lines: [String]) -> Bool {
         guard lines.count > 1, startsAddress(lines[0]),
-            !lines.contains(where: { $0.contains(where: \.isWhitespace) }),
-            !lines.dropFirst().contains(where: hasAddressPrefix)
+            !lines.contains(where: { $0.contains(where: \.isWhitespace) })
         else { return false }
-        // A line with only a scheme and host (`https://one.example`) followed by another domain (`two.example`)
-        // is a list of addresses, while a URL already inside a path or query (`.../docs/\nindex.html`) joins cleanly.
         let hasPathOrQuery =
             if let schemeEnd = lines[0].range(of: "://") {
                 lines[0][schemeEnd.upperBound...].contains { $0 == "/" || $0 == "?" || $0 == "#" }
             } else {
                 lines[0].contains { $0 == "/" || $0 == "?" || $0 == "#" }
             }
-        if !hasPathOrQuery, lines.dropFirst().contains(where: startsAddress) { return false }
+        // Only a path can go on with a file name: after a bare domain, `index.html` is no part of the address.
+        for (index, line) in lines.enumerated().dropFirst()
+        where startsAnotherAddress(line, after: lines[index - 1], allowsFile: hasPathOrQuery || index > 1) {
+            return false
+        }
         return hasAddressPrefix(lines[0]) || hasPathOrQuery || lines[1].hasPrefix("/")
+    }
+
+    /// Whether `line` is an address of its own (`two.example/b`) rather than more of the one `previous` is part of
+    /// (`/index.html`, or `index.html` where a file can follow).
+    private static func startsAnotherAddress(_ line: String, after previous: String, allowsFile: Bool) -> Bool {
+        if hasAddressPrefix(line) { return true }
+        if previous.last.map(unfinishedEndings.contains) == true { return false }
+        let name = String(line.prefix { !"/?#".contains($0) })
+        guard OrbitCommandPaletteController.looksLikeAddress(name) else { return false }
+        return !allowsFile || !fileExtensions.contains((name as NSString).pathExtension.lowercased())
     }
 
     private static func startsAddress(_ text: String) -> Bool {

@@ -62,13 +62,17 @@ extension AskSessionStore {
     }
 
     /// Does what `request` asks in the folders of Mac `mac`, or answers nil when it says no. Throws when it can't be
-    /// reached.
+    /// reached, or is no longer linked by the time it answers.
     func browseFolders(_ request: FolderBrowseRequest, on mac: UUID) async throws -> FolderListing? {
         let generation = macGenerations[mac, default: 0]
         let wasPaired = deviceLink.pairedMacs.contains { $0.id == mac }
-        guard folderSessionRemainsCurrent(mac, generation: generation, wasPaired: wasPaired) else { return nil }
+        try Task.checkCancellation()
         let listing = try await remote.browseFolders(request, on: mac)
-        return folderSessionRemainsCurrent(mac, generation: generation, wasPaired: wasPaired) ? listing : nil
+        guard folderSessionRemainsCurrent(mac, generation: generation, wasPaired: wasPaired) else {
+            try Task.checkCancellation()
+            throw URLError(.cannotConnectToHost)
+        }
+        return listing
     }
 
     private func folderSessionRemainsCurrent(_ mac: UUID, generation: Int, wasPaired: Bool) -> Bool {

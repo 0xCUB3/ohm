@@ -69,7 +69,15 @@ final class VaultSecretsTests: XCTestCase {
     }
 
     private actor UnavailablePasskeys: VaultPasskeyStoring {
-        func passkeys() throws -> [VaultPasskeyMetadata] { throw CocoaError(.fileReadUnknown) }
+        private var isAvailable: Bool
+
+        init(isAvailable: Bool = false) { self.isAvailable = isAvailable }
+
+        func setAvailable(_ isAvailable: Bool) { self.isAvailable = isAvailable }
+        func passkeys() throws -> [VaultPasskeyMetadata] {
+            guard isAvailable else { throw CocoaError(.fileReadUnknown) }
+            return []
+        }
         func homes() -> [UUID: UUID] { [:] }
         func passkeyRecord(id: UUID) -> VaultPasskeyRecord? { nil }
         func savePasskey(_ record: VaultPasskeyRecord) {}
@@ -161,6 +169,57 @@ final class VaultSecretsTests: XCTestCase {
         await empty.load()
         XCTAssertEqual(empty.items?.count, 0)
         XCTAssertNil(empty.failure)
+    }
+
+    func testFailedReloadKeepsTheEditedLoginAndLocksOnceItCloses() async throws {
+        let read = Read()
+        let fixture = try Fixture { _ in
+            await read.check()
+            return [:]
+        }
+        let id = try await fixture.add()
+        let passkeys = UnavailablePasskeys(isAvailable: true)
+        var clipboardWrites = 0
+        let model = fixture.passwords(passkeys: passkeys) { _ in clipboardWrites += 1 }
+        await model.unlock()
+        await model.load()
+        let item = try XCTUnwrap(model.items?.first)
+        model.selection = [id]
+        await model.edit(item)
+
+        await passkeys.setAvailable(false)
+        await model.load()
+        XCTAssertEqual(model.draft?.secret.password, "secret")
+        XCTAssertNotNil(model.failure)
+        XCTAssertNil(model.items)
+        XCTAssertTrue(model.selected.isEmpty)
+
+        // The approval is gone, so neither a secret nor the edit gets through without the device owner.
+        fixture.authenticator.approves = false
+        await model.copy(\.password, of: item).value
+        XCTAssertEqual(clipboardWrites, 0)
+        var secret = try XCTUnwrap(model.draft?.secret)
+        secret.password = "changed"
+        do {
+            try await model.save(secret, isNew: false)
+            XCTFail("Saved without approval")
+        } catch {}
+        XCTAssertNotNil(model.draft)
+        await model.load()
+        XCTAssertNotNil(model.failure)
+
+        model.draft = nil
+        XCTAssertFalse(model.isUnlocked)
+        XCTAssertNotNil(model.failure)
+
+        fixture.authenticator.approves = true
+        await passkeys.setAvailable(true)
+        let asked = fixture.authenticator.asked
+        await model.unlock()
+        await model.load()
+        XCTAssertEqual(fixture.authenticator.asked, asked + 1)
+        XCTAssertEqual(model.items?.count, 1)
+        XCTAssertNil(model.failure)
     }
 
     func testOneApprovalShowsSeveralPasswordsUntilItRunsOut() async throws {

@@ -63,7 +63,13 @@ final class OrbitPasswordsModel {
     var query = ""
     var selection: Set<UUID> = []
     var draft: OrbitPasswordDraft? {
-        didSet { if draft == nil { lockIfDue() } }
+        didSet {
+            guard draft == nil else { return }
+            // What went wrong while editing still shows once this locks.
+            let reason = failure
+            lockIfDue()
+            failure = reason
+        }
     }
     var deleting: [VaultListItem] = []
     var failure: String?
@@ -147,6 +153,19 @@ final class OrbitPasswordsModel {
         if let unlockedUntil, unlockedUntil <= .now, draft == nil { lock() }
     }
 
+    /// Forgets the approval and everything listed at once, and locks when the person is done with the login being
+    /// edited. Saving it asks the device owner again.
+    private func lockAfterEditing() {
+        // Failing again must not take back the approval that saving is asking for now.
+        guard let unlockedUntil, unlockedUntil > .now || items != nil else { return }
+        access = .open(until: .now)
+        items = nil
+        lockedSpaces = []
+        selection = []
+        deleting = []
+        vault.secrets.forgetApprovals()
+    }
+
     private func close() {
         access = .locked(asksItself: false)
         items = nil
@@ -168,7 +187,7 @@ final class OrbitPasswordsModel {
             loaded = try await vault.listItems(browser: browser)
         } catch {
             guard stillOpen(generation) else { return }
-            lock()
+            if draft == nil { lock() } else { lockAfterEditing() }
             failure = Self.message(for: error)
             return
         }
@@ -236,6 +255,7 @@ final class OrbitPasswordsModel {
     /// Saves a login the person added or changed, and selects a new one.
     func save(_ secret: VaultSecret, isNew: Bool) async throws {
         try await vault.secrets.save(secret, isNew: isNew, browser: browser)
+        failure = nil
         changes += 1
         if isNew { selection = [secret.id] }
     }

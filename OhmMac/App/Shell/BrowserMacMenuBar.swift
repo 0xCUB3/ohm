@@ -347,24 +347,42 @@ final class BrowserMacMenuBar: NSObject, NSMenuDelegate, NSMenuItemValidation {
     // MARK: - Actions - Screen sharing
 
     private func refreshLinkedMacs(in menu: NSMenu) {
+        // AppKit also updates menus to match keys, which reads no images and must not make Ohm's intelligence.
+        let isOpening = menu.propertiesToUpdate.contains(.propertyItemImage)
         menu.removeAllItems()
-        if browsingContext != nil {
-            for mac in shell.pairedMacs {
-                let item = NSMenuItem(title: mac.name, action: #selector(viewScreen(_:)), keyEquivalent: "")
-                item.image = NSImage(systemSymbolName: mac.symbol, accessibilityDescription: nil)
-                item.target = self
-                item.representedObject = mac.id
-                item.isEnabled = mac.isReachable
-                menu.addItem(item)
+        if let actions = shell.activeActions {
+            if actions.browser.isPrivateBrowsing {
+                return placeholder(
+                    String(localized: "Unavailable in Private Browsing"), symbol: "hand.raised", in: menu)
             }
+            if let space = actions.browser.shownSpace, actions.spaceAccess.isLocked(space) {
+                return placeholder(String(localized: "Unlock Space to View Screen"), symbol: "lock", in: menu)
+            }
+        }
+        if isOpening { activateLinkedMacs() }
+        // Without a window that can show a screen, the Macs are listed but can't be chosen.
+        let canView = browsingContext != nil
+        for mac in shell.pairedMacs {
+            let item = NSMenuItem(title: mac.name, action: #selector(viewScreen(_:)), keyEquivalent: "")
+            item.image = NSImage(systemSymbolName: mac.symbol, accessibilityDescription: nil)
+            item.target = self
+            item.representedObject = mac.id
+            item.isEnabled = canView && mac.isReachable
+            menu.addItem(item)
         }
         if menu.items.isEmpty { placeholder(String(localized: "No Linked Macs"), symbol: "desktopcomputer", in: menu) }
     }
 
+    /// Makes Ohm's intelligence, which knows the linked Macs, if nothing has yet and this Mac is linked with any device.
+    private func activateLinkedMacs() {
+        guard let ohm = shell.application?.ohm, ohm.intelligence == nil, OhmDeviceLinkBridge.hasDevices else { return }
+        ohm.activate()
+    }
+
     @objc private func viewScreen(_ item: NSMenuItem) {
-        guard let id = item.representedObject as? UUID, let (actions, _) = browsingContext,
-            let mac = shell.pairedMacs.first(where: { $0.id == id && $0.isReachable })
-        else { return }
+        guard let id = item.representedObject as? UUID, let (actions, _) = browsingContext else { return }
+        activateLinkedMacs()
+        guard let mac = shell.pairedMacs.first(where: { $0.id == id && $0.isReachable }) else { return }
         actions.chrome.dismissCommandPalette()
         shell.application?.ohm.intelligence?.ask.takeover.viewScreen(
             of: mac.id, named: mac.name, in: actions.browser.windowID)
