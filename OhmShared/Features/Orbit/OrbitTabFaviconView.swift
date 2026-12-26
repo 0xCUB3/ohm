@@ -294,11 +294,7 @@ struct OrbitTabFaviconView: View {
     private var fallbackSymbol: String {
         switch tab.nativeView {
         case .ask?:
-            #if os(macOS)
-                return "circle.inset.filled"
-            #else
-                return "sparkles"
-            #endif
+            return "sparkles"
         case .settings?:
             return "gearshape"
         case .gettingStarted?:

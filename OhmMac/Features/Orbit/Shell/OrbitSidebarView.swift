@@ -548,6 +548,8 @@ private struct OrbitSidebarFolderRow: View {
     let space: SpaceModel
     let model: BrowserRootModel
 
+    @Environment(\.self) private var environment
+    @Environment(\.colorScheme) private var colorScheme
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @State private var isRenaming = false
     @State private var renameDraft = ""
@@ -692,11 +694,25 @@ private struct OrbitSidebarFolderRow: View {
         return space.settings.accent.color
     }
 
+    /// `color` as it reads on a dark sidebar: brighter in its own hue, and lighter once that is at its brightest.
+    private static func lifted(_ color: Color.Resolved) -> Color {
+        let least: Float = 0.24
+        let luminance = 0.2126 * color.linearRed + 0.7152 * color.linearGreen + 0.0722 * color.linearBlue
+        guard luminance < least else { return Color(color) }
+        let brightest = max(color.linearRed, color.linearGreen, color.linearBlue)
+        let gain = brightest > 0 ? min(least / luminance, 1 / brightest) : 1
+        let white = max(0, (least - luminance * gain) / (1 - luminance * gain))
+        func channel(_ value: Float) -> Double { Double(value * gain * (1 - white) + white) }
+        return Color(
+            .sRGBLinear, red: channel(color.linearRed), green: channel(color.linearGreen),
+            blue: channel(color.linearBlue), opacity: Double(color.opacity))
+    }
+
     private var folderIcon: some View {
         let symbol = folder.symbol.flatMap { $0.isEmpty ? nil : $0 } ?? "folder.fill"
         return Image(systemName: symbol)
             .font(.system(size: 13.5, weight: .medium))
-            .foregroundStyle(folderTint)
+            .foregroundStyle(colorScheme == .dark ? Self.lifted(folderTint.resolve(in: environment)) : folderTint)
             .frame(width: OrbitSidebarMetrics.iconSize, height: OrbitSidebarMetrics.iconSize)
     }
 

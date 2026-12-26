@@ -75,6 +75,10 @@ private struct WhatsNewCardPlacement: ViewModifier, Animatable {
 
     var depth: CGFloat
     let forward: CGFloat
+    @Environment(\.colorScheme) private var colorScheme
+
+    /// Charcoal as neutral as the Settings around it in the dark.
+    private var surface: Color { colorScheme == .dark ? Color(white: 0.17) : BrowserStartPageCard.surface }
 
     nonisolated var animatableData: CGFloat {
         get { depth }
@@ -92,7 +96,7 @@ private struct WhatsNewCardPlacement: ViewModifier, Animatable {
     func body(content: Content) -> some View {
         let shape = RoundedRectangle(cornerRadius: 24, style: .continuous)
         content
-            .background(BrowserStartPageCard.surface, in: shape)
+            .background(surface, in: shape)
             .overlay { shape.fill(.black.opacity(0.07 * behind)) }
             .overlay { shape.strokeBorder(.separator, lineWidth: 0.5) }
             .clipShape(shape)
@@ -337,7 +341,9 @@ private struct OrbitWhatsNewPresentation: ViewModifier {
                             Button {
                                 isPresented = false
                             } label: {
-                                Color.black.opacity(0.18)
+                                // The toolbar above isn't dimmed, so this begins softly under it.
+                                Color.black.opacity(0.18).orbitScrollEdgeFade(top: 40, bottom: 0)
+                                    .contentShape(.rect)
                             }
                             .buttonStyle(.plain)
                             .focusable(false)

@@ -1340,6 +1340,13 @@ private struct OrbitShellEventBridge: View {
                 quickSwitcher.cancel()
                 model.chrome.downloadPreviewURL = nil
             }
+            // ⌃Tab shows each tab as it was left.
+            .onChange(of: model.pages.presentedTabIDs) { left, shown in
+                for tabID in left where !shown.contains(tabID) { quickSwitcher.capture(tabID, in: model) }
+            }
+            .onChange(of: quickSwitcher.staleSnapshots(in: model)) { _, stale in
+                quickSwitcher.forgetSnapshots(of: stale)
+            }
             .onChange(of: model.browser.shownSpace?.profileID) { _, _ in model.chrome.downloadPreviewURL = nil }
             .onChange(of: model.chrome.isDownloadsPresented) { _, isPresented in
                 guard isPresented else { return }
@@ -2246,7 +2253,11 @@ private struct EdgePeekHost<Panel: View>: View {
     @ViewBuilder let panel: (CGFloat) -> Panel
 
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @Environment(\.accessibilityReduceTransparency) private var reduceTransparency
+    @Environment(\.colorScheme) private var colorScheme
 
+    /// How much solid ground lies on the glass, which alone turns gray over a page of the other appearance.
+    private var groundOpacity: Double { reduceTransparency ? 1 : colorScheme == .dark ? 0.82 : 0.7 }
     private var canShow: Bool { isAvailable && !paletteController.isPresented }
     private var alignment: Alignment { edge == .leading ? .topLeading : .topTrailing }
 
@@ -2260,9 +2271,15 @@ private struct EdgePeekHost<Panel: View>: View {
                 let margin = isShown ? SidebarPageCard.margin : 0
                 let shape = RoundedRectangle(cornerRadius: isShown ? 16 : 0, style: .continuous)
                 VStack(spacing: 0) { panel(margin) }
+                    .environment(\.usesFloatingGlass, false)
+                    // The system's own secondary words are too faint where a page shows through.
+                    .foregroundStyle(.primary, Color.primary.opacity(0.7), Color.primary.opacity(0.45))
+                    // Three styles would otherwise color a symbol's layers apart.
+                    .symbolRenderingMode(.monochrome)
                     .frame(maxWidth: width)
                     .frame(maxHeight: .infinity)
                     .clipShape(shape)
+                    .background(Color(nsColor: .controlBackgroundColor).opacity(groundOpacity), in: shape)
                     .orbitFloatingSurface(in: shape)
                     .padding(margin)
                     .animation(

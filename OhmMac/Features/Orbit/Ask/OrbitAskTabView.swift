@@ -243,21 +243,6 @@ private struct OrbitAskTabContent: View, Equatable {
         }
     }
 
-    /// Fades the transcript out over the message field. Not in the sidebar, whose messages take their color from the
-    /// glass under them, which a mask cuts them off from.
-    private struct ComposerFade: ViewModifier {
-        let isShown: Bool
-
-        func body(content: Content) -> some View {
-            if isShown {
-                // No taller than the room under the last message, which stays whole at the end.
-                content.orbitScrollEdgeFade(top: 0, bottom: 22)
-            } else {
-                content
-            }
-        }
-    }
-
     /// What a conversation takes from the width of its pane. A pane that moves changes its width with every frame, and
     /// this hardly ever.
     private struct ConversationRoom: Equatable {
@@ -776,7 +761,10 @@ private struct OrbitAskTabContent: View, Equatable {
                         }
                         transcriptArea(contentWidth: width, showsInlineRemoteDeck: showsInlineRemoteDeck)
                             .frame(maxWidth: .infinity, maxHeight: .infinity).clipped()
-                            .modifier(ComposerFade(isShown: !isDrawer))
+                            // No taller than the room above the first message and under the last, which stay whole there.
+                            .orbitScrollEdgeFade(
+                                top: isDrawer ? OrbitTokens.inset : 22, bottom: isDrawer ? 12 : 22
+                            )
                             .overlay(alignment: .bottom) { OrbitAskFileProgressBar(opener: fileOpener) }
                         Group {
                             if let working, let model, let thread, thread.pendingApproval == nil {

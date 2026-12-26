@@ -205,12 +205,14 @@ struct BrowserStartPage<Favorites: View>: View {
                 Toggle("Recent Chats", systemImage: "bubble.left.and.bubble.right", isOn: $showsChats)
             }
         }
-        .padding().frame(width: 260)
+        .padding()
         #if os(macOS)
-            return button.ohmPopover(isPresented: $editing, arrowEdge: .top) { content }
+            return button.ohmPopover(isPresented: $editing, arrowEdge: .top) { content.frame(width: 260) }
         #else
             return button.popover(isPresented: $editing) {
-                content.presentationCompactAdaptation(.popover).presentationBackground(BrowserStartPageCard.surface)
+                // The symbols differ in width, and the titles start at one place.
+                content.labelReservedIconWidth(28).frame(width: 340).presentationCompactAdaptation(.popover)
+                    .presentationBackground(BrowserStartPageCard.surface)
             }
         #endif
     }

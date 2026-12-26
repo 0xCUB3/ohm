@@ -154,6 +154,11 @@ final class OrbitAskComposerNSTextView: NSTextView {
 
     private static let returnKeyCodes: Set<UInt16> = [36, 76]
     private static let escapeKeyCode: UInt16 = 53
+    /// Gray, and still read easily on glass, where the system's own secondary label is too faint.
+    private static let ghostColor = NSColor(name: nil) {
+        $0.bestMatch(from: [.aqua, .darkAqua]) == .darkAqua
+            ? NSColor(white: 1, alpha: 0.65) : NSColor(white: 0, alpha: 0.62)
+    }
     // MARK: - Variables
 
     weak var coordinator: OrbitAskComposerTextView.Coordinator?
@@ -254,7 +259,7 @@ final class OrbitAskComposerNSTextView: NSTextView {
         }
         let font = font ?? .systemFont(ofSize: 13.5)
         let words = NSMutableAttributedString(
-            string: ghost.words, attributes: [.font: font, .foregroundColor: NSColor.secondaryLabelColor])
+            string: ghost.words, attributes: [.font: font, .foregroundColor: Self.ghostColor])
         if ghost.takesTab {
             let tab = NSAttributedString(
                 string: "  ⇥", attributes: [.font: font, .foregroundColor: NSColor.tertiaryLabelColor])

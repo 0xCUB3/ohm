@@ -108,8 +108,7 @@ struct OrbitAskSidebarRowSnapshot: Identifiable, Hashable, Sendable {
             group == nil || group?.isSplit == true
             ? thread.workspacePath.map { AskFolder(hostID: thread.hostDeviceID, path: $0) } : nil
         let title = thread.title.trimmingCharacters(in: .whitespacesAndNewlines)
-        let providerID = thread.providerID ?? thread.turns.last?.providerID
-        let providerSymbol = ask.provider(providerID, for: thread.hostDeviceID)?.symbol ?? "cpu"
+        let provider = provider(of: thread, in: ask)
         let subagents = ask.subagentSummary(for: thread.id)
         let status = ask.effectiveLifecycleState(of: thread)
         return OrbitAskSidebarRowSnapshot(
@@ -117,8 +116,8 @@ struct OrbitAskSidebarRowSnapshot: Identifiable, Hashable, Sendable {
             title: title.isEmpty ? String(localized: "New Chat") : title,
             hostName: host.flatMap { $0.isLocal ? nil : $0.name },
             hostSymbol: host.flatMap { $0.isLocal ? nil : $0.isReachable ? $0.symbol : "wifi.slash" },
-            providerID: providerID,
-            providerSymbol: providerSymbol,
+            providerID: provider.id,
+            providerSymbol: provider.symbol,
             contextLabel: folder.map(ask.name) ?? thread.siteLabel,
             spaceName: space?.settings.name,
             spaceSymbol: space.map { $0.settings.symbol.isEmpty ? "circle.grid.2x2" : $0.settings.symbol },
@@ -134,6 +133,16 @@ struct OrbitAskSidebarRowSnapshot: Identifiable, Hashable, Sendable {
             hasChildPendingApproval: subagents.hasChildPendingApproval,
             isSettled: status == .settled
         )
+    }
+
+    // MARK: - Actions - Provider
+
+    /// The agent `thread` asks, or would ask next, with its symbol, which may only be known once providers have loaded.
+    @MainActor
+    static func provider(of thread: BrowserAskThread, in ask: AskSessionStore) -> (id: String?, symbol: String) {
+        let id = thread.providerID ?? thread.turns.last?.providerID ?? ask.selection(of: thread).providerID
+        let unloaded = AskSessionStore.isOnDeviceOnlyProvider(id) ? "apple.intelligence" : "cpu"
+        return (id, ask.provider(id, for: thread.hostDeviceID)?.symbol ?? unloaded)
     }
 }
 

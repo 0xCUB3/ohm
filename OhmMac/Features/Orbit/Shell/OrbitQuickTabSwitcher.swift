@@ -11,6 +11,8 @@ final class OrbitQuickTabSwitcherController {
     // MARK: - Types
 
     private struct CachedSnapshot {
+        let tabID: UUID
+        let spaceID: UUID
         let url: URL?
         let image: NSImage
     }
@@ -18,7 +20,7 @@ final class OrbitQuickTabSwitcherController {
     // MARK: - Static Variables
 
     private static let revealDelay: Duration = .milliseconds(140)
-    private static let maxCachedSnapshots = 16
+    private static let maxCachedSnapshots = 12
     private static let snapshotWidth: CGFloat = 384
 
     // MARK: - Variables
@@ -27,7 +29,9 @@ final class OrbitQuickTabSwitcherController {
     private(set) var selectedIndex = 0
     private(set) var isActive = false
     private(set) var isVisible = false
-    private var cachedSnapshots: [UUID: CachedSnapshot] = [:]
+    /// The pages left last, the latest at the end.
+    private var cachedSnapshots: [CachedSnapshot] = []
+    @ObservationIgnored private var pressureSource: (any DispatchSourceMemoryPressure)?
     /// The tab under the pointer, which a click opens.
     @ObservationIgnored private(set) var hoveredIndex: Int?
     /// Whether the pointer made the choice, whose tab then stays where it is.
@@ -43,8 +47,6 @@ final class OrbitQuickTabSwitcherController {
     func begin(with items: [RecentTabItem], backward: Bool) -> Bool {
         guard items.count > 1 else { return false }
         self.items = items
-        let activeTabIDs = Set(items.map(\.focusedTabID))
-        cachedSnapshots = cachedSnapshots.filter { activeTabIDs.contains($0.key) }
         selectedIndex = backward ? items.count - 1 : 1
         isActive = true
         pointerAtRest = NSEvent.mouseLocation
@@ -108,42 +110,56 @@ final class OrbitQuickTabSwitcherController {
 
     // MARK: - Actions - Snapshots
 
-    /// Returns a preview snapshot for `tabID` when it is non-private, unlocked, and still matches `currentURL`.
-    func snapshot(for tabID: UUID, currentURL: URL?, in model: BrowserRootModel) -> NSImage? {
-        guard !model.browser.isPrivateBrowsing else { return nil }
-        if let runtimeSnapshot = model.pages.host.runtimes[tabID]?.snapshot {
-            return runtimeSnapshot
-        }
-        guard let cached = cachedSnapshots[tabID], cached.url == currentURL else { return nil }
-        return cached.image
+    /// The picture `tabID` was left with, while its page is still at `currentURL`.
+    func snapshot(for tabID: UUID, currentURL: URL?) -> NSImage? {
+        cachedSnapshots.first { $0.tabID == tabID && $0.url == currentURL }?.image
     }
 
-    /// Captures a lightweight thumbnail of the currently shown web tab once the switcher strip becomes visible.
-    func captureActiveSnapshotIfNeeded(in model: BrowserRootModel) {
-        guard isActive, isVisible, !model.browser.isPrivateBrowsing,
-            let activeItem = items.first,
-            let space = model.browser.spaceModel(activeItem.spaceID),
-            !model.spaceAccess.isLocked(space),
-            let tab = space.shownTab(activeItem.focusedTabID),
-            !tab.isStartPage,
-            tab.nativeView == nil,
-            let page = model.pages.host.page(for: tab.id),
-            !page.isPrivateBrowsing,
-            page.nativeView.window != nil,
-            page.nativeView.bounds.width >= 100,
-            page.nativeView.bounds.height >= 100
+    /// Pictures the page of `tabID` as the person leaves it, or as the switcher comes up over it.
+    func capture(_ tabID: UUID, in model: BrowserRootModel) {
+        guard let page = model.pages.host.page(for: tabID), !page.isPrivateBrowsing,
+            Self.mayPicture(tabID, in: page.spaceID, of: model),
+            page.nativeView.bounds.width >= 100, page.nativeView.bounds.height >= 100
         else { return }
-        let capturedURL = page.live.displayURL ?? tab.address
-        let tabID = tab.id
-        page.takePicture(area: nil, width: Self.snapshotWidth) { [weak self] image in
-            guard let self, let image, image.size.width > 0, image.size.height > 0 else { return }
-            if self.cachedSnapshots[tabID] == nil, self.cachedSnapshots.count >= Self.maxCachedSnapshots,
-                let evictedID = self.cachedSnapshots.keys.first
-            {
-                self.cachedSnapshots.removeValue(forKey: evictedID)
-            }
-            self.cachedSnapshots[tabID] = CachedSnapshot(url: capturedURL, image: image)
+        let (spaceID, url) = (page.spaceID, page.live.displayURL)
+        page.captureViewport(width: Self.snapshotWidth) { [weak self, weak model] image in
+            // The tab may have closed, or its Space locked, while the engine drew.
+            guard let self, let model, let image, image.size.width > 0, image.size.height > 0,
+                Self.mayPicture(tabID, in: spaceID, of: model)
+            else { return }
+            cachedSnapshots.removeAll { $0.tabID == tabID }
+            cachedSnapshots.append(CachedSnapshot(tabID: tabID, spaceID: spaceID, url: url, image: image))
+            if cachedSnapshots.count > Self.maxCachedSnapshots { cachedSnapshots.removeFirst() }
+            watchMemoryPressure()
         }
+    }
+
+    /// The pictures of tabs that closed or whose Space locked since.
+    func staleSnapshots(in model: BrowserRootModel) -> Set<UUID> {
+        Set(cachedSnapshots.filter { !Self.mayPicture($0.tabID, in: $0.spaceID, of: model) }.map(\.tabID))
+    }
+
+    func forgetSnapshots(of tabIDs: Set<UUID>) {
+        guard !tabIDs.isEmpty else { return }
+        cachedSnapshots.removeAll { tabIDs.contains($0.tabID) }
+    }
+
+    /// Whether `tabID` is an open web tab of a Space that is neither private nor locked.
+    private static func mayPicture(_ tabID: UUID, in spaceID: UUID, of model: BrowserRootModel) -> Bool {
+        guard !model.browser.isPrivateBrowsing, let space = model.browser.spaceModel(spaceID),
+            !model.spaceAccess.isLocked(space), let tab = space.shownTab(tabID)
+        else { return false }
+        return !tab.isStartPage && tab.nativeView == nil
+    }
+
+    private func watchMemoryPressure() {
+        guard pressureSource == nil else { return }
+        let source = DispatchSource.makeMemoryPressureSource(eventMask: [.warning, .critical], queue: .main)
+        source.setEventHandler { [weak self] in
+            MainActor.assumeIsolated { self?.cachedSnapshots.removeAll() }
+        }
+        pressureSource = source
+        source.resume()
     }
 }
 
@@ -239,7 +255,7 @@ struct OrbitQuickTabSwitcherOverlay: View {
             .frame(maxWidth: .infinity, maxHeight: .infinity)
         }
         .task(id: controller.items.first?.focusedTabID) {
-            controller.captureActiveSnapshotIfNeeded(in: model)
+            if let shown = controller.items.first?.focusedTabID { controller.capture(shown, in: model) }
         }
     }
 
@@ -289,7 +305,7 @@ struct OrbitQuickTabSwitcherOverlay: View {
         }()
         let currentURL = tab.flatMap { model.pages.host.page(for: $0.id)?.live.displayURL ?? $0.address }
         let snapshot = tab.flatMap {
-            $0.isStartPage ? nil : controller.snapshot(for: $0.id, currentURL: currentURL, in: model)
+            $0.isStartPage ? nil : controller.snapshot(for: $0.id, currentURL: currentURL)
         }
         let shape = RoundedRectangle(cornerRadius: Self.cardCornerRadius, style: .continuous)
 
@@ -299,7 +315,8 @@ struct OrbitQuickTabSwitcherOverlay: View {
                     Image(nsImage: snapshot)
                         .resizable()
                         .aspectRatio(contentMode: .fill)
-                        .frame(width: Self.cardWidth, height: Self.cardHeight)
+                        // A page is known by its top.
+                        .frame(width: Self.cardWidth, height: Self.cardHeight, alignment: .top)
                         .clipped()
                 } else {
                     blankCardBackground(shape: shape)
@@ -347,7 +364,7 @@ struct OrbitQuickTabSwitcherOverlay: View {
 
             Text(verbatim: title)
                 .font(.system(size: 12, weight: isSelected ? .semibold : .medium))
-                .foregroundStyle(isSelected ? .primary : .secondary)
+                .foregroundStyle(.primary.opacity(isSelected ? 1 : 0.88))
                 .lineLimit(1)
                 .truncationMode(.tail)
                 .frame(width: Self.cardWidth - 4)

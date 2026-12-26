@@ -21,6 +21,11 @@ struct OrbitVisualEffectRepresentable: NSViewRepresentable {
     }
 }
 
+extension EnvironmentValues {
+    /// Whether what floats here is glass itself. On a panel that already is, it lies on a solid surface instead.
+    @Entry var usesFloatingGlass = true
+}
+
 extension View {
     /// Applies native macOS 26+ Liquid Glass (`.glassEffect`) to any floating Orbit control,
     /// pill, card, or overlay, falling back to AppKit `.popover` vibrancy on macOS 15.

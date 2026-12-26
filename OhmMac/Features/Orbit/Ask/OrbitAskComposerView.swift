@@ -188,6 +188,7 @@ struct OrbitAskComposerView: View {
     let ensureActiveThread: () -> BrowserAskThread
 
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @Environment(\.usesFloatingGlass) private var usesFloatingGlass
     @State private var pendingImportCount = 0
     /// Whether Stop takes a click yet, a moment after the one that sent.
     @State private var takesStop = false
@@ -478,8 +479,14 @@ struct OrbitAskComposerView: View {
             .padding(.horizontal, 12).padding(.top, 10).padding(.bottom, 8)
             .frame(minWidth: 0, maxWidth: readingWidth)
             .background {
-                Color.clear.orbitGlassSurface(in: cardShape).orbitHairlineRim(in: cardShape)
-                    .shadow(color: .black.opacity(0.1), radius: 12, y: 4)
+                Group {
+                    if usesFloatingGlass {
+                        Color.clear.orbitGlassSurface(in: cardShape).orbitHairlineRim(in: cardShape)
+                    } else {
+                        solidSurface(in: cardShape)
+                    }
+                }
+                .shadow(color: .black.opacity(0.1), radius: 12, y: 4)
             }
             .overlay {
                 if isDropTargeted {
@@ -497,7 +504,13 @@ struct OrbitAskComposerView: View {
                     let dropdownShape = RoundedRectangle(cornerRadius: 16, style: .continuous)
                     OrbitAskSuggestionList(rows: rows, selectedID: $selectedRowID, onSelect: executeRow)
                         .frame(maxWidth: readingWidth).clipShape(dropdownShape)
-                        .background { Color.clear.orbitFloatingSurface(in: dropdownShape, prominence: nil) }
+                        .background {
+                            if usesFloatingGlass {
+                                Color.clear.orbitFloatingSurface(in: dropdownShape, prominence: nil)
+                            } else {
+                                solidSurface(in: dropdownShape)
+                            }
+                        }
                         .offset(y: presentsCommandListBelow ? (composerCardHeight + 6) : -(composerCardHeight + 6))
                         .transition(.opacity)
                 }
@@ -615,6 +628,13 @@ struct OrbitAskComposerView: View {
             try? await Task.sleep(for: .milliseconds(350))
             takesStop = !Task.isCancelled
         }
+    }
+
+    // MARK: - Actions - Surfaces
+
+    /// What the field and its list lie on where the panel around them is glass already.
+    private func solidSurface(in shape: RoundedRectangle) -> some View {
+        shape.fill(Color(nsColor: .controlBackgroundColor)).orbitHairlineRim(in: shape)
     }
 
     // MARK: - Actions - Workspace & Context

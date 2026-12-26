@@ -31,7 +31,8 @@ struct OrbitAskThreadSidebar: View {
             let title: String
             let isPinned, isSettled, hostIsReachable: Bool
             let status: BrowserAskLifecycleState
-            let providerID, hostName, workspacePath, spaceName, spaceSymbol, lastTurnProviderID, summary: String?
+            let providerSymbol: String
+            let providerID, hostName, workspacePath, spaceName, spaceSymbol, summary: String?
             let hostDeviceID, lastTurnID: UUID?
             let turnCount, minuteBucket: Int
             let waitingSince, workingSince: Date?
@@ -76,6 +77,42 @@ struct OrbitAskThreadSidebar: View {
                 }
             }
         }
+    }
+
+    /// The vertical sidebar's lifted pill behind the open chat, in place of the list's own highlight.
+    private struct RowGround: View {
+        let isSelected: Bool
+        @Environment(\.colorScheme) private var colorScheme
+
+        var body: some View {
+            let isDark = colorScheme == .dark
+            let rim = LinearGradient(
+                colors: isDark
+                    ? [.white.opacity(0.24), .white.opacity(0.08)] : [.white.opacity(0.85), .black.opacity(0.10)],
+                startPoint: .top, endPoint: .bottom)
+            OrbitSidebarMetrics.rowShape
+                .fill(.white.opacity(isDark ? 0.15 : 0.78))
+                .shadow(color: .black.opacity(isDark ? 0.28 : 0.08), radius: 3, y: 1)
+                .overlay { OrbitSidebarMetrics.rowShape.strokeBorder(rim, lineWidth: 0.5) }
+                .opacity(isSelected ? 1 : 0)
+                .padding(.horizontal, 10)
+                .background { PlainSelection() }
+        }
+    }
+
+    /// Has the list around it draw no highlight of its own, and keep its selection for the keyboard.
+    private struct PlainSelection: NSViewRepresentable {
+        final class Finder: NSView {
+            override func viewDidMoveToWindow() {
+                super.viewDidMoveToWindow()
+                var view = superview
+                while let next = view, !(next is NSTableView) { view = next.superview }
+                (view as? NSTableView)?.selectionHighlightStyle = .none
+            }
+        }
+
+        func makeNSView(context: Context) -> Finder { Finder() }
+        func updateNSView(_ view: Finder, context: Context) {}
     }
 
     // MARK: - Variables
@@ -255,16 +292,17 @@ struct OrbitAskThreadSidebar: View {
     ) -> OrbitAskSidebarRowSnapshot {
         let host = ask.host(of: item)
         let space = browser?.otherSpace(of: item, in: ask)
-        let lastTurn = item.turns.last
+        let provider = OrbitAskSidebarRowSnapshot.provider(of: item, in: ask)
         let subagents = ask.subagentSummary(for: item.id)
         let state = ask.effectiveLifecycleState(of: item)
         let signature = RowSnapshotCache.Signature(
             updatedAt: item.updatedAt, title: item.title, isPinned: item.isPinned, isSettled: state == .settled,
-            hostIsReachable: host?.isReachable ?? false, status: state, providerID: item.providerID,
-            hostName: host?.name, workspacePath: item.workspacePath, spaceName: space?.settings.name,
-            spaceSymbol: space?.settings.symbol, lastTurnProviderID: lastTurn?.providerID,
+            hostIsReachable: host?.isReachable ?? false, status: state, providerSymbol: provider.symbol,
+            providerID: provider.id, hostName: host?.name, workspacePath: item.workspacePath,
+            spaceName: space?.settings.name,
+            spaceSymbol: space?.settings.symbol,
             summary: group == nil ? nil : item.shortLiveSummary, hostDeviceID: item.hostDeviceID,
-            lastTurnID: lastTurn?.id, turnCount: item.turnCount,
+            lastTurnID: item.turns.last?.id, turnCount: item.turnCount,
             minuteBucket: minuteBucket ?? Int(now.timeIntervalSince1970 / 60),
             waitingSince: subagents.waitingSince, workingSince: item.runningTurn?.startedAt,
             activeSubagentCount: subagents.activeCount, totalSubagentCount: subagents.totalCount,
@@ -342,8 +380,13 @@ struct OrbitAskThreadSidebar: View {
         }
     }
 
-    @ViewBuilder
     private func threadRow(_ item: BrowserAskThread, group: AskFolderGroup? = nil) -> some View {
+        rowContent(item, group: group)
+            .listRowBackground(RowGround(isSelected: item.id == selectedThreadID))
+    }
+
+    @ViewBuilder
+    private func rowContent(_ item: BrowserAskThread, group: AskFolderGroup?) -> some View {
         if renamingThreadID == item.id {
             TextField("Chat title", text: $renameDraft)
                 .font(OrbitAskSidebarRowContent.titleFont)
