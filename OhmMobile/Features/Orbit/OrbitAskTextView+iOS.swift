@@ -80,46 +80,69 @@ extension OrbitAskTextView {
             else { return }
             replacements.append((range, rawURL, prepareLink(rawURL)?.url))
         }
+        let markUnit = (OrbitAskSiteMark.letter as NSString).character(at: 0)
         for entry in replacements.reversed() {
             let range = entry.range
             let rawString = entry.rawURL.absoluteString
+            let decodedRaw = rawString.removingPercentEncoding
+            var subSources: [(range: NSRange, value: String)] = []
+            mutable.enumerateAttribute(.orbitSource, in: range) { value, subRange, _ in
+                guard let sourceValue = value as? String, !sourceValue.isEmpty else { return }
+                subSources.append((subRange, sourceValue))
+            }
             if let cleanedURL = entry.cleanedURL {
                 let cleanedString = cleanedURL.absoluteString
                 mutable.addAttribute(.link, value: cleanedURL, range: range)
-                if let sourceValue = mutable.attribute(.orbitSource, at: range.location, effectiveRange: nil)
-                    as? String
-                {
+                for (subRange, sourceValue) in subSources {
                     if Self.matchesWebURL(sourceValue, rawURL: entry.rawURL) {
-                        mutable.addAttribute(.orbitSource, value: cleanedString, range: range)
+                        mutable.addAttribute(.orbitSource, value: cleanedString, range: subRange)
                     } else if sourceValue.contains(rawString) {
                         mutable.addAttribute(
-                            .orbitSource, value: sourceValue.replacing(rawString, with: cleanedString), range: range)
+                            .orbitSource, value: sourceValue.replacing(rawString, with: cleanedString), range: subRange)
+                    } else if let decodedRaw, decodedRaw != rawString, sourceValue.contains(decodedRaw) {
+                        mutable.addAttribute(
+                            .orbitSource, value: sourceValue.replacing(decodedRaw, with: cleanedString), range: subRange
+                        )
                     }
-                }
-                let shown = (mutable.string as NSString).substring(with: range)
-                if Self.matchesWebURL(shown, rawURL: entry.rawURL) {
-                    mutable.replaceCharacters(in: range, with: cleanedString)
                 }
             } else {
                 mutable.removeAttribute(.link, range: range)
-                let fallbackLabel = entry.rawURL.host() ?? ""
-                if let sourceValue = mutable.attribute(.orbitSource, at: range.location, effectiveRange: nil)
-                    as? String,
-                    Self.matchesWebURL(sourceValue, rawURL: entry.rawURL) || Self.parseWebURL(sourceValue) != nil
-                        || sourceValue.contains(rawString)
-                {
-                    mutable.removeAttribute(.orbitSource, range: range)
+                for (subRange, sourceValue) in subSources {
+                    let containsDecoded = decodedRaw.map { $0 != rawString && sourceValue.contains($0) } ?? false
+                    if Self.matchesWebURL(sourceValue, rawURL: entry.rawURL) || Self.parseWebURL(sourceValue) != nil
+                        || sourceValue.contains(rawString) || containsDecoded
+                    {
+                        mutable.removeAttribute(.orbitSource, range: subRange)
+                    }
                 }
-                let shown = (mutable.string as NSString).substring(with: range)
+            }
+            let nsString = mutable.string as NSString
+            var visibleStart = range.location
+            var visibleEnd = NSMaxRange(range)
+            while visibleStart < visibleEnd, nsString.character(at: visibleStart) == markUnit {
+                visibleStart += 1
+            }
+            while visibleEnd > visibleStart, nsString.character(at: visibleEnd - 1) == markUnit {
+                visibleEnd -= 1
+            }
+            if visibleEnd > visibleStart {
+                let visibleRange = NSRange(location: visibleStart, length: visibleEnd - visibleStart)
+                let shown = nsString.substring(with: visibleRange)
                 if Self.matchesWebURL(shown, rawURL: entry.rawURL) {
-                    mutable.replaceCharacters(in: range, with: fallbackLabel)
+                    let replacement = entry.cleanedURL?.absoluteString ?? (entry.rawURL.host() ?? "")
+                    mutable.replaceCharacters(in: visibleRange, with: replacement)
                 }
             }
         }
-        // Also clean any standalone `.orbitSource` bare web URLs outside `.link` runs (including schemeless hosts).
+        // Also clean any standalone `.orbitSource` explicit web URLs outside `.link` runs without touching
+        // list markers ("1. ") or equations ("$x=1.5$").
         var sourceReplacements: [(range: NSRange, cleaned: String?)] = []
         mutable.enumerateAttribute(.orbitSource, in: NSRange(location: 0, length: mutable.length)) { value, range, _ in
-            guard let text = value as? String, let rawURL = Self.parseWebURL(text) else { return }
+            guard let text = value as? String,
+                !text.contains(where: \.isWhitespace),
+                let rawURL = URL(string: text, encodingInvalidCharacters: true),
+                rawURL.webScheme != nil
+            else { return }
             sourceReplacements.append((range, prepareLink(rawURL)?.url?.absoluteString))
         }
         for entry in sourceReplacements.reversed() {
@@ -149,7 +172,12 @@ extension OrbitAskTextView {
 
     private static func matchesWebURL(_ candidate: String, rawURL: URL) -> Bool {
         let trimmed = candidate.trimmingCharacters(in: .whitespacesAndNewlines)
-        if trimmed == rawURL.absoluteString || trimmed == rawURL.absoluteString.removingPercentEncoding { return true }
+        let decoded = rawURL.absoluteString.removingPercentEncoding
+        if trimmed == rawURL.absoluteString || trimmed == decoded
+            || "http://\(trimmed)" == decoded || "https://\(trimmed)" == decoded
+        {
+            return true
+        }
         guard let parsed = parseWebURL(trimmed) else { return false }
         if parsed == rawURL { return true }
         if rawURL.scheme?.lowercased() == "https",
