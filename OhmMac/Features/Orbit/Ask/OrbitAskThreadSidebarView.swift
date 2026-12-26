@@ -155,36 +155,43 @@ struct OrbitAskThreadSidebar: View {
     // MARK: - Actions - Header
 
     private func header(folders: [AskFolderGroup]) -> some View {
-        HStack(spacing: 2) {
-            // ⌘F finds in the chat.
-            OrbitSettingsSearchField(
-                text: $searchText, accessibilityLabel: String(localized: "Search Chats"), takesFind: false,
-                onExit: onExitSearch
-            )
-            .controlSize(.large)
-            .padding(.trailing, 4)
-            Group {
+        VStack(spacing: 0) {
+            if showsNewThread || onHide != nil {
+                // At the list's own edge, away from the window's buttons, which may lie in the same band.
+                HStack(spacing: 0) {
+                    if showsNewThread {
+                        Button("New Chat", systemImage: "square.and.pencil") { onNewThread(nil) }
+                            .help("New Chat")
+                            .accessibilityIdentifier("orbit-ask-new-thread")
+                    }
+                    if let onHide {
+                        Button("Hide Chat List", systemImage: "sidebar.left", action: onHide)
+                            .help("Hide Chat List")
+                            .accessibilityIdentifier("orbit-ask-toggle-history")
+                    }
+                }
+                .modifier(OrbitTabStripSurface(isShown: true, isInteractive: true))
+                .frame(maxWidth: .infinity, alignment: .trailing)
+                .frame(height: OrbitTokens.titlebarHeight)
+            }
+            HStack(spacing: 8) {
+                // ⌘F finds in the chat.
+                OrbitSettingsSearchField(
+                    text: $searchText, accessibilityLabel: String(localized: "Search Chats"), takesFind: false,
+                    onExit: onExitSearch
+                )
+                .controlSize(.large)
                 if !folders.isEmpty && (showsNewThread || folders.count > 1) {
-                    OrbitAskFolderFilter(ask: ask, choices: folders).menuStyle(.button)
-                }
-                if showsNewThread {
-                    Button("New Chat", systemImage: "square.and.pencil") { onNewThread(nil) }
-                        .labelStyle(.iconOnly)
-                        .help("New Chat")
-                        .accessibilityIdentifier("orbit-ask-new-thread")
+                    HStack(spacing: 0) { OrbitAskFolderFilter(ask: ask, choices: folders).menuStyle(.button) }
+                        .modifier(OrbitTabStripSurface(isShown: true, isInteractive: true))
                 }
             }
-            // At the list's own edge, away from the window's button for its sidebar.
-            if let onHide {
-                Button("Hide Chat List", systemImage: "sidebar.left", action: onHide)
-                    .labelStyle(.iconOnly)
-                    .help("Hide Chat List")
-                    .accessibilityIdentifier("orbit-ask-toggle-history")
-            }
+            .padding(.top, onHide == nil ? 8 : 0)
+            .padding(.bottom, 8)
         }
-        .buttonStyle(BrowserFieldButtonStyle(symbolSize: 14, size: CGSize(width: 28, height: 28)))
-        .padding(.horizontal, 10)
-        .padding(.vertical, 8)
+        .labelStyle(.iconOnly)
+        .buttonStyle(BrowserFieldButtonStyle.titlebar)
+        .padding(.horizontal, 8)
     }
 
     // MARK: - Actions - List

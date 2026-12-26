@@ -14,7 +14,7 @@ struct OrbitAskComposerView: View {
     private static let minimumComposerTextHeight: CGFloat = 38
     /// Pasted text longer than this, in characters or lines, becomes a file.
     private static let longPaste = (characters: 4000, lines: 80)
-    private static let composerCornerRadius: CGFloat = 16
+    private static let composerCornerRadius: CGFloat = 20
     private static let maxContextChipRowHeight: CGFloat = 22 * 3 + 6 * 2
 
     // MARK: - Types
@@ -128,6 +128,42 @@ struct OrbitAskComposerView: View {
         }
     }
 
+    /// Send, quiet until there is something to send, and Stop.
+    private struct SubmitButtonStyle: ButtonStyle {
+        private struct Face: View {
+            let configuration: Configuration
+            let isReady: Bool
+            @Environment(\.accessibilityReduceMotion) private var reduceMotion
+            @State private var isHovered = false
+
+            var body: some View {
+                configuration.label
+                    .font(.system(size: 13, weight: .bold))
+                    .foregroundStyle(isReady ? Color(nsColor: .windowBackgroundColor) : Color.secondary)
+                    .frame(width: 28, height: 28)
+                    .background {
+                        Circle().fill(.fill.tertiary)
+                        Circle().fill(Color(nsColor: .labelColor))
+                            .opacity(isReady ? isHovered || configuration.isPressed ? 0.8 : 1 : 0)
+                            .scaleEffect(isReady || reduceMotion ? 1 : OhmMotion.entranceScale)
+                    }
+                    .scaleEffect(configuration.isPressed && !reduceMotion ? 0.94 : 1)
+                    .contentShape(.circle)
+                    .onHover { isHovered = $0 }
+                    .animation(
+                        OhmMotion.resolved(OhmMotion.micro, reduceMotion: reduceMotion), value: configuration.isPressed
+                    )
+                    .animation(OhmMotion.resolved(OhmMotion.hoverFade, reduceMotion: reduceMotion), value: isHovered)
+            }
+        }
+
+        let isReady: Bool
+
+        func makeBody(configuration: Configuration) -> some View {
+            Face(configuration: configuration, isReady: isReady)
+        }
+    }
+
     // MARK: - Variables
 
     let ask: AskSessionStore
@@ -150,8 +186,10 @@ struct OrbitAskComposerView: View {
     let composerID: () -> UUID?
     let ensureActiveThread: () -> BrowserAskThread
 
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @State private var pendingImportCount = 0
-    @State private var showsStop = false
+    /// Whether Stop takes a click yet, a moment after the one that sent.
+    @State private var takesStop = false
     @State private var isDropTargeted = false
     @State private var selectedRowID: String?
     @State private var suggestionsDismissed = false
@@ -439,16 +477,13 @@ struct OrbitAskComposerView: View {
             .padding(.horizontal, 12).padding(.top, 10).padding(.bottom, 8)
             .frame(minWidth: 0, maxWidth: readingWidth)
             .background {
-                cardShape.fill(Color(nsColor: .textBackgroundColor)).shadow(
-                    color: .black.opacity(0.08), radius: 6, y: 2)
+                Color.clear.orbitGlassSurface(in: cardShape).orbitHairlineRim(in: cardShape)
+                    .shadow(color: .black.opacity(0.1), radius: 12, y: 4)
             }
             .overlay {
-                cardShape
-                    .strokeBorder(
-                        isDropTargeted ? Color.accentColor : Color.primary.opacity(0.16),
-                        lineWidth: isDropTargeted ? 2 : 1
-                    )
-                    .allowsHitTesting(false)
+                if isDropTargeted {
+                    cardShape.strokeBorder(Color.accentColor, lineWidth: 2).allowsHitTesting(false)
+                }
             }
             .onDrop(of: [.fileURL, .image], isTargeted: $isDropTargeted, perform: handleDrop)
             .onGeometryChange(for: CGFloat.self) {
@@ -574,10 +609,10 @@ struct OrbitAskComposerView: View {
             if let targetHostID { await ask.keepRemoteProvidersFresh(for: targetHostID) }
         }
         .task(id: thread?.runningTurn?.id) {
-            showsStop = false
+            takesStop = false
             guard thread?.isRunning == true else { return }
             try? await Task.sleep(for: .milliseconds(350))
-            showsStop = !Task.isCancelled
+            takesStop = !Task.isCancelled
         }
     }
 
@@ -1298,39 +1333,35 @@ struct OrbitAskComposerView: View {
         ask.setModel(providerID: provider.id, modelID: model.id, effortID: effortID, for: ensureActiveThread().id)
     }
 
-    @ViewBuilder
+    /// One button throughout, so it turns from quiet to Send and from Send to Stop in place.
     private func submitButton(activeRow: OrbitAskSuggestion?, sendEnabled: Bool) -> some View {
         let isRunning = thread?.isRunning == true
-        let isStop = isRunning && hasNothingToSend && showsStop
-        let isFollowUp = isRunning && !isCommandQuery && !isStop && !hasNothingToSend && sideQuestion == nil
+        let isStop = isRunning && hasNothingToSend
+        let isFollowUp = isRunning && !isCommandQuery && !isStop && sideQuestion == nil
         let behavior = followUpBehavior
-        Group {
-            if isStop {
-                Button("Stop", systemImage: "stop.fill") { submitOrStop(activeRow: nil, steer: false) }
-                    .buttonStyle(.bordered).help("Stop (Esc)")
-            } else {
-                let action = Button {
-                    submitOrStop(activeRow: activeRow, steer: isFollowUp && behavior.steers)
-                } label: {
-                    Image(systemName: isFollowUp ? behavior.symbol : activeRow == nil ? "arrow.up" : "return")
-                }
-                .accessibilityLabel(
-                    isFollowUp
-                        ? behavior.actionTitle
-                        : activeRow == nil ? String(localized: "Send") : String(localized: "Run")
-                )
-                .help(
-                    isFollowUp
-                        ? "\(behavior.actionTitle) (Return) · \(behavior.alternate.actionTitle) (⌘Return)"
-                        : String(localized: "Send (Return)"))
-                if sendEnabled {
-                    action.buttonStyle(.borderedProminent)
-                } else {
-                    action.buttonStyle(.bordered).disabled(true)
-                }
-            }
+        let symbol =
+            isStop ? "stop.fill" : isFollowUp ? behavior.symbol : activeRow == nil ? "arrow.up" : "return"
+        let title =
+            isStop
+            ? String(localized: "Stop")
+            : isFollowUp
+                ? behavior.actionTitle : activeRow == nil ? String(localized: "Send") : String(localized: "Run")
+        let help =
+            isStop
+            ? String(localized: "Stop (Esc)")
+            : isFollowUp
+                ? "\(behavior.actionTitle) (Return) · \(behavior.alternate.actionTitle) (⌘Return)"
+                : String(localized: "Send (Return)")
+        let motion = OhmMotion.resolved(OhmMotion.micro, reduceMotion: reduceMotion)
+        return Button {
+            submitOrStop(activeRow: activeRow, steer: isFollowUp && behavior.steers)
+        } label: {
+            Image(systemName: symbol).contentTransition(.symbolEffect(.replace))
         }
-        .labelStyle(.iconOnly).fontWeight(.semibold).buttonBorderShape(.circle).controlSize(.large)
+        .buttonStyle(SubmitButtonStyle(isReady: isStop || sendEnabled))
+        .disabled(isStop ? !takesStop : !sendEnabled)
+        .animation(motion, value: symbol).animation(motion, value: isStop || sendEnabled)
+        .accessibilityLabel(title).help(help)
     }
 
     private var canSubmitAsk: Bool {

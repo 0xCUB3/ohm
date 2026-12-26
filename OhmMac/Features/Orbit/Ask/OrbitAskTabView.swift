@@ -135,7 +135,8 @@ extension BrowserAskThread {
 private struct OrbitAskTabContent: View, Equatable {
     // MARK: - Static Variables
 
-    private static let historyWidths = 200.0...480.0
+    /// The least leaves room for the window's buttons beside the list's own.
+    private static let historyWidths = 212.0...480.0
     private static let defaultHistoryWidth = 270.0
     static let readingWidth: CGFloat = 736
     private static let dockTransition: AnyTransition =
@@ -168,7 +169,6 @@ private struct OrbitAskTabContent: View, Equatable {
         let width: CGFloat?
         let selectedThreadID: UUID?
         let isUndoOffered: Bool
-        let holdsWindowControls: Bool
         let spaceID: UUID?
     }
 
@@ -239,6 +239,21 @@ private struct OrbitAskTabContent: View, Equatable {
         var body: some View {
             if let thread = ask.thread(id) {
                 OrbitAskKept(key: key(thread)) { content(thread) }.equatable()
+            }
+        }
+    }
+
+    /// Fades the transcript out over the message field. Not in the sidebar, whose messages take their color from the
+    /// glass under them, which a mask cuts them off from.
+    private struct ComposerFade: ViewModifier {
+        let isShown: Bool
+
+        func body(content: Content) -> some View {
+            if isShown {
+                // No taller than the room under the last message, which stays whole at the end.
+                content.orbitScrollEdgeFade(top: 0, bottom: 22)
+            } else {
+                content
             }
         }
     }
@@ -340,7 +355,8 @@ private struct OrbitAskTabContent: View, Equatable {
 
     /// The chat list as wide as the person made it, with room left to read a chat.
     private func historyWidth(in width: CGFloat) -> CGFloat {
-        min(liveHistoryWidth ?? storedHistoryWidth, max(Self.historyWidths.lowerBound, width - 460))
+        let least = Self.historyWidths.lowerBound
+        return min(liveHistoryWidth ?? max(least, storedHistoryWidth), max(least, width - 460))
     }
 
     // MARK: - Actions - Comparing
@@ -372,7 +388,7 @@ private struct OrbitAskTabContent: View, Equatable {
                 let width = inlineHistory ? historyWidth(in: proxy.size.width) : nil
                 let historyKey = HistoryKey(
                     width: width, selectedThreadID: activeThreadID, isUndoOffered: header.recentlySettled != nil,
-                    holdsWindowControls: holdsWindowControls, spaceID: spaceID)
+                    spaceID: spaceID)
                 OrbitAskKept(key: historyKey) { if let width { history(width: width) } }.equatable().zIndex(1)
                 GeometryReader { pane in
                     let room = room(
@@ -695,19 +711,27 @@ private struct OrbitAskTabContent: View, Equatable {
 
     // MARK: - Actions - Header & Threads
 
-    /// The chat list and the seam that resizes it.
+    /// The chat list on the vertical sidebar's ground, which sets it apart without a line, and the seam that resizes
+    /// it.
     private func history(width: CGFloat) -> some View {
-        HStack(spacing: 0) {
-            threadList(inline: true, selected: activeThreadID)
-                .padding(.top, holdsWindowControls ? OrbitTokens.titlebarHeight : 0).frame(width: width)
-            Divider().overlay {
+        threadList(inline: true, selected: activeThreadID)
+            .frame(width: width)
+            .background {
+                if #available(macOS 26, *) {
+                    OrbitVisualEffectRepresentable(material: .popover, blendingMode: .withinWindow)
+                } else {
+                    OrbitVisualEffectRepresentable(material: .sidebar, blendingMode: .behindWindow)
+                }
+            }
+            .overlay(alignment: .trailing) {
                 OrbitResizeSeam(
                     width: $storedHistoryWidth, currentWidth: storedHistoryWidth,
                     range: Self.historyWidths, defaultWidth: Self.defaultHistoryWidth,
                     liveWidth: $liveHistoryWidth, accessibilityLabel: "Resize Chat List",
-                    accessibilityIdentifier: "orbit-ask-history-seam")
+                    accessibilityIdentifier: "orbit-ask-history-seam"
+                )
+                .offset(x: OrbitResizePhysics.hitWidth / 2)
             }
-        }
     }
 
     private func room(
@@ -752,6 +776,7 @@ private struct OrbitAskTabContent: View, Equatable {
                         }
                         transcriptArea(contentWidth: width, showsInlineRemoteDeck: showsInlineRemoteDeck)
                             .frame(maxWidth: .infinity, maxHeight: .infinity).clipped()
+                            .modifier(ComposerFade(isShown: !isDrawer))
                             .overlay(alignment: .bottom) { OrbitAskFileProgressBar(opener: fileOpener) }
                         Group {
                             if let working, let model, let thread, thread.pendingApproval == nil {
@@ -764,7 +789,10 @@ private struct OrbitAskTabContent: View, Equatable {
                         .frame(maxWidth: isDrawer ? .infinity : width)
                         .animation(
                             OhmMotion.resolved(OhmMotion.chrome, reduceMotion: reduceMotion), value: working?.id)
+                        // With the header's own, this is what the page's card takes from the chat beside a sidebar. The
+                        // chat is as tall either way, so it stays at its end as the sidebar comes and goes.
                         composerBar().frame(maxWidth: isDrawer ? .infinity : width)
+                            .padding(.bottom, holdsWindowControls ? 8 : 0)
                     }
                     // The chat slides over as one piece, laid out for the room it ends up with.
                     .geometryGroup()
@@ -784,35 +812,41 @@ private struct OrbitAskTabContent: View, Equatable {
     private func fullTabHeader(in room: ConversationRoom, items: [OrbitAskPageCards.Item], clearsControls: Bool)
         -> some View
     {
-        HStack(spacing: 6) {
+        HStack(spacing: 8) {
             // An open list hides itself, from its own header.
             if !room.canToggleHistory {
-                historyButton
+                historyButton.modifier(OrbitTabStripSurface(isShown: true, isInteractive: true))
             } else if !room.inlineHistory {
-                // The window's button for its own sidebar lies right before it there.
-                if clearsControls { Divider().frame(height: 16) }
                 Button("Show Chat List", systemImage: "sidebar.left") { hidesHistory = false }
+                    .modifier(OrbitTabStripSurface(isShown: true, isInteractive: true))
                     .help("Show Chat List").accessibilityIdentifier("orbit-ask-toggle-history")
             }
             if let thread, !thread.turns.isEmpty {
                 Text(verbatim: thread.title).lineLimit(1).font(.body.weight(.medium))
             }
-            Spacer(minLength: 8)
-            if !room.inlineHistory { newThreadButton }
-            if room.hasRoom, !items.isEmpty {
-                Button(
-                    hidesPages ? "Show Pages" : "Hide Pages",
-                    systemImage: hidesPages ? "rectangle.stack" : "rectangle.stack.fill"
-                ) { hidesPages.toggle() }
-                .help(hidesPages ? "Show this chat's pages" : "Hide this chat's pages")
+            Spacer(minLength: 0)
+            HStack(spacing: 0) {
+                if !room.inlineHistory { newThreadButton }
+                if room.hasRoom, !items.isEmpty {
+                    Button(
+                        hidesPages ? "Show Pages" : "Hide Pages",
+                        systemImage: hidesPages ? "rectangle.stack" : "rectangle.stack.fill"
+                    ) { hidesPages.toggle() }
+                    .help(hidesPages ? "Show this chat's pages" : "Hide this chat's pages")
+                }
+                moveButton
+                if thread != nil { overflowMenu }
             }
-            moveButton
-            if thread != nil { overflowMenu }
+            .modifier(OrbitTabStripSurface(isShown: true, isInteractive: true))
         }
-        .buttonStyle(.borderless).labelStyle(.iconOnly)
-        .padding(.trailing, OrbitTokens.inset)
-        .padding(.leading, clearsControls ? OrbitTokens.windowControlsWidth : OrbitTokens.inset)
-        .frame(height: holdsWindowControls ? OrbitTokens.titlebarHeight : 36)
+        .buttonStyle(BrowserFieldButtonStyle.titlebar).menuStyle(.button).labelStyle(.iconOnly)
+        .padding(.trailing, 8)
+        .padding(
+            .leading,
+            clearsControls ? OrbitTokens.windowControlsWidth + 8 : room.inlineHistory ? OrbitTokens.inset : 8
+        )
+        .frame(height: OrbitTokens.titlebarControlSize).padding(.top, 8)
+        .padding(.bottom, holdsWindowControls ? 8 : 0)
     }
 
     /// The header where no toolbar reaches above the chat: what the toolbar shows there, in the same groups.
@@ -821,19 +855,18 @@ private struct OrbitAskTabContent: View, Equatable {
             HStack(spacing: 0) {
                 historyButton
                 newThreadButton
-                // A menu draws its icon at its own size, whatever the style asks.
-                overflowMenu.disabled(thread == nil).frame(width: 36, height: 36)
+                overflowMenu.disabled(thread == nil)
             }
-            .modifier(OrbitTabStripSurface(isShown: true))
+            .modifier(OrbitTabStripSurface(isShown: true, isInteractive: true))
             Spacer(minLength: 8)
             HStack(spacing: 0) {
                 OrbitAskPlaceButtons(shown: .sidebar, offersSidebar: true) {
                     if $0 == .sidebar { close() } else { onMove?() }
                 }
             }
-            .modifier(OrbitTabStripSurface(isShown: true))
+            .modifier(OrbitTabStripSurface(isShown: true, isInteractive: true))
         }
-        .buttonStyle(.borderless).labelStyle(OrbitToolbarIconStyle())
+        .buttonStyle(BrowserFieldButtonStyle.titlebar).menuStyle(.button).labelStyle(.iconOnly)
         .padding(.horizontal, 8).frame(height: OrbitTokens.titlebarHeight)
     }
 
