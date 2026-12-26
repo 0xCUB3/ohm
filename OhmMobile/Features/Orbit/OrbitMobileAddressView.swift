@@ -61,6 +61,9 @@ struct OrbitMobileAddressView: View {
     private static let cardWidthShare: CGFloat = 0.75
     private static let cardMaximumWidth: CGFloat = 750
     private static let fieldMaximumWidth: CGFloat = 640
+    /// How tall the card's suggestions get before the card moves up for them, and how short before it covers the toolbar.
+    private static let cardSuggestionsHeight: CGFloat = 280
+    private static let cardMinimumSuggestionsHeight: CGFloat = 80
 
     // MARK: - Variables
 
@@ -82,6 +85,7 @@ struct OrbitMobileAddressView: View {
     @State private var isSearchingChats = false
     @State private var showsChatList = false
     @State private var width: CGFloat = 0
+    @State private var compactBarHeight = OrbitMobileTokens.iphoneCapsuleHeight + 16
     @State private var wasAsking = false
     @State private var holdsSplitKeys = false
 
@@ -90,6 +94,8 @@ struct OrbitMobileAddressView: View {
         OhmAIFeatures.shared.isEnabled && (presentation.isComposing ? presentation.isAsking : wasAsking)
     }
     private var isFindingChat: Bool { isAsking && isSearchingChats && model.openedChatID == nil }
+    /// How much of the bottom the field and what goes with it cover above the keyboard.
+    private var compactBottomInset: CGFloat { isFindingChat ? 0 : compactBarHeight }
     private var isExpanded: Bool { isOpen || reduceMotion }
     private var fieldHeight: CGFloat {
         isCompact ? OrbitMobileTokens.iphoneCapsuleHeight : OrbitMobileTokens.ipadFieldHeight
@@ -160,20 +166,17 @@ struct OrbitMobileAddressView: View {
     // MARK: - Actions - iPhone
 
     private func compactBody(_ offer: Offer) -> some View {
-        let showsBottomScrollEdge = isAsking || !offer.sections.isEmpty || library != .startPage
-        return compactStack(offer)
-            .scrollEdgeEffectStyle(showsBottomScrollEdge ? .soft : nil, for: .bottom)
-            .scrollEdgeEffectHidden(!showsBottomScrollEdge, for: .bottom)
-            .safeAreaBar(edge: .bottom, spacing: 0) {
-                if !isFindingChat {
-                    compactBar(offer)
-                }
+        ZStack(alignment: .bottom) {
+            compactStack(offer)
+            if !isFindingChat {
+                compactBar(offer).onGeometryChange(for: CGFloat.self, of: \.size.height) { compactBarHeight = $0 }
             }
-            .background {
-                Color(uiColor: isAsking || !offer.sections.isEmpty ? .systemBackground : .systemGroupedBackground)
-                    .opacity(isOpen ? 1 : 0)
-                    .ignoresSafeArea()
-            }
+        }
+        .background {
+            Color(uiColor: isAsking || !offer.sections.isEmpty ? .systemBackground : .systemGroupedBackground)
+                .opacity(isOpen ? 1 : 0)
+                .ignoresSafeArea()
+        }
     }
 
     private func compactStack(_ offer: Offer) -> some View {
@@ -184,8 +187,7 @@ struct OrbitMobileAddressView: View {
                 if model.openedChatID == nil, !isSearchingChats, !showsChatList || !hasChats {
                     NavigationStack {
                         OrbitMobileAskConversation(model: model, chatID: model.shownChat?.id)
-                            .containerBackground(Color(uiColor: .systemBackground), for: .navigation)
-                            .navigationBarTitleDisplayMode(.inline)
+                            .orbitMobileAskPage(bottomInset: compactBottomInset)
                             .toolbar {
                                 if hasChats {
                                     ToolbarItem(placement: .topBarLeading) {
@@ -205,12 +207,18 @@ struct OrbitMobileAddressView: View {
                     }
                 } else {
                     OrbitMobileAskStack(
-                        model: model, isSearching: $isSearchingChats, bottomInset: 0,
-                        expand: model.openAskTab)
+                        model: model, isSearching: $isSearchingChats, showsChatList: $showsChatList,
+                        bottomInset: compactBottomInset, expand: model.openAskTab)
                 }
             } else {
+                let showsBottomScrollEdge = !offer.sections.isEmpty || library != .startPage
                 NavigationStack {
                     compactContent(offer)
+                        .safeAreaBar(edge: .bottom, spacing: 0) {
+                            Color.clear.frame(height: compactBottomInset).allowsHitTesting(false)
+                        }
+                        .scrollEdgeEffectStyle(showsBottomScrollEdge ? .soft : nil, for: .bottom)
+                        .scrollEdgeEffectHidden(!showsBottomScrollEdge, for: .bottom)
                         .toolbar(offer.showsLibrary ? .visible : .hidden, for: .navigationBar)
                         .containerBackground(
                             Color(uiColor: offer.sections.isEmpty ? .systemGroupedBackground : .systemBackground),
@@ -237,10 +245,7 @@ struct OrbitMobileAddressView: View {
 
     @ViewBuilder private var libraryContent: some View {
         switch library {
-        case .startPage:
-            OrbitMobileEmptyView(model: model, bottomOverlayInset: OrbitMobileTokens.iphoneCapsuleHeight + 24) {
-                model.send(.close)
-            }
+        case .startPage: OrbitMobileEmptyView(model: model) { model.send(.close) }
         case .history: OrbitMobileHistoryList(model: model, showsClearInToolbar: false)
         case .archive: OrbitMobileArchiveList(model: model)
         }
@@ -349,7 +354,7 @@ struct OrbitMobileAddressView: View {
                 .offsetBy(dx: -origin.x, dy: -origin.y)
             let room = proxy.size.width - 2 * OrbitMobileTokens.ipadBarButtonsWidth
             let openWidth = max(min(bar.width, room), min(Self.fieldMaximumWidth, room), 240)
-            let maxSuggestionHeight = max(80, visibleBottom(in: proxy) - bar.maxY - 20)
+            let maxSuggestionHeight = max(Self.cardMinimumSuggestionsHeight, visibleBottom(in: proxy) - bar.maxY - 20)
             ZStack(alignment: .top) {
                 // Keep the bar reachable so a tab or button there takes one tap.
                 Color.clear.contentShape(.rect).padding(.top, bar.maxY + model.tabStripHeight)
@@ -382,13 +387,15 @@ struct OrbitMobileAddressView: View {
         GeometryReader { proxy in
             let sections = offer.sections
             let visibleHeight = max(120, visibleBottom(in: proxy))
-            let topPadding =
-                keyboardOverlap > 0
-                ? 12
-                : min(proxy.size.height * 0.22, 220, max(16, visibleHeight - 200))
             let fieldChrome = OrbitMobileTokens.ipadFieldHeight + 18
+            // Low on the page where the keyboard leaves room, and else clear of the toolbar unless that is too tight.
+            let room = visibleHeight - fieldChrome - 16
+            let topPadding = max(
+                min(proxy.size.height * 0.22, 220, room - Self.cardSuggestionsHeight),
+                min(OrbitMobileTokens.ipadTopbarHeight + 16, room - 2 * Self.cardMinimumSuggestionsHeight),
+                12)
             let maxSuggestionHeight = max(
-                80, min(proxy.size.height * 0.7, visibleHeight - topPadding - fieldChrome - 16))
+                Self.cardMinimumSuggestionsHeight, min(proxy.size.height * 0.7, room - topPadding))
             ZStack(alignment: .top) {
                 Color.black.opacity(isOpen ? 0.24 : 0).contentShape(.rect).ignoresSafeArea()
                     .onTapGesture { model.send(.close) }.accessibilityHidden(true)

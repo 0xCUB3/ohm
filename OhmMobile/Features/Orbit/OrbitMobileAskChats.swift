@@ -324,7 +324,10 @@ struct OrbitMobileAskStack: View {
 
     let model: MobileBrowserRootModel
     @Binding var isSearching: Bool
+    @Binding var showsChatList: Bool
     let bottomInset: CGFloat
+    /// Whether `bottomInset` starts at the screen's edge rather than above the home indicator.
+    var insetsFromScreenEdge = false
     var expand: (() -> Void)?
 
     private var path: Binding<[UUID]> {
@@ -342,15 +345,15 @@ struct OrbitMobileAskStack: View {
                 return chain.reversed()
             },
             set: { next in
-                guard let ask = model.askStore else {
-                    if next.isEmpty, model.openedChatID != nil { model.startNewChat() }
-                    return
-                }
                 if let top = next.last {
-                    if top != model.openedChatID, let target = ask.visibleThread(top) ?? ask.thread(top) {
+                    if top != model.openedChatID, let ask = model.askStore,
+                        let target = ask.visibleThread(top) ?? ask.thread(top)
+                    {
                         model.openChat(target)
                     }
                 } else if model.openedChatID != nil {
+                    // Back is the way to the list, not to a new chat.
+                    showsChatList = true
                     model.startNewChat()
                 }
             })
@@ -380,13 +383,8 @@ struct OrbitMobileAskStack: View {
     // MARK: - Actions - Subviews
 
     private func page(@ViewBuilder _ content: () -> some View) -> some View {
-        let background = Color(uiColor: .systemBackground)
-        return content()
-            .safeAreaInset(edge: .bottom, spacing: 0) {
-                LinearGradient(colors: [background.opacity(0), background], startPoint: .top, endPoint: .center)
-                    .ignoresSafeArea(.container).frame(height: bottomInset).allowsHitTesting(false)
-            }
-            .containerBackground(background, for: .navigation).navigationBarTitleDisplayMode(.inline)
+        content()
+            .orbitMobileAskPage(bottomInset: bottomInset, fromScreenEdge: insetsFromScreenEdge)
             .toolbar {
                 if let expand, model.canChat {
                     ToolbarItem(placement: .topBarTrailing) {
@@ -406,6 +404,20 @@ struct OrbitMobileAskStack: View {
                 }
             }
         }
+    }
+}
+
+extension View {
+    /// Makes this a page of an Ask stack: it ends above the message field that floats over its bottom, and what scrolls
+    /// beneath that fades out. A stack hands its pages no room set aside outside it, so each page sets it aside.
+    func orbitMobileAskPage(bottomInset: CGFloat, fromScreenEdge: Bool = false) -> some View {
+        let background = Color(uiColor: .systemBackground)
+        return safeAreaInset(edge: .bottom, spacing: 0) {
+            LinearGradient(colors: [background.opacity(0), background], startPoint: .top, endPoint: .center)
+                .ignoresSafeArea(.container).frame(height: bottomInset).allowsHitTesting(false)
+        }
+        .ignoresSafeArea(.container, edges: fromScreenEdge ? .bottom : [])
+        .containerBackground(background, for: .navigation).navigationBarTitleDisplayMode(.inline)
     }
 }
 

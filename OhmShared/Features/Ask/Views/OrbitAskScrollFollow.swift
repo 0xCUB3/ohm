@@ -710,6 +710,14 @@ struct OrbitAskTranscriptScrollView<Content: View>: View {
                 }
             }
             .defaultScrollAnchor(keeper.openingAnchor, for: .initialOffset)
+            #if os(iOS)
+                // The message field growing or the keyboard coming up leaves less room without resizing the chat.
+                .onScrollGeometryChange(for: CGFloat.self) {
+                    $0.containerSize.height - $0.contentInsets.bottom
+                } action: { _, _ in
+                    if keeper.follows { keeper.settle() }
+                }
+            #endif
             .onScrollPhaseChange { _, newPhase in
                 keeper.phase = newPhase
                 if newPhase == .interacting { places.arrive() }

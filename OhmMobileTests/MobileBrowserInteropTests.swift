@@ -1,5 +1,7 @@
 import Foundation
 import Network
+import OhmCore
+import OhmDeviceLink
 import UIKit
 import WebKit
 import XCTest
@@ -344,6 +346,58 @@ final class MobileBrowserInteropTests: XCTestCase {
         XCTAssertFalse(strippedPlain.contains("http://$x=1.5$"), strippedPlain)
     }
 
+    func testAMacsChatIsReadAgainAfterItsSavedFileOrItsMacFails() async throws {
+        let folder = FileManager.default.temporaryDirectory.appending(path: UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: folder) }
+        let mac = UUID()
+        let chat = BrowserAskThread(
+            id: UUID(), title: "Chat", hostDeviceID: mac, remoteSessionID: UUID(),
+            turns: [BrowserAskTurn(id: UUID(), prompt: String(repeating: "Long ", count: 60), reply: "Saved")])
+        let remote = MobileRemoteTurnsBackend()
+        func makeStore() -> AskSessionStore {
+            let bridge = OhmDeviceLinkBridge(archive: .init(url: folder.appending(path: "paired.json")))
+            let identity = DeviceIdentity(name: "Mac", kind: .macDesktop)
+            bridge.remember(
+                LinkedDevice(
+                    id: mac, name: identity.name, kind: identity.kind, publicKeyFingerprint: identity.fingerprint,
+                    publicKeyData: identity.publicKeyData, grantedScope: .approve))
+            return AskSessionStore(
+                local: nil, remote: remote, deviceLink: DeviceLinkSessionStore(bridge: bridge, hosting: nil),
+                archive: OhmLocalArchive(url: folder.appending(path: "threads.json")))
+        }
+        OhmLocalArchive<[BrowserAskThread]>(url: folder.appending(path: "threads.json")).write([chat])
+        let file = makeStore().threadArchive(for: chat.id)
+        XCTAssertEqual(file.read()?.turns.map(\.prompt), chat.turns.map(\.prompt))
+        try Data("unreadable".utf8).write(to: file.url)
+
+        let store = makeStore()
+        let failed = await store.loadTurns(of: chat.id)
+        XCTAssertEqual(failed, .failed)
+        XCTAssertEqual(store.threadMetadata(chat.id)?.isCold, true)
+
+        remote.turns = chat.turns
+        let loaded = await store.loadTurns(of: chat.id)
+        XCTAssertEqual(loaded, .loaded)
+        XCTAssertEqual(store.threadMetadata(chat.id)?.isCold, false)
+        XCTAssertEqual(store.thread(chat.id)?.turns.map(\.prompt), chat.turns.map(\.prompt))
+        XCTAssertEqual(file.read()?.turns.map(\.prompt), chat.turns.map(\.prompt))
+    }
+}
+
+/// A Mac that gives a chat's turns once it has any, and fails before.
+@MainActor
+private final class MobileRemoteTurnsBackend: BrowserAskBackend {
+    var turns: [BrowserAskTurn]?
+
+    func providers() async -> [BrowserAskProvider] { [] }
+    func run(_: BrowserAskTurnRequest) -> AsyncStream<BrowserAskEvent> { AsyncStream { $0.finish() } }
+    func stop(threadID _: UUID, turnID _: UUID, remoteSessionID _: UUID?, hostDeviceID _: UUID?) async {}
+    func answer(approvalID _: UUID, allowed _: Bool, always _: Bool, hostDeviceID _: UUID?) async -> Bool { false }
+    func turns(of _: UUID, on _: UUID) async throws -> [BrowserAskTurn] {
+        guard let turns else { throw CancellationError() }
+        return turns
+    }
+    func shutdown() async {}
 }
 
 private enum MobileBrowserInteropTestError: Error {

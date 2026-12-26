@@ -35,6 +35,16 @@ enum AskAnswerDelivery {
     case failed
 }
 
+/// How reading a chat's turns from its Mac went.
+enum AskTurnsLoad {
+    /// They are here, or came now.
+    case loaded
+    /// The Mac was asked and gave none.
+    case failed
+    /// The Mac can't be reached.
+    case unavailable
+}
+
 /// What a chat's next prompt carries, the same in every field that shows the chat. Never saved.
 struct AskComposer: Equatable {
     var draft = ""
@@ -51,6 +61,16 @@ struct AskComposer: Equatable {
     var isEmpty: Bool {
         draft.allSatisfy(\.isWhitespace) && page == nil && tabs.isEmpty && quotes.isEmpty && elements.isEmpty
             && errors == nil && files.isEmpty
+    }
+
+    /// Whether the person wrote and added nothing. A whole page goes along by itself, and so does tab `pageTabID`, the
+    /// one Ask was opened from.
+    func isUntouched(from pageTabID: UUID? = nil) -> Bool {
+        guard draft.isEmpty else { return false }
+        var rest = self
+        if rest.page?.selection == nil { rest.page = nil }
+        if let pageTabID, rest.tabs == [pageTabID] { rest.tabs = [] }
+        return rest.isEmpty
     }
 }
 
@@ -3145,6 +3165,11 @@ final class AskSessionStore {
 
     func hasHydrationFailure(_ id: UUID) -> Bool {
         failedHydrationThreadIDs.contains(id)
+    }
+
+    /// Lets chat `id` be saved again once its Mac gave the turns its file here couldn't.
+    func clearHydrationFailure(_ id: UUID) {
+        failedHydrationThreadIDs.remove(id)
     }
 
     func hasCachedColdTurns(_ id: UUID) -> Bool {

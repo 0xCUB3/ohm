@@ -106,16 +106,25 @@ extension AskSessionStore {
         if macSyncs[mac] == sync { macSyncs[mac] = nil }
     }
 
-    /// Reads chat `id` from its Mac now, for a person who opened one whose turns haven't come yet.
-    func loadTurns(of id: UUID) async {
-        guard let thread = threadMetadata(id), !thread.hasTurns, let mac = thread.hostDeviceID,
-            let session = thread.remoteSessionID
-        else { return }
+    /// Reads chat `id` from its Mac now, for a person who opened one whose turns haven't come yet or whose file here
+    /// can't be read.
+    @discardableResult
+    func loadTurns(of id: UUID) async -> AskTurnsLoad {
+        guard let mac = threadMetadata(id)?.hostDeviceID, let session = threadMetadata(id)?.remoteSessionID
+        else { return .loaded }
+        hydrateInPlace(id, evict: false, waitForPendingWrite: true)
+        guard let thread = threadMetadata(id), thread.isCold || !thread.hasTurns else { return .loaded }
         let generation = macGenerations[mac, default: 0]
-        guard isCurrent(mac, generation), let turns = try? await remote.turns(of: session, on: mac),
-            isCurrent(mac, generation)
-        else { return }
-        take(turns, version: nil, in: id)
+        guard isCurrent(mac, generation) else { return .unavailable }
+        do {
+            let turns = try await remote.turns(of: session, on: mac)
+            guard isCurrent(mac, generation) else { return .unavailable }
+            take(turns, version: nil, in: id)
+            save()
+            return .loaded
+        } catch {
+            return deviceLink.pairedMacs.contains { $0.id == mac && $0.isReachable } ? .failed : .unavailable
+        }
     }
 
     /// Looks for chat `id`'s Mac, which had it at work, until it says how that went.
@@ -405,11 +414,12 @@ extension AskSessionStore {
     /// Brings chat `id`'s turns up to what its Mac says of them, and follows the one it still runs. Turns only this
     /// device has, such as one that never reached the Mac, stay.
     private func take(_ turns: [BrowserAskTurn], version: String?, in id: UUID) {
-        hydrateInPlace(id, evict: false)
+        hydrateInPlace(id, evict: false, waitForPendingWrite: true)
         guard let index = threadIndex(id), !isFollowing(threads[index]) else { return }
         let theirs = Set(turns.map(\.id))
-        let own = Dictionary(threads[index].turns.map { ($0.id, $0) }, uniquingKeysWith: { first, _ in first })
-        let before = threads[index].turns
+        // Still cold, its file can't be read, and the one turn it has is only a summary.
+        let before = threads[index].isCold ? [] : threads[index].turns
+        let own = Dictionary(before.map { ($0.id, $0) }, uniquingKeysWith: { first, _ in first })
         // The Mac names what its steps ran in its own way, and this device's copies go.
         defer { forgetWorks(of: before) }
         let updatedTurns =
@@ -421,8 +431,10 @@ extension AskSessionStore {
             } + turns.map { own[$0.id]?.updated(from: $0) ?? $0 }).sorted { $0.startedAt < $1.startedAt }
         mutateThreads { threads in
             threads[index].turns = updatedTurns
+            threads[index].coldSummary = nil
             threads[index].remoteVersion = version ?? threads[index].remoteVersion
         }
+        clearHydrationFailure(id)
         markDirty(id, content: true)
         let thread = threads[index]
         guard let turn = thread.runningTurn else { return }

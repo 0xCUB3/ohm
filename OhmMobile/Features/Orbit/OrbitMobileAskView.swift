@@ -46,12 +46,9 @@ struct OrbitMobileAskView: View {
                         if model.openedChatID == nil, !isSearching, !showsChatList || !hasChats {
                             NavigationStack {
                                 OrbitMobileAskConversation(model: model, chatID: model.shownChat?.id)
-                                    .safeAreaInset(edge: .bottom, spacing: 0) {
-                                        Color.clear.frame(height: showsComposer ? composerHeight : 0)
-                                            .allowsHitTesting(false)
-                                    }
-                                    .containerBackground(Color(uiColor: .systemBackground), for: .navigation)
-                                    .navigationBarTitleDisplayMode(.inline)
+                                    .orbitMobileAskPage(
+                                        bottomInset: showsComposer ? composerHeight : 0, fromScreenEdge: showsComposer
+                                    )
                                     .toolbar {
                                         if hasChats {
                                             ToolbarItem(placement: .topBarLeading) {
@@ -64,8 +61,8 @@ struct OrbitMobileAskView: View {
                             }
                         } else {
                             OrbitMobileAskStack(
-                                model: model, isSearching: $isSearching,
-                                bottomInset: showsComposer ? composerHeight : 0)
+                                model: model, isSearching: $isSearching, showsChatList: $showsChatList,
+                                bottomInset: showsComposer ? composerHeight : 0, insetsFromScreenEdge: showsComposer)
                         }
                     }
                     if showsComposer {
@@ -80,15 +77,15 @@ struct OrbitMobileAskView: View {
                 .animation(OhmMotion.resolved(OhmMotion.chrome, reduceMotion: reduceMotion), value: showsComposer)
             }
         }
-        .onChange(of: model.movedChat?.id) { if let chat = model.movedChat { model.openChat(chat) } }
         .onChange(of: model.openedChatID) { _, id in if id != nil { showsChatList = false } }
         .onChange(of: horizontalSizeClass) { _, size in if size == .regular { showsChatList = false } }
         .background {
-            Button("Stop") { model.stopReply() }
-                .keyboardShortcut(".", modifiers: .command)
-                .disabled(model.shownChat?.runningTurn == nil)
-                .opacity(0)
-                .accessibilityHidden(true)
+            if model.shownChat?.runningTurn != nil {
+                Button("Stop") { model.stopReply() }
+                    .keyboardShortcut(".", modifiers: .command)
+                    .opacity(0)
+                    .accessibilityHidden(true)
+            }
         }
     }
 
@@ -149,13 +146,16 @@ struct OrbitMobileAskView: View {
         .frame(maxWidth: OrbitMobileAskConversation.readingWidth)
         .padding(.horizontal, 16)
         .padding(.top, 8)
-        // An iPad's home indicator lies under it, and the drawing tools under the pad.
-        .padding(
-            .bottom,
-            bottomOverlayInset
-                + (showsPad ? OrbitAskScratchpadView.toolsHeight : horizontalSizeClass == .regular ? 20 : 8)
-        )
+        .padding(.bottom, bottomOverlayInset + bottomClearance)
         .frame(maxWidth: .infinity)
+    }
+
+    /// An iPad's home indicator and window grabber lie under the card unless the keyboard does, and the drawing tools
+    /// under the pad.
+    private var bottomClearance: CGFloat {
+        if showsPad { return OrbitAskScratchpadView.toolsHeight }
+        guard horizontalSizeClass == .regular else { return 8 }
+        return model.presentation.isKeyboardShown ? 12 : 28
     }
 
     /// The last finished turn requesting an inline scratch pad, if any.

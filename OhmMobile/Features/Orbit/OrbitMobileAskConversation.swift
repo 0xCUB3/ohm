@@ -20,6 +20,13 @@ struct OrbitMobileAskConversation: View {
         let remoteSessionID: UUID
     }
 
+    /// The turns of a chat that its Mac runs are read again once that Mac is back, or the person asks.
+    private struct TurnsLoadKey: Equatable {
+        let chatID: UUID?
+        let isHostReachable: Bool
+        let attempt: Int
+    }
+
     // MARK: - Static Variables
 
     static let readingWidth: CGFloat = 736
@@ -41,6 +48,9 @@ struct OrbitMobileAskConversation: View {
     @State private var scratchpadStore = OrbitAskScratchpadStore.shared
     @State private var activeRunningChatIDs: Set<UUID> = []
     @State private var fetchedSettledSessionKeys: Set<RemoteSurfaceSessionKey> = []
+    /// How reading the turns of one chat went. Nothing is known of another, or of one still being read.
+    @State private var turnsLoad: (chatID: UUID, outcome: AskTurnsLoad)?
+    @State private var turnsLoadAttempt = 0
     /// The size of what is read, which follows the person's text size.
     @ScaledMetric(relativeTo: .body) private var bodySize: CGFloat = 16
 
@@ -53,6 +63,13 @@ struct OrbitMobileAskConversation: View {
         scenePhase == .active && (model.presentation.sheet == nil || ask?.activeTakeover != nil) ? chatID : nil
     }
 
+    private var turnsLoadKey: TurnsLoadKey {
+        let hostID = chatID.flatMap { ask?.threadMetadata($0) }?.hostDeviceID
+        return TurnsLoadKey(
+            chatID: chatID, isHostReachable: model.pairedMacs.contains { $0.id == hostID && $0.isReachable },
+            attempt: turnsLoadAttempt)
+    }
+
     // MARK: - Body
 
     var body: some View {
@@ -63,7 +80,7 @@ struct OrbitMobileAskConversation: View {
                     description: Text("Ask isn’t available in Private Browsing."))
             } else if let intelligence = ohm?.intelligence, model.pairedMacs.isEmpty, !model.canAskLocally {
                 OrbitMobileAskPairingPrompt(deviceLink: intelligence.deviceLink)
-            } else if let ask, let chat = chatID.flatMap(ask.thread), !chat.turns.isEmpty {
+            } else if let ask, let chat = chatID.flatMap(ask.thread), !chat.turns.isEmpty, !awaitsTurns(chat) {
                 VStack(spacing: 0) {
                     if horizontalSizeClass == .regular, let parent = chat.parentThreadID.flatMap(ask.visibleThread) {
                         Button {
@@ -90,16 +107,21 @@ struct OrbitMobileAskConversation: View {
                 }
             } else if let ask, model.canChat, !model.selectedSpaceIsLocked, isNewChat(in: ask) {
                 starters(in: ask)
+            } else if let ask, let chat = chatID.flatMap(ask.threadMetadata), awaitsTurns(chat) {
+                missingTurns(of: chat, in: ask)
             } else {
                 Color.clear
             }
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity)
         .task { ohm?.activate() }
-        .task(id: chatID) {
-            guard let chatID else { return }
-            await ask?.loadTurns(of: chatID)
-            await ask?.refreshMemoryReceipts(in: chatID)
+        .task(id: turnsLoadKey) {
+            guard let chatID, let ask else { return }
+            turnsLoad = nil
+            let outcome = await ask.loadTurns(of: chatID)
+            guard !Task.isCancelled else { return }
+            turnsLoad = (chatID, outcome)
+            await ask.refreshMemoryReceipts(in: chatID)
         }
         .onChange(of: viewedID, initial: true) { _, id in ask?.setViewedThread(id, forSurface: surfaceID) }
         .onDisappear { ask?.setViewedThread(nil, forSurface: surfaceID) }
@@ -110,8 +132,17 @@ struct OrbitMobileAskConversation: View {
     /// Whether nothing was said in the chat yet, here or on the Mac that runs it.
     private func isNewChat(in ask: AskSessionStore) -> Bool {
         guard let chatID else { return true }
-        return ask.thread(chatID).map { !$0.hasTurns && $0.remoteSessionID == nil } ?? false
+        return ask.threadMetadata(chatID).map {
+            !$0.hasTurns && ($0.remoteSessionID == nil || turnsLoad(of: chatID) == .loaded)
+        } ?? false
     }
+
+    /// Whether a Mac has the chat's turns and this device has none, or only a summary of them.
+    private func awaitsTurns(_ chat: BrowserAskThread) -> Bool {
+        chat.hostDeviceID != nil && chat.remoteSessionID != nil && (chat.turns.isEmpty || chat.isCold)
+    }
+
+    private func turnsLoad(of id: UUID) -> AskTurnsLoad? { turnsLoad?.chatID == id ? turnsLoad?.outcome : nil }
 
     /// Puts `words` in the message field of `chat`, which an Undo may find left for another.
     private func edit(_ words: String, in chat: BrowserAskThread) {
@@ -145,39 +176,75 @@ struct OrbitMobileAskConversation: View {
 
     // MARK: - Actions - Subviews
 
+    /// What shows until the chat's turns come from its Mac, or why they can't.
+    @ViewBuilder
+    private func missingTurns(of chat: BrowserAskThread, in ask: AskSessionStore) -> some View {
+        switch turnsLoad(of: chat.id) {
+        case nil, .loaded:
+            ProgressView()
+        case .failed:
+            ContentUnavailableView {
+                Label("Ask Unavailable", systemImage: "exclamationmark.bubble")
+            } description: {
+                Text("Couldn’t open this chat. Check your Mac and try again.")
+            } actions: {
+                retryButton
+            }
+        case .unavailable:
+            ContentUnavailableView {
+                Label("\(ask.hostName(for: chat.hostDeviceID)) is offline", systemImage: "wifi.slash")
+            } actions: {
+                retryButton
+            }
+        }
+    }
+
+    private var retryButton: some View {
+        Button("Try Again") { turnsLoadAttempt += 1 }.buttonStyle(.glass)
+    }
+
     /// Ways to begin, right above the message field and over its own words.
     private func starters(in ask: AskSessionStore) -> some View {
         let composerID = chatID ?? model.browser.shownSpace?.id
         let spaceID = model.browser.shownSpace?.id
-        let hasPage = model.presentation.conversation?.attachesPage == true && model.askPageContext != nil
+        // Ask in a tab of its own has the page it was opened from as an attached tab.
+        let pageTabID = model.askPageReturn.flatMap { $0.spaceID == spaceID ? $0.tabID : nil }
+        let hasPage =
+            model.presentation.conversation?.attachesPage == true && model.askPageContext != nil
+            || pageTabID.map { model.attachedTabs.map(\.id) == [$0] } == true
         let openTabs = model.browser.askTabs(matching: "", lockedSpaceIDs: model.spaceAccess.lockedSpaceIDs)
         let hasTabs = openTabs.count > 1
         let hasRecentChat = spaceID.flatMap(ask.chats)?.first(where: { $0.id != composerID }) != nil
-        let showsFallback = !hasPage && !hasTabs && !hasRecentChat && isComposerUntouched(in: ask, id: composerID)
-        return VStack(alignment: .leading, spacing: 0) {
-            OrbitAskStarters(
-                ask: ask, composerID: composerID, spaceID: spaceID,
-                hasPage: { hasPage },
-                hasTabs: { hasTabs },
-                onWrite: write,
-                onOpenChat: model.openChat
-            )
-            if showsFallback {
-                fallbackStarters(openTabs: openTabs)
+        let showsFallback =
+            !hasPage && !hasTabs && !hasRecentChat
+            && (ask.composers[composerID] ?? .init()).isUntouched(from: pageTabID)
+        // It scrolls, so that a drag or a tap beside them puts the keyboard away.
+        return ScrollView {
+            VStack(alignment: .leading, spacing: 0) {
+                OrbitAskStarters(
+                    ask: ask, composerID: composerID, spaceID: spaceID, pageTabID: pageTabID,
+                    hasPage: { hasPage },
+                    hasTabs: { hasTabs },
+                    onWrite: write,
+                    onOpenChat: model.openChat
+                )
+                if showsFallback {
+                    fallbackStarters(openTabs: openTabs)
+                }
             }
+            .padding(.leading, 18)
+            .frame(maxWidth: Self.readingWidth, alignment: .leading)
+            .padding(.horizontal, 16)
+            .padding(.bottom, 12)
+            .frame(maxWidth: .infinity)
         }
-        .padding(.leading, 18)
-        .frame(maxWidth: Self.readingWidth, alignment: .leading)
-        .padding(.horizontal, 16)
-        .padding(.bottom, 12)
-        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .bottom)
-    }
-
-    private func isComposerUntouched(in ask: AskSessionStore, id: UUID?) -> Bool {
-        var composer = ask.composers[id] ?? .init()
-        guard composer.draft.isEmpty else { return false }
-        if composer.page?.selection == nil { composer.page = nil }
-        return composer.isEmpty
+        .defaultScrollAnchor(.bottom)
+        .scrollIndicators(.hidden)
+        .scrollDismissesKeyboard(.interactively)
+        .contentShape(.rect)
+        .onTapGesture {
+            UIApplication.shared.sendAction(#selector(UIResponder.resignFirstResponder), to: nil, from: nil, for: nil)
+        }
     }
 
     @ViewBuilder
@@ -381,7 +448,7 @@ struct OrbitMobileAskConversation: View {
         .onChange(of: model.askQuoting.sends) { model.sendPrompt() }
         .scrollDismissesKeyboard(.interactively)
         // The chat's name stands over what scrolls under it.
-        .scrollEdgeEffectStyle(.hard, for: .top)
+        .scrollEdgeEffectStyle(.soft, for: .top)
         .modifier(OrbitAskFinding(finder: model.askFinder, thread: chat, ask: ask))
     }
 }
