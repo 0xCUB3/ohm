@@ -9,21 +9,28 @@ struct OrbitSettingsPictures<Value: Hashable, Picture: View>: View {
     @Binding var selection: Value
     let name: (Value) -> String
     @ViewBuilder let picture: (Value) -> Picture
+    @State private var hoveredChoice: Value?
 
     var body: some View {
         OrbitSettingsRow(title) {
             HStack(alignment: .top, spacing: 16) {
                 ForEach(choices, id: \.self) { choice in
+                    let isSelected = selection == choice
                     Button {
                         selection = choice
                     } label: {
                         VStack(spacing: 4) {
                             framed(choice)
                             Text(verbatim: name(choice))
+                                .fontWeight(isSelected ? .medium : .regular)
+                                .foregroundStyle(isSelected ? .primary : .secondary)
                         }
                     }
                     .buttonStyle(.plain)
-                    .accessibilityAddTraits(selection == choice ? .isSelected : [])
+                    .onHover { isHovering in
+                        hoveredChoice = isHovering ? choice : (hoveredChoice == choice ? nil : hoveredChoice)
+                    }
+                    .accessibilityAddTraits(isSelected ? .isSelected : [])
                 }
             }
             .accessibilityElement(children: .contain)
@@ -38,16 +45,21 @@ struct OrbitSettingsPictures<Value: Hashable, Picture: View>: View {
 
     /// The picture at the size of Safari's own, ringed while it is the choice.
     private func framed(_ choice: Value) -> some View {
-        let shape = RoundedRectangle(cornerRadius: 6)
+        let isSelected = selection == choice
+        let isHovered = hoveredChoice == choice
+        let shape = RoundedRectangle(cornerRadius: 6, style: .continuous)
+        let ringShape = RoundedRectangle(cornerRadius: 10, style: .continuous)
         return picture(choice)
             .frame(width: 70, height: 48, alignment: .topLeading)
             .background(Color(nsColor: .textBackgroundColor))
             .clipShape(shape)
-            .overlay(shape.strokeBorder(.separator))
+            .overlay { shape.strokeBorder(.separator.opacity(isSelected ? 0.35 : 0.8), lineWidth: 0.5) }
             .padding(4)
             .overlay {
-                if selection == choice {
-                    RoundedRectangle(cornerRadius: 10).strokeBorder(Color.accentColor, lineWidth: 2)
+                if isSelected {
+                    ringShape.strokeBorder(Color.accentColor, lineWidth: 2)
+                } else if isHovered {
+                    ringShape.strokeBorder(.separator, lineWidth: 1.5)
                 }
             }
             .accessibilityHidden(true)
@@ -61,7 +73,7 @@ struct OrbitSettingsPictureBar: View {
     var height: CGFloat = 5
 
     var body: some View {
-        RoundedRectangle(cornerRadius: 2)
+        RoundedRectangle(cornerRadius: min(2, height / 2), style: .continuous)
             .fill(isAccent ? Color.accentColor : Color.secondary.opacity(0.35))
             .frame(width: width, height: height)
     }
@@ -71,7 +83,7 @@ struct OrbitSettingsPictureBar: View {
 struct OrbitSettingsPictureLights: View {
     var body: some View {
         HStack(spacing: 2) {
-            ForEach(0..<3) { _ in Circle().fill(.secondary).frame(width: 3, height: 3) }
+            ForEach(0..<3) { _ in Circle().fill(.secondary.opacity(0.75)).frame(width: 3, height: 3) }
         }
     }
 }

@@ -27,6 +27,7 @@ struct OrbitShortcutsSettingsPane: View {
     let shortcuts: BrowserShortcutStore
     @State private var model: BrowserShortcutSettingsModel
     @State private var recordingCommand: ShortcutCommand?
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
     // MARK: - Initializers
 
@@ -102,10 +103,11 @@ struct OrbitShortcutsSettingsPane: View {
 
     private func commandRow(for command: ShortcutCommand) -> some View {
         let isRecording = recordingCommand == command
+        let shortcut = model.shortcut(for: command)
         let shortcutLabel =
             isRecording
-            ? String(localized: SettingsLabel.typeShortcut.text)
-            : (model.shortcut(for: command)?.displayString ?? String(localized: "None"))
+            ? String(localized: "Type Keys")
+            : (shortcut?.displayString ?? String(localized: "None"))
         return HStack {
             Text(command.title).lineLimit(1)
             Spacer(minLength: 8)
@@ -132,13 +134,13 @@ struct OrbitShortcutsSettingsPane: View {
             }
             Button {
                 model.validationIssue = nil
-                recordingCommand = isRecording ? nil : command
+                withAnimation(OhmMotion.resolved(OhmMotion.micro, reduceMotion: reduceMotion)) {
+                    recordingCommand = isRecording ? nil : command
+                }
             } label: {
-                Text(shortcutLabel)
-                    .foregroundStyle(isRecording ? AnyShapeStyle(.tint) : AnyShapeStyle(.primary))
-                    .frame(minWidth: 84, alignment: .trailing).contentShape(.rect)
+                OrbitShortcutKeycap(shortcut: shortcut, isRecording: isRecording)
             }
-            .buttonStyle(.borderless)
+            .buttonStyle(OrbitShortcutKeycapButtonStyle())
             .help(String(localized: SettingsLabel.shortcutRecorderHelp.text))
             .accessibilityLabel(
                 String(
@@ -273,5 +275,77 @@ private struct OrbitShortcutRecorderMonitor: NSViewRepresentable {
             (eventMonitor, resignKeyObserver, monitoredWindow) = (nil, nil, nil)
         }
         isolated deinit { stopMonitoring() }
+    }
+}
+
+// MARK: - Keycap Pill
+
+private struct OrbitShortcutKeycap: View {
+    // MARK: - Variables
+
+    let shortcut: BrowserShortcut?
+    let isRecording: Bool
+    @State private var isHovered = false
+    @Environment(\.colorScheme) private var colorScheme
+
+    var body: some View {
+        pill
+            .frame(minWidth: 84, alignment: .trailing)
+            .contentShape(.rect)
+            .onHover { isHovered = $0 }
+    }
+
+    // MARK: - Actions - Drawing
+
+    @ViewBuilder
+    private var pill: some View {
+        if isRecording {
+            Text(String(localized: "Type Keys"))
+                .font(.system(size: 11, weight: .semibold))
+                .foregroundStyle(.white)
+                .padding(.horizontal, 9)
+                .frame(height: 18)
+                .background(Color.accentColor, in: Capsule())
+                .shadow(color: Color.accentColor.opacity(colorScheme == .dark ? 0.32 : 0.18), radius: 2, y: 0.5)
+        } else if let shortcut {
+            let shape = RoundedRectangle(cornerRadius: 5, style: .continuous)
+            Text(shortcut.displayString)
+                .font(.system(size: 11, weight: .medium, design: .monospaced))
+                .tracking(0.5)
+                .foregroundStyle(.primary)
+                .padding(.horizontal, 7)
+                .frame(height: 18)
+                .background(Color(nsColor: .quaternarySystemFill), in: shape)
+                .overlay {
+                    shape.strokeBorder(
+                        isHovered ? Color.primary.opacity(0.28) : Color(nsColor: .separatorColor), lineWidth: 0.75)
+                }
+                .shadow(color: Color.black.opacity(colorScheme == .dark ? 0.25 : 0.06), radius: 0.5, y: 0.75)
+        } else {
+            let shape = RoundedRectangle(cornerRadius: 5, style: .continuous)
+            Text(String(localized: "None"))
+                .font(.system(size: 11))
+                .foregroundStyle(isHovered ? .secondary : .tertiary)
+                .padding(.horizontal, 7)
+                .frame(height: 18)
+                .background {
+                    if isHovered {
+                        shape.fill(Color(nsColor: .quaternarySystemFill))
+                    }
+                }
+                .overlay {
+                    if isHovered {
+                        shape.strokeBorder(Color(nsColor: .separatorColor), lineWidth: 0.75)
+                    }
+                }
+        }
+    }
+}
+
+private struct OrbitShortcutKeycapButtonStyle: ButtonStyle {
+    func makeBody(configuration: Configuration) -> some View {
+        configuration.label
+            .opacity(configuration.isPressed ? 0.78 : 1)
+            .scaleEffect(configuration.isPressed ? 0.97 : 1)
     }
 }
