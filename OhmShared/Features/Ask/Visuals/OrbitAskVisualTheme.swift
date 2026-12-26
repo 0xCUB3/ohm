@@ -24,7 +24,17 @@ struct OrbitAskVisualTheme: Equatable, Sendable {
     var scheme: String { isDark ? "dark" : "light" }
 
     /// What an exported picture lies on, since a file has no chat behind it.
-    var ground: Color { isDark ? Color(red: 0.11, green: 0.11, blue: 0.11) : .white }
+    var ground: Color {
+        guard isDark else { return .white }
+        var darkEnvironment = EnvironmentValues()
+        darkEnvironment.colorScheme = .dark
+        #if os(macOS)
+            let resolved = Color(nsColor: .windowBackgroundColor).resolve(in: darkEnvironment)
+        #else
+            let resolved = Color(uiColor: .systemBackground).resolve(in: darkEnvironment)
+        #endif
+        return Color(red: Double(resolved.red), green: Double(resolved.green), blue: Double(resolved.blue))
+    }
 
     var accentColor: Color { Color(hex: String(accent.dropFirst())) }
     var chartColors: [Color] { Self.chart.map { Color(hex: isDark ? $0.1 : $0.0) } }

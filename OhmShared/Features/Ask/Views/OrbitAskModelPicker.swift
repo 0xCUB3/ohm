@@ -33,6 +33,9 @@ struct OrbitAskModelPicker: View {
         private static let railInset: CGFloat = 10
         private static let railTile: (height: CGFloat, radius: CGFloat) = (44, 22)
     #endif
+    private static let favoriteStarColor = Color(
+        red: Tincture.gold.color.red, green: Tincture.gold.color.green, blue: Tincture.gold.color.blue)
+    private static let selectionFill = Color.accentColor.opacity(0.15)
 
     // MARK: - Variables
 
@@ -42,6 +45,8 @@ struct OrbitAskModelPicker: View {
     let onSelect: (BrowserAskProvider, BrowserAskModel) -> Void
     /// Opens Settings › Ask, at a provider when given. Nil where this device can't change them.
     var onOpenSettings: ((String?) -> Void)?
+    /// Closes only the picker popover when presented inside another sheet.
+    var onDismiss: (() -> Void)?
 
     @Environment(\.dismiss) private var dismiss
     @AppStorage("ohm.ask.favoriteModels") private var favoriteIDs = ""
@@ -108,6 +113,12 @@ struct OrbitAskModelPicker: View {
         .onChange(of: query) { highlightedID = nil }
         #if os(macOS)
             .onAppear { isSearching = true }
+            .onExitCommand { close() }
+        #else
+            .onKeyPress(.escape) {
+                close()
+                return .handled
+            }
         #endif
     }
 
@@ -130,7 +141,7 @@ struct OrbitAskModelPicker: View {
             }
             if let onOpenSettings {
                 Button("Ask Settings…", systemImage: "gearshape") {
-                    dismiss()
+                    close()
                     onOpenSettings(nil)
                 }
                 .labelStyle(.iconOnly)
@@ -151,7 +162,7 @@ struct OrbitAskModelPicker: View {
             icon()
                 .frame(width: Self.railWidth - 2 * Self.railInset, height: Self.railTile.height)
                 .background(
-                    isShown ? AnyShapeStyle(.quaternary) : AnyShapeStyle(.clear),
+                    isShown ? AnyShapeStyle(Self.selectionFill) : AnyShapeStyle(.clear),
                     in: .rect(cornerRadius: Self.railTile.radius)
                 )
                 .contentShape(.rect)
@@ -169,7 +180,7 @@ struct OrbitAskModelPicker: View {
                 Text(emptyTitle).foregroundStyle(.secondary).multilineTextAlignment(.center)
                 if let shownProvider, !shownProvider.isReady, let onOpenSettings {
                     Button("Sign In…") {
-                        dismiss()
+                        close()
                         onOpenSettings(shownProvider.id)
                     }
                 }
@@ -236,14 +247,17 @@ struct OrbitAskModelPicker: View {
             }
             .labelStyle(.iconOnly)
             .buttonStyle(.plain)
-            .foregroundStyle(isFavorite ? AnyShapeStyle(.yellow) : AnyShapeStyle(.tertiary))
+            .foregroundStyle(isFavorite ? AnyShapeStyle(Self.favoriteStarColor) : AnyShapeStyle(.tertiary))
             #if os(macOS)
                 .opacity(isFavorite || hoveredID == choice.id ? 1 : 0)
             #endif
         }
         .padding(.horizontal, 8)
         .frame(height: Self.rowHeight)
-        .background(isHighlighted ? AnyShapeStyle(.quaternary) : AnyShapeStyle(.clear), in: .rect(cornerRadius: 6))
+        .background(
+            isHighlighted ? AnyShapeStyle(Self.selectionFill) : AnyShapeStyle(.clear),
+            in: .rect(cornerRadius: 6)
+        )
         .onHover { isInside in
             hoveredID = isInside ? choice.id : hoveredID == choice.id ? nil : hoveredID
             if isInside { highlightedID = choice.id }
@@ -279,6 +293,10 @@ struct OrbitAskModelPicker: View {
 
     private func choose(_ choice: Choice) {
         onSelect(choice.provider, choice.model)
-        dismiss()
+        close()
+    }
+
+    private func close() {
+        if let onDismiss { onDismiss() } else { dismiss() }
     }
 }

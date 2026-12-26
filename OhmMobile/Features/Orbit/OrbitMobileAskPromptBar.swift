@@ -26,6 +26,7 @@ struct OrbitMobilePromptField: View {
     // MARK: - Body
 
     var body: some View {
+        let mentionSelection = OrbitMobileMentionSelection.state(for: model)
         TextField(
             prompt,
             text: Binding(get: { model.presentation.draft }, set: { model.send(.typedPrompt($0)) }),
@@ -34,15 +35,37 @@ struct OrbitMobilePromptField: View {
         )
         .lineLimit(1...6)
         .focused($isFocused)
+        .onKeyPress(keys: [.upArrow, .downArrow], phases: .down) { press in
+            guard press.modifiers.isEmpty else { return .ignored }
+            return mentionSelection.move(by: press.key == .upArrow ? -1 : 1, in: model) ? .handled : .ignored
+        }
+        .onKeyPress(keys: [.escape], phases: .down) { press in
+            guard press.modifiers.isEmpty else { return .ignored }
+            if mentionSelection.dismiss(for: model) { return .handled }
+            if isRunning {
+                model.stopReply()
+                return .handled
+            }
+            return .ignored
+        }
+        .onKeyPress(characters: CharacterSet(charactersIn: "."), phases: .down) { press in
+            guard press.modifiers == .command, isRunning else { return .ignored }
+            model.stopReply()
+            return .handled
+        }
         .onKeyPress(keys: [.return], phases: .down) { press in
             let isAlternate = press.modifiers == .command
             guard press.modifiers.isEmpty || isAlternate else { return .ignored }
-            if !isAlternate, let tab = model.mentionedTabs.first {
+            if !isAlternate, let tab = mentionSelection.activeTab(for: model) {
                 model.attachMentionedTab(tab.id)
+                mentionSelection.reset()
             } else {
                 model.sendPrompt(steers: isRunning && followUpBehavior.resolved(alternate: isAlternate).steers)
             }
             return .handled
+        }
+        .onChange(of: model.presentation.draft) { _, draft in
+            mentionSelection.sync(with: draft)
         }
         .onChange(of: model.presentation.isFieldFocused, initial: true) { _, focused in
             if followsPresentation { isFocused = focused }
@@ -464,12 +487,15 @@ struct OrbitMobilePromptOptions: View {
                 VStack(spacing: 0) {
                     OrbitAskModelPicker(
                         providers: providers, selectedProviderID: selection.provider.id,
-                        selectedModelID: selection.model?.id
-                    ) { provider, choice in
-                        let kept = model.shownChat?.effortID.flatMap { id in choice.efforts.first { $0.id == id } }
-                        model.chooseModel(
-                            providerID: provider.id, modelID: choice.id, effortID: kept?.id ?? choice.defaultEffortID)
-                    }
+                        selectedModelID: selection.model?.id,
+                        onSelect: { provider, choice in
+                            let kept = model.shownChat?.effortID.flatMap { id in choice.efforts.first { $0.id == id } }
+                            model.chooseModel(
+                                providerID: provider.id, modelID: choice.id,
+                                effortID: kept?.id ?? choice.defaultEffortID)
+                        },
+                        onDismiss: { showsModels = false }
+                    )
                     if isCompact, let chosen = selection.model, chosen.efforts.count > 1 {
                         let currentEffortID = selection.effortID ?? chosen.defaultEffortID ?? chosen.efforts.first?.id
                         Divider()

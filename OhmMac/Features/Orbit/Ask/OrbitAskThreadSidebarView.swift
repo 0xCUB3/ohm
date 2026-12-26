@@ -204,6 +204,10 @@ struct OrbitAskThreadSidebar: View {
         }
         .listStyle(.sidebar)
         .scrollContentBackground(.hidden)
+        .onDeleteCommand {
+            guard renamingThreadID == nil, let id = selectedThreadID, let chat = ask.visibleThread(id) else { return }
+            perform(.delete, chat)
+        }
     }
 
     private func key(of buckets: AskSessionStore.TriageBuckets, folders: [AskFolderGroup]) -> ListKey {
@@ -353,7 +357,6 @@ struct OrbitAskThreadSidebar: View {
                 onPrefetch: onPrefetch.map { prefetch in { prefetch(item.id) } }
             )
             .contentShape(Rectangle())
-            .simultaneousGesture(TapGesture().onEnded { onSelect(item.id) })
             // Over the time, which keeps its place, so nothing in the row moves under the pointer.
             .overlay(alignment: .topTrailing) {
                 if isHovered {

@@ -1,12 +1,75 @@
+import ObjectiveC
 import OhmCore
 import SwiftUI
+
+/// Tracks keyboard highlight and Escape dismissal for mobile `@` mention candidates per root model.
+@MainActor
+@Observable
+final class OrbitMobileMentionSelection {
+    // MARK: - Static Variables
+
+    private static var associationKey: UInt8 = 0
+
+    // MARK: - Variables
+
+    var selectedID: UUID?
+    var isDismissed = false
+
+    // MARK: - Actions
+
+    static func state(for model: MobileBrowserRootModel) -> OrbitMobileMentionSelection {
+        if let existing = objc_getAssociatedObject(model, &associationKey) as? OrbitMobileMentionSelection {
+            return existing
+        }
+        let created = OrbitMobileMentionSelection()
+        objc_setAssociatedObject(model, &associationKey, created, .OBJC_ASSOCIATION_RETAIN_NONATOMIC)
+        return created
+    }
+
+    func visibleTabs(for model: MobileBrowserRootModel, limit: Int = OrbitMobileAskTabs.rowLimit) -> [TabStateModel] {
+        guard !isDismissed else { return [] }
+        return Array(model.mentionedTabs.prefix(limit))
+    }
+
+    func activeTab(for model: MobileBrowserRootModel) -> TabStateModel? {
+        let tabs = visibleTabs(for: model)
+        guard !tabs.isEmpty else { return nil }
+        return tabs.first { $0.id == selectedID } ?? tabs.first
+    }
+
+    func move(by delta: Int, in model: MobileBrowserRootModel) -> Bool {
+        let tabs = visibleTabs(for: model)
+        guard !tabs.isEmpty else { return false }
+        let current = tabs.firstIndex { $0.id == selectedID } ?? 0
+        selectedID = tabs[(current + delta + tabs.count) % tabs.count].id
+        return true
+    }
+
+    func dismiss(for model: MobileBrowserRootModel) -> Bool {
+        guard !visibleTabs(for: model).isEmpty else { return false }
+        isDismissed = true
+        selectedID = nil
+        return true
+    }
+
+    func sync(with draft: String) {
+        let hasMention = BrowserAskMention(in: draft, caret: draft.utf16.count)?.kind == .tabOrFile
+        isDismissed = isDismissed && hasMention
+        selectedID = nil
+    }
+
+    func reset() {
+        isDismissed = false
+        selectedID = nil
+    }
+}
 
 /// The tabs and quotes a prompt goes with, each with a way to take it out, and while the
 /// person writes `@`, the ones they could mean.
 struct OrbitMobileAskTabs: View {
     // MARK: - Static Variables
 
-    private static let rowLimit = 4
+    static let rowLimit = 4
 
     // MARK: - Variables
 
@@ -17,13 +80,17 @@ struct OrbitMobileAskTabs: View {
     // MARK: - Body
 
     var body: some View {
-        let mentioned = model.mentionedTabs.prefix(Self.rowLimit)
+        let selection = OrbitMobileMentionSelection.state(for: model)
+        let mentioned = selection.visibleTabs(for: model, limit: Self.rowLimit)
+        let activeID = selection.selectedID ?? mentioned.first?.id
         let attached = model.attachedTabs
         if !mentioned.isEmpty {
             VStack(spacing: 0) {
                 ForEach(mentioned) { tab in
+                    let isSelected = tab.id == activeID && selection.selectedID != nil
                     Button {
                         model.attachMentionedTab(tab.id)
+                        selection.reset()
                     } label: {
                         HStack(spacing: 12) {
                             OrbitMobileTabFavicon(tab: tab, favicons: favicons, size: 20, cornerRadius: 5)
@@ -38,12 +105,18 @@ struct OrbitMobileAskTabs: View {
                         }
                         .padding(.horizontal, 14)
                         .frame(minHeight: 44)
+                        .background(
+                            isSelected ? Color.accentColor.opacity(0.15) : .clear,
+                            in: .rect(cornerRadius: 16)
+                        )
                         .contentShape(.rect)
                     }
                     .buttonStyle(.plain)
                     .hoverEffect(.highlight)
+                    .accessibilityAddTraits(isSelected ? .isSelected : [])
                 }
             }
+            .padding(.horizontal, 6)
             .padding(.vertical, 6)
             .glassEffect(.regular, in: .rect(cornerRadius: 22))
         }

@@ -83,6 +83,13 @@ struct OrbitMobileAskView: View {
         .onChange(of: model.movedChat?.id) { if let chat = model.movedChat { model.openChat(chat) } }
         .onChange(of: model.openedChatID) { _, id in if id != nil { showsChatList = false } }
         .onChange(of: horizontalSizeClass) { _, size in if size == .regular { showsChatList = false } }
+        .background {
+            Button("Stop") { model.stopReply() }
+                .keyboardShortcut(".", modifiers: .command)
+                .disabled(model.shownChat?.runningTurn == nil)
+                .opacity(0)
+                .accessibilityHidden(true)
+        }
     }
 
     // MARK: - Actions - Subviews
@@ -286,6 +293,7 @@ struct OrbitMobileAskPane: View {
             if let chat = shownChat {
                 Menu {
                     OrbitMobileAskChatMenu(model: model, chat: chat, isOpen: true, opensNext: showsBeside)
+                        .labelStyle(.titleAndIcon)
                 } label: {
                     Label("More", systemImage: "ellipsis")
                         .labelStyle(.iconOnly)

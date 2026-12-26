@@ -284,6 +284,7 @@ private struct OrbitAskTabContent: View, Equatable {
     @Environment(\.appearsActive) private var appearsActive
     @Environment(\.askHoldsWindowControls) private var holdsWindowControls
     @State private var isComposerFocused = false
+    @State private var isDrawerActive = false
     @State private var focusRequest = 0
     @State private var handledExternalFocusRequest = 0
     @State private var editedFolder: AskFolder?
@@ -380,7 +381,8 @@ private struct OrbitAskTabContent: View, Equatable {
                         room: room, thread: threadKey, items: itemKeys, workingID: workingID,
                         parentID: parent?.id, parentTitle: parent?.title, holdsWindowControls: holdsWindowControls,
                         isDrawer: isDrawer, usesWindowToolbar: usesWindowToolbar, canDock: onDockToSidebar != nil,
-                        isComposerFocused: isComposerFocused, focusRequest: focusRequest,
+                        isComposerFocused: isComposerFocused || isDrawerActive || finder.isShown,
+                        focusRequest: focusRequest,
                         scrollToBottomTrigger: scrollToBottomTrigger, hidesHistory: hidesHistory,
                         hidesPages: hidesPages, isDrawerPresented: isDrawerPresented)
                     OrbitAskKept(key: conversationKey) { conversation(in: room, items: items) }.equatable()
@@ -388,6 +390,11 @@ private struct OrbitAskTabContent: View, Equatable {
             }
             .animation(OhmMotion.resolved(OhmMotion.chrome, reduceMotion: reduceMotion), value: inlineHistory)
             .onChange(of: inlineHistory) { _, _ in header.showsThreadList = false }
+        }
+        .background {
+            if isDrawer {
+                OrbitAskDrawerFocusProbe(isPresented: isDrawerPresented) { isDrawerActive = $0 }
+            }
         }
         .environment(\.orbitAskVisualTabs, visualTabs).environment(\.orbitAskFileOpener, fileOpener)
         .task(id: remoteSurfaceLoadKey) { await followRemoteSurfaces() }
@@ -438,6 +445,7 @@ private struct OrbitAskTabContent: View, Equatable {
         .onChange(of: thread?.id, initial: true) { _, id in quoting.open(id, in: ask) }
         .onChange(of: isDrawerPresented) { _, presented in
             guard !presented else { return }
+            isDrawerActive = false
             header.showsThreadList = false
             if let activeThreadID { ask.discardIfBlank(activeThreadID, leaving: surfaceID) }
         }
@@ -590,6 +598,7 @@ private struct OrbitAskTabContent: View, Equatable {
 
     private func requestComposerFocus() {
         isComposerFocused = true
+        if isDrawer { isDrawerActive = true }
         focusRequest &+= 1
     }
 
@@ -1040,7 +1049,8 @@ private struct OrbitAskTabContent: View, Equatable {
                 ask: ask, id: thread.id,
                 key: {
                     TranscriptKey(
-                        thread: $0, width: contentWidth, sends: scrollToBottomTrigger, isFocused: isComposerFocused,
+                        thread: $0, width: contentWidth, sends: scrollToBottomTrigger,
+                        isFocused: isComposerFocused || isDrawerActive || finder.isShown,
                         showsInlineRemoteDeck: showsInlineRemoteDeck)
                 },
                 content: { transcript(of: $0, width: contentWidth, showsInlineRemoteDeck: showsInlineRemoteDeck) })
@@ -1176,7 +1186,9 @@ private struct OrbitAskTabContent: View, Equatable {
             }
         }
         .modifier(
-            OrbitAskFinding(finder: finder, thread: thread, ask: ask, isEnabled: !isDrawer || isComposerFocused))
+            OrbitAskFinding(
+                finder: finder, thread: thread, ask: ask,
+                isEnabled: !isDrawer || (isDrawerPresented && (isComposerFocused || isDrawerActive || finder.isShown))))
     }
 
     /// Where the person reads in chat `id`, the same in the sidebar and the Ask tab.
@@ -1202,6 +1214,47 @@ private struct OrbitAskTabContent: View, Equatable {
                     action: BrowserNoticeAction(title: String(localized: "Undo")) {
                         Task { await memory.bringBack(note) }
                     }))
+        }
+    }
+}
+
+private struct OrbitAskDrawerFocusProbe: NSViewRepresentable {
+    let isPresented: Bool
+    let onChange: @MainActor (Bool) -> Void
+
+    func makeNSView(context: Context) -> ProbeView { ProbeView(isPresented: isPresented, onChange: onChange) }
+
+    func updateNSView(_ view: ProbeView, context: Context) {
+        view.isPresented = isPresented
+        view.onChange = onChange
+    }
+
+    static func dismantleNSView(_ view: ProbeView, coordinator: ()) { view.stop() }
+
+    final class ProbeView: OrbitEventMonitorView {
+        var isPresented: Bool
+        var onChange: @MainActor (Bool) -> Void
+
+        override var events: NSEvent.EventTypeMask { [.leftMouseDown, .rightMouseDown, .scrollWheel] }
+
+        init(isPresented: Bool, onChange: @escaping @MainActor (Bool) -> Void) {
+            self.isPresented = isPresented
+            self.onChange = onChange
+            super.init(frame: .zero)
+        }
+
+        @available(*, unavailable)
+        required init?(coder: NSCoder) { nil }
+
+        override func handle(_ event: NSEvent) -> Bool {
+            guard isPresented, let window, event.window === window, window.attachedSheet == nil else { return false }
+            let inside = bounds.contains(convert(event.locationInWindow, from: nil))
+            if inside {
+                onChange(true)
+            } else if event.type == .leftMouseDown || event.type == .rightMouseDown {
+                onChange(false)
+            }
+            return false
         }
     }
 }

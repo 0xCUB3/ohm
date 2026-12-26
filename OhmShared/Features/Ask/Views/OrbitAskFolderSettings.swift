@@ -149,10 +149,14 @@ struct OrbitAskFolderSettings: View {
     private var modelPicker: some View {
         OrbitAskModelPicker(
             providers: ask.providers(for: folder.hostID), selectedProviderID: settings.providerID,
-            selectedModelID: settings.modelID
-        ) { provider, model in
-            (settings.providerID, settings.modelID, settings.effortID) = (provider.id, model.id, model.defaultEffortID)
-        }
+            selectedModelID: settings.modelID,
+            onSelect: { provider, model in
+                (settings.providerID, settings.modelID, settings.effortID) = (
+                    provider.id, model.id, model.defaultEffortID
+                )
+            },
+            onDismiss: { showsModels = false }
+        )
     }
 
     private func save() {

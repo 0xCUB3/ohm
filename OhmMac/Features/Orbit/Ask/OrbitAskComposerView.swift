@@ -424,6 +424,15 @@ struct OrbitAskComposerView: View {
         }
         .padding(.horizontal, 12).padding(.top, 8).padding(.bottom, 10)
         .frame(minWidth: 0, maxWidth: .infinity)
+        .background {
+            Button("Stop") {
+                if let thread, let turn = thread.runningTurn { ask.stop(thread.id, turn: turn.id) }
+            }
+            .keyboardShortcut(".", modifiers: .command)
+            .disabled(!(isFullTab || isVisible) || thread?.runningTurn == nil)
+            .opacity(0)
+            .accessibilityHidden(true)
+        }
         .sheet(item: $browsedMac) { OrbitAskFolderBrowser(ask: ask, mac: $0, onChoose: choose) }
         .onChange(of: quoting.sends) { submitAsk() }
         .onChange(of: draftText) { _, _ in
@@ -1183,8 +1192,13 @@ struct OrbitAskComposerView: View {
                     Picker(
                         "Effort",
                         selection: Binding(get: { activeEffort.id }, set: { choose(model, of: provider, effortID: $0) })
-                    ) { ForEach(model.efforts) { Text(verbatim: $0.title).tag($0.id) } }
+                    ) {
+                        ForEach(model.efforts) { effort in
+                            Label(effort.title, systemImage: "gauge.with.dots.needle.50percent").tag(effort.id)
+                        }
+                    }
                     .pickerStyle(.inline)
+                    .labelStyle(.titleAndIcon)
                 } label: {
                     choiceLabel(activeEffort.title)
                 }

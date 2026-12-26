@@ -37,12 +37,16 @@ struct OrbitAskCodeBlockView: View {
     @AppStorage("ohm.ask.wrapsCode") private var wraps = false
     @State private var isHovered = false
     @State private var isCopied = false
+    @State private var contentWidth: CGFloat = 0
 
     private var title: String {
         let named = fence?.firstMatch(of: /(?:title|file|filename)\s*=\s*"?([^"\s]+)"?/).map { String($0.1) }
         // `swift:Sources/App.swift` names a file too.
         let path = fence?.split(separator: ":", maxSplits: 1).dropFirst().first.map(String.init)
         return named ?? path ?? fence?.split(whereSeparator: \.isWhitespace).first.map(String.init) ?? ""
+    }
+    private var headerTitle: String {
+        title.isEmpty ? String(localized: "Code") : title
     }
     private var language: OrbitCodeLanguage {
         let named = OrbitCodeLanguage.named(fence)
@@ -54,9 +58,9 @@ struct OrbitAskCodeBlockView: View {
     var body: some View {
         OrbitAskTextCard {
             HStack(spacing: 6) {
-                Text(verbatim: title)
+                Text(verbatim: headerTitle)
                     .font(.system(size: 11, weight: .medium, design: .monospaced))
-                    .foregroundStyle(.secondary)
+                    .foregroundStyle(title.isEmpty ? .tertiary : .secondary)
                     .lineLimit(1)
                     .truncationMode(.middle)
                 Spacer(minLength: 8)
@@ -72,13 +76,18 @@ struct OrbitAskCodeBlockView: View {
             .padding(.trailing, 6)
             .padding(.vertical, 4)
         } content: {
-            OrbitAskText(
-                parts: OrbitCodeText.code(code, in: language, size: size),
-                shape: wraps ? .flow : .box(wraps: false, tallest: .infinity), found: found
-            )
-            .id(wraps)
-            .padding(.horizontal, 12)
-            .padding(.vertical, 9)
+            ScrollView(.horizontal, showsIndicators: false) {
+                OrbitAskText(
+                    parts: OrbitCodeText.code(code, in: language, size: size),
+                    shape: .hug, found: found
+                )
+                .frame(width: wraps && contentWidth > 24 ? contentWidth - 24 : nil, alignment: .leading)
+                .padding(.horizontal, 12)
+                .padding(.vertical, 9)
+            }
+            .onGeometryChange(for: CGFloat.self, of: \.size.width) { width in
+                if abs(contentWidth - width) > 0.5 { contentWidth = width }
+            }
         }
         .onHover { isHovered = $0 }
     }

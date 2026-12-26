@@ -330,6 +330,7 @@ struct OrbitAskTurnView: View, Equatable {
                             Button("Copy Details", systemImage: "doc.on.doc") {
                                 OrbitAskMarkdownView.copyString(failure.details)
                             }
+                            .labelStyle(.titleAndIcon)
                         }
                 }
                 if isRemoteAccessError, let hostID = thread.hostDeviceID {

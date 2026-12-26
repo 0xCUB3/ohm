@@ -153,14 +153,17 @@ struct OrbitMobileAskChatList: View {
                     Text("“\(snapshot.title)” will be permanently deleted.")
                 }
                 .contextMenu {
-                    let current = ask.thread(chatID) ?? chat
-                    OrbitMobileAskChatMenu(model: model, chat: current, opensNext: isBeside)
-                    Divider()
-                    Button("Rename", systemImage: "pencil") {
-                        newTitle = current.title
-                        dialog = .rename(current)
+                    Group {
+                        let current = ask.thread(chatID) ?? chat
+                        OrbitMobileAskChatMenu(model: model, chat: current, opensNext: isBeside)
+                        Divider()
+                        Button("Rename", systemImage: "pencil") {
+                            newTitle = current.title
+                            dialog = .rename(current)
+                        }
+                        AskChatActionButton(action: .delete, chat: current) { action, _ in perform(action, current) }
                     }
-                    AskChatActionButton(action: .delete, chat: current) { action, _ in perform(action, current) }
+                    .labelStyle(.titleAndIcon)
                 }
             }
             .equatable()
@@ -248,6 +251,7 @@ private struct OrbitMobileAskChatHeader: View {
                 if let ask = model.askStore, model.pairedMacs.count > 1 {
                     Menu {
                         OrbitMobileAskMacPicker(ask: ask, macs: model.pairedMacs)
+                            .labelStyle(.titleAndIcon)
                     } label: {
                         HStack(spacing: 6) {
                             Text(verbatim: model.chatListTitle).font(.title2.bold()).lineLimit(1)
@@ -366,7 +370,10 @@ struct OrbitMobileAskStack: View {
     private func menu(of id: UUID) -> some ToolbarContent {
         if let chat = model.askStore?.thread(id) {
             ToolbarItem(placement: .topBarTrailing) {
-                Menu("More", systemImage: "ellipsis") { OrbitMobileAskChatMenu(model: model, chat: chat, isOpen: true) }
+                Menu("More", systemImage: "ellipsis") {
+                    OrbitMobileAskChatMenu(model: model, chat: chat, isOpen: true)
+                        .labelStyle(.titleAndIcon)
+                }
             }
         }
     }
@@ -380,18 +387,21 @@ struct OrbitMobileAskChatMenu: View {
 
     var body: some View {
         if let ask = model.askStore, ask.isVisible(chat) {
-            if isOpen { Button("Find in Chat", systemImage: "magnifyingglass") { model.askFinder.isShown = true } }
-            ForEach(AskChatAction.allCases.filter { $0 != .delete }) { action in
-                AskChatActionButton(action: action, chat: chat) { model.perform($0, on: $1, opensNext: opensNext) }
-            }
-            if isOpen, chat.boundTabID != nil, chat.isRunning || chat.leaseHeldByUser {
-                let held = chat.leaseHeldByUser
-                Button(held ? "Resume" : "Take Over", systemImage: held ? "play.circle" : "hand.raised") {
-                    if held { ask.handBack(chat.id) } else { ask.takeOver(chat.id) }
+            Group {
+                if isOpen { Button("Find in Chat", systemImage: "magnifyingglass") { model.askFinder.isShown = true } }
+                ForEach(AskChatAction.allCases.filter { $0 != .delete }) { action in
+                    AskChatActionButton(action: action, chat: chat) { model.perform($0, on: $1, opensNext: opensNext) }
                 }
+                if isOpen, chat.boundTabID != nil, chat.isRunning || chat.leaseHeldByUser {
+                    let held = chat.leaseHeldByUser
+                    Button(held ? "Resume" : "Take Over", systemImage: held ? "play.circle" : "hand.raised") {
+                        if held { ask.handBack(chat.id) } else { ask.takeOver(chat.id) }
+                    }
+                }
+                AskChatSpaceMenu(chat: chat, ask: ask, browser: model.browser)
+                AskChatMacMenu(chat: chat, ask: ask)
             }
-            AskChatSpaceMenu(chat: chat, ask: ask, browser: model.browser)
-            AskChatMacMenu(chat: chat, ask: ask)
+            .labelStyle(.titleAndIcon)
         }
     }
 }

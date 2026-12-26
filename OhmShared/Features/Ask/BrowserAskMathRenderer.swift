@@ -701,6 +701,7 @@ struct BrowserAskDisplayMathBlock: View {
                 .padding(.vertical, 6).frame(maxWidth: .infinity).accessibilityLabel(Text(verbatim: latex))
                 .contextMenu {
                     Button("Copy LaTeX", systemImage: "doc.on.doc") { OrbitAskMarkdownView.copyString(latex) }
+                        .labelStyle(.titleAndIcon)
                 }
             } else {
                 Text(verbatim: latex).font(.caption.monospaced()).foregroundStyle(.primary).textSelection(.enabled)

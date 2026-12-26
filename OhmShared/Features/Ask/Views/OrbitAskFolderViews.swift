@@ -81,6 +81,7 @@ struct OrbitAskFolderFilter: View {
             }
             .pickerStyle(.inline)
             .labelsHidden()
+            .labelStyle(.titleAndIcon)
         } label: {
             Label(
                 "Folders",
