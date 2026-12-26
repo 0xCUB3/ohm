@@ -109,7 +109,11 @@ struct OrbitShellKeyMonitor: NSViewRepresentable {
             guard let window, event.window === window else { return false }
             let switcher = monitor.switcher
             if event.type == .leftMouseDown {
-                guard switcher.chooseHovered() else { return false }
+                guard switcher.isActive else { return false }
+                guard switcher.chooseHovered() else {
+                    switcher.cancel()
+                    return false
+                }
                 commit()
                 return true
             }

@@ -213,6 +213,75 @@ final class WebKitAgentStageTests: XCTestCase {
         XCTAssertEqual(consoleUnpatched, true)
     }
 
+    func testTakeoverScrollTargetsThePanelUnderTheViewerWithoutAPointerMove() async throws {
+        let app = try BrowserMacApplication()
+        let bridge = OhmOhmBrowserBridge(application: app)
+        defer { bridge.release() }
+        let server = try await OhmHiddenCopyTests.Server(
+            html: """
+                <!doctype html>
+                <style>
+                  body { margin: 0; display: flex }
+                  section { width: 50vw; height: 100vh; overflow: auto }
+                  div { height: 300vh }
+                </style>
+                <section id="left"><div></div></section><section id="right"><div></div></section>
+                """)
+        defer { server.listener.cancel() }
+        let space = try XCTUnwrap(app.browser.shownSpace)
+        let id = try XCTUnwrap(app.browser.openNewTab(url: server.url, in: space.id, selecting: true))
+        let page = try bridge.page(id, reading: true)
+        await bridge.settle(page)
+        // Wait for WebKit to render the scrollable regions before sending the first wheel event.
+        _ = try await page.webView.callAsyncJavaScript(
+            "await new Promise(requestAnimationFrame); await new Promise(requestAnimationFrame);", contentWorld: .page)
+        let input = OhmTakeoverInput()
+        let target = OhmTakeoverInput.Target.browserPage(page)
+        await input.apply([.init(kind: .scroll, u: 0.75, v: 0.25, deltaY: -120)], to: target)
+        func rightOffset(after previous: Double) async throws -> Double {
+            let positions =
+                try await page.webView.callAsyncJavaScript(
+                    """
+                    for (let i = 0; i < 60 && right.scrollTop <= previous; i++)
+                      await new Promise(requestAnimationFrame);
+                    return [left.scrollTop, right.scrollTop];
+                    """, arguments: ["previous": previous], contentWorld: .page) as? [Double]
+            XCTAssertEqual(positions?.first, 0)
+            return try XCTUnwrap(positions?.last)
+        }
+        let first = try await rightOffset(after: 0)
+        XCTAssertGreaterThan(first, 0)
+
+        bridge.releaseRenderingHolds()
+        XCTAssertNil(page.nativeView.window)
+        await input.apply([.init(kind: .scroll, deltaY: -120)], to: target)
+        let second = try await rightOffset(after: first)
+        XCTAssertGreaterThan(second, first)
+    }
+
+    func testDisplayScrollRejectsMalformedPointsAndPreservesTheHeldButton() async {
+        var posted = [CGEvent]()
+        let input = OhmTakeoverInput(desktop: .init(isTrusted: { true }, post: { event, _ in posted.append(event) }))
+        input.permitsDesktopEvent = { _, _ in true }
+        let display = CGMainDisplayID()
+        let target = OhmTakeoverInput.Target.display(display)
+        await input.apply([.init(kind: .pointerDown, u: 0.25, v: 0.5)], to: target)
+        await input.apply(
+            [
+                .init(kind: .scroll, u: 0.75, v: 0.25, deltaY: 10),
+                .init(kind: .scroll, u: 0.2, deltaY: 10),
+                .init(kind: .scroll, v: 0.4, deltaY: 10),
+                .init(kind: .scroll, u: .nan, v: 0.5, deltaY: 10),
+                .init(kind: .scroll, u: 0.5, v: 1.1, deltaY: 10),
+                .init(kind: .scroll, deltaY: 10),
+            ], to: target)
+        input.releaseHeldInputs(on: target)
+        let bounds = CGDisplayBounds(display)
+        let point = CGPoint(x: bounds.width * 0.75, y: bounds.height * 0.25)
+        XCTAssertEqual(posted.map(\.type), [.leftMouseDown, .scrollWheel, .scrollWheel, .leftMouseUp])
+        XCTAssertEqual(posted.dropFirst().map(\.location), [point, point, point])
+    }
+
     func testSuspendedLiveInputRechecksSessionLockPermissionAndOwnership() async {
         let window = OhmMacComputerWindow(
             id: .max, pid: -1, layer: 0, bounds: CGRect(x: 20, y: 30, width: 200, height: 100),

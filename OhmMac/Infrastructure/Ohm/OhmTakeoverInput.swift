@@ -337,8 +337,7 @@ final class OhmTakeoverInput {
                 desktopMouse(Self.mouseUp[button], button: button, count: event.clickCount ?? 1, flags: flags)
             }
         case .scroll:
-            guard let (dx, dy) = Self.clampedScroll(event) else { return }
-            if let point = event.displayPoint(in: bounds) { lastPointerPoint = point }
+            guard let (dx, dy) = prepareScroll(event, at: event.displayPoint(in: bounds)) else { return }
             guard bounds.contains(lastPointerPoint) else { return }
             let scroll = CGEvent(
                 scrollWheelEvent2Source: desktopSource, units: .pixel, wheelCount: 2,
@@ -423,15 +422,19 @@ final class OhmTakeoverInput {
                 pressure: 0)
 
         case .scroll:
-            guard let (dx, dy) = Self.clampedScroll(event) else { return }
+            let point = Self.clampedPoint(u: event.u, v: event.v, size: size).map {
+                WebKitPageAgents.viewPoint(fromTopLeft: $0, in: view, size: size)
+            }
+            guard let (dx, dy) = prepareScroll(event, at: point) else { return }
             if let window = view.window,
                 let scroll = WebKitPageAgents.scrollEvent(
                     wheelDeltaX: dx, wheelDeltaY: dy, at: view.convert(lastPointerPoint, to: nil), in: window)
             {
                 view.scrollWheel(with: scroll)
             } else {
-                _ = await page.enginePage.evaluate(
-                    "window.scrollBy(\((-dx).rounded()), \((-dy).rounded()));", in: .agent, timeout: Self.inputTimeout)
+                let y = view.isFlipped ? lastPointerPoint.y : size.height - lastPointerPoint.y
+                _ = await page.enginePage.deliver(
+                    .scroll(x: lastPointerPoint.x, y: y, deltaX: -dx, deltaY: -dy), timeout: Self.inputTimeout)
             }
 
         case .keyDown:
@@ -533,11 +536,8 @@ final class OhmTakeoverInput {
                 windowHeight: bounds.height, modifiers: mods, clickCount: max(1, event.clickCount ?? 1))
 
         case .scroll:
-            guard let (dx, dy) = Self.clampedScroll(event) else { return }
-            if event.u != nil || event.v != nil {
-                guard let local = Self.clampedPoint(u: event.u, v: event.v, size: bounds.size) else { return }
-                lastPointerPoint = local
-            }
+            let local = Self.clampedPoint(u: event.u, v: event.v, size: bounds.size)
+            guard let (dx, dy) = prepareScroll(event, at: local) else { return }
             guard
                 let scroll = CGEvent(
                     scrollWheelEvent2Source: CGEventSource(stateID: .privateState), units: .pixel, wheelCount: 2,
@@ -601,10 +601,14 @@ final class OhmTakeoverInput {
 
     // MARK: - Actions - Mapping
 
-    private static func clampedScroll(_ event: TakeoverInputEvent) -> (Double, Double)? {
+    private func prepareScroll(_ event: TakeoverInputEvent, at point: CGPoint?) -> (Double, Double)? {
         let dx = event.deltaX ?? 0
         let dy = event.deltaY ?? 0
         guard dx.isFinite, dy.isFinite, dx != 0 || dy != 0 else { return nil }
+        if event.u != nil || event.v != nil {
+            guard let point else { return nil }
+            lastPointerPoint = point
+        }
         return (max(-2400, min(2400, dx)), max(-2400, min(2400, dy)))
     }
 
