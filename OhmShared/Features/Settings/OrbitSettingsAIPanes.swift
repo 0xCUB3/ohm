@@ -13,8 +13,7 @@ struct OrbitAIMemorySettingsPane: View {
     // MARK: - Types
 
     private struct MemoryTaskKey: Equatable {
-        let spaceID: UUID?
-        let isPrivate: Bool
+        let access: BrowserMemoryAccess
         let query: String
         let generation: UInt64
     }
@@ -49,14 +48,29 @@ struct OrbitAIMemorySettingsPane: View {
     @State private var memoryQuery = ""
     @State private var memoryNotes: [BrowserMemoryBlockRow] = []
     @State private var memoryGeneration: UInt64 = 0
+    @State private var newNote = ""
+    @State private var newNoteScope = BrowserMemoryScope.shared
     @State private var forgotten: (title: String, note: ForgottenMemory)?
     @State private var scopeWarning: String?
     @State private var isMatching = false
 
     private var memoryTaskKey: MemoryTaskKey {
-        .init(
-            spaceID: browser.selectedSpaceID, isPrivate: browser.isPrivateBrowsing, query: memoryQuery,
-            generation: memoryGeneration)
+        .init(access: memoryAccess, query: memoryQuery, generation: memoryGeneration)
+    }
+
+    /// The Space on screen, unless it is locked, and every other unlocked Space for review alone.
+    private var memoryAccess: BrowserMemoryAccess {
+        guard !browser.isPrivateBrowsing else { return .init(spaceID: nil, isPrivate: true) }
+        let unlocked = Set(unlockedSpaces.map(\.id))
+        let shown = browser.selectedSpaceID
+        return .init(
+            spaceID: unlocked.contains(shown) ? shown : nil, isPrivate: false, reviewedSpaceIDs: unlocked)
+    }
+
+    private var unlockedSpaces: [SpaceModel] {
+        browser.core.state.workspaces.values.filter { !$0.kind.isPrivate }.flatMap(\.spaces.models).filter {
+            !$0.requiresAuthentication || browser.core.state.spaceAccess[$0.id]?.isUnlocked == true
+        }
     }
 
     // MARK: - Body
@@ -208,7 +222,12 @@ struct OrbitAIMemorySettingsPane: View {
         private var managementRows: some View {
             Form {
                 if let memory = ohm?.intelligence?.memory {
-                    OrbitSettingsRow("Memory") { Button("Manage Memory…") { showsMemory = true } }
+                    OrbitSettingsRow("Memory") {
+                        Button("Manage Memory…") {
+                            memoryGeneration &+= 1
+                            showsMemory = true
+                        }
+                    }
                     if let waiting = memory.summary?.proposals.count, waiting > 0 {
                         OrbitSettingsCaption(Text("\(waiting) to review"))
                     }
@@ -229,7 +248,7 @@ struct OrbitAIMemorySettingsPane: View {
 
         private func memorySheet(_ memory: MemorySessionStore) -> some View {
             let isEmpty = (memory.summary?.proposals ?? []).isEmpty && memoryNotes.isEmpty && forgotten == nil
-            return OrbitSettingsSheet {
+            return OrbitSettingsSheet(closesOnReturn: false) {
                 OrbitSettingsSearchField(text: $memoryQuery)
                 OrbitSettingsCaption(failure: memory.failure.flatMap { $0.isEmpty ? nil : $0 })
                 List {
@@ -237,6 +256,11 @@ struct OrbitAIMemorySettingsPane: View {
                     memoryNoteRows(memory)
                 }
                 .orbitSettingsList(empty: isEmpty ? "No Memory Notes" : nil)
+                HStack {
+                    TextField("New Note", text: $newNote)
+                    newNoteScopePicker.fixedSize()
+                    addNoteButton(memory).keyboardShortcut(.defaultAction)
+                }
                 if !externalFolders.isEmpty {
                     VStack(alignment: .leading, spacing: 4) {
                         ForEach(externalFolders, id: \.self) { folder in
@@ -245,8 +269,7 @@ struct OrbitAIMemorySettingsPane: View {
                                     .font(.subheadline).help(folder)
                                 Spacer()
                                 Button("Remove") {
-                                    externalFolders.removeAll { $0 == folder }
-                                    ExternalMemoryPreferences.save(externalFolders)
+                                    saveExternalFolders(externalFolders.filter { $0 != folder })
                                 }.buttonStyle(.link)
                             }
                         }
@@ -263,21 +286,18 @@ struct OrbitAIMemorySettingsPane: View {
             }
             .fileImporter(isPresented: $choosesNotesFolder, allowedContentTypes: [.folder]) { result in
                 guard case .success(let url) = result else { return }
-                externalFolders.append(url.path)
-                ExternalMemoryPreferences.save(externalFolders)
-                externalFolders = ExternalMemoryPreferences.load()
+                saveExternalFolders(externalFolders + [url.path])
             }
         }
 
+        private func saveExternalFolders(_ folders: [String]) {
+            ExternalMemoryPreferences.save(folders)
+            externalFolders = ExternalMemoryPreferences.load()
+            memoryGeneration &+= 1
+        }
+
         private var scheduleVisibilityKey: Set<UUID> {
-            Set(
-                browser.core.state.workspaces.values
-                    .filter { !$0.kind.isPrivate }
-                    .flatMap(\.spaces.models)
-                    .filter {
-                        !$0.requiresAuthentication || browser.core.state.spaceAccess[$0.id]?.isUnlocked == true
-                    }
-                    .map(\.id))
+            Set(unlockedSpaces.map(\.id))
         }
 
         private var visibleScheduledTasks: [OhmScheduledTask] {
@@ -516,7 +536,7 @@ struct OrbitAIMemorySettingsPane: View {
         if !proposals.isEmpty {
             Section("Pending Review") {
                 ForEach(proposals) { p in
-                    memoryRow(p.title, p.body, warning: p.warning, expands: true) {
+                    memoryRow(proposalTitle(p), p.body, warning: p.warning, expands: true) {
                         Button("Approve") {
                             mutate(memory) { await memory.approveProposal(blockID: p.id, expectedDigest: p.digest) }
                         }.buttonStyle(.borderless)
@@ -527,6 +547,35 @@ struct OrbitAIMemorySettingsPane: View {
                 }
             }
         }
+    }
+
+    /// The note's title, with its Space's name when that isn't the one on screen.
+    private func proposalTitle(_ proposal: BrowserMemoryProposal) -> String {
+        guard let id = proposal.spaceID, id != memoryAccess.spaceID,
+            let space = unlockedSpaces.first(where: { $0.id == id })
+        else { return proposal.title }
+        return "\(proposal.title) · \(space.settings.name)"
+    }
+
+    @ViewBuilder
+    private var newNoteScopePicker: some View {
+        if memoryAccess.spaceID != nil {
+            Picker("Space", selection: $newNoteScope) {
+                Text("Every Space").tag(BrowserMemoryScope.shared)
+                Text("This Space").tag(BrowserMemoryScope.space)
+            }
+            #if os(macOS)
+                .labelsHidden()
+            #endif
+        }
+    }
+
+    private func addNoteButton(_ memory: MemorySessionStore) -> some View {
+        let text = newNote.trimmingCharacters(in: .whitespacesAndNewlines)
+        return Button("Add") {
+            mutate(memory) { if await memory.remember(text, scope: newNoteScope) { newNote = "" } }
+        }
+        .disabled(text.isEmpty || memoryAccess.isPrivate)
     }
 
     @ViewBuilder
@@ -546,11 +595,15 @@ struct OrbitAIMemorySettingsPane: View {
         }
         ForEach(memoryNotes) { note in
             let row = memoryRow(note.title, note.excerpt) {
-                #if os(macOS)
-                    Button("Forget") { forget(note, in: memory) }.buttonStyle(.link)
-                #else
-                    Button("Forget", role: .destructive) { forget(note, in: memory) }.buttonStyle(.borderless)
-                #endif
+                if note.isExternal {
+                    Text(verbatim: note.scopeLabel).font(.caption).foregroundStyle(.secondary).help(note.filePath)
+                } else {
+                    #if os(macOS)
+                        Button("Forget") { forget(note, in: memory) }.buttonStyle(.link)
+                    #else
+                        Button("Forget", role: .destructive) { forget(note, in: memory) }.buttonStyle(.borderless)
+                    #endif
+                }
             }
             #if os(macOS)
                 row
@@ -609,23 +662,24 @@ struct OrbitAIMemorySettingsPane: View {
 
     private func loadMemory(for key: MemoryTaskKey) async {
         guard let intel = ohm?.activate() else { return }
-        let nextAccess = BrowserMemoryAccess(spaceID: key.spaceID, isPrivate: key.isPrivate)
-        if intel.memory.access != nextAccess {
+        if intel.memory.access != key.access {
             memoryNotes = []
             forgotten = nil
         }
-        intel.memory.access = nextAccess
+        intel.memory.access = key.access
         await intel.memory.refresh()
         guard !Task.isCancelled, key == memoryTaskKey else { return }
         let results = await intel.memory.blocks(matching: key.query)
         guard !Task.isCancelled, key == memoryTaskKey else { return }
-        memoryNotes = results
+        // The ones that wait for review already show above, with their buttons.
+        memoryNotes = results.filter { !$0.isPendingApproval }
     }
 
     private func mutate(_ memory: MemorySessionStore, _ action: @escaping @MainActor () async -> Void) {
-        let expected = BrowserMemoryAccess(spaceID: browser.selectedSpaceID, isPrivate: browser.isPrivateBrowsing)
+        let expected = memoryAccess
         Task {
-            guard memory.access == expected else { return }
+            // Forgetting a note in a chat points the store at that chat's Space.
+            memory.access = expected
             await action()
             guard memory.access == expected, memory.failure == nil else { return }
             memoryGeneration &+= 1
@@ -743,6 +797,9 @@ struct OrbitAIMemorySettingsPane: View {
                     LabeledContent("Notes for Every Space", value: "\(summary.sharedNotes)")
                     LabeledContent("Notes for One Space", value: "\(summary.spaceNotes)")
                 }
+                TextField("New Note", text: $newNote, axis: .vertical)
+                newNoteScopePicker
+                addNoteButton(memory)
                 TextField("Search", text: $memoryQuery)
                 memoryNoteRows(memory)
                 if memoryNotes.isEmpty { Text("No Notes").foregroundStyle(.secondary) }

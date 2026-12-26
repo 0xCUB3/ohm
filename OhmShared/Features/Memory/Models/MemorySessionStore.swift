@@ -11,6 +11,8 @@ struct BrowserMemoryAccess: Hashable, Sendable {
 
     var spaceID: UUID?
     var isPrivate: Bool
+    /// Other unlocked Spaces whose waiting notes are reviewed here too, so none waits unseen.
+    var reviewedSpaceIDs: Set<UUID> = []
 }
 
 /// Which notes a listing holds: the shared ones, or the Space's own.
@@ -42,6 +44,8 @@ struct BrowserMemoryBlockRow: Identifiable, Hashable, Sendable {
     /// Whether the note waits for the person's review, so Ask can't use it
     /// yet.
     var isPendingApproval = false
+    /// Whether the note lies in a folder the person added, which Ohm only reads.
+    var isExternal = false
 }
 
 /// A note waiting for the person's review: one an agent proposed, an
@@ -62,6 +66,8 @@ struct BrowserMemoryProposal: Identifiable, Hashable, Sendable {
     let updatedAt: Date
     /// Why to read it twice before approving it, in one line, or nil for nothing.
     let warning: String?
+    /// The Space the note belongs to, or nil for a shared one.
+    var spaceID: UUID?
 }
 
 /// One change the vault can still undo.
@@ -102,6 +108,8 @@ protocol BrowserMemoryBackend: AnyObject {
     func summary(for access: BrowserMemoryAccess) async throws -> BrowserMemorySummary
     func blocks(matching query: String, scope: BrowserMemoryScope?, for access: BrowserMemoryAccess) async throws
         -> [BrowserMemoryBlockRow]
+    /// Keeps the person's own words, for every Space or for the access's own.
+    func remember(_ text: String, scope: BrowserMemoryScope, for access: BrowserMemoryAccess) async throws
     /// Removes the note; returns the change that undoes it.
     func forget(_ blockID: String, for access: BrowserMemoryAccess) async throws -> String?
     func approve(_ blockID: String, expectedDigest: String, for access: BrowserMemoryAccess) async throws
@@ -109,6 +117,12 @@ protocol BrowserMemoryBackend: AnyObject {
     func undo(_ transactionID: String, for access: BrowserMemoryAccess) async throws
     /// Closes the index and drops every cache.
     func relieveMemoryPressure() async
+}
+
+extension BrowserMemoryBackend {
+    func remember(_: String, scope _: BrowserMemoryScope, for _: BrowserMemoryAccess) async throws {
+        throw BrowserMemoryFailure(errorDescription: String(localized: "Memory isn’t available right now."))
+    }
 }
 
 // MARK: - Store
@@ -176,6 +190,16 @@ final class MemorySessionStore {
     }
 
     // MARK: - Actions - Notes
+
+    /// Keeps what the person wrote, which needs no review. Answers whether it was kept.
+    func remember(_ text: String, scope: BrowserMemoryScope) async -> Bool {
+        var isKept = false
+        await perform { capturedAccess, _ in
+            try await backend.remember(text, scope: scope, for: capturedAccess)
+            isKept = true
+        }
+        return isKept
+    }
 
     /// Forgets a note, and answers the way back.
     @discardableResult

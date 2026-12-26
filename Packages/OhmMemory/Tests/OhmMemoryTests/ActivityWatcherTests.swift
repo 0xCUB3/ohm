@@ -408,8 +408,9 @@ struct MemoryRouterUpgradeTests {
             at: notesDir.appendingPathComponent("linked.md"), withDestinationURL: outsideFile)
 
         let index = MemorySearchIndex(databaseURL: vaultDir.appendingPathComponent(".index/memory.sqlite"))
-        let vault = MemoryVault(rootDirectory: vaultDir, searchIndex: index)
-        let router = MemoryRouter(vault: vault, externalFoldersProvider: { [notesDir.path] })
+        let vault = MemoryVault(
+            rootDirectory: vaultDir, searchIndex: index, externalFoldersProvider: { [notesDir.path] })
+        let router = MemoryRouter(vault: vault)
         let ordinary = MemoryAccessContext(spaceID: "space-a", isPrivateSpace: false)
         let privateCtx = MemoryAccessContext(spaceID: "space-a", isPrivateSpace: true)
 
@@ -420,6 +421,16 @@ struct MemoryRouterUpgradeTests {
         #expect(bundle.renderedPrompt.contains("[REDACTED:github_token]"))
         #expect(!bundle.renderedPrompt.contains("obsidian leak"))
         #expect(try await router.assembleContext(for: privateCtx, query: "obsidian").isEmpty)
+
+        // Recall, listings and whole reads see the same scrubbed note, and a Private Space none of it.
+        let hit = try #require(try await vault.recall(query: "obsidian", context: ordinary).first)
+        let listed = await vault.externalNoteSummaries(context: ordinary)
+        #expect(listed.map { "memory:\($0.id)" } == [hit.id])
+        let id = try #require(listed.first?.id)
+        #expect(await vault.readExternalNote(id: id, context: ordinary)?.body.contains("REDACTED") == true)
+        #expect(try await vault.recall(query: "obsidian", context: privateCtx).isEmpty)
+        #expect(await vault.externalNoteSummaries(context: privateCtx).isEmpty)
+        #expect(await vault.readExternalNote(id: id, context: privateCtx) == nil)
         #expect(try String(contentsOf: noteURL, encoding: .utf8).contains(secret))
     }
 }

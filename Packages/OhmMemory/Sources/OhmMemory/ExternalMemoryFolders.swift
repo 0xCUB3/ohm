@@ -187,10 +187,51 @@ actor ExternalMemoryIndex {
         pins: [String: ExternalMemoryRootPin]? = nil,
         defaultsSuite: String? = nil
     ) -> [MemoryRouteCandidate] {
-        guard !folders.isEmpty, limit > 0, let query else { return [] }
+        guard limit > 0, let query else { return [] }
         let terms = Self.tokens(in: query)
         guard !terms.isEmpty else { return [] }
+        var scored: [(candidate: MemoryRouteCandidate, score: Double)] = []
+        for file in files(in: folders, pins: pins, defaultsSuite: defaultsSuite) {
+            let entry = file.entry
+            let titleHits = terms.intersection(entry.titleTokens).count
+            let bodyHits = terms.intersection(entry.bodyTokens).count
+            guard titleHits > 0 || bodyHits > 0 else { continue }
+            let overlap = terms.intersection(entry.titleTokens.union(entry.bodyTokens)).count
+            let coverage = Double(overlap) / Double(terms.count)
+            let score = Double(titleHits) * 3.0 + Double(bodyHits) + coverage * 2.0
+            scored.append((Self.candidate(file, matching: terms, score: score), score))
+        }
+        return scored.sorted { ($0.score, $1.candidate.id) > ($1.score, $0.candidate.id) }
+            .prefix(limit).map(\.candidate)
+    }
 
+    /// Every note in `folders`, newest first.
+    func notes(in folders: [String], limit: Int) -> [MemoryRouteCandidate] {
+        files(in: folders).map { Self.candidate($0, matching: [], score: 0) }
+            .sorted { ($0.updatedAt, $1.id) > ($1.updatedAt, $0.id) }.prefix(limit).map(\.self)
+    }
+
+    func note(id: String, in folders: [String]) -> (title: String, path: String, body: String)? {
+        files(in: folders).first { $0.id == id }.map { ($0.entry.title, $0.path, $0.entry.scrubbedBody) }
+    }
+
+    private static func candidate(
+        _ file: ScannedFile, matching terms: Set<String>, score: Double
+    ) -> MemoryRouteCandidate {
+        let excerpt = excerpt(from: file.entry.scrubbedBody, matching: terms)
+        return MemoryRouteCandidate(
+            id: file.id, owner: .shared, file: file.path, title: file.entry.title,
+            scopeLabel: "Notes · \(file.entry.folderLabel)", kind: "note", excerpt: excerpt,
+            tokenCost: MemoryRouter.estimatedTokens(excerpt), pin: false,
+            updatedAt: Double(file.stamp.modifiedNanoseconds) / 1e9, hitCount: 0, stamp: file.stamp,
+            reason: .lexicalBM25, lexicalRank: -score, isExternal: true, verifiedOnDisk: true)
+    }
+
+    /// The readable notes of `folders` as they are on disk now, rescanning only what changed.
+    private func files(
+        in folders: [String], pins: [String: ExternalMemoryRootPin]? = nil, defaultsSuite: String? = nil
+    ) -> [ScannedFile] {
+        guard !folders.isEmpty else { return [] }
         let targetDefaults =
             defaultsSuite.flatMap { UserDefaults(suiteName: $0) }
             ?? (pins == nil ? ExternalMemoryPreferences.sharedDefaults : nil)
@@ -200,7 +241,7 @@ actor ExternalMemoryIndex {
         folderSnapshots = folderSnapshots.filter { activeFolders.contains($0.key) }
 
         var seen = Set<String>()
-        var scored: [(candidate: MemoryRouteCandidate, score: Double)] = []
+        var files: [ScannedFile] = []
         for folder in folders {
             guard seen.count < Self.maxFiles else { break }
             guard let currentDirStamp = DirectoryStamp.capture(at: folder),
@@ -221,31 +262,10 @@ actor ExternalMemoryIndex {
                     verifiedPin: verifiedPin, folderStamp: currentDirStamp, seen: &seen)
             }
             folderSnapshots[folder] = snapshot
-            for file in snapshot.files {
-                let entry = file.entry
-                let titleHits = terms.intersection(entry.titleTokens).count
-                let bodyHits = terms.intersection(entry.bodyTokens).count
-                guard titleHits > 0 || bodyHits > 0 else { continue }
-                let overlap = terms.intersection(entry.titleTokens.union(entry.bodyTokens)).count
-                let coverage = Double(overlap) / Double(terms.count)
-                let score = Double(titleHits) * 3.0 + Double(bodyHits) + coverage * 2.0
-                let excerpt = Self.excerpt(from: entry.scrubbedBody, matching: terms)
-                scored.append(
-                    (
-                        MemoryRouteCandidate(
-                            id: file.id, owner: .shared,
-                            file: file.path, title: entry.title, scopeLabel: "Notes · \(entry.folderLabel)",
-                            kind: "note", excerpt: excerpt, tokenCost: MemoryRouter.estimatedTokens(excerpt),
-                            pin: false, updatedAt: Double(file.stamp.modifiedNanoseconds) / 1e9, hitCount: 0,
-                            stamp: file.stamp, reason: .lexicalBM25, lexicalRank: -score, isExternal: true,
-                            verifiedOnDisk: true),
-                        score
-                    ))
-            }
+            files += snapshot.files
         }
         cache = cache.filter { seen.contains($0.key) }
-        return scored.sorted { ($0.score, $1.candidate.id) > ($1.score, $0.candidate.id) }
-            .prefix(limit).map(\.candidate)
+        return files
     }
 
     private func loadPersistedPins(

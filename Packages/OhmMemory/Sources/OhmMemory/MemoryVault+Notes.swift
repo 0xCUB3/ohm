@@ -200,8 +200,8 @@ extension MemoryVault {
         try journal.remove(transactionID)
         try await indexNotePaths(transaction.entries.map(\.relativePath))
     }
-    /// Drops the cached approval ledger; it reloads lazily on the next v2 call.
-    public func relieveMemoryPressure() { approvalLedger = nil }
+    /// Drops the cached approval ledger and external notes; both reload lazily.
+    public func relieveMemoryPressure() { (approvalLedger, externalIndex) = (nil, nil) }
 
     // MARK: - Index reconciliation
 

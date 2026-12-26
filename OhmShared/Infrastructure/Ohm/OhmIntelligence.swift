@@ -53,6 +53,11 @@ final class OhmLocalMemoryBackend: BrowserMemoryBackend {
     // MARK: - Static Variables
 
     static let turnTokenBudget = 512
+    /// The person's vault, or a throwaway one for an isolated launch, which never touches theirs.
+    private static let launchRoot =
+        BrowserLaunchEnvironment.current.ownsAppDefaults
+        ? MemoryVault.defaultRootDirectory
+        : FileManager.default.temporaryDirectory.appending(path: "ohm-memory-\(UUID().uuidString)")
 
     // MARK: - Variables
 
@@ -63,7 +68,8 @@ final class OhmLocalMemoryBackend: BrowserMemoryBackend {
     private var service: (vault: MemoryVault, router: MemoryRouter, index: MemorySearchIndex) {
         if let made { return made }
         let index = MemorySearchIndex(databaseURL: root.appending(path: ".index/memory-fts5.sqlite"))
-        let vault = MemoryVault(rootDirectory: root, searchIndex: index)
+        let vault = MemoryVault(
+            rootDirectory: root, searchIndex: index, externalFoldersProvider: { ExternalMemoryPreferences.load() })
         let service = (vault, MemoryRouter(vault: vault), index)
         made = service
         return service
@@ -71,7 +77,7 @@ final class OhmLocalMemoryBackend: BrowserMemoryBackend {
 
     // MARK: - Initializers
 
-    init(root: URL = MemoryVault.defaultRootDirectory) { self.root = root }
+    init(root: URL? = nil) { self.root = root ?? Self.launchRoot }
 
     // MARK: - Actions - Turns
 
@@ -86,10 +92,19 @@ final class OhmLocalMemoryBackend: BrowserMemoryBackend {
 
     func summary(for access: BrowserMemoryAccess) async throws -> BrowserMemorySummary {
         let context = Self.context(access)
-        guard prepare(context) else { return .empty }
+        guard !context.isPrivateSpace else { return .empty }
         return try await Self.translating {
+            // Notes changed in Finder or by another process show at once; unchanged files aren't read again.
+            hasReconciled = true
+            try await vault.refreshIndex(context: context)
             let counts = try await vault.noteCounts(context: context)
-            let pending = try await vault.pendingApprovals(context: context)
+            var pending: [BrowserMemoryProposal] = []
+            for reviewed in Self.reviewedContexts(access) {
+                for record in try await vault.pendingApprovals(context: reviewed)
+                where !pending.contains(where: { $0.id == record.metadata.id }) {
+                    pending.append(Self.proposal(record))
+                }
+            }
             let journal = try await vault.recentTransactions(context: context).reversed().map {
                 BrowserMemoryJournalEntry(
                     id: $0.id.rawValue, label: $0.label, createdAt: $0.createdAt, fileCount: $0.entries.count)
@@ -97,7 +112,7 @@ final class OhmLocalMemoryBackend: BrowserMemoryBackend {
             return BrowserMemorySummary(
                 vaultURL: await vault.rootDirectory, sharedNotes: counts[.shared] ?? 0,
                 spaceNotes: context.writeOwner == .shared ? 0 : counts[context.writeOwner ?? .shared] ?? 0,
-                proposals: pending.map(Self.proposal), journal: journal)
+                proposals: pending, journal: journal)
         }
     }
     func blocks(matching query: String, scope: BrowserMemoryScope?, for access: BrowserMemoryAccess) async throws
@@ -107,14 +122,33 @@ final class OhmLocalMemoryBackend: BrowserMemoryBackend {
         guard prepare(context) else { return [] }
         let owner = scope.map { $0 == .shared ? MemoryOwner.shared : context.writeOwner ?? .shared }
         let trimmed = query.trimmingCharacters(in: .whitespacesAndNewlines)
+        let words = trimmed.isEmpty ? nil : trimmed
         return try await Self.translating {
-            try await vault.noteSummaries(context: context, query: trimmed.isEmpty ? nil : trimmed, owner: owner).map {
+            let notes = try await vault.noteSummaries(context: context, query: words, owner: owner)
+            let external = scope == .space ? [] : await vault.externalNoteSummaries(context: context, query: words)
+            return (notes.map { ($0, false) } + external.map { ($0, true) }).map { note, isExternal in
                 BrowserMemoryBlockRow(
-                    id: $0.id, title: $0.title, kind: $0.kind.rawValue, scopeLabel: $0.scopeLabel, excerpt: $0.excerpt,
-                    filePath: $0.relativePath, isShared: $0.owner == .shared, isPinned: $0.isPinned,
-                    isMuted: $0.isMuted, isApproved: $0.isApproved, updatedAt: $0.updatedAt, hitCount: $0.hitCount,
-                    tokenCost: $0.tokenCost, isPendingApproval: !$0.isApproved)
+                    id: note.id, title: note.title, kind: note.kind.rawValue, scopeLabel: note.scopeLabel,
+                    excerpt: note.excerpt, filePath: note.relativePath, isShared: note.owner == .shared,
+                    isPinned: note.isPinned, isMuted: note.isMuted, isApproved: note.isApproved,
+                    updatedAt: note.updatedAt, hitCount: note.hitCount, tokenCost: note.tokenCost,
+                    isPendingApproval: !note.isApproved, isExternal: isExternal)
             }
+        }
+    }
+    func remember(_ text: String, scope: BrowserMemoryScope, for access: BrowserMemoryAccess) async throws {
+        var context = Self.context(access)
+        if scope == .shared {
+            context.spaceID = nil
+        } else if context.spaceID == nil {
+            // The Space was locked meanwhile, and its note mustn't become every Space's.
+            throw Self.unavailable
+        }
+        let noteScope = context.spaceID.map(MemoryBlockMetadata.Scope.space) ?? .global
+        try await Self.translating {
+            // A preference reaches every turn in its scope, whatever the turn's words.
+            guard try await vault.rememberNote(text, kind: .preference, scope: noteScope, context: context) != nil
+            else { throw MemoryNoteError.privateSpace }
         }
     }
     func forget(_ blockID: String, for access: BrowserMemoryAccess) async throws -> String? {
@@ -123,13 +157,15 @@ final class OhmLocalMemoryBackend: BrowserMemoryBackend {
     func approve(_ blockID: String, expectedDigest: String, for access: BrowserMemoryAccess) async throws {
         try await Self.translating {
             _ = try await vault.approveNote(
-                blockID: blockID, expectedDigest: expectedDigest, context: Self.context(access))
+                blockID: blockID, expectedDigest: expectedDigest, context: await reviewContext(of: blockID, for: access)
+            )
         }
     }
     func reject(_ blockID: String, expectedDigest: String, for access: BrowserMemoryAccess) async throws {
         try await Self.translating {
             _ = try await vault.rejectProposal(
-                blockID: blockID, expectedDigest: expectedDigest, context: Self.context(access))
+                blockID: blockID, expectedDigest: expectedDigest, context: await reviewContext(of: blockID, for: access)
+            )
         }
     }
     func undo(_ transactionID: String, for access: BrowserMemoryAccess) async throws {
@@ -161,6 +197,21 @@ final class OhmLocalMemoryBackend: BrowserMemoryBackend {
     private static func context(_ access: BrowserMemoryAccess) -> MemoryAccessContext {
         MemoryAccessContext(spaceID: access.spaceID?.memorySpaceID, isPrivateSpace: access.isPrivate)
     }
+    private static func reviewedContexts(_ access: BrowserMemoryAccess) -> [MemoryAccessContext] {
+        guard !access.isPrivate else { return [] }
+        let others = access.reviewedSpaceIDs.filter { $0 != access.spaceID }.sorted { $0.uuidString < $1.uuidString }
+        return [context(access)]
+            + others.map { MemoryAccessContext(spaceID: $0.memorySpaceID, isPrivateSpace: false) }
+    }
+    /// The access under which `access` may review the waiting note `blockID`: its own, or a reviewed Space's.
+    private func reviewContext(of blockID: String, for access: BrowserMemoryAccess) async throws -> MemoryAccessContext
+    {
+        for context in Self.reviewedContexts(access)
+        where try await vault.readNote(blockID: blockID, context: context) != nil {
+            return context
+        }
+        return Self.context(access)
+    }
     private static func proposal(_ record: MemoryNoteRecord) -> BrowserMemoryProposal {
         let risks = MemoryRiskScanner.scan(record.body).map(\.warning)
         return BrowserMemoryProposal(
@@ -168,12 +219,16 @@ final class OhmLocalMemoryBackend: BrowserMemoryBackend {
             scopeLabel: record.metadata.scope.label, filePath: record.relativePath,
             source: record.metadata.source.rawValue, sourceReference: record.metadata.sourceRef,
             digest: record.approvalDigest, updatedAt: record.metadata.updatedAt,
-            warning: risks.isEmpty ? nil : risks.joined(separator: " · "))
+            warning: risks.isEmpty ? nil : risks.joined(separator: " · "),
+            spaceID: record.owner.spaceID.flatMap(UUID.init(uuidString:)))
     }
     private static func translating<T>(_ body: () async throws -> T) async throws -> T {
         do { return try await body() } catch let error as MemoryNoteError {
             throw BrowserMemoryFailure(errorDescription: message(for: error))
         }
+    }
+    private static var unavailable: BrowserMemoryFailure {
+        BrowserMemoryFailure(errorDescription: message(for: .indexUnavailable))
     }
     private static func message(for error: MemoryNoteError) -> String {
         switch error {

@@ -49,9 +49,10 @@ private struct Fixture {
     let bridge = RecallBridge()
     let dispatcher: AgentToolDispatcher
 
-    init() {
+    init(notesFolders: [String] = []) {
         index = MemorySearchIndex(databaseURL: root.appendingPathComponent(".index/memory-fts5.sqlite"))
-        vault = MemoryVault(rootDirectory: root, searchIndex: index)
+        vault = MemoryVault(
+            rootDirectory: root, searchIndex: index, externalFoldersProvider: { notesFolders })
         dispatcher = AgentToolDispatcher(bridge: bridge, memoryVault: vault)
     }
 
@@ -391,6 +392,78 @@ struct MemoryRecallToolTests {
         #expect(allowed.contentJSON.contains(#""undoable":false"#))
         #expect(try await fixture.vault.readNote(blockID: "overleaf-source", context: a) == nil)
         #expect(fixture.bridge.bringBack.withLock { $0 } == nil)
+    }
+
+    @Test("What the person asks to remember reaches their next turn, and what an agent notes itself waits for them")
+    func rememberedNoteReachesTheNextTurn() async throws {
+        let fixture = Fixture()
+        defer { try? FileManager.default.removeItem(at: fixture.root) }
+        let a = MemoryAccessContext(spaceID: "space-a", isPrivateSpace: false)
+        let router = MemoryRouter(vault: fixture.vault)
+        func remember(_ text: String, asked: String) async throws -> [String: Any] {
+            await fixture.dispatcher.resetScopeForNewRun(personWords: asked, personRequest: asked)
+            let result = await fixture.dispatcher.dispatch(
+                AgentToolCall(
+                    name: "memory_remember",
+                    argumentsJSON: OhmJSON.string(["text": text, "kind": "preference"])),
+                context: Fixture.turn("space-a"))
+            #expect(!result.isError, "\(result.contentJSON)")
+            return try #require(OhmJSON.parseObject(result.contentJSON))
+        }
+
+        let kept = try await remember("Vegetarian, no mushrooms.", asked: "Please remember I'm vegetarian")
+        #expect(kept["approved"] as? Bool == true)
+        let waiting = try await remember("Uses tabs, not spaces.", asked: "Do you remember my editor settings?")
+        #expect(waiting["pendingReview"] as? Bool == true)
+        #expect((waiting["nextStep"] as? String)?.isEmpty == false)
+
+        // Neither note shares a word with the next message.
+        let next = try await router.assembleContext(for: a, query: "plan dinner")
+        #expect(next.receipts.map(\.blockID) == [kept["id"] as? String])
+        #expect(next.renderedPrompt.contains("no mushrooms"))
+
+        let proposal = try #require(try await fixture.vault.pendingApprovals(context: a).first)
+        #expect(proposal.metadata.id == waiting["id"] as? String)
+        _ = try await fixture.vault.approveNote(
+            blockID: proposal.metadata.id, expectedDigest: proposal.approvalDigest, context: a)
+        #expect(try await router.assembleContext(for: a, query: "plan dinner").receipts.count == 2)
+
+        let secret = try await remember("token: ghp_abcdefghijklmnopqrstuvwxyz0123456789", asked: "Remember this token")
+        #expect(secret["pendingReview"] as? Bool == true)
+        let stored = try await fixture.vault.readNote(blockID: try #require(secret["id"] as? String), context: a)
+        #expect(stored?.body.contains("ghp_") == false)
+
+        let hidden = await fixture.dispatcher.dispatch(
+            AgentToolCall(name: "memory_remember", argumentsJSON: #"{"text":"Private","kind":"fact"}"#),
+            context: Fixture.turn("space-a", isPrivate: true))
+        #expect(hidden.isError)
+        #expect(
+            try await router.assembleContext(
+                for: MemoryAccessContext(spaceID: "space-b", isPrivateSpace: false), query: "dinner"
+            ).isEmpty)
+    }
+
+    @Test("A note in an added folder is found by recall and search, opens by its ID, and stays out of Private Spaces")
+    func addedFolderNotesAreRecalled() async throws {
+        let folder = FileManager.default.temporaryDirectory.appending(path: "ohm-notes-\(UUID().uuidString)")
+        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+        let fixture = Fixture(notesFolders: [folder.path])
+        defer { for url in [folder, fixture.root] { try? FileManager.default.removeItem(at: url) } }
+        try "# Boat\nThe mooring code word is zirconium.".write(
+            to: folder.appending(path: "boat.md"), atomically: true, encoding: .utf8)
+        func ask(_ tool: String, _ arguments: [String: Any], isPrivate: Bool = false) async -> AgentToolResult {
+            await fixture.dispatcher.dispatch(
+                AgentToolCall(name: tool, argumentsJSON: OhmJSON.string(arguments)),
+                context: Fixture.turn("space-a", isPrivate: isPrivate))
+        }
+
+        let hit = try #require(
+            try hits(await ask("memory_recall", ["query": "mooring", "sources": ["memoryBlock"]])).first)
+        let found = await ask("memory_search", ["query": "mooring"])
+        #expect(found.contentJSON.contains(String(hit.id.dropFirst("memory:".count))))
+        #expect(await ask("memory_read", ["id": hit.id]).contentJSON.contains("zirconium"))
+        #expect(await ask("memory_recall", ["query": "mooring"], isPrivate: true).contentJSON == "[]")
+        #expect(await ask("memory_read", ["id": hit.id], isPrivate: true).isError)
     }
 
     @Test("The turn context carries the routed playbook verbatim, before any tool call, and nothing when private")

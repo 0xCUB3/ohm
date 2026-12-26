@@ -708,10 +708,19 @@ public enum AgentToolCatalog {
                     "steps": arr(obj(["action": s], required: ["action"])),
                 ], required: ["action"], destructive: true),
             schema("vault_new_password", ["account": s], tab: true),
-            ro("memory_recall", ["query": s, "sources": arr(s), "limit": int(10)], required: ["query"]),
+            ro(
+                "memory_recall",
+                [
+                    "query": s, "sources": arr(en(RecallHit.Source.allCases.map(\.rawValue))), "limit": int(10),
+                ], required: ["query"]),
             ro("memory_search", ["query": s, "limit": int(10)], required: ["query"]),
             ro("memory_read", ["id": s, "path": s, "offset": z]),
-            schema("memory_remember", ["text": s, "host": s, "kind": s, "sourceURL": s], required: ["text"]),
+            schema(
+                "memory_remember",
+                [
+                    "text": s, "host": str("Only for notes about this website"),
+                    "kind": en(["preference", "convention", "fact", "playbook", "note", "rule"]), "sourceURL": s,
+                ], required: ["text", "kind"]),
             schema("memory_forget", ["id": s], required: ["id"], destructive: true),
             ro("activity_recent", activity),
             ro("activity_search", activity.merging(["query": s]) { $1 }, required: ["query"]),
@@ -871,7 +880,7 @@ public enum AgentToolCatalog {
         "browser_batch", "browser_read", "browser_screenshot", "browser_navigate", "browser_inspect",
         "browser_sign_in", "browser_fetch", "browser_search", "browser_repl", "orchestrator_capabilities",
         "delegate_task", "task_status", "task_cancel", "thread_read", "watch_job", "watch_pull_request",
-        "schedule_task", "tool_search", "tool_call",
+        "schedule_task", "memory_recall", "memory_remember", "tool_search", "tool_call",
     ]
     /// Accepted keys for strict `browser_*` argument validation (including internal/legacy aliases).
     fileprivate static let validBrowserArguments: [String: Set<String>] = {
@@ -2999,8 +3008,10 @@ public actor AgentToolDispatcher {
         return OhmJSON.string(
             hits.map { hit in
                 var item = ["path": hit.relativePath, "title": hit.section, "excerpt": hit.snippet]
-                // An older file is read by its path alone.
-                if MemoryNotePath(relativePath: hit.relativePath) != nil { item["id"] = hit.blockID }
+                // An older file is read by its path alone, and one in a folder the person added by its ID alone.
+                if MemoryNotePath(relativePath: hit.relativePath) != nil || hit.relativePath.hasPrefix("/") {
+                    item["id"] = hit.blockID
+                }
                 return item
             }, fallback: "[]")
     }
@@ -3010,10 +3021,14 @@ public actor AgentToolDispatcher {
         if let rawID = Self.optionalNonEmpty(Self.str("id", args)) {
             // `memory_recall` names a note this way.
             let id = rawID.hasPrefix("memory:") ? String(rawID.dropFirst("memory:".count)) : rawID
-            guard let file = try await memoryVault.readApprovedNote(blockID: id, context: access) else {
+            if let file = try await memoryVault.readApprovedNote(blockID: id, context: access) {
+                return Self.encodeNote(file, from: offset)
+            }
+            guard let note = await memoryVault.readExternalNote(id: id, context: access) else {
                 throw Self.invalid("No approved memory note \(id) in this Space")
             }
-            return Self.encodeNote(file, from: offset)
+            return Self.encodeNote(
+                ["id": id, "path": note.path, "title": note.title], content: note.body, from: offset)
         }
         guard let rawPath = Self.optionalNonEmpty(Self.str("path", args)) else {
             throw Self.invalid("Missing 'path'")
@@ -3064,11 +3079,16 @@ public actor AgentToolDispatcher {
                 _ = try await memoryVault.forgetNote(blockID: noteID, context: access, allowUnjournaledOversize: true)
             }
         }
-        return Self.json([
+        var answer: [String: Any] = [
             "id": record.metadata.id, "path": record.relativePath, "approved": record.isApproved,
             "pendingReview": !record.isApproved, "approvalDigest": record.approvalDigest,
             "undoable": undoable,
-        ])
+        ]
+        if !record.isApproved {
+            answer["nextStep"] =
+                "Tell the person this note waits for their approval in Ohm Settings > Ask > Manage Memory. No chat uses it until then."
+        }
+        return Self.json(answer)
     }
     private func executeMemoryForget(args: [String: Any], context: AgentPolicyContext) async throws -> String {
         let (memoryVault, access) = try requireMemoryVault(context: context)
@@ -4797,11 +4817,15 @@ public actor AgentToolDispatcher {
         let lower = trimmed(rawURL).lowercased()
         return lower.isEmpty || lower == "about:blank" || lower == "ohm://start" || lower == "ohm://newtab"
     }
+    /// Whether the person told the agent to remember something. "Do you remember" and "I can't remember" don't, so
+    /// what an agent saves then still waits for review.
     static func isExplicitRememberRequest(_ rawRequest: String?) -> Bool {
-        guard let rawRequest else { return false }
-        let lower = rawRequest.lowercased()
-        return ["remember", "don't forget", "dont forget", "keep in mind", "save to memory", "note that"]
-            .contains { lower.contains($0) }
+        guard let lower = rawRequest?.lowercased().replacingOccurrences(of: "’", with: "'") else { return false }
+        let asksToRemember =
+            #"(?m)(?:^|[.!?,;:]|\b(?:please|and|also|always|you to|(?:can|could|would|will) you))\s*remember\b"#
+        return lower.range(of: asksToRemember, options: .regularExpression) != nil
+            || ["don't forget", "dont forget", "keep in mind", "save to memory", "note that"]
+                .contains { lower.contains($0) }
     }
     static func listLimit(_ value: Any?, defaultLimit: Int = 50) -> Int {
         min(max(intArg(value) ?? defaultLimit, 1), 200)

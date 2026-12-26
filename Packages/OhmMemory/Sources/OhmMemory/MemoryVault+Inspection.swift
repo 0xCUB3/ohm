@@ -36,7 +36,8 @@ public struct MemoryNoteSummary: Sendable, Equatable, Identifiable {
 
 extension MemoryVault {
     /// Approved, unmuted, unexpired notes the context can see whose title or excerpt matches `query`, best BM25 first,
-    /// as `memory_recall` fuses them. IDs are `memory:<block-id>`. Zero I/O in a Private Space.
+    /// fused with matching notes from the folders the person added. IDs are `memory:<block-id>`. Zero I/O in a
+    /// Private Space.
     public func recall(query: String, context: MemoryAccessContext, limit: Int = 10) async throws -> [RecallHit] {
         let owners = context.visibleOwners
         guard !owners.isEmpty, limit > 0, !query.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else {
@@ -44,12 +45,62 @@ extension MemoryVault {
         }
         let now = nowProvider()
         let candidates = try await freshRouteCandidates(owners: owners, query: query, now: now, limit: limit)
-        return candidates.sorted { ($0.lexicalRank, $0.id) < ($1.lexicalRank, $1.id) }.prefix(limit).map {
-            RecallHit(
-                id: "memory:\($0.id)", source: .memoryBlock, title: $0.title, snippet: $0.excerpt, pathOrURL: $0.file,
-                spaceID: $0.owner.spaceID, score: -$0.lexicalRank, updatedAt: Date(timeIntervalSince1970: $0.updatedAt))
+        let notes = candidates.sorted { ($0.lexicalRank, $0.id) < ($1.lexicalRank, $1.id) }.prefix(limit)
+            .map(Self.recallHit)
+        let external = await externalCandidates(context: context, query: query, limit: limit).map(Self.recallHit)
+        return external.isEmpty ? notes : RecallHit.fuse([notes, external], limit: limit)
+    }
+    private static func recallHit(_ candidate: MemoryRouteCandidate) -> RecallHit {
+        RecallHit(
+            id: "memory:\(candidate.id)", source: .memoryBlock, title: candidate.title, snippet: candidate.excerpt,
+            pathOrURL: candidate.file, spaceID: candidate.owner.spaceID, score: -candidate.lexicalRank,
+            updatedAt: Date(timeIntervalSince1970: candidate.updatedAt))
+    }
+
+    // MARK: - External notes
+
+    /// Read-only notes from the folders the person added that match `query`. Zero I/O in a Private Space.
+    func externalCandidates(context: MemoryAccessContext, query: String, limit: Int) async -> [MemoryRouteCandidate] {
+        guard let (index, folders) = externalNotes(for: context) else { return [] }
+        return await index.candidates(in: folders, query: query, limit: limit)
+    }
+    /// Those notes as a listing shows them: matches of `query` best first, or all of them, newest first.
+    public func externalNoteSummaries(
+        context: MemoryAccessContext, query: String? = nil, limit: Int = 200
+    ) async -> [MemoryNoteSummary] {
+        guard let (index, folders) = externalNotes(for: context) else { return [] }
+        let found =
+            if let query { await index.candidates(in: folders, query: query, limit: limit) } else {
+                await index.notes(in: folders, limit: limit)
+            }
+        return found.map {
+            MemoryNoteSummary(
+                id: $0.id, owner: $0.owner, relativePath: $0.file, kind: .note, title: $0.title,
+                scopeLabel: $0.scopeLabel, excerpt: $0.excerpt, tokenCost: $0.tokenCost, isPinned: false,
+                isMuted: false, isApproved: true, updatedAt: Date(timeIntervalSince1970: $0.updatedAt), expiresAt: nil,
+                hitCount: 0)
         }
     }
+    /// The whole secret-scrubbed text of the external note a listing or recall named `id`.
+    public func readExternalNote(id: String, context: MemoryAccessContext) async -> (
+        title: String, path: String, body: String
+    )? {
+        guard let (index, folders) = externalNotes(for: context) else { return nil }
+        return await index.note(id: id, in: folders)
+    }
+    private func externalNotes(for context: MemoryAccessContext) -> (index: ExternalMemoryIndex, folders: [String])? {
+        guard !context.isPrivateSpace else { return nil }
+        let folders = externalFoldersProvider()
+        guard !folders.isEmpty else {
+            externalIndex = nil
+            return nil
+        }
+        let index = externalIndex ?? ExternalMemoryIndex()
+        externalIndex = index
+        return (index, folders)
+    }
+
+    // MARK: - Listings
 
     /// Searches approved v2 notes first, then fills any remaining slots up to `limit` with legacy v1 hits.
     /// Zero I/O in a Private Space.

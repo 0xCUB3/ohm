@@ -109,6 +109,9 @@ public actor MemoryVault {
     var isRebuildingIndex = false
     /// Approval ledger, loaded on first v2 use and dropped by `relieveMemoryPressure()`.
     var approvalLedger: MemoryApprovalLedger?
+    let externalFoldersProvider: @Sendable () -> [String]
+    /// The added notes folders' index, made on first use and dropped with the last folder or under memory pressure.
+    var externalIndex: ExternalMemoryIndex?
 
     public static var defaultRootDirectory: URL {
         let base =
@@ -118,10 +121,13 @@ public actor MemoryVault {
         return base.appendingPathComponent("Ohm", isDirectory: true).appendingPathComponent("memory", isDirectory: true)
     }
 
+    /// `externalFoldersProvider` names the notes folders read beside the vault. Without one, only the person's own
+    /// vault reads the folders they added.
     public init(
         rootDirectory: URL = MemoryVault.defaultRootDirectory,
         io: any MemoryVaultIO = DiskMemoryVaultIO(),
         searchIndex: MemorySearchIndex? = nil,
+        externalFoldersProvider: (@Sendable () -> [String])? = nil,
         nowProvider: @escaping @Sendable () -> Date = { Date() }
     ) {
         let stdRoot = rootDirectory.standardizedFileURL
@@ -130,6 +136,9 @@ public actor MemoryVault {
             (io as? DiskMemoryVaultIO).map { $0.rootDirectory == nil ? DiskMemoryVaultIO(rootDirectory: stdRoot) : $0 }
             ?? io
         self.searchIndex = searchIndex
+        let isPersonsOwn = stdRoot == MemoryVault.defaultRootDirectory.standardizedFileURL
+        self.externalFoldersProvider =
+            externalFoldersProvider ?? { isPersonsOwn ? ExternalMemoryPreferences.load() : [] }
         self.nowProvider = nowProvider
     }
 

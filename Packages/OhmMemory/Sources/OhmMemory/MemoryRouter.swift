@@ -19,8 +19,6 @@ public actor MemoryRouter {
     public nonisolated let vault: MemoryVault
     /// The vault root with a trailing slash, so a candidate's stamp path is one concatenation, not a URL round trip.
     private let rootPrefix: String
-    private let externalFoldersProvider: @Sendable () -> [String]
-    private var externalIndex: ExternalMemoryIndex?
     private let nowProvider: @Sendable () -> Date
     private var maintenance: Task<Void, Never>?
 
@@ -31,11 +29,9 @@ public actor MemoryRouter {
 
     public init(
         vault: MemoryVault,
-        externalFoldersProvider: @escaping @Sendable () -> [String] = { ExternalMemoryPreferences.load() },
         nowProvider: @escaping @Sendable () -> Date = { Date() }
     ) {
         self.vault = vault
-        self.externalFoldersProvider = externalFoldersProvider
         self.nowProvider = nowProvider
         let rootPath = vault.rootDirectory.path
         rootPrefix = rootPath.hasSuffix("/") ? rootPath : rootPath + "/"
@@ -64,16 +60,8 @@ public actor MemoryRouter {
         let owners = context.visibleOwners
         let candidates = try await index.routeCandidates(
             owners: owners, keys: Self.routeKeys(for: context), query: query, now: now)
-        let externalFolders = externalFoldersProvider()
-        let externalCandidates: [MemoryRouteCandidate]
-        if externalFolders.isEmpty {
-            externalIndex = nil
-            externalCandidates = []
-        } else {
-            let ext = externalIndex ?? ExternalMemoryIndex()
-            externalIndex = ext
-            externalCandidates = await ext.candidates(in: externalFolders, query: query, limit: Self.maxBlocks)
-        }
+        let externalCandidates = await vault.externalCandidates(
+            context: context, query: query ?? "", limit: Self.maxBlocks)
         let ordered = Self.rank(Self.merge(candidates + externalCandidates), now: now)
 
         // Reserve the first slots for the best site and project match so a long rule list can't crowd them out.
@@ -132,7 +120,6 @@ public actor MemoryRouter {
     public func relieveMemoryPressure() async {
         maintenance?.cancel()
         maintenance = nil
-        externalIndex = nil
         await vault.relieveMemoryPressure()
         await vault.searchIndex?.close()
         MemoryRiskScanner.releaseCompiledPatterns()

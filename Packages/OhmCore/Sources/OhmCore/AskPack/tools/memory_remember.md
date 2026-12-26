@@ -1,1 +1,1 @@
-Propose a Sovereign Memory note for user review.
+Save one short, durable note for later chats in this Space. Use it when the user asks you to remember something, or states a lasting preference, correction or project convention. `kind`: `preference` and `convention` reach every later turn, the others only turns they match. Never save secrets, page text or one-off task details. Notes the user didn't ask for wait for their review.
