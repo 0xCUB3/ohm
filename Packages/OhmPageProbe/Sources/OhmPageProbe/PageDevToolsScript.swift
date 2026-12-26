@@ -816,6 +816,7 @@ public enum PageDevToolsScript {
                 out = out.replace(/\\bxox[abposr]-[A-Za-z0-9-]{10,}/g, '[REDACTED]');
                 out = out.replace(/\\b(?:AKIA|ASIA)[0-9A-Z]{16}\\b/g, '[REDACTED]');
                 out = out.replace(/\\b(Bearer|Basic)\\s+[A-Za-z0-9._~+\\/=-]{16,}/gi, '$1 [REDACTED]');
+                out = out.replace(/(\\b[a-z][a-z0-9+.-]*:\\/\\/)[^\\s"'<>\\/?#]+@/gi, '$1');
                 out = out.replace(/([?&#;]\(secretParameters)=)[^&#;\\s"']*/gi, '$1[REDACTED]');
                 return out;
               };
@@ -1953,11 +1954,20 @@ public enum PageDevToolsScript {
                   const pwInputs = document.querySelectorAll('input[type="password"], [data-ohm-vault-filled]');
                   for (const node of pwInputs) {
                     const v = node.value;
-                    if (typeof v === 'string' && v.length >= 4 && s.includes(v)) {
-                      s = s.split(v).join('[REDACTED]');
+                    if (typeof v === 'string' && v.length >= 4) {
+                      const variants = new Set([v]);
+                      try { variants.add(encodeURIComponent(v)); } catch (_) {}
+                      try { variants.add(encodeURI(v)); } catch (_) {}
+                      if (v.includes(' ')) variants.add(v.replace(/ /g, '+'));
+                      for (const variant of variants) {
+                        if (variant && variant.length >= 4 && s.includes(variant)) {
+                          s = s.split(variant).join('[REDACTED]');
+                        }
+                      }
                     }
                   }
                 } catch (_) {}
+                s = s.replace(/(\\b[a-z][a-z0-9+.-]*:\\/\\/)[^\\s"'<>\\/?#]+@/gi, '$1');
                 return clamp(s);
               };
 
@@ -1978,15 +1988,18 @@ public enum PageDevToolsScript {
                   l.includes('minified react error #425');
               };
 
-              // Fragment-only requests inherit the page's query. Resolve before removing credentials and secrets.
+              // Scrub before resolving so percent-encoding cannot hide literal vault secrets,
+              // then resolve against document.baseURI and scrub again for inherited query params.
               const requestAddress = (raw) => {
+                const pre = scrub(raw);
                 try {
-                  const url = new URL(raw, location.href);
+                  const base = (typeof document !== 'undefined' && document.baseURI) || location.href;
+                  const url = new URL(pre, base);
                   url.username = '';
                   url.password = '';
                   return { url: scrub(url.href), isSameOrigin: url.origin === location.origin };
                 } catch (_) {
-                  return { url: scrub(raw), isSameOrigin: false };
+                  return { url: pre, isSameOrigin: false };
                 }
               };
 
