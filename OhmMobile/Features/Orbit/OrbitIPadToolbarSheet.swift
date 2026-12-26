@@ -86,7 +86,7 @@ struct OrbitIPadToolbarSheet: View {
                     Button("Reset", action: reset)
                 }
                 ToolbarItem(placement: .confirmationAction) {
-                    Button("Done", systemImage: "checkmark", action: dismiss)
+                    Button("Done", systemImage: "checkmark", action: dismiss).keyboardShortcut(.cancelAction)
                 }
             }
             .task(id: space?.id) {

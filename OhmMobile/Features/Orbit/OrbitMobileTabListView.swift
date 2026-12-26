@@ -39,7 +39,9 @@ struct OrbitSpacePickerButton: View {
             Section {
                 Button("History", systemImage: "clock") { model.send(.present(.history)) }
                 Button("Archive", systemImage: "archivebox") { model.send(.present(.archive)) }
-            }.disabled(model.selectedSpaceIsLocked)
+                Button("Downloads", systemImage: "arrow.down.circle", action: model.presentDownloads)
+                Button("Passwords", systemImage: "key") { model.openSettings(section: .passwords) }
+            }.labelStyle(.titleAndIcon).disabled(model.selectedSpaceIsLocked)
             Section {
                 OrbitMobilePrivateBrowsingButton(
                     isPrivate: model.browser.isPrivateBrowsing, toggle: privateBrowsing.toggle)
@@ -84,6 +86,56 @@ struct OrbitMobilePrivateBrowsingButton: View {
         Button(
             isPrivate ? "Exit Private Browsing" : "Private Browsing",
             systemImage: isPrivate ? "xmark.circle" : "hand.raised", action: toggle)
+    }
+}
+
+/// Reopen and up to five recently closed tabs from the active Space's archive.
+struct OrbitMobileRecentlyClosedMenu: View {
+    // MARK: - Static Variables
+
+    private static let recentLimit = 5
+
+    // MARK: - Variables
+
+    let model: MobileBrowserRootModel
+
+    private var entries: [ArchivedTabState] {
+        guard let space = model.browser.shownSpace, !model.selectedSpaceIsLocked else { return [] }
+        return Array(space.archive.entries.sorted { $0.archivedAt > $1.archivedAt }.prefix(Self.recentLimit))
+    }
+
+    // MARK: - Body
+
+    var body: some View {
+        let entries = entries
+        if !entries.isEmpty {
+            Group {
+                Button("Reopen Closed Tab", systemImage: "arrow.uturn.backward") {
+                    guard model.browser.reopenClosedTab() else { return }
+                    model.pages.select()
+                    if model.overview.phase.isOpenOrOpening { model.overview.close() }
+                }
+                Menu("Recently Closed Tabs", systemImage: "clock.arrow.circlepath") {
+                    Group {
+                        ForEach(entries, id: \.tab.id) { entry in
+                            Button(entry.tab.displayTitle, systemImage: "globe") { restore(entry) }
+                        }
+                    }
+                    .labelStyle(.titleAndIcon)
+                }
+            }
+            .labelStyle(.titleAndIcon)
+        }
+    }
+
+    // MARK: - Actions
+
+    private func restore(_ entry: ArchivedTabState) {
+        guard let space = model.browser.shownSpace else { return }
+        guard model.browser.restoreArchivedTab(entry.tab.id, matching: BrowserSpaceRuntimeAssignment(space: space))
+        else { return }
+        model.pages.select()
+        if model.overview.phase.isOpenOrOpening { model.overview.close() }
     }
 }
 

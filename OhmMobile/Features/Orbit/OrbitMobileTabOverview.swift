@@ -161,7 +161,10 @@ struct OrbitMobileTabOverview: View {
         }
     }
 
-    private var newTabButton: some View { control("New Tab", "plus", action: model.openNewTabAndSearch) }
+    private var newTabButton: some View {
+        control("New Tab", "plus", action: model.openNewTabAndSearch)
+            .contextMenu { OrbitMobileRecentlyClosedMenu(model: model) }
+    }
 
     private var doneButton: some View {
         control("Done", "checkmark", glass: .regular.tint(.accentColor)) { overview.close() }

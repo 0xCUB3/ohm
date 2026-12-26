@@ -8,7 +8,7 @@ final class OrbitMobileCardFace: UIView {
     // MARK: - Static Variables
 
     private static let closeSize: CGFloat = 24
-    private static let closeInset: CGFloat = 6
+    private static let closeInset: CGFloat = 10
 
     // MARK: - Variables
 

@@ -40,7 +40,7 @@ struct OrbitMobileAdBlockerSheet: View {
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
                 ToolbarItem(placement: .confirmationAction) {
-                    Button("Done", systemImage: "checkmark", action: dismiss)
+                    Button("Done", systemImage: "checkmark", action: dismiss).keyboardShortcut(.cancelAction)
                 }
             }
         }

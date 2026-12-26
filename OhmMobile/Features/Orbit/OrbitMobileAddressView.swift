@@ -61,6 +61,7 @@ struct OrbitMobileAddressView: View {
     let isCompact: Bool
     let floatsOverPage: Bool
     let windowWidth: CGFloat
+    let keyboardOverlap: CGFloat
     let toggleLayout: (() -> Void)?
     let togglePrivateBrowsing: () -> Void
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
@@ -223,15 +224,15 @@ struct OrbitMobileAddressView: View {
 
     private func compactBar(_ offer: Offer) -> some View {
         let height = OrbitMobileTokens.iphoneCapsuleHeight
-        let openWidth = presentation.isKeyboardShown ? windowWidth - 16 : OrbitMobileTokens.iphoneBarWidth
-        let barWidth = min(OrbitMobileTokens.iphoneBarWidth, windowWidth - 32)
+        let openWidth = max(120, windowWidth > 32 ? windowWidth - 32 : OrbitMobileTokens.iphoneBarWidth)
+        let barWidth = min(OrbitMobileTokens.iphoneBarWidth, openWidth)
         let fieldWidth = max(120, isExpanded ? openWidth - height - 8 : barWidth - 2 * (height + 8))
         let otherReturnTab =
             isAsking ? model.returnWebTab.flatMap { $0.id == model.browser.shownTab?.id ? nil : $0 } : nil
         return VStack(spacing: 8) {
             if isAsking {
                 Group {
-                    OrbitMobileAskOfflineNotice(model: model)
+                    OrbitMobileAskOfflineNotice(model: model).padding(.horizontal, 12)
                     queuedPrompts
                     if let otherReturnTab {
                         OrbitMobileWebTabReturnChip(
@@ -240,11 +241,11 @@ struct OrbitMobileAddressView: View {
                         ) {
                             model.returnToWebTab(otherReturnTab.id)
                         }
-                        .padding(.horizontal, 8)
+                        .padding(.horizontal, 16)
                         .frame(maxWidth: .infinity, alignment: .leading)
                         .transition(OhmMotion.inPlaceTransition)
                     }
-                    OrbitMobileAskTabs(model: model).padding(.horizontal, 8)
+                    OrbitMobileAskTabs(model: model).padding(.horizontal, 16)
                     OrbitMobileAskDraftAttachments(model: model, edgeInset: 16)
                     if !model.pairedMacs.isEmpty || model.canAskLocally {
                         OrbitMobilePromptOptions(model: model, edgeInset: 0)
@@ -263,6 +264,8 @@ struct OrbitMobileAddressView: View {
                         .buttonStyle(.plain).glassEffect(.regular.interactive(), in: .circle)
                         .scaleEffect(isExpanded ? 1 : OrbitMobileTokens.entranceScale)
                         .opacity(isOpen ? 1 : 0).frame(width: isExpanded ? height : 0)
+                        .allowsHitTesting(isExpanded)
+                        .accessibilityHidden(!isExpanded)
                 }
             }
             .modifier(OrbitMobileFieldHandover(progress: isOpen ? 1 : 0, isArrival: true))
@@ -282,6 +285,16 @@ struct OrbitMobileAddressView: View {
         if floatsOverPage { floatingBody(offer) } else { barBody(offer) }
     }
 
+    private func visibleBottom(in proxy: GeometryProxy) -> CGFloat {
+        let globalFrame = proxy.frame(in: .global)
+        guard keyboardOverlap > 0 else { return proxy.size.height }
+        let windowMaxY =
+            model.overview.hostView?.window?.bounds.maxY
+            ?? model.barField?.window?.bounds.maxY
+            ?? globalFrame.maxY
+        return max(0, windowMaxY - keyboardOverlap - globalFrame.minY)
+    }
+
     private func barBody(_ offer: Offer) -> some View {
         GeometryReader { proxy in
             let sections = offer.sections
@@ -290,6 +303,7 @@ struct OrbitMobileAddressView: View {
                 .offsetBy(dx: -origin.x, dy: -origin.y)
             let room = proxy.size.width - 2 * OrbitMobileTokens.ipadBarButtonsWidth
             let openWidth = max(min(bar.width, room), min(Self.fieldMaximumWidth, room), 240)
+            let maxSuggestionHeight = max(80, visibleBottom(in: proxy) - bar.maxY - 20)
             ZStack(alignment: .top) {
                 // Keep the bar reachable so a tab or button there takes one tap.
                 Color.clear.contentShape(.rect).padding(.top, bar.maxY + model.tabStripHeight)
@@ -302,7 +316,7 @@ struct OrbitMobileAddressView: View {
                     Group {
                         if !sections.isEmpty {
                             suggestionList(sections).padding(.top, 8)
-                                .frame(height: min(height(of: sections) + 8, proxy.size.height - bar.maxY - 20))
+                                .frame(height: min(height(of: sections) + 8, maxSuggestionHeight))
                         }
                     }
                     .frame(width: openWidth).clipShape(.rect(cornerRadius: Self.cardRadius))
@@ -321,6 +335,11 @@ struct OrbitMobileAddressView: View {
     private func floatingBody(_ offer: Offer) -> some View {
         GeometryReader { proxy in
             let sections = offer.sections
+            let visibleHeight = max(120, visibleBottom(in: proxy))
+            let topPadding = min(proxy.size.height * 0.22, 220, max(16, visibleHeight - 200))
+            let fieldChrome = OrbitMobileTokens.ipadFieldHeight + 18
+            let maxSuggestionHeight = max(
+                80, min(proxy.size.height * 0.7, visibleHeight - topPadding - fieldChrome - 16))
             ZStack(alignment: .top) {
                 Color.black.opacity(isOpen ? 0.24 : 0).contentShape(.rect).ignoresSafeArea()
                     .onTapGesture { model.send(.close) }.accessibilityHidden(true)
@@ -328,14 +347,17 @@ struct OrbitMobileAddressView: View {
                     field(offer).frame(minHeight: OrbitMobileTokens.ipadFieldHeight)
                         .padding(.horizontal, 12).padding(.vertical, 9)
                     if !sections.isEmpty {
-                        suggestionList(sections).frame(height: min(height(of: sections), proxy.size.height * 0.7))
+                        suggestionList(sections).frame(height: min(height(of: sections), maxSuggestionHeight))
                     }
                 }
                 .frame(width: min(Self.cardMaximumWidth, max(320, proxy.size.width * Self.cardWidthShare)))
                 .clipShape(.rect(cornerRadius: Self.cardRadius))
+                .background(
+                    Color(uiColor: .systemBackground).opacity(0.85), in: .rect(cornerRadius: Self.cardRadius)
+                )
                 .glassEffect(.regular, in: .rect(cornerRadius: Self.cardRadius))
                 .scaleEffect(isExpanded ? 1 : OrbitMobileTokens.entranceScale, anchor: .top)
-                .opacity(isOpen ? 1 : 0).padding(.top, min(proxy.size.height * 0.22, 220))
+                .opacity(isOpen ? 1 : 0).padding(.top, topPadding)
             }
         }
     }
@@ -354,11 +376,20 @@ struct OrbitMobileAddressView: View {
             }
             .frame(height: minHeight).frame(width: frameWidth).clipShape(.rect(cornerRadius: minHeight / 2))
             .glassEffect(.regular.interactive(), in: .rect(cornerRadius: minHeight / 2))
+            .accessibilityElement(children: .contain)
     }
 
     private func field(_ offer: Offer) -> some View {
-        HStack(alignment: .bottom, spacing: 8) {
-            if !isCompact {
+        let canSwitchMode = OhmAIFeatures.shared.isEnabled && presentation.conversation != nil
+        return HStack(alignment: .bottom, spacing: 8) {
+            if isAsking, canSwitchMode {
+                Button("Switch to Search", systemImage: "magnifyingglass") {
+                    switchCount += 1
+                    model.switchToSearch()
+                }
+                .labelStyle(.iconOnly).foregroundStyle(.secondary)
+                .frame(width: isCompact ? 34 : 32, height: fieldHeight).contentShape(.rect).buttonStyle(.plain)
+            } else if !isCompact {
                 Image(systemName: isAsking ? "sparkles" : "magnifyingglass").foregroundStyle(.secondary)
                     .frame(width: 24, height: OrbitMobileTokens.ipadFieldHeight)
             }
@@ -371,19 +402,17 @@ struct OrbitMobileAddressView: View {
                     completion: selectedIndex ?? 0 == 0 ? offer.completion : nil, submit: submitSelection
                 )
                 .frame(height: fieldHeight)
-            }
-            if OhmAIFeatures.shared.isEnabled, presentation.conversation != nil {
-                Button(
-                    isAsking ? "Switch to Search" : "Switch to Ask",
-                    systemImage: isAsking ? "magnifyingglass" : "sparkles"
-                ) {
-                    switchCount += 1
-                    if isAsking { model.switchToSearch() } else { model.startAsking() }
+                if canSwitchMode {
+                    Button("Switch to Ask", systemImage: "sparkles") {
+                        switchCount += 1
+                        model.startAsking()
+                    }
+                    .labelStyle(.iconOnly).frame(width: 36, height: fieldHeight).contentShape(.rect).buttonStyle(.plain)
                 }
-                .labelStyle(.iconOnly).frame(width: 36, height: fieldHeight).contentShape(.rect).buttonStyle(.plain)
             }
         }
-        .padding(.leading, isCompact ? 14 : 8).padding(.trailing, 6)
+        .padding(.leading, isAsking && canSwitchMode ? 6 : (isCompact ? 14 : 8))
+        .padding(.trailing, isAsking ? 8 : 6)
     }
 
     @ViewBuilder private var queuedPrompts: some View {
@@ -527,6 +556,7 @@ private struct OrbitMobileSearchField: View {
                     .contentShape(.circle).buttonStyle(.plain)
             }
         }
+        .accessibilityElement(children: .contain)
         .onChange(of: model.presentation.search?.text, initial: true) { _, text in if let text { lastText = text } }
         .onChange(of: model.presentation.isFieldFocused, initial: true) { _, focused in isFocused = focused }
         .onChange(of: isFocused) { _, focused in

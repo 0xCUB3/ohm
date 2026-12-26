@@ -34,6 +34,7 @@ struct OrbitMobileShellView: View {
 
     @State private var privateBrowsing: MobilePrivateBrowsingSwitch
     @State private var windowWidth: CGFloat = 0
+    @State private var keyboardOverlap: CGFloat = 0
 
     private var browser: BrowserStore { model.browser }
     private var isCompact: Bool { horizontalSizeClass != .regular }
@@ -59,7 +60,7 @@ struct OrbitMobileShellView: View {
     var body: some View {
         OrbitMobileShellStack(
             model: model, transientBrowsing: transientBrowsing, isCompact: isCompact, windowWidth: windowWidth,
-            privateBrowsing: privateBrowsing
+            keyboardOverlap: keyboardOverlap, privateBrowsing: privateBrowsing
         )
         .focusedSceneValue(
             \.mobileBrowserCommandContext,
@@ -79,7 +80,8 @@ struct OrbitMobileShellView: View {
         .modifier(MobileBrowserRootLifecycleModifier(model: model))
         .modifier(
             OrbitMobileShellObservers(
-                model: model, transientBrowsing: transientBrowsing, windowWidth: $windowWidth))
+                model: model, transientBrowsing: transientBrowsing, windowWidth: $windowWidth,
+                keyboardOverlap: $keyboardOverlap))
     }
 }
 
@@ -93,6 +95,7 @@ private struct OrbitMobileShellStack: View {
     let transientBrowsing: BrowserTransientBrowsingCoordinator
     let isCompact: Bool
     let windowWidth: CGFloat
+    let keyboardOverlap: CGFloat
     let privateBrowsing: MobilePrivateBrowsingSwitch
 
     @Environment(\.verticalSizeClass) private var verticalSizeClass
@@ -151,6 +154,7 @@ private struct OrbitMobileShellStack: View {
                     isCompact: isCompact && verticalSizeClass != .compact,
                     floatsOverPage: !isCompact && model.showsSidebar,
                     windowWidth: windowWidth,
+                    keyboardOverlap: keyboardOverlap,
                     toggleLayout: isCompact ? nil : { model.toggleSidebar() },
                     togglePrivateBrowsing: privateBrowsing.toggle
                 )
@@ -289,6 +293,7 @@ private struct OrbitMobileShellObservers: ViewModifier {
     let model: MobileBrowserRootModel
     let transientBrowsing: BrowserTransientBrowsingCoordinator
     @Binding var windowWidth: CGFloat
+    @Binding var keyboardOverlap: CGFloat
 
     @Environment(OhmIntelligenceHost.self) private var ohm: OhmIntelligenceHost?
     @Environment(\.scenePhase) private var scenePhase
@@ -337,7 +342,11 @@ private struct OrbitMobileShellObservers: ViewModifier {
                 model.send(.keyboardChanged(isShown: true))
             }
             .onReceive(NotificationCenter.default.publisher(for: UIResponder.keyboardWillHideNotification)) { _ in
+                keyboardOverlap = 0
                 model.send(.keyboardChanged(isShown: false))
+            }
+            .onReceive(NotificationCenter.default.publisher(for: UIResponder.keyboardWillChangeFrameNotification)) {
+                updateKeyboardOverlap(from: $0)
             }
             .onChange(of: transientBrowsing.orphanedPeeks(in: browser), initial: true) {
                 transientBrowsing.reconcilePeeks(in: browser)
@@ -351,6 +360,27 @@ private struct OrbitMobileShellObservers: ViewModifier {
                 windowWidth = size.width
                 if size.width > 0 { model.send(.sceneChanged) }
             }
+    }
+
+    private func updateKeyboardOverlap(from notification: Notification) {
+        guard
+            let endFrame = notification.userInfo?[UIResponder.keyboardFrameEndUserInfoKey] as? CGRect,
+            let window = model.overview.hostView?.window
+                ?? model.barField?.window
+                ?? UIApplication.shared.connectedScenes
+                .compactMap({ $0 as? UIWindowScene })
+                .first(where: { $0.activationState == .foregroundActive })?.windows
+                .first(where: \.isKeyWindow)
+        else { return }
+        let converted: CGRect
+        if let screen = window.windowScene?.screen {
+            converted = window.convert(endFrame, from: screen.coordinateSpace)
+        } else {
+            converted = window.convert(endFrame, from: nil)
+        }
+        let overlap = max(0, window.bounds.maxY - converted.minY)
+        // Ignore floating or undocked keyboards that don't cover the bottom edge.
+        keyboardOverlap = converted.maxY >= window.bounds.maxY - 2 ? overlap : 0
     }
 }
 

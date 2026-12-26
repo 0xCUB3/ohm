@@ -162,7 +162,16 @@ final class OrbitMobilePageDrag {
     }
 
     private func follow(_ next: Place, in nextPhase: Phase) {
-        if nextPhase != phase { (phase, settling) = (nextPhase, nil) }
+        if nextPhase != phase {
+            if nextPhase == .overTabs, phase != .overTabs, phase != .pinched {
+                if let view = overview?.hostView {
+                    UIImpactFeedbackGenerator(style: .medium, view: view).impactOccurred()
+                } else {
+                    UIImpactFeedbackGenerator(style: .medium).impactOccurred()
+                }
+            }
+            (phase, settling) = (nextPhase, nil)
+        }
         var transaction = Transaction()
         transaction.tracksVelocity = true
         withTransaction(transaction) { place = next }

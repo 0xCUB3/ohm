@@ -76,17 +76,23 @@ struct OrbitDevicesSettingsPane: View {
             VStack(spacing: 0) {
                 OrbitSettingsForm {
                     if let sync {
-                        OrbitSettingsRow("Sync") { Toggle("Sync with your other devices", isOn: isOn(sync)) }
+                        OrbitSettingsRow("Sync") {
+                            Toggle("Sync with your other devices", isOn: isOn(sync)).disabled(isUnpaired(sync))
+                        }
                         if let status = sync.state.text {
                             OrbitSettingsCaption(
                                 Text(verbatim: status), underCheckbox: true, isError: sync.state.isStopped)
                         }
                         if sync.state == .needsYou(.chooseCopy) { HStack { copyButtons(sync.cloud) } }
-                        VStack(alignment: .leading, spacing: 6) { partToggles(sync) }
+                        VStack(alignment: .leading, spacing: 6) { corePartToggles(sync) }
                             .padding(.leading, OrbitSettingsMetrics.checkboxIndent)
                         OrbitSettingsCaption(
                             Text("Private windows, and what’s in a locked Space, stay on this Mac."),
                             underCheckbox: true)
+                        OrbitSettingsRow("iCloud Keychain") {
+                            Toggle("Passwords", isOn: Bindable(PasswordSync.shared).isOn)
+                        }
+                        .orbitSettingsGroup()
                     }
                     if let deviceLink {
                         if deviceLink.canHost {
@@ -114,7 +120,8 @@ struct OrbitDevicesSettingsPane: View {
                 : nil
             return VStack(alignment: .leading, spacing: OrbitSettingsMetrics.listSpacing) {
                 List(deviceLink.paired) { linkedRow($0, over: deviceLink) }
-                    .listStyle(.bordered).orbitSettingsList(empty: empty).frame(height: 208)
+                    .listStyle(.bordered).orbitSettingsList(empty: empty)
+                    .frame(height: deviceLink.paired.isEmpty ? 110 : 208)
                 HStack {
                     Button("Connect to a Mac…", action: deviceLink.startLinking)
                     if deviceLink.canHost, deviceLink.isHosting {
@@ -197,24 +204,6 @@ struct OrbitDevicesSettingsPane: View {
     #else
         private var content: some View {
             Form {
-                if let sync {
-                    Section {
-                        Toggle("Sync", isOn: isOn(sync))
-                        if sync.state == .needsYou(.chooseCopy) { copyButtons(sync.cloud) }
-                    } footer: {
-                        VStack(alignment: .leading, spacing: 4) {
-                            if let status = sync.state.text {
-                                Text(verbatim: status).foregroundStyle(sync.state.isStopped ? .red : .secondary)
-                            }
-                            if !sync.choice.syncs { Text("Keeps Ohm the same on your devices.") }
-                        }
-                    }
-                    Section {
-                        partToggles(sync)
-                    } footer: {
-                        Text("Private windows, and what’s in a locked Space, stay on this device.")
-                    }
-                }
                 if let deviceLink {
                     Section {
                         ForEach(deviceLink.paired) { device in
@@ -248,6 +237,27 @@ struct OrbitDevicesSettingsPane: View {
                         } else {
                             Text("A Mac you connect to can also run Ask for this device.")
                         }
+                    }
+                }
+                if let sync {
+                    Section {
+                        Toggle("Sync", isOn: isOn(sync)).disabled(isUnpaired(sync))
+                        if sync.state == .needsYou(.chooseCopy) { copyButtons(sync.cloud) }
+                    } footer: {
+                        VStack(alignment: .leading, spacing: 4) {
+                            if let status = sync.state.text {
+                                Text(verbatim: status).foregroundStyle(sync.state.isStopped ? .red : .secondary)
+                            }
+                            if !sync.choice.syncs { Text("Keeps Ohm the same on your devices.") }
+                        }
+                    }
+                    Section {
+                        corePartToggles(sync)
+                    } footer: {
+                        Text("Private windows, and what’s in a locked Space, stay on this device.")
+                    }
+                    Section("iCloud Keychain") {
+                        Toggle("Passwords", isOn: Bindable(PasswordSync.shared).isOn)
                     }
                 }
             }
@@ -307,25 +317,29 @@ struct OrbitDevicesSettingsPane: View {
         if let sync, sync.choice == .withoutDevices { Button("Sync", action: sync.includeDevices) }
     }
 
-    private func isOn(_ sync: BrowserSync) -> Binding<Bool> {
-        Binding(get: { sync.choice.syncs }, set: sync.setOn)
+    private func isUnpaired(_ sync: BrowserSync) -> Bool {
+        sync.state == .needsYou(.linkDevice)
     }
 
-    /// Passwords go by iCloud Keychain, whether or not the rest syncs.
-    @ViewBuilder private func partToggles(_ sync: BrowserSync) -> some View {
+    private func isOn(_ sync: BrowserSync) -> Binding<Bool> {
+        Binding(get: { sync.choice.syncs && !isUnpaired(sync) }, set: sync.setOn)
+    }
+
+    /// Passwords go by iCloud Keychain in their own section, whether or not the rest syncs.
+    @ViewBuilder private func corePartToggles(_ sync: BrowserSync) -> some View {
         partToggle(.spaces, sync)
         partToggle(.history, sync)
-        Toggle("Passwords", isOn: Bindable(PasswordSync.shared).isOn)
         partToggle(.adBlocker, sync)
         partToggle(.settings, sync)
     }
 
     private func partToggle(_ part: SyncPart, _ sync: BrowserSync) -> some View {
-        Toggle(
+        let active = sync.choice.syncs && !isUnpaired(sync)
+        return Toggle(
             String(localized: part.title),
-            isOn: Binding(get: { !sync.partsKeptHere.contains(part) }, set: { sync.setSyncs(part, $0) })
+            isOn: Binding(get: { active && !sync.partsKeptHere.contains(part) }, set: { sync.setSyncs(part, $0) })
         )
-        .disabled(!sync.choice.syncs)
+        .disabled(!active)
     }
 
     @ViewBuilder private func copyButtons(_ cloud: BrowserCloudSyncController) -> some View {

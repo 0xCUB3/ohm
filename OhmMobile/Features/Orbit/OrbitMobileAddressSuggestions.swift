@@ -131,14 +131,14 @@ struct OrbitMobileAddressSuggestions {
         return Section(title: String(localized: "Commands"), rows: rows)
     }
 
-    /// The commands whose title opens with `query`, though it may skip words, for a search that has no `>`.
+    /// The commands whose title words match every prefix in `query`, for a search that has no `>`.
     /// The search already offers Ask and Find in rows of their own.
     private func commandsNamed(by query: String) -> [Row] {
         let words = Self.words(in: query)
-        guard query.count > 2, let first = words.first else { return [] }
+        guard query.count > 2, !words.isEmpty else { return [] }
         let named = commandRows.filter { row in
             let title = Self.words(in: row.title)
-            return row.id != "ask" && row.id != "find" && title.first?.hasPrefix(first) == true
+            return row.id != "ask" && row.id != "find"
                 && words.allSatisfy { word in title.contains { $0.hasPrefix(word) } }
         }
         return Array(named.prefix(Self.namedCommandLimit))
@@ -219,6 +219,12 @@ struct OrbitMobileAddressSuggestions {
         }
         rows.append(
             Row(id: "settings", symbol: "gearshape", title: String(localized: "Settings")) { model.openSettings() })
+        if !model.selectedSpaceIsLocked {
+            rows.append(
+                Row(id: "new-tab", symbol: "plus", title: String(localized: "New Tab")) {
+                    model.openNewTabAndSearch()
+                })
+        }
         if canAsk {
             rows.append(
                 Row(id: "ask", symbol: "sparkles", title: String(localized: "Ask Ohm")) {

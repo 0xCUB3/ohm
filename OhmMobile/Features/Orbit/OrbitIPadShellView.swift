@@ -47,10 +47,14 @@ struct OrbitIPadShellView: View {
         }
         return (Color(uiColor: isShowingAsk ? .systemBackground : .systemGroupedBackground), colorScheme)
     }
+    private var hidesSidebarForOverview: Bool { overview.phase.isOpenOrOpening }
     private var columns: Binding<NavigationSplitViewVisibility> {
         Binding(
-            get: { model.showsSidebar ? .all : .detailOnly },
-            set: { if ($0 != .detailOnly) != model.showsSidebar { model.toggleSidebar() } })
+            get: { model.showsSidebar && !hidesSidebarForOverview ? .all : .detailOnly },
+            set: { next in
+                guard !hidesSidebarForOverview else { return }
+                if (next != .detailOnly) != model.showsSidebar { model.toggleSidebar() }
+            })
     }
 
     // MARK: - Body
@@ -58,12 +62,18 @@ struct OrbitIPadShellView: View {
     var body: some View {
         NavigationSplitView(columnVisibility: columns) {
             sidebar
+                .accessibilityHidden(overview.phase.isOpenOrOpening || isComposing)
                 .navigationTitle(isSpaceLocked ? String(localized: "Locked") : "")
                 .navigationBarTitleDisplayMode(.inline)
-                .toolbar { ToolbarItemGroup(placement: .topBarLeading) { historyButtons } }
+                .toolbar {
+                    ToolbarItemGroup(placement: .topBarLeading) {
+                        historyButtons
+                            .accessibilityHidden(overview.phase.isOpenOrOpening || isComposing)
+                    }
+                }
                 .navigationSplitViewColumnWidth(min: 220, ideal: 280, max: 380)
                 // The tabs have a sidebar button of their own in the same place.
-                .toolbar(removing: overview.phase.isOpenOrOpening && !model.showsSidebar ? .sidebarToggle : nil)
+                .toolbar(removing: overview.phase.isOpenOrOpening ? .sidebarToggle : nil)
         } detail: {
             detailContent
         }
@@ -141,7 +151,7 @@ struct OrbitIPadShellView: View {
             hasTabsReady = true
         }
         .background {
-            stage.color.ignoresSafeArea(edges: model.showsSidebar ? .vertical : .all)
+            stage.color.ignoresSafeArea(edges: model.showsSidebar && !hidesSidebarForOverview ? .vertical : .all)
             let extensionSpace = browser.isPrivateBrowsing ? nil : openSpace
             OrbitIPadToolbarExtensionsObserver(
                 browser: browser, space: extensionSpace, profileID: extensionSpace?.profileID,
@@ -180,7 +190,6 @@ struct OrbitIPadShellView: View {
                 OrbitSpacePicker(model: model)
                 Spacer(minLength: 0)
             }
-            Divider()
             HStack(spacing: 4) {
                 OrbitSpacePickerButton(model: model, privateBrowsing: privateBrowsing)
                     .labelStyle(.titleAndIcon)
@@ -199,7 +208,6 @@ struct OrbitIPadShellView: View {
             }
             .buttonStyle(OrbitSidebarBarButtonStyle()).menuStyle(.button)
             .padding(.horizontal, 10).frame(height: 48)
-            .background(.bar, ignoresSafeAreaEdges: .bottom)
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
         .ignoresSafeArea(.keyboard, edges: .bottom)
@@ -390,7 +398,16 @@ private struct OrbitIPadToolbarItem: View {
             } else if isInMenu {
                 button(builtIn)
             } else {
-                button(builtIn).contextMenu { OrbitIPadCustomizeToolbarButton(model: model) }
+                button(builtIn).contextMenu {
+                    Group {
+                        if builtIn == .newTab {
+                            OrbitMobileRecentlyClosedMenu(model: model)
+                            Divider()
+                        }
+                        OrbitIPadCustomizeToolbarButton(model: model)
+                    }
+                    .labelStyle(.titleAndIcon)
+                }
             }
         } else if let space = model.browser.shownSpace, let extensions = model.browser.core.engines.browserExtensions,
             let item = extensions.installed(in: space).first(where: {
