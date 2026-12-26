@@ -2,12 +2,16 @@ import WebKit
 
 @MainActor
 enum BrowserLinkDragContentBridge {
+    // MARK: - Static Variables
+
     static let name = "ohmLinkDrag"
     static let world = WKContentWorld.ohm
     private static let userScript = WKUserScript(
         source: source, injectionTime: .atDocumentStart,
         forMainFrameOnly: false, in: world
     )
+
+    // MARK: - Actions
 
     static func install(in controller: WKUserContentController) {
         controller.add(
@@ -35,9 +39,9 @@ enum BrowserLinkDragContentBridge {
         (() => {
           "use strict";
           if (globalThis.__ohmLinkDrag) return;
-          const documentID = `${Date.now()}-${Math.random()}`;
-          let enabled = null, down = null, active = false, suppressClick = false, didSignalReady = false;
+          let documentID = null, enabled = null, down = null, active = false, suppressClick = false, didSignalReady = false;
           const post = (phase, fields = {}) => {
+            documentID ??= `${Date.now()}-${Math.random()}`;
             try { webkit.messageHandlers.ohmLinkDrag.postMessage({
               version: 1, document: documentID, phase, ...fields
             }); } catch (_) {}

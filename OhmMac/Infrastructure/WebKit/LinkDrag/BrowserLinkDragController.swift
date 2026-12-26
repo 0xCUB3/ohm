@@ -5,9 +5,21 @@ import WebKit
 /// Connects an engine's claimed link drag to AppKit pointer and window events.
 @MainActor
 final class BrowserLinkDragController: BrowserLinkPullReceiver {
+    // MARK: - Static Variables
+
     private static let pendingReleaseLifetime: TimeInterval = 0.3
     private static let escapeKeyCode: UInt16 = 53
     private static let maxFrames = 64
+
+    // MARK: - Types
+
+    private struct Gesture {
+        let document: String
+        let window: NSWindow
+    }
+
+    // MARK: - Variables
+
     private weak var nativeView: NSView?
     private var webView: WKWebView? { nativeView as? WKWebView }
     private let context: () -> BrowserPageNavigationContext?
@@ -29,10 +41,7 @@ final class BrowserLinkDragController: BrowserLinkPullReceiver {
     private var isNavigating = false
     private var releaseGeneration = 0
 
-    private struct Gesture {
-        let document: String
-        let window: NSWindow
-    }
+    // MARK: - Initializers
 
     init(
         webView: WKWebView,
@@ -61,6 +70,8 @@ final class BrowserLinkDragController: BrowserLinkPullReceiver {
         removeMonitors()
         if let nativeMouseDownMonitor { NSEvent.removeMonitor(nativeMouseDownMonitor) }
     }
+
+    // MARK: - Actions - Pointer
 
     func observeNativeMouseDown() {
         guard nativeMouseDownMonitor == nil else { return }
@@ -97,10 +108,12 @@ final class BrowserLinkDragController: BrowserLinkPullReceiver {
         if let window = event.window { installMonitors(window: window) }
     }
 
+    // MARK: - Actions - Navigation
+
     func beginNavigation() {
         isNavigating = true
         cancel()
-        for frame in frames.values { configure(frame) }
+        configureFrames()
     }
 
     func didCommitNavigation() {
@@ -116,13 +129,13 @@ final class BrowserLinkDragController: BrowserLinkPullReceiver {
 
     func didFinishNavigation() {
         isNavigating = false
-        for frame in frames.values { configure(frame) }
+        configureFrames()
     }
 
     func contextDidChange() {
         if pullHandler.validateSource() { return }
         cancel()
-        for frame in frames.values { configure(frame) }
+        configureFrames()
     }
 
     func detach() {
@@ -134,6 +147,8 @@ final class BrowserLinkDragController: BrowserLinkPullReceiver {
         pendingMouseUp = nil
         pendingMouseUpTime = nil
     }
+
+    // MARK: - Actions - Messages
 
     func receive(_ message: WKScriptMessage) {
         guard message.webView === webView, message.name == BrowserLinkDragContentBridge.name,
@@ -158,7 +173,7 @@ final class BrowserLinkDragController: BrowserLinkPullReceiver {
         }
         frameOrder.append(message.document)
         frames[message.document] = frame
-        configure(frame)
+        configure(frame, document: message.document)
     }
 
     func retire(_ message: BrowserLinkPullMessage) {
@@ -172,6 +187,8 @@ final class BrowserLinkDragController: BrowserLinkPullReceiver {
         guard frames[message.document] != nil, let url = message.url else { return }
         _ = begin(url: url, label: message.label, document: message.document, dragOffset: message.dragOffset)
     }
+
+    // MARK: - Actions - Gesture
 
     private func begin(url: URL, label: String?, document: String, dragOffset: CGPoint?) -> Bool {
         guard gesture == nil, !isNavigating,
@@ -298,14 +315,17 @@ final class BrowserLinkDragController: BrowserLinkPullReceiver {
         return CGPoint(x: x, y: content.isFlipped ? y : 1 - y)
     }
 
-    private func configure(_ frame: WKFrameInfo) {
+    // MARK: - Actions - Configuration
+
+    private func configureFrames() {
+        for (document, frame) in frames { configure(frame, document: document) }
+    }
+
+    private func configure(_ frame: WKFrameInfo, document: String) {
         let enabled = dragsLinksToPeek()
         let available = context() != nil && !isNavigating
-        let key = frames.first(where: { $0.value === frame })?.key
-        if let key, let last = frameConfig[key], last.enabled == enabled, last.available == available {
-            return
-        }
-        if let key { frameConfig[key] = (enabled, available) }
+        if let last = frameConfig[document], last.enabled == enabled, last.available == available { return }
+        frameConfig[document] = (enabled, available)
         webView?.callAsyncJavaScript(
             "globalThis.__ohmLinkDrag?.configure(enabled, available);",
             arguments: [
@@ -322,7 +342,7 @@ final class BrowserLinkDragController: BrowserLinkPullReceiver {
         } onChange: { [weak self] in
             Task { @MainActor in
                 guard let self else { return }
-                for frame in self.frames.values { self.configure(frame) }
+                self.configureFrames()
                 self.observePreference()
             }
         }

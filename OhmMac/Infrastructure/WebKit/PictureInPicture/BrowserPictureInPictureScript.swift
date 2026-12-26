@@ -1,6 +1,8 @@
 import Foundation
 
 enum BrowserPictureInPictureScript {
+    // MARK: - Static Variables
+
     static let source = #"""
         (() => {
           'use strict';
@@ -111,9 +113,11 @@ enum BrowserPictureInPictureScript {
             || connected(interestedFrames).length > 0;
           const reportInterest = () => {
             const interested = hasInterest();
-            if (window === top || interested === reportedInterest) return;
-            reportedInterest = interested;
-            parent.postMessage({ ohmPiPFrame: 'interest', interested }, '*');
+            if (window !== top && interested !== reportedInterest) {
+              reportedInterest = interested;
+              parent.postMessage({ ohmPiPFrame: 'interest', interested }, '*');
+            }
+            return interested;
           };
           const candidate = video => {
             const videoID = idFor(video);
@@ -154,9 +158,8 @@ enum BrowserPictureInPictureScript {
           };
           const schedule = () => {
             if (!knownVideos.size && !interestedFrames.size && !publishedActive) return;
-            reportInterest();
-            if (!hasInterest() && !publishedActive) return;
-            if (scheduled) return;
+            const interested = reportInterest();
+            if ((!interested && !publishedActive) || scheduled) return;
             scheduled = true;
             setTimeout(publish, 100);
           };
@@ -252,14 +255,15 @@ enum BrowserPictureInPictureScript {
           };
           const observeInteraction = event => {
             if (!event.isTrusted || (event.type === 'keydown' && ![' ', 'Enter', 'k', 'K'].includes(event.key))) return;
+            const path = event.composedPath();
             // Walk only shadow roots along the event path instead of scanning
             // the whole document with XPath on every click.
-            for (const node of event.composedPath()) if (node instanceof ShadowRoot) walkInto(node);
+            for (const node of path) if (node instanceof ShadowRoot) walkInto(node);
             for (const video of videos()) {
               let container = video;
               for (let depth = 0; container && depth < 4; depth++, container = parentOf(container)) {
                 if (container === document.body || container === document.documentElement) break;
-                if (event.composedPath().includes(container)) { interacted.add(video); break; }
+                if (path.includes(container)) { interacted.add(video); break; }
               }
             }
             schedule();

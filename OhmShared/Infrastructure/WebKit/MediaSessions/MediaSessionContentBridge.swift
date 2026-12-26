@@ -64,6 +64,27 @@ enum BrowserMediaSessionContentBridge {
           let shown = { title: null, artist: null, album: null }, shownArtworkGeneration = 0, shownArtworkDataURL = null;
           let artworkGeneration = 0, artworkSource = null, artworkDataURL = null, artworkAbort = null, lastPostedEmpty = false;
           \#(BrowserMediaPlayerPolicyScript.source)
+          const controlLabelPattern = /play|pause|mute|volume|fullscreen/i;
+          const hasPlayerControls = (video, wasInteracted = false) => {
+            if (video.controls) return true;
+            const rect = video.getBoundingClientRect(), videoArea = rect.width * rect.height;
+            for (let box = parentOf(video), d = 0; box && d < 6; d++, box = parentOf(box)) {
+              if (box === document.body || box === document.documentElement) break;
+              const b = box.getBoundingClientRect();
+              if (b.width * b.height > Math.max(videoArea * 6, 4000000)) break;
+              const exposed = c => { for (let el = c; el && el !== box; el = parentOf(el)) if (el.hidden || getComputedStyle(el).display === "none") return false; return true; };
+              let buttons = 0, labels = 0;
+              for (const btn of box.querySelectorAll('button, [role="button"]')) {
+                if (!exposed(btn)) continue;
+                buttons++;
+                if (wasInteracted && controlLabelPattern.test(`${btn.getAttribute("aria-label") || ""} ${btn.title || ""} ${btn.textContent || ""}`)) labels++;
+              }
+              if (buttons < 2) continue;
+              for (const c of box.querySelectorAll('input[type="range"], [role="slider"], progress')) if (exposed(c)) return true;
+              if (wasInteracted && labels >= 2) return true;
+            }
+            return false;
+          };
 
           const cleanText = v => { if (typeof v !== "string") return null; const t = v.trim(); return t && t.length <= 512 ? t : null; };
           const hasSound = m => !m.muted && m.volume > 0;
@@ -305,9 +326,10 @@ enum BrowserMediaSessionContentBridge {
         """#
 }
 
-/// Shared DOM policy for recognizing an intentional player. PiP adds its own
-/// presentation capability and viewport requirements; Now Playing also retains
-/// paused and background playback while the same player still exists.
+/// Shared DOM policy for finding players and telling them from decoration. PiP
+/// adds its own presentation capability and viewport requirements; Now Playing
+/// also looks for player controls, and retains paused and background playback
+/// while the same player still exists.
 enum BrowserMediaPlayerPolicyScript {
     static let source = #"""
           // Match elements that may hold an open shadow root (custom elements and empty div/section nodes).
@@ -328,27 +350,6 @@ enum BrowserMediaPlayerPolicyScript {
               if (el.hidden || el.inert || el.getAttribute("aria-hidden") === "true" || el.getAttribute("role") === "presentation" || el.getAttribute("role") === "none") return true;
               const style = getComputedStyle(el);
               if (style.display === "none" || style.visibility !== "visible" || Number(style.opacity) === 0 || (!passesPointer && style.pointerEvents === "none")) return true;
-            }
-            return false;
-          };
-          const controlLabelPattern = /play|pause|mute|volume|fullscreen/i;
-          const hasPlayerControls = (video, wasInteracted = false) => {
-            if (video.controls) return true;
-            const rect = video.getBoundingClientRect(), videoArea = rect.width * rect.height;
-            for (let box = parentOf(video), d = 0; box && d < 6; d++, box = parentOf(box)) {
-              if (box === document.body || box === document.documentElement) break;
-              const b = box.getBoundingClientRect();
-              if (b.width * b.height > Math.max(videoArea * 6, 4000000)) break;
-              const exposed = c => { for (let el = c; el && el !== box; el = parentOf(el)) if (el.hidden || getComputedStyle(el).display === "none") return false; return true; };
-              let buttons = 0, labels = 0;
-              for (const btn of box.querySelectorAll('button, [role="button"]')) {
-                if (!exposed(btn)) continue;
-                buttons++;
-                if (wasInteracted && controlLabelPattern.test(`${btn.getAttribute("aria-label") || ""} ${btn.title || ""} ${btn.textContent || ""}`)) labels++;
-              }
-              if (buttons < 2) continue;
-              for (const c of box.querySelectorAll('input[type="range"], [role="slider"], progress')) if (exposed(c)) return true;
-              if (wasInteracted && labels >= 2) return true;
             }
             return false;
           };
