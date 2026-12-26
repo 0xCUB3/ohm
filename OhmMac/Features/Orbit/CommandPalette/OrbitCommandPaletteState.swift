@@ -15,7 +15,6 @@ final class OrbitCommandPaletteController {
     var revealsMatches = false
     @ObservationIgnored weak var resultsPanel: NSView?
     var allowsInlineCompletion = false
-    @ObservationIgnored var lastObservedQuery = ""
     var heldModifiers: NSEvent.ModifierFlags = []
     var isPresented: Bool = false
     var mode: OrbitCommandBarMode = .search
@@ -108,7 +107,6 @@ final class OrbitCommandPaletteController {
         attachesActivePage = attachPage
         selectedID = nil
         allowsInlineCompletion = false
-        lastObservedQuery = query
         revealsMatches =
             resolved == .ask || (!selectAllOnFocus && !query.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
         isPresented = true

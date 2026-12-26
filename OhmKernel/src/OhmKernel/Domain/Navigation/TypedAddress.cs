@@ -2,13 +2,13 @@ using OhmKernel.Contracts;
 
 namespace OhmKernel.Domain;
 
-/// What a person typed, read as the start of an address: at least two
-/// characters with no whitespace, query, fragment or user name, and when it
+/// What a person typed, read as the start of an address: at least one
+/// character with no whitespace, query, fragment or user name, and when it
 /// names a scheme, http or https.
 public sealed class TypedAddress {
     #region Static Variables
 
-    private const int MinimumLength = 2;
+    private const int MinimumLength = 1;
     private const int MaximumLength = 2_048;
 
     #endregion

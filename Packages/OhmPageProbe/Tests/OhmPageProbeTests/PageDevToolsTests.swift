@@ -577,6 +577,64 @@ struct PageDevToolsTests {
         #expect(try await host.eval("seen.join()") as? String == "click")
     }
 
+    @Test("What a readable frame shows is picked where the view shows it, and another site's frame stays one element")
+    @MainActor
+    func pickerGoesIntoFrames() async throws {
+        let host = TestWebView()
+        await host.load(
+            """
+            <!DOCTYPE html><html><body style="margin:0">
+              <iframe id="preview" style="position:absolute;left:200px;top:100px;width:300px;height:200px;padding:6px;
+                border:4px solid gray;transform:scale(0.5);transform-origin:0 0" srcdoc="
+                <body style='margin:0'><button id='story' style='all:unset;position:absolute;left:40px;top:60px;
+                  width:100px;height:40px'>Buy</button>
+                <script>document.getElementById('story').__reactFiber$a = {
+                  type: { name: 'StoryButton' }, _debugSource: { fileName: '/repo/src/Story.tsx', lineNumber: 3 }
+                };</script>"></iframe>
+              <iframe id="other" sandbox="allow-scripts" style="position:absolute;left:600px;top:100px;width:200px;
+                height:200px;border:0" srcdoc="<button style='width:200px;height:200px'>Pay</button>"></iframe>
+            </body></html>
+            """)
+
+        let story = try #require(try await pick(in: host, "send('click', 230, 140)"))
+        #expect(story.inspection?.id == "story")
+        #expect(story.inspection?.bounds == PageDevToolsBounds(x: 225, y: 135, width: 50, height: 20))
+        #expect(story.crop == PageDevToolsBounds(x: 217, y: 127, width: 66, height: 36))
+
+        // Its selector and its path both lead back to it through the frame.
+        let selector = try #require(story.inspection?.selector)
+        let found = PageDevToolsScript.inspectElementScript(selector: selector)
+        #expect(PageDevToolsScript.parseInspection(from: try await host.eval(found))?.id == "story")
+        let component = PageDevToolsScript.frameworkScript(path: try #require(story.path), tag: "button")
+        #expect(
+            PageDevToolsScript.parseInspection(from: try await host.eval(component))?.componentName == "StoryButton")
+
+        let blank = try #require(try await pick(in: host, "send('click', 300, 190)"))
+        #expect(blank.inspection?.id == "preview")
+        let other = try #require(try await pick(in: host, "send('click', 650, 150)"))
+        #expect(other.inspection?.id == "other")
+
+        // Vault marks what it fills in the frame's own window, and a picture of anything on the page is kept back.
+        _ = try await host.exec(
+            """
+            const inner = document.getElementById('preview').contentWindow;
+            inner.__ohmVaultFilledElements = new inner.WeakSet([inner.document.getElementById('story')]);
+            return true;
+            """, world: Self.agentWorld)
+        let filled = try #require(try await pick(in: host, "send('click', 230, 140)"))
+        #expect(filled.inspection?.isSensitive == true && filled.crop == nil)
+        _ = try await host.exec(
+            """
+            const inner = document.getElementById('preview').contentWindow;
+            delete inner.__ohmVaultFilledElements;
+            inner.__ohmVaultDocumentFilled = true;
+            return true;
+            """, world: Self.agentWorld)
+        let guarded = try #require(try await pick(in: host, "send('click', 230, 140)"))
+        #expect(guarded.inspection?.id == "story" && guarded.crop == nil)
+        #expect(try await isClean(host))
+    }
+
     @Test("The page can neither click for the person nor find or replace the picker")
     @MainActor
     func pickerIgnoresThePage() async throws {

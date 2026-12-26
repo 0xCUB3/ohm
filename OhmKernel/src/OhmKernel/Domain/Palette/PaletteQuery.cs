@@ -33,8 +33,8 @@ public sealed class PaletteQuery {
     /// Nothing but whitespace was typed.
     public bool IsEmpty => terms.Length == 0;
 
-    /// One word of at least two characters with nothing typed after it,
-    /// which may name a place, such as a tab or a site, rather than a search.
+    /// One word of any length with nothing typed after it, which may name a
+    /// place, such as a tab or a site, rather than a search.
     public bool IsName { get; }
 
     private readonly Rune[][] terms;
@@ -58,7 +58,7 @@ public sealed class PaletteQuery {
         }
         if (current.Count > 0) found.Add([.. current]);
         terms = [.. found];
-        IsName = terms.Length == 1 && terms[0].Length >= 2 && typed.TrimStart().Length == Text.Length;
+        IsName = terms.Length == 1 && terms[0].Length >= 1 && typed.TrimStart().Length == Text.Length;
     }
 
     #endregion

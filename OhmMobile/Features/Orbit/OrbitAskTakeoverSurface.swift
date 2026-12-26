@@ -23,11 +23,7 @@ struct OrbitAskTakeoverSurface: UIViewRepresentable {
         view.onKeyboardDismissed = { if wantsKeyboard { wantsKeyboard = false } }
         view.onZoomed = { if showsActualSize { showsActualSize = false } }
         view.update(state, showsActualSize: showsActualSize)
-        if wantsKeyboard, !view.isFirstResponder {
-            view.becomeFirstResponder()
-        } else if !wantsKeyboard, view.isFirstResponder {
-            view.resignFirstResponder()
-        }
+        view.updateKeyboard(isShown: wantsKeyboard)
     }
 }
 
@@ -36,6 +32,33 @@ final class TakeoverUIView: UIView, UIKeyInput, UIGestureRecognizerDelegate {
 
     private static let returnKeyCode: UInt16 = 36
     private static let deleteKeyCode: UInt16 = 51
+    private static let escapeKeyCode: UInt16 = 53
+    /// The Mac's codes for the keys that type nothing, which always go over as keys.
+    private static let specialKeys: [UIKeyboardHIDUsage: UInt16] = [
+        .keyboardTab: 48, .keyboardEscape: escapeKeyCode, .keyboardDeleteForward: 117,
+        .keyboardHome: 115, .keyboardEnd: 119, .keyboardPageUp: 116, .keyboardPageDown: 121,
+        .keyboardLeftArrow: 123, .keyboardRightArrow: 124, .keyboardDownArrow: 125, .keyboardUpArrow: 126,
+        .keyboardF1: 122, .keyboardF2: 120, .keyboardF3: 99, .keyboardF4: 118, .keyboardF5: 96, .keyboardF6: 97,
+        .keyboardF7: 98, .keyboardF8: 100, .keyboardF9: 101, .keyboardF10: 109, .keyboardF11: 103, .keyboardF12: 111,
+    ]
+    /// Those the system types itself, until a modifier makes something else of them.
+    private static let editingKeys: [UIKeyboardHIDUsage: UInt16] = [
+        .keyboardReturnOrEnter: returnKeyCode, .keypadEnter: 76, .keyboardDeleteOrBackspace: deleteKeyCode,
+    ]
+    /// Those that type a character, by their place on the keyboard. They go over as keys only in a shortcut.
+    private static let characterKeys: [UIKeyboardHIDUsage: UInt16] = [
+        .keyboardA: 0, .keyboardB: 11, .keyboardC: 8, .keyboardD: 2, .keyboardE: 14, .keyboardF: 3, .keyboardG: 5,
+        .keyboardH: 4, .keyboardI: 34, .keyboardJ: 38, .keyboardK: 40, .keyboardL: 37, .keyboardM: 46, .keyboardN: 45,
+        .keyboardO: 31, .keyboardP: 35, .keyboardQ: 12, .keyboardR: 15, .keyboardS: 1, .keyboardT: 17, .keyboardU: 32,
+        .keyboardV: 9, .keyboardW: 13, .keyboardX: 7, .keyboardY: 16, .keyboardZ: 6,
+        .keyboard1: 18, .keyboard2: 19, .keyboard3: 20, .keyboard4: 21, .keyboard5: 23, .keyboard6: 22, .keyboard7: 26,
+        .keyboard8: 28, .keyboard9: 25, .keyboard0: 29,
+        .keyboardHyphen: 27, .keyboardEqualSign: 24, .keyboardOpenBracket: 33, .keyboardCloseBracket: 30,
+        .keyboardBackslash: 42, .keyboardNonUSBackslash: 10, .keyboardSemicolon: 41, .keyboardQuote: 39,
+        .keyboardGraveAccentAndTilde: 50, .keyboardComma: 43, .keyboardPeriod: 47, .keyboardSlash: 44,
+        .keyboardSpacebar: 49,
+    ]
+    private static let shortcutModifiers: UIKeyModifierFlags = [.command, .control]
     private static let doubleTapTime: TimeInterval = 0.35
     private static let doubleTapDistance: CGFloat = 24
     private static let scrollSpeed: CGFloat = 1.5
@@ -57,8 +80,13 @@ final class TakeoverUIView: UIView, UIKeyInput, UIGestureRecognizerDelegate {
     private var lastTap: (time: TimeInterval, place: CGPoint)?
     private let drag = UIPanGestureRecognizer()
     private var touchedAt = CGPoint.zero
+    private var showsKeyboard = false
+    private let noKeyboard = UIView()
+    private var repeating: (keyCode: UInt16, task: Task<Void, Never>)?
 
     override var canBecomeFirstResponder: Bool { true }
+    /// Nothing in place of the on-screen keyboard while only a hardware one is in use.
+    override var inputView: UIView? { showsKeyboard ? nil : noKeyboard }
     var hasText: Bool { true }
     var autocorrectionType: UITextAutocorrectionType = .no
     var autocapitalizationType: UITextAutocapitalizationType = .none
@@ -131,6 +159,20 @@ final class TakeoverUIView: UIView, UIKeyInput, UIGestureRecognizerDelegate {
 
     // MARK: - Actions - Keyboard
 
+    /// Holds the keyboard all through Control, so a hardware one works at once, with or without the one on screen.
+    func updateKeyboard(isShown: Bool) {
+        if isShown != showsKeyboard {
+            showsKeyboard = isShown
+            if isFirstResponder { reloadInputViews() }
+        }
+        let holds = isShown || state?.isControlling == true
+        if holds, !isFirstResponder {
+            becomeFirstResponder()
+        } else if !holds, isFirstResponder {
+            resignFirstResponder()
+        }
+    }
+
     func insertText(_ text: String) {
         if text == "\n" {
             press(Self.returnKeyCode)
@@ -144,13 +186,89 @@ final class TakeoverUIView: UIView, UIKeyInput, UIGestureRecognizerDelegate {
     @discardableResult
     override func resignFirstResponder() -> Bool {
         let resigned = super.resignFirstResponder()
-        if resigned { onKeyboardDismissed?() }
+        if resigned {
+            stopRepeating()
+            controller.releaseInputs()
+            onKeyboardDismissed?()
+        }
         return resigned
     }
 
-    private func press(_ keyCode: UInt16) {
-        controller.sendInput(AskTakeoverInput(kind: .keyDown, keyCode: keyCode))
-        controller.sendInput(AskTakeoverInput(kind: .keyUp, keyCode: keyCode))
+    private func press(_ keyCode: UInt16, modifiers: UInt64 = 0, text: String? = nil) {
+        controller.sendInput(AskTakeoverInput(kind: .keyDown, keyCode: keyCode, modifiers: modifiers, text: text))
+        controller.sendInput(AskTakeoverInput(kind: .keyUp, keyCode: keyCode, modifiers: modifiers))
+    }
+
+    // MARK: - Actions - Hardware Keyboard
+
+    /// Takes ⌘W, Tab and the rest for the other Mac before Ohm's own shortcuts do, and leaves typing to the system.
+    override func pressesBegan(_ presses: Set<UIPress>, with event: UIPressesEvent?) {
+        let left = presses.filter { $0.key.map(take) != true }
+        if !left.isEmpty { super.pressesBegan(left, with: event) }
+    }
+
+    override func pressesEnded(_ presses: Set<UIPress>, with event: UIPressesEvent?) {
+        release(presses)
+        super.pressesEnded(presses, with: event)
+    }
+
+    override func pressesCancelled(_ presses: Set<UIPress>, with event: UIPressesEvent?) {
+        release(presses)
+        super.pressesCancelled(presses, with: event)
+    }
+
+    private func take(_ key: UIKey) -> Bool {
+        guard state?.isControlling == true, let keyCode = Self.keyCode(for: key) else { return false }
+        let modifiers = Self.modifiers(key.modifierFlags)
+        guard key.modifierFlags.isDisjoint(with: Self.shortcutModifiers) else {
+            // It comes up at once, as from a Mac, so nothing stays down there when ⌘ is let go of first.
+            press(keyCode, modifiers: modifiers, text: Self.characterKeys[key.keyCode].map { _ in key.characters })
+            return true
+        }
+        hold(AskTakeoverInput(kind: .keyDown, keyCode: keyCode, modifiers: modifiers))
+        return true
+    }
+
+    /// Presses a key until it is let go of. The system repeats only what it types itself, so this repeats the rest.
+    private func hold(_ input: AskTakeoverInput) {
+        controller.sendInput(input)
+        stopRepeating()
+        guard let keyCode = input.keyCode, keyCode != Self.escapeKeyCode else { return }
+        let task = Task { [controller] in
+            var pause = Duration.milliseconds(400)
+            while (try? await Task.sleep(for: pause)) != nil {
+                controller.sendInput(input)
+                pause = .milliseconds(50)
+            }
+        }
+        repeating = (keyCode, task)
+    }
+
+    /// The controller drops the release of a key it never pressed, such as one the system typed.
+    private func release(_ presses: Set<UIPress>) {
+        for key in presses.compactMap(\.key) {
+            guard let keyCode = Self.specialKeys[key.keyCode] ?? Self.editingKeys[key.keyCode] else { continue }
+            if repeating?.keyCode == keyCode { stopRepeating() }
+            controller.sendInput(
+                AskTakeoverInput(kind: .keyUp, keyCode: keyCode, modifiers: Self.modifiers(key.modifierFlags)))
+        }
+    }
+
+    private func stopRepeating() {
+        repeating?.task.cancel()
+        repeating = nil
+    }
+
+    /// The Mac's code for a key that goes over as one, or nil for one the system types.
+    private static func keyCode(for key: UIKey) -> UInt16? {
+        if let special = specialKeys[key.keyCode] { return special }
+        if let editing = editingKeys[key.keyCode] { return modifiers(key.modifierFlags) == 0 ? nil : editing }
+        return key.modifierFlags.isDisjoint(with: shortcutModifiers) ? nil : characterKeys[key.keyCode]
+    }
+
+    private static func modifiers(_ flags: UIKeyModifierFlags) -> UInt64 {
+        let bits: [(UIKeyModifierFlags, UInt64)] = [(.shift, 1), (.control, 2), (.alternate, 4), (.command, 8)]
+        return bits.reduce(0) { flags.contains($1.0) ? $0 | $1.1 : $0 }
     }
 
     // MARK: - Actions - Pointer

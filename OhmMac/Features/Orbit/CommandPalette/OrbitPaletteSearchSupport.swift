@@ -266,7 +266,6 @@ struct OrbitAskSuggestionList: View {
 struct OrbitPaletteItemIcon: View {
     let symbol: String
     let faviconData: Data?
-    var isSelected = false
 
     var body: some View {
         if let faviconData, let nsImage = OrbitFaviconCache.shared.image(for: faviconData) {
@@ -274,7 +273,7 @@ struct OrbitPaletteItemIcon: View {
                 .clipShape(RoundedRectangle(cornerRadius: 4, style: .continuous))
         } else {
             Image(systemName: symbol).font(.system(size: 12.5, weight: .medium))
-                .foregroundStyle(isSelected ? AnyShapeStyle(Color.white.opacity(0.95)) : AnyShapeStyle(.secondary))
+                .foregroundStyle(.secondary)
         }
     }
 }

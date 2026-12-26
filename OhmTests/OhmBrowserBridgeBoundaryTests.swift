@@ -148,11 +148,12 @@ final class OhmBrowserBridgeBoundaryTests: XCTestCase {
         let ask = app.ohm.activate().ask
         let place = "ohm-moved-\(UUID().uuidString.prefix(8))"
         let folder = FileManager.default.temporaryDirectory.appending(path: place)
-        let landed = await OhmWorkspaceService().projectsRoot.appending(path: place)
         let picture = folder.appending(path: "plan.txt")
         try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: folder) }
         try Data("plan".utf8).write(to: picture)
-        defer { for made in [folder, landed] { try? FileManager.default.removeItem(at: made) } }
+        let (landed, restoreWorkspaces) = try Self.isolateWorkspaces(landing: place)
+        defer { restoreWorkspaces() }
         var turn = BrowserAskTurn(id: UUID(), prompt: "Plan it", reply: "Done", state: .done)
         turn.attachments = [BrowserAskAttachment(fileURL: picture)]
         let chat = BrowserAskThread(id: UUID(), title: "Trip", workspacePath: folder.path, turns: [turn])
@@ -180,8 +181,10 @@ final class OhmBrowserBridgeBoundaryTests: XCTestCase {
         let moved = try XCTUnwrap(ask.thread(id))
         XCTAssertEqual(moved.turns.map(\.reply), ["Done"])
         XCTAssertNotEqual(moved.turns.first?.id, turn.id)
-        XCTAssertEqual(moved.workspacePath.map { URL(filePath: $0).lastPathComponent }, place)
-        XCTAssertNotEqual(moved.workspacePath, folder.path)
+        XCTAssertEqual(moved.workspacePath, landed)
+        let kept = UserDefaults.standard.persistentDomain(forName: try XCTUnwrap(Bundle.main.bundleIdentifier))
+        let approved = kept?[UserDefaultsWorkspaceApprovalStore.key] as? [String] ?? []
+        XCTAssertFalse(approved.contains(landed), "A test never adds to the person's own approved folders.")
         let path = try XCTUnwrap(moved.turns.first?.attachments.first?.path)
         XCTAssertNotEqual(path, picture.path)
         XCTAssertEqual(try String(contentsOfFile: path, encoding: .utf8), "plan")
@@ -1008,6 +1011,33 @@ final class OhmBrowserBridgeBoundaryTests: XCTestCase {
         _ = try await page.webView.callAsyncJavaScript(
             "const input = document.querySelector(selector); input.blur(); input.focus();",
             arguments: ["selector": selector], in: nil, contentWorld: .page)
+    }
+
+    /// Keeps chats' folders under a temporary root until the returned action runs, and has the one that will land there
+    /// as `place` approved already. Both are said in memory only, so approving it writes nothing to the person's list.
+    private static func isolateWorkspaces(landing place: String) throws -> (landed: String, restore: () -> Void) {
+        let manager = FileManager.default
+        let root = manager.temporaryDirectory.appending(path: "Ohm Test Workspaces \(UUID().uuidString)")
+        try manager.createDirectory(at: root, withIntermediateDirectories: true)
+        let landed = try XCTUnwrap(root.resourceValues(forKeys: [.canonicalPathKey]).canonicalPath) + "/" + place
+        let (defaults, domain) = (UserDefaults.standard, UserDefaults.argumentDomain)
+        let arguments = defaults.volatileDomain(forName: domain)
+        func say(_ values: [String: Any]) {
+            defaults.removeVolatileDomain(forName: domain)
+            defaults.setVolatileDomain(values, forName: domain)
+        }
+        say(
+            arguments.merging([
+                OhmWorkspaceService.projectsRootDefaultsKey: root.path,
+                UserDefaultsWorkspaceApprovalStore.key: [landed],
+            ]) { $1 })
+        return (
+            landed,
+            {
+                say(arguments)
+                try? manager.removeItem(at: root)
+            }
+        )
     }
 
     private static func turnRequest(

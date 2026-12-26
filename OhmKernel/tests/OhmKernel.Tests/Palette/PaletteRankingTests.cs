@@ -74,16 +74,17 @@ public sealed partial class BrowserContractsTests {
 
     /// The row Return runs for each text typed into `RankingSpace`, with what
     /// the field completes: a word that names a site the field completes
-    /// leads from two letters, as the tab on that site, an open one before a
-    /// saved one however much more the saved one was used, and a word that
-    /// starts a tab's title, the site name its title ends with, or the page
-    /// title behind a name the person gave it, from three. Every other text
-    /// that names no address searches first: a single letter, a word followed
-    /// by a space, a match inside a word or with its letters out of order, a
-    /// phrase, a word further into a title, a page history knows only by its
-    /// title, and a site visited too little to complete. An address, a
-    /// partial one and a calculation lead as before.
+    /// leads from its first letter, as the tab on that site, an open one
+    /// before a saved one however much more the saved one was used, and a word
+    /// that starts a tab's title, the site name its title ends with, or the
+    /// page title behind a name the person gave it, from three. Every other
+    /// text that names no address searches first: a letter no site starts
+    /// with, a word followed by a space, a match inside a word or with its
+    /// letters out of order, a phrase, a word further into a title, a page
+    /// history knows only by its title, and a site visited too little to
+    /// complete. An address, a partial one and a calculation lead as before.
     private static readonly Dictionary<string, (PaletteRowKind Kind, string? Title, string? Completes)> LeadingCases = new() {
+        ["p"] = (PaletteRowKind.Tab, "#general - Parlor", "parlor.example"),
         ["pa"] = (PaletteRowKind.Tab, "#general - Parlor", "parlor.example"),
         ["parl"] = (PaletteRowKind.Tab, "#general - Parlor", "parlor.example"),
         ["forge"] = (PaletteRowKind.Tab, "Pull requests · ohm · Forge", "forge.example"),
@@ -96,7 +97,7 @@ public sealed partial class BrowserContractsTests {
         ["meeting"] = (PaletteRowKind.SavedTab, "Meeting notes | Pages", null),
         ["news"] = (PaletteRowKind.OpenAddress, "Open news.example", "news.example"),
         ["ohm"] = (PaletteRowKind.OpenAddress, "Open ohm.example", "ohm.example"),
-        ["p"] = (PaletteRowKind.Search, null, null),
+        ["x"] = (PaletteRowKind.Search, null, null),
         ["pu"] = (PaletteRowKind.Search, null, null),
         ["po"] = (PaletteRowKind.Search, null, null),
         ["parl "] = (PaletteRowKind.Search, null, null),

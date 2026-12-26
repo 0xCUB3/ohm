@@ -82,10 +82,13 @@ public struct PageDevToolsContrast: Codable, Sendable, Hashable {
 public struct PageDevToolsDOMStep: Codable, Sendable, Hashable {
     public let index: Int
     public let shadow: Bool
+    /// Whether the step goes into the document a frame shows.
+    public let frame: Bool?
 
-    public init(index: Int, shadow: Bool = false) {
+    public init(index: Int, shadow: Bool = false, frame: Bool? = nil) {
         self.index = index
         self.shadow = shadow
+        self.frame = frame
     }
 }
 
@@ -614,7 +617,64 @@ public enum PageDevToolsScript {
 
     // MARK: - Actions - Scripts
 
-    /// The way from the document's root to an element, through open shadow roots, or null once it is cut off from it.
+    /// Going into the frames a script may read and back out, for whatever may pick or name an element inside one. A
+    /// frame of another site stays one element, as its document can't be read.
+    private static let framesJS = #"""
+        const documentIn = (el) => {
+          if (!/^i?frame$/i.test(el?.tagName || '')) return null;
+          try { return el.contentDocument; } catch (_) { return null; }
+        };
+        // The frame that shows the element's document, or null in the document this runs in.
+        const frameOf = (el) => {
+          const view = el.ownerDocument.defaultView;
+          if (!view || view === window) return null;
+          try { return view.frameElement; } catch (_) { return null; }
+        };
+        // Whether the page still has the element, which a frame that went or loaded another document takes with it.
+        const isHere = (el) => {
+          for (let cur = el; cur; cur = frameOf(cur)) {
+            if (!cur.isConnected || !cur.ownerDocument.defaultView) return false;
+          }
+          return true;
+        };
+        // Where a frame's document begins in the document around it, and how much larger it is shown there.
+        const frameSpace = (frame) => {
+          const rect = frame.getBoundingClientRect();
+          const { paddingLeft, paddingTop } = getComputedStyle(frame);
+          const scaleX = rect.width / frame.offsetWidth || 1;
+          const scaleY = rect.height / frame.offsetHeight || 1;
+          return {
+            left: rect.left + (frame.clientLeft + (parseFloat(paddingLeft) || 0)) * scaleX,
+            top: rect.top + (frame.clientTop + (parseFloat(paddingTop) || 0)) * scaleY,
+            scaleX, scaleY
+          };
+        };
+        // The element's box as the view shows it, out through every frame it is in.
+        const viewRect = (el) => {
+          let { left, top, width, height } = el.getBoundingClientRect();
+          for (let frame = frameOf(el); frame; frame = frameOf(frame)) {
+            const space = frameSpace(frame);
+            [left, top] = [space.left + left * space.scaleX, space.top + top * space.scaleY];
+            [width, height] = [width * space.scaleX, height * space.scaleY];
+          }
+          return { left, top, width, height, right: left + width, bottom: top + height };
+        };
+        // A selector for something in a frame names the frame first: `#preview >>> button`.
+        const INTO_FRAME = ' >>> ';
+        const findBySelector = (selector) => {
+          let scope = document;
+          let el = null;
+          for (const part of selector.split(INTO_FRAME)) {
+            try { el = scope?.querySelector(part); } catch (_) { return null; }
+            scope = documentIn(el);
+          }
+          return el || null;
+        };
+
+        """#
+
+    /// The way from the document's root to an element, through open shadow roots and the frames `framesJS` reads, or null
+    /// once it is cut off from it.
     private static let pathToJS = """
         const pathTo = (el) => {
           const steps = [];
@@ -623,10 +683,11 @@ public enum PageDevToolsScript {
             const parent = cur.parentNode;
             if (!parent) return null;
             const shadow = parent.nodeType === 11 && Boolean(parent.host);
+            const frame = parent.nodeType === 9 ? frameOf(cur) : null;
             const index = Array.prototype.indexOf.call(parent.children || [], cur);
             if (index < 0) return null;
-            steps.unshift({ index, shadow });
-            cur = shadow ? parent.host : parent;
+            steps.unshift(frame ? { index, shadow, frame: true } : { index, shadow });
+            cur = shadow ? parent.host : frame || parent;
           }
           return steps;
         };
@@ -656,6 +717,7 @@ public enum PageDevToolsScript {
           if (el.ownerDocument && el.ownerDocument !== document) {
             return { ok: false, crossOrigin: true, error: 'Cannot inspect elements inside cross-origin frames.' };
           }
+          \(framesJS)
           \(pathToJS)
           const steps = pathTo(el);
           if (!steps) return { ok: false, error: 'Could not locate element in document.' };
@@ -724,6 +786,8 @@ public enum PageDevToolsScript {
               const MAX_HTML = \(maxOuterHTMLChars);
               const MAX_FRAMES = \(maxOwnerStackFrames);
 
+              \(framesJS)
+
               const cleanStr = (v, maxLen = 240) => {
                 if (typeof v !== 'string') return null;
                 const s = v.replace(/\\s+/g, ' ').trim();
@@ -749,23 +813,23 @@ public enum PageDevToolsScript {
                 return String(v).replace(/[^a-zA-Z0-9_-]/g, '\\\\$&');
               };
 
-              const buildSelector = (el) => {
-                if (!el || el.nodeType !== 1) return null;
+              const selectorInDocument = (el) => {
+                const scope = el.ownerDocument;
                 if (el.id) {
                   const byId = '#' + cssEscape(el.id);
-                  try { if (document.querySelectorAll(byId).length === 1) return byId; } catch (_) {}
+                  try { if (scope.querySelectorAll(byId).length === 1) return byId; } catch (_) {}
                 }
                 const testId = el.getAttribute('data-testid');
                 if (testId) {
                   const byTest = '[data-testid="' + String(testId).replace(/\\\\/g, '\\\\\\\\').replace(/"/g, '\\\\"') + '"]';
-                  try { if (document.querySelectorAll(byTest).length === 1) return byTest; } catch (_) {}
+                  try { if (scope.querySelectorAll(byTest).length === 1) return byTest; } catch (_) {}
                 }
                 const parts = [];
                 let cur = el;
                 const isUnique = () => {
-                  try { return document.querySelectorAll(parts.join(' > ')).length === 1; } catch (_) { return false; }
+                  try { return scope.querySelectorAll(parts.join(' > ')).length === 1; } catch (_) { return false; }
                 };
-                for (let depth = 0; cur && cur.nodeType === 1 && cur !== document.documentElement && depth < 24; depth++) {
+                for (let depth = 0; cur && cur.nodeType === 1 && cur !== scope.documentElement && depth < 24; depth++) {
                   const tag = cur.tagName.toLowerCase();
                   if (cur.id) { parts.unshift('#' + cssEscape(cur.id)); break; }
                   let part = tag;
@@ -785,20 +849,23 @@ public enum PageDevToolsScript {
                 return parts.join(' > ') || el.tagName.toLowerCase();
               };
 
+              const buildSelector = (el) => {
+                const frame = frameOf(el);
+                return (frame ? buildSelector(frame) + INTO_FRAME : '') + selectorInDocument(el);
+              };
+
               const resolveTarget = () => {
                 if (Array.isArray(STEPS) && STEPS.length > 0) {
                   let cur = document.documentElement;
                   for (const step of STEPS) {
                     if (!cur) return null;
-                    const root = step.shadow ? cur.shadowRoot : cur;
+                    const root = step.shadow ? cur.shadowRoot : step.frame ? documentIn(cur) : cur;
                     if (!root || !root.children || step.index < 0 || step.index >= root.children.length) return null;
                     cur = root.children[step.index];
                   }
                   return cur && cur.nodeType === 1 ? cur : null;
                 }
-                if (SEL) {
-                  try { return document.querySelector(SEL); } catch (_) { return null; }
-                }
+                if (SEL) return findBySelector(SEL);
                 if (PX !== null && PY !== null) {
                   let hit = document.elementFromPoint(PX, PY);
                   while (hit && hit.shadowRoot) {
@@ -1008,12 +1075,15 @@ public enum PageDevToolsScript {
 
               \(ProbeScript.sensitiveElementJSHelper)
               const SECRET_FIELD_RE = /secret|token|api[-_]?key/i;
-              const isSensitiveNode = (node) => isSensitiveElement(node) || (isElementLike(node) &&
+              // Vault keeps what it filled in the window of the document it filled it in, a frame's in the frame's.
+              const isVaultFilled = (node) =>
+                node.ownerDocument?.defaultView?.__ohmVaultFilledElements?.has?.(node) === true;
+              const isSensitiveNode = (node) => isSensitiveElement(node) || isVaultFilled(node) || (isElementLike(node) &&
                 /^(input|textarea|select)$/i.test(node.tagName) &&
                 (SECRET_FIELD_RE.test(node.getAttribute('name') || '') || SECRET_FIELD_RE.test(node.id || '')));
-              // Whether `el` or anything it lies in, through shadow roots, holds a secret.
+              // Whether `el` or anything it lies in, through shadow roots and frames, holds a secret.
               const isWithinSensitive = (el) => {
-                for (let cur = el; cur; cur = cur.parentElement || cur.getRootNode()?.host) {
+                for (let cur = el; cur; cur = cur.parentElement || cur.getRootNode()?.host || frameOf(cur)) {
                   if (isSensitiveNode(cur)) return true;
                 }
                 return false;
@@ -1120,7 +1190,7 @@ public enum PageDevToolsScript {
                     bg = blend(bg, parsed);
                     if (bg[3] >= 0.999) break;
                   }
-                  cur = cur.parentElement;
+                  cur = cur.parentElement || frameOf(cur);
                 }
                 if (bg[3] < 0.999) bg = blend(bg, [255, 255, 255, 1]);
                 const effFg = fg[3] < 0.999 ? blend(fg, bg) : fg;
@@ -1162,10 +1232,10 @@ public enum PageDevToolsScript {
                 if (isWithinSensitive(el)) return REDACTED;
                 const said = (name) => cleanStr(redactText(el.getAttribute(name) || ''), 240);
                 const labelledBy = (el.getAttribute('aria-labelledby') || '').split(/\\s+/).filter(Boolean)
-                  .map((id) => safeText(document.getElementById(id)) || '').join(' ');
+                  .map((id) => safeText(el.ownerDocument.getElementById(id)) || '').join(' ');
                 let label = null;
                 if (el.id) {
-                  try { label = document.querySelector('label[for="' + cssEscape(el.id) + '"]'); } catch (_) {}
+                  try { label = el.ownerDocument.querySelector('label[for="' + cssEscape(el.id) + '"]'); } catch (_) {}
                 }
                 return said('aria-label') || cleanStr(labelledBy, 240) || safeText(label) || said('alt') ||
                   said('title') || safeText(el);
@@ -1193,7 +1263,7 @@ public enum PageDevToolsScript {
                   };
                 }
                 const cs = getComputedStyle(el);
-                const rect = el.getBoundingClientRect();
+                const rect = viewRect(el);
                 const styles = {
                   display: cs.display,
                   position: cs.position,
@@ -1228,8 +1298,8 @@ public enum PageDevToolsScript {
                   selector: buildSelector(el),
                   outerHTML: html,
                   bounds: {
-                    x: Math.round(rect.x * 100) / 100,
-                    y: Math.round(rect.y * 100) / 100,
+                    x: Math.round(rect.left * 100) / 100,
+                    y: Math.round(rect.top * 100) / 100,
                     width: Math.round(rect.width * 100) / 100,
                     height: Math.round(rect.height * 100) / 100
                   },
@@ -1297,15 +1367,17 @@ public enum PageDevToolsScript {
     public static func highlightElementScript(selector: String) -> String {
         """
         (() => {
-          let el = null;
-          try { el = document.querySelector(\(ProbeScript.encodeJSONString(selector))); } catch (_) {}
+          \(framesJS)
+          const el = findBySelector(\(ProbeScript.encodeJSONString(selector)));
           if (!el) return false;
           \(overlayJS)
           document.getElementById('ohm-dev-highlight-host')?.remove();
           const still = matchMedia('(prefers-reduced-motion: reduce)').matches;
-          const first = el.getBoundingClientRect();
+          const first = viewRect(el);
           if (first.bottom < 0 || first.right < 0 || first.top > innerHeight || first.left > innerWidth) {
             el.scrollIntoView({ block: 'center', inline: 'nearest', behavior: 'instant' });
+          } else if (frameOf(el)) {
+            el.scrollIntoView({ block: 'nearest', inline: 'nearest', behavior: 'instant' });
           }
           const { host, box, mount, frameBox } = makeOverlay('ohm-dev-highlight-host');
           mount();
@@ -1329,8 +1401,9 @@ public enum PageDevToolsScript {
         """
     }
 
-    /// The outline both the picker and the highlight draw. Styles go through CSSOM, which a page's content policy
-    /// leaves alone, and the host joins the top layer so an open dialog can't cover it.
+    /// The outline both the picker and the highlight draw, with the element's padding in a faint green and its margin in
+    /// a faint amber. Styles go through CSSOM, which a page's content policy leaves alone, and the host joins the top
+    /// layer so an open dialog can't cover it. Needs `framesJS`.
     private static let overlayJS = #"""
         const makeOverlay = (id) => {
           const style = (node, values) => {
@@ -1351,8 +1424,14 @@ public enum PageDevToolsScript {
           const root = host.attachShadow({ mode: 'closed' });
           const box = make({
             position: 'fixed', left: '0', top: '0', 'box-sizing': 'border-box', 'pointer-events': 'none', opacity: '0',
-            border: '1.5px solid rgba(0, 122, 255, 0.9)', 'border-radius': '3px', background: 'rgba(0, 122, 255, 0.06)'
+            outline: '1.5px solid rgba(0, 122, 255, 0.9)', 'outline-offset': '-1.5px', 'border-radius': '3px',
+            background: 'rgba(0, 122, 255, 0.06)'
           });
+          // Each is a frame of its own color around what lies inside it. They hang from the box, so they move with it.
+          const [margins, paddings] = ['rgba(255, 159, 10, 0.15)', 'rgba(52, 199, 89, 0.15)'].map((color) => make({
+            position: 'absolute', 'box-sizing': 'border-box', border: `0 solid ${color}`, 'pointer-events': 'none'
+          }));
+          box.append(margins, paddings);
           root.append(box);
           const mount = () => {
             let dialogs = [];
@@ -1363,9 +1442,29 @@ public enum PageDevToolsScript {
               host.showPopover();
             } catch (_) {}
           };
+          const sides = ['Top', 'Right', 'Bottom', 'Left'];
+          const lay = (band, insets, widths) => style(band, {
+            inset: insets.map((inset) => `${inset}px`).join(' '),
+            'border-width': widths.map((width) => `${width}px`).join(' ')
+          });
+          const laySpacing = (el, rect, styles) => {
+            const scale = el.offsetWidth ? rect.width / el.offsetWidth : 1;
+            const read = (name) => sides.map((side) => Math.max(0, parseFloat(styles[name(side)]) || 0) * scale);
+            const margin = read((side) => `margin${side}`);
+            const border = read((side) => `border${side}Width`);
+            const padding = read((side) => `padding${side}`);
+            // Words in a line take no room above or below, whatever margin they have there.
+            const isReplaced = /^(img|video|canvas|svg|i?frame|object|embed)$/i.test(el.tagName);
+            if (styles.display === 'inline' && !isReplaced) margin[0] = margin[2] = 0;
+            // The box begins 1px outside the element.
+            lay(margins, margin.map((width) => 1 - width), margin);
+            lay(paddings, border.map((width) => 1 + width), padding);
+          };
           const frameBox = (el) => {
-            const rect = el.getBoundingClientRect();
-            const { borderRadius } = getComputedStyle(el);
+            const rect = viewRect(el);
+            const styles = getComputedStyle(el);
+            const { borderRadius } = styles;
+            laySpacing(el, rect, styles);
             style(box, {
               transform: `translate(${rect.left - 1}px, ${rect.top - 1}px)`, width: `${rect.width + 2}px`,
               height: `${rect.height + 2}px`, 'border-radius': parseFloat(borderRadius) > 3 ? borderRadius : '3px'
@@ -1383,15 +1482,21 @@ public enum PageDevToolsScript {
         const viewLeft = () => window.visualViewport?.offsetLeft || 0;
         const viewTop = () => window.visualViewport?.offsetTop || 0;
 
-        // The deepest element at a point, through open shadow roots. A small icon counts as one thing, not its paths.
+        // The deepest element at a point, through open shadow roots and the frames that can be read. A small icon counts
+        // as one thing, not its paths, and a frame with nothing at the point as the frame.
         const hit = (x, y, host) => {
           let scope = document;
           let found = null;
           while (scope) {
             const el = scope.elementsFromPoint(x, y).find((node) => node !== host && node.getRootNode() === scope);
-            if (!el) break;
+            const isBare = el && (el === scope.documentElement || (el === scope.body && !el.hasChildNodes()));
+            if (!el || (scope !== document && isBare)) break;
             found = el;
-            scope = el.shadowRoot;
+            scope = el.shadowRoot || documentIn(el);
+            if (scope && !el.shadowRoot) {
+              const space = frameSpace(el);
+              [x, y] = [(x - space.left) / space.scaleX, (y - space.top) / space.scaleY];
+            }
           }
           let icon = found;
           while (icon?.ownerSVGElement) icon = icon.ownerSVGElement;
@@ -1404,14 +1509,14 @@ public enum PageDevToolsScript {
 
         // Whether `root`, with its open shadow roots and the frames that can be read, shows a secret someone put there.
         const showsSecret = (root) => {
+          if (root.defaultView?.__ohmVaultDocumentFilled === true) return true;
           for (const node of root.querySelectorAll('*')) {
             const isMarked = node.matches('[data-ohm-vault-filled], [data-ohm-sensitive]');
             const isField = /^(input|textarea|select)$/i.test(node.tagName) && node.type !== 'hidden';
             if ((isMarked || (isField && node.value)) && isSensitiveNode(node)) return true;
             if (node.shadowRoot && showsSecret(node.shadowRoot)) return true;
-            if (/^i?frame$/i.test(node.tagName)) {
-              try { if (node.contentDocument && showsSecret(node.contentDocument)) return true; } catch (_) {}
-            }
+            const inner = documentIn(node);
+            if (inner && showsSecret(inner)) return true;
           }
           return false;
         };
@@ -1419,17 +1524,25 @@ public enum PageDevToolsScript {
         // The part of the view that shows `el`, unless a password or another secret is on the page with it.
         const cropOf = (el, inspection) => {
           if (inspection.isPasswordOrVaultMasked || inspection.isSensitive) return null;
-          if (globalThis.__ohmVaultDocumentFilled === true || showsSecret(document)) return null;
+          if (showsSecret(document)) return null;
           const words = el.innerText || el.textContent || '';
           if (redactText(words) !== words || /(?:password|passwd|pwd|secret|token|api[_-]?key|access[_-]?key)\s*[:=]\s*\S+/i.test(words)) return null;
-          const rect = el.getBoundingClientRect();
+          const rect = viewRect(el);
           const scale = viewScale();
           const width = (window.visualViewport?.width || innerWidth) * scale;
           const height = (window.visualViewport?.height || innerHeight) * scale;
-          const left = Math.max(0, (rect.left - 8 - viewLeft()) * scale);
-          const top = Math.max(0, (rect.top - 8 - viewTop()) * scale);
-          const right = Math.min(width, (rect.right + 8 - viewLeft()) * scale);
-          const bottom = Math.min(height, (rect.bottom + 8 - viewTop()) * scale);
+          let left = Math.max(0, (rect.left - 8 - viewLeft()) * scale);
+          let top = Math.max(0, (rect.top - 8 - viewTop()) * scale);
+          let right = Math.min(width, (rect.right + 8 - viewLeft()) * scale);
+          let bottom = Math.min(height, (rect.bottom + 8 - viewTop()) * scale);
+          // What a frame has scrolled away isn't there to picture, only the page around it.
+          for (let frame = frameOf(el); frame; frame = frameOf(frame)) {
+            const shown = viewRect(frame);
+            left = Math.max(left, (shown.left - viewLeft()) * scale);
+            top = Math.max(top, (shown.top - viewTop()) * scale);
+            right = Math.min(right, (shown.right - viewLeft()) * scale);
+            bottom = Math.min(bottom, (shown.bottom - viewTop()) * scale);
+          }
           if (right - left < 4 || bottom - top < 4) return null;
           return { x: left, y: top, width: right - left, height: bottom - top };
         };
@@ -1441,7 +1554,7 @@ public enum PageDevToolsScript {
 
         """#
 
-    /// The picker. A clear shield takes the pointer, so frames and disabled controls can be picked, the page sees no
+    /// The picker. A clear shield takes the pointer, so what frames hold and disabled controls can be picked, the page sees no
     /// hover or click, and the wheel is handed to what lies under it.
     private static let pickerJS = #"""
         if (globalThis[KEY]) return globalThis[KEY].next();
@@ -1500,8 +1613,8 @@ public enum PageDevToolsScript {
 
         const place = () => {
           if (!current) return;
-          if (!current.isConnected) return hide();
-          const rect = current.getBoundingClientRect();
+          if (!isHere(current)) return hide();
+          const rect = viewRect(current);
           const motion = glides && isShown && !still
             ? 'transform 60ms ease-out, width 60ms ease-out, height 60ms ease-out' : 'none';
           glides = false;
@@ -1519,7 +1632,7 @@ public enum PageDevToolsScript {
 
         const layBadges = () => {
           for (const [index, { el, ring, number }] of badges.entries()) {
-            const rect = el.isConnected && !isHeld ? el.getBoundingClientRect() : null;
+            const rect = isHere(el) && !isHeld ? viewRect(el) : null;
             const isSeen = rect && rect.width + rect.height > 0;
             style(ring, { display: isSeen ? 'block' : 'none' });
             if (!isSeen) continue;
@@ -1644,7 +1757,7 @@ public enum PageDevToolsScript {
           turn = turn.then(() => flashed).then(() => answer(result));
         };
 
-        const parentOf = (el) => el.parentElement || el.getRootNode().host || null;
+        const parentOf = (el) => el.parentElement || el.getRootNode().host || frameOf(el);
         const keys = {
           Escape: () => cancel(),
           Enter: (event) => pick(event.shiftKey),
@@ -1655,7 +1768,8 @@ public enum PageDevToolsScript {
             select(parent);
           },
           ArrowDown: () => {
-            const child = trail.pop() || current?.firstElementChild || current?.shadowRoot?.firstElementChild;
+            const child = trail.pop() || current?.firstElementChild || current?.shadowRoot?.firstElementChild ||
+              documentIn(current)?.body;
             if (child) select(child);
           }
         };
@@ -1666,10 +1780,13 @@ public enum PageDevToolsScript {
           const unit = event.deltaMode === 1 ? 16 : event.deltaMode === 2 ? innerHeight : 1;
           const [left, top] = [event.deltaX * unit, event.deltaY * unit];
           let el = hit(event.clientX, event.clientY, host);
+          el = documentIn(el)?.documentElement || el;
           while (el && el !== document.body && el !== document.documentElement) {
             const { overflowX, overflowY } = getComputedStyle(el);
             const [wasLeft, wasTop] = [el.scrollLeft, el.scrollTop];
-            if (/auto|scroll/.test(Math.abs(top) >= Math.abs(left) ? overflowY : overflowX)) {
+            // A frame's own document scrolls unless it says otherwise.
+            const scrolls = el === el.ownerDocument.documentElement ? /auto|scroll|visible/ : /auto|scroll/;
+            if (scrolls.test(Math.abs(top) >= Math.abs(left) ? overflowY : overflowX)) {
               el.scrollBy({ left, top, behavior: 'instant' });
               if (el.scrollLeft !== wasLeft || el.scrollTop !== wasTop) return;
             }
