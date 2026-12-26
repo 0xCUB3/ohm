@@ -68,10 +68,48 @@ public sealed partial class BrowserContractsTests {
         Assert.Empty(Own(app.Drain()));
         Assert.Equal("https://example.com/article#two", FirstTab(authority).Url);
 
-        // A blank title is the page saying nothing, not a request to clear.
+        // A blank title within the same origin keeps the previous title.
         Browse(app, engine, page, "https://example.com/untitled", "");
         Assert.Equal(("https://example.com/untitled", "Later title"), (FirstTab(authority).Url, FirstTab(authority).Title));
         Assert.Equal(("https://example.com/untitled", "example.com"), (History(authority)[0].Url, History(authority)[0].Title));
+    }
+
+    [Theory]
+    [InlineData("https://webkit.org", "WebKit", "file:///tmp/test.html", "test.html")]
+    [InlineData("https://a.example", "First site", "https://b.example", "b.example")]
+    [InlineData("file:///tmp/first.html", "First file", "file:///tmp/next%20file.html", "next file.html")]
+    public void CrossingOriginsResetsAnUntitledPageWithoutAnIcon(string source, string title, string destination, string expectedTitle) {
+        var (app, engine, page, workspace, _, _, tab) = SavedTabClosing("returnToSavedURL", source);
+        using var disposal = app;
+        var authority = app.Workspace(workspace);
+        var accent = new TabIconAccent(0.25, 0.5, 0.75);
+        ShowDocument(app, engine, page, source, title, accent);
+        var before = FirstTab(authority);
+        Assert.Equal((title, source, accent), (before.Title, before.FaviconUrl, before.IconAccent));
+
+        var changes = Browse(app, engine, page, destination, "");
+        var after = FirstTab(authority);
+        Assert.Equal(expectedTitle, after.Title);
+        Assert.Null(after.FaviconUrl);
+        Assert.Null(after.IconAccent);
+        Assert.Equal(new TabFaviconAssigned(workspace, tab, Adopts: false, page), Assert.Single(changes.OfType<TabFaviconAssigned>()));
+    }
+
+    [Fact]
+    public void LeavingASavedOriginKeepsItsImageBeforeClearingTheVisibleIcon() {
+        const string home = "https://example.com/";
+        var (app, engine, page, workspace, _, _, tab) = SavedTabClosing("returnToSavedURL", home);
+        using var disposal = app;
+        var authority = app.Workspace(workspace);
+        ShowDocument(app, engine, page, home, "Home");
+
+        var changes = Browse(app, engine, page, "https://other.example/", "Away");
+        Assert.Equal(home, FirstTab(authority).SavedFaviconUrl);
+        Assert.Null(FirstTab(authority).FaviconUrl);
+        Assert.Equal<Change>([
+            new TabSavedImageChanged(workspace, tab, TabSavedImageChange.Keep, home),
+            new TabFaviconAssigned(workspace, tab, Adopts: false, page)
+        ], changes.Where(change => change is TabSavedImageChanged or TabFaviconAssigned));
     }
 
     [Fact]

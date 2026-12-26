@@ -72,26 +72,34 @@ public sealed class BrowserTab {
 
     /// A page reporting where it landed and what it is called. A URL entered
     /// while a native view is shown replaces that view with a web page, since
-    /// persisting both is an impossible tab. A blank title is the page saying
-    /// nothing rather than clearing the name, except on arriving back at the
-    /// saved address, where the page before's title would be kept as the saved
-    /// page's: the tab shows the title kept for that page, or its host. Answers
-    /// whether the tab left its saved address for `url`, keeping the title and
-    /// favicon address of the page it showed there as its saved page's.
-    public bool ObserveAppearance(string? url, string? title) {
+    /// persisting both is an impossible tab. A blank title keeps the previous
+    /// title within an origin, except on returning to the saved address.
+    /// Reports both transitions before the caller replaces the page's icon.
+    public (bool LeavesSavedAddress, bool CrossesOrigin) ObserveAppearance(string? url, string? title) {
+        var crossesOrigin = url is not null && CrossesOrigin(new WebAddress(url));
         var leaves = url is not null && State.LeavesSavedAddress(url);
         var arrives = url is not null && State.IsAwayFromSavedAddress && State.SavedAddress is { } saved
             && new WebAddress(url).IsSamePage(new WebAddress(saved));
         if (leaves) State = State.KeepingSavedAppearance();
         if (url is not null) State = State with { NativeContent = null, Url = url };
         if (!string.IsNullOrEmpty(title)) State = State with { Title = title };
-        else if (arrives) State = State with { Title = State.SavedTitle ?? HostTitle(url!) };
-        return leaves;
+        else if (arrives || crossesOrigin) State = State with { Title = State.SavedTitle ?? FallbackTitle(url!) };
+        return (leaves, crossesOrigin);
     }
 
-    /// The name of a page that names itself nothing: its host.
-    private static string HostTitle(string url) =>
-        Uri.TryCreate(url, UriKind.Absolute, out var address) && address.Host.Length > 0 ? address.Host : url;
+    /// Addresses without a web origin share an appearance only on the same page.
+    private bool CrossesOrigin(WebAddress destination) {
+        if (Url is null) return true;
+        var current = new WebAddress(Url);
+        return current.Origin is { } origin && destination.Origin is { } next
+            ? origin != next : !current.IsSamePage(destination);
+    }
+
+    private static string FallbackTitle(string url) {
+        if (!Uri.TryCreate(url, UriKind.Absolute, out var address)) return url;
+        if (address.IsFile && Path.GetFileName(address.LocalPath) is { Length: > 0 } filename) return filename;
+        return address.Host.Length > 0 ? address.Host : url;
+    }
 
     /// A closed saved tab reopens at the address it was saved with, showing
     /// that page's title and favicon meanwhile where it knows them.

@@ -853,7 +853,11 @@ private struct OrbitDownloadRow: View {
                 .contentShape(Rectangle())
             }
             .allowsHitTesting(completedFileURL != nil)
-            if item.phase.isLive {
+            if item.canResume {
+                PopoverRowButton(title: "Resume", symbol: "play.circle.fill") {
+                    if canAccessFiles() { downloadCenter.resume(item.id) }
+                }
+            } else if item.phase.isLive {
                 PopoverRowButton(title: "Cancel Download", symbol: "xmark.circle.fill") {
                     if canAccessFiles() { downloadCenter.cancel(item.id) }
                 }
@@ -865,7 +869,9 @@ private struct OrbitDownloadRow: View {
                 PopoverRowButton(title: "Show in Finder", symbol: "magnifyingglass.circle.fill", action: reveal)
             }
         }
-        .buttonStyle(.plain).padding(.leading, 28).padding(.trailing, 37).frame(height: item.phase.isLive ? 60 : 52)
+        .buttonStyle(.plain).padding(.leading, 28).padding(.trailing, 37)
+        .frame(minHeight: item.phase.isLive ? 60 : 52)
+        .padding(.vertical, 6)
         .orbitOptionalFileDraggable(completedFileURL)
         .task(id: fileProbeKey) { if !fileProbeKey.isEmpty, let url = item.destinationURL { onProbeFile(url) } }
         .contextMenu {

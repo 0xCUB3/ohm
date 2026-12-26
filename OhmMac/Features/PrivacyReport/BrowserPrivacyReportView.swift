@@ -80,7 +80,6 @@ struct BrowserPrivacyReportView: View {
             .padding(.top, 44)
             .padding(.bottom, 44)
 
-            Text("Last 30 days").foregroundStyle(.secondary).padding(.leading, 20).padding(.bottom, 8)
             if isLocked {
                 ContentUnavailableView {
                     Label("Space Locked", systemImage: "lock.fill")
@@ -111,6 +110,7 @@ struct BrowserPrivacyReportView: View {
                     ContentUnavailableView("No trackers blocked yet", systemImage: "shield")
                         .frame(maxWidth: .infinity, maxHeight: .infinity)
                 case .loaded(let report, _):
+                    Text("Last 30 days").foregroundStyle(.secondary).padding(.leading, 20).padding(.bottom, 8)
                     summary(report)
                     table(report).padding(.top, 20)
                 }
