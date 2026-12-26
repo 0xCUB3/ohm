@@ -1,5 +1,6 @@
 import Foundation
 import OhmCore
+import OhmDeviceLink
 import XCTest
 
 @testable import Ohm
@@ -85,6 +86,53 @@ final class VaultSecretsTests: XCTestCase {
         func noteUse(of id: UUID, at date: Date, signCount: UInt32) {}
         func isBackedUp(_ id: UUID?) -> Bool { false }
         func deletePasskey(id: UUID) {}
+    }
+
+    /// A paired Mac with one chat at work that waits for `approval`, and what it was answered.
+    @MainActor
+    private final class PairedMac: BrowserAskBackend {
+        let id = UUID()
+        private let session = UUID()
+        private let approval: BrowserAskApproval
+        private var streams: [AsyncStream<BrowserAskEvent>.Continuation] = []
+        private(set) var answers: [Bool] = []
+
+        init(approval: BrowserAskApproval) { self.approval = approval }
+
+        /// A device that finds the chat already at work there, as after a launch.
+        func follower(authenticator: DeviceOwner, folder: URL) async throws -> AskSessionStore {
+            let bridge = OhmDeviceLinkBridge(archive: .init(url: folder.appending(path: "paired.json")))
+            let identity = DeviceIdentity(name: "Mac", kind: .macDesktop)
+            bridge.remember(
+                LinkedDevice(
+                    id: id, name: identity.name, kind: identity.kind, publicKeyFingerprint: identity.fingerprint,
+                    publicKeyData: identity.publicKeyData, grantedScope: .approve))
+            let store = AskSessionStore(
+                local: nil, remote: self, deviceLink: DeviceLinkSessionStore(bridge: bridge, hosting: nil),
+                archive: .init(url: folder.appending(path: "threads.json")), authenticator: authenticator)
+            await store.syncChats(with: id)
+            XCTAssertEqual(store.threads.first?.pendingApproval, approval)
+            return store
+        }
+
+        func providers() async -> [BrowserAskProvider] { [] }
+        func run(_ request: BrowserAskTurnRequest) -> AsyncStream<BrowserAskEvent> {
+            AsyncStream { streams.append($0) }
+        }
+        func stop(threadID _: UUID, turnID _: UUID, remoteSessionID _: UUID?, hostDeviceID _: UUID?) async {}
+        func answer(approvalID _: UUID, allowed: Bool, always _: Bool, hostDeviceID _: UUID?) async -> Bool {
+            answers.append(allowed)
+            return true
+        }
+        func chats(on mac: UUID) async throws -> BrowserAskHostedChats {
+            var chat = BrowserAskThread(id: session, title: "Shop", hostDeviceID: mac, remoteSessionID: session)
+            chat.remoteVersion = "1"
+            return .init(chats: [.init(thread: chat)])
+        }
+        func turns(of _: UUID, on _: UUID) async throws -> [BrowserAskTurn] {
+            [BrowserAskTurn(id: session, prompt: "Go", pendingApprovals: [approval], state: .running)]
+        }
+        func shutdown() async {}
     }
 
     // MARK: - Actions - Access
@@ -301,6 +349,126 @@ final class VaultSecretsTests: XCTestCase {
         try await fixture.secrets.delete(items, browser: fixture.browser)
         let left = try await fixture.browser.credentialVault.inventory().descriptors
         XCTAssertTrue(left.isEmpty)
+    }
+
+    // MARK: - Actions - Signing in from a linked device
+
+    /// A chat followed from a linked device never asks at this Mac, where nobody is. It asks there, and uses a
+    /// sign-in only on the owner's yes to that one.
+    func testALinkedDeviceSignsInOnlyWithItsOwnersYes() async throws {
+        let owner = DeviceOwner()
+        let vault = OhmAgentVaultController(isolated: true, deviceAuthenticator: owner)
+        var policy: VaultAgentPolicy?
+        vault.isDeviceUnlocked = { true }
+        vault.isInFullAccess = { true }
+        func passkey() -> VaultPasskeyMetadata {
+            VaultPasskeyMetadata(
+                spaceID: UUID(), credentialID: Data([7]), rpId: "example.com", userHandle: Data([1]),
+                userName: "maple", userDisplayName: "Maple", agentPolicy: policy)
+        }
+        func refusal(_ passkey: VaultPasskeyMetadata, _ asker: VaultAsker) async -> OhmVaultError? {
+            do {
+                try await vault.refuseUnseenQuestion(about: passkey.id, asker: asker, kept: passkey.agentPolicy)
+                return nil
+            } catch { return error as? OhmVaultError }
+        }
+        func use(_ passkey: VaultPasskeyMetadata, _ asker: VaultAsker) async -> VaultAgentPolicy {
+            await vault.agentPolicy(for: passkey.id, asker: asker, kept: passkey.agentPolicy)
+        }
+
+        for asker in [VaultAsker.linkedDevice(hasFullAccess: true), .linkedDevice(hasFullAccess: false)] {
+            for choice in [VaultAgentPolicy.ask, nil] {
+                policy = choice
+                let (signIn, other) = (passkey(), passkey())
+                let asks = await vault.asksFirst(for: .passkey(signIn), asker: asker)
+                XCTAssertTrue(asks)
+                let (unasked, unaskedUse) = (await refusal(signIn, asker), await use(signIn, asker))
+                XCTAssertEqual(unasked, .ownerElsewhere)
+                XCTAssertEqual(unaskedUse, .never)
+
+                vault.allow(signIn.id)
+                let onAnotherYes = await use(signIn, asker)
+                XCTAssertEqual(onAnotherYes, choice == .ask ? .never : .whileUnlocked, "A yes to something else")
+
+                vault.allow(signIn.id, asOwner: true)
+                let asksAgain = await vault.asksFirst(for: .passkey(signIn), asker: asker)
+                XCTAssertFalse(asksAgain)
+                let (allowed, allowedUse) = (await refusal(signIn, asker), await use(signIn, asker))
+                XCTAssertNil(allowed)
+                XCTAssertEqual(allowedUse, .whileUnlocked)
+                XCTAssertTrue(vault.stillAllows(signIn.id, under: .whileUnlocked, asker: asker, kept: choice))
+                let othersUse = await use(other, asker)
+                XCTAssertEqual(othersUse, .never)
+
+                vault.isDeviceUnlocked = { false }
+                let (locked, lockedUse) = (await refusal(signIn, asker), await use(signIn, asker))
+                XCTAssertEqual(locked, .deviceLocked)
+                XCTAssertEqual(lockedUse, .never)
+                XCTAssertFalse(vault.stillAllows(signIn.id, under: .whileUnlocked, asker: asker, kept: choice))
+                let asksLocked = await vault.asksFirst(for: .passkey(other), asker: asker)
+                XCTAssertFalse(asksLocked)
+                vault.isDeviceUnlocked = { true }
+
+                vault.setOwnPolicy(.never, of: signIn.id)
+                policy = .never
+                let kept = passkey()
+                vault.allow(kept.id, asOwner: true)
+                let asksKept = await vault.asksFirst(for: .passkey(kept), asker: asker)
+                XCTAssertFalse(asksKept)
+                let keptUse = await use(kept, asker)
+                XCTAssertEqual(keptUse, .never)
+                XCTAssertFalse(vault.stillAllows(kept.id, under: .whileUnlocked, asker: asker, kept: .never))
+            }
+        }
+        XCTAssertEqual(owner.asked, 0, "Nobody is asked where nobody is.")
+
+        // None of that counts as a no to Full Access, which the owner may still approve at this Mac.
+        let approved = await vault.fullAccess.ensure()
+        XCTAssertTrue(approved)
+        policy = nil
+        let asksOnceApproved = await vault.asksFirst(
+            for: .passkey(passkey()), asker: .linkedDevice(hasFullAccess: true))
+        XCTAssertFalse(asksOnceApproved)
+        XCTAssertEqual(owner.asked, 1)
+    }
+
+    /// A yes to a sign-in leaves this device only once its owner proved who they are, and turning that down is no
+    /// answer. The chat was already at work when this device found it, and a yes still arrives as one.
+    func testASavedSignInIsAllowedOnAPairedMacOnlyByThisDevicesOwner() async throws {
+        let folder = FileManager.default.temporaryDirectory.appending(path: "ohm-sign-in-\(UUID().uuidString)")
+        defer { try? FileManager.default.removeItem(at: folder) }
+        func approval(_ tool: String) -> BrowserAskApproval {
+            BrowserAskApproval(id: UUID(), summary: "Sign in", site: "example.com", toolName: tool)
+        }
+        let signIn = approval("browser_sign_in")
+        XCTAssertFalse(signIn.takesYesOrNo, "A notification can't ask who answers it.")
+        let owner = DeviceOwner()
+        let mac = PairedMac(approval: signIn)
+        let store = try await mac.follower(authenticator: owner, folder: folder.appending(path: "a"))
+
+        owner.approves = false
+        store.answer(signIn.id, allowed: true)
+        XCTAssertEqual(store.answerDeliveries[signIn.id], .confirming)
+        try await waitUntil { store.answerDeliveries[signIn.id] == nil }
+        XCTAssertEqual(owner.asked, 1)
+        XCTAssertEqual(mac.answers, [])
+        XCTAssertEqual(store.threads.first?.pendingApproval, signIn)
+
+        owner.approves = true
+        store.answer(signIn.id, allowed: true)
+        try await waitUntil { store.threads.first?.pendingApproval == nil }
+        XCTAssertEqual(owner.asked, 2)
+        XCTAssertEqual(mac.answers, [true])
+
+        for (asked, allowed) in [(signIn, false), (approval("browser_act"), true)] {
+            let mac = PairedMac(approval: asked)
+            let store = try await mac.follower(
+                authenticator: owner, folder: folder.appending(path: UUID().uuidString))
+            store.answer(asked.id, allowed: allowed)
+            try await waitUntil { store.threads.first?.pendingApproval == nil }
+            XCTAssertEqual(mac.answers, [allowed])
+        }
+        XCTAssertEqual(owner.asked, 2, "Only a yes to a sign-in takes the owner.")
     }
 
     /// "Never for This Website" holds for that site alone, and only until the person takes it back.

@@ -339,6 +339,8 @@ struct BrowserAskApproval: Identifiable, Hashable, Sendable, Codable {
     var signInNeed: SignInNeed? = nil
     var canTakeover = false
     var asksToSignIn: Bool { toolName == "browser_wait_for_sign_in" }
+    /// Whether a yes lets Ask use a sign-in saved on the Mac that runs the chat.
+    var usesSavedSignIn: Bool { kind == .action && toolName == "browser_sign_in" }
     var isHumanCheck: Bool { kind == .action && signInNeed == .check && !asksToSignIn }
     var waitsForPerson: Bool { asksToSignIn || isHumanCheck }
     var isPayment: Bool { actionVerb?.caseInsensitiveCompare("Pay") == .orderedSame }
@@ -1535,6 +1537,8 @@ enum BrowserAskEvent: Sendable {
     case textDelta(String)
     case reply(String, messageID: UUID?)
     case reasoningDelta(String)
+    /// What the turn thought and did so far, as the Mac that runs it has it.
+    case workSynced(reasoning: String, steps: [BrowserAskStep])
     case modelResolved(String)
     case stepStarted(id: String, toolName: String)
     case stepDetail(id: String, detail: String?, kind: BrowserAskStepKind? = nil, intent: String? = nil)

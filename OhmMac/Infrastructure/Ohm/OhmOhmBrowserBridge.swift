@@ -70,10 +70,12 @@ final class OhmOhmBrowserBridge: OhmBrowserBridge {
     /// Fixed Space for tabs this bridge opens; nil follows the front window's Space.
     var homeSpaceID: UUID?
     var isAsk: Bool { agentClient == nil }
-    private var isPersonHere: Bool { application.ohm.intelligence?.ask.isPersonHere(for: agentID) ?? true }
+    var isPersonHere: Bool { application.ohm.intelligence?.ask.isPersonHere(for: agentID) ?? true }
     var vaultAsker: VaultAsker {
         guard isAsk else { return .agent }
-        return application.vault.isInFullAccess() && trust(of: agentID).dial == .handsFree ? .fullAccess : .ask
+        let hasFullAccess = application.vault.isInFullAccess() && trust(of: agentID).dial == .handsFree
+        guard isPersonHere else { return .linkedDevice(hasFullAccess: hasFullAccess) }
+        return hasFullAccess ? .fullAccess : .ask
     }
     private var refs: [UUID: [PageRef]] = [:]
     private var trees: [UUID: String] = [:]
@@ -617,7 +619,6 @@ final class OhmOhmBrowserBridge: OhmBrowserBridge {
     }
 
     private func refuseUnseenQuestion(about id: UUID, kept: VaultAgentPolicy? = nil) async throws {
-        guard isAsk, !isPersonHere else { return }
         try await application.vault.refuseUnseenQuestion(about: id, asker: vaultAsker, kept: kept)
     }
 
@@ -709,11 +710,13 @@ final class OhmOhmBrowserBridge: OhmBrowserBridge {
         try await refuseUnseenQuestion(about: id, kept: kept)
         let policy = await application.vault.agentPolicy(for: id, asker: vaultAsker, kept: kept)
         let didVerifyUser = VerificationFlag()
+        let isPersonHere = isPersonHere
         let context = VirtualAuthenticatorContext(
             spaceID: space.id, isPrivateSpace: false, isSpaceLocked: false, spaceDefaultPolicy: .never,
             policyOverride: { $0 == id ? policy : nil }, actor: agentClient ?? agentName, isAgentInitiated: true,
             isDeviceUnlocked: { OhmAgentVaultController.isSessionUnlocked() },
             requestConfirmation: { [agentName] rpId, userName in
+                guard isPersonHere else { return false }
                 let approved = await Self.authenticateDeviceOwner(
                     reason: String(localized: "Allow \(agentName) to sign in to \(rpId) as \(userName) with passkey"))
                 if approved { didVerifyUser.markVerified() }

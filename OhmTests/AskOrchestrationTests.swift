@@ -791,6 +791,116 @@ final class AskOrchestrationTests: XCTestCase {
         XCTAssertEqual(steps[0].reasoningOffset, "Let me delegate this.".count)
     }
 
+    /// A chat asked from a linked device stays so as it wakes and in what it starts, so none of them asks for a
+    /// password where nobody is. Someone who says yes to a sign-in at this Mac is here.
+    func testWhatAChatStartsIsFollowedFromWhereTheChatIs() async throws {
+        let backend = makeBackend()
+        let store = makeStore(local: backend)
+        await store.refreshProviders()
+        let parent = try XCTUnwrap(
+            store.hostTurn(
+                sessionID: nil, prompt: "Hi", steer: false, workspacePath: nil, clearWorkspace: false, page: nil,
+                providerID: "claude"))
+        store.send(
+            "Wake", in: parent.id,
+            wakeNotification: .init(source: .scheduledTask, outcome: "fired", summary: "Wake", taskIDs: []))
+        XCTAssertFalse(store.isPersonHere(for: parent.id))
+        let turnID = try XCTUnwrap(store.thread(parent.id)?.turns.last?.id)
+        let result = try await store.delegateTask(
+            AgentDelegateTaskRequest(
+                task: "Sign in", target: nil, title: "Child", role: nil, isolation: .shared, mode: .async,
+                callerTrustDial: .ask), from: parent.id, turn: turnID)
+        let child = try XCTUnwrap(UUID(uuidString: result.childThreadId))
+        XCTAssertFalse(store.isPersonHere(for: child))
+
+        for isFromLinkedDevice in [true, false] {
+            let approval = BrowserAskApproval(
+                id: UUID(), summary: "Sign in", site: "example.com", toolName: "browser_sign_in")
+            let last = try XCTUnwrap(store.thread(child)?.turns.last?.id)
+            store.setTurn(last, in: child) { $0.pendingApprovals = [approval] }
+            store.answer(approval.id, allowed: true, isFromLinkedDevice: isFromLinkedDevice)
+            XCTAssertEqual(store.isPersonHere(for: child), !isFromLinkedDevice)
+        }
+        XCTAssertFalse(store.isPersonHere(for: parent.id))
+    }
+
+    /// What the agent says stays up as steps come in after it, a delegated task included, until the turn is over.
+    func testWhatTheAgentSaysStaysInOrderUntilTheTurnEnds() async throws {
+        let backend = makeBackend()
+        let store = makeStore(local: backend)
+        await store.refreshProviders()
+        let chat = store.startThread(in: UUID())
+        store.send("Start", in: chat.id)
+        await backend.waitForRun(threadID: chat.id)
+        let turnID = try XCTUnwrap(store.thread(chat.id)?.turns.first?.id)
+        func told() throws -> [String] {
+            OrbitAskWorkTimelineView.sections(of: try XCTUnwrap(store.thread(chat.id)?.turns.first)).map {
+                switch $0 {
+                case .message(_, let text): "says \(text)"
+                case .work(let entries):
+                    entries.map {
+                        switch $0 {
+                        case .thought(_, let text): "thinks \(text)"
+                        case .step(let step): step.id
+                        }
+                    }.joined(separator: ", ")
+                case .chats: "chats"
+                case .compaction: "compaction"
+                }
+            }
+        }
+        func emit(_ events: [BrowserAskEvent]) { for event in events { backend.emit(event, threadID: chat.id) } }
+
+        emit([
+            .reasoningDelta("Plan it."), .stepStarted(id: "a", toolName: "browser_read"),
+            .stepStarted(id: "b", toolName: "browser_read"), .textDelta("Handing it over."),
+            .stepStarted(id: "bare", toolName: "mcp__ohm__delegate_task"), .textDelta("Now the rest."),
+            .stepStarted(id: "c", toolName: "browser_read"), .reasoningDelta("\n\nAlmost there."),
+            .stepStarted(id: "d", toolName: "browser_read"),
+        ])
+        try await waitUntil { store.thread(chat.id)?.turns.first?.steps.count == 5 }
+        store.applyDelegatedSummary(
+            .init(
+                taskID: UUID(), childThreadID: UUID(), providerID: "claude", title: "Research", summary: "Working…",
+                status: "running", macName: nil), to: turnID, in: chat.id)
+        XCTAssertEqual(
+            try told(),
+            [
+                "thinks Plan it.", "a, b", "says Handing it over.", "chats", "says Now the rest.", "c",
+                "thinks Almost there.", "d",
+            ])
+
+        // A step out of order takes no words with it.
+        store.setTurn(turnID, in: chat.id) { $0.steps.append($0.steps.remove(at: 2)) }
+        XCTAssertEqual(try told().filter { $0.hasPrefix("says") }, ["says Handing it over.", "says Now the rest."])
+
+        emit([.completed("Done.")])
+        try await waitUntil { store.thread(chat.id)?.turns.first?.state.isRunning == false }
+        XCTAssertEqual(try told().first, "thinks Plan it., a, b")
+    }
+
+    /// While a paired Mac is only polled, its snapshot moves what was said to its step, and none older takes it back.
+    func testASnapshotNeverTakesBackStepsThatCameIn() async throws {
+        let backend = makeBackend()
+        let store = makeStore(local: backend)
+        await store.refreshProviders()
+        let chat = store.startThread(in: UUID())
+        store.send("Start", in: chat.id)
+        await backend.waitForRun(threadID: chat.id)
+        func step(_ id: String) -> BrowserAskStep {
+            BrowserAskStep(id: id, toolName: "browser_read", reasoningOffset: 8, narrationStart: 0, startedAt: .now)
+        }
+        backend.emit(.textDelta("Looking."), threadID: chat.id)
+        backend.emit(.workSynced(reasoning: "Looking.", steps: [step("a"), step("b")]), threadID: chat.id)
+        backend.emit(.reply("", messageID: nil), threadID: chat.id)
+        backend.emit(.workSynced(reasoning: "", steps: [step("a")]), threadID: chat.id)
+        backend.emit(.reply("Next", messageID: nil), threadID: chat.id)
+        try await waitUntil { store.thread(chat.id)?.turns.first?.reply == "Next" }
+        let turn = try XCTUnwrap(store.thread(chat.id)?.turns.first)
+        XCTAssertEqual(turn.steps.map(\.id), ["a", "b"])
+        XCTAssertEqual(turn.reasoning, "Looking.")
+    }
+
     func testCancelBackgroundTaskInvokesWatcherHookAndDisposesMatchingWakes() async throws {
         let backend = makeBackend()
         let store = makeStore(local: backend)

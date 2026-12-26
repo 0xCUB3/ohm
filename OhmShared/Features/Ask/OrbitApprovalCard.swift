@@ -61,6 +61,7 @@ struct OrbitApprovalCard: View {
 
     private var isRemoteHost: Bool { thread.hostDeviceID != nil }
     private var isResolving: Bool { ask.answerDeliveries[approval.id] == .sending || isSubmittingCode }
+    private var isConfirming: Bool { ask.answerDeliveries[approval.id] == .confirming }
     private var opensSettings: Bool { approval.app?.opensSettings == true }
     private var isHumanCheck: Bool { approval.isHumanCheck }
     private var waitsForPerson: Bool { approval.waitsForPerson }
@@ -288,7 +289,7 @@ struct OrbitApprovalCard: View {
         }
         .buttonStyle(.bordered)
         .controlSize(orbitPromptControlSize)
-        .disabled(isResolving)
+        .disabled(isResolving || isConfirming)
     }
 
     private var remoteCodeEntry: some View {

@@ -106,10 +106,15 @@ public actor ClaudeCodeHarness: WarmSessionHarness {
                 }
                 sawThinkingDelta = false
 
-                var sawToolUse = false
+                // Text that didn't stream is told before the tools it leads up to.
+                let sawToolUse = content.contains { $0["type"] as? String == "tool_use" && $0["name"] is String }
+                let text = content.compactMap { $0["type"] as? String == "text" ? $0["text"] as? String : nil }.joined()
+                if finalText.isEmpty, !text.isEmpty, !(sawToolUse && isSubagent) {
+                    finalText = text
+                    out.append(.textDelta(text))
+                }
                 for item in content {
                     guard (item["type"] as? String) == "tool_use", let name = item["name"] as? String else { continue }
-                    sawToolUse = true
                     let id = (item["id"] as? String) ?? UUID().uuidString
                     let canonical = HarnessToolKind.canonicalOhmToolName(name)
                     let lowered = canonical.lowercased()
@@ -125,16 +130,7 @@ public actor ClaudeCodeHarness: WarmSessionHarness {
                         started: true, name: normalized, callID: id, kind: detail.kind, target: detail.target,
                         count: detail.count, input: input)
                 }
-                if sawToolUse {
-                    finalText = ""
-                } else {
-                    let text = content.compactMap { ($0["type"] as? String) == "text" ? $0["text"] as? String : nil }
-                        .joined()
-                    if finalText.isEmpty, !text.isEmpty {
-                        finalText = text
-                        out.append(.textDelta(text))
-                    }
-                }
+                if sawToolUse { finalText = "" }
                 if let resolvedModel, !resolvedModel.isEmpty { out.append(.modelResolved(resolvedModel)) }
                 return out
             case "user":

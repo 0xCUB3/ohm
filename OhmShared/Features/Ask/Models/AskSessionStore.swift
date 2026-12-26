@@ -1,5 +1,6 @@
 import Foundation
 import ImageIO
+import LocalAuthentication
 import Observation
 import OhmCore
 
@@ -28,6 +29,8 @@ struct AskMacModels: Codable, Sendable {
 }
 
 enum AskAnswerDelivery {
+    /// The owner of this device is being asked who they are, before a yes that signs in on a paired Mac.
+    case confirming
     case sending
     case failed
 }
@@ -298,6 +301,7 @@ final class AskSessionStore {
     @ObservationIgnored private var titleTasks: [UUID: Task<Void, Never>] = [:]
     @ObservationIgnored private var stepsSave: Task<Void, Never>?
     @ObservationIgnored private let reconnectDelays: [Duration]
+    @ObservationIgnored private let authenticator: any BrowserDeviceAuthenticating
     @ObservationIgnored var running: [UUID: Task<Void, Never>] = [:]
     @ObservationIgnored private var offloadedSessions: [UUID: UUID] = [:]
     @ObservationIgnored var orchestration = OrchestrationState()
@@ -371,7 +375,8 @@ final class AskSessionStore {
         local: (any BrowserAskBackend)?, remote: any BrowserAskBackend, deviceLink: DeviceLinkSessionStore,
         archive: OhmLocalArchive<[BrowserAskThread]> = OhmLocalArchive("Ask", "threads.json"),
         lastFolders: AskLastFolders = .shared,
-        reconnectDelays: [Duration] = AskSessionStore.reconnectDelays
+        reconnectDelays: [Duration] = AskSessionStore.reconnectDelays,
+        authenticator: any BrowserDeviceAuthenticating = SystemBrowserDeviceAuthenticator()
     ) {
         self.local = local
         self.remote = remote
@@ -380,6 +385,7 @@ final class AskSessionStore {
         self.archive = archive
         self.lastFolders = lastFolders
         self.reconnectDelays = reconnectDelays
+        self.authenticator = authenticator
         let folder = archive.url.deletingLastPathComponent()
         let isStandard = archive.url.lastPathComponent == "threads.json"
         let stem = archive.url.deletingPathExtension().lastPathComponent
@@ -1816,13 +1822,19 @@ final class AskSessionStore {
     func send(
         _ prompt: String, in id: UUID, page: BrowserAskPageContext? = nil, attachments: [BrowserAskAttachment] = [],
         turnID: UUID? = nil, clearsPendingAttachments: Bool = true, continues: Bool = false,
-        supportsHandwriting: Bool = false, wakeNotification: AskWakeNotification? = nil, allowOffload: Bool = true
+        supportsHandwriting: Bool = false, wakeNotification: AskWakeNotification? = nil, allowOffload: Bool = true,
+        startedBy starterID: UUID? = nil
     ) {
         let prompt = prompt.trimmingCharacters(in: .whitespacesAndNewlines)
         guard Self.saysSomething(prompt, page) else { return }
         hydrateInPlace(id, waitForPendingWrite: true)
         guard let thread = threadMetadata(id), !thread.isCold else { return }
-        askedElsewhere.remove(id)
+        // A chat that wakes itself, or that another one started, is followed from wherever that one is.
+        if let starterID = starterID ?? (wakeNotification == nil ? nil : id) {
+            if askedElsewhere.contains(starterID) { askedElsewhere.insert(id) }
+        } else {
+            askedElsewhere.remove(id)
+        }
         if clearsPendingAttachments && wakeNotification == nil {
             composers[id] = .init(draft: draft(for: id))
         }
@@ -1907,7 +1919,7 @@ final class AskSessionStore {
         var isOffloadedDispatch = false
         #if os(macOS)
             if allowOffload, tries == 0, runsLocally, request.hostDeviceID == nil, !request.isRunningThere,
-                !askedElsewhere.contains(id), !request.isOffloaded,
+                !request.isOffloaded,
                 !Self.isOnDeviceOnlyProvider(request.providerID),
                 !Self.isOnDeviceOnlyProvider(threadMetadata(id)?.providerID),
                 let isPrivateSpace, let isSpaceLocked,
@@ -2269,11 +2281,44 @@ final class AskSessionStore {
         backend(for: context.thread.hostDeviceID).keepAnswer(approvalID: approvalID, always: always)
     }
 
-    func answer(_ approvalID: UUID, allowed: Bool, always: Bool = false, chosenWorkspacePath: String? = nil) {
-        guard answerDeliveries[approvalID] != .sending, let context = approvalContext(for: approvalID) else { return }
-        let threadID = context.thread.id
-        let hostDeviceID =
-            context.turn.host?.isOffloaded == true ? context.turn.host?.deviceID : context.thread.hostDeviceID
+    /// Answers a question a chat waits on. A yes that signs in on a paired Mac first takes this device's owner, and
+    /// the question stays open when they don't prove who they are.
+    func answer(
+        _ approvalID: UUID, allowed: Bool, always: Bool = false, chosenWorkspacePath: String? = nil,
+        isFromLinkedDevice: Bool = false
+    ) {
+        guard ![.confirming, .sending].contains(answerDeliveries[approvalID]),
+            let context = approvalContext(for: approvalID)
+        else { return }
+        guard allowed, context.approval.usesSavedSignIn else {
+            return deliver(approvalID, allowed: allowed, always: always, chosenWorkspacePath: chosenWorkspacePath)
+        }
+        guard context.hostDeviceID != nil else {
+            // Whoever says yes at this Mac is here, where a sign-in that always asks takes their touch or password.
+            if !isFromLinkedDevice { askedElsewhere.remove(context.thread.id) }
+            return deliver(approvalID, allowed: true, always: always)
+        }
+        answerDeliveries[approvalID] = .confirming
+        Task {
+            let isOwner: Bool?
+            do {
+                isOwner = try await authenticator.authenticate(reason: context.approval.summary)
+            } catch let error as LAError where [.userCancel, .appCancel, .systemCancel].contains(error.code) {
+                isOwner = false
+            } catch {
+                isOwner = nil
+            }
+            guard answerDeliveries[approvalID] == .confirming else { return }
+            answerDeliveries[approvalID] = isOwner == nil ? .failed : nil
+            // Its Space may have been locked while the person was asked.
+            guard isOwner == true, let now = approvalContext(for: approvalID), isVisible(now.thread) else { return }
+            deliver(approvalID, allowed: true, always: always)
+        }
+    }
+
+    private func deliver(_ approvalID: UUID, allowed: Bool, always: Bool, chosenWorkspacePath: String? = nil) {
+        guard let context = approvalContext(for: approvalID) else { return }
+        let (threadID, hostDeviceID) = (context.thread.id, context.hostDeviceID)
         let isWorkspaceApproval = context.approval.kind != .action
         let backend = backend(for: hostDeviceID)
         var allowed = allowed
@@ -2312,7 +2357,7 @@ final class AskSessionStore {
     }
 
     private func approvalContext(for approvalID: UUID) -> (
-        thread: BrowserAskThread, turn: BrowserAskTurn, approval: BrowserAskApproval
+        thread: BrowserAskThread, turn: BrowserAskTurn, approval: BrowserAskApproval, hostDeviceID: UUID?
     )? {
         guard
             let thread = _threads.first(where: {
@@ -2321,7 +2366,9 @@ final class AskSessionStore {
             let turn = thread.turns.last,
             let approval = turn.pendingApprovals.first(where: { $0.id == approvalID })
         else { return nil }
-        return (thread, turn, approval)
+        return (
+            thread, turn, approval, turn.host?.isOffloaded == true ? turn.host?.deviceID : thread.hostDeviceID
+        )
     }
 
     private func makeApprovalReceipt(
@@ -2770,6 +2817,13 @@ final class AskSessionStore {
                 $0.remoteMessageID = messageID ?? $0.remoteMessageID
             }
         case .reasoningDelta(let text): setTurn(turnID, in: id, syncsShell: false) { $0.reasoning += text }
+        case .workSynced(let reasoning, let steps):
+            guard let own = threadMetadata(id)?.turns.first(where: { $0.id == turnID }),
+                steps.count >= own.steps.count
+            else { break }
+            setTurn(turnID, in: id, syncsShell: false) { ($0.reasoning, $0.steps) = (reasoning, steps) }
+            let kept = Set(steps.compactMap(\.workID))
+            if own.steps.contains(where: { $0.workID.map { !kept.contains($0) } == true }) { forgetWorks(of: [own]) }
         case .modelResolved(let title): setTurn(turnID, in: id, syncsShell: false) { $0.modelTitle = title }
         case .stepStarted(let callID, let toolName):
             setTurn(turnID, in: id, syncsShell: false) { turn in
@@ -3047,7 +3101,7 @@ final class AskSessionStore {
         hostDeviceID == nil ? local ?? remote : remote
     }
 
-    private func beginLease(_ id: UUID) {
+    func beginLease(_ id: UUID) {
         var gate = OhmHandLeaseGate()
         gate.beginRun(isPrivateSpace: false, targetResolved: true)
         gate.acquireLease()

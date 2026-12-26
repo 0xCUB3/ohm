@@ -135,7 +135,7 @@ final class AgentSignIn {
                 try await page.ways(at: look.url, named: account)
             }
         for way in ways where await page.offers(way, on: look) {
-            if page.asksFirst(for: way) {
+            if await page.asksFirst(for: way) {
                 return .done(.asksFirst(id: way.id, way: way.way, site: look.url.host() ?? ""))
             }
             guard try await page.use(way, on: look) else { continue }
@@ -166,7 +166,7 @@ protocol AgentSignInPage: AnyObject {
     func ways(at url: URL, named account: String?) async throws -> [SavedSignIn]
     /// Whether the page takes `way` as it is now.
     func offers(_ way: SavedSignIn, on look: AgentSignIn.Look) async -> Bool
-    func asksFirst(for way: SavedSignIn) -> Bool
+    func asksFirst(for way: SavedSignIn) async -> Bool
     /// Fills and sends, or presses, what `way` needs. False when the page didn't take it.
     func use(_ way: SavedSignIn, on look: AgentSignIn.Look) async throws -> Bool
     func press(_ button: AgentSignInButton) async -> Bool

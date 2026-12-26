@@ -19,7 +19,7 @@ extension OhmOhmBrowserBridge {
             signIn = AgentSignIn(page: TabSignIn(tabID: tabID, bridge: self), account: account)
             signIns[tabID] = signIn
         case .allowed(let id):
-            application.vault.allow(id)
+            application.vault.allow(id, asOwner: !isPersonHere)
             fallthrough
         case .personDone:
             guard let begun = signIns[tabID] else { throw BrowserBridgeError.tabNotFound(tabID) }
@@ -160,8 +160,8 @@ private final class TabSignIn: AgentSignInPage {
         try await bridge.savedSignIns(at: url, named: account)
     }
 
-    func asksFirst(for way: SavedSignIn) -> Bool {
-        bridge.application.vault.asksFirst(for: way, asker: bridge.vaultAsker)
+    func asksFirst(for way: SavedSignIn) async -> Bool {
+        await bridge.application.vault.asksFirst(for: way, asker: bridge.vaultAsker)
     }
 
     func offers(_ way: SavedSignIn, on look: AgentSignIn.Look) async -> Bool {

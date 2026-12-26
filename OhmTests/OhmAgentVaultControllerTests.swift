@@ -710,11 +710,13 @@ final class OhmAgentVaultControllerTests: XCTestCase {
 
         let asks = try await found()
         XCTAssertEqual(asks, [ada.id])
-        XCTAssertTrue(controller.asksFirst(for: .login(ada), asker: .ask))
+        let asksOnce = await controller.asksFirst(for: .login(ada), asker: .ask)
+        XCTAssertTrue(asksOnce)
         let others = try await found(asker: .agent)
         XCTAssertEqual(others, [], "Another agent can't ask.")
         controller.allow(ada.id)
-        XCTAssertFalse(controller.asksFirst(for: .login(ada), asker: .ask))
+        let asksAgain = await controller.asksFirst(for: .login(ada), asker: .ask)
+        XCTAssertFalse(asksAgain)
 
         let bob = try await save("bob", at: "https://shop.example")
         do {

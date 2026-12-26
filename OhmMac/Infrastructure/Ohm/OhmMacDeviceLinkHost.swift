@@ -677,8 +677,9 @@ final class OhmMacDeviceLinkHost: BrowserDeviceLinkHosting {
             return .completed(finalText: finalText.flatMap { $0.utf8.count > 256_000 ? nil : $0 })
         case .failed(let message): return .failed(message: message)
         case .stopped: return .stopped
-        case .previewTabs, .reply, .approvalResolved, .approvalExpired, .approvalsSynced, .actionReceiptsSynced,
-            .workspacePathSynced, .spaceSynced, .workspaceBound, .paidUnasked, .signInUsed, .memoryUsed, .pageRead,
+        case .previewTabs, .reply, .workSynced, .approvalResolved, .approvalExpired, .approvalsSynced,
+            .actionReceiptsSynced, .workspacePathSynced, .spaceSynced, .workspaceBound, .paidUnasked, .signInUsed,
+            .memoryUsed, .pageRead,
             .remoteSession, .offloadUnavailable, .lost, .delegatedTaskUpdated:
             return nil
         }
@@ -1053,7 +1054,9 @@ final class OhmMacDeviceLinkHost: BrowserDeviceLinkHosting {
         } else {
             effectiveWorkspacePath = nil
         }
-        ask.answer(decision.approvalID, allowed: decision.approved, chosenWorkspacePath: effectiveWorkspacePath)
+        ask.answer(
+            decision.approvalID, allowed: decision.approved, chosenWorkspacePath: effectiveWorkspacePath,
+            isFromLinkedDevice: true)
         return true
     }
 

@@ -195,7 +195,7 @@ extension AskSessionStore {
             request.task + BrowserAskTurn.contextMarker
             + "(You are a delegated subagent at depth \(child.delegatedDepth)/\(AgentDelegationLimits.maxDepth). "
             + "Do the work yourself unless explicitly asked to delegate.)"
-        send(childPrompt, in: child.id, clearsPendingAttachments: false)
+        send(childPrompt, in: child.id, clearsPendingAttachments: false, startedBy: parent.id)
 
         var (status, workState, summary): (String, String, String?) = ("running", "working", nil)
         var next: String? =
@@ -499,7 +499,7 @@ extension AskSessionStore {
         created.delegatedTrustCeiling = TrustDialMode.strictest(dial(of: parentThreadID), request.callerTrustDial)
         created.isFolderAgents = true
         threads.insert(created, at: 0)
-        send(request.message, in: created.id, clearsPendingAttachments: false)
+        send(request.message, in: created.id, clearsPendingAttachments: false, startedBy: caller.id)
         return .init(
             threadId: created.id.uuidString, title: title, mac: host.isLocal ? nil : host.name,
             provider: sel.providerID, model: sel.modelID, folder: folder, worktreePath: worktreePath, status: "running")
@@ -515,7 +515,7 @@ extension AskSessionStore {
         let action: String
         switch request.mode {
         case .steer:
-            send(trimmed, in: target.id, clearsPendingAttachments: false)
+            send(trimmed, in: target.id, clearsPendingAttachments: false, startedBy: target.id)
             action = "steered"
         case .queue:
             _ = enqueue(trimmed, in: target.id)
@@ -525,7 +525,7 @@ extension AskSessionStore {
                 _ = enqueue(trimmed, in: target.id)
                 action = "queued"
             } else {
-                send(trimmed, in: target.id, clearsPendingAttachments: false)
+                send(trimmed, in: target.id, clearsPendingAttachments: false, startedBy: target.id)
                 action = "sent"
             }
         }

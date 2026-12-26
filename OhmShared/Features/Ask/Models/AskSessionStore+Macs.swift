@@ -426,6 +426,8 @@ extension AskSessionStore {
         markDirty(id, content: true)
         let thread = threads[index]
         guard let turn = thread.runningTurn else { return }
+        // Without a lease of its own here, a yes to the turn's questions would reach the Mac as a no.
+        beginLease(id)
         start(
             BrowserAskTurnRequest(
                 threadID: id, turnID: turn.id, prompt: turn.prompt, steer: false, providerID: turn.providerID,

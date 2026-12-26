@@ -5,7 +5,7 @@ import SwiftUI
 struct OrbitAskWorkTimelineView: View, Equatable {
     // MARK: - Types
 
-    private enum Entry: Identifiable {
+    enum Entry: Identifiable {
         case thought(id: String, text: String)
         case step(BrowserAskStep)
         var id: String {
@@ -16,7 +16,7 @@ struct OrbitAskWorkTimelineView: View, Equatable {
         }
         var step: BrowserAskStep? { if case .step(let step) = self { step } else { nil } }
     }
-    private enum Section: Identifiable {
+    enum Section: Identifiable {
         case message(id: String, text: String)
         case work([Entry])
         case chats([BrowserAskStep])
@@ -144,7 +144,10 @@ struct OrbitAskWorkTimelineView: View, Equatable {
 
     // MARK: - Actions - Order
 
-    private static func sections(of turn: BrowserAskTurn) -> [Section] {
+    /// The turn's work in order. While it is at work every thought stands on its own, so what the agent said stays
+    /// up as steps come in after it. Once it is over, thoughts fold in with the steps around them.
+    static func sections(of turn: BrowserAskTurn) -> [Section] {
+        let isRunning = turn.state.isRunning
         var sections: [Section] = []
         // The section still growing, of work or of chats, which any other kind ends.
         var (work, chats) = ([Entry](), [BrowserAskStep]())
@@ -169,7 +172,10 @@ struct OrbitAskWorkTimelineView: View, Equatable {
             let thoughts = OrbitAskWorkSummary.thoughtBlocks(from: String(text)).reduce(into: [String]()) {
                 if $0.isEmpty || $1.hasPrefix("**") { $0.append($1) } else { $0[$0.count - 1] += "\n\n" + $1 }
             }
-            for (i, thought) in thoughts.enumerated() { add(.thought(id: "thought-\(offset)-\(i)", text: thought)) }
+            for (i, thought) in thoughts.enumerated() {
+                let entry = Entry.thought(id: "thought-\(offset)-\(i)", text: thought)
+                if isRunning { add(.work([entry])) } else { add(entry) }
+            }
         }
         let reasoning = turn.reasoning
         var offset = 0
@@ -181,17 +187,29 @@ struct OrbitAskWorkTimelineView: View, Equatable {
             defer { (cursor, offset) = (next, target) }
             return reasoning[cursor..<next]
         }
+        // What the agent told the person, by where it lies, so a step out of order can't turn it into a thought.
+        var messages = turn.steps.compactMap { step -> Range<Int>? in
+            guard let start = step.narrationStart, let end = step.reasoningOffset, start < end else { return nil }
+            return start..<end
+        }.sorted { $0.upperBound < $1.upperBound }[...]
+        func tell(to end: Int) {
+            while let message = messages.first, message.upperBound <= end {
+                messages.removeFirst()
+                guard message.upperBound > offset else { continue }
+                let start = offset
+                think(advance(to: max(start, message.lowerBound)), at: start)
+                let text = advance(to: message.upperBound)
+                if !text.isEmpty { add(.message(id: "message-\(message.upperBound)", text: String(text))) }
+            }
+            let start = offset
+            think(advance(to: end), at: start)
+        }
         // Turns saved before steps recorded offsets placed all thoughts first.
         let hasPlaces = turn.steps.contains { $0.reasoningOffset != nil }
         if !hasPlaces { think(reasoning[...], at: 0) }
         let hasTasks = turn.steps.contains { $0.delegated != nil }
         for step in turn.steps {
-            if hasPlaces, let end = step.reasoningOffset, end > offset {
-                let start = offset
-                think(advance(to: min(end, max(offset, step.narrationStart ?? end))), at: start)
-                let message = advance(to: end)
-                if !message.isEmpty { add(.message(id: "message-\(end)", text: String(message))) }
-            }
+            if hasPlaces, let end = step.reasoningOffset { tell(to: end) }
             let isTaskCall =
                 step.delegated == nil && OrbitAskWorkSummary.normalizedToolName(step.toolName) == "delegate_task"
             if isTaskCall, hasTasks, !step.isError { continue }
@@ -346,9 +364,6 @@ struct OrbitAskWorkTimelineView: View, Equatable {
                     .clipped()
                     .transition(Self.reveal(reduceMotion: reduceMotion))
             } else if isLatest {
-                if case .thought(_, let text)? = entries.last {
-                    rows(of: [.thought(id: "latest", text: text)]).transition(Self.replacing)
-                }
                 ForEach(active) {
                     OrbitAskStepView(step: $0, turn: turn, actions: actions, toggle: toggle).transition(Self.replacing)
                 }

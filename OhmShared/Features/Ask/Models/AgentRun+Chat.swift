@@ -62,7 +62,10 @@ extension AgentRun {
 extension BrowserAskApproval {
     /// Whether Allow or Don't Allow is all there is to it. A payment and a sign-in are answered in their own words, a
     /// missing folder is chosen, and an app's access is given in System Settings, all in the chat.
-    var takesYesOrNo: Bool { actionVerb == nil && kind != .workspaceMissing && app?.opensSettings != true }
+    /// A saved sign-in waits for the chat as well, which asks the device's owner who they are first.
+    var takesYesOrNo: Bool {
+        actionVerb == nil && kind != .workspaceMissing && app?.opensSettings != true && !usesSavedSignIn
+    }
 }
 
 extension BrowserAskTurn {

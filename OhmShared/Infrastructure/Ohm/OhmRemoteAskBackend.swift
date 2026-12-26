@@ -67,7 +67,10 @@ final class OhmRemoteAskBackend: BrowserAskBackend {
         defer { releaseTurn(turnID, for: plannedSessionID) }
         guard !Task.isCancelled, activeTurnsBySession[plannedSessionID] == turnID else { return }
 
+        // What the turn says since its last step, as the chat here shows it.
         var reply = ""
+        var stepsStarted = 0
+        var syncedRecord: Data?
         var receipts: [RemoteChatMemoryReceipt] = []
         var pendingApprovals: [RemoteChatApproval] = []
         var liveApprovalEpoch = 0
@@ -99,6 +102,9 @@ final class OhmRemoteAskBackend: BrowserAskBackend {
                     case .reasoningDelta(let chunk): continuation.yield(.reasoningDelta(chunk))
                     case .modelResolved(let label): continuation.yield(.modelResolved(label))
                     case .toolCallStarted(let id, let toolName):
+                        // The chat keeps what was said until now with the step, and the reply starts over.
+                        reply = ""
+                        stepsStarted += 1
                         continuation.yield(.stepStarted(id: id, toolName: toolName))
                     case .toolCallDetail(let id, let detail, let kind, let intent):
                         continuation.yield(
@@ -165,6 +171,7 @@ final class OhmRemoteAskBackend: BrowserAskBackend {
             delegatedDepth: request.delegatedDepth,
             isOffloaded: request.isOffloaded ? true : nil)
         let sendStartEpoch = liveApprovalEpoch
+        let sendStartStep = stepsStarted
         let enteredSend = OSAllocatedUnfairLock(initialState: false)
         var detail: RemoteChatSessionDetail
         do {
@@ -188,6 +195,7 @@ final class OhmRemoteAskBackend: BrowserAskBackend {
             return
         }
         var detailEpoch = sendStartEpoch
+        var detailStep = sendStartStep
         let sessionID = detail.session.id
         func isOwned(_ id: UUID) -> Bool {
             let claimed = lastClaimedTurnBySession[id]
@@ -219,13 +227,30 @@ final class OhmRemoteAskBackend: BrowserAskBackend {
             }
         }
 
+        /// Yields the steps a snapshot tells of when no live frames do. False when it has nothing newer to say.
+        func syncWork(of message: RemoteChatMessage?) -> Bool {
+            guard liveTerminalEvent == nil, !sawLiveFrame || !liveStreamActive, let record = message?.record,
+                record != syncedRecord, let turn = try? DeviceLinkCodec.decode(BrowserAskTurn.self, from: record),
+                turn.steps.count >= stepsStarted
+            else { return false }
+            syncedRecord = record
+            stepsStarted = turn.steps.count
+            continuation.yield(.workSynced(reasoning: turn.reasoning, steps: turn.steps))
+            return true
+        }
         func reconcile(
-            _ snapshot: RemoteChatSessionDetail, includeReply: Bool, fetchedAtEpoch: Int
+            _ snapshot: RemoteChatSessionDetail, includeReply: Bool, fetchedAtEpoch: Int, fetchedAtStep: Int
         ) -> (RemoteChatMessage?, Bool) {
             let (text, last, isStreaming) = Self.reply(to: sentPrompt, in: snapshot)
-            if includeReply, text != reply {
-                reply = text
-                continuation.yield(.reply(text, messageID: last?.id))
+            // A snapshot from before the latest step has the words that step already took along.
+            let isBehind = isStreaming && stepsStarted > fetchedAtStep
+            if includeReply, !isBehind {
+                let hasWork = syncWork(of: last)
+                // An empty reply mid-turn only means its words moved to a step, which must have come along.
+                if hasWork || text != reply && !(isStreaming && text.isEmpty) {
+                    reply = text
+                    continuation.yield(.reply(text, messageID: last?.id))
+                }
             }
             if let used = last?.memoryReceipts, used != receipts {
                 receipts = used
@@ -259,18 +284,21 @@ final class OhmRemoteAskBackend: BrowserAskBackend {
         var readsReply = isRunningThere
         while !Task.isCancelled, activeTurnsBySession[plannedSessionID] == turnID {
             if let terminal = liveTerminalEvent {
-                let pollStartEpoch = liveApprovalEpoch
+                let (pollStartEpoch, pollStartStep) = (liveApprovalEpoch, stepsStarted)
                 if let finalSnapshot = try? await bridge.call(
                     host, retryOnTransportError: true, { try await $0.fetchChatSession(sessionID) })
                 {
-                    _ = reconcile(finalSnapshot, includeReply: true, fetchedAtEpoch: pollStartEpoch)
+                    _ = reconcile(
+                        finalSnapshot, includeReply: true, fetchedAtEpoch: pollStartEpoch,
+                        fetchedAtStep: pollStartStep)
                 }
                 guard activeTurnsBySession[plannedSessionID] == turnID else { return }
                 continuation.yield(terminal)
                 return
             }
             let (last, isStreaming) = reconcile(
-                detail, includeReply: readsReply || !sawLiveFrame || !liveStreamActive, fetchedAtEpoch: detailEpoch)
+                detail, includeReply: readsReply || !sawLiveFrame || !liveStreamActive, fetchedAtEpoch: detailEpoch,
+                fetchedAtStep: detailStep)
             readsReply = false
             if !isStreaming, !detail.session.isRunning, let last {
                 guard activeTurnsBySession[plannedSessionID] == turnID else { return }
@@ -289,11 +317,11 @@ final class OhmRemoteAskBackend: BrowserAskBackend {
             guard !Task.isCancelled, activeTurnsBySession[plannedSessionID] == turnID else { return }
             if liveTerminalEvent != nil { continue }
             do {
-                let pollStartEpoch = liveApprovalEpoch
+                let (pollStartEpoch, pollStartStep) = (liveApprovalEpoch, stepsStarted)
                 detail = try await bridge.call(host, retryOnTransportError: true) {
                     try await $0.fetchChatSession(sessionID)
                 }
-                detailEpoch = pollStartEpoch
+                (detailEpoch, detailStep) = (pollStartEpoch, pollStartStep)
                 lastAnswer = .now
             } catch is CancellationError {
                 return

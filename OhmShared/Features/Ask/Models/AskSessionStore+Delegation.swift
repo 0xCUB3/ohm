@@ -798,21 +798,14 @@ extension AskSessionStore {
                 turn.steps[idx].isError = isError
                 if isFinished { turn.steps[idx].finishedAt = .now }
             } else {
-                var preservedOffset: Int?
-                var preservedNarrationStart: Int?
-                var preservedStartedAt: Date?
-                if let bareIndex = turn.steps.firstIndex(where: { step in
+                let bareIndex = turn.steps.firstIndex(where: { step in
                     step.id != stepID
                         && step.delegated == nil
                         && !step.isError
                         && OrbitAskWorkSummary.normalizedToolName(step.toolName) == "delegate_task"
                         && (step.detail?.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ?? true)
-                }) {
-                    let removed = turn.steps.remove(at: bareIndex)
-                    preservedOffset = removed.reasoningOffset
-                    preservedNarrationStart = removed.narrationStart
-                    preservedStartedAt = removed.startedAt
-                }
+                })
+                let bare = bareIndex.map { turn.steps[$0] }
                 var step = BrowserAskStep(
                     id: stepID,
                     toolName: "delegate_task",
@@ -820,12 +813,13 @@ extension AskSessionStore {
                     kind: .agent,
                     isFinished: isFinished,
                     isError: isError,
-                    reasoningOffset: preservedOffset ?? turn.reasoning.count,
-                    narrationStart: preservedNarrationStart,
-                    startedAt: preservedStartedAt ?? .now,
+                    reasoningOffset: bare?.reasoningOffset ?? turn.reasoning.count,
+                    narrationStart: bare?.narrationStart,
+                    startedAt: bare?.startedAt ?? .now,
                     finishedAt: isFinished ? .now : nil)
                 step.delegated = summary
-                turn.steps.append(step)
+                // In the bare step's place, so what was said before it and after it stays in order.
+                if let bareIndex { turn.steps[bareIndex] = step } else { turn.steps.append(step) }
             }
         }
         save()

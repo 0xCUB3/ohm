@@ -44,7 +44,7 @@ private func claudeResult(_ text: String) -> String {
 
 @Suite("Multi-tool turns stream and complete with only the final answer", .serialized)
 struct MultiTurnAnswerHygieneTests {
-    @Test("Claude Code: pre-tool narration beside a tool_use never becomes the streamed or final answer")
+    @Test("Claude Code: narration that didn't stream is told before its tool, and stays out of the final answer")
     func claudeNarrationBesideToolUse() async throws {
         let events = try await runFakeCLI([
             claudeAssistant(text: "Refs shifted; check table.", toolUseID: "toolu_1"),
@@ -52,8 +52,11 @@ struct MultiTurnAnswerHygieneTests {
             claudeAssistant(text: "Jensen first, Jackson last"),
             claudeResult("Jensen first, Jackson last"),
         ]) { ClaudeCodeHarness(executablePath: $0) }
-        #expect(deltas(events) == ["Jensen first, Jackson last"])
-        #expect(events.contains(.toolCallStarted(name: "browser_read", callID: "toolu_1")))
+        #expect(deltas(events) == ["Refs shifted; check table.", "Jensen first, Jackson last"])
+        let told = try #require(events.firstIndex(of: .textDelta("Refs shifted; check table.")))
+        let started = try #require(
+            events.firstIndex(of: .toolCallStarted(name: "browser_read", callID: "toolu_1")))
+        #expect(told < started)
         #expect(events.last == .completed(finalText: "Jensen first, Jackson last"))
     }
 
@@ -90,7 +93,7 @@ struct MultiTurnAnswerHygieneTests {
             claudeToolResult("toolu_1"),
             claudeResult("42"),
         ]) { ClaudeCodeHarness(executablePath: $0) }
-        #expect(deltas(events) == ["42"])
+        #expect(deltas(events) == ["Looking.", "42"])
         #expect(events.last == .completed(finalText: "42"))
     }
 
