@@ -1,5 +1,30 @@
 import SwiftUI
 
+/// Erases what the engines keep for a Space no window has shown, which has no pages to let go of first.
+@MainActor
+final class UnshownSpaceDataDeleter: BrowserSpaceDataDeleting {
+    // MARK: - Variables
+
+    private let browser: BrowserStore
+
+    // MARK: - Initializers
+
+    init(browser: BrowserStore) {
+        self.browser = browser
+    }
+
+    // MARK: - Actions - Deletion
+
+    func deleteData(for deletion: SpaceDeletionState) async throws {
+        let ephemeral = browser.isPrivateBrowsing || BrowserLaunchEnvironment.current.usesEphemeralProfileStorage
+        for profileID in deletion.erasing {
+            let erased = await browser.core.deleteData(
+                DeleteProfileData(requestID: UUID(), profileID: profileID, ephemeral: ephemeral))
+            guard erased else { throw BrowserSpaceDeletionError.dataNotErased }
+        }
+    }
+}
+
 /// Makes a Space or edits one: its name, icon and color, and whether it shares another's sign-ins. Nothing changes until
 /// the person saves.
 struct SpaceSheet: View {
@@ -28,13 +53,14 @@ struct SpaceSheet: View {
     @State private var accent: SpaceAccent
     @State private var isShared: Bool
     @State private var asksToSeparate = false
+    @State private var isSaving = false
     @State private var failure: String?
     @FocusState private var isNaming: Bool
 
     private var isLocked: Bool { space.map(access.isLocked) ?? false }
     private var isGone: Bool { space.map { browser.isDeleting($0.id) } ?? !isNew }
     private var trimmedName: String { name.trimmingCharacters(in: .whitespacesAndNewlines) }
-    private var canSave: Bool { !isLocked && !trimmedName.isEmpty }
+    private var canSave: Bool { !isSaving && !isLocked && !trimmedName.isEmpty }
 
     // MARK: - Initializers
 
@@ -164,28 +190,30 @@ struct SpaceSheet: View {
     }
 
     private func commit() {
-        do {
-            if let space { try change(space) } else { try make() }
-            dismiss()
-        } catch {
-            failure = error.localizedDescription
+        guard !isSaving else { return }
+        isSaving = true
+        Task {
+            defer { isSaving = false }
+            do {
+                if let space { try change(space) } else { try await make() }
+                dismiss()
+            } catch {
+                failure = error.localizedDescription
+            }
         }
     }
 
     /// Makes the Space whole or not at all: one whose name or icon the core refuses goes again before anyone sees it, so
-    /// the person can correct the sheet, sharing included, and try once more.
-    private func make() throws {
+    /// the person can correct the sheet, sharing included, and try once more. A deletion that can't finish keeps its
+    /// record, which the next cleanup resumes, and the refusal is still what the person reads.
+    private func make() async throws {
         let id = UUID()
         do {
             try browser.addSpace(id, sharingWith: isShared ? partner?.id : nil, shows: false)
             if let made = browser.spaceModel(id) { try identify(made) }
         } catch {
             if browser.spaceModel(id) != nil {
-                _ = try? browser.family.commit(
-                    BeginDeletingSpace(
-                        workspaceID: browser.family.workspaceID, windowID: browser.windowID, spaceID: id,
-                        operationID: UUID(), newPrimaryID: nil),
-                    from: browser)
+                try? await browser.deleteSpace(id, dataDeleter: UnshownSpaceDataDeleter(browser: browser))
             }
             throw error
         }

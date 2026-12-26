@@ -145,44 +145,74 @@ private struct MobileBrowserCommandButton: View {
     }
 }
 
-/// Registers secondary hardware-keyboard chords (`⌘←/→`, `⇧⌘[/]`, `⇧⌘\`) outside the visible menu bar.
+/// Registers secondary hardware-keyboard chords (`⌘←/→`, `⇧⌘[/]`, `⇧⌘\`) outside the visible menu bar. Back and
+/// Forward go to an open Peek's page, as the menus' do; the others wait for it to close, and all wait under a sheet.
 struct MobileBrowserShortcutAliases: View {
     // MARK: - Variables
 
     let model: MobileBrowserRootModel
     let isComposing: Bool
 
+    @FocusedValue(\.mobileBrowserCommandContext) private var context
+
+    /// Whether the window's sheet or a Quick Window lies over it.
+    private var isCovered: Bool {
+        model.presentation.sheet != nil || context?.transientBrowsing.quickWindowRequest != nil
+    }
+    private var page: MobileBrowserPage? {
+        isCovered || model.selectedSpaceIsLocked ? nil : context?.page
+    }
+    private var canLeaveTab: Bool { !isCovered && !model.selectedSpaceIsLocked && context?.showsPeek == false }
+
     // MARK: - Body
 
     var body: some View {
         ZStack {
             if !isComposing {
-                Button("Back") { model.selectedPage?.goBack() }
+                let page = page
+                let canLeaveTab = canLeaveTab
+                let canChangeTab = canLeaveTab && model.neighboringTabs.count > 1
+                Button("Back") { perform { page?.goBack() } }
                     .keyboardShortcut(.leftArrow)
-                    .disabled(model.selectedPage?.live.canGoBack != true)
-                Button("Forward") { model.selectedPage?.goForward() }
+                    .disabled(page?.live.canGoBack != true)
+                Button("Forward") { perform { page?.goForward() } }
                     .keyboardShortcut(.rightArrow)
-                    .disabled(model.selectedPage?.live.canGoForward != true)
-                Button("Previous Tab") { _ = model.showNeighbor(-1) }
+                    .disabled(page?.live.canGoForward != true)
+                Button("Previous Tab") { perform { _ = model.showNeighbor(-1) } }
                     .keyboardShortcut("[", modifiers: [.command, .shift])
-                    .disabled(model.selectedSpaceIsLocked || model.neighboringTabs.count < 2)
-                Button("Next Tab") { _ = model.showNeighbor(1) }
+                    .disabled(!canChangeTab)
+                Button("Next Tab") { perform { _ = model.showNeighbor(1) } }
                     .keyboardShortcut("]", modifiers: [.command, .shift])
-                    .disabled(model.selectedSpaceIsLocked || model.neighboringTabs.count < 2)
+                    .disabled(!canChangeTab)
                 Button("Tab Overview") {
-                    if model.overview.phase.isOpenOrOpening {
-                        model.overview.close()
-                    } else {
-                        model.overview.open()
+                    perform {
+                        if model.overview.phase.isOpenOrOpening {
+                            model.overview.close()
+                        } else {
+                            model.overview.open()
+                        }
                     }
                 }
                 .keyboardShortcut("\\", modifiers: [.command, .shift])
-                .disabled(model.selectedSpaceIsLocked)
+                .disabled(!canLeaveTab)
             }
         }
         .frame(width: 0, height: 0)
         .opacity(0)
         .allowsHitTesting(false)
         .accessibilityHidden(true)
+    }
+
+    // MARK: - Actions - Commands
+
+    /// Runs `action` unless a view inside the window presented something over it that the model doesn't know of, such
+    /// as the Space sheet or an alert. A popover covers nothing.
+    private func perform(_ action: () -> Void) {
+        if let presented = model.pages.presentationWindow?.rootViewController?.presentedViewController,
+            !presented.isBeingDismissed, presented.modalPresentationStyle != .popover
+        {
+            return
+        }
+        action()
     }
 }

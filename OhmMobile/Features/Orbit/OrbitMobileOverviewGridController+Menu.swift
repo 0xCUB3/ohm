@@ -55,13 +55,7 @@ extension OrbitMobileOverviewGridController {
     ) -> [UIMenuElement] {
         var items: [UIMenuElement] = []
         if let page {
-            let translation = page.translation
-            if translation.isOffered, !page.readerModeState.isActive {
-                items.append(
-                    item(
-                        String(localized: translation.actionTitle), translation.isWorking ? "stop.circle" : "translate",
-                        perform: translation.act))
-            }
+            if !page.readerModeState.isActive { items += translationItems(for: page.translation) }
             items.append(
                 // The find bar is the page's, so the page comes back for it.
                 item(String(localized: "Find on Page"), "text.page.badge.magnifyingglass") { [model] in
@@ -93,6 +87,26 @@ extension OrbitMobileOverviewGridController {
                 })
         }
         return items
+    }
+
+    /// `BrowserTranslationMenuItem` as UIKit's menu shows it.
+    private func translationItems(for translation: BrowserPageTranslation) -> [UIMenuElement] {
+        var items: [UIMenuElement] = []
+        if let reason = translation.unavailableReason {
+            items.append(item(reason, "translate", attributes: .disabled) {})
+        }
+        if translation.isWorking || translation.phase == .translated {
+            items.append(
+                item(
+                    String(localized: translation.actionTitle),
+                    translation.isWorking ? "stop.circle" : "arrow.uturn.backward", perform: translation.act))
+        }
+        return items
+            + translation.choices.map { language in
+                item(
+                    String(localized: "Translate to \(BrowserPageTranslation.name(of: language))"), "translate"
+                ) { translation.translate(to: language) }
+            }
     }
 
     private func tabItems(for tab: TabStateModel, in space: SpaceModel) -> [UIMenuElement] {
