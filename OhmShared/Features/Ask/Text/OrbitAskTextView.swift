@@ -272,9 +272,9 @@ final class OrbitAskTextView: OrbitAskPlatformTextView {
         Self.plainText(of: sanitizedSelection(in: range))
     }
 
-    /// Finds explicit `http://` and `https://` URL ranges in `text`, tracking balanced `[]` and `()`
-    /// so IPv6 hosts, nested query brackets (`bbox=[[1,2],[3,4]]`), and parenthesized paths stay intact
-    /// without merging adjacent Markdown URLs joined by `](`.
+    /// Finds explicit `http://` and `https://` URL ranges in `text` in a single linear pass, tracking balanced `[]`
+    /// and `()` so IPv6 hosts, nested query brackets (`bbox=[[1,2],[3,4]]`), and parenthesized paths stay intact
+    /// without merging adjacent Markdown URLs.
     private static func explicitWebURLRanges(in text: NSString) -> [NSRange] {
         let length = text.length
         guard length >= 7 else { return [] }
@@ -282,31 +282,44 @@ final class OrbitAskTextView: OrbitAskPlatformTextView {
         var searchStart = 0
         while searchStart < length {
             let searchRange = NSRange(location: searchStart, length: length - searchStart)
-            let httpRange = text.range(of: "http://", options: [.caseInsensitive], range: searchRange)
-            let httpsRange = text.range(of: "https://", options: [.caseInsensitive], range: searchRange)
-            let schemeRange: NSRange
-            switch (httpRange.location != NSNotFound, httpsRange.location != NSNotFound) {
-            case (true, true):
-                schemeRange = httpRange.location < httpsRange.location ? httpRange : httpsRange
-            case (true, false):
-                schemeRange = httpRange
-            case (false, true):
-                schemeRange = httpsRange
-            case (false, false):
-                return ranges
+            let sep = text.range(of: "://", range: searchRange)
+            guard sep.location != NSNotFound else { return ranges }
+            let schemeStart: Int
+            if sep.location >= 5,
+                text.compare(
+                    "https", options: [.caseInsensitive], range: NSRange(location: sep.location - 5, length: 5))
+                    == .orderedSame
+            {
+                schemeStart = sep.location - 5
+            } else if sep.location >= 4,
+                text.compare(
+                    "http", options: [.caseInsensitive], range: NSRange(location: sep.location - 4, length: 4))
+                    == .orderedSame
+            {
+                schemeStart = sep.location - 4
+            } else {
+                searchStart = NSMaxRange(sep)
+                continue
             }
-            var cursor = NSMaxRange(schemeRange)
+            let afterScheme = NSMaxRange(sep)
+            var cursor = afterScheme
             var bracketDepth = 0
             var parenDepth = 0
+            var pastAuthority = false
             while cursor < length {
                 let unit = text.character(at: cursor)
                 if unit == 0x2060 || Self.isExplicitURLStopUnit(unit) { break }
+                if unit == 0x2F || unit == 0x3F || unit == 0x23 {  // / ? #
+                    pastAuthority = true
+                }
                 if unit == 0x5B {  // '['
                     bracketDepth += 1
                 } else if unit == 0x5D {  // ']'
                     if bracketDepth > 0 {
                         bracketDepth -= 1
-                    } else if cursor + 1 >= length || Self.isMarkdownAfterBracketUnit(text.character(at: cursor + 1)) {
+                    } else if !pastAuthority || cursor + 1 >= length
+                        || Self.isMarkdownAfterBracketUnit(text.character(at: cursor + 1))
+                    {
                         break
                     }
                 } else if unit == 0x28 {  // '('
@@ -314,20 +327,22 @@ final class OrbitAskTextView: OrbitAskPlatformTextView {
                 } else if unit == 0x29 {  // ')'
                     if parenDepth > 0 {
                         parenDepth -= 1
-                    } else {
+                    } else if !pastAuthority || cursor + 1 >= length
+                        || Self.isMarkdownAfterBracketUnit(text.character(at: cursor + 1))
+                    {
                         break
                     }
                 }
                 cursor += 1
             }
             var end = cursor
-            while end > NSMaxRange(schemeRange), Self.isTrailingSentenceUnit(text.character(at: end - 1)) {
+            while end > afterScheme, Self.isTrailingSentenceUnit(text.character(at: end - 1)) {
                 end -= 1
             }
-            if end > NSMaxRange(schemeRange) {
-                ranges.append(NSRange(location: schemeRange.location, length: end - schemeRange.location))
+            if end > afterScheme {
+                ranges.append(NSRange(location: schemeStart, length: end - schemeStart))
             }
-            searchStart = max(cursor, NSMaxRange(schemeRange))
+            searchStart = max(cursor, afterScheme)
         }
         return ranges
     }
