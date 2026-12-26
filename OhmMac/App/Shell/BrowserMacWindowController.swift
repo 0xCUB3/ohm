@@ -10,7 +10,7 @@ final class BrowserMacWindowController: NSObject, NSWindowDelegate {
 
     static let fullScreenToolbarKey = "ohm.alwaysShowsToolbarInFullScreen"
     static var alwaysShowsToolbar: Bool {
-        get { UserDefaults.standard.bool(forKey: fullScreenToolbarKey) }
+        get { UserDefaults.standard.object(forKey: fullScreenToolbarKey) as? Bool ?? true }
         set {
             UserDefaults.standard.set(newValue, forKey: fullScreenToolbarKey)
             guard let window = NSApp.keyWindow, let controller = window.delegate as? BrowserMacWindowController,
@@ -69,7 +69,7 @@ final class BrowserMacWindowController: NSObject, NSWindowDelegate {
     func window(
         _ window: NSWindow, willUseFullScreenPresentationOptions proposedOptions: NSApplication.PresentationOptions
     ) -> NSApplication.PresentationOptions {
-        Self.alwaysShowsToolbar
+        Self.alwaysShowsToolbar || !proposedOptions.contains(.autoHideMenuBar)
             ? proposedOptions.subtracting(.autoHideToolbar) : proposedOptions.union(.autoHideToolbar)
     }
 

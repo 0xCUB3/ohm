@@ -93,6 +93,8 @@ struct OrbitAskThreadSidebar: View {
     /// Whether the list has its own button for a new chat.
     let showsNewThread: Bool
     let onExitSearch: () -> Void
+    /// A click on the current chat leaves List's selection unchanged.
+    var onReselect: (() -> Void)? = nil
     /// Hides the list, where it stays open beside the chat.
     var onHide: (() -> Void)? = nil
     var onPrefetch: ((UUID) -> Void)? = nil
@@ -357,6 +359,10 @@ struct OrbitAskThreadSidebar: View {
                 onPrefetch: onPrefetch.map { prefetch in { prefetch(item.id) } }
             )
             .contentShape(Rectangle())
+            .simultaneousGesture(
+                TapGesture().onEnded { onReselect?() },
+                isEnabled: onReselect != nil && item.id == selectedThreadID
+            )
             // Over the time, which keeps its place, so nothing in the row moves under the pointer.
             .overlay(alignment: .topTrailing) {
                 if isHovered {

@@ -252,6 +252,23 @@ final class BrowserPageAutofillTests: XCTestCase {
 
     // MARK: - Actions - Passkeys
 
+    func testWithdrawnPromptCannotPresentASheet() {
+        let window = NSWindow(
+            contentRect: NSRect(x: 0, y: 0, width: 400, height: 300), styleMask: .titled, backing: .buffered,
+            defer: false)
+        window.orderBack(nil)
+        defer { window.orderOut(nil) }
+        XCTAssertTrue(window.isVisible)
+        let dismissal = BrowserPromptDismissal()
+        dismissal.dismiss()
+        var answer: Bool?
+        BrowserDialogPresenter().presentConfirm(
+            message: "Withdrawn", request: URLRequest(url: Self.site), on: window, dismissal: dismissal
+        ) { answer = $0 }
+        XCTAssertNil(window.attachedSheet)
+        XCTAssertEqual(answer, false)
+    }
+
     /// A page that waits for a passkey hears nothing, whether Ohm keeps one or
     /// not, until the person picks it and proves who they are.
     func testAWaitingPageHearsOnlyOfThePasskeyThePersonChose() async throws {

@@ -609,9 +609,11 @@ private struct OrbitSidebarFolderRow: View {
             return model.browser.moveTab(
                 item, to: folder.location, folderID: folder.id, before: nil, matching: spaceAssignment)
         }
-        guard item.spaceAssignment == spaceAssignment else {
-            return model.browser.moveTab(
-                item, to: folder.location, folderID: folder.parentID, before: nil, matching: spaceAssignment)
+        if item.spaceAssignment != spaceAssignment {
+            guard
+                model.browser.moveTab(
+                    item, to: folder.location, folderID: folder.parentID, before: nil, matching: spaceAssignment)
+            else { return false }
         }
         if zone == .before {
             return model.browser.fileTabs(

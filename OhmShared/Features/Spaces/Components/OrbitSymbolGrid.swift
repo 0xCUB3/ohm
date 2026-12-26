@@ -114,6 +114,7 @@ struct OrbitSymbolGrid: View {
 
     /// The name `symbol` has here: an icon we offer is outlined, so its filled form is the same choice.
     private static func canonical(_ symbol: String) -> String {
+        if symbol.isEmpty || symbol == "circle.fill" { return "circle" }
         guard symbol.hasSuffix(".fill") else { return symbol }
         let outlined = String(symbol.dropLast(".fill".count))
         return choices.contains { $0.id == outlined } ? outlined : symbol

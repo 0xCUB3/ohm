@@ -22,6 +22,7 @@ extension MobileBrowserPage {
     func choosePasskey(
         among accounts: [PasskeyAccount], for site: String, dismissal: BrowserPromptDismissal
     ) async -> UUID? {
+        guard let window = webView.window else { return nil }
         let titles = accounts.map(\.title)
         var choices = accounts.map { account in
             // An alert's buttons hold one line, so what tells accounts apart joins it only where the name doesn't.
@@ -33,7 +34,7 @@ extension MobileBrowserPage {
         choices.append(.init(title: String(localized: PromptLabel.cancel.text), style: .cancel) { _ in nil })
         return await MobileBrowserDialogPresenter.ask(
             String(localized: "Choose a Passkey for “\(site)”"), message: "", choices: choices, otherwise: nil,
-            dismissal: dismissal)
+            dismissal: dismissal, in: window)
     }
 
     func explain(_ refusal: PasskeyRefusal, to site: String) async {

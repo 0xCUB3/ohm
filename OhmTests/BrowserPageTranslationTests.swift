@@ -5,6 +5,28 @@ import XCTest
 
 @MainActor
 final class BrowserPageTranslationTests: XCTestCase {
+    func testTranslationNoticesRespectPrivateSessionsSpacesAndWindows() {
+        let page = BrowserPageTranslation()
+        let window = UUID()
+        page.noticeSpaceID = UUID()
+        let url = URL(string: "https://translation.example")
+        page.documentURLDidChange(from: url, to: url)
+        var privateSites = Set<String>()
+        func notices(in id: UUID) -> Bool {
+            BrowserPageTranslationHost.notesSite(page, in: id, privateSites: &privateSites)
+        }
+        XCTAssertTrue(notices(in: window))
+        XCTAssertFalse(notices(in: window))
+        privateSites.removeAll()
+        XCTAssertTrue(notices(in: window))
+        page.isPrivateBrowsing = false
+        XCTAssertTrue(notices(in: window))
+        XCTAssertFalse(notices(in: window))
+        XCTAssertTrue(notices(in: UUID()))
+        page.noticeSpaceID = UUID()
+        XCTAssertTrue(notices(in: window))
+    }
+
     func testTranslationPreservesEditableContentAndWebsiteChangesOnRestore() async throws {
         let web = try await fixture()
         let document = BrowserTranslationDocument(webView: web)

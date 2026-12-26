@@ -17,7 +17,9 @@ final class MobileBrowserPage: NSObject, BrowserMediaSessionCommandEndpoint {
     let webView: WKWebView
     var webKitView: WKWebView? { webView }
     @ObservationIgnored let pageEngine: BrowserWebKitPageEngine
-    weak var host: MobileBrowserPageStore?
+    weak var host: MobileBrowserPageStore? {
+        didSet { translation.isPrivateBrowsing = isPrivateBrowsing }
+    }
     var wasOpenedAsPopup = false
     /// True from adoption until WebKit starts the popup's own navigation.
     var isAwaitingPopupNavigation = false
@@ -179,6 +181,8 @@ final class MobileBrowserPage: NSObject, BrowserMediaSessionCommandEndpoint {
         webView = webKitPage.webView
         pageEngine = webKitPage.engine
         super.init()
+        translation.noticeSpaceID = spaceID
+        translation.isPrivateBrowsing = isPrivateBrowsing
         externalSchemeCoordinator.handedOff = { [weak self] in self?.discardEmptySurfaceIfNeeded() }
         zoomSession.apply = { [weak self] zoom in self?.enginePage.zoom(to: zoom) }
         if pageZoom != BrowserDefaultPageZoomStore.defaultLevel { webView.pageScale = pageZoom }

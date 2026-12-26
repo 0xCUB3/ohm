@@ -42,6 +42,8 @@ final class BrowserPageTranslation {
 
     // MARK: - Variables
 
+    var noticeSpaceID: UUID?
+    var isPrivateBrowsing = true
     private(set) var phase = Phase.none
     /// The page's language and the one it is translated to, as identifiers.
     private(set) var sourceID = ""

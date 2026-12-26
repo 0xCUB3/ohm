@@ -217,9 +217,10 @@ extension BrowserPlatformPage {
     /// by itself, as cancelled, once `document` is gone or its Space locks.
     private func choosePasskey(from passkeys: [VaultPasskeyMetadata], for site: String, in document: Int) async -> UUID?
     {
-        guard isSeen else { return nil }
+        guard committedNavigationCount == document, !isLockedForPasskeys, isSeen else { return nil }
         let dismissal = BrowserPromptDismissal()
         dismissOnceGone(dismissal, document: document)
+        guard !dismissal.isDismissed else { return nil }
         return await choosePasskey(among: passkeys.map(PasskeyAccount.init), for: site, dismissal: dismissal)
     }
 

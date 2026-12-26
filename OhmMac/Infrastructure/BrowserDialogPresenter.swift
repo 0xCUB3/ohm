@@ -475,6 +475,7 @@ final class BrowserDialogPresenter {
         dismissal: BrowserPromptDismissal? = nil,
         completion: @escaping @MainActor @Sendable (NSApplication.ModalResponse) -> Void
     ) {
+        guard dismissal?.isDismissed != true else { return completion(.cancel) }
         if comesForward, !NSApp.isActive { NSApp.activate(ignoringOtherApps: true) }
         let host = preferred ?? hostWindow
         Self.adapt(alert, to: host)

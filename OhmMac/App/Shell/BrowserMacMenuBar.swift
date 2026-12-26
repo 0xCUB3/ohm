@@ -1,5 +1,6 @@
 import AppKit
 import Observation
+import SwiftUI
 
 /// The application's AppKit menu bar, laid out from `ShortcutMenu` around AppKit's application, Edit, Window,
 /// and Help menus. Visibility follows the engines offered by the read model.
@@ -30,7 +31,7 @@ final class BrowserMacMenuBar: NSObject, NSMenuDelegate, NSMenuItemValidation {
     private var selectionItems: [NSMenuItem] = []
     private weak var deviceSimulatorItem: NSMenuItem?
     private weak var pageMenu: NSMenu?
-    private var engineItems: [NSMenuItem] = []
+    private var pageItems: [NSMenuItem] = []
     private weak var historyMenu: NSMenu?
     private var recentHistoryItems: [NSMenuItem] = []
     /// Symbols converted to images only when their menu first opens.
@@ -155,7 +156,7 @@ final class BrowserMacMenuBar: NSObject, NSMenuDelegate, NSMenuItemValidation {
 
     func menuNeedsUpdate(_ menu: NSMenu) {
         loadSymbols(in: menu)
-        if menu === pageMenu { refreshEngineRows() }
+        if menu === pageMenu { refreshPageRows() }
         if menu === historyMenu { refreshRecentHistory() }
         refreshBindings()
         refreshOffers()
@@ -370,9 +371,9 @@ final class BrowserMacMenuBar: NSObject, NSMenuDelegate, NSMenuItemValidation {
         }
     }
 
-    private func refreshEngineRows() {
+    private func refreshPageRows() {
         guard let pageMenu else { return }
-        let items = (shell.pageActions?.pageEngineRows ?? []).map { row in
+        var items = (shell.pageActions?.pageEngineRows ?? []).map { row in
             let item = NSMenuItem(title: row.title, action: #selector(chooseEngine(_:)), keyEquivalent: "")
             item.image = NSImage(systemSymbolName: row.symbol, accessibilityDescription: nil)
             item.state = row.isOn == true ? .on : .off
@@ -380,7 +381,14 @@ final class BrowserMacMenuBar: NSObject, NSMenuDelegate, NSMenuItemValidation {
             item.representedObject = row.choice
             return item
         }
-        replace(&engineItems, in: pageMenu, with: items)
+        if shell.pageActions?.commandPage?.readerModeState.isActive == true {
+            let appearance = NSHostingMenu(rootView: BrowserReaderAppearanceMenu())
+            if let item = appearance.items.first {
+                appearance.removeItem(item)
+                items.append(item)
+            }
+        }
+        replace(&pageItems, in: pageMenu, with: items)
     }
 
     private func refreshTitles(in menu: NSMenu) {

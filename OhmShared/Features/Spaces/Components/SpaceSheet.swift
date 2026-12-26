@@ -52,7 +52,7 @@ struct SpaceSheet: View {
             partner = browser.isPrivateBrowsing ? nil : browser.shownSpace.flatMap { access.isLocked($0) ? nil : $0 }
         }
         _name = State(initialValue: edited?.settings.name ?? "")
-        _symbol = State(initialValue: edited?.settings.symbol ?? "")
+        _symbol = State(initialValue: edited?.settings.symbol ?? "circle")
         _accent = State(initialValue: edited?.settings.accent ?? Self.leastWorn(in: browser))
         _isShared = State(initialValue: partner != nil)
     }

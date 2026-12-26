@@ -13,16 +13,17 @@ struct BrowserPageTranslationHost: ViewModifier {
         let isOffered: Bool
     }
 
+    private struct NoticeScope: Hashable {
+        let windowID: UUID
+        let spaceID: UUID
+    }
+
     // MARK: - Static Variables
 
     /// How long a page stays on screen before it is taken as the one the
     /// person came to, rather than one they swipe past.
     private static let settling = Duration.milliseconds(300)
-    #if os(iOS)
-        /// The sites each window has said are in another language, or
-        /// translated, so it says so once.
-        @MainActor private static var noticedSites: [UUID?: Set<String>] = [:]
-    #endif
+    @MainActor private static var noticedSites: [NoticeScope: Set<String>] = [:]
 
     // MARK: - Variables
 
@@ -33,6 +34,7 @@ struct BrowserPageTranslationHost: ViewModifier {
 
     #if os(iOS)
         @Environment(\.liveSessionWindowID) private var windowID
+        @State private var privateNoticedSites: Set<String> = []
     #endif
 
     // MARK: - Body
@@ -94,8 +96,18 @@ struct BrowserPageTranslationHost: ViewModifier {
         /// Notes the page's site for this window, and answers whether it is
         /// the first time.
         private func notesSite() -> Bool {
-            guard let site = translation.site else { return false }
-            return Self.noticedSites[windowID, default: []].insert(site).inserted
+            Self.notesSite(translation, in: windowID, privateSites: &privateNoticedSites)
         }
     #endif
+
+    static func notesSite(
+        _ translation: BrowserPageTranslation, in windowID: UUID?, privateSites: inout Set<String>
+    ) -> Bool {
+        guard let site = translation.site else { return false }
+        guard !translation.isPrivateBrowsing, let windowID, let spaceID = translation.noticeSpaceID else {
+            return privateSites.insert(site).inserted
+        }
+        let scope = NoticeScope(windowID: windowID, spaceID: spaceID)
+        return noticedSites[scope, default: []].insert(site).inserted
+    }
 }

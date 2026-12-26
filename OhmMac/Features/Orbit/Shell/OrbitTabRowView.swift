@@ -807,14 +807,14 @@ private struct OrbitSplitMemberCell: View {
             maxWidth: .infinity, maxHeight: .infinity
         )
         .background {
-            if isHovered {
+            if isActive && layoutMode == .topbar {
+                Rectangle().fill(colorScheme == .dark ? OrbitSelectedTabPill.darkHighlight : Color.white.opacity(0.5))
+            } else if isHovered && layoutMode == .topbar {
+                Rectangle().fill(OrbitTokens.hoverFill(for: colorScheme))
+            } else if isHovered {
                 Rectangle().fill(.quaternary)
             } else if isActive {
-                // In the strip the card in use goes further the way the selected tab does.
-                Rectangle().fill(
-                    layoutMode == .topbar
-                        ? (colorScheme == .dark ? .black.opacity(0.16) : .white.opacity(0.5))
-                        : Color.primary.opacity(0.06))
+                Rectangle().fill(Color.primary.opacity(0.06))
             }
         }
         .onHover { hovering in withAnimation(OrbitTokens.hoverFade) { isHovered = hovering } }

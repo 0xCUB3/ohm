@@ -20,7 +20,7 @@ enum MobileBrowserDialogPresenter {
     /// because its question no longer waits.
     static func ask<Answer: Sendable>(
         _ title: String, message: String, fields: [(UITextField) -> Void] = [], choices: [Choice<Answer>],
-        otherwise: Answer, dismissal: BrowserPromptDismissal? = nil,
+        otherwise: Answer, dismissal: BrowserPromptDismissal? = nil, in window: UIWindow? = nil,
         answer: @escaping @MainActor (Answer) -> Void
     ) {
         var waiting: (@MainActor (Answer) -> Void)? = answer
@@ -36,9 +36,10 @@ enum MobileBrowserDialogPresenter {
                     settle(choice.answer(alert?.textFields?.map { $0.text ?? "" } ?? []))
                 })
         }
-        guard let presenter = topViewController(), !presenter.isBeingPresented, !presenter.isBeingDismissed,
+        guard dismissal?.isDismissed != true, let presenter = topViewController(in: window),
+            !presenter.isBeingPresented, !presenter.isBeingDismissed,
             !(presenter is UIAlertController), presenter.presentedViewController == nil,
-            presenter.viewIfLoaded?.window != nil
+            let attached = presenter.viewIfLoaded?.window, window == nil || attached === window
         else {
             settle(otherwise)
             return
@@ -53,11 +54,12 @@ enum MobileBrowserDialogPresenter {
 
     static func ask<Answer: Sendable>(
         _ title: String, message: String, fields: [(UITextField) -> Void] = [], choices: [Choice<Answer>],
-        otherwise: Answer, dismissal: BrowserPromptDismissal? = nil
+        otherwise: Answer, dismissal: BrowserPromptDismissal? = nil, in window: UIWindow? = nil
     ) async -> Answer {
         await withCheckedContinuation { continuation in
             ask(
-                title, message: message, fields: fields, choices: choices, otherwise: otherwise, dismissal: dismissal
+                title, message: message, fields: fields, choices: choices, otherwise: otherwise,
+                dismissal: dismissal, in: window
             ) { continuation.resume(returning: $0) }
         }
     }
@@ -213,12 +215,14 @@ enum MobileBrowserDialogPresenter {
         presenter.present(viewController, animated: true)
     }
 
-    private static func topViewController() -> UIViewController? {
-        var current = UIApplication.shared.connectedScenes
+    private static func topViewController(in window: UIWindow? = nil) -> UIViewController? {
+        let target =
+            window
+            ?? UIApplication.shared.connectedScenes
             .compactMap { $0 as? UIWindowScene }
             .flatMap(\.windows)
-            .first(where: \.isKeyWindow)?
-            .rootViewController
+            .first(where: \.isKeyWindow)
+        var current = target?.rootViewController
         while let presented = current?.presentedViewController {
             current = presented
         }

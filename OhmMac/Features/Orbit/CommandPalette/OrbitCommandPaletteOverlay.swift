@@ -1088,7 +1088,7 @@ private struct ToolbarFieldAnchor: NSViewRepresentable {
             NotificationCenter.default.removeObserver(self)
         }
 
-        func scheduleMeasure() {
+        @objc func scheduleMeasure() {
             guard !measureScheduled else { return }
             measureScheduled = true
             DispatchQueue.main.async { [weak self] in
@@ -1103,16 +1103,17 @@ private struct ToolbarFieldAnchor: NSViewRepresentable {
             guard isActive, let window else { return }
             super.viewDidMoveToWindow()
             let center = NotificationCenter.default
-            center.addObserver(self, selector: #selector(measure), name: NSWindow.didResizeNotification, object: window)
             center.addObserver(
-                self, selector: #selector(measure), name: NSWindow.didEndLiveResizeNotification, object: window)
+                self, selector: #selector(scheduleMeasure), name: NSWindow.didResizeNotification, object: window)
+            center.addObserver(
+                self, selector: #selector(scheduleMeasure), name: NSWindow.didEndLiveResizeNotification, object: window)
             // Toolbar repositioning and sidebar toggles move ancestor viewers without changing self.frame.
             let topAncestor = window.contentView?.superview
             var current: NSView? = self
             while let view = current {
                 view.postsFrameChangedNotifications = true
                 center.addObserver(
-                    self, selector: #selector(measure), name: NSView.frameDidChangeNotification, object: view)
+                    self, selector: #selector(scheduleMeasure), name: NSView.frameDidChangeNotification, object: view)
                 if view === topAncestor { break }
                 current = view.superview
             }
@@ -1121,11 +1122,12 @@ private struct ToolbarFieldAnchor: NSViewRepresentable {
 
         override func layout() {
             super.layout()
-            measure()
+            // Publishing geometry during layout can invalidate AppKit constraints recursively.
+            scheduleMeasure()
         }
 
-        @objc private func measure() {
-            guard let controller, controller.isPresented, window != nil, bounds.width > 0 else { return }
+        private func measure() {
+            guard isActive, let controller, controller.isPresented, window != nil, bounds.width > 0 else { return }
             let frame = convert(bounds, to: nil)
             if frame != controller.toolbarField { controller.toolbarField = frame }
         }

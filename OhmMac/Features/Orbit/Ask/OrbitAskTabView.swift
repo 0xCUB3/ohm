@@ -944,6 +944,7 @@ private struct OrbitAskTabContent: View, Equatable {
                 header.showsThreadList = false
                 requestComposerFocus()
             },
+            onReselect: inline ? nil : { header.showsThreadList = false },
             onHide: inline ? { hidesHistory = true } : nil,
             onPrefetch: { ask.prefetchThread($0) })
     }

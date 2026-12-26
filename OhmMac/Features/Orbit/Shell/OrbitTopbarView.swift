@@ -566,6 +566,8 @@ private struct OrbitTabTrack: ViewModifier {
 }
 
 struct OrbitSelectedTabPill: View {
+    static let darkHighlight = Color.white.opacity(0.16)
+
     @Environment(\.colorScheme) private var colorScheme
     var body: some View {
         let isDark = colorScheme == .dark
