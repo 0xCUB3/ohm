@@ -200,10 +200,6 @@ struct OrbitCommandPaletteOverlay: View {
                 .transition(.opacity)
                 .onAppear { syncOnOpen(flatReset: true) }
                 .onChange(of: controller.query) { _, newValue in
-                    setFlag(
-                        \.allowsInlineCompletion,
-                        newValue.count > controller.lastObservedQuery.count && !newValue.isEmpty)
-                    controller.lastObservedQuery = newValue
                     if controller.selectedID != nil { controller.selectedID = nil }
                     scheduleSearchRefresh(for: newValue)
                 }
@@ -284,8 +280,8 @@ struct OrbitCommandPaletteOverlay: View {
         ) { _, row in
             let isSelected = selected == row.id
             OrbitPaletteDropdownRow(
-                isSelected: isSelected, colorScheme: colorScheme, height: rowH, inset: 10, cornerRadius: 12,
-                selectedFill: .primary.opacity(0.1), onSelect: { selectDisplayedRow(row.id) }
+                isSelected: isSelected, height: rowH, inset: 10, cornerRadius: 12,
+                onPointerMove: { followPointer(to: row.id) }, onSelect: { selectDisplayedRow(row.id) }
             ) { floatingRowLabel(row, showsReturn: isSelected) }.id(row.id)
         }
         .padding([.horizontal, .bottom], 10)
@@ -365,11 +361,10 @@ struct OrbitCommandPaletteOverlay: View {
                 onAcceptInlineCompletion: {
                     if let c = resolveInlineCompletion(in: unlockedSpace) {
                         controller.allowsInlineCompletion = false
-                        controller.lastObservedQuery = c.typed + c.suffix
-                        controller.query = controller.lastObservedQuery
+                        controller.query = c.typed + c.suffix
                     }
                 },
-                onDeleteInlineCompletion: { controller.allowsInlineCompletion = false },
+                onEdit: { isDeletion in setFlag(\.allowsInlineCompletion, !isDeletion) },
                 onFieldChange: { controller.setPaletteTextField($0) },
                 onModifiersChange: { controller.heldModifiers = $0 }, fontSize: floating ? 17 : 13
             )
@@ -433,12 +428,14 @@ struct OrbitCommandPaletteOverlay: View {
             ) { section, row in
                 let isSelected = row.id == activeID
                 OrbitPaletteDropdownRow(
-                    isSelected: isSelected, colorScheme: colorScheme, onSelect: { selectDisplayedRow(row.id) }
+                    isSelected: isSelected, onPointerMove: { followPointer(to: row.id) },
+                    onSelect: { selectDisplayedRow(row.id) }
                 ) { dropdownRowLabel(row, isSelected: isSelected, isTop: section.id == "top") }.id(row.id)
             }
             if showsAskFooter { askFooter }
         }
         .clipShape(shape)
+        .background(Color(nsColor: .windowBackgroundColor).opacity(0.82), in: shape)
         .background {
             Color.clear.orbitFloatingSurface(in: shape, prominence: nil)
                 .background { ResultsPanelAnchor(controller: controller).allowsHitTesting(false) }
@@ -497,27 +494,25 @@ struct OrbitCommandPaletteOverlay: View {
         let showsSubtitle =
             row.subtitle.map { !$0.isEmpty && $0.caseInsensitiveCompare(row.title) != .orderedSame } ?? false
         return HStack(spacing: 12) {
-            OrbitPaletteItemIcon(symbol: row.symbol, faviconData: row.faviconData, isSelected: isSelected)
+            OrbitPaletteItemIcon(symbol: row.symbol, faviconData: row.faviconData)
                 .frame(width: 28, height: 28)
                 .background {
                     if row.faviconData == nil {
                         RoundedRectangle(cornerRadius: 7, style: .continuous)
-                            .fill(isSelected ? Color.white.opacity(0.16) : Color.primary.opacity(0.06))
+                            .fill(Color.primary.opacity(0.06))
                     }
                 }
             VStack(alignment: .leading, spacing: 1) {
                 suggestionTitle(row).font(.system(size: 13, weight: isTop ? .semibold : .regular))
-                    .foregroundStyle(isSelected ? Color.white : .primary).lineLimit(1).truncationMode(.tail)
+                    .lineLimit(1).truncationMode(.tail)
                 if showsSubtitle, let subtitle = row.subtitle {
-                    Text(verbatim: subtitle).font(.system(size: 11))
-                        .foregroundStyle(isSelected ? Color.white.opacity(0.8) : .secondary)
+                    Text(verbatim: subtitle).font(.system(size: 11)).foregroundStyle(.secondary)
                         .lineLimit(1).truncationMode(.middle)
                 }
             }
             Spacer(minLength: 8)
             rowTrailingMarks(
-                row, color: isSelected ? .white.opacity(0.8) : .secondary, monospaced: true, isSelected: isSelected,
-                showsReturn: false)
+                row, color: .secondary, monospaced: true, isSelected: isSelected, showsReturn: false)
         }
     }
 
@@ -591,13 +586,11 @@ struct OrbitCommandPaletteOverlay: View {
         resetInputFlags(
             revealsMatches: activeMode == .ask || (!controller.selectAllOnFocus && !trimmedQuery.isEmpty),
             clearModifiers: flatReset)
-        controller.lastObservedQuery = controller.query
         scheduleSearchRefresh(for: controller.query)
     }
 
     private func resetTransientState() {
         resetInputFlags(revealsMatches: false, clearModifiers: true)
-        controller.lastObservedQuery = ""
         controller.searchEngine.clear()
     }
 
@@ -615,6 +608,8 @@ struct OrbitCommandPaletteOverlay: View {
     {
         DropdownSection(id: id, title: title, rows: chats.map { chatRow($0, now: now) })
     }
+
+    private func followPointer(to id: String) { if controller.selectedID != id { controller.selectedID = id } }
 
     private func moveSelection(by delta: Int) {
         let rows = displayedRows()
@@ -873,6 +868,9 @@ struct OrbitCommandPaletteOverlay: View {
             }
         }
 
+        var commands =
+            raw.count >= 2 && !OrbitCommandPaletteController.looksLikeAddress(raw)
+            ? matchedCommands(raw, allowAll: false) : []
         let chats = askChats(matching: raw).prefix(3).map { chatRow($0, now: now) }
         if top.isEmpty && !raw.isEmpty {
             let isURL = OrbitCommandPaletteController.looksLikeAddress(raw)
@@ -881,9 +879,10 @@ struct OrbitCommandPaletteOverlay: View {
                     id: "direct-\(raw)", title: isURL ? raw : "Search for “\(raw)”",
                     symbol: isURL ? "globe" : "magnifyingglass", action: .navigation(.openAddress(raw))))
         }
-        let commands =
-            raw.count >= 2 && !OrbitCommandPaletteController.looksLikeAddress(raw)
-            ? matchedCommands(raw, allowAll: false).prefix(3) : []
+        // A command named in full comes before the search for its name, unless the query is completing an address.
+        if completion == nil, let named = commands.firstIndex(where: { $0.isTopHit(for: raw) }) {
+            top.insert(commandRow(commands.remove(at: named)), at: 0)
+        }
         var sections = [
             ("top", nil, top), ("sug", floating ? nil : String(localized: "Search Suggestions"), suggestions),
             ("tabs", String(localized: "Open Tabs"), tabs), ("hist", String(localized: "History"), history),
@@ -893,7 +892,8 @@ struct OrbitCommandPaletteOverlay: View {
         // A command the query names goes right under the top hit, unless the query is completing a site's address.
         let isNamed = completion == nil && commands.first?.match(for: raw) == .opensTitle
         sections.insert(
-            ("cmd", String(localized: "Actions"), commands.map(commandRow)), at: isNamed ? 1 : sections.endIndex)
+            ("cmd", String(localized: "Actions"), commands.prefix(3).map(commandRow)),
+            at: isNamed ? 1 : sections.endIndex)
         return sections.compactMap { $2.isEmpty ? nil : DropdownSection(id: $0, title: $1, rows: $2) }
     }
 
@@ -1102,17 +1102,15 @@ private struct ToolbarFieldAnchor: NSViewRepresentable {
     }
 }
 
-/// Isolates row hover state so moving the pointer across suggestions only re-renders the affected row.
+/// A row with the one highlight that the arrow keys and the pointer both move.
 private struct OrbitPaletteDropdownRow<Label: View>: View {
     let isSelected: Bool
-    let colorScheme: ColorScheme
     var height: CGFloat = 40
     var inset: CGFloat = 6
     var cornerRadius: CGFloat = 11
-    var selectedFill = Color.accentColor
+    let onPointerMove: () -> Void
     let onSelect: () -> Void
     @ViewBuilder let label: () -> Label
-    @State private var isHovered = false
 
     var body: some View {
         let shape = RoundedRectangle(cornerRadius: cornerRadius, style: .continuous)
@@ -1121,14 +1119,33 @@ private struct OrbitPaletteDropdownRow<Label: View>: View {
                 .contentShape(shape)
         }
         .buttonStyle(.plain)
-        .background {
-            if isSelected {
-                shape.fill(selectedFill)
-            } else if isHovered {
-                shape.fill(Color.primary.opacity(colorScheme == .dark ? 0.08 : 0.05))
-            }
+        .background { if isSelected { shape.fill(.primary.opacity(0.1)) } }
+        .background { PointerMoves(onMove: onPointerMove).accessibilityHidden(true) }
+        .accessibilityAddTraits(isSelected ? .isSelected : [])
+    }
+}
+
+/// Hears the pointer move over the row it lies behind. A row that scrolls or comes up under a pointer at rest hears
+/// nothing, and SwiftUI's own hover never reaches rows below the toolbar's field.
+private struct PointerMoves: NSViewRepresentable {
+    let onMove: () -> Void
+
+    func makeNSView(context: Context) -> TrackingView { TrackingView() }
+    func updateNSView(_ view: TrackingView, context: Context) { view.onMove = onMove }
+
+    final class TrackingView: NSView {
+        var onMove: () -> Void = {}
+
+        override init(frame: NSRect) {
+            super.init(frame: frame)
+            addTrackingArea(
+                NSTrackingArea(
+                    rect: .zero, options: [.mouseMoved, .activeInKeyWindow, .inVisibleRect], owner: self))
         }
-        .onHover { isHovered = $0 }.accessibilityAddTraits(isSelected ? .isSelected : [])
+        @available(*, unavailable) required init?(coder: NSCoder) { nil }
+
+        override func hitTest(_ point: NSPoint) -> NSView? { nil }
+        override func mouseMoved(with event: NSEvent) { onMove() }
     }
 }
 

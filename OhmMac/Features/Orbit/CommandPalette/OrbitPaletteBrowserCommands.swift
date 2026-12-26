@@ -11,6 +11,8 @@ struct OrbitPaletteBrowserCommand: Identifiable {
     let keywords: [String]
     var shortcut: String? = nil
     var isOn: Bool = false
+    /// Whether it closes or clears something, which a Return meant for a search must never do.
+    var isDestructive: Bool = false
     let action: @MainActor () -> Void
 
     // MARK: - Actions - Matching
@@ -40,6 +42,12 @@ struct OrbitPaletteBrowserCommand: Identifiable {
         return isNamed ? .inKeywords : nil
     }
 
+    /// Whether the query is the command's whole name. One word may as well be a search.
+    func isTopHit(for query: String) -> Bool {
+        let queryWords = Self.words(in: query)
+        return !isDestructive && queryWords.count > 1 && queryWords == Self.words(in: title)
+    }
+
     private static func words(in text: String) -> [String] {
         text.lowercased().split { !$0.isLetter && !$0.isNumber }.map(String.init)
     }
@@ -56,6 +64,18 @@ enum OrbitPaletteBrowserCommands {
 
     private static let windowCommandKinds: Set<ShortcutCommand.Kinds> = [
         .newWindow, .newBlankWindow, .newPrivateWindow, .openPageInPrivateWindow,
+    ]
+    private static let destructiveCommandKinds: Set<ShortcutCommand.Kinds> = [
+        .closeTabOrWindow, .closeWindow, .archiveTab, .clearOtherTabs, .clearAllTabs, .clearSiteCookies,
+        .clearSiteCache,
+    ]
+    /// The panes of Settings with a command of their own, and the other words that find each.
+    private static let settingsPanes: [(destination: BrowserSettingsDestination, keywords: [String])] = [
+        (.general, ["appearance", "startup"]), (.tabs, ["layout"]), (.passwords, ["autofill", "passkeys"]),
+        (.search, ["search engine"]), (.privacy, ["permissions", "history", "cookies"]),
+        (.adBlocking, ["adblock", "filter lists"]), (.spaces, ["profiles"]), (.extensions, ["add-ons"]),
+        (.ask, ["ai", "agents", "memory"]), (.devices, ["sync", "link"]), (.shortcuts, ["keyboard", "keys"]),
+        (.advanced, ["import", "export"]),
     ]
 
     // MARK: - Actions - Matching
@@ -140,6 +160,7 @@ enum OrbitPaletteBrowserCommands {
                     keywords: keywords,
                     shortcut: shortcut,
                     isOn: macCommand.isOn(actions) == true,
+                    isDestructive: destructiveCommandKinds.contains(command.kind),
                     action: {
                         if command.kind == .toggleSidebar, let onToggleSidebar {
                             actions.chrome.dismissCommandPalette()
@@ -262,10 +283,26 @@ enum OrbitPaletteBrowserCommands {
                     id: "cmd-settings",
                     title: "Settings",
                     symbol: "gearshape",
-                    keywords: ["settings", "preferences", "options", "extensions", "devices"],
+                    keywords: ["settings", "preferences", "options"],
+                    shortcut: "⌘,",
                     action: { onOpenSettings(nil) }
                 )
             )
+            let offered = OrbitSettingsView.SectionID.panes(
+                offersExtensions: model.browser.core.state.offers(.extensions), showsFeatureFlags: false)
+            for (destination, keywords) in settingsPanes {
+                let pane = OrbitSettingsView.SectionID.from(destination)
+                guard offered.contains(pane) else { continue }
+                appendUnique(
+                    OrbitPaletteBrowserCommand(
+                        id: "cmd-settings-\(pane.rawValue)",
+                        title: String(localized: "\(pane.title) Settings"),
+                        symbol: pane.symbol,
+                        keywords: ["preferences", "options"] + keywords,
+                        action: { onOpenSettings(destination) }
+                    )
+                )
+            }
         }
 
         return list

@@ -344,6 +344,7 @@ extension BrowserWindowToolbar: NSToolbarDelegate {
     func toolbarAllowedItemIdentifiers(_ toolbar: NSToolbar) -> [NSToolbarItem.Identifier] {
         let spaces: [NSToolbarItem.Identifier] = [.space, .flexibleSpace]
         return toolbarDefaultItemIdentifiers(toolbar).filter { !spaces.contains($0) }
+            + BrowserToolbarArrangement.optional.map { .init($0) }
             + state.extensions.items.map { .init($0.id) } + spaces
     }
     func toolbarImmovableItemIdentifiers(_ toolbar: NSToolbar) -> Set<NSToolbarItem.Identifier> {

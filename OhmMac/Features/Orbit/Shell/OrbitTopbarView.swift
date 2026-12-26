@@ -345,15 +345,17 @@ struct OrbitTopbarView: View {
     private func pinnedTab(_ pin: TabStateModel, in space: SpaceModel, selectedID: UUID?, address: CGFloat) -> some View
     {
         let isOpen = compact && pin.id == selectedID
+        let isEditing = isOpen && editor != nil
         return ZStack(alignment: .leading) {
             if isOpen {
                 Self.openPill
                 selectedTab(pin, in: space).transition(Self.swap)
             }
             OrbitPinnedTab(
-                tab: pin, space: space, model: model, selected: pin.id == selectedID && !isOpen, isInTrack: !compact
+                tab: pin, space: space, model: model, selected: pin.id == selectedID, isInTrack: !compact,
+                isOpen: isOpen
             )
-            .allowsHitTesting(!isOpen).opacity(isOpen && editor != nil ? 0 : 1)
+            .allowsHitTesting(!isEditing).opacity(isEditing ? 0 : 1).accessibilityHidden(isEditing)
         }
         .frame(width: 37 + (isOpen ? address : 0), alignment: .leading).clipShape(Capsule()).geometryGroup()
     }
@@ -379,9 +381,11 @@ struct OrbitTopbarView: View {
         let entries = stripModel.entries
         let selectedID = stripModel.selectedID
         let space = stripModel.space
-        let selectedIndex = extra > 0 ? entries.firstIndex { $0.id == selectedID } : nil
-        let beforeSelection = selectedID.flatMap { id in entries.firstIndex { $0.id == id } }
-            .flatMap { $0 > 0 ? entries[$0 - 1].id : nil }
+        // A split's entry has an ID of its own, which none of its tabs has.
+        let selectedEntryID = stripModel.entryID(for: selectedID)
+        let selectedEntry = entries.firstIndex { $0.id == selectedEntryID }
+        let selectedIndex = extra > 0 ? selectedEntry : nil
+        let beforeSelection = selectedEntry.flatMap { $0 > 0 ? entries[$0 - 1].id : nil }
         let lastID = entries.last?.id
         let isAlone = entries.count == 1 && available == total
         let visibleWidth = max(0, available - 4)
@@ -397,7 +401,7 @@ struct OrbitTopbarView: View {
                     extraWidth: extra, selectedIndex: selectedIndex, height: 36
                 ) {
                     ForEach(Array(entries.enumerated()), id: \.element.id) { index, entry in
-                        let isSelected = entry.id == selectedID
+                        let isSelected = entry.id == selectedEntryID
                         let entryWidth = widths[index]
                         content(of: entry, in: space, selectedID: selectedID, isAlone: isAlone, width: entryWidth)
                             .frame(width: entryWidth)
@@ -461,8 +465,16 @@ struct OrbitTopbarView: View {
     }
 
     private func selectedTab(_ tab: TabStateModel, in space: SpaceModel) -> some View {
-        ZStack { if let editor { editor } else { OrbitCompactAddressPill(tab: tab, space: space, model: model) } }
-            .frame(height: 32).animation(nil, value: editor != nil)
+        ZStack {
+            if let editor {
+                editor
+            } else {
+                // A pin keeps its icon, a button of its own, before the address.
+                OrbitCompactAddressPill(tab: tab, space: space, model: model)
+                    .padding(.leading, tab.placement == .pinned ? 24 : 0)
+            }
+        }
+        .frame(height: 32).animation(nil, value: editor != nil)
     }
 }
 
@@ -508,6 +520,9 @@ private struct OrbitCompactAddressPill: View {
             OrbitTabContextMenuContent(tab: tab, space: space, model: model, isInStrip: true)
             Divider()
             BrowserCustomizeToolbarButton()
+        }
+        .orbitMiddleClick(isEnabled: tab.placement != .pinned) {
+            OrbitTabActions.close(tab: tab, in: space, model: model)
         }
     }
 }

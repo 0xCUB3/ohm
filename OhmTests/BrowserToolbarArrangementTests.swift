@@ -10,7 +10,7 @@ final class BrowserToolbarArrangementTests: XCTestCase {
     private let sidebarDivider = NSToolbarItem.Identifier.sidebarTrackingSeparator.rawValue
     private let divider = NSToolbarItem.Identifier.inspectorTrackingSeparator.rawValue
 
-    private func arrangement(order: [String]?, hidden: [String]? = []) throws -> (
+    private func arrangement(order: [String]?, hidden: [String]? = [], version: Int = 0) throws -> (
         BrowserToolbarArrangement, UserDefaults
     ) {
         let name = "toolbar.\(UUID().uuidString)"
@@ -18,6 +18,7 @@ final class BrowserToolbarArrangementTests: XCTestCase {
         addTeardownBlock { defaults.removePersistentDomain(forName: name) }
         defaults.set(order, forKey: "ohm.toolbar.order")
         defaults.set(hidden, forKey: "ohm.toolbar.hiddenItems")
+        defaults.set(version, forKey: "ohm.toolbar.version")
         return (BrowserToolbarArrangement(defaults: defaults), defaults)
     }
 
@@ -29,7 +30,7 @@ final class BrowserToolbarArrangementTests: XCTestCase {
                 "share", "unknown",
             ], hidden: ["sidebar", "spaces", "share", "downloads", "activity"])
         XCTAssertEqual(
-            kept.items(showing: []), ["blocking", flexible, "history", "location", space, "askTab", "newTab", "ask"])
+            kept.items(showing: []), ["blocking", flexible, "history", "location", space, "newTab", "ask"])
         let (untouched, _) = try arrangement(order: nil, hidden: ["share"])
         XCTAssertEqual(untouched.items(showing: []), BrowserToolbarArrangement.initial.filter { $0 != "share" })
     }
@@ -52,8 +53,8 @@ final class BrowserToolbarArrangementTests: XCTestCase {
             ["extension.a", "newTab", "location"])
     }
 
-    /// Ohm's arrangement put the button that opens Ask before New Tab. Who never changed it gets the new one;
-    /// anyone else's stays, and so does the old one where the person has made it since.
+    /// Ohm's arrangements had two buttons for Ask, first before New Tab. Who never changed them gets the new one, with
+    /// one button; anyone else's stays, and so does an old one where the person has made it since.
     func testOnlyOhmsOwnFormerArrangementMoves() throws {
         let former = [
             "sidebar", "spaces", space, "history", space, "blocking", flexible, "location", flexible, "extension.a",
@@ -69,6 +70,17 @@ final class BrowserToolbarArrangementTests: XCTestCase {
         XCTAssertEqual(
             BrowserToolbarArrangement(defaults: defaults).items(showing: ["extension.a"]),
             former.filter { $0 != "share" })
+
+        let second = Array(former.dropLast(2)) + ["newTab", space, "ask"]
+        let (cleaned, _) = try arrangement(order: second, version: 2)
+        XCTAssertEqual(cleaned.items(showing: []), BrowserToolbarArrangement.initial)
+        XCTAssertEqual(cleaned.items(showing: []).filter { $0.hasPrefix("ask") }, ["ask"])
+
+        // The button that opens Ask in a tab stays with whoever took the other one out, or adds it back.
+        let (tabOnly, _) = try arrangement(order: second.dropLast(2), hidden: ["ask"], version: 2)
+        XCTAssertEqual(tabOnly.items(showing: ["extension.a"]), second.dropLast(2))
+        let (added, _) = try arrangement(order: second, version: 3)
+        XCTAssertEqual(added.items(showing: ["extension.a"]), second)
 
         var own = former
         own.swapAt(0, 1)
@@ -137,6 +149,9 @@ final class BrowserToolbarArrangementTests: XCTestCase {
         let window = try openWindow(following: kept)
         try await settle()
         XCTAssertEqual(window.names, BrowserToolbarArrangement.initial)
+        // Customize Toolbar still offers what no toolbar starts with.
+        let toolbar = try XCTUnwrap(window.window.toolbar)
+        XCTAssertTrue(window.toolbar.toolbarAllowedItemIdentifiers(toolbar).contains(.init("askTab")))
         XCTAssertNil(defaults.object(forKey: "ohm.toolbar.order"))
         XCTAssertNil(defaults.object(forKey: "ohm.toolbar.hiddenItems"))
     }

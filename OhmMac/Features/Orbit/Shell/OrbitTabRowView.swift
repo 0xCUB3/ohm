@@ -259,6 +259,52 @@ private struct OrbitTabCellView: View {
                 BrowserCustomizeToolbarButton()
             }
         }
+        .orbitMiddleClick(isEnabled: tab.placement != .pinned) {
+            OrbitTabActions.close(tab: tab, in: space, model: model)
+        }
+    }
+}
+
+/// Hears a middle click on the tab it lies over, and leaves every other event to the tab.
+private struct OrbitMiddleClickArea: NSViewRepresentable {
+    // MARK: - Types
+
+    final class ClickView: NSView {
+        private static let events: Set<NSEvent.EventType> = [.otherMouseDown, .otherMouseDragged, .otherMouseUp]
+        private static let middleButton = 2
+        var action: @MainActor () -> Void = {}
+
+        override func hitTest(_ point: NSPoint) -> NSView? {
+            guard let event = NSApp.currentEvent, Self.events.contains(event.type),
+                event.buttonNumber == Self.middleButton
+            else { return nil }
+            return super.hitTest(point)
+        }
+
+        /// Takes the press, so that its release comes here too.
+        override func otherMouseDown(with event: NSEvent) {}
+
+        override func otherMouseUp(with event: NSEvent) {
+            guard event.buttonNumber == Self.middleButton,
+                bounds.contains(convert(event.locationInWindow, from: nil))
+            else { return }
+            action()
+        }
+    }
+
+    // MARK: - Variables
+
+    let action: @MainActor () -> Void
+
+    // MARK: - Actions
+
+    func makeNSView(context: Context) -> ClickView { ClickView() }
+    func updateNSView(_ view: ClickView, context: Context) { view.action = action }
+}
+
+extension View {
+    func orbitMiddleClick(isEnabled: Bool, perform action: @escaping @MainActor () -> Void) -> some View {
+        overlay { if isEnabled { OrbitMiddleClickArea(action: action).accessibilityHidden(true) } }
     }
 }
 
@@ -507,6 +553,8 @@ struct OrbitPinnedTab: View {
     let model: BrowserRootModel
     let selected: Bool
     var isInTrack = false
+    /// Whether it stands before its own address, on the ground the two share.
+    var isOpen = false
     @State private var hovered = false
     @State private var dropEdge: OrbitTabDropEdge?
 
@@ -526,7 +574,7 @@ struct OrbitPinnedTab: View {
                 if selected && isInTrack {
                     OrbitSelectedTabPill()
                 } else {
-                    Capsule().fill(.primary.opacity(selected ? 0.13 : hovered ? 0.07 : 0))
+                    Capsule().fill(.primary.opacity(isOpen ? 0 : selected ? 0.13 : hovered ? 0.07 : 0))
                 }
             }
             .contentShape(Rectangle())

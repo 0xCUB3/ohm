@@ -38,6 +38,7 @@ final class BrowserToolbarState {
     var canShowAsk = false
     /// Whether the full Ask tab shows and can move beside a page.
     var canDockAsk = false
+    var canToggleAsk: Bool { canShowAsk || canDockAsk }
     var activeDrawerThreadID: UUID?
     var page: ClosedRange<CGFloat> = 0...BrowserMacWindowKind.browserContentSize.width {
         didSet { pageWidth = page.upperBound - page.lowerBound }
@@ -218,6 +219,123 @@ struct BrowserToolbarSidebarButton: View {
     }
 }
 
+/// Opens and closes Ask beside the page. Held or right-clicked, it offers Ask in a tab.
+struct BrowserToolbarAskButton: View {
+    let state: BrowserToolbarState
+    var body: some View {
+        Menu {
+            menuItems
+        } label: {
+            Label("Ask", systemImage: "sparkles")
+        } primaryAction: {
+            state.actions?.ask()
+        }
+        .labelStyle(.iconOnly).menuIndicator(.hidden)
+        .accessibilityElement(children: .ignore).accessibilityLabel("Ask").accessibilityAddTraits(.isButton)
+        .accessibilityAction { state.actions?.ask() }
+        .contextMenu {
+            menuItems
+            Divider()
+            BrowserCustomizeToolbarButton()
+        }
+        .disabled(!state.canToggleAsk).help("Toggle Ask Sidebar (⌥⌘A)")
+    }
+
+    private var menuItems: some View {
+        Button("Open in Tab", systemImage: "plus.square.on.square") { state.actions?.askTab() }
+            .labelStyle(.titleAndIcon).disabled(!state.canShowAsk)
+    }
+}
+
+/// Opens a new tab. Held or right-clicked, it offers the tabs closed last.
+struct BrowserToolbarNewTabButton: View {
+    let state: BrowserToolbarState
+    var body: some View {
+        Menu {
+            BrowserClosedTabsMenuItems(model: state.model)
+        } label: {
+            Label("New Tab", systemImage: "plus")
+        } primaryAction: {
+            state.model.openNewTab()
+        }
+        .labelStyle(.iconOnly).menuIndicator(.hidden)
+        .accessibilityElement(children: .ignore).accessibilityLabel("New Tab").accessibilityAddTraits(.isButton)
+        .accessibilityAction { state.model.openNewTab() }
+        .contextMenu {
+            BrowserClosedTabsMenuItems(model: state.model)
+            Divider()
+            BrowserCustomizeToolbarButton()
+        }
+        .disabled(state.isLocked).help("New Tab")
+    }
+}
+
+/// The tabs closed last in the Space on show, newest first, as the menu of a New Tab button lists them.
+struct BrowserClosedTabsMenuItems: View {
+    // MARK: - Static Variables
+
+    private static let limit = 10
+    private static let iconSize = CGSize(width: 16, height: 16)
+
+    // MARK: - Variables
+
+    let model: BrowserRootModel
+
+    // MARK: - Body
+
+    var body: some View {
+        if let space = model.browser.shownSpace, !model.spaceAccess.isLocked(space) {
+            let closed = space.archive.entries
+                .filter { !$0.reason.isExplicitDeletion && $0.tab.surface.showsPage }
+                .sorted { $0.archivedAt > $1.archivedAt }
+                .prefix(Self.limit)
+            let reopen = ShortcutCommand.reopenClosedTab
+            Group {
+                Button(String(localized: reopen.title), systemImage: reopen.symbol) {
+                    model.chrome.dismissCommandPalette()
+                    if model.browser.reopenClosedTab() { model.pages.select() }
+                }
+                .disabled(space.archive.entries.isEmpty)
+                if !closed.isEmpty {
+                    Divider()
+                    ForEach(closed, id: \.tab.id) { entry in
+                        Button {
+                            restore(entry.tab.id, in: space)
+                        } label: {
+                            Label {
+                                Text(verbatim: entry.tab.displayTitle)
+                            } icon: {
+                                icon(of: entry.tab.id)
+                            }
+                        }
+                    }
+                }
+            }
+            .labelStyle(.titleAndIcon)
+        }
+    }
+
+    /// The tab's icon at the size of a menu's, which draws an image at its own.
+    private func icon(of tabID: UUID) -> Image {
+        guard let favicon = model.browser.core.state.favicons.icon(of: tabID),
+            let image = OrbitFaviconCache.shared.image(for: favicon, targetPoints: Self.iconSize.width)?.copy()
+                as? NSImage
+        else { return Image(systemName: "globe") }
+        image.size = Self.iconSize
+        return Image(nsImage: image)
+    }
+
+    // MARK: - Actions
+
+    private func restore(_ tabID: UUID, in space: SpaceModel) {
+        guard !model.spaceAccess.isLocked(space) else { return }
+        model.chrome.dismissCommandPalette()
+        if model.browser.restoreArchivedTab(tabID, matching: BrowserSpaceRuntimeAssignment(space: space)) {
+            model.pages.select()
+        }
+    }
+}
+
 struct BrowserToolbarHistory: View {
     let model: BrowserRootModel
     var body: some View {
@@ -254,6 +372,13 @@ struct BrowserToolbarLocation: View {
     @Environment(OhmIntelligenceHost.self) private var ohm: OhmIntelligenceHost?
 
     var body: some View {
+        // As the toolbar rearranges, AppKit names what lies directly in an item after it. The group takes that name,
+        // which would otherwise replace each pin's own.
+        content.accessibilityElement(children: .contain)
+    }
+
+    @ViewBuilder
+    private var content: some View {
         let editor = (state.paletteController?.isPresented ?? state.isEditing) ? state.actions?.editor() : nil
         if OrbitTopbarView.usesCompactToolbar(in: state.model, layout: state.layout) {
             OrbitTopbarView(model: state.model, compact: true, editor: editor, page: state.page)
@@ -361,7 +486,7 @@ struct BrowserLocationButton: View {
                 )
                 .contentShape(Rectangle())
             }
-            .padding(.leading, followsPin ? 24 : !inSidebar && page != nil && isRoomy ? 26 : 0)
+            .padding(.leading, !followsPin && !inSidebar && page != nil && isRoomy ? 26 : 0)
             .accessibilityLabel("Smart Search Field").accessibilityValue(text)
             .optionalContextMenu(enabled: !inSidebar) { locationContextMenu(isLocked: isLocked, tab: tab, page: page) }
             if let page {
@@ -458,7 +583,14 @@ struct BrowserLocationButton: View {
             let actions = model.commandActions(windows: windows, layoutDirection: layoutDirection)
             Group {
                 if actions.hasCommandPage {
+                    if actions.canPerform(.toggleReaderMode), let reader = page?.readerModeState {
+                        Button(
+                            String(localized: reader.actionTitle),
+                            systemImage: ShortcutCommand.toggleReaderMode.symbol
+                        ) { actions.perform(.toggleReaderMode) }
+                    }
                     Button("Copy Link", systemImage: "link", action: actions.copyPageLink)
+                    Button("Share…", systemImage: "square.and.arrow.up") { actions.perform(.sharePage) }
                     if actions.commandPageSupports(.find) {
                         Button("Find on Page", systemImage: "magnifyingglass", action: actions.presentFind)
                     }
@@ -470,7 +602,9 @@ struct BrowserLocationButton: View {
                 if actions.canZoom {
                     Button("Zoom In", systemImage: "plus.magnifyingglass", action: actions.zoomIn)
                     Button("Zoom Out", systemImage: "minus.magnifyingglass", action: actions.zoomOut)
+                    let zoom = actions.commandPage?.pageZoom ?? 1
                     Button("Actual Size", systemImage: "1.magnifyingglass", action: actions.resetZoom)
+                        .badge(zoom.matchesPageZoom(1) ? nil : Text(verbatim: zoom.pageZoomPercentage))
                     Divider()
                 }
                 Button("Settings…", systemImage: "gearshape") {

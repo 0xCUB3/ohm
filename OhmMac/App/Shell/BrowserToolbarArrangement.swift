@@ -16,7 +16,7 @@ final class BrowserToolbarArrangement {
     private static let orderKey = "ohm.toolbar.order"
     /// Which of Ohm's own arrangements the person's change started from.
     private static let versionKey = "ohm.toolbar.version"
-    private static let version = 2
+    private static let version = 3
     static let location = "location"
     static let askToggle = "ask"
     private static let sidebar = "sidebar"
@@ -28,19 +28,23 @@ final class BrowserToolbarArrangement {
     private static let flexibleSpace = NSToolbarItem.Identifier.flexibleSpace.rawValue
     /// The items an extension's icon goes in front of.
     private static let closingItems = ["downloads", "share", "activity", "askTab", "newTab", askToggle]
+    /// The items Customize Toolbar offers that no toolbar starts out with.
+    static let optional = ["askTab"]
     private static let items = [sidebar, "spaces", "history", "blocking", location] + closingItems
 
     /// Where everything starts out. Each group sits in its own glass, as Safari's do, and the button that opens
     /// Ask is at the end, above the edge Ask comes in from.
     static let initial = spaced(
         [sidebar, "spaces", space, "history", space, "blocking", flexibleSpace, location, flexibleSpace]
-            + closingItems.dropLast() + [space, askToggle])
-    /// Where everything started out before, for those who never changed it.
-    private static let former = spaced(
-        [
-            sidebar, "spaces", space, "history", space, "blocking", flexibleSpace, location, flexibleSpace,
-            "downloads", "share", "activity", "askTab", askToggle, "newTab",
-        ])
+            + closingItems.dropLast().filter { !optional.contains($0) } + [space, askToggle])
+    /// Where everything started out in earlier versions, for those who never changed it.
+    private static let former = [
+        ["downloads", "share", "activity", "askTab", askToggle, "newTab"],
+        ["downloads", "share", "activity", "askTab", "newTab", space, askToggle],
+    ].map { closing in
+        spaced(
+            [sidebar, "spaces", space, "history", space, "blocking", flexibleSpace, location, flexibleSpace] + closing)
+    }
 
     // MARK: - Variables
 
@@ -88,12 +92,16 @@ final class BrowserToolbarArrangement {
         var order = kept.filter {
             isSpace($0) || ((items.contains($0) || isExtension($0)) && !hidden.contains($0) && seen.insert($0).inserted)
         }
+        let own = order.filter { !isExtension($0) }
         if version < Self.version, order.contains(askToggle),
-            order.filter({ !isExtension($0) }) == former.filter({ !hidden.contains($0) })
+            former.contains(where: { $0.filter { !hidden.contains($0) } == own })
         {
-            order = order.filter { $0 != askToggle } + spaced([space]) + [askToggle]
+            order.removeAll { $0 == askToggle || optional.contains($0) }
+            if order.last == space { order.removeLast() }
+            order += spaced([space]) + [askToggle]
         }
-        return adding(items.filter { !order.contains($0) && !hidden.contains($0) }, to: order)
+        return adding(
+            items.filter { !order.contains($0) && !hidden.contains($0) && !optional.contains($0) }, to: order)
     }
 
     /// Before macOS 26 no glass sets groups apart, and a space is a gap between buttons.

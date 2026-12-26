@@ -330,7 +330,9 @@ struct OrbitSidebarView: View {
     }
 
     private var newTabRow: some View {
-        Button(action: model.openNewTab) {
+        Menu {
+            BrowserClosedTabsMenuItems(model: model)
+        } label: {
             HStack(spacing: OrbitSidebarMetrics.iconSpacing) {
                 Image(systemName: "plus")
                     .frame(width: OrbitSidebarMetrics.iconSize, height: OrbitSidebarMetrics.iconSize)
@@ -339,8 +341,13 @@ struct OrbitSidebarView: View {
             .font(OrbitSidebarMetrics.titleFont).padding(.horizontal, OrbitSidebarMetrics.rowInset)
             .frame(maxWidth: .infinity, minHeight: OrbitSidebarMetrics.rowHeight, alignment: .leading)
             .contentShape(Rectangle())
+        } primaryAction: {
+            model.openNewTab()
         }
-        .buttonStyle(SidebarActionStyle()).foregroundStyle(.secondary).accessibilityIdentifier("orbit-sidebar-new-tab")
+        .menuStyle(.button).menuIndicator(.hidden)
+        .buttonStyle(SidebarActionStyle()).foregroundStyle(.secondary)
+        .contextMenu { BrowserClosedTabsMenuItems(model: model) }
+        .accessibilityIdentifier("orbit-sidebar-new-tab")
     }
 }
 

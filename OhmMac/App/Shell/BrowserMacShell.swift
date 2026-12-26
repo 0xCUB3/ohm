@@ -111,6 +111,7 @@ final class BrowserMacShell {
         }
         menuBar.install()
         keyMonitor = NSEvent.addLocalMonitorForEvents(matching: .keyDown) { [weak self] event in
+            if OrbitShellKeyMonitor.claims(event) { return event }
             let window = NSApp.keyWindow
             if (window?.firstResponder as? TakeoverNSView)?.sendsKeysToRemote == true { return event }
             let stage: BrowserMacKeyStage =

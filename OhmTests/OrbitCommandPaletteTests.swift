@@ -1,3 +1,4 @@
+import SwiftUI
 import XCTest
 
 @testable import Ohm
@@ -116,7 +117,7 @@ final class OrbitCommandPaletteTests: XCTestCase {
             "https://news.ycombinator.com/",
         ]
 
-        // Strips www. and auto-completes recently visited host on 2+ characters.
+        // Strips www. and auto-completes recently visited host.
         let reddit = OrbitPaletteCompletionHelper.inlineCompletion(for: "red", historyURLs: history, tabURLs: [])
         XCTAssertEqual(reddit?.typed, "red")
         XCTAssertEqual(reddit?.suffix, "dit.com")
@@ -136,9 +137,70 @@ final class OrbitCommandPaletteTests: XCTestCase {
         )
         XCTAssertEqual(tabPreferred?.suffix, "thub.com")
 
-        // Single characters and multi-word queries do not inline-complete.
-        XCTAssertNil(OrbitPaletteCompletionHelper.inlineCompletion(for: "r", historyURLs: history, tabURLs: []))
+        // One letter is enough, as in Safari. Nothing and several words complete nothing.
+        XCTAssertEqual(
+            OrbitPaletteCompletionHelper.inlineCompletion(for: "r", historyURLs: history, tabURLs: [])?.suffix,
+            "eddit.com")
+        XCTAssertNil(OrbitPaletteCompletionHelper.inlineCompletion(for: "", historyURLs: history, tabURLs: []))
         XCTAssertNil(OrbitPaletteCompletionHelper.inlineCompletion(for: "red swift", historyURLs: history, tabURLs: []))
+    }
+
+    /// Any insertion may complete, even one letter typed over a whole address, and nothing that takes text away does.
+    func testTheFieldTellsDeletionsFromInsertions() throws {
+        final class Edits {
+            var text = "https://example.com/page"
+            var areDeletions: [Bool] = []
+        }
+        let edits = Edits()
+        let coordinator = OrbitPaletteTextField(
+            text: Binding(get: { edits.text }, set: { edits.text = $0 }), placeholder: "", inlineSuffix: "",
+            focusRevision: 0, selectAllOnFocus: true, onMoveUp: {}, onMoveDown: {}, onOptionMove: { _ in false },
+            onReturn: { _ in }, onEscape: {}, onTab: { false }, onAcceptInlineCompletion: {},
+            onEdit: { edits.areDeletions.append($0) }, onFieldChange: { _ in }, onModifiersChange: { _ in },
+            fontSize: 13
+        ).makeCoordinator()
+        let field = OrbitPaletteTextField.FocusablePaletteTextField(string: edits.text)
+        field.frame = NSRect(x: 0, y: 0, width: 300, height: 24)
+        field.delegate = coordinator
+        coordinator.field = field
+        field.onDidFocus = { [weak coordinator] in coordinator?.handleFocusGained() }
+        let window = NSWindow(
+            contentRect: NSRect(x: 0, y: 0, width: 300, height: 100), styleMask: [.titled], backing: .buffered,
+            defer: true)
+        window.isReleasedWhenClosed = false
+        window.contentView?.addSubview(field)
+        field.requestFocus(selectAll: true)
+        let editor = try XCTUnwrap(field.currentEditor() as? NSTextView)
+        func isDeletion(_ edit: () -> Void) -> [Bool] {
+            edits.areDeletions = []
+            edit()
+            return edits.areDeletions
+        }
+        func type(_ text: String) { editor.insertText(text, replacementRange: editor.selectedRange()) }
+
+        XCTAssertEqual(isDeletion { type("g") }, [false])
+        XCTAssertEqual(edits.text, "g")
+        XCTAssertEqual(isDeletion { type("ithub") }, [false])
+        for command in [
+            #selector(NSResponder.deleteBackward(_:)), #selector(NSResponder.deleteWordBackward(_:)),
+        ] {
+            XCTAssertEqual(isDeletion { editor.doCommand(by: command) }, [true])
+        }
+        XCTAssertEqual(edits.text, "")
+        // A delete with nothing left to take away says nothing of the letter typed after it.
+        XCTAssertEqual(isDeletion { editor.doCommand(by: #selector(NSResponder.deleteBackward(_:))) }, [])
+        XCTAssertEqual(isDeletion { type("go") }, [false])
+        XCTAssertEqual(isDeletion { editor.doCommand(by: #selector(NSResponder.deleteToBeginningOfLine(_:))) }, [true])
+
+        // The Edit menu takes text away too, by its keys or by a click.
+        type("news")
+        editor.setSelectedRange(NSRange(location: 2, length: 2))
+        let menu = NSMenu()
+        menu.addItem(withTitle: "Delete", action: #selector(NSText.delete(_:)), keyEquivalent: "").target = editor
+        XCTAssertEqual(isDeletion { menu.performActionForItem(at: 0) }, [true])
+        XCTAssertEqual(edits.text, "ne")
+        XCTAssertEqual(isDeletion { type("w") }, [false])
+        coordinator.stopMonitor()
     }
 
     func testHistoryDedupKeyNormalizesRepeatsWhilePreservingDistinctTargets() {
@@ -391,9 +453,49 @@ final class OrbitCommandPaletteTests: XCTestCase {
         let page = TabState.Seed(title: "Example", url: URL(string: "https://example.com"), placement: .current)
         let space = SpaceState.Seed(name: "Main", symbol: "circle", accent: .indigo, folders: [], tabs: [page])
         let settings = OrbitPaletteBrowserCommands.matched(
-            query: "extensions preferences", allowAllWhenEmpty: false, model: makeModel([space]), activeWebPage: nil,
+            query: "devices preferences", allowAllWhenEmpty: false, model: makeModel([space]), activeWebPage: nil,
             onOpenSettings: { _ in })
-        XCTAssertEqual(settings.map(\.id), ["cmd-settings"])
+        XCTAssertEqual(settings.map(\.id), ["cmd-settings-devices"])
+    }
+
+    func testEachSettingsCommandOpensItsPane() throws {
+        let page = TabState.Seed(title: "Example", url: URL(string: "https://example.com"), placement: .current)
+        let space = SpaceState.Seed(name: "Main", symbol: "circle", accent: .indigo, folders: [], tabs: [page])
+        let model = makeModel([space])
+        var opened: [BrowserSettingsDestination?] = []
+        for (query, destination) in [
+            ("settings", nil), ("general settings", .general), ("passwords settings", .passwords),
+            ("ad blocker settings", .adBlocking), ("shortcuts settings", .shortcuts), ("advanced settings", .advanced),
+        ] as [(String, BrowserSettingsDestination?)] {
+            let commands = OrbitPaletteBrowserCommands.matched(
+                query: query, allowAllWhenEmpty: false, model: model, activeWebPage: nil,
+                onOpenSettings: { opened.append($0) })
+            try XCTUnwrap(commands.first, query).action()
+            XCTAssertEqual(opened.last, destination, query)
+        }
+    }
+
+    /// Return runs a command typed in full, but never one that closes or clears what a search can't bring back.
+    func testOnlyAHarmlessCommandNamedInFullTakesReturn() throws {
+        let page = TabState.Seed(title: "Example", url: URL(string: "https://example.com"), placement: .current)
+        let space = SpaceState.Seed(name: "Main", symbol: "circle", accent: .indigo, folders: [], tabs: [page])
+        let model = makeModel([space])
+        model.browser.selectTab(page.id)
+        func topHit(_ query: String) -> String? {
+            OrbitPaletteBrowserCommands.matched(
+                query: query, allowAllWhenEmpty: false, model: model, activeWebPage: nil, onOpenSettings: { _ in }
+            ).first { $0.isTopHit(for: query) }?.id
+        }
+        XCTAssertEqual(topHit("DUPLICATE tab"), "cmd-\(ShortcutCommand.duplicateTab.name)")
+        XCTAssertEqual(topHit("passwords settings"), "cmd-settings-passwords")
+        for query in ["duplicate", "duplicate ta", "tab duplicate", "settings"] { XCTAssertNil(topHit(query), query) }
+
+        let commands = OrbitPaletteBrowserCommands.matched(
+            query: "", allowAllWhenEmpty: true, model: model, activeWebPage: nil)
+        for command in [ShortcutCommand.closeTabOrWindow, .closeWindow, .clearOtherTabs, .clearAllTabs, .archiveTab] {
+            let offered = try XCTUnwrap(commands.first { $0.id == "cmd-\(command.name)" }, command.name)
+            XCTAssertFalse(offered.isTopHit(for: offered.title), offered.title)
+        }
     }
 
     func testReturnModifiersOpenResultsBesideTheShownTabWhenTheCoreAllowsIt() throws {

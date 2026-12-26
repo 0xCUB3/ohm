@@ -4,7 +4,7 @@ import Foundation
 enum OrbitPaletteCompletionHelper {
     /// The first known address `query` begins: its site, or once a path is being written, its page.
     static func inlineCompletion(for query: String, historyURLs: [String], tabURLs: [String]) -> AddressCompletion? {
-        guard query.count >= 2, !query.contains(where: \.isWhitespace) else { return nil }
+        guard !query.isEmpty, !query.contains(where: \.isWhitespace) else { return nil }
         let lower = query.lowercased()
         let wantsPath = lower.contains("/")
 

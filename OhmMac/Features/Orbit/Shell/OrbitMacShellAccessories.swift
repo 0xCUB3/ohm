@@ -63,7 +63,8 @@ struct OrbitReaderFocusExitPill: View {
 
 // MARK: - Shell Key Monitor
 
-/// Window-local key handling for held `⌃Tab` / `⌃⇧Tab` recent-tab switching.
+/// Window-local key and click handling for held `⌃Tab` / `⌃⇧Tab` recent-tab switching. Its clicks come with Control
+/// down, which a view takes for a right-click, so they are heard here rather than on the tabs.
 struct OrbitShellKeyMonitor: NSViewRepresentable {
     let isPalettePresented: () -> Bool
     let allowsTabSwitcher: Bool
@@ -74,11 +75,20 @@ struct OrbitShellKeyMonitor: NSViewRepresentable {
     func updateNSView(_ view: MonitorView, context: Context) { view.monitor = self }
     static func dismantleNSView(_ view: MonitorView, coordinator: ()) { view.stop() }
 
+    /// Whether `event` belongs to its window's switcher, which the app's own shortcuts then leave it to. AppKit runs
+    /// event monitors in no set order, so whichever hears a key first asks.
+    static func claims(_ event: NSEvent) -> Bool {
+        event.window.flatMap(MonitorView.shown.object(forKey:))?.claims(event) == true
+    }
+
     final class MonitorView: OrbitEventMonitorView {
         private static let tabKeyCode: UInt16 = 48
         private static let escapeKeyCode: UInt16 = 53
+        private static let returnKeyCodes: Set<UInt16> = [36, 76]
+        private static let (leftArrowKeyCode, rightArrowKeyCode): (UInt16, UInt16) = (123, 124)
+        fileprivate static let shown = NSMapTable<NSWindow, MonitorView>.weakToWeakObjects()
         var monitor: OrbitShellKeyMonitor
-        override var events: NSEvent.EventTypeMask { [.keyDown, .flagsChanged] }
+        override var events: NSEvent.EventTypeMask { [.keyDown, .flagsChanged, .leftMouseDown] }
         init(monitor: OrbitShellKeyMonitor) {
             self.monitor = monitor
             super.init(frame: .zero)
@@ -89,6 +99,7 @@ struct OrbitShellKeyMonitor: NSViewRepresentable {
             let center = NotificationCenter.default
             center.removeObserver(self, name: NSWindow.didResignKeyNotification, object: nil)
             if let window {
+                Self.shown.setObject(self, forKey: window)
                 center.addObserver(
                     self, selector: #selector(resignKey), name: NSWindow.didResignKeyNotification, object: window)
             }
@@ -97,10 +108,13 @@ struct OrbitShellKeyMonitor: NSViewRepresentable {
         override func handle(_ event: NSEvent) -> Bool {
             guard let window, event.window === window else { return false }
             let switcher = monitor.switcher
+            if event.type == .leftMouseDown {
+                guard switcher.chooseHovered() else { return false }
+                commit()
+                return true
+            }
             guard event.type == .keyDown else {
-                if !event.modifierFlags.contains(.control), switcher.isActive, let item = switcher.commit() {
-                    monitor.onCommitRecent(item)
-                }
+                if !event.modifierFlags.contains(.control), switcher.isActive { commit() }
                 return false
             }
             guard window.isKeyWindow else { return false }
@@ -110,13 +124,31 @@ struct OrbitShellKeyMonitor: NSViewRepresentable {
                     switcher.advance(backward: modifiers.contains(.shift))
                     return true
                 }
+                if [Self.leftArrowKeyCode, Self.rightArrowKeyCode].contains(event.keyCode) {
+                    let isRightToLeft = NSApp.userInterfaceLayoutDirection == .rightToLeft
+                    switcher.advance(backward: (event.keyCode == Self.leftArrowKeyCode) != isRightToLeft)
+                    return true
+                }
+                if Self.returnKeyCodes.contains(event.keyCode) {
+                    commit()
+                    return true
+                }
                 switcher.cancel()
                 return event.keyCode == Self.escapeKeyCode
             }
-            let isTab = event.keyCode == Self.tabKeyCode && (modifiers == .control || modifiers == [.control, .shift])
-            return isTab && OrbitKeyMonitorRepresentable.canHandleKeyEvent(event, in: window)
-                && !monitor.isPalettePresented() && monitor.allowsTabSwitcher && !event.isARepeat
+            return opensSwitcher(event, in: window)
                 && switcher.begin(with: monitor.recentItems(), backward: modifiers.contains(.shift))
         }
+        fileprivate func claims(_ event: NSEvent) -> Bool {
+            guard let window, event.window === window, window.isKeyWindow else { return false }
+            return monitor.switcher.isActive || opensSwitcher(event, in: window) && monitor.recentItems().count > 1
+        }
+        private func opensSwitcher(_ event: NSEvent, in window: NSWindow) -> Bool {
+            let modifiers = event.modifierFlags.intersection([.command, .shift, .option, .control])
+            return event.keyCode == Self.tabKeyCode && (modifiers == .control || modifiers == [.control, .shift])
+                && OrbitKeyMonitorRepresentable.canHandleKeyEvent(event, in: window)
+                && !monitor.isPalettePresented() && monitor.allowsTabSwitcher && !event.isARepeat
+        }
+        private func commit() { if let item = monitor.switcher.commit() { monitor.onCommitRecent(item) } }
     }
 }

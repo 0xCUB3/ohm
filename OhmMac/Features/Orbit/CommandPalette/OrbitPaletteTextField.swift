@@ -58,6 +58,19 @@ struct OrbitPaletteTextField: NSViewRepresentable {
     final class Coordinator: NSObject, NSTextFieldDelegate {
         private static let returnKeyCodes: Set<UInt16> = [36, 76]
         private static let arrowSteps: [UInt16: Int] = [125: 1, 126: -1]
+        private static let deletingCommands: Set<Selector> = [
+            #selector(NSResponder.deleteBackward(_:)), #selector(NSResponder.deleteForward(_:)),
+            #selector(NSResponder.deleteBackwardByDecomposingPreviousCharacter(_:)),
+            #selector(NSResponder.deleteWordBackward(_:)), #selector(NSResponder.deleteWordForward(_:)),
+            #selector(NSResponder.deleteToBeginningOfLine(_:)), #selector(NSResponder.deleteToEndOfLine(_:)),
+            #selector(NSResponder.deleteToBeginningOfParagraph(_:)),
+            #selector(NSResponder.deleteToEndOfParagraph(_:)), #selector(NSResponder.deleteToMark(_:)),
+        ]
+        /// Items of the Edit menu that take text away or put back what was there, which never asks for a completion.
+        private static let deletingMenuActions: Set<Selector> = [
+            #selector(NSText.cut(_:)), #selector(NSText.delete(_:)), NSSelectorFromString("undo:"),
+            NSSelectorFromString("redo:"),
+        ]
 
         var parent: OrbitPaletteTextField
         weak var field: NSTextField?
@@ -65,6 +78,9 @@ struct OrbitPaletteTextField: NSViewRepresentable {
         var isApplyingProgrammatic = false
         private var keyMonitor: Any?
         private var resignKeyObserver: NSObjectProtocol?
+        private var menuObservers: [NSObjectProtocol] = []
+        /// Whether the edit being made only takes text away.
+        private var isDeleting = false
         private weak var observedWindow: NSWindow?
         private var lastReportedModifiers: NSEvent.ModifierFlags = []
 
@@ -107,6 +123,7 @@ struct OrbitPaletteTextField: NSViewRepresentable {
         func controlTextDidChange(_ notification: Notification) {
             guard !isApplyingProgrammatic, let field else { return }
             let value = (field.currentEditor() as? NSTextView)?.string ?? field.stringValue
+            parent.onEdit(isDeleting)
             if parent.text != value { parent.text = value }
         }
 
@@ -119,10 +136,10 @@ struct OrbitPaletteTextField: NSViewRepresentable {
             guard !textView.hasMarkedText() else { return false }
             let modifiers = NSApp.currentEvent?.modifierFlags ?? []
             switch selector {
-            case #selector(NSResponder.deleteBackward(_:)) where hasHighlightedInlineSuffix(in: textView):
-                replaceText(in: textView, with: parent.text)
-                parent.onDeleteInlineCompletion()
-                return true
+            case _ where Self.deletingCommands.contains(selector):
+                isDeleting = true
+                defer { isDeleting = false }
+                return textView.tryToPerform(selector, with: nil)
             case #selector(NSResponder.moveRight(_:)) where hasHighlightedInlineSuffix(in: textView):
                 replaceText(in: textView, with: parent.text + parent.inlineSuffix)
                 parent.onAcceptInlineCompletion()
@@ -154,6 +171,9 @@ struct OrbitPaletteTextField: NSViewRepresentable {
             keyMonitor = nil
             if let resignKeyObserver { NotificationCenter.default.removeObserver(resignKeyObserver) }
             resignKeyObserver = nil
+            menuObservers.forEach(NotificationCenter.default.removeObserver)
+            menuObservers = []
+            isDeleting = false
             observedWindow = nil
         }
 
@@ -219,6 +239,20 @@ struct OrbitPaletteTextField: NSViewRepresentable {
                 }
             }
 
+            if menuObservers.isEmpty {
+                menuObservers = [NSMenu.willSendActionNotification, NSMenu.didSendActionNotification].map { name in
+                    NotificationCenter.default.addObserver(forName: name, object: nil, queue: nil) {
+                        [weak self] notification in
+                        let action = (notification.userInfo?["MenuItem"] as? NSMenuItem)?.action
+                        MainActor.assumeIsolated {
+                            self?.isDeleting =
+                                name == NSMenu.willSendActionNotification
+                                && action.map(Self.deletingMenuActions.contains) == true
+                        }
+                    }
+                }
+            }
+
             let currentWindow = field?.window
             guard observedWindow !== currentWindow else { return }
             if let resignKeyObserver {
@@ -250,7 +284,8 @@ struct OrbitPaletteTextField: NSViewRepresentable {
     /// Tab's own action; returning false lets Tab move the selection down as before.
     let onTab: () -> Bool
     let onAcceptInlineCompletion: () -> Void
-    let onDeleteInlineCompletion: () -> Void
+    /// Hears of each edit the person makes before `text` changes, and whether it only took text away.
+    let onEdit: (_ isDeletion: Bool) -> Void
     let onFieldChange: (NSTextField?) -> Void
     let onModifiersChange: (NSEvent.ModifierFlags) -> Void
     let fontSize: CGFloat

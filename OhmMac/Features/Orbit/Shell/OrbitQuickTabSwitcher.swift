@@ -18,6 +18,12 @@ final class OrbitQuickTabSwitcherController {
     private(set) var selectedIndex = 0
     private(set) var isActive = false
     private(set) var isVisible = false
+    /// The tab under the pointer, which a click opens.
+    @ObservationIgnored private(set) var hoveredIndex: Int?
+    /// Whether the pointer made the choice, whose tab then stays where it is.
+    @ObservationIgnored private(set) var isFollowingPointer = false
+    /// Where the pointer last was. The strip coming up or scrolling under it there chooses nothing.
+    @ObservationIgnored private var pointerAtRest = CGPoint.zero
     @ObservationIgnored private var revealTask: Task<Void, Never>?
 
     // MARK: - Actions - Switching
@@ -29,6 +35,7 @@ final class OrbitQuickTabSwitcherController {
         self.items = items
         selectedIndex = backward ? items.count - 1 : 1
         isActive = true
+        pointerAtRest = NSEvent.mouseLocation
         revealTask?.cancel()
         revealTask = Task { @MainActor [weak self] in
             try? await Task.sleep(for: Self.revealDelay)
@@ -38,12 +45,35 @@ final class OrbitQuickTabSwitcherController {
         return true
     }
 
-    /// Moves the choice one stop on each further press of Tab while Control stays held.
+    /// Moves the choice one stop on each further press of Tab or an arrow while Control stays held.
     func advance(backward: Bool) {
         guard isActive, !items.isEmpty else { return }
+        isFollowingPointer = false
         selectedIndex = (selectedIndex + (backward ? items.count - 1 : 1)) % items.count
         revealTask?.cancel()
         isVisible = true
+    }
+
+    /// Chooses the tab the pointer moves onto.
+    func followPointer(to index: Int) {
+        guard isActive, items.indices.contains(index) else { return }
+        hoveredIndex = index
+        let location = NSEvent.mouseLocation
+        guard location != pointerAtRest else { return }
+        pointerAtRest = location
+        isFollowingPointer = true
+        if selectedIndex != index { selectedIndex = index }
+    }
+
+    func pointerLeft(_ index: Int) {
+        if hoveredIndex == index { hoveredIndex = nil }
+    }
+
+    /// Chooses the tab under the pointer, and answers whether there is one to open.
+    func chooseHovered() -> Bool {
+        guard isVisible, let hoveredIndex, items.indices.contains(hoveredIndex) else { return false }
+        selectedIndex = hoveredIndex
+        return true
     }
 
     /// Ends the switch and answers the chosen tab, or nil when the shown one stays.
@@ -60,6 +90,8 @@ final class OrbitQuickTabSwitcherController {
         isVisible = false
         items = []
         selectedIndex = 0
+        hoveredIndex = nil
+        isFollowingPointer = false
     }
 }
 
@@ -83,6 +115,12 @@ struct OrbitQuickTabSwitcherOverlay: View {
                 HStack(spacing: Self.tileSpacing) {
                     ForEach(Array(controller.items.enumerated()), id: \.offset) { index, item in
                         tile(for: item, isSelected: index == controller.selectedIndex)
+                            .onContinuousHover { phase in
+                                switch phase {
+                                case .active: controller.followPointer(to: index)
+                                case .ended: controller.pointerLeft(index)
+                                }
+                            }
                             .id(index)
                     }
                 }
@@ -90,7 +128,7 @@ struct OrbitQuickTabSwitcherOverlay: View {
             }
             .frame(width: stripWidth)
             .onChange(of: controller.selectedIndex, initial: true) { _, index in
-                proxy.scrollTo(index, anchor: .center)
+                proxy.scrollTo(index, anchor: controller.isFollowingPointer ? nil : .center)
             }
         }
         .orbitFloatingSurface(
