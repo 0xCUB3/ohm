@@ -5,12 +5,16 @@ extension AgentRun {
 
     /// What `chat` is to someone who isn't looking at it, or nil when nothing is at work in it and nothing of it is
     /// unread. With `isHidden`, as for a Space that takes unlocking, it says that much and none of its words.
-    init?(_ chat: BrowserAskThread, isHidden: Bool, isWatched: Bool) {
+    init?(
+        _ chat: BrowserAskThread, isHidden: Bool, isWatched: Bool,
+        lifecycleState: BrowserAskLifecycleState? = nil
+    ) {
         guard !chat.isArchived, let turn = chat.turns.last else { return nil }
+        let resolvedState = lifecycleState ?? chat.lifecycleState
         let state: State
-        switch chat.lifecycleState {
+        switch resolvedState {
         case .needsInput: state = .needsYou
-        case .working: state = .running
+        case .working, .waiting: state = .running
         case .unreachable: state = .unreachable
         case .failed where chat.hasUnread: state = .failed
         case .unreadDone: state = .finished
@@ -34,6 +38,8 @@ extension AgentRun {
         }
         if state == .needsYou, chat.hasPendingSecretPrompt {
             words = String(localized: "Waiting for private input")
+        } else if resolvedState == .waiting {
+            words = String(localized: "Waiting…")
         } else {
             let reply = state == .finished ? Self.truncatedSummary(turn.plainReply, limit: 180) : ""
             words = reply.isEmpty ? chat.shortLiveSummary : reply

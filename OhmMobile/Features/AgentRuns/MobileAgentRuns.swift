@@ -477,7 +477,8 @@ final class MobileAgentRuns {
             var run = AgentRun(
                 chat,
                 isHidden: isLocked(chat, in: ask),
-                isWatched: ask.isViewedOnScreen(chat.id))
+                isWatched: ask.isViewedOnScreen(chat.id),
+                lifecycleState: ask.effectiveLifecycleState(of: chat))
             run?.macID = mac.id
             run?.macName = mac.name
             return run
