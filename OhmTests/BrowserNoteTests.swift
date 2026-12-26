@@ -71,13 +71,26 @@ final class BrowserNoteTests: XCTestCase {
             watcher.stop()
         }
 
-        // Initial check wakes once sources are active, then a subsequent write wakes again.
+        // Wait for kernel registration to complete before mutating, then verify the write wakes immediately.
+        await watcher.ready()
         var iterator = changes.makeAsyncIterator()
-        let initialWake = await iterator.next()
-        XCTAssertNotNil(initialWake)
-
         try Data("# Updated\n".utf8).write(to: file, options: .atomic)
         let writeWake = await iterator.next()
         XCTAssertNotNil(writeWake)
+    }
+
+    func testNoteFollowingPreservesFragmentJumpsAndStopsOnOtherDocuments() throws {
+        let folder = FileManager.default.temporaryDirectory.appending(path: UUID().uuidString)
+        let note = folder.appending(path: "Plan.md")
+        let other = folder.appending(path: "Other.md")
+        var fragmentComponents = try XCTUnwrap(URLComponents(url: note, resolvingAgainstBaseURL: false))
+        fragmentComponents.fragment = "section-2"
+        let fragmentURL = try XCTUnwrap(fragmentComponents.url)
+
+        XCTAssertTrue(BrowserPage.stillFollowsNote(path: note.path, at: note))
+        XCTAssertTrue(BrowserPage.stillFollowsNote(path: note.path, at: fragmentURL))
+        XCTAssertFalse(BrowserPage.stillFollowsNote(path: note.path, at: other))
+        XCTAssertFalse(BrowserPage.stillFollowsNote(path: note.path, at: URL(string: "https://example.com/Plan.md")))
+        XCTAssertFalse(BrowserPage.stillFollowsNote(path: note.path, at: nil))
     }
 }

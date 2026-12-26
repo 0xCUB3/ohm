@@ -48,8 +48,15 @@ extension BrowserPage {
                     guard let self, !self.stopped else { return }
                     self.installDirectorySourceIfNeeded()
                     self.installFileSourceIfNeeded()
-                    // Re-check once after kernel watches are live so an edit during initial render is never missed.
-                    self.onChange()
+                }
+            }
+
+            /// Waits until both kernel vnode sources have been registered and resumed on `queue`.
+            func ready() async {
+                await withCheckedContinuation { continuation in
+                    queue.async {
+                        continuation.resume()
+                    }
                 }
             }
 
@@ -133,6 +140,10 @@ extension BrowserPage {
 
         // MARK: - Actions
 
+        func ready() async {
+            await state.ready()
+        }
+
         func stop() {
             state.stop()
         }
@@ -146,15 +157,35 @@ extension BrowserPage {
 
     // MARK: - Actions
 
+    func cancelNoteFollowing() {
+        noteFollowing?.cancel()
+        noteFollowing = nil
+        noteFollowingPath = nil
+    }
+
+    /// Cancels live note following only when navigation actually leaves the watched file path.
+    /// Same-document fragment jumps (`#heading`) keep the watcher alive.
+    func noteNavigationCommitted(to url: URL?) {
+        guard let path = noteFollowingPath else { return }
+        if !Self.stillFollowsNote(path: path, at: url) {
+            cancelNoteFollowing()
+        }
+    }
+
+    nonisolated static func stillFollowsNote(path: String, at url: URL?) -> Bool {
+        url?.isFileURL == true && url?.path == path
+    }
+
     /// Reads what the note bridge of the page's main document posted. `evaluate` runs a script beside the bridge.
     func receiveNoteMessage(_ body: Any, evaluate: @escaping (String, [String: Any]) async throws -> Any?) {
         guard let message = body as? [String: Any], let file = pageEngine.currentURL, file.isFileURL else { return }
         if let link = (message["address"] as? String).flatMap(URL.init(string:)), link.isFileURL {
             open(link, inNewTab: message["inNewTab"] as? Bool == true)
         } else if message["kind"] as? String == "ready" {
-            noteFollowing?.cancel()
+            cancelNoteFollowing()
+            noteFollowingPath = file.path
             noteFollowing = Task { [weak self] in
-                guard let self, self.pageEngine.currentURL?.path == file.path else { return }
+                guard let self, Self.stillFollowsNote(path: file.path, at: self.pageEngine.currentURL) else { return }
                 let (changes, continuation) = AsyncStream.makeStream(
                     of: Void.self, bufferingPolicy: .bufferingNewest(1))
                 let watcher = NoteFileWatcher(fileURL: file) {
@@ -167,6 +198,12 @@ extension BrowserPage {
                     continuation.finish()
                     watcher.stop()
                 }
+
+                // Wait for kernel vnode sources to resume before reading the initial stamp and text
+                // so any intervening write is guaranteed to enqueue an event on `changes`.
+                await watcher.ready()
+                guard !Task.isCancelled, Self.stillFollowsNote(path: file.path, at: self.pageEngine.currentURL)
+                else { return }
 
                 var shown = NoteStamp.read(path: file.path)
                 guard shown != nil, let initialText = await Self.text(ofNote: file) else {
@@ -181,7 +218,8 @@ extension BrowserPage {
                 else { return }
 
                 for await _ in changes {
-                    guard !Task.isCancelled, self.pageEngine.currentURL?.path == file.path else { break }
+                    guard !Task.isCancelled, Self.stillFollowsNote(path: file.path, at: self.pageEngine.currentURL)
+                    else { break }
                     guard let current = NoteStamp.read(path: file.path), current != shown else { continue }
                     guard let text = await Self.text(ofNote: file) else { continue }
                     let note = BrowserNoteHTML(text, of: file)

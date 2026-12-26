@@ -147,23 +147,44 @@ final class OhmTakeoverInput {
     }
 
     func submitCode(
-        _ code: String, into page: BrowserPage, authorized: @MainActor () async -> Bool = { true }
+        _ code: String, into page: BrowserPage,
+        authorized: @MainActor () async -> Bool = { true },
+        canSubmitAfterEntry: (@MainActor () async -> Bool)? = nil
     ) async -> Bool {
         let trimmed = code.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !trimmed.isEmpty, trimmed.count <= 32, await authorized() else { return false }
         var entered = false
         if await isTextInputFocused(on: .browserPage(page)) {
-            guard await authorized() else { return false }
-            entered = await page.enginePage.deliver(.type(trimmed), timeout: Self.inputTimeout)?.delivered == true
+            var typedAny = false
+            var typedAll = true
+            for character in trimmed {
+                guard await authorized() else { return false }
+                guard
+                    await page.enginePage.deliver(.type(String(character)), timeout: Self.inputTimeout)?.delivered
+                        == true
+                else {
+                    typedAll = false
+                    break
+                }
+                typedAny = true
+            }
+            if typedAny && !typedAll { return false }
+            entered = typedAll
         }
         if !entered {
             guard await authorized() else { return false }
             let evaluated = try? await page.credentialMainFrameEvaluator?(Self.submitCodeScript, ["codeValue": trimmed])
             entered = (evaluated as? Bool) == true
         }
-        guard entered, await authorized() else { return false }
-        _ = await page.enginePage.deliver(.press(BrowserAgentKey.enter.pageKey), timeout: Self.inputTimeout)
-        return true
+        guard entered else { return false }
+        if await authorized() {
+            _ = await page.enginePage.deliver(.press(BrowserAgentKey.enter.pageKey), timeout: Self.inputTimeout)
+            return true
+        }
+        // If the page auto-submitted and navigated after the last character while the session remains authorized,
+        // skip pressing Return on the new page and still treat code entry as complete.
+        if let canSubmitAfterEntry { return await canSubmitAfterEntry() }
+        return false
     }
 
     func isTextInputFocused(on target: Target) async -> Bool {
@@ -392,8 +413,9 @@ final class OhmTakeoverInput {
 
         case .pointerUp:
             let button = event.button ?? 0
-            guard let topLeft = Self.clampedPoint(u: event.u, v: event.v, size: size) else { return }
-            heldMouseButtons.remove(button)
+            guard heldMouseButtons.remove(button) != nil,
+                let topLeft = Self.clampedPoint(u: event.u, v: event.v, size: size)
+            else { return }
             lastPointerPoint = WebKitPageAgents.viewPoint(fromTopLeft: topLeft, in: view, size: size)
             _ = dispatchMouse(
                 button == 1 ? .rightMouseUp : .leftMouseUp,
@@ -423,8 +445,7 @@ final class OhmTakeoverInput {
             }
 
         case .keyUp:
-            guard let keyCode = event.keyCode else { return }
-            heldKeyCodes.remove(keyCode)
+            guard let keyCode = event.keyCode, heldKeyCodes.remove(keyCode) != nil else { return }
             dispatchKey(.keyUp, keyCode: keyCode, characters: "", modifiers: mods, in: view)
 
         case .text:

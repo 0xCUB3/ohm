@@ -488,7 +488,9 @@ final class OhmTakeoverHost {
         }
         guard
             await OhmTakeoverInput().submitCode(
-                request.code, into: page, authorized: { await canSubmitCode(requireSameDocument: true) })
+                request.code, into: page,
+                authorized: { await canSubmitCode(requireSameDocument: true) },
+                canSubmitAfterEntry: { await canSubmitCode(requireSameDocument: false) })
         else {
             if await !canSubmitCode(requireSameDocument: false) {
                 return fail("That sign-in request is no longer active.")

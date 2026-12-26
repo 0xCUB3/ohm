@@ -277,8 +277,7 @@ final class BrowserPage: NSObject, BrowserMediaSessionCommandEndpoint {
     var committedNavigationCount = 0 {
         didSet {
             guard committedNavigationCount > oldValue else { return }
-            noteFollowing?.cancel()
-            noteFollowing = nil
+            noteNavigationCommitted(to: pageEngine.currentURL ?? live.documentURL)
             if !hasPaintedContent { awaitFirstPaint() }
             placeAfterMove()
             cancelElementPicking()
@@ -318,6 +317,7 @@ final class BrowserPage: NSObject, BrowserMediaSessionCommandEndpoint {
     let zoomSession: BrowserPageZoomSession
     let translation = BrowserPageTranslation()
     @ObservationIgnored var noteFollowing: Task<Void, Never>?
+    @ObservationIgnored var noteFollowingPath: String?
     var readerModeState: BrowserReaderModeState { readerModeSession?.state ?? .unavailable }
     var isContentBlockingActive: Bool { engineAdapter.isContentBlockingActive }
     private(set) var isRegionCapturePresented = false
@@ -674,8 +674,7 @@ final class BrowserPage: NSObject, BrowserMediaSessionCommandEndpoint {
     private func tearDown() {
         showingLoading?.cancel()
         showingLoading = nil
-        noteFollowing?.cancel()
-        noteFollowing = nil
+        cancelNoteFollowing()
         enginePlacement?.cancel()
         enginePlacement = nil
         topColor.cancel()
@@ -697,8 +696,7 @@ final class BrowserPage: NSObject, BrowserMediaSessionCommandEndpoint {
         tearDownEngine()
     }
     private func tearDownEngine() {
-        noteFollowing?.cancel()
-        noteFollowing = nil
+        cancelNoteFollowing()
         autofill?.hide()
         faviconSession?.stop()
         readerModeSession?.invalidate()
@@ -1293,8 +1291,6 @@ final class BrowserPage: NSObject, BrowserMediaSessionCommandEndpoint {
     // MARK: - Actions - Navigation state
 
     func prepareForNavigation(to url: URL?) {
-        noteFollowing?.cancel()
-        noteFollowing = nil
         zoomSession.prepareForNavigation(to: url)
         linkDrag?.cancel()
         isRegionCapturePresented = false
