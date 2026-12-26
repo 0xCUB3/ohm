@@ -490,6 +490,8 @@ public struct RemoteChatList: Codable, Sendable, Equatable {
     public var folders: [ChatFolder]?
     /// Live host load telemetry (nil from older hosts).
     public var hostLoad: DeviceHostLoad?
+    /// Whether the host Mac allows Remote Live Page takeover for the requesting peer (nil from older hosts).
+    public var allowsRemoteTakeover: Bool?
 
     public init(_ chats: [RemoteChatSessionSummary], isComplete: Bool = false, spaceIDs: [UUID] = []) {
         (self.chats, self.isComplete, self.spaceIDs) = (chats, isComplete, spaceIDs)

@@ -2508,7 +2508,9 @@ final class AskSessionStore {
         for thread: BrowserAskThread, target: AskTakeoverRequest.Target, title: String, siteHost: String,
         isManualTakeover: Bool
     ) {
-        guard let hostID = thread.hostDeviceID, let sessionID = thread.remoteSessionID else { return }
+        guard let hostID = thread.hostDeviceID, let sessionID = thread.remoteSessionID,
+            takeover.allowsRemoteTakeover(on: hostID)
+        else { return }
         activeTakeover = AskTakeoverRequest(
             hostDeviceID: hostID, hostName: hostName(for: hostID), chatID: thread.id,
             remoteSessionID: sessionID, target: target, title: title, siteHost: siteHost,

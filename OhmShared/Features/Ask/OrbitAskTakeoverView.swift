@@ -165,14 +165,15 @@ struct OrbitAskTakeoverView: View {
         guard let request else { return false }
         if controller.isWaitingApproval { return true }
         guard let thread = ask.thread(request.chatID) else { return false }
-        let tabID: UUID?
         switch request.target {
-        case .surface(let id): tabID = id
-        case .chat: tabID = thread.boundTabID
-        case .approval: return false
+        case .approval(let approvalID):
+            return thread.turns.last?.pendingApprovals.contains { $0.id == approvalID && $0.waitsForPerson } == true
+        case .surface(let id):
+            return thread.turns.last?.pendingApprovals.contains { $0.waitsForPerson && $0.tabID == id } == true
+        case .chat:
+            guard let tabID = thread.boundTabID else { return false }
+            return thread.turns.last?.pendingApprovals.contains { $0.waitsForPerson && $0.tabID == tabID } == true
         }
-        guard let tabID else { return false }
-        return thread.turns.last?.pendingApprovals.contains { $0.asksToSignIn && $0.tabID == tabID } == true
     }
     private var offersResume: Bool {
         guard let request, !controller.isWaitingApproval else { return false }
@@ -356,7 +357,9 @@ struct OrbitAskTakeoverView: View {
     @ViewBuilder private var doneButton: some View {
         Group {
             if isConfirmingSignIn {
-                Button("Done") { finish(personDone: true) }.accessibilityIdentifier("orbit-takeover-done")
+                Button("Done") { finish(personDone: true) }
+                    .tint(.accentColor)
+                    .accessibilityIdentifier("orbit-takeover-done")
             } else if offersResume {
                 Button("Resume", action: resume).accessibilityIdentifier("orbit-takeover-resume")
             } else {

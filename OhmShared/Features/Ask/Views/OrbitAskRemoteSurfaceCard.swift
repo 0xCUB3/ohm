@@ -36,9 +36,12 @@ struct OrbitAskRemoteSurfaceDeck: View {
         orderedSurfaces.map(\.id)
     }
 
-    /// The deck makes way for a waiting approval that shows or opens the page itself.
+    /// The deck makes way for a waiting approval that shows or opens the page itself, and stays hidden
+    /// when Remote Live Page is disabled on the host Mac.
     private var shouldShowDeck: Bool {
-        thread.pendingApproval?.opensRemotePage(in: thread) != true && selectedSurface != nil
+        let allows = ask.takeover.allowsRemoteTakeover(on: thread.hostDeviceID)
+        return allows && thread.pendingApproval?.opensRemotePage(in: thread, allowsTakeover: allows) != true
+            && selectedSurface != nil
     }
 
     // MARK: - Body

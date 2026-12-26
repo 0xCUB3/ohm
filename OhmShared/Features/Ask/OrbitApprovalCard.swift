@@ -25,12 +25,9 @@ extension View {
 }
 
 extension BrowserAskApproval {
-    fileprivate var isHumanCheck: Bool { kind == .action && signInNeed == .check && !asksToSignIn }
-    fileprivate var waitsForPerson: Bool { asksToSignIn || isHumanCheck }
-
     /// Whether its card shows or opens the page it is about, on the paired Mac that runs `thread`.
-    func opensRemotePage(in thread: BrowserAskThread) -> Bool {
-        thread.hostDeviceID != nil && (canTakeover || waitsForPerson) && kind == .action
+    func opensRemotePage(in thread: BrowserAskThread, allowsTakeover: Bool = true) -> Bool {
+        thread.hostDeviceID != nil && allowsTakeover && (canTakeover || waitsForPerson) && kind == .action
     }
 }
 
@@ -67,9 +64,16 @@ struct OrbitApprovalCard: View {
     private var opensSettings: Bool { approval.app?.opensSettings == true }
     private var isHumanCheck: Bool { approval.isHumanCheck }
     private var waitsForPerson: Bool { approval.waitsForPerson }
-    private var isRemoteCodePrompt: Bool { isRemoteHost && approval.asksToSignIn && approval.signInNeed == .code }
-    private var canOpenRemotePage: Bool { approval.opensRemotePage(in: thread) }
+    private var isRemoteCodePrompt: Bool {
+        isRemoteHost && canOpenRemotePage && approval.asksToSignIn && approval.signInNeed == .code
+    }
+    private var canOpenRemotePage: Bool {
+        approval.opensRemotePage(in: thread, allowsTakeover: ask.takeover.allowsRemoteTakeover(on: thread.hostDeviceID))
+    }
     private var showsRemotePreview: Bool { canOpenRemotePage && !isRemoteCodePrompt && !approval.isPayment }
+    /// When Live Page is enabled for a waiting handoff, Open Page is the sole primary action on the card
+    /// and Done lives inside the opened Live Page window itself.
+    private var opensLivePageForDone: Bool { waitsForPerson && canOpenRemotePage && !isRemoteCodePrompt }
     /// The page to show above the buttons, which opens it, so no button needs to.
     private var preview: CGImage? { showsRemotePreview ? decodedPreview : nil }
     private var remotePreviewData: Data? {
@@ -84,6 +88,10 @@ struct OrbitApprovalCard: View {
             ? String(localized: "Could not deliver decision. Try again.") : nil
     }
     private var displayedReason: String? {
+        if isRemoteHost && waitsForPerson && !canOpenRemotePage {
+            let host = ask.hostName(for: thread.hostDeviceID)
+            return String(localized: "Finish on \(host), then choose Done.")
+        }
         guard let raw = trimmedNonEmpty(approval.reason) else { return nil }
         return isRemoteHost && raw.contains("Click the page to open it")
             ? String(localized: "Ask carries on automatically once you’re done.") : raw
@@ -251,24 +259,31 @@ struct OrbitApprovalCard: View {
             Spacer(minLength: 0)
             Button(waitsForPerson ? "Not Now" : "Don’t Allow") { answer(false) }
                 .accessibilityIdentifier("\(accessibilityPrefix)-skip")
-            if canOpenRemotePage {
-                if preview == nil {
-                    Button("Open Page", systemImage: "macwindow", action: openRemotePage)
+            if opensLivePageForDone {
+                Button("Open Page", systemImage: "macwindow", action: openRemotePage)
+                    .buttonStyle(.borderedProminent)
+                    .accessibilityIdentifier("\(accessibilityPrefix)-open-page")
+            } else {
+                if canOpenRemotePage {
+                    if preview == nil {
+                        Button("Open Page", systemImage: "macwindow", action: openRemotePage)
+                            .accessibilityIdentifier("\(accessibilityPrefix)-open-page")
+                    }
+                } else if !isRemoteHost, waitsForPerson, let tabID = approval.tabID, let onOpenLocalTab {
+                    Button("Open Page", systemImage: "macwindow") { onOpenLocalTab(tabID) }
                         .accessibilityIdentifier("\(accessibilityPrefix)-open-page")
                 }
-            } else if !isRemoteHost, waitsForPerson, let tabID = approval.tabID, let onOpenLocalTab {
-                Button("Open Page", systemImage: "macwindow") { onOpenLocalTab(tabID) }
-                    .accessibilityIdentifier("\(accessibilityPrefix)-open-page")
-            }
-            #if os(iOS)
-                if canTakeOver {
-                    Button("Take Over", action: takeOver).accessibilityIdentifier("\(accessibilityPrefix)-take-over")
+                #if os(iOS)
+                    if canTakeOver {
+                        Button("Take Over", action: takeOver)
+                            .accessibilityIdentifier("\(accessibilityPrefix)-take-over")
+                    }
+                #endif
+                if !isRemoteCodePrompt {
+                    primaryButton.buttonStyle(.borderedProminent)
+                        .disabled(needsPath && !path.hasPrefix("/"))
+                        .accessibilityIdentifier("\(accessibilityPrefix)-allow")
                 }
-            #endif
-            if !isRemoteCodePrompt {
-                primaryButton.buttonStyle(.borderedProminent)
-                    .disabled(needsPath && !path.hasPrefix("/"))
-                    .accessibilityIdentifier("\(accessibilityPrefix)-allow")
             }
         }
         .buttonStyle(.bordered)

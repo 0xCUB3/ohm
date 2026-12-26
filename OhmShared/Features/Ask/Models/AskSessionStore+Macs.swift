@@ -77,6 +77,9 @@ extension AskSessionStore {
                 isCurrent(mac, generation)
             else { return }
             let chats = list.chats
+            if let allowsRemoteTakeover = list.allowsRemoteTakeover {
+                takeover.setHostAllowsRemoteTakeover(allowsRemoteTakeover, for: mac)
+            }
             if let hostLoad = list.hostLoad, macModels[mac]?.hostLoad != hostLoad {
                 macModels[mac, default: .init()].hostLoad = hostLoad
             }
@@ -228,6 +231,7 @@ extension AskSessionStore {
         heardMacs.remove(mac)
         if shownMacID == mac { shownMacID = nil }
         if activeTakeover?.hostDeviceID == mac { dismissRemoteTakeover() }
+        takeover.setHostAllowsRemoteTakeover(nil, for: mac)
         routingHosts.remove(mac)
         if notificationDestination?.hostDeviceID == mac { notificationDestination = nil }
         let goneThreads = threads.filter { $0.hostDeviceID == mac }

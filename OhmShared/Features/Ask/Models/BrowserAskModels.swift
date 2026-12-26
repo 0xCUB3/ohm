@@ -339,6 +339,8 @@ struct BrowserAskApproval: Identifiable, Hashable, Sendable, Codable {
     var signInNeed: SignInNeed? = nil
     var canTakeover = false
     var asksToSignIn: Bool { toolName == "browser_wait_for_sign_in" }
+    var isHumanCheck: Bool { kind == .action && signInNeed == .check && !asksToSignIn }
+    var waitsForPerson: Bool { asksToSignIn || isHumanCheck }
     var isPayment: Bool { actionVerb?.caseInsensitiveCompare("Pay") == .orderedSame }
 
     init(
@@ -1521,6 +1523,7 @@ struct BrowserAskHostedChats: Sendable {
     var spaceIDs: [UUID] = []
     var folders: [ChatFolder] = []
     var hostLoad: DeviceHostLoad? = nil
+    var allowsRemoteTakeover: Bool? = nil
 }
 
 struct BrowserAskHostedChat: Sendable {

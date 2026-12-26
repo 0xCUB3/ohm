@@ -509,10 +509,10 @@ final class OhmTakeoverHost {
         return TakeoverSubmitCodeResponse(accepted: true)
     }
 
-    /// A sign-in that arrived after opening Live Page must name this tab. An expired binding cannot be replaced.
+    /// A sign-in or human check that arrived after opening Live Page must name this tab. An expired binding cannot be replaced.
     static func signInApprovalID(in pending: [BrowserAskApproval], boundID: UUID?, tabID: UUID) -> UUID? {
         pending.first { approval in
-            guard approval.asksToSignIn else { return false }
+            guard approval.waitsForPerson else { return false }
             if let boundID {
                 return approval.id == boundID && (approval.tabID == nil || approval.tabID == tabID)
             }
@@ -687,7 +687,7 @@ final class OhmTakeoverHost {
         let defaultTab = thread.boundTabID ?? store.previewTabIDs[thread.id]?.first
         func matchingSignInApproval(for tabID: UUID?) -> BrowserAskApproval? {
             guard let tabID else { return nil }
-            return thread.turns.last?.pendingApprovals.first { $0.asksToSignIn && $0.tabID == tabID }
+            return thread.turns.last?.pendingApprovals.first { $0.waitsForPerson && $0.tabID == tabID }
         }
         switch ref {
         case .approval(_, let approvalID):
@@ -696,7 +696,7 @@ final class OhmTakeoverHost {
             }
             return firstTarget(
                 tabID: approval.tabID ?? defaultTab, approval: approval.id,
-                waits: approval.asksToSignIn, need: approval.signInNeed)
+                waits: approval.waitsForPerson, need: approval.signInNeed)
         case .surface(_, let surfaceID):
             let worked = Set(store.previewTabIDs[thread.id] ?? [])
             if let resolved = resolveTab(surfaceID, ownedBy: thread.id, worked: worked) {

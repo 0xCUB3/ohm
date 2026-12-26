@@ -616,6 +616,8 @@ final class AskTakeoverController {
     private(set) var notice: String?
     private var owner: Owner?
     private var surfaceStateByThread: [UUID: ThreadSurfaceState] = [:]
+    /// Per-host advertisement of whether Remote Live Page is enabled for this device (`nil` until reported).
+    private(set) var hostAllowsRemoteTakeover: [UUID: Bool] = [:]
 
     @ObservationIgnored let picture = AskLivePicture()
     @ObservationIgnored private let bridge: OhmDeviceLinkBridge
@@ -663,10 +665,31 @@ final class AskTakeoverController {
 
     // MARK: - Actions - Remote Agent Surfaces
 
+    func allowsRemoteTakeover(on hostDeviceID: UUID?) -> Bool {
+        guard let hostDeviceID else { return false }
+        return hostAllowsRemoteTakeover[hostDeviceID] ?? true
+    }
+
+    func setHostAllowsRemoteTakeover(_ allowed: Bool?, for hostDeviceID: UUID) {
+        if let allowed {
+            hostAllowsRemoteTakeover[hostDeviceID] = allowed
+            if !allowed {
+                surfaceStateByThread = surfaceStateByThread.filter { $0.value.hostDeviceID != hostDeviceID }
+            }
+        } else {
+            hostAllowsRemoteTakeover.removeValue(forKey: hostDeviceID)
+        }
+    }
+
+    private static func isRemoteTakeoverDisabledError(_ error: Error) -> Bool {
+        error.localizedDescription.localizedCaseInsensitiveContains("Remote Live Page is off")
+    }
+
     func surfaces(for threadID: UUID) -> [AskRemoteSurface] { surfaceStateByThread[threadID]?.surfaces ?? [] }
 
     func surfaces(for threadID: UUID, hostDeviceID: UUID?, remoteSessionID: UUID?) -> [AskRemoteSurface] {
-        guard let hostDeviceID, let remoteSessionID, let state = surfaceStateByThread[threadID],
+        guard let hostDeviceID, let remoteSessionID, allowsRemoteTakeover(on: hostDeviceID),
+            let state = surfaceStateByThread[threadID],
             state.hostDeviceID == hostDeviceID, state.remoteSessionID == remoteSessionID
         else { return [] }
         return state.surfaces
@@ -676,6 +699,10 @@ final class AskTakeoverController {
     func refreshSurfaces(
         for threadID: UUID, remoteSessionID: UUID, hostDeviceID: UUID, includePreviews: Bool = true
     ) async -> Bool {
+        guard allowsRemoteTakeover(on: hostDeviceID) else {
+            surfaceStateByThread[threadID] = nil
+            return false
+        }
         let generation = nextRefreshGeneration(for: threadID)
         if let existing = surfaceStateByThread[threadID],
             existing.hostDeviceID != hostDeviceID || existing.remoteSessionID != remoteSessionID
@@ -686,6 +713,7 @@ final class AskTakeoverController {
             let wire = try await bridge.remoteSurfaces(
                 chatID: remoteSessionID, on: hostDeviceID, includePreviews: includePreviews)
             guard !Task.isCancelled, refreshGenerationByThread[threadID] == generation else { return false }
+            hostAllowsRemoteTakeover[hostDeviceID] = true
             surfaceStateByThread[threadID] = ThreadSurfaceState(
                 hostDeviceID: hostDeviceID, remoteSessionID: remoteSessionID,
                 surfaces: wire.map(AskRemoteSurface.init))
@@ -694,6 +722,7 @@ final class AskTakeoverController {
             guard !Task.isCancelled, !(error is CancellationError),
                 refreshGenerationByThread[threadID] == generation
             else { return false }
+            if Self.isRemoteTakeoverDisabledError(error) { setHostAllowsRemoteTakeover(false, for: hostDeviceID) }
             surfaceStateByThread[threadID] = nil
             return false
         }
@@ -870,11 +899,20 @@ final class AskTakeoverController {
         let size = wireSize(for: .handoff(request))
         sentSize = size
         waitForPicture()
-        let (response, events) = try await bridge.openTakeover(
-            TakeoverOpenRequest(
-                target: request.wireTarget, viewportWidth: size.width, viewportHeight: size.height,
-                prefersH264: true),
-            on: request.hostDeviceID)
+        let (response, events): (TakeoverOpenResponse, AsyncStream<TakeoverStreamEvent>)
+        do {
+            (response, events) = try await bridge.openTakeover(
+                TakeoverOpenRequest(
+                    target: request.wireTarget, viewportWidth: size.width, viewportHeight: size.height,
+                    prefersH264: true),
+                on: request.hostDeviceID)
+        } catch {
+            if Self.isRemoteTakeoverDisabledError(error) {
+                setHostAllowsRemoteTakeover(false, for: request.hostDeviceID)
+            }
+            throw error
+        }
+        hostAllowsRemoteTakeover[request.hostDeviceID] = true
         guard !Task.isCancelled else {
             try? await bridge.stopTakeover(
                 TakeoverStopRequest(takeoverID: response.takeoverID, personDone: false), on: request.hostDeviceID)

@@ -2773,6 +2773,40 @@ final class BrowserAskArchiveTests: XCTestCase {
         XCTAssertFalse(view.writeSelection(to: pasteboard, type: .rtf))
     }
 
+    func testRemoteTakeoverOffBlocksOpeningAndMatchesHumanCheckOnDone() throws {
+        let hostID = UUID()
+        let sessionID = UUID()
+        let tabID = UUID()
+        let store = makeStore()
+        var thread = BrowserAskThread(
+            id: UUID(), title: "Sign in", hostDeviceID: hostID, remoteSessionID: sessionID)
+        let signIn = BrowserAskApproval(
+            id: UUID(), summary: "Sign in to login.microsoftonline.com", site: "login.microsoftonline.com",
+            toolName: "browser_wait_for_sign_in", tabID: tabID, signInNeed: .account, canTakeover: true)
+        let check = BrowserAskApproval(
+            id: UUID(), summary: "Verify you're human", site: "example.com",
+            toolName: "browser_click", tabID: tabID, signInNeed: .check, canTakeover: true)
+        thread.turns = [BrowserAskTurn(id: UUID(), prompt: "Sign in", pendingApprovals: [signIn, check])]
+
+        // When Remote Live Page is off on the host Mac, Ohm must never offer or open Live Page.
+        store.takeover.setHostAllowsRemoteTakeover(false, for: hostID)
+        XCTAssertFalse(store.takeover.allowsRemoteTakeover(on: hostID))
+        XCTAssertFalse(signIn.opensRemotePage(in: thread, allowsTakeover: false))
+        XCTAssertFalse(check.opensRemotePage(in: thread, allowsTakeover: false))
+        store.openRemoteTakeover(for: signIn, in: thread)
+        XCTAssertNil(store.activeTakeover)
+
+        // When Remote Live Page is enabled, Live Page opens and host Done resolves both sign-in and human-check.
+        store.takeover.setHostAllowsRemoteTakeover(true, for: hostID)
+        XCTAssertTrue(store.takeover.allowsRemoteTakeover(on: hostID))
+        XCTAssertTrue(signIn.opensRemotePage(in: thread, allowsTakeover: true))
+        XCTAssertTrue(check.opensRemotePage(in: thread, allowsTakeover: true))
+        store.openRemoteTakeover(for: signIn, in: thread)
+        XCTAssertEqual(store.activeTakeover?.hostDeviceID, hostID)
+        XCTAssertEqual(OhmTakeoverHost.signInApprovalID(in: [signIn], boundID: signIn.id, tabID: tabID), signIn.id)
+        XCTAssertEqual(OhmTakeoverHost.signInApprovalID(in: [check], boundID: check.id, tabID: tabID), check.id)
+    }
+
     func testDeviceLinkHostReceiveSharedTabRejectsNonWebPrivateAndLocked() {
         let fixture = makeDeviceLinkFixture()
         let initialCount = fixture.browser.spaceModel(fixture.openSpaceID)?.tabs.models.count ?? 0

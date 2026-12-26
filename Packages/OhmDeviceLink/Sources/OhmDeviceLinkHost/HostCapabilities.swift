@@ -236,7 +236,10 @@ public final class AgentRelayCapability: LinkCapability, @unchecked Sendable {
                 let response = await onRunRemoteAsk(try DeviceLinkCodec.decode(RemoteAskRequest.self, from: call), peer)
                 return LinkReply(
                     callID: call.callID, ok: response.accepted, payload: try DeviceLinkCodec.encode(response))
-            case "sessions": return try DeviceLinkCodec.reply(call, await onListChatSessions())
+            case "sessions":
+                var list = await onListChatSessions()
+                list.allowsRemoteTakeover = peer.allowsRemoteTakeover
+                return try DeviceLinkCodec.reply(call, list)
             case "session":
                 return try await Self.optional(call, RemoteChatSessionRequest.self) {
                     await onFetchChatSession($0.sessionID)
