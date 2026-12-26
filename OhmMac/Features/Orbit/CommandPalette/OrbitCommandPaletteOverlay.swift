@@ -358,6 +358,7 @@ struct OrbitCommandPaletteOverlay: View {
                 selectAllOnFocus: controller.selectAllOnFocus,
                 onMoveUp: { moveSelection(by: -1) }, onMoveDown: { moveSelection(by: 1) },
                 onOptionMove: { moveAskHost(by: $0) }, onReturn: { handleReturn(modifiers: $0) },
+                onPasteAndGo: isAsk ? nil : { openPasted($0) },
                 onEscape: { controller.dismiss() }, onTab: { controller.toggleMode(canUseAsk: canUseAsk) },
                 onAcceptInlineCompletion: {
                     if let c = resolveInlineCompletion(in: unlockedSpace) {
@@ -669,6 +670,14 @@ struct OrbitCommandPaletteOverlay: View {
         }
     }
 
+    private func openPasted(_ text: String) {
+        let opening = PaletteOpening.chosen(by: NSEvent.modifierFlags, opensInNewTab: shouldOpenSearchInNewTab)
+        guard !model.selectedSpaceIsLocked,
+            OrbitPaletteNavigationAction.openAddress(text).execute(in: model, opening: opening)
+        else { return }
+        controller.dismiss(restoreFocus: false)
+    }
+
     private func dispatchAsk(modifiers: NSEvent.ModifierFlags) {
         let prompt = trimmedQuery
         guard !prompt.isEmpty, canUseAsk, let ask = ohm?.activate().ask,
@@ -906,7 +915,7 @@ struct OrbitCommandPaletteOverlay: View {
             let isURL = OrbitCommandPaletteController.looksLikeAddress(raw)
             top.append(
                 DropdownRow(
-                    id: "direct-\(raw)", title: isURL ? raw : "Search for “\(raw)”",
+                    id: "direct-\(raw)", title: isURL ? raw : String(localized: "Search for “\(raw)”"),
                     symbol: isURL ? "globe" : "magnifyingglass", action: .navigation(.openAddress(raw))))
         }
         // A command named in full comes before the search for its name, unless the query is completing an address.

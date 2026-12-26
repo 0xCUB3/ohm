@@ -155,7 +155,7 @@ final class OrbitCommandPaletteTests: XCTestCase {
         let coordinator = OrbitPaletteTextField(
             text: Binding(get: { edits.text }, set: { edits.text = $0 }), placeholder: "", inlineSuffix: "",
             focusRevision: 0, selectAllOnFocus: true, onMoveUp: {}, onMoveDown: {}, onOptionMove: { _ in false },
-            onReturn: { _ in }, onEscape: {}, onTab: { false }, onAcceptInlineCompletion: {},
+            onReturn: { _ in }, onPasteAndGo: nil, onEscape: {}, onTab: { false }, onAcceptInlineCompletion: {},
             onEdit: { edits.areDeletions.append($0) }, onFieldChange: { _ in }, onModifiersChange: { _ in },
             fontSize: 13
         ).makeCoordinator()
@@ -201,6 +201,42 @@ final class OrbitCommandPaletteTests: XCTestCase {
         XCTAssertEqual(edits.text, "ne")
         XCTAssertEqual(isDeletion { type("w") }, [false])
         coordinator.stopMonitor()
+    }
+
+    func testTextPastedOnSeveralLinesGoesInOnOneAndUndoes() throws {
+        let field = OrbitPaletteTextField.FocusablePaletteTextField(string: "go")
+        field.usesSingleLineMode = true
+        let window = NSWindow(
+            contentRect: NSRect(x: 0, y: 0, width: 300, height: 100), styleMask: [.titled], backing: .buffered,
+            defer: true)
+        window.isReleasedWhenClosed = false
+        window.contentView?.addSubview(field)
+        field.requestFocus(selectAll: true)
+        let editor = try XCTUnwrap(field.currentEditor() as? NSTextView)
+        let undoManager = try XCTUnwrap(editor.undoManager)
+        let pasteboard = NSPasteboard.withUniqueName()
+        defer { pasteboard.releaseGlobally() }
+
+        for (copied, pasted) in [
+            ("https://example.com/a/long\r\n  path?q=1\n&r=2\n", "https://example.com/a/longpath?q=1&r=2"),
+            ("example.com/docs\n/guide", "example.com/docs/guide"),
+            ("https://example.com\n", "https://example.com"),
+            ("\nbest pizza\n\n  near me\n", "best pizza near me"),
+            ("https://one.example\nhttps://two.example", "https://one.example https://two.example"),
+            ("one.example\ntwo.example", "one.example two.example"),
+            ("example.com\nis down today", "example.com is down today"),
+            (" two  words ", " two  words "),
+        ] {
+            pasteboard.clearContents()
+            pasteboard.setString(copied, forType: .string)
+            editor.selectAll(nil)
+            undoManager.beginUndoGrouping()
+            XCTAssertTrue(editor.readSelection(from: pasteboard))
+            undoManager.endUndoGrouping()
+            XCTAssertEqual(editor.string, pasted)
+            undoManager.undo()
+            XCTAssertEqual(editor.string, "go")
+        }
     }
 
     func testTopHitExcludesOnlyItsOwnTabFromOpenTabs() throws {

@@ -491,7 +491,7 @@ struct BrowserLocationButton: View {
             }
             .padding(.leading, !followsPin && !inSidebar && page != nil && isRoomy ? 26 : 0)
             .accessibilityLabel("Smart Search Field").accessibilityValue(text)
-            .optionalContextMenu(enabled: !inSidebar) { locationContextMenu(isLocked: isLocked, tab: tab, page: page) }
+            .contextMenu { locationContextMenu(isLocked: isLocked, tab: tab, page: page) }
             if let page {
                 if isRoomy {
                     BrowserEngineIndicator(page: page)
@@ -523,6 +523,7 @@ struct BrowserLocationButton: View {
         } action: {
             if isRoomy != $0 { isRoomy = $0 }
         }
+        .onHover { if $0 { Task { await OrbitAddressPasteboard.shared.detect() } } }
         .overlay(alignment: .bottomLeading) {
             BrowserLoadingBar(page: page).frame(height: 2).padding(.horizontal, inSidebar ? 6 : 10)
         }
@@ -576,16 +577,19 @@ struct BrowserLocationButton: View {
                 OrbitTabContextMenuContent(tab: tab, space: space, model: model, isInStrip: true)
                 if !isLocked {
                     Divider()
+                    BrowserPasteAndGoButton(model: model)
                     Menu("Page Menu", systemImage: "slider.horizontal.3") {
                         pageMenuItems(isLocked: isLocked, page: page).labelStyle(.titleAndIcon)
                     }
                 }
                 Divider()
             } else if !isLocked {
-                pageMenuItems(isLocked: isLocked, page: page).labelStyle(.titleAndIcon)
+                BrowserPasteAndGoButton(model: model)
                 Divider()
+                pageMenuItems(isLocked: isLocked, page: page).labelStyle(.titleAndIcon)
+                if !inSidebar { Divider() }
             }
-            BrowserCustomizeToolbarButton().labelStyle(.titleAndIcon)
+            if !inSidebar { BrowserCustomizeToolbarButton().labelStyle(.titleAndIcon) }
         }
         .labelStyle(.titleAndIcon)
     }
@@ -634,11 +638,18 @@ struct BrowserLocationButton: View {
     }
 }
 
-extension View {
-    @ViewBuilder fileprivate func optionalContextMenu<MenuContent: View>(
-        enabled: Bool, @ViewBuilder _ menuContent: () -> MenuContent
-    ) -> some View {
-        if enabled { contextMenu(menuItems: menuContent) } else { self }
+/// Opens what is copied from an address at rest, without editing it first.
+private struct BrowserPasteAndGoButton: View {
+    let model: BrowserRootModel
+    var body: some View {
+        let pasteboard = OrbitAddressPasteboard.shared
+        Button(pasteboard.title, systemImage: OrbitAddressPasteboard.symbol) {
+            guard !model.selectedSpaceIsLocked, let text = pasteboard.text else { return }
+            model.chrome.dismissCommandPalette()
+            OrbitPaletteNavigationAction.openAddress(text).execute(
+                in: model, opening: .chosen(by: NSEvent.modifierFlags, opensInNewTab: false))
+        }
+        .labelStyle(.titleAndIcon).disabled(!pasteboard.hasText)
     }
 }
 

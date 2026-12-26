@@ -1,13 +1,89 @@
 import AppKit
 import SwiftUI
 
+/// What an address field can take from the pasteboard. Only `text` reads its contents, so that macOS asks about nothing
+/// until the person chooses to paste.
+@MainActor
+@Observable
+final class OrbitAddressPasteboard {
+    // MARK: - Static Variables
+
+    static let shared = OrbitAddressPasteboard()
+    static let symbol = "doc.on.clipboard"
+    private static let addressPrefixes = ["http://", "https://", "file://", "www."]
+
+    // MARK: - Variables
+
+    /// The pasteboard contents last looked at, and whether they are words to search for.
+    private var detected: (changeCount: Int, isSearch: Bool)?
+
+    var title: String {
+        detected.map { $0.isSearch && $0.changeCount == NSPasteboard.general.changeCount } == true
+            ? String(localized: "Paste and Search") : String(localized: "Paste and Go")
+    }
+    var hasText: Bool { NSPasteboard.general.availableType(from: [.string, .URL]) != nil }
+    /// The copied text on one line, or nil when there is nothing to open.
+    var text: String? {
+        let board = NSPasteboard.general
+        let text = (board.string(forType: .string) ?? board.string(forType: .URL)).map(Self.singleLine)
+        return text?.contains { !$0.isWhitespace } == true ? text : nil
+    }
+
+    // MARK: - Actions
+
+    /// Learns whether the pasteboard holds a search, for `title`.
+    func detect() async {
+        let board = NSPasteboard.general
+        let changeCount = board.changeCount
+        guard detected?.changeCount != changeCount else { return }
+        let isSearch: Bool
+        if #available(macOS 15.4, *) {
+            let found = try? await board.detectedPatterns(for: [\.probableWebURL, \.probableWebSearch])
+            isSearch = found.map { $0.contains(\.probableWebSearch) && !$0.contains(\.probableWebURL) } ?? false
+        } else {
+            // Before macOS 15.4 any app reads the pasteboard freely, and nothing describes it otherwise.
+            isSearch = text.map { !Self.startsAddress($0) } ?? false
+        }
+        detected = (changeCount, isSearch)
+    }
+
+    /// Puts text of several lines on one. An address wrapped across lines is joined again, and any other line break
+    /// becomes a space.
+    static func singleLine(_ text: String) -> String {
+        guard text.contains(where: \.isNewline) else { return text }
+        let lines = text.split(whereSeparator: \.isNewline).map { $0.trimmingCharacters(in: .whitespaces) }
+            .filter { !$0.isEmpty }
+        return lines.joined(separator: isWrappedAddress(lines) ? "" : " ")
+    }
+
+    /// Whether the lines are one address rather than a list of them or an address among words.
+    private static func isWrappedAddress(_ lines: [String]) -> Bool {
+        guard lines.count > 1, startsAddress(lines[0]),
+            !lines.contains(where: { $0.contains(where: \.isWhitespace) }),
+            !lines.dropFirst().contains(where: hasAddressPrefix)
+        else { return false }
+        // A bare domain is whole at its line's end unless a path is under way.
+        return hasAddressPrefix(lines[0]) || lines[0].contains("/") || lines[1].hasPrefix("/")
+    }
+
+    private static func startsAddress(_ text: String) -> Bool {
+        hasAddressPrefix(text) || OrbitCommandPaletteController.looksLikeAddress(text)
+    }
+
+    private static func hasAddressPrefix(_ text: String) -> Bool {
+        addressPrefixes.contains { text.range(of: $0, options: [.anchored, .caseInsensitive]) != nil }
+    }
+}
+
 /// Native keyboard-driven single-line text field used by the address bar editor and inline Ask card.
 struct OrbitPaletteTextField: NSViewRepresentable {
     // MARK: - Types
 
     @MainActor
-    final class FocusablePaletteTextField: NSTextField {
+    final class FocusablePaletteTextField: NSTextField, NSTextViewDelegate {
         var onDidFocus: (() -> Void)?
+        /// Opens copied text at once. The field's menu offers it only while this is set.
+        var onPasteAndGo: ((String) -> Void)?
         private var pendingFocus = false
         private var pendingSelectAll = false
 
@@ -51,6 +127,42 @@ struct OrbitPaletteTextField: NSViewRepresentable {
             } else {
                 editor.selectedRange = NSRange(location: stringValue.utf16.count, length: 0)
             }
+        }
+
+        /// Text of several lines, pasted or dropped, goes in on one line as an edit of its own to undo.
+        func textView(_ textView: NSTextView, shouldChangeTextIn range: NSRange, replacementString: String?) -> Bool {
+            guard let replacementString, replacementString.contains(where: \.isNewline) else { return true }
+            let line = OrbitAddressPasteboard.singleLine(replacementString)
+            if !line.isEmpty {
+                textView.breakUndoCoalescing()
+                textView.insertText(line, replacementRange: range)
+                textView.breakUndoCoalescing()
+            }
+            return false
+        }
+
+        func textView(_ view: NSTextView, menu: NSMenu, for event: NSEvent, at charIndex: Int) -> NSMenu? {
+            guard onPasteAndGo != nil else { return menu }
+            let pasteboard = OrbitAddressPasteboard.shared
+            let item = NSMenuItem(title: pasteboard.title, action: #selector(pasteAndGo(_:)), keyEquivalent: "")
+            item.target = self
+            item.image = NSImage(systemSymbolName: OrbitAddressPasteboard.symbol, accessibilityDescription: nil)
+            let paste = menu.items.firstIndex { $0.action == #selector(NSText.paste(_:)) }
+            menu.insertItem(item, at: paste.map { $0 + 1 } ?? 0)
+            Task {
+                await pasteboard.detect()
+                item.title = pasteboard.title
+            }
+            return menu
+        }
+
+        override func validateUserInterfaceItem(_ item: any NSValidatedUserInterfaceItem) -> Bool {
+            item.action == #selector(pasteAndGo(_:))
+                ? OrbitAddressPasteboard.shared.hasText : super.validateUserInterfaceItem(item)
+        }
+
+        @objc private func pasteAndGo(_ sender: Any?) {
+            if let text = OrbitAddressPasteboard.shared.text { onPasteAndGo?(text) }
         }
     }
 
@@ -280,6 +392,8 @@ struct OrbitPaletteTextField: NSViewRepresentable {
     /// Option with Up (-1) or Down (1); returning false leaves the key to the text field.
     let onOptionMove: (Int) -> Bool
     let onReturn: (NSEvent.ModifierFlags) -> Void
+    /// Opens copied text without editing it first, or nil where the field takes no address.
+    let onPasteAndGo: ((String) -> Void)?
     let onEscape: () -> Void
     /// Tab's own action; returning false lets Tab move the selection down as before.
     let onTab: () -> Bool
@@ -301,6 +415,7 @@ struct OrbitPaletteTextField: NSViewRepresentable {
         field.placeholderString = placeholder
         field.lineBreakMode = .byClipping
         field.maximumNumberOfLines = 1
+        field.usesSingleLineMode = true
         field.cell?.wraps = false
         field.cell?.isScrollable = true
         let coordinator = context.coordinator
@@ -314,6 +429,7 @@ struct OrbitPaletteTextField: NSViewRepresentable {
 
     func updateNSView(_ field: FocusablePaletteTextField, context: Context) {
         context.coordinator.parent = self
+        field.onPasteAndGo = onPasteAndGo
         if field.placeholderString != placeholder { field.placeholderString = placeholder }
         if field.font?.pointSize != fontSize { field.font = .systemFont(ofSize: fontSize, weight: .regular) }
 
@@ -353,6 +469,7 @@ struct OrbitPaletteTextField: NSViewRepresentable {
     static func dismantleNSView(_ field: FocusablePaletteTextField, coordinator: Coordinator) {
         coordinator.stopMonitor()
         field.onDidFocus = nil
+        field.onPasteAndGo = nil
         coordinator.parent.onFieldChange(nil)
         if field.delegate === coordinator { field.delegate = nil }
     }
