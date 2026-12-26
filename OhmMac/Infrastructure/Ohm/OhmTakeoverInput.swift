@@ -17,6 +17,15 @@ final class OhmTakeoverInput {
         case display(CGDirectDisplayID)
     }
 
+    @MainActor
+    struct Desktop {
+        var frontmostApplication: () -> NSRunningApplication? = { NSWorkspace.shared.frontmostApplication }
+        var isTrusted: () -> Bool = { AXIsProcessTrusted() }
+        var post: (CGEvent, pid_t?) -> Void = { event, pid in
+            if let pid { event.postToPid(pid) } else { event.post(tap: .cgSessionEventTap) }
+        }
+    }
+
     // MARK: - Static Variables
 
     private static let mouseDown: [CGEventType] = [.leftMouseDown, .rightMouseDown, .otherMouseDown]
@@ -88,6 +97,9 @@ final class OhmTakeoverInput {
 
     // MARK: - Variables
 
+    private let desktop: Desktop
+    private var desktopKeyRecipients: [CGKeyCode: NSRunningApplication] = [:]
+    private var desktopButtons: Set<Int> = []
     private lazy var desktopSource = CGEventSource(stateID: .privateState)
     private let marker = Int64.random(in: 1...Int64.max)
     private var localMonitor: Any?
@@ -98,6 +110,12 @@ final class OhmTakeoverInput {
     private var heldKeyCodes: Set<UInt16> = []
     private var heldMouseButtons: Set<Int> = []
     private(set) var lastPointerPoint: CGPoint = .zero
+
+    // MARK: - Initializers
+
+    init(desktop: Desktop = Desktop()) {
+        self.desktop = desktop
+    }
 
     // MARK: - Actions - Input Dispatch
 
@@ -113,7 +131,7 @@ final class OhmTakeoverInput {
             if let count = event.clickCount, !(0...3).contains(count) { continue }
             switch target {
             case .display(let id):
-                let destination = NSWorkspace.shared.frontmostApplication
+                let destination = desktop.frontmostApplication()
                 guard permitsDesktopEvent?(event, destination) == true else { return false }
                 applyToDisplay(event, display: id, destination: destination)
             case .browserPage(let page): await applyToBrowserPage(event, page: page)
@@ -203,50 +221,67 @@ final class OhmTakeoverInput {
         releaseDesktopInputs()
     }
 
-    private func post(_ event: CGEvent?, flags: CGEventFlags = [], to destination: NSRunningApplication? = nil) {
-        guard let event else { return }
+    private func post(_ event: CGEvent, flags: CGEventFlags, to pid: pid_t? = nil) {
         event.flags = flags
         event.setIntegerValueField(.eventSourceUserData, value: marker)
-        if let destination {
-            guard !destination.isTerminated, NSWorkspace.shared.frontmostApplication == destination else { return }
-            event.postToPid(destination.processIdentifier)
-        } else {
-            event.post(tap: .cgSessionEventTap)
-        }
+        desktop.post(event, pid)
     }
 
+    // gdp: law Presses require focus: (result && down) implies frontmost
+    // gdp: law Live recipients can always receive releases: (!down && !terminated) implies result
+    // gdp: law Never target a terminated recipient: result implies !terminated
+    private static func canPostKey(down: Bool, frontmost: Bool, terminated: Bool) -> Bool {
+        return !terminated && (!down || frontmost)
+    }
+
+    @discardableResult
+    private func postDesktopKey(
+        _ event: CGEvent?, down: Bool, to recipient: NSRunningApplication, flags: CGEventFlags = []
+    ) -> Bool {
+        guard let event,
+            Self.canPostKey(
+                down: down, frontmost: desktop.frontmostApplication() == recipient, terminated: recipient.isTerminated)
+        else { return false }
+        post(event, flags: flags, to: recipient.processIdentifier)
+        return true
+    }
+
+    @discardableResult
     private func desktopMouse(
         _ type: CGEventType, button: Int, count: Int = 1, flags: CGEventFlags = []
-    ) {
+    ) -> Bool {
         let buttons: [CGMouseButton] = [.left, .right, .center]
         guard buttons.indices.contains(button),
             let event = CGEvent(
                 mouseEventSource: desktopSource, mouseType: type, mouseCursorPosition: lastPointerPoint,
                 mouseButton: buttons[button])
-        else { return }
+        else { return false }
         event.setIntegerValueField(.mouseEventClickState, value: Int64(max(1, min(3, count))))
         post(event, flags: flags)
+        return true
     }
 
+    private func releaseDesktopKey(_ key: CGKeyCode, flags: CGEventFlags = []) {
+        guard let recipient = desktopKeyRecipients.removeValue(forKey: key) else { return }
+        postDesktopKey(
+            CGEvent(keyboardEventSource: desktopSource, virtualKey: key, keyDown: false),
+            down: false, to: recipient, flags: flags)
+    }
+
+    /// Revocation blocks new input. Balance only presses already posted by this stream, using
+    /// the last accepted point and the original running applications even if focus moved.
     func releaseDesktopInputs() {
-        for button in heldMouseButtons {
-            guard permitsDesktopEvent?(.init(kind: .pointerUp, button: button), nil) == true else { continue }
+        for button in desktopButtons {
             desktopMouse(Self.mouseUp[button], button: button)
         }
-        for key in heldKeyCodes {
-            guard let app = NSWorkspace.shared.frontmostApplication,
-                permitsDesktopEvent?(.init(kind: .keyUp, keyCode: key), app) == true
-            else { continue }
-            post(CGEvent(keyboardEventSource: desktopSource, virtualKey: key, keyDown: false), to: app)
-        }
-        heldMouseButtons.removeAll()
-        heldKeyCodes.removeAll()
+        desktopButtons.removeAll()
+        for key in desktopKeyRecipients.keys { releaseDesktopKey(key) }
     }
 
     private func applyToDisplay(
         _ event: TakeoverInputEvent, display: CGDirectDisplayID, destination: NSRunningApplication?
     ) {
-        guard CGDisplayIsActive(display) != 0, AXIsProcessTrusted() else { return }
+        guard CGDisplayIsActive(display) != 0, desktop.isTrusted() else { return }
         if let lastHumanInput, ContinuousClock.now - lastHumanInput < .milliseconds(350) { return }
         let flags: CGEventFlags = Self.mapModifiers(
             event.modifierSet, .maskShift, .maskControl, .maskAlternate, .maskCommand)
@@ -257,12 +292,13 @@ final class OhmTakeoverInput {
             guard Self.mouseDown.indices.contains(button), let point = event.displayPoint(in: bounds) else { return }
             lastPointerPoint = point
             if event.kind == .pointerMove {
-                let held = heldMouseButtons.min()
+                let held = desktopButtons.min()
                 desktopMouse(held.map { Self.mouseDrag[$0] } ?? .mouseMoved, button: held ?? 0, flags: flags)
             } else if event.kind == .pointerDown {
-                heldMouseButtons.insert(button)
-                desktopMouse(Self.mouseDown[button], button: button, count: event.clickCount ?? 1, flags: flags)
-            } else if heldMouseButtons.remove(button) != nil {
+                if desktopMouse(Self.mouseDown[button], button: button, count: event.clickCount ?? 1, flags: flags) {
+                    desktopButtons.insert(button)
+                }
+            } else if desktopButtons.remove(button) != nil {
                 desktopMouse(Self.mouseUp[button], button: button, count: event.clickCount ?? 1, flags: flags)
             }
         case .scroll:
@@ -274,14 +310,19 @@ final class OhmTakeoverInput {
                 wheel1: Int32(dy.rounded()), wheel2: Int32(dx.rounded()), wheel3: 0)
             scroll?.location = lastPointerPoint
             scroll?.setIntegerValueField(.scrollWheelEventIsContinuous, value: 1)
-            post(scroll, flags: flags)
-        case .keyDown, .keyUp:
+            if let scroll { post(scroll, flags: flags) }
+        case .keyDown:
             guard let destination, let key = event.keyCode, key < 128 else { return }
-            let down = event.kind == .keyDown
-            if down { heldKeyCodes.insert(key) } else if heldKeyCodes.remove(key) == nil { return }
-            post(
-                CGEvent(keyboardEventSource: desktopSource, virtualKey: key, keyDown: down), flags: flags,
-                to: destination)
+            if let original = desktopKeyRecipients[key], original != destination { return }
+            if postDesktopKey(
+                CGEvent(keyboardEventSource: desktopSource, virtualKey: key, keyDown: true),
+                down: true, to: destination, flags: flags)
+            {
+                desktopKeyRecipients[key] = destination
+            }
+        case .keyUp:
+            guard let key = event.keyCode else { return }
+            releaseDesktopKey(key, flags: flags)
         case .text:
             guard let destination, let text = event.text, text.utf16.count <= 4096 else { return }
             for scalar in text.unicodeScalars {
@@ -289,7 +330,7 @@ final class OhmTakeoverInput {
                 for down in [true, false] {
                     let key = CGEvent(keyboardEventSource: desktopSource, virtualKey: 0, keyDown: down)
                     key?.keyboardSetUnicodeString(stringLength: units.count, unicodeString: units)
-                    post(key, to: destination)
+                    guard postDesktopKey(key, down: down, to: destination) else { return }
                 }
             }
         }

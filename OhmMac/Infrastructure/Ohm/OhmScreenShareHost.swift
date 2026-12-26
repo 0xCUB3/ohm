@@ -36,15 +36,28 @@ final class OhmScreenShareHost: NSObject, ScreenShareHosting {
 
     @MainActor
     final class DesktopProtection {
-        struct Snapshot: Equatable {
+        struct Snapshot {
             var protectedWindows: [CGWindowID: pid_t] = [:]
-            var allowedOhmWindows: Set<CGWindowID> = []
+            var windows: [(bounds: CGRect, included: Bool)] = []
+
+            mutating func recordOhmWindow(_ id: CGWindowID, bounds: CGRect, layer: Int, protected: Bool?) {
+                // Ohm is excluded as a process. Menus and tooltips still block input, but only
+                // protected browser windows and unidentified normal windows invalidate capture.
+                if protected ?? (layer == 0) { protectedWindows[id] = getpid() }
+                windows.append((bounds, false))
+            }
+
+            mutating func recordWindow(_ bounds: CGRect, ownerName: String?, hasApplication: Bool, included: Bool) {
+                // Window Server draws the cursor and menu bar over the actual accessibility target.
+                if !hasApplication && ownerName == "Window Server" { return }
+                windows.append((bounds, included))
+            }
         }
 
         let approved: [pid_t: NSRunningApplication]
-        private var initial: Snapshot?
+        private var initial: [CGWindowID: pid_t]?
         private var invalidated = false
-        var windows: [(bounds: CGRect, included: Bool)] = []
+        private var windows: [(bounds: CGRect, included: Bool)] = []
 
         init(approved: [pid_t: NSRunningApplication]) {
             self.approved = approved
@@ -52,13 +65,14 @@ final class OhmScreenShareHost: NSObject, ScreenShareHosting {
 
         /// A stale filter never becomes usable again, even if the window disappears.
         func accepts(_ snapshot: Snapshot) -> Bool {
-            if initial == nil { initial = snapshot }
-            if initial != snapshot { invalidated = true }
+            if initial == nil { initial = snapshot.protectedWindows }
+            if initial != snapshot.protectedWindows { invalidated = true }
+            windows = snapshot.windows
             return !invalidated
         }
 
         func permits(_ point: CGPoint) -> Bool {
-            windows.first { $0.bounds.contains(point) }?.included == true
+            !invalidated && windows.first { $0.bounds.contains(point) }?.included == true
         }
     }
 
@@ -264,16 +278,22 @@ final class OhmScreenShareHost: NSObject, ScreenShareHosting {
         return nil
     }
 
-    private func allowedOhmWindows() -> Set<CGWindowID> {
-        Set(
-            application.windowCoordinator.openWindowPages.compactMap { pool in
-                guard let model = application.windowCoordinator.existingModel(for: pool.windowID),
-                    !model.isTemporary, !model.browser.isPrivateBrowsing,
-                    let window = model.window, let space = model.browser.shownSpace,
-                    !application.spaceAccess.isLocked(space)
-                else { return nil }
-                return CGWindowID(exactly: window.windowNumber)
-            })
+    private func ohmWindowProtection() -> [CGWindowID: Bool] {
+        var protected: [CGWindowID: Bool] = [:]
+        for pool in [application.privatePages] + application.windowCoordinator.openWindowPages {
+            let model = application.windowCoordinator.existingModel(for: pool.windowID)
+            guard let window = model?.window ?? pool.presentationWindow,
+                let id = CGWindowID(exactly: window.windowNumber)
+            else { continue }
+            guard pool !== application.privatePages, let model, !model.isTemporary, !model.browser.isPrivateBrowsing,
+                let space = model.browser.shownSpace
+            else {
+                protected[id] = true
+                continue
+            }
+            protected[id] = application.spaceAccess.isLocked(space)
+        }
+        return protected
     }
 
     private func refused(_ app: SCRunningApplication) -> Bool {
@@ -506,28 +526,39 @@ final class OhmScreenShareHost: NSObject, ScreenShareHosting {
     private func desktopSafe(_ protection: DesktopProtection) -> Bool {
         guard let windows = CGWindowListCopyWindowInfo(.optionOnScreenOnly, kCGNullWindowID) as? [[String: Any]]
         else { return false }
-        var snapshot = DesktopProtection.Snapshot(allowedOhmWindows: allowedOhmWindows())
-        var protectedApps: [pid_t: Bool] = [:]
-        protection.windows.removeAll(keepingCapacity: true)
+        var snapshot = DesktopProtection.Snapshot()
+        let ohmWindows = ohmWindowProtection()
+        var owners: [pid_t: (hasApplication: Bool, refused: Bool)] = [:]
+        snapshot.windows.reserveCapacity(windows.count)
         for info in windows {
             guard let id = info[kCGWindowNumber as String] as? CGWindowID,
                 let pid = info[kCGWindowOwnerPID as String] as? pid_t,
                 let bounds = info[kCGWindowBounds as String] as? NSDictionary,
                 let rect = CGRect(dictionaryRepresentation: bounds)
             else { return false }
-            if protectedApps[pid] == nil {
-                let app = protection.approved[pid] ?? NSRunningApplication(processIdentifier: pid)
-                let name = app?.localizedName ?? info[kCGWindowOwnerName as String] as? String
-                protectedApps[pid] =
-                    pid == getpid() || app?.isTerminated == true
-                    || BrowserComputerAppProtection(bundleID: app?.bundleIdentifier, appName: name) == .refused
+            if pid == getpid() {
+                guard protection.approved[pid] == nil else { return false }
+                snapshot.recordOhmWindow(
+                    id, bounds: rect, layer: info[kCGWindowLayer as String] as? Int ?? 0, protected: ohmWindows[id])
+                continue
             }
-            let hidden = protectedApps[pid] != false
-            if hidden {
+            let ownerName = info[kCGWindowOwnerName as String] as? String
+            if owners[pid] == nil {
+                let app = protection.approved[pid] ?? NSRunningApplication(processIdentifier: pid)
+                let refused =
+                    app?.isTerminated == true
+                    || BrowserComputerAppProtection(
+                        bundleID: app?.bundleIdentifier, appName: app?.localizedName ?? ownerName) == .refused
+                owners[pid] = (app != nil, refused)
+            }
+            guard let owner = owners[pid] else { return false }
+            if owner.refused {
                 guard protection.approved[pid] == nil else { return false }
                 snapshot.protectedWindows[id] = pid
             }
-            protection.windows.append((rect, !hidden && protection.approved[pid] != nil))
+            snapshot.recordWindow(
+                rect, ownerName: ownerName, hasApplication: owner.hasApplication,
+                included: protection.approved[pid] != nil)
         }
         return protection.accepts(snapshot)
     }

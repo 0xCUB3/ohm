@@ -1,3 +1,4 @@
+import AppKit
 import CoreGraphics
 import CoreVideo
 import Foundation
@@ -303,10 +304,75 @@ final class OhmDeviceLinkBridgeTests: XCTestCase {
         XCTAssertNil(queue.takeBatch(desktop: true))
     }
 
+    func testDesktopIgnoresWindowServerOverlaysButBlocksOhmAndUnapprovedWindows() {
+        let protection = OhmScreenShareHost.DesktopProtection(approved: [:])
+        let point = CGPoint(x: 20, y: 20)
+        let rect = CGRect(x: 0, y: 0, width: 100, height: 100)
+        var snapshot = OhmScreenShareHost.DesktopProtection.Snapshot()
+        snapshot.recordWindow(
+            CGRect(origin: point, size: CGSize(width: 16, height: 16)), ownerName: "Window Server",
+            hasApplication: false, included: false)
+        snapshot.recordWindow(rect, ownerName: "Editor", hasApplication: true, included: true)
+        XCTAssertTrue(protection.accepts(snapshot))
+        XCTAssertTrue(protection.permits(point))
+
+        var impostor = OhmScreenShareHost.DesktopProtection.Snapshot()
+        impostor.recordWindow(rect, ownerName: "Window Server", hasApplication: true, included: false)
+        impostor.windows += snapshot.windows
+        XCTAssertTrue(protection.accepts(impostor))
+        XCTAssertFalse(protection.permits(point))
+
+        var menu = OhmScreenShareHost.DesktopProtection.Snapshot()
+        menu.recordOhmWindow(42, bounds: rect, layer: NSWindow.Level.popUpMenu.rawValue, protected: nil)
+        menu.windows += snapshot.windows
+        XCTAssertTrue(protection.accepts(menu))
+        XCTAssertFalse(protection.permits(point))
+        XCTAssertTrue(protection.accepts(snapshot))
+        snapshot.recordOhmWindow(43, bounds: rect, layer: 0, protected: false)
+        XCTAssertTrue(protection.accepts(snapshot))
+        snapshot.recordOhmWindow(43, bounds: rect, layer: 0, protected: true)
+        XCTAssertFalse(protection.accepts(snapshot))
+    }
+
+    func testDesktopReleasesOnlyHeldInputsToOriginalRecipientAfterRevocation() async throws {
+        let recipient = NSRunningApplication.current
+        var focused: NSRunningApplication? = recipient
+        var posted: [(event: CGEvent, pid: pid_t?)] = []
+        let input = OhmTakeoverInput(
+            desktop: .init(
+                frontmostApplication: { focused }, isTrusted: { true }, post: { posted.append(($0, $1)) }))
+        let target = OhmTakeoverInput.Target.display(CGMainDisplayID())
+        input.permitsDesktopEvent = { _, _ in true }
+        for event in [
+            TakeoverInputEvent(kind: .keyDown, keyCode: 4),
+            .init(kind: .pointerDown, u: 0.2, v: 0.5),
+            .init(kind: .pointerMove, u: 0.4, v: 0.6),
+        ] {
+            let accepted = await input.apply([event], to: target)
+            XCTAssertTrue(accepted)
+        }
+        let point = input.lastPointerPoint
+        focused = nil
+        input.permitsDesktopEvent = { _, _ in false }
+        let accepted = await input.apply([.init(kind: .pointerUp, u: 0.9, v: 0.9)], to: target)
+        XCTAssertFalse(accepted)
+        input.releaseDesktopInputs()
+        input.releaseHeldInputs(on: target)
+
+        XCTAssertEqual(
+            posted.map { $0.event.type }, [.keyDown, .leftMouseDown, .leftMouseDragged, .leftMouseUp, .keyUp])
+        let mouseUp = try XCTUnwrap(posted.first { $0.event.type == .leftMouseUp })
+        XCTAssertEqual(mouseUp.event.location, point)
+        XCTAssertNil(mouseUp.pid)
+        let keyUp = try XCTUnwrap(posted.first { $0.event.type == .keyUp })
+        XCTAssertEqual(keyUp.pid, recipient.processIdentifier)
+        XCTAssertEqual(keyUp.event.getIntegerValueField(.keyboardEventKeycode), 4)
+    }
+
     func testDesktopRefusesInputAfterFocusChangesOrAProtectedWindowAppears() async {
         let protection = OhmScreenShareHost.DesktopProtection(approved: [:])
         let rect = CGRect(x: 0, y: 0, width: 100, height: 100)
-        protection.windows = [(rect, false), (rect, true)]
+        XCTAssertTrue(protection.accepts(.init(windows: [(rect, false), (rect, true)])))
         XCTAssertFalse(protection.permits(CGPoint(x: 20, y: 20)))
         XCTAssertTrue(protection.accepts(.init()))
         XCTAssertFalse(protection.accepts(.init(protectedWindows: [123: 456])))
