@@ -6,6 +6,7 @@ struct VaultListItem: Identifiable, Sendable {
     // MARK: - Variables
 
     let id: UUID
+    let spaceID: UUID
     let title: String
     let username: String
     let sites: [CredentialOrigin]
@@ -29,7 +30,8 @@ struct VaultListItem: Identifiable, Sendable {
 
     init(_ descriptor: CredentialDescriptor, extras: BrowserCredentialExtrasSummary?) {
         self.init(
-            id: descriptor.id, title: descriptor.displayName ?? descriptor.origin.host, username: descriptor.username,
+            id: descriptor.id, spaceID: descriptor.spaceID, title: descriptor.displayName ?? descriptor.origin.host,
+            username: descriptor.username,
             sites: descriptor.origins, isPasskey: false, provider: descriptor.scope.provider,
             hasCode: extras?.hasCode ?? false,
             hasNotes: extras?.hasNotes ?? false, changedAt: descriptor.passwordChangedAt ?? descriptor.createdAt,
@@ -38,17 +40,18 @@ struct VaultListItem: Identifiable, Sendable {
 
     init(_ passkey: VaultPasskeyMetadata) {
         self.init(
-            id: passkey.id, title: passkey.rpId, username: passkey.userName,
+            id: passkey.id, spaceID: passkey.spaceID, title: passkey.rpId, username: passkey.userName,
             sites: [URL(string: "https://\(passkey.rpId)").flatMap(CredentialOrigin.init(url:))].compactMap { $0 },
             isPasskey: true, provider: nil, hasCode: false, hasNotes: false, changedAt: passkey.createdAt,
             createdAt: passkey.createdAt)
     }
 
     private init(
-        id: UUID, title: String, username: String, sites: [CredentialOrigin], isPasskey: Bool,
+        id: UUID, spaceID: UUID, title: String, username: String, sites: [CredentialOrigin], isPasskey: Bool,
         provider: CredentialProvider?, hasCode: Bool, hasNotes: Bool, changedAt: Date, createdAt: Date
     ) {
         self.id = id
+        self.spaceID = spaceID
         self.title = title
         self.username = username
         self.sites = sites

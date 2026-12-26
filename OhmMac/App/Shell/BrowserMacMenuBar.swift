@@ -359,24 +359,26 @@ final class BrowserMacMenuBar: NSObject, NSMenuDelegate, NSMenuItemValidation {
                 return placeholder(String(localized: "Unlock Space to View Screen"), symbol: "lock", in: menu)
             }
         }
+        // Never enumerate linked Mac names when no unlocked regular browser window is active (including Private
+        // Quick Windows, sheets, or modal dialogs).
+        guard browsingContext != nil else {
+            return placeholder(String(localized: "Unavailable in This Window"), symbol: "macwindow", in: menu)
+        }
         if isOpening { activateLinkedMacs() }
-        // Without a window that can show a screen, the Macs are listed but can't be chosen.
-        let canView = browsingContext != nil
         for mac in shell.pairedMacs {
             let item = NSMenuItem(title: mac.name, action: #selector(viewScreen(_:)), keyEquivalent: "")
             item.image = NSImage(systemSymbolName: mac.symbol, accessibilityDescription: nil)
             item.target = self
             item.representedObject = mac.id
-            item.isEnabled = canView && mac.isReachable
+            item.isEnabled = mac.isReachable
             menu.addItem(item)
         }
         if menu.items.isEmpty { placeholder(String(localized: "No Linked Macs"), symbol: "desktopcomputer", in: menu) }
     }
 
-    /// Makes Ohm's intelligence, which knows the linked Macs, if nothing has yet and this Mac is linked with any device.
+    /// Makes Ohm's intelligence when AI is enabled and this Mac is linked with any device.
     private func activateLinkedMacs() {
-        guard let ohm = shell.application?.ohm, ohm.intelligence == nil, OhmDeviceLinkBridge.hasDevices else { return }
-        ohm.activate()
+        shell.application?.ohm.activateIfLinked()
     }
 
     @objc private func viewScreen(_ item: NSMenuItem) {

@@ -83,7 +83,8 @@ public sealed class BrowserTab {
         if (leaves) State = State.KeepingSavedAppearance();
         if (url is not null) State = State with { NativeContent = null, Url = url };
         if (!string.IsNullOrEmpty(title)) State = State with { Title = title };
-        else if (arrives || crossesOrigin) State = State with { Title = State.SavedTitle ?? FallbackTitle(url!) };
+        else if (arrives || crossesOrigin)
+            State = State with { Title = (arrives ? State.SavedTitle : null) ?? FallbackTitle(url!) };
         return (leaves, crossesOrigin);
     }
 
@@ -97,7 +98,10 @@ public sealed class BrowserTab {
 
     private static string FallbackTitle(string url) {
         if (!Uri.TryCreate(url, UriKind.Absolute, out var address)) return url;
-        if (address.IsFile && Path.GetFileName(address.LocalPath) is { Length: > 0 } filename) return filename;
+        if (address.IsFile) {
+            var trimmed = address.LocalPath.TrimEnd(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar);
+            if (Path.GetFileName(trimmed) is { Length: > 0 } filename) return filename;
+        }
         return address.Host.Length > 0 ? address.Host : url;
     }
 

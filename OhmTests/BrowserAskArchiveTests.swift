@@ -2625,6 +2625,9 @@ final class BrowserAskArchiveTests: XCTestCase {
         let schemelessURL = try XCTUnwrap(URL(string: "http://\(schemelessText)"))
         let encodedDisplay = "https://example.com/café?utm_source=x&id=11"
         let encodedURL = try XCTUnwrap(URL(string: encodedDisplay, encodingInvalidCharacters: true))
+        let mismatchedLabel = "https://other.example/post?utm_source=label&id=12"
+        let mismatchedTarget = try XCTUnwrap(URL(string: "https://target.example/dest?utm_source=dest&id=13"))
+        let unattributedText = "Visit https://plain.example/item?utm_source=plain&id=14."
         let siteMark = OrbitAskSiteMark.letter
 
         let rich = NSMutableAttributedString()
@@ -2646,6 +2649,10 @@ final class BrowserAskArchiveTests: XCTestCase {
                 string: siteMark, attributes: [.link: encodedURL, .orbitSite: "example.com", .orbitSource: ""]))
         rich.append(NSAttributedString(string: encodedDisplay, attributes: [.link: encodedURL]))
         rich.append(NSAttributedString(string: " "))
+        rich.append(NSAttributedString(string: mismatchedLabel, attributes: [.link: mismatchedTarget]))
+        rich.append(NSAttributedString(string: " "))
+        rich.append(NSAttributedString(string: unattributedText))
+        rich.append(NSAttributedString(string: " "))
         rich.append(NSAttributedString(string: "x=1.5", attributes: [.orbitSource: "$x=1.5$"]))
 
         let view = OrbitAskTextView(shape: .flow)
@@ -2665,6 +2672,8 @@ final class BrowserAskArchiveTests: XCTestCase {
         XCTAssertTrue(plain.contains(expectedURL.absoluteString), plain)
         XCTAssertTrue(plain.contains("http://www.example.com/?id=9"), plain)
         XCTAssertTrue(plain.contains("id=11"), plain)
+        XCTAssertTrue(plain.contains("https://other.example/post?id=12"), plain)
+        XCTAssertTrue(plain.contains("Visit https://plain.example/item?id=14."), plain)
         XCTAssertTrue(plain.contains("$x=1.5$"), plain)
 
         pasteboard.clearContents()

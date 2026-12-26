@@ -272,6 +272,10 @@ final class OrbitAskTextView: OrbitAskPlatformTextView {
         Self.plainText(of: sanitizedSelection(in: range))
     }
 
+    /// Explicit web URLs embedded in plain or unattributed text.
+    private static let explicitWebURLPattern = try? NSRegularExpression(
+        pattern: "https?://[^\\s<>\"{}|\\\\^`\\[\\]\u{2060}]+", options: [.caseInsensitive])
+
     /// Cleans every HTTP(S) `.link` attribute, `.orbitSource` URL, and bare URL text through
     /// `prepareLink`, failing closed when preparation fails so neither RTF nor plain text leaks
     /// raw tracking parameters.
@@ -305,6 +309,12 @@ final class OrbitAskTextView: OrbitAskPlatformTextView {
                 for (subRange, sourceValue) in subSources {
                     if Self.matchesWebURL(sourceValue, rawURL: entry.rawURL) {
                         mutable.addAttribute(.orbitSource, value: cleanedString, range: subRange)
+                    } else if let sourceURL = Self.parseWebURL(sourceValue) {
+                        if let cleanedSource = prepareLink(sourceURL)?.url?.absoluteString {
+                            mutable.addAttribute(.orbitSource, value: cleanedSource, range: subRange)
+                        } else {
+                            mutable.removeAttribute(.orbitSource, range: subRange)
+                        }
                     } else if sourceValue.contains(rawString) {
                         mutable.addAttribute(
                             .orbitSource, value: sourceValue.replacing(rawString, with: cleanedString), range: subRange)
@@ -340,6 +350,9 @@ final class OrbitAskTextView: OrbitAskPlatformTextView {
                 if Self.matchesWebURL(shown, rawURL: entry.rawURL) {
                     let replacement = entry.cleanedURL?.absoluteString ?? (entry.rawURL.host() ?? "")
                     mutable.replaceCharacters(in: visibleRange, with: replacement)
+                } else if let shownURL = Self.parseWebURL(shown) {
+                    let replacement = prepareLink(shownURL)?.url?.absoluteString ?? (shownURL.host() ?? "")
+                    mutable.replaceCharacters(in: visibleRange, with: replacement)
                 }
             }
         }
@@ -359,6 +372,33 @@ final class OrbitAskTextView: OrbitAskPlatformTextView {
                 mutable.addAttribute(.orbitSource, value: cleaned, range: entry.range)
             } else {
                 mutable.removeAttribute(.orbitSource, range: entry.range)
+            }
+        }
+        // Also sanitize explicit HTTP(S) URLs appearing directly in visible text (such as unattributed code/prose
+        // or URLs embedded inside a Markdown link's label).
+        if let pattern = Self.explicitWebURLPattern {
+            let nsString = mutable.string as NSString
+            let matches = pattern.matches(in: mutable.string, range: NSRange(location: 0, length: nsString.length))
+            for match in matches.reversed() {
+                var range = match.range
+                while range.length > 0 {
+                    let candidate = nsString.substring(with: range)
+                    guard let last = candidate.last else { break }
+                    let isTrailingPunctuation = ".,;:!?".contains(last)
+                    let isUnmatchedParen =
+                        last == ")" && candidate.count(where: { $0 == ")" }) > candidate.count(where: { $0 == "(" })
+                    guard isTrailingPunctuation || isUnmatchedParen else { break }
+                    range.length -= 1
+                }
+                guard range.length > 0 else { continue }
+                let candidate = nsString.substring(with: range)
+                guard let rawURL = URL(string: candidate, encodingInvalidCharacters: true),
+                    rawURL.webScheme != nil
+                else { continue }
+                let replacement = prepareLink(rawURL)?.url?.absoluteString ?? (rawURL.host() ?? "")
+                if replacement != candidate {
+                    mutable.replaceCharacters(in: range, with: replacement)
+                }
             }
         }
         return mutable

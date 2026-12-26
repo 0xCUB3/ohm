@@ -9,6 +9,7 @@ struct OrbitPasswordDraft: Identifiable {
 
     let secret: VaultSecret
     let isNew: Bool
+    let spaceID: UUID?
     var id: UUID { secret.id }
 
     // MARK: - Actions - Making
@@ -17,7 +18,7 @@ struct OrbitPasswordDraft: Identifiable {
         OrbitPasswordDraft(
             secret: VaultSecret(
                 id: UUID(), title: "", username: "", password: "", sites: [], notes: "", codeLink: nil),
-            isNew: true)
+            isNew: true, spaceID: nil)
     }
 }
 
@@ -153,6 +154,16 @@ final class OrbitPasswordsModel {
         if let unlockedUntil, unlockedUntil <= .now, draft == nil { lock() }
     }
 
+    private func isSpaceLocked(_ spaceID: UUID) -> Bool {
+        if spaceAccess.lockedSpaceIDs.contains(spaceID) { return true }
+        return browser.spaceModel(spaceID).map { spaceAccess.isLocked($0) } ?? false
+    }
+
+    private var isDraftSpaceLocked: Bool {
+        guard let spaceID = draft?.spaceID else { return false }
+        return isSpaceLocked(spaceID)
+    }
+
     /// Forgets the approval and everything listed at once, and locks when the person is done with the login being
     /// edited. Saving it asks the device owner again.
     private func lockAfterEditing() {
@@ -180,19 +191,28 @@ final class OrbitPasswordsModel {
     // MARK: - Actions - Listing
 
     func load() async {
-        guard isUnlocked else { return }
+        if isDraftSpaceLocked {
+            draft = nil
+            lockIfDue()
+        }
+        guard let unlockedUntil, unlockedUntil > .now else { return }
         let generation = vault.secrets.approvalGeneration
         let loaded: [VaultListItem]
         do {
             loaded = try await vault.listItems(browser: browser)
         } catch {
             guard stillOpen(generation) else { return }
-            if draft == nil { lock() } else { lockAfterEditing() }
+            if draft == nil || isDraftSpaceLocked { lock() } else { lockAfterEditing() }
             failure = Self.message(for: error)
             return
         }
         let homes = await vault.homes(browser: browser)
         guard stillOpen(generation) else { return }
+        if isDraftSpaceLocked {
+            draft = nil
+            lockIfDue()
+            guard isUnlocked else { return }
+        }
         items = loaded
         lockedSpaces = browser.spaceModels.filter { homes.contains($0.id) && spaceAccess.isLocked($0) }
         selection.formIntersection(loaded.map(\.id))
@@ -209,7 +229,8 @@ final class OrbitPasswordsModel {
     // MARK: - Actions - Secrets
 
     private func stillOpen(_ generation: Int) -> Bool {
-        isUnlocked && !Task.isCancelled && generation == vault.secrets.approvalGeneration
+        guard let unlockedUntil, unlockedUntil > .now else { return false }
+        return !Task.isCancelled && generation == vault.secrets.approvalGeneration
     }
 
     /// What the login holds, or nil with what went wrong in `failure`.
@@ -248,8 +269,8 @@ final class OrbitPasswordsModel {
 
     func edit(_ item: VaultListItem) async {
         let generation = vault.secrets.approvalGeneration
-        guard let secret = await reveal(item), stillOpen(generation) else { return }
-        draft = OrbitPasswordDraft(secret: secret, isNew: false)
+        guard let secret = await reveal(item), stillOpen(generation), !isSpaceLocked(item.spaceID) else { return }
+        draft = OrbitPasswordDraft(secret: secret, isNew: false, spaceID: item.spaceID)
     }
 
     /// Saves a login the person added or changed, and selects a new one.

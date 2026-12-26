@@ -31,7 +31,8 @@ final class VaultSecretsTests: XCTestCase {
             passkeys: (any VaultPasskeyStoring)? = nil, copy: @escaping @MainActor (String) -> Void = { _ in }
         ) -> OrbitPasswordsModel {
             OrbitPasswordsModel(
-                browser: browser, spaceAccess: BrowserSpaceAccessController(core: browser.core),
+                browser: browser,
+                spaceAccess: BrowserSpaceAccessController(core: browser.core, authenticator: authenticator),
                 vault: OhmAgentVaultController(
                     isolated: true, passkeyStore: passkeys, deviceAuthenticator: authenticator), copySecret: copy)
         }
@@ -205,7 +206,10 @@ final class VaultSecretsTests: XCTestCase {
             XCTFail("Saved without approval")
         } catch {}
         XCTAssertNotNil(model.draft)
+        // A later reload while the editor stays open must not repopulate items without renewed approval.
+        await passkeys.setAvailable(true)
         await model.load()
+        XCTAssertNil(model.items)
         XCTAssertNotNil(model.failure)
 
         model.draft = nil
@@ -220,6 +224,17 @@ final class VaultSecretsTests: XCTestCase {
         XCTAssertEqual(fixture.authenticator.asked, asked + 1)
         XCTAssertEqual(model.items?.count, 1)
         XCTAssertNil(model.failure)
+
+        // Locking the draft's owning Space must immediately clear the revealed secret even if reload fails.
+        let reloaded = try XCTUnwrap(model.items?.first)
+        await model.edit(reloaded)
+        XCTAssertEqual(model.draft?.secret.password, "secret")
+        await passkeys.setAvailable(false)
+        XCTAssertNil(fixture.browser.setSpaceLock(true, in: fixture.spaceID))
+        model.spaceAccess.lock(fixture.spaceID)
+        await model.load()
+        XCTAssertNil(model.draft)
+        XCTAssertFalse(model.isUnlocked)
     }
 
     func testOneApprovalShowsSeveralPasswordsUntilItRunsOut() async throws {
