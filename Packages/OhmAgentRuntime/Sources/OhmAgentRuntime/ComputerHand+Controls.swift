@@ -73,17 +73,20 @@ extension ComputerHand {
         return best?.element
     }
 
-    /// Drags from one place to another, which only the pointer can, so the app comes forward for it.
+    /// Never replay a posted drag. A drop can succeed without changing the Accessibility tree.
     public func drag(from start: CGPoint, to end: CGPoint, near element: Element?, flags: UInt64) throws
         -> ComputerOutcome
     {
         screen.show(.press, at: CGRect(origin: start, size: .zero))
+        screen.show(.move, at: CGRect(origin: end, size: .zero))
+        let event = Way(.events) {
+            try self.stance != .front && self.screen.postDrag(from: start, to: end, flags: flags)
+        }
         let drag = Way(.front, .front) {
-            self.screen.show(.move, at: CGRect(origin: end, size: .zero))
             try self.screen.drag(from: start, to: end, flags: flags)
             return true
         }
-        return try carryOut(.press, on: element, [drag]) ?? refused("the drag")
+        return try carryOut(.drag, on: element, [event, drag], mayRepeat: { false }) ?? refused("the drag")
     }
 
     // MARK: - Actions - Values
@@ -129,7 +132,6 @@ extension ComputerHand {
         let wanted = text ?? screen.value(of: target)
         if wanted == "" { return outcome(.accessibility) }
         let way = Way(.accessibility) {
-            _ = self.screen.focus(target)
             return self.screen.selectText(text, in: target)
         }
         // A web page breaks lines differently in what it holds and what is selected.
@@ -178,8 +180,6 @@ extension ComputerHand {
         guard let item, holds.isEmpty else { return (outcome(.menu), holds) }
         let isOn = { self.screen.read(item)?.isEnabled == true }
         let press = Way(.menu) { isOn() && self.screen.press(item) }
-        // Most apps say which items are on for text only when active, and some only with the menu open.
-        let pressAwake = Way(.menu, .awake) { isOn() && self.screen.press(item) }
         let open = Way(.front, .front) {
             for menu in self.menus(above: item) {
                 _ = self.screen.press(menu)
@@ -189,7 +189,7 @@ extension ComputerHand {
             try self.screen.send(.escape)
             return false
         }
-        guard let chosen = try carryOut(.menu, on: nil, [press, pressAwake, open], mayRepeat: { false }) else {
+        guard let chosen = try carryOut(.menu, on: nil, [press, open], mayRepeat: { false }) else {
             throw BrowserBridgeError.scriptError("\(path.last ?? "") can't be chosen now.")
         }
         return (chosen, [])

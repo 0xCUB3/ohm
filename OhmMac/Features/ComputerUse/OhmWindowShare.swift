@@ -38,7 +38,8 @@ final class OhmWindowShare: NSObject, SCStreamDelegate, SCStreamOutput {
 
     /// The agent works in `window` now.
     func show(_ window: OhmMacComputerWindow) {
-        guard self.window != window.id || self.stream == nil else { return }
+        // The window is reserved before filter creation, including while startCapture is suspended.
+        guard self.window != window.id else { return }
         self.window = window.id
         follow { share in
             guard share.window == window.id else { return }
@@ -50,6 +51,7 @@ final class OhmWindowShare: NSObject, SCStreamDelegate, SCStreamOutput {
                 if share.window == window.id { share.window = nil }
                 return
             }
+            guard share.window == window.id else { return }
             if let stream = share.stream {
                 do {
                     try await stream.updateContentFilter(filter)

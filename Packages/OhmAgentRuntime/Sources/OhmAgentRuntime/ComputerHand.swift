@@ -48,10 +48,7 @@ public final class ComputerHand<Screen: ComputerScreen> {
     private var shown = ""
     public private(set) var isDescribedFully = false
     var stance = Stance.behind
-    var needed: [Kind: Stance] = [:]
-    var drawsOnlyAwake: Bool?
     var works: [Skill: Stance] = [:]
-    var isVain: Set<Skill> = []
     var opened: ContinuousClock.Instant?
     private var chosen: Element?
     var depth = 0
@@ -69,7 +66,6 @@ public final class ComputerHand<Screen: ComputerScreen> {
     public func read(
         window: Element? = nil, maxDepth: Int = 40, maxNodes: Int = 800, refsExpireInSeconds: Int
     ) throws -> ComputerTree {
-        refresh()
         var walk = try walk(window, maxDepth: maxDepth, maxNodes: maxNodes, named: refs)
         if walk.isThin, !isDescribedFully {
             isDescribedFully = true
@@ -264,7 +260,7 @@ public final class ComputerHand<Screen: ComputerScreen> {
         let press = Way(.accessibility) {
             element.map { self.act(on: $0, click) || self.actDescribed($0, click) } ?? false
         }
-        let event = Way(.events, .awake) {
+        let event = Way(.events) {
             try self.stance < .front && self.screen.post(click, at: place(), on: element)
         }
         let point = Way(.front, .front) {
@@ -274,7 +270,13 @@ public final class ComputerHand<Screen: ComputerScreen> {
         guard
             let outcome = try carryOut(
                 .press, on: element, [press, event, point], mayRepeat: { !pays },
-                isSo: { self.chosen.map(self.screen.isSelected) ?? false })
+                isSo: {
+                    if let chosen = self.chosen { return self.screen.isSelected(chosen) }
+                    guard click.isPlain, let element, self.screen.focused == element,
+                        let role = self.screen.read(element)?.role
+                    else { return false }
+                    return ComputerRoleSets.text.contains(role)
+                })
         else { throw BrowserBridgeError.scriptError("\(name) takes no click there.") }
         return outcome
     }
@@ -370,7 +372,6 @@ public final class ComputerHand<Screen: ComputerScreen> {
         let isField = before != nil || target.flatMap { screen.read($0)?.role }?.hasPrefix("AXText") == true
         let insert = Way(.accessibility) {
             guard let target, isField else { return false }
-            _ = self.screen.focus(target)
             return self.screen.insert(part, into: target)
         }
         let same = before.map { before in
@@ -417,7 +418,7 @@ public final class ComputerHand<Screen: ComputerScreen> {
         if element == nil, stroke.character != nil,
             let chosen = try carryOut(
                 .menu, on: nil,
-                [Stance.behind, .awake].map { Way(.menu, $0) { self.screen.pressMenuItem(for: stroke) } })
+                [Way(.menu) { self.screen.pressMenuItem(for: stroke) }])
         {
             return chosen
         }
@@ -428,18 +429,17 @@ public final class ComputerHand<Screen: ComputerScreen> {
         let isShortcut = stroke.character != nil
         return try carryOut(
             isShortcut ? .shortcut : .key, on: element,
-            keys(to: element, isShortcut ? .awake : .behind) { try self.screen.send(stroke) }, mayRepeat: { !pays })
+            keys(to: element) { try self.screen.send(stroke) }, mayRepeat: { !pays })
             ?? refused("the key")
     }
 
-    private func keys(to target: Element?, _ first: Stance = .behind, send: @escaping () throws -> Void) -> [Way] {
+    private func keys(to target: Element?, send: @escaping () throws -> Void) -> [Way] {
         var sent: Stance?
-        return [Stance.behind, .awake, .front].filter { $0 >= first }.map { stance in
+        return [Stance.behind, .front].map { stance in
             Way(stance == .front ? .front : .keys, stance) {
                 let now = self.standing
                 guard sent.map({ $0 < now }) ?? true else { return false }
                 if let target, !self.takesKeyboard(target) {
-                    guard stance > .behind else { return false }
                     let place = try self.place(of: target)
                     if stance == .front {
                         try self.screen.click(at: place, ComputerClick())

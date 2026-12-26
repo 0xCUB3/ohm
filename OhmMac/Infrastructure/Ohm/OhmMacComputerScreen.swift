@@ -17,7 +17,7 @@ struct OhmMacComputerScreen: ComputerScreen {
     private final class Earlier {
         let foregroundOwner = UUID()
         var isCancelled: @Sendable () -> Bool = { false }
-        var app: NSRunningApplication?
+        var focus: OhmComputerFocus.Borrowed?
         var windows = 0
         var pointed: ContinuousClock.Instant?
         var eventNumber = 1
@@ -33,7 +33,8 @@ struct OhmMacComputerScreen: ComputerScreen {
     private static let describing = Mutex<Set<pid_t>>([])
     private static let secureField = "AXSecureTextField"
     private static let webArea = "AXWebArea"
-    /// Leaves the person at least 0.6s pause before an app comes forward over theirs.
+    private static let pending = Mutex(OhmComputerFocus())
+    /// Wait for a pause before borrowing the foreground or the hardware pointer.
     private static let personPause = 1.6
     private static let sightSamples: [CGFloat] = [0.05, 0.5, 0.95]
     private static let windowControls: Set<String> = [
@@ -56,7 +57,8 @@ struct OhmMacComputerScreen: ComputerScreen {
     private static let switchValues = ["on": true, "true": true, "1": true, "off": false, "false": false, "0": false]
     private static let rangeAttributes = [kAXMinValueAttribute, kAXMaxValueAttribute]
     private static let activityEvents: [CGEventType] = [
-        .keyDown, .flagsChanged, .leftMouseDown, .leftMouseDragged, .rightMouseDown, .scrollWheel,
+        .keyDown, .flagsChanged, .mouseMoved, .leftMouseDown, .leftMouseDragged, .rightMouseDown, .rightMouseDragged,
+        .otherMouseDown, .otherMouseDragged, .scrollWheel,
     ]
     private static let frontProcess = symbol(
         "GetFrontProcess", as: (@convention(c) (UnsafeMutablePointer<ProcessSerialNumber>) -> OSStatus).self)
@@ -83,7 +85,6 @@ struct OhmMacComputerScreen: ComputerScreen {
     private let root: AXUIElement
     private let earlier = Earlier()
     private var name: String { app.localizedName ?? "The app" }
-    var foregroundOwner: UUID { earlier.foregroundOwner }
     var isInFront: Bool { Self.frontApp?.processIdentifier == app.processIdentifier }
     var focused: Element? { Self.element(root, kAXFocusedUIElementAttribute) }
     var menuBar: Element? { Self.element(root, kAXMenuBarAttribute) }
@@ -128,7 +129,6 @@ struct OhmMacComputerScreen: ComputerScreen {
     }
 
     func setCancellationCheck(_ check: @escaping @Sendable () -> Bool) { earlier.isCancelled = check }
-    func releaseForeground() { ForegroundMutex.shared.releaseAll(owner: earlier.foregroundOwner) }
 
     // MARK: - Actions - Reading
 
@@ -445,7 +445,8 @@ struct OhmMacComputerScreen: ComputerScreen {
 
     func parent(of element: Element) -> Element? { Self.element(element.native, kAXParentAttribute) }
     func focus(_ element: Element) -> Bool {
-        (isInFront || !Self.isInPage(element.native)) && Self.set(element.native, kAXFocusedAttribute, kCFBooleanTrue)
+        focused == element
+            || isInFront && owns(element) && Self.set(element.native, kAXFocusedAttribute, kCFBooleanTrue)
     }
     func isSecure(_ element: Element) -> Bool {
         Self.string(element.native, kAXSubroleAttribute) == Self.secureField
@@ -519,8 +520,22 @@ struct OhmMacComputerScreen: ComputerScreen {
         pause(0.01)
     }
 
-    private func checkKeyboard() throws {
+    func checkKeyboardWindow() throws {
+        guard let leased = try requireLeasedWindow() else { return }
+        guard activeWindow.flatMap(listed)?.id == leased.id else {
+            throw BrowserBridgeError.scriptError(
+                "Window \(leased.id) does not have \(name)'s keyboard. Choose a field by ref or request front.")
+        }
+    }
+
+    private func checkCancellation() throws {
+        if earlier.isCancelled() { throw CancellationError() }
         try Task.checkCancellation()
+    }
+
+    private func checkKeyboard() throws {
+        try checkCancellation()
+        try checkKeyboardWindow()
         guard !IsSecureEventInputEnabled(), focused.map(isSecure) != true else {
             throw BrowserBridgeError.unsupportedAction(
                 "A password field has the keyboard. Computer use never types there; ask the user to.")
@@ -542,27 +557,8 @@ struct OhmMacComputerScreen: ComputerScreen {
 
     // MARK: - Actions - Working Behind
 
-    func wake() {
-        guard !isInFront, let window = workingWindow else { return }
-        post(.applicationActivated, to: window)
-        post(ComputerClick(), at: CGPoint(x: -20_000, y: -20_000), in: window)
-        pause(0.04)
-    }
-
-    func rest() {
-        guard !isInFront, let window = workingWindow else { return }
-        post(.applicationDeactivated, to: window)
-    }
-
-    private func post(_ change: NSEvent.EventSubtype, to window: OhmMacComputerWindow) {
-        NSEvent.otherEvent(
-            with: .appKitDefined, location: .zero, modifierFlags: [], timestamp: ProcessInfo.processInfo.systemUptime,
-            windowNumber: Int(window.id), context: nil, subtype: change.rawValue, data1: 0, data2: 0)?
-            .cgEvent?.postToPid(app.processIdentifier)
-    }
-
     func post(_ click: ComputerClick, at point: CGPoint, on element: Element?) throws -> Bool {
-        try Task.checkCancellation()
+        try checkCancellation()
         let window: OhmMacComputerWindow?
         if let targetWindowID {
             guard let leased = try requireLeasedWindow() else { return false }
@@ -578,7 +574,7 @@ struct OhmMacComputerScreen: ComputerScreen {
                 }) ?? targetWindow(where: { $0.bounds.contains(point) })
         }
         guard let window else { return false }
-        post(click, at: CGPoint(x: point.x - window.bounds.minX, y: point.y - window.bounds.minY), in: window)
+        try post(click, at: CGPoint(x: point.x - window.bounds.minX, y: point.y - window.bounds.minY), in: window)
         return true
     }
 
@@ -624,21 +620,28 @@ struct OhmMacComputerScreen: ComputerScreen {
             context: nil, eventNumber: earlier.takeEventNumber(), clickCount: count, pressure: pressure)?.cgEvent
     }
 
-    private func post(_ click: ComputerClick, at place: CGPoint, in window: OhmMacComputerWindow) {
+    private func post(_ click: ComputerClick, at place: CGPoint, in window: OhmMacComputerWindow) throws {
         let flags = NSEvent.ModifierFlags(rawValue: UInt(click.flags))
-        let types: [NSEvent.EventType] =
-            click.isRight ? [.rightMouseDown, .rightMouseUp] : [.leftMouseDown, .leftMouseUp]
         for count in 1...click.count {
-            for type in types {
-                let pressure: Float = type == .leftMouseDown || type == .rightMouseDown ? 1 : 0
-                mouseEvent(type, at: place, in: window, flags: flags, count: count, pressure: pressure)?
-                    .postToPid(app.processIdentifier)
-                pause(0.02)
-            }
+            try checkCancellation()
+            guard
+                let down = mouseEvent(
+                    click.isRight ? .rightMouseDown : .leftMouseDown, at: place, in: window, flags: flags,
+                    count: count, pressure: 1),
+                let up = mouseEvent(
+                    click.isRight ? .rightMouseUp : .leftMouseUp, at: place, in: window, flags: flags,
+                    count: count, pressure: 0)
+            else { throw BrowserBridgeError.scriptError("macOS refused the click.") }
+            down.postToPid(app.processIdentifier)
+            pause(0.02)
+            up.postToPid(app.processIdentifier)
+            pause(0.02)
         }
     }
 
-    private func postDrag(from start: CGPoint, to end: CGPoint, flags: UInt64) throws -> Bool {
+    func postDrag(from start: CGPoint, to end: CGPoint, flags: UInt64) throws -> Bool {
+        try checkCancellation()
+        _ = try requireLeasedWindow()
         guard let window = targetWindow(where: { $0.bounds.contains(start) && $0.bounds.contains(end) }) else {
             return false
         }
@@ -652,16 +655,24 @@ struct OhmMacComputerScreen: ComputerScreen {
             let up = makeEvent(.leftMouseUp, at: end, pressure: 0)
         else { return false }
         down.postToPid(app.processIdentifier)
+        var last = start
+        defer {
+            let release = last == end ? up : makeEvent(.leftMouseUp, at: last, pressure: 0) ?? up
+            release.postToPid(app.processIdentifier)
+        }
         pause(0.05)
         for step in 1...16 {
-            try Task.checkCancellation()
+            try checkCancellation()
             let p = CGFloat(step) / 16
             let point = CGPoint(x: start.x + (end.x - start.x) * p, y: start.y + (end.y - start.y) * p)
-            makeEvent(.leftMouseDragged, at: point, pressure: 1)?.postToPid(app.processIdentifier)
+            guard let drag = makeEvent(.leftMouseDragged, at: point, pressure: 1) else {
+                throw BrowserBridgeError.scriptError("macOS interrupted the drag.")
+            }
+            drag.postToPid(app.processIdentifier)
+            last = point
             pause(0.015)
         }
         pause(0.05)
-        up.postToPid(app.processIdentifier)
         return true
     }
 
@@ -673,67 +684,81 @@ struct OhmMacComputerScreen: ComputerScreen {
         }
     }
 
-    func makeMain(_ window: Element) { _ = Self.set(window.native, kAXMainAttribute, kCFBooleanTrue) }
+    /// A new action on the borrowed app can start before the previous return timer fires. Keep the original
+    /// recipient and hold the foreground mutex through the action, even if it only needs Accessibility this time.
+    func continueForeground() throws {
+        guard Self.pending.withLock({ $0.target == app }) else { return }
+        try ForegroundMutex.shared.acquireSync(owner: earlier.foregroundOwner, isCancelled: earlier.isCancelled)
+        earlier.focus = Self.takeReturn(for: app)
+        if earlier.focus == nil { ForegroundMutex.shared.release(owner: earlier.foregroundOwner) }
+    }
 
     func bringForward(for element: Element?) throws {
         try ForegroundMutex.shared.acquireSync(owner: earlier.foregroundOwner, isCancelled: earlier.isCancelled)
+        try checkCancellation()
+        let leased = try requireLeasedWindow()
+        let window = leased == nil ? element.flatMap(Self.window(of:)) : nil
+        let needsRaise =
+            leased.map { activeWindow.flatMap(listed)?.id != $0.id } ?? (window != nil && window != activeWindow)
+        if !isInFront || needsRaise { try waitForPause() }
         earlier.windows = windowCount
-        do {
-            if !isInFront {
-                try waitForPause()
-                earlier.app = Self.frontApp
-            }
-            if let element, let window = Self.window(of: element) {
-                AXUIElementPerformAction(window.native, kAXRaiseAction as CFString)
-            }
-            guard isInFront || activate(app) else {
-                throw BrowserBridgeError.scriptError(
-                    "\(name) did not come to the front, so nothing was done. Ask the user to.")
-            }
-        } catch {
-            ForegroundMutex.shared.release(owner: earlier.foregroundOwner)
-            throw error
+        let previous = Self.frontApp
+        if let previous, previous != app {
+            let original = Self.takeReturn(for: previous)?.previous ?? previous
+            earlier.focus = .init(previous: original, target: app, began: .now, windows: earlier.windows)
         }
+        if needsRaise, let leased {
+            raise(leased)
+        } else if needsRaise, let window {
+            AXUIElementPerformAction(window.native, kAXRaiseAction as CFString)
+        }
+        if !isInFront {
+            _ = Self.set(root, kAXFrontmostAttribute, kCFBooleanTrue)
+            guard wait(attempts: 25, until: { isInFront }) else {
+                throw BrowserBridgeError.scriptError("\(name) did not come to the front, so nothing was done.")
+            }
+        }
+    }
+
+    private static var quiet: Double {
+        activityEvents.map { CGEventSource.secondsSinceLastEventType(.hidSystemState, eventType: $0) }.min() ?? 0
     }
 
     private func waitForPause() throws {
         for _ in 0..<100 {
-            var quiet = Double.greatestFiniteMagnitude
-            for event in Self.activityEvents {
-                quiet = min(quiet, CGEventSource.secondsSinceLastEventType(.hidSystemState, eventType: event))
-            }
-            if quiet > Self.personPause { return }
-            if earlier.isCancelled() { throw CancellationError() }
-            try Task.checkCancellation()
+            try checkCancellation()
+            if Self.quiet > Self.personPause { return }
             pause(0.1)
         }
         throw BrowserBridgeError.scriptError(
-            "The user is typing or clicking, and \(name) takes this only in front, so nothing was done. Try again later."
-        )
+            "The user is active, and \(name) takes this only in front, so nothing was done. Try again later.")
     }
 
+    /// Also called by the PID queue on cancellation, failure, or a continuation that needed no new activation.
     func stepBack() {
-        defer { ForegroundMutex.shared.release(owner: earlier.foregroundOwner) }
-        guard isInFront, let app = earlier.app, !app.isTerminated else { return }
-        earlier.app = nil
-        _ = activate(app)
+        defer { ForegroundMutex.shared.releaseAll(owner: earlier.foregroundOwner) }
+        guard let focus = earlier.focus else { return }
+        earlier.focus = nil
+        guard isInFront, windowCount <= focus.windows else { return }
+        let id = Self.pending.withLock { $0.schedule(focus) }
+        let target = focus.target
+        DispatchQueue.global(qos: .userInitiated).asyncAfter(deadline: .now() + .milliseconds(650)) {
+            try? ForegroundMutex.shared.withSyncLock {
+                guard let focus = Self.takeReturn(for: target, id: id) else { return }
+                _ = focus.previous.activate(options: [])
+            }
+        }
     }
 
-    private func activate(_ app: NSRunningApplication) -> Bool {
-        func isThere() -> Bool { Self.frontApp?.processIdentifier == app.processIdentifier }
-        if app.processIdentifier == getpid() {
-            DispatchQueue.main.async { NSApp.activate(ignoringOtherApps: true) }
-        } else {
-            _ = Self.set(AXUIElementCreateApplication(app.processIdentifier), kAXFrontmostAttribute, kCFBooleanTrue)
-        }
-        if wait(attempts: 15, until: isThere) { return true }
-        if let url = app.bundleURL {
-            let configuration = NSWorkspace.OpenConfiguration()
-            configuration.activates = true
-            NSWorkspace.shared.openApplication(at: url, configuration: configuration)
-            return wait(attempts: 75, until: isThere)
-        }
-        return false
+    private static func takeReturn(for app: NSRunningApplication, id: UUID? = nil) -> OhmComputerFocus.Borrowed? {
+        let focus = pending.withLock { $0.take(for: app, id: id) }
+        guard let focus, !app.isTerminated, !focus.previous.isTerminated else { return nil }
+        let opened = OhmMacComputerScreen(app).windowCount > focus.windows
+        guard
+            OhmComputerFocus.mayReturn(
+                sameTarget: frontApp == app, quiet: quiet >= (.now - focus.began) / .seconds(1), opened: opened)
+        else { return nil }
+        return focus
     }
 
     func click(at point: CGPoint, _ click: ComputerClick) throws {
@@ -741,7 +766,6 @@ struct OhmMacComputerScreen: ComputerScreen {
             throw BrowserBridgeError.scriptError(
                 "\(Int(point.x)), \(Int(point.y)) is not inside windowId \(leased.id) of \(name).")
         }
-        try checkReach(point)
         let types: [CGEventType] = click.isRight ? [.rightMouseDown, .rightMouseUp] : [.leftMouseDown, .leftMouseUp]
         try withPointer(at: point, flags: click.flags) { post in
             for count in 1...click.count { for type in types { try post(type, point, count) } }
@@ -754,10 +778,7 @@ struct OhmMacComputerScreen: ComputerScreen {
             throw BrowserBridgeError.scriptError(
                 "Drag coordinates must stay inside windowId \(leased.id) of \(name).")
         }
-        if try postDrag(from: start, to: end, flags: flags) { return }
-        try checkReach(start)
-        try checkReach(end)
-        try withPointer(at: start, flags: flags) { post in
+        try withPointer(at: start, endingAt: end, flags: flags) { post in
             try post(.leftMouseDown, start, 1)
             pause(0.1)
             for step in 1...20 {
@@ -782,11 +803,15 @@ struct OhmMacComputerScreen: ComputerScreen {
     }
 
     private func withPointer(
-        at start: CGPoint, flags: UInt64, work: (_ post: (CGEventType, CGPoint, Int) throws -> Void) throws -> Void
+        at start: CGPoint, endingAt end: CGPoint? = nil, flags: UInt64,
+        work: (_ post: (CGEventType, CGPoint, Int) throws -> Void) throws -> Void
     ) throws {
         try ForegroundMutex.shared.withSyncLock(
             owner: earlier.foregroundOwner, isCancelled: earlier.isCancelled
         ) {
+            try waitForPause()
+            try checkReach(start)
+            if let end { try checkReach(end) }
             let source = CGEventSource(stateID: .privateState)
             let pointer = CGEvent(source: nil)?.location
             var lastPosted: CGPoint?
@@ -796,7 +821,8 @@ struct OhmMacComputerScreen: ComputerScreen {
             defer {
                 if let heldButton {
                     CGEvent(
-                        mouseEventSource: source, mouseType: heldButton.type, mouseCursorPosition: heldButton.place,
+                        mouseEventSource: source, mouseType: heldButton.type,
+                        mouseCursorPosition: CGEvent(source: nil)?.location ?? heldButton.place,
                         mouseButton: heldButton.button)?.post(tap: .cghidEventTap)
                 }
                 let current = CGEvent(source: nil)?.location
@@ -808,6 +834,11 @@ struct OhmMacComputerScreen: ComputerScreen {
                 }
             }
             func post(_ type: CGEventType, _ place: CGPoint, _ count: Int) throws {
+                try checkCancellation()
+                guard isInFront else {
+                    userInterrupted = true
+                    throw BrowserBridgeError.scriptError("The foreground app changed, so the pointer action stopped.")
+                }
                 if let previous = lastPosted, let postedAt = lastPostedAt {
                     let elapsed = (ContinuousClock.now - postedAt) / .seconds(1)
                     let quiet = CGEventSource.secondsSinceLastEventType(.hidSystemState, eventType: .mouseMoved)
@@ -821,11 +852,13 @@ struct OhmMacComputerScreen: ComputerScreen {
                 }
                 let isRight = type == .rightMouseDown || type == .rightMouseUp
                 let button: CGMouseButton = isRight ? .right : .left
-                let event = CGEvent(
-                    mouseEventSource: source, mouseType: type, mouseCursorPosition: place, mouseButton: button)
-                event?.flags = CGEventFlags(rawValue: flags)
-                if type != .mouseMoved { event?.setIntegerValueField(.mouseEventClickState, value: Int64(count)) }
-                event?.post(tap: .cghidEventTap)
+                guard
+                    let event = CGEvent(
+                        mouseEventSource: source, mouseType: type, mouseCursorPosition: place, mouseButton: button)
+                else { throw BrowserBridgeError.scriptError("macOS refused the pointer event.") }
+                event.flags = CGEventFlags(rawValue: flags)
+                if type != .mouseMoved { event.setIntegerValueField(.mouseEventClickState, value: Int64(count)) }
+                event.post(tap: .cghidEventTap)
                 lastPosted = place
                 lastPostedAt = .now
                 switch type {

@@ -154,11 +154,8 @@ public protocol ComputerScreen {
     func send(_ text: String) throws
     func send(_ stroke: ComputerStroke) throws
 
-    /// Tells the app that it is active and its window the one with the keyboard, which makes it draw. The person's app
-    /// keeps the front, and every key they press.
-    func wake()
-    /// Tells it that it no longer is.
-    func rest()
+    /// Sends the whole drag directly to one window. False only if no mouse-down was sent.
+    func postDrag(from start: CGPoint, to end: CGPoint, flags: UInt64) throws -> Bool
     /// Clicks a place in the app, in the window of `element` where known, by events for its process alone. The pointer
     /// stays the person's. False when no such window is there.
     func post(_ click: ComputerClick, at point: CGPoint, on element: Element?) throws -> Bool

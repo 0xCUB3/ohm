@@ -160,14 +160,13 @@ final class OhmMacComputer: Sendable {
             hand.screen.setCancellationCheck(isCancelled)
             defer {
                 hand.screen.setCancellationCheck { false }
-                hand.screen.releaseForeground()
+                hand.screen.stepBack()
             }
-            if isExplicitFront {
-                try ForegroundMutex.shared.acquireSync(
-                    owner: hand.screen.foregroundOwner, isCancelled: isCancelled)
-                hand.worksOnlyInFront()
+            if isCancelled() { throw CancellationError() }
+            if changes { try hand.screen.continueForeground() }
+            return try hand.withFrontRequested(isExplicitFront) {
+                try self.dispatch(action, arguments: arguments, hand: hand, stroke: resolvedStroke)
             }
-            return try self.dispatch(action, arguments: arguments, hand: hand, stroke: resolvedStroke)
         }
     }
 
@@ -440,10 +439,10 @@ final class OhmMacComputer: Sendable {
         return last.lowercased().hasSuffix(".app") ? String(last.dropLast(4)) : last
     }
 
-    private func open(_ arguments: Arguments) async throws -> String {
+    private func open(_ arguments: Arguments, explicitly: Bool = true) async throws -> String {
         let (url, target) = try installed(arguments)
         let config = NSWorkspace.OpenConfiguration()
-        config.activates = arguments["front"]?.boolValue ?? false
+        config.activates = explicitly && arguments["front"]?.boolValue == true
         do {
             return try Self.json(App(await NSWorkspace.shared.openApplication(at: url, configuration: config)))
         } catch {
@@ -455,7 +454,7 @@ final class OhmMacComputer: Sendable {
         guard ![.apps, .open].contains(action), arguments["app"] != nil || arguments["bundleId"] != nil,
             running(arguments).isEmpty, (try? installed(arguments)) != nil
         else { return }
-        _ = try await open(arguments)
+        _ = try await open(arguments, explicitly: false)
         for _ in 0..<50 {
             if let app = running(arguments).first {
                 let key = HandKey(agentID: agentID, pid: app.processIdentifier, windowID: nil)
@@ -669,9 +668,7 @@ final class OhmMacComputer: Sendable {
         _ arguments: Arguments, hand: ComputerHand<OhmMacComputerScreen>
     ) throws -> OhmMacComputerScreen.Element? {
         if let ref = arguments["ref"]?.stringValue { return try hand.element(ref) }
-        if let window = try window(arguments, of: hand.screen.app) {
-            hand.screen.makeMain(try element(of: window, in: hand))
-        }
+        try hand.screen.checkKeyboardWindow()
         return nil
     }
 
@@ -745,10 +742,6 @@ final class OhmMacComputer: Sendable {
         }
         try await claimWindow(window, app: app, agentID: agentID)
         attend(to: window, by: agentID)
-        if AXIsProcessTrusted() {
-            let key = HandKey(agentID: agentID, pid: app.processIdentifier, windowID: window.id)
-            try await run(on: app.processIdentifier) { _ in self.hand(for: key, app: app).refresh() }
-        }
         let sides = arguments["region"]?.arrayValue?.compactMap(\.doubleValue)
         let region = sides.map { CGRect(x: $0[0], y: $0[1], width: $0[2], height: $0[3]) }?.intersection(window.bounds)
         do {

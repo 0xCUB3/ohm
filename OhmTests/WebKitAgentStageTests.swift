@@ -555,6 +555,21 @@ final class WebKitAgentStageTests: XCTestCase {
         }
     }
 
+    func testForegroundReturnCoalescesAndYieldsToUserActivity() throws {
+        var focus = OhmComputerFocus()
+        let app = NSRunningApplication.current
+        let first = focus.schedule(.init(previous: app, target: app, began: .now, windows: 1))
+        let borrowed = try XCTUnwrap(focus.take(for: app))
+        let second = focus.schedule(borrowed)
+        XCTAssertNil(focus.take(for: app, id: first))
+        XCTAssertEqual(focus.take(for: app, id: second)?.began, borrowed.began)
+        XCTAssertNil(focus.take(for: app, id: second))
+        XCTAssertTrue(OhmComputerFocus.mayReturn(sameTarget: true, quiet: true, opened: false))
+        XCTAssertFalse(OhmComputerFocus.mayReturn(sameTarget: false, quiet: true, opened: false))
+        XCTAssertFalse(OhmComputerFocus.mayReturn(sameTarget: true, quiet: false, opened: false))
+        XCTAssertFalse(OhmComputerFocus.mayReturn(sameTarget: true, quiet: true, opened: true))
+    }
+
     func testWindowLocalYFlipAndCursorRestoreGuard() {
         let local = OhmMacComputerScreen.windowLocalLocation(for: CGPoint(x: 42, y: 120), windowHeight: 600)
         XCTAssertEqual(local.x, 42)
@@ -1266,8 +1281,7 @@ private final class MinimalFakeScreen: ComputerScreen {
     }
     func send(_ text: String) throws {}
     func send(_ stroke: ComputerStroke) throws {}
-    func wake() {}
-    func rest() {}
+    func postDrag(from start: CGPoint, to end: CGPoint, flags: UInt64) -> Bool { false }
     func post(_ click: ComputerClick, at point: CGPoint, on element: Int?) throws -> Bool { false }
     func bringForward(for element: Int?) throws {}
     func stepBack() {}

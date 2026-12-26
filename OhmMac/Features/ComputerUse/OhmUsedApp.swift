@@ -36,6 +36,7 @@ final class OhmUsedApp: Identifiable {
     @ObservationIgnored private lazy var share = OhmWindowShare { [weak self] in
         if let self { OhmUsedApps.shared.remove(self) }
     }
+    @ObservationIgnored private var remoteStreamActive = false
     @ObservationIgnored private var lastAct = ContinuousClock.now
 
     nonisolated var id: String {
@@ -90,7 +91,7 @@ final class OhmUsedApp: Identifiable {
     /// The agent acts, in `window` when it says which.
     fileprivate func act(in window: OhmMacComputerWindow? = nil) {
         if let window, window != self.window { self.window = window }
-        if let window = self.window, CGPreflightScreenCaptureAccess() { share.show(window) }
+        if !remoteStreamActive, let window = self.window, CGPreflightScreenCaptureAccess() { share.show(window) }
     }
 
     fileprivate func rest() {
@@ -101,6 +102,7 @@ final class OhmUsedApp: Identifiable {
 
     /// Temporarily suspends the 16×16 marker stream while remote Live Page streams this window directly.
     func setRemoteStreamActive(_ active: Bool) {
+        remoteStreamActive = active
         if active {
             share.end()
         } else if phase == .working, let window, CGPreflightScreenCaptureAccess() {
@@ -311,6 +313,13 @@ final class OhmUsedApps {
 /// pointer shows. It takes no clicks and no keys.
 @MainActor
 final class OhmPointerPanel {
+    // MARK: - Types
+
+    private final class Panel: NSPanel {
+        override var canBecomeKey: Bool { false }
+        override var canBecomeMain: Bool { false }
+    }
+
     // MARK: - Static Variables
 
     /// The windows pointers are drawn in now, for whoever asks what covers a place.
@@ -339,7 +348,7 @@ final class OhmPointerPanel {
             x: window.bounds.minX, y: top - window.bounds.maxY, width: window.bounds.width,
             height: window.bounds.height)
         if panel.frame != frame { panel.setFrame(frame, display: false) }
-        panel.order(.above, relativeTo: Int(window.id))
+        if !panel.isVisible { panel.order(.above, relativeTo: Int(window.id)) }
         if let previous = activeWindowNumber, previous != panel.windowNumber {
             Self.numbers.withLock { _ = $0.remove(previous) }
         }
@@ -353,7 +362,7 @@ final class OhmPointerPanel {
     }
 
     private func open(_ mark: OhmAgentMark) -> NSPanel {
-        let panel = NSPanel(
+        let panel = Panel(
             contentRect: .zero, styleMask: [.borderless, .nonactivatingPanel], backing: .buffered, defer: false)
         panel.isOpaque = false
         panel.backgroundColor = .clear
