@@ -166,6 +166,7 @@ final class OhmOhmBrowserBridge: OhmBrowserBridge {
         for tabID in marked { OhmPageMarks.shared.marks[tabID] = nil }
         marked.removeAll()
         onWork = nil
+        for hold in residency.values { hold.release() }
         residency.removeAll()
     }
 
@@ -1808,6 +1809,7 @@ final class OhmOhmBrowserBridge: OhmBrowserBridge {
                 guard let hold = page.corePage.acquireResidencyHold() else {
                     throw BrowserBridgeError.tabNotFound(tabID)
                 }
+                residency.removeValue(forKey: tabID)?.release()
                 residency[tabID] = hold
             }
             onWork?(tabID)
@@ -1862,10 +1864,10 @@ final class OhmOhmBrowserBridge: OhmBrowserBridge {
     private func scheduleHoldIdleRelease(for tabID: UUID) {
         holdIdleTasks.removeValue(forKey: tabID)?.cancel()
         let expectedHold = held[tabID]
-        let expectedResidency = residency[tabID]
+        weak var expectedResidency = residency[tabID]
         guard expectedHold != nil || expectedResidency != nil else { return }
         let timeout = renderingHoldIdleTimeout
-        holdIdleTasks[tabID] = Task { @MainActor [weak self] in
+        holdIdleTasks[tabID] = Task { @MainActor [weak self, weak expectedResidency] in
             try? await Task.sleep(for: timeout)
             guard let self, !Task.isCancelled else { return }
             guard !self.isReleased else {
@@ -1893,7 +1895,7 @@ final class OhmOhmBrowserBridge: OhmBrowserBridge {
                 }
             }
             if residencyMatches {
-                self.residency.removeValue(forKey: tabID)
+                self.residency.removeValue(forKey: tabID)?.release()
             }
         }
     }

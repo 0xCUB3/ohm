@@ -633,6 +633,7 @@ final class OhmTakeoverCapture {
         case .browserPage(let page):
             if let rendering { page.enginePage.releaseRendering(rendering) }
             rendering = nil
+            residency?.release()
             residency = nil
         case .desktop: break
         case .appWindow(let usedApp, let window):

@@ -25,6 +25,7 @@ final class CorePage {
 
         let page: CorePage
         private let token: UUID
+        private var isReleased = false
 
         // MARK: - Initializers
 
@@ -33,7 +34,15 @@ final class CorePage {
             self.token = token
         }
 
-        isolated deinit { page.releaseResidencyHold(token) }
+        // MARK: - Actions
+
+        func release() {
+            guard !isReleased else { return }
+            isReleased = true
+            page.releaseResidencyHold(token)
+        }
+
+        isolated deinit { release() }
     }
 
     // MARK: - Variables
