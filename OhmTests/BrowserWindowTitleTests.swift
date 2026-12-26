@@ -221,6 +221,21 @@ final class BrowserWindowTitleTests: XCTestCase {
         XCTAssertEqual(model.windowTitle, ProductIdentity.name)
     }
 
+    func testTheTitleNamesTheSpaceAmongSeveralAndNeverALockedOrPrivateOne() async throws {
+        XCTAssertEqual(makeModel().windowTitle, "Alpha")
+
+        let model = makeModel(adding: [
+            SpaceState.Seed(name: "Work", symbol: "circle", accent: .indigo, folders: [], tabs: [])
+        ])
+        XCTAssertEqual(model.windowTitle, "Test · Alpha")
+        model.browser.setSpaceLock(true, in: model.browser.selectedSpaceID)
+        XCTAssertEqual(model.windowTitle, ProductIdentity.name)
+
+        let hidden = BrowserStore.privateBrowsing(core: .hostingPages())
+        hidden.openNewTab(url: try XCTUnwrap(URL(string: "https://secret.ohm.test")))
+        XCTAssertEqual(makeModel(browser: hidden).windowTitle, String(localized: "Private"))
+    }
+
     /// A window over a Space showing Alpha, then Beta, with `adding` after it
     /// and its tabs as `configure` leaves them; or over `browser`'s session.
     private func makeModel(

@@ -165,6 +165,16 @@ struct AskTabMentionSnapshot: Sendable {
     }
 }
 
+extension Sequence<OrbitPaletteNavigationItem> {
+    /// The tabs among these that a prompt doesn't carry yet, in the same order.
+    func tabs(notAttached attached: Set<UUID>) -> [(id: UUID, item: OrbitPaletteNavigationItem)] {
+        compactMap { item in
+            guard case .switchToTab(let id) = item.action, !attached.contains(id) else { return nil }
+            return (id, item)
+        }
+    }
+}
+
 @MainActor
 private final class AskTabMentionIndex {
     // MARK: - Static Variables

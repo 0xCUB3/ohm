@@ -199,6 +199,16 @@ struct OrbitAskComposerView: View {
             provider?.id ?? pid, provider, model, provider?.symbol ?? "cpu", model?.title ?? provider?.title ?? "Ask"
         )
     }
+    /// What the message asks in a side chat, and nothing while there is no chat to ask it beside.
+    private var sideQuestion: AskSideQuestion? {
+        thread?.hasTurns == true && !isShutOut ? AskSideQuestion(trimmedPrompt) : nil
+    }
+    /// Ohm's own command, once there is a chat to ask beside, and then the agent's.
+    private var commands: [HarnessCommand] {
+        guard thread?.hasTurns == true, !isShutOut else { return offer.commands }
+        let own = AskSideQuestion.command
+        return [own] + offer.commands.filter { !own.isRun(by: "/" + $0.name) }
+    }
     private var isShutOut: Bool { model?.browser.isPrivateBrowsing == true || model?.selectedSpaceIsLocked == true }
     private var offer: AskOffer {
         model == nil || isShutOut || ask.sendBlocker(in: thread) != nil ? .init() : ask.offer(for: thread?.id)
@@ -235,7 +245,7 @@ struct OrbitAskComposerView: View {
             return .init(text: "", words: suggestion, takesTab: true)
         }
         guard text.hasPrefix("/"), text.hasSuffix(" "), caretOffset == text.utf16.count,
-            let command = offer.commands.first(where: { text == "/\($0.name) " })
+            let command = commands.first(where: { text == "/\($0.name) " })
         else { return .init(text: "", words: composerPlaceholder) }
         return .init(text: text, words: command.hint)
     }
@@ -278,19 +288,18 @@ struct OrbitAskComposerView: View {
         }
     }
     private func agentCommandRows(matching query: String) -> [OrbitAskSuggestion] {
-        if offer.commands.isEmpty, folder == nil, targetHostID == nil {
-            return [
-                OrbitAskSuggestion(
-                    id: "choose-folder", title: String(localized: "Choose a Folder…"),
-                    detail: String(localized: "to use its agent's commands and skills"), symbol: "folder",
-                    action: .chooseFolder)
-            ]
-        }
-        return HarnessCommand.matching(query, in: offer.commands).map {
+        let rows = HarnessCommand.matching(query, in: commands).map {
             OrbitAskSuggestion(
                 id: "/" + $0.name, title: "/" + $0.name, detail: $0.summary, subtitle: $0.hint, symbol: "slash.circle",
                 action: .write("/" + $0.name))
         }
+        guard offer.commands.isEmpty, folder == nil, targetHostID == nil else { return rows }
+        return rows + [
+            OrbitAskSuggestion(
+                id: "choose-folder", title: String(localized: "Choose a Folder…"),
+                detail: String(localized: "to use its agent's commands and skills"), symbol: "folder",
+                action: .chooseFolder)
+        ]
     }
     private var fileRows: [OrbitAskSuggestion] {
         files.map { path in
@@ -335,14 +344,9 @@ struct OrbitAskComposerView: View {
             return []
         }
         guard !items.isEmpty else { return [] }
-        let page = pageTabID
-        let attached = ask.attachedTabs(for: chatID)
-        let excluded = attached.isEmpty ? nil : Set(attached)
-        return items.compactMap { item in
-            guard case .switchToTab(let id) = item.action, id != page, excluded?.contains(id) != true else {
-                return nil
-            }
-            return OrbitAskSuggestion(
+        let attached = Set(ask.attachedTabs(for: chatID) + [pageTabID].compactMap(\.self))
+        return items.tabs(notAttached: attached).map { id, item in
+            OrbitAskSuggestion(
                 id: item.id, title: item.title, subtitle: item.subtitle, symbol: item.symbol,
                 faviconData: item.faviconData, action: .attachTab(id))
         }
@@ -1298,7 +1302,7 @@ struct OrbitAskComposerView: View {
     private func submitButton(activeRow: OrbitAskSuggestion?, sendEnabled: Bool) -> some View {
         let isRunning = thread?.isRunning == true
         let isStop = isRunning && hasNothingToSend && showsStop
-        let isFollowUp = isRunning && !isCommandQuery && !isStop && !hasNothingToSend
+        let isFollowUp = isRunning && !isCommandQuery && !isStop && !hasNothingToSend && sideQuestion == nil
         let behavior = followUpBehavior
         Group {
             if isStop {
@@ -1405,6 +1409,9 @@ struct OrbitAskComposerView: View {
     private func submitAsk(steer: Bool = false) {
         quoting.save()
         guard canSubmitAsk else { return }
+        let sideQuestion = sideQuestion
+        // The command alone shows what to write after it.
+        if sideQuestion?.words.isEmpty == true { return replaceDraft("/\(AskSideQuestion.command.name) ") }
         let (pendingID, typedPrompt, quotes, pageTab, pageErrors) = (
             chatID, trimmedPrompt, quotes, pageTab, pageErrors
         )
@@ -1425,7 +1432,9 @@ struct OrbitAskComposerView: View {
                     ?? String(localized: "What’s in the attached files?")
         let isOwnTab = !active.turns.isEmpty && pageTab?.id == active.boundTabID && active.hostDeviceID == nil
         var page = ask.attachedPage(for: active.id)
-        if page == nil, !isOwnTab || !tabs.isEmpty { page = pageTab.flatMap { model?.askPageContext($0.id) } }
+        if page == nil, !isOwnTab || !tabs.isEmpty || sideQuestion != nil {
+            page = pageTab.flatMap { model?.askPageContext($0.id) }
+        }
         if !tabs.isEmpty {
             page = page ?? BrowserAskPageContext(link: nil, title: "")
             page?.sources = tabs
@@ -1443,9 +1452,15 @@ struct OrbitAskComposerView: View {
             page?.errors = pageErrors
         }
         let boundTabID = isFullTab || active.isRunning || page?.selection != nil ? nil : page?.tabID
-        if ask.submit(
-            prompt: prompt, steer: steer, in: active.id, page: page, attachments: files, boundTabID: boundTabID)
-        {
+        let isSent =
+            if let sideQuestion {
+                ask.startSideChat(sideQuestion.words, beside: active.id, page: page, attachments: files) != nil
+            } else {
+                ask.submit(
+                    prompt: prompt, steer: steer, in: active.id, page: page, attachments: files,
+                    boundTabID: boundTabID)
+            }
+        if isSent {
             ask.setDraft("", for: active.id)
             ask.setAttachments([], for: pendingID)
             ask.setQuotes([], for: pendingID)

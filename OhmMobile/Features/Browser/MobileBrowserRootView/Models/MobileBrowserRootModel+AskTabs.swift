@@ -18,10 +18,8 @@ extension MobileBrowserRootModel {
         else { return [] }
         var taken = Set(attachedTabs.map(\.id))
         if presentation.conversation?.attachesPage == true, let page = askPageContext?.tabID { taken.insert(page) }
-        return browser.askTabs(matching: mention.query, lockedSpaceIDs: spaceAccess.lockedSpaceIDs).compactMap {
-            guard case .switchToTab(let id) = $0.action, !taken.contains(id) else { return nil }
-            return attachableTab(id)
-        }
+        return browser.askTabs(matching: mention.query, lockedSpaceIDs: spaceAccess.lockedSpaceIDs)
+            .tabs(notAttached: taken).compactMap { attachableTab($0.id) }
     }
 
     /// What is written goes by the chat, or by the Space while it has a new one.

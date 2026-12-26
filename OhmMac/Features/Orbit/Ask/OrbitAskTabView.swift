@@ -363,7 +363,7 @@ private struct OrbitAskTabContent: View, Equatable {
     var body: some View {
         let items = chatItems
         let (itemKeys, threadKey) = (items.map(Self.itemKey), thread.map(ThreadChromeKey.init))
-        let parent = thread?.parentThreadID.flatMap(ask.visibleThread)
+        let parent = thread?.originChatID.flatMap(ask.visibleThread)
         let workingID = thread.flatMap { ask.previewTabIDs[$0.id]?.first }
         GeometryReader { proxy in
             let canToggleHistory = !isDrawer && proxy.size.width >= 720
@@ -747,7 +747,7 @@ private struct OrbitAskTabContent: View, Equatable {
             } else {
                 HStack(spacing: 0) {
                     VStack(spacing: 0) {
-                        if let thread, let parent = thread.parentThreadID.flatMap(ask.visibleThread) {
+                        if let thread, let parent = thread.originChatID.flatMap(ask.visibleThread) {
                             OrbitAskParentBar(ask: ask, chat: thread, parent: parent) { selectThread(parent.id) }
                         }
                         transcriptArea(contentWidth: width, showsInlineRemoteDeck: showsInlineRemoteDeck)

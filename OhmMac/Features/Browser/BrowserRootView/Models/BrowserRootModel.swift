@@ -119,11 +119,16 @@ extension BrowserRootModel {
         return pages.activePage(matching: assignment)
     }
 
+    /// What the Dock and the Window menu call this window: its page, after its Space where there are several. The
+    /// window itself shows no title. A private window and a locked Space name neither.
     var windowTitle: String {
-        guard let space = browser.shownSpace, !spaceAccess.isLocked(space), let tab = browser.shownTab else {
-            return ProductIdentity.name
-        }
-        return BrowserWindowTitle.resolve(tab: tab, page: selectedPage)
+        guard !browser.isPrivateBrowsing else { return String(localized: "Private") }
+        guard let space = browser.shownSpace, !spaceAccess.isLocked(space) else { return ProductIdentity.name }
+        let title =
+            browser.shownTab.map { BrowserWindowTitle.resolve(tab: $0, page: selectedPage) } ?? ProductIdentity.name
+        let name = space.settings.name
+        guard browser.spaceModels.count > 1, !name.isEmpty, name != title else { return title }
+        return title.isEmpty ? name : "\(name) · \(title)"
     }
 
     var selectionSnapshot: BrowserRootSelectionSnapshot {

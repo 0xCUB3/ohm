@@ -1,7 +1,7 @@
 import SwiftUI
 
-/// What sits above a chat another one gave its task: the way back to that one, and where it works. The message
-/// field says who answers.
+/// What sits above a chat that another one gave its task, or that was asked beside one: the way back to that one, and
+/// where it works. The message field says who answers.
 struct OrbitAskParentBar: View {
     // MARK: - Variables
 

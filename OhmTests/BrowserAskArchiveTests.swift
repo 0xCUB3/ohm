@@ -227,6 +227,117 @@ final class BrowserAskArchiveTests: XCTestCase {
         XCTAssertEqual(store.thread(first.id)?.turns, before.turns)
     }
 
+    func testASideQuestionGoesToAChatOfItsOwnWhileTheTurnBesideItRunsOn() async throws {
+        XCTAssertEqual(AskSideQuestion("  /btw   why\nthis one? \n")?.words, "why\nthis one?")
+        XCTAssertEqual(AskSideQuestion("/side why?")?.words, "why?")
+        XCTAssertEqual(AskSideQuestion("/btw  ")?.words, "")
+        for message in ["/btween us", "so /btw why?", "btw why?", ""] { XCTAssertNil(AskSideQuestion(message)) }
+
+        let backend = Self.makeReadyEventStreamBackend()
+        let store = makeStore(local: backend)
+        await store.refreshProviders()
+        store.isSpaceLocked = { _ in false }
+        let spaceID = UUID()
+        let chat = store.startThread(in: spaceID)
+        for number in 1...8 {
+            await completeTurn(
+                "Question \(number).", in: chat.id, on: store, via: backend,
+                reply: "Answer \(number). " + String(repeating: "x", count: 5_000))
+        }
+        store.send("Book the flight", in: chat.id)
+        await backend.waitForRun()
+        let running = try XCTUnwrap(store.thread(chat.id)?.runningTurn?.id)
+        backend.emit(.stepStarted(id: "search", toolName: "WebSearch"), for: running)
+        let before = try XCTUnwrap(store.thread(chat.id)?.turns.map(\.id))
+
+        let side = try XCTUnwrap(store.startSideChat("Which airline?", beside: chat.id))
+
+        XCTAssertEqual(store.thread(chat.id)?.runningTurn?.id, running)
+        XCTAssertEqual(store.thread(chat.id)?.turns.map(\.id), before)
+        XCTAssertTrue(store.queuedFollowUps(in: chat.id).isEmpty)
+        XCTAssertFalse(store.isWaitingForBackgroundWork(for: chat.id))
+        XCTAssertEqual(store.current(in: spaceID)?.id, side.id)
+        XCTAssertEqual(side.spaceID, spaceID)
+        XCTAssertEqual(side.originChatID, chat.id)
+        XCTAssertEqual(side.turns.map(\.displayPrompt), ["Which airline?"])
+        XCTAssertEqual(try roundTrip(side).originChatID, chat.id)
+
+        await backend.waitForRun()
+        let asked = try XCTUnwrap(backend.requests.last)
+        XCTAssertEqual(asked.threadID, side.id)
+        XCTAssertTrue(asked.prompt.hasPrefix("Which airline?" + BrowserAskTurn.contextMarker))
+        XCTAssertTrue(asked.prompt.contains("Book the flight"))
+        XCTAssertTrue(asked.prompt.contains("Answer 8."))
+        XCTAssertFalse(asked.prompt.contains("Answer 2."), "Only the last turns go along.")
+        XCTAssertLessThan(asked.prompt.count, 10_000)
+        XCTAssertFalse(asked.personRequest.contains("Book the flight"))
+
+        backend.emit(.completed("Booked."), for: running)
+        backend.finishStream(for: running)
+        while store.thread(chat.id)?.isRunning == true { await Task.yield() }
+        XCTAssertEqual(store.thread(chat.id)?.turns.last?.reply, "Booked.")
+        XCTAssertTrue(store.thread(side.id)?.isRunning == true)
+    }
+
+    func testASideChatStaysBehindTheLocksOfTheChatItWasAskedBeside() async throws {
+        let backend = Self.makeReadyEventStreamBackend()
+        let store = makeStore(local: backend)
+        await store.refreshProviders()
+        let (home, other) = (UUID(), UUID())
+        var (locked, privateSpaces): (Set<UUID>, Set<UUID>) = ([], [])
+        store.isSpaceLocked = { locked.contains($0) }
+        store.isPrivateSpace = { privateSpaces.contains($0) }
+        let chat = store.startThread(in: home)
+        store.send("Sum up my bank page", in: chat.id, page: makePage("Bank", tabID: UUID(), spaceID: other))
+        await backend.waitForRun()
+
+        privateSpaces = [other]
+        XCTAssertNil(store.startSideChat("How much?", beside: chat.id))
+        (privateSpaces, locked) = ([], [other])
+        XCTAssertNil(store.startSideChat("How much?", beside: chat.id))
+        XCTAssertEqual(store.threads.map(\.id), [chat.id])
+
+        locked = []
+        let side = try XCTUnwrap(store.startSideChat("How much?", beside: chat.id))
+        let fork = try XCTUnwrap(store.forkThread(side.id))
+        locked = [other]
+        for id in [side.id, fork.id] {
+            XCTAssertNil(store.visibleThread(id), "What came from a locked Space hides with it.")
+            let summary = AskThreadSummary(of: try XCTUnwrap(store.thread(id)))
+            XCTAssertFalse(store.isVisible(summary.stub))
+        }
+    }
+
+    func testMentionsLeaveOutTheTabsAPromptAlreadyCarriesAndKeepTheirOrder() throws {
+        let tabs = ["Oldest", "Older", "Newest"].enumerated().map { index, title in
+            TabState.Seed(
+                title: title, url: URL(string: "https://\(title.lowercased()).ohm.test"), placement: .current,
+                lastActivatedAt: Date(timeIntervalSince1970: Double(index) * 60))
+        }
+        let browser = BrowserStore.hostingPages(
+            SessionState.Seed(spaces: [
+                SpaceState.Seed(name: "Test", symbol: "circle", accent: .indigo, folders: [], tabs: tabs)
+            ]))
+        let store = makeStore()
+        let composerID = try XCTUnwrap(browser.shownSpace?.id)
+        func offered(_ query: String = "") -> [String] {
+            browser.askTabs(matching: query, lockedSpaceIDs: [])
+                .tabs(notAttached: Set(store.attachedTabs(for: composerID))).map(\.item.title)
+        }
+        let models = try XCTUnwrap(browser.shownSpace?.tabs.models)
+        let all = offered()
+        XCTAssertEqual(all, models.sorted { $0.lastActivatedAt > $1.lastActivatedAt }.map(\.title))
+        XCTAssertNotEqual(all, models.map(\.title), "The order is by use, not the sidebar's.")
+        let older = try XCTUnwrap(models.first { $0.title == "Older" }?.id)
+
+        store.setAttachedTabs([older], for: composerID)
+        XCTAssertEqual(offered(), all.filter { $0 != "Older" })
+        XCTAssertEqual(offered("old"), ["Oldest"])
+
+        store.setAttachedTabs([], for: composerID)
+        XCTAssertEqual(offered(), all)
+    }
+
     func testTimeSpentWaitingForThePersonIsNotWork() throws {
         var turn = BrowserAskTurn(id: UUID(), prompt: "Pay", startedAt: Date(timeIntervalSinceNow: -60))
         turn.pendingApprovals = [BrowserAskApproval(id: UUID(), summary: "Pay", site: "", toolName: "")]
