@@ -14,7 +14,7 @@ struct OrbitWebContentSurface: View {
     let onAskAboutSelection: ((BrowserAskPageContext) -> Void)?
     let onOpenCommandPalette: () -> Void
     let onOpenSettings: (BrowserSettingsDestination?) -> Void
-    var onDockAskToSidebar: ((UUID) -> Void)? = nil
+    var onDockAskToSidebar: (() -> Void)? = nil
 
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @State private var activeSplitDropEdge: HorizontalEdge?
@@ -180,7 +180,7 @@ private struct OrbitSplitPanesView: View {
     let onAskAboutSelection: ((BrowserAskPageContext) -> Void)?
     let onOpenCommandPalette: () -> Void
     let onOpenSettings: (BrowserSettingsDestination?) -> Void
-    let onDockAskToSidebar: ((UUID) -> Void)?
+    let onDockAskToSidebar: (() -> Void)?
 
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @State private var liveSplitFractions: [CGFloat]?
@@ -509,7 +509,7 @@ private struct OrbitPaneCardContent: View, Equatable {
     let onAskAboutSelection: ((BrowserAskPageContext) -> Void)?
     let onOpenCommandPalette: () -> Void
     let onOpenSettings: (BrowserSettingsDestination?) -> Void
-    let onDockAskToSidebar: ((UUID) -> Void)?
+    let onDockAskToSidebar: (() -> Void)?
 
     // MARK: - Initializers
 
@@ -517,7 +517,7 @@ private struct OrbitPaneCardContent: View, Equatable {
         tab: TabStateModel, space: SpaceModel, model: BrowserRootModel, isFirstCard: Bool, isFocused: Bool,
         isSplit: Bool, isSpaceLocked: Bool, isOverlayActive: Bool,
         onAskAboutSelection: ((BrowserAskPageContext) -> Void)?, onOpenCommandPalette: @escaping () -> Void,
-        onOpenSettings: @escaping (BrowserSettingsDestination?) -> Void, onDockAskToSidebar: ((UUID) -> Void)?
+        onOpenSettings: @escaping (BrowserSettingsDestination?) -> Void, onDockAskToSidebar: (() -> Void)?
     ) {
         (self.tab, self.tabID, self.nativeView, self.surface) = (tab, tab.id, tab.nativeView, tab.surface)
         (self.space, self.spaceID, self.model) = (space, space.id, model)
@@ -551,7 +551,7 @@ private struct OrbitPaneCardContent: View, Equatable {
         ) {
             ZStack {
                 if tab.nativeView == .ask, isAIEnabled {
-                    OrbitAskTabView(onOpenSettings: onOpenSettings, onDockToSidebar: onDockAskToSidebar)
+                    OrbitAskTabView(onOpenSettings: onOpenSettings, onMove: onDockAskToSidebar)
                         .transformEnvironment(\.askHoldsWindowControls) { if !isFirstCard { $0 = false } }
                 } else if let page = residentPage {
                     OrbitLiveWebPane(

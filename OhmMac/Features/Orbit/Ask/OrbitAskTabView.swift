@@ -69,7 +69,8 @@ struct OrbitAskTabView: View {
     var header: OrbitAskHeader?
     var usesWindowToolbar = false
     var onOpenSettings: ((BrowserSettingsDestination?) -> Void)? = nil
-    var onDockToSidebar: ((UUID) -> Void)? = nil
+    /// Moves Ask to its other place: a tab's to the sidebar, and the sidebar's to a tab.
+    var onMove: (() -> Void)? = nil
     var onCloseDrawer: (() -> Void)? = nil
 
     @Environment(OhmIntelligenceHost.self) private var ohm: OhmIntelligenceHost?
@@ -85,7 +86,7 @@ struct OrbitAskTabView: View {
                     header: header ?? ownHeader, ask: ask, thread: ask.current(in: model?.browser.shownSpace?.id),
                     ohm: ohm, isDrawerPresented: isDrawerPresented, externalFocusRequest: focusRequest,
                     usesWindowToolbar: usesWindowToolbar, onOpenSettings: onOpenSettings,
-                    onDockToSidebar: onDockToSidebar, onCloseDrawer: onCloseDrawer)
+                    onMove: onMove, onCloseDrawer: onCloseDrawer)
             } else {
                 ContentUnavailableView(
                     "Ask Unavailable", systemImage: "sparkles",
@@ -219,7 +220,7 @@ private struct OrbitAskTabContent: View, Equatable {
         let holdsWindowControls: Bool
         let isDrawer: Bool
         let usesWindowToolbar: Bool
-        let canDock: Bool
+        let canMove: Bool
         let isComposerFocused: Bool
         let focusRequest: Int
         let scrollToBottomTrigger: Int
@@ -276,7 +277,7 @@ private struct OrbitAskTabContent: View, Equatable {
     let externalFocusRequest: Int
     let usesWindowToolbar: Bool
     let onOpenSettings: ((BrowserSettingsDestination?) -> Void)?
-    let onDockToSidebar: ((UUID) -> Void)?
+    let onMove: (() -> Void)?
     let onCloseDrawer: (() -> Void)?
 
     @Environment(BrowserRootModel.self) private var model: BrowserRootModel?
@@ -354,7 +355,7 @@ private struct OrbitAskTabContent: View, Equatable {
         return sameThread && one.isDrawerPresented == other.isDrawerPresented
             && one.externalFocusRequest == other.externalFocusRequest
             && one.usesWindowToolbar == other.usesWindowToolbar
-            && (one.onDockToSidebar == nil) == (other.onDockToSidebar == nil)
+            && (one.onMove == nil) == (other.onMove == nil)
     }
 
     // MARK: - Body
@@ -380,7 +381,7 @@ private struct OrbitAskTabContent: View, Equatable {
                     let conversationKey = ConversationKey(
                         room: room, thread: threadKey, items: itemKeys, workingID: workingID,
                         parentID: parent?.id, parentTitle: parent?.title, holdsWindowControls: holdsWindowControls,
-                        isDrawer: isDrawer, usesWindowToolbar: usesWindowToolbar, canDock: onDockToSidebar != nil,
+                        isDrawer: isDrawer, usesWindowToolbar: usesWindowToolbar, canMove: onMove != nil,
                         isComposerFocused: isComposerFocused || isDrawerActive || finder.isShown,
                         focusRequest: focusRequest,
                         scrollToBottomTrigger: scrollToBottomTrigger, hidesHistory: hidesHistory,
@@ -805,10 +806,7 @@ private struct OrbitAskTabContent: View, Equatable {
                 ) { hidesPages.toggle() }
                 .help(hidesPages ? "Show this chat's pages" : "Hide this chat's pages")
             }
-            if let onDockToSidebar, let thread {
-                Button("Open in Sidebar", systemImage: "sidebar.right") { onDockToSidebar(thread.id) }
-                    .help("Open in Sidebar").accessibilityIdentifier("orbit-ask-dock-sidebar")
-            }
+            moveButton
             if thread != nil { overflowMenu }
         }
         .buttonStyle(.borderless).labelStyle(.iconOnly)
@@ -823,6 +821,7 @@ private struct OrbitAskTabContent: View, Equatable {
             HStack(spacing: 0) {
                 historyButton
                 newThreadButton
+                moveButton
                 // A menu draws its icon at its own size, whatever the style asks.
                 overflowMenu.disabled(thread == nil).frame(width: 36, height: 36)
             }
@@ -913,6 +912,16 @@ private struct OrbitAskTabContent: View, Equatable {
     private var newThreadButton: some View {
         Button("New Chat", systemImage: "square.and.pencil") { newThread() }
             .help("New Chat").accessibilityIdentifier("orbit-ask-new-thread")
+    }
+
+    /// Moves Ask to its other place, from the same spot in either header.
+    @ViewBuilder
+    private var moveButton: some View {
+        if let onMove {
+            let place: OrbitAskPlace = isDrawer ? .tab : .sidebar
+            Button(place.title, systemImage: place.symbol, action: onMove)
+                .help(place.title).accessibilityIdentifier("orbit-ask-move-\(place.rawValue)")
+        }
     }
 
     private var historyButton: some View {

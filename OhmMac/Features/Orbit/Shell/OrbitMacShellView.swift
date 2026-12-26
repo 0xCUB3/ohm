@@ -37,6 +37,7 @@ struct OrbitMacShellView: View {
     @State private var showsAskDrawer = false
     /// Whether Ask's sidebar has been open. A window makes it then, and keeps it for the next time.
     @State private var hasAskDrawer = false
+    @AppStorage(OrbitAskPlace.storageKey) private var askPlace = OrbitAskPlace.standard
     @AppStorage("ohm.ask.drawerWidth") private var askDrawerWidth = 380.0
     @AppStorage(Self.sidebarWidthStorageKey) private var storedSidebarWidth = 0.0
     /// The Space and tab the drawer last took up with, so the person can close it beside an agent's tab.
@@ -149,16 +150,16 @@ struct OrbitMacShellView: View {
         )
     }
 
-    /// The pages a full Ask tab can move beside.
-    private var hasDockableTab: Bool {
-        guard !model.browser.isPrivateBrowsing, !model.selectedSpaceIsLocked else { return false }
-        return model.browser.shownSpace?.tabs.models.contains {
-            $0.nativeView != .ask && !$0.isStartPage && $0.placement.isPersons
-        } == true
+    /// The page the person used last, which a full Ask tab can move beside.
+    private var dockableTab: TabStateModel? {
+        guard !model.browser.isPrivateBrowsing, !model.selectedSpaceIsLocked else { return nil }
+        return model.browser.shownSpace?.tabs.models
+            .filter { $0.nativeView != .ask && !$0.isStartPage && $0.placement.isPersons }
+            .max { $0.lastActivatedAt < $1.lastActivatedAt }
     }
 
     /// Whether the full Ask tab shows and can move beside a page.
-    private var canDockAsk: Bool { model.isShowingAskSurface && hasDockableTab }
+    private var canDockAsk: Bool { model.isShowingAskSurface && dockableTab != nil }
 
     private var isContentFullscreen: Bool {
         model.pages.activePage?.isContentFullscreen == true
@@ -412,8 +413,9 @@ struct OrbitMacShellView: View {
     private func updateToolbar(_ state: BrowserToolbarState, _ actions: BrowserToolbarState.Actions) {
         actions.toggleSidebar = toggleSidebarLayout
         actions.setLayout = { layout = $0 }
-        actions.ask = toggleAskDrawer
+        actions.ask = toggleAsk
         actions.askTab = openAskTab
+        actions.moveAsk = moveAsk
         actions.editor = { palette(fieldOnly: true) }
         state.ohm = ohm
         state.windows = windows
@@ -423,11 +425,11 @@ struct OrbitMacShellView: View {
         state.set(\.style, usesToolbar ? .items : (sidebarTitlebar ? .titleBar : .none))
         state.set(\.layout, layout)
         state.set(\.showsSidebar, showsSidebar)
-        state.set(
-            \.hasAsk,
-            aiEnabled && !model.browser.isPrivateBrowsing && ohm != nil && (!model.isShowingAskSurface || canDockAsk))
+        state.set(\.hasAsk, aiEnabled && !model.browser.isPrivateBrowsing && ohm != nil)
+        state.set(\.canUseAsk, canUseAsk)
         state.set(\.canShowAsk, canShowAskDrawer)
-        state.set(\.canDockAsk, canDockAsk)
+        state.set(\.offersAskSidebar, canShowAskDrawer || canDockAsk)
+        state.set(\.askPlace, askPlace)
         state.set(\.activeDrawerThreadID, activeDrawerThreadID)
     }
 
@@ -570,11 +572,14 @@ struct OrbitMacShellView: View {
             if canShowAskDrawer {
                 OrbitAgentBeadsButton(
                     ohm: ohm, controller: agentBeads, currentSpaceID: model.browser.shownSpace?.id)
-                navigationButton("Ask", symbol: "sparkles", action: toggleAskDrawer)
-                    .help("Toggle Ask Sidebar (⌥⌘A)")
+            }
+            if canUseAsk {
+                let isShown = model.isShowingAskSurface || isAskDrawerVisible
+                navigationButton("Ask", symbol: "sparkles", action: toggleAsk)
+                    .help(isShown ? String(localized: "Hide Ask") : askPlace.help)
                     .contextMenu {
-                        Button("Open in Tab", systemImage: "plus.square.on.square", action: openAskTab)
-                            .labelStyle(.titleAndIcon)
+                        OrbitAskPlaceMenuItems(
+                            place: askPlace, offersSidebar: canShowAskDrawer || canDockAsk, open: moveAsk)
                     }
             }
         }
@@ -583,8 +588,6 @@ struct OrbitMacShellView: View {
 
     private var browserDetail: some View {
         let shellSpace = shellSpace
-        // The window's toolbar has the button already where it shows.
-        let offersDock = canDockAsk && !usesToolbar
         return VStack(spacing: 0) {
             if !isReaderFocusMode && !layout.showsSidebar {
                 OrbitSeparateStripHost(model: model, layout: layout, usesToolbar: usesToolbar)
@@ -598,7 +601,7 @@ struct OrbitMacShellView: View {
                     onAskAboutSelection: canShowAskDrawer ? { askAboutSelection($0) } : nil,
                     onOpenCommandPalette: { model.chrome.openLocation() },
                     onOpenSettings: openSettingsDestination,
-                    onDockAskToSidebar: offersDock ? { dockAskTabToSidebar($0) } : nil
+                    onDockAskToSidebar: canDockAsk ? { moveAsk(to: .sidebar) } : nil
                 )
                 .environment(\.browserPagePresentationWindowID, model.pages.windowID)
                 .environment(\.askHoldsWindowControls, askHoldsWindowControls)
@@ -649,6 +652,7 @@ struct OrbitMacShellView: View {
                         header: askHeader,
                         usesWindowToolbar: usesToolbar,
                         onOpenSettings: openSettingsDestination,
+                        onMove: { moveAsk(to: .tab) },
                         onCloseDrawer: { closeAskDrawer() }
                     )
                     .ignoresSafeArea(.container, edges: layout.showsSidebar ? .top : [])
@@ -817,8 +821,40 @@ struct OrbitMacShellView: View {
         return !isClick && !isResponderInsideAskDrawer(window.firstResponder, in: window)
     }
 
+    /// Shows Ask in the place the person chose last, or puts it away wherever it shows. With Option down it goes to the
+    /// other place, this once.
+    private func toggleAsk() {
+        if NSEvent.modifierFlags.contains(.option) {
+            let shown = model.isShowingAskSurface ? .tab : isAskDrawerVisible ? .sidebar : askPlace
+            openAsk(in: shown.other)
+        } else if model.isShowingAskSurface {
+            leaveAskTab()
+        } else if isAskDrawerVisible {
+            closeAskDrawer()
+        } else {
+            openAsk(in: askPlace)
+        }
+    }
+
+    /// Opens Ask in `place`, where its button opens it from now on.
+    private func moveAsk(to place: OrbitAskPlace) {
+        askPlace = place
+        openAsk(in: place)
+    }
+
+    private func openAsk(in place: OrbitAskPlace) {
+        if place == .tab {
+            openAskTab()
+        } else if model.isShowingAskSurface {
+            dockAskTabToSidebar()
+        } else if isAskDrawerVisible {
+            askFocusRequest &+= 1
+        } else {
+            toggleAskDrawer()
+        }
+    }
+
     private func toggleAskDrawer() {
-        if canDockAsk { return dockAskTabToSidebar(currentChatID) }
         guard canShowAskDrawer else { return }
         if isAskDrawerVisible {
             closeAskDrawer()
@@ -977,14 +1013,22 @@ struct OrbitMacShellView: View {
         model.pages.select()
     }
 
-    /// Goes back to the page the person used last, with Ask beside it on chat `threadID`, or on a new one without.
-    private func dockAskTabToSidebar(_ threadID: UUID?) {
-        guard !model.browser.isPrivateBrowsing, !model.selectedSpaceIsLocked,
-            let webTab = model.browser.shownSpace?.tabs.models
-                .filter({ $0.nativeView != .ask && !$0.isStartPage && $0.placement.isPersons })
-                .max(by: { $0.lastActivatedAt < $1.lastActivatedAt })
-        else { return }
-        model.browser.selectTab(webTab.id)
+    /// Goes back to what the window showed before the full Ask tab, which stays open. A window that has shown nothing
+    /// else since it opened goes to the page the person used last.
+    private func leaveAskTab() {
+        guard let askTab = model.browser.shownTab else { return }
+        model.browser.selectDismissalFallback(afterDismissing: askTab.id)
+        if model.browser.shownTab == nil, let dockableTab { model.browser.selectTab(dockableTab.id) }
+        model.pages.select()
+        // The person put Ask away, so an agent's tab comes back without its chat.
+        drawerPlace = shownPlace
+    }
+
+    /// Goes back to the page the person used last, with Ask beside it on the chat its tab had, or on a new one.
+    private func dockAskTabToSidebar() {
+        guard let dockableTab else { return }
+        let threadID = currentChatID
+        model.browser.selectTab(dockableTab.id)
         model.pages.select()
         // The person chose what goes beside the tab, whoever works in it.
         drawerPlace = shownPlace

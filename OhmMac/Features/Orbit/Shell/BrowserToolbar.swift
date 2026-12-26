@@ -13,6 +13,7 @@ final class BrowserToolbarState {
         var setLayout: @MainActor (BrowserTabLayout) -> Void = { _ in }
         var ask: @MainActor () -> Void = {}
         var askTab: @MainActor () -> Void = {}
+        var moveAsk: @MainActor (OrbitAskPlace) -> Void = { _ in }
         var editor: @MainActor () -> OrbitCommandPaletteOverlay? = { nil }
     }
 
@@ -33,12 +34,16 @@ final class BrowserToolbarState {
     var layout = BrowserTabLayout.standard
     var showsSidebar = false
     var isEditing = false
-    /// Whether the window has an Ask sidebar to open, or a full Ask tab to move into one.
+    /// Whether the window has Ask at all, which a locked Space keeps from use.
     var hasAsk = false
+    var canUseAsk = false
+    /// Whether the window can show Ask's sidebar as it is, with no Ask tab in the way.
     var canShowAsk = false
-    /// Whether the full Ask tab shows and can move beside a page.
-    var canDockAsk = false
-    var canToggleAsk: Bool { canShowAsk || canDockAsk }
+    /// Whether Ask can go to the sidebar, from a full Ask tab too.
+    var offersAskSidebar = false
+    /// Where the Ask button opens it.
+    var askPlace = OrbitAskPlace.standard
+    var isAskShown: Bool { model.isShowingAskSurface || model.chrome.isAskDrawerPresented }
     var activeDrawerThreadID: UUID?
     var page: ClosedRange<CGFloat> = 0...BrowserMacWindowKind.browserContentSize.width {
         didSet { pageWidth = page.upperBound - page.lowerBound }
@@ -222,12 +227,12 @@ struct BrowserToolbarSidebarButton: View {
     }
 }
 
-/// Opens and closes Ask beside the page. Held or right-clicked, it offers Ask in a tab.
+/// Shows Ask where the person had it last, and puts it away. Held or right-clicked, it offers both places.
 struct BrowserToolbarAskButton: View {
     let state: BrowserToolbarState
     var body: some View {
         Menu {
-            menuItems.labelStyle(.titleAndIcon)
+            menuItems
         } label: {
             Label("Ask", systemImage: "sparkles")
         } primaryAction: {
@@ -237,16 +242,17 @@ struct BrowserToolbarAskButton: View {
         .accessibilityElement(children: .ignore).accessibilityLabel("Ask").accessibilityAddTraits(.isButton)
         .accessibilityAction { state.actions?.ask() }
         .contextMenu {
-            menuItems.labelStyle(.titleAndIcon)
+            menuItems
             Divider()
             BrowserCustomizeToolbarButton().labelStyle(.titleAndIcon)
         }
-        .disabled(!state.canToggleAsk).help("Toggle Ask Sidebar (⌥⌘A)")
+        .disabled(!state.canUseAsk).help(state.isAskShown ? String(localized: "Hide Ask") : state.askPlace.help)
     }
 
     private var menuItems: some View {
-        Button("Open in Tab", systemImage: "plus.square.on.square") { state.actions?.askTab() }
-            .disabled(!state.canShowAsk)
+        OrbitAskPlaceMenuItems(place: state.askPlace, offersSidebar: state.offersAskSidebar) {
+            state.actions?.moveAsk($0)
+        }
     }
 }
 

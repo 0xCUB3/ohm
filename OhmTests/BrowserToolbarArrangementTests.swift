@@ -90,7 +90,7 @@ final class BrowserToolbarArrangementTests: XCTestCase {
 
     /// The panes' parts of the toolbar never become part of the person's order, whatever they do while one is open.
     func testPanesLeaveTheOrderAlone() {
-        let ask = ["ask.history", "ask.new", "ask.more"]
+        let ask = ["ask.history", "ask.new", "ask.expand", "ask.more"]
         for order in [
             ["sidebar", "history", flexible, "location", flexible, "share", "newTab", space, "ask"],
             ["history", "sidebar", "location", "newTab", "share", flexible, "ask"],

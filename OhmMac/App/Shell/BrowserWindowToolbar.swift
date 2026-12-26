@@ -15,7 +15,7 @@ final class BrowserWindowToolbar: NSObject {
 
     // MARK: - Static Variables
 
-    private static let askItemsWidth: CGFloat = 180
+    private static let askItemsWidth: CGFloat = 216
     private static let spacePriority = NSToolbarItem.VisibilityPriority(rawValue: 1)
     private static let restlessFlips = 20
 

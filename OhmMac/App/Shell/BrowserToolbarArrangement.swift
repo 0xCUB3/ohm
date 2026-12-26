@@ -21,7 +21,7 @@ final class BrowserToolbarArrangement {
     static let askToggle = "ask"
     private static let sidebar = "sidebar"
     /// Ask's own items, which only show above it and are no part of the person's order.
-    static let askItems = ["ask.history", "ask.new", "ask.more"]
+    static let askItems = ["ask.history", "ask.new", "ask.expand", "ask.more"]
     private static let askDivider = NSToolbarItem.Identifier.inspectorTrackingSeparator.rawValue
     private static let sidebarDivider = NSToolbarItem.Identifier.sidebarTrackingSeparator.rawValue
     private static let space = NSToolbarItem.Identifier.space.rawValue
