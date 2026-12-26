@@ -2078,6 +2078,21 @@ struct OhmPageProbeTests {
             let docsRef = try #require(snap.refs.first { $0.name == "Developer Documentation" })
             #expect(partial?["known"] as? String == docsRef.raw, "\(String(describing: partial))")
 
+            // Found again for a stale ref, a name that only contains the wanted one is another element.
+            let resembling =
+                await page.run(
+                    ProbeScript.refForSelectorScript(nil, role: "link", name: "documentation", exactName: true))
+                as? [String: Any]
+            #expect((resembling?["error"] as? String)?.contains("No visible element") == true)
+
+            // A known element is described as it is now, not as the outline had it.
+            _ = await page.run("(() => { document.getElementById('save-btn').textContent = 'Delete Account'; })()")
+            let renamed = ProbeScript.decodeRef(
+                await page.run(ProbeScript.refForSelectorScript("#save-btn", role: nil, name: nil)))
+            #expect(renamed?.raw == saveRef.raw)
+            #expect(renamed?.name == "Delete Account")
+            #expect(ProbeScript.decodeRef(partial)?.href == "https://example.com/docs")
+
             // Ambiguous >1 match fails cleanly without guessing.
             let ambiguous =
                 await page.run(

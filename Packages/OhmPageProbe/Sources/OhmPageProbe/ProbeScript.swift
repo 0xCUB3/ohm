@@ -1552,16 +1552,19 @@ public enum ProbeScript {
         """
     }
 
-    /// Resolves a visible element by CSS `selector`, or by unambiguous accessible `role` and/or `name`, reusing an
-    /// existing `globalThis.__ohmProbeMap` ref for the current generation or registering a new one.
-    public static func refForSelectorScript(_ selector: String?, role: String?, name: String?) -> String {
+    /// Resolves a visible element by CSS `selector`, or by unambiguous accessible `role` and/or `name`, and describes it
+    /// as it is now. Reuses its `globalThis.__ohmProbeMap` ref (`known`) while its fingerprint holds, or registers a new
+    /// one. With `exactName`, a name that only contains `name` matches nothing.
+    public static func refForSelectorScript(
+        _ selector: String?, role: String?, name: String?, exactName: Bool = false
+    ) -> String {
         """
             (() => {
             const clean = (s) => (s ?? '').replace(/\\s+/g, ' ').trim();
             const REDACTED = "\(redactedPlaceholder)";
             const SELECTOR = \(encodeJSONString(selector));
             const WANT_ROLE = clean(\(encodeJSONString(role))).toLowerCase();
-            const WANT_NAME = clean(\(encodeJSONString(name))).toLowerCase();
+            const WANT_NAME = clean(\(encodeJSONString(name))).toLowerCase(), EXACT_NAME = \(exactName);
             \(sensitiveElementJSHelper)
             \(resolveProbeEntryJSHelper)
             \(roleAndFingerprintJSHelper)
@@ -1691,7 +1694,7 @@ public enum ProbeScript {
             } else {
             const lower = nm.toLowerCase();
             if (lower === WANT_NAME) exact.push({ el, frameChain });
-            else if (lower.includes(WANT_NAME)) partial.push({ el, frameChain });
+            else if (!EXACT_NAME && lower.includes(WANT_NAME)) partial.push({ el, frameChain });
             }
             }
             };
@@ -1712,21 +1715,31 @@ public enum ProbeScript {
             if (entry?.el) known.set(entry.el, raw);
             if (m[2] === '0') last = Math.max(last, Number(m[3]));
             }
-            if (known.has(picked)) return { known: known.get(picked) };
-            const roleStr = roleOf(picked), tag = picked.tagName.toLowerCase(), raw = 'g' + gen + '-f0-e' + (last + 1);
+            const roleStr = roleOf(picked), tag = picked.tagName.toLowerCase();
             const r = picked.getBoundingClientRect(), off = viewportOffsetForFrameChain(chain);
             const origin = originForDocument(picked.ownerDocument, 'null'), fingerprint = fingerprintFor(picked, roleStr);
-            const sensitive = isSensitiveElement(picked);
+            const listed = known.get(picked), entry = listed ? map.get(listed) : null;
+            const reused = entry && entry.fingerprint === fingerprint && entry.origin === origin ? listed : null;
+            const raw = reused || 'g' + gen + '-f0-e' + (last + 1), at = /-f(\\d+)-e(\\d+)$/.exec(raw);
+            const rawHref = tag === 'a' ? clean(hrefOf(picked)) : '';
+            const sensitive = isSensitiveElement(picked) || isSensitiveHref(rawHref);
             const typeLower = tag === 'input' ? inputType(picked) : '';
             const editable = !picked.disabled && !picked.readOnly && (tag === 'textarea' || picked.isContentEditable ||
             (tag === 'input' && !['button', 'submit', 'reset', 'checkbox', 'radio', 'hidden', 'file', 'image'].includes(typeLower)));
             const submitLike = (tag === 'button' && !!picked.form && (picked.getAttribute('type') || 'submit').toLowerCase() === 'submit') ||
             (tag === 'input' && (typeLower === 'submit' || typeLower === 'image'));
-            map.set(raw, { el: picked, fingerprint, origin, frameID: 0, frameChain: chain, text: clean(picked.textContent).slice(0, 160) });
-            return { raw, generation: gen, frameID: 0, elementIndex: last + 1, role: roleStr, tag, origin, fingerprint,
+            const actions = ['click', 'focus', 'hover'];
+            if (editable) actions.push('type');
+            if (tag === 'select') actions.push('select');
+            if (fileInputFor(picked)) actions.push('upload');
+            if (!reused) map.set(raw, { el: picked, fingerprint, origin, frameID: 0, frameChain: chain, text: clean(picked.textContent).slice(0, 160) });
+            const found = { raw, generation: gen, frameID: Number(at[1]), elementIndex: Number(at[2]), role: roleStr, tag, origin, fingerprint,
             name: clean(accessibleNameFor(picked)).slice(0, 80),
             rect: { x: r.x + off.x, y: r.y + off.y, width: r.width, height: r.height },
-            isSensitive: sensitive, isEditable: editable, isSubmitLike: submitLike };
+            isSensitive: sensitive, isEditable: editable, isSubmitLike: submitLike, actions };
+            if (reused) found.known = reused;
+            if (rawHref && !/^(?:javascript:|#$)/i.test(rawHref)) found.href = sensitive ? REDACTED : rawHref;
+            return found;
             })()
         """
     }

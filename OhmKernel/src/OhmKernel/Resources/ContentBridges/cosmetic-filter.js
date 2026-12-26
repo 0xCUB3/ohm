@@ -167,6 +167,9 @@
         queued = 0;
         currentWatch = watched;
         observer.observe(document, currentWatch);
+        // Nothing recorded what changed while the observer waited.
+        const root = document.documentElement;
+        if (root) roots.push(root);
       } else if (currentWatch !== watched) {
         observeDocument();
       }

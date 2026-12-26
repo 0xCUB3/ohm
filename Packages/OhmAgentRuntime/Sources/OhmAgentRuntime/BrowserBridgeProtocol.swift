@@ -101,6 +101,67 @@ public struct AgentTabSummary: Sendable, Codable, Identifiable, Hashable {
             isMuted: isMuted, isPlayingAudio: isPlayingAudio, customTitle: customTitle, isAgentTab: true,
             isHiddenCopy: isHiddenCopy, copiedURLString: copiedURLString)
     }
+
+    /// The tab as another device may see it, at its Super Copy address alone. Nil when it has none, as a file has not.
+    func preparedForSharing() -> AgentTabSummary? {
+        guard !isPrivate, let copiedURLString else { return nil }
+        return AgentTabSummary(
+            id: id, title: title, urlString: copiedURLString, isActive: isActive, isBackground: isBackground,
+            engine: engine, spaceID: spaceID, spaceName: spaceName, splitSide: splitSide, isPinned: isPinned,
+            isMuted: isMuted, isPlayingAudio: isPlayingAudio, customTitle: customTitle, isAgentTab: isAgentTab,
+            isHiddenCopy: isHiddenCopy, copiedURLString: copiedURLString)
+    }
+}
+
+/// How a dispatcher answers another device: page addresses leave only as the core prepares them, nothing is saved
+/// here for it, and a call on several pages stops once its answer is large enough.
+public struct AgentRemoteServing: Sendable {
+    // MARK: - Variables
+
+    public let maxBatchOutputBytes: Int
+    /// The Super Copy address of a page, or nil for one that isn't on the web.
+    private let linkToShare: @Sendable (String) async -> String?
+
+    // MARK: - Initializers
+
+    public init(
+        maxBatchOutputBytes: Int = 1_000_000, linkToShare: @escaping @Sendable (String) async -> String?
+    ) {
+        (self.maxBatchOutputBytes, self.linkToShare) = (maxBatchOutputBytes, linkToShare)
+    }
+
+    // MARK: - Actions
+
+    func address(_ raw: String) async -> String { raw.isEmpty ? "" : await linkToShare(raw) ?? "" }
+
+    /// `answer` with the address of every page it is about prepared. What a page itself says stays as it is.
+    func prepared(_ answer: String) async -> String {
+        guard let value = try? JSONSerialization.jsonObject(with: Data(answer.utf8)) else { return answer }
+        return OhmJSON.string(await prepared(value), fallback: answer)
+    }
+
+    private func prepared(_ value: Any) async -> Any {
+        if let items = value as? [Any] {
+            var out: [Any] = []
+            for item in items { out.append(await prepared(item)) }
+            return out
+        }
+        // An address that failed is the one the device sent.
+        guard var page = value as? [String: Any], page["error"] == nil else { return value }
+        for key in ["url", "urlString"] {
+            guard let raw = page[key] as? String else { continue }
+            let shared = await address(raw)
+            page[key] = shared
+            if let cite = page["cite"] as? String, let base = raw.split(separator: "#").first {
+                page["cite"] = cite.replacingOccurrences(
+                    of: base, with: shared.split(separator: "#").first.map(String.init) ?? "")
+            }
+        }
+        for key in ["pages", "openedTabs"] {
+            if let nested = page[key] as? [Any] { page[key] = await prepared(nested) }
+        }
+        return page
+    }
 }
 
 public struct AgentSpaceSummary: Sendable, Codable, Identifiable, Hashable {
@@ -238,6 +299,25 @@ public struct AgentActPlace: Sendable, Equatable {
 
     public init(at: CGPoint? = nil, to: CGPoint? = nil, toRef: String? = nil) {
         (self.at, self.to, self.toRef) = (at, to, toRef)
+    }
+}
+
+/// Names an element of a page by CSS selector, or by role and accessible name.
+public struct AgentElementQuery: Sendable, Hashable {
+    public let selector: String?
+    public let role: String?
+    public let name: String?
+    /// Whether a name that only contains `name` is no match.
+    public let isExactName: Bool
+
+    public init?(selector: String? = nil, role: String? = nil, name: String? = nil, isExactName: Bool = false) {
+        guard selector != nil || role != nil || name != nil else { return nil }
+        (self.selector, self.role, self.name, self.isExactName) = (selector, role, name, isExactName)
+    }
+
+    /// The same element, once the ref that named it went stale: nothing that merely resembles it will do.
+    var exactly: AgentElementQuery? {
+        AgentElementQuery(selector: selector, role: role, name: name, isExactName: true)
     }
 }
 
@@ -569,7 +649,8 @@ public protocol OhmBrowserBridge: Sendable {
         place: AgentActPlace
     ) async throws -> AgentActResult
     func ref(at point: CGPoint?, tabID: UUID) async throws -> PageRef
-    func resolveRef(selector: String?, role: String?, name: String?, in tabID: UUID?) async throws -> String
+    /// The one visible element `query` names, as it is now.
+    func resolveRef(_ query: AgentElementQuery, in tabID: UUID) async throws -> PageRef
     func pageQuestion(tabID: UUID) async -> String?
     func menuCommands(tabID: UUID?) async throws -> [AgentMenuCommand]
     func runMenuCommand(_ name: String, tabID: UUID?) async throws
@@ -734,7 +815,7 @@ extension OhmBrowserBridge {
     public func ref(at point: CGPoint?, tabID: UUID) async throws -> PageRef {
         throw BrowserBridgeError.unsupportedAction("act at a point")
     }
-    public func resolveRef(selector: String?, role: String?, name: String?, in tabID: UUID?) async throws -> String {
+    public func resolveRef(_ query: AgentElementQuery, in tabID: UUID) async throws -> PageRef {
         throw BrowserBridgeError.unsupportedAction(
             "Resolving elements by selector, role, or name is not supported here.")
     }

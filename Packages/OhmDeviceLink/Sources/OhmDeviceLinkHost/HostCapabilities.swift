@@ -48,6 +48,12 @@ public struct BrowserToolRequest: Codable, Sendable, Equatable {
         return text
     }
 
+    /// Every tab the arguments name, by ID or the start of one, under each name the tools take.
+    public var targetTabIDs: [String] {
+        ["tabID", "tabId", "tab_id"].compactMap { arguments[$0]?.stringValue }
+            + (arguments["tabIDs"]?.arrayValue?.compactMap(\.stringValue) ?? [])
+    }
+
     // MARK: - Initializers
 
     public init(tool: String, arguments: [String: JSONValue] = [:]) {
@@ -70,7 +76,8 @@ public struct BrowserToolReply: Codable, Sendable, Equatable {
 }
 
 /// Remote CLI browser tool capability registered only in the interactive Mac app (never `ohmd`).
-/// Allowlists only the 10 CLI browser tools, gates mutations behind `.approve`, and refuses Private or locked Spaces.
+/// Allowlists only the 10 CLI browser tools, lists tabs at `.tabsOnly` and does all else at `.approve`, refuses Private
+/// or locked Spaces, and bounds how many pages, how long and how large one call may be.
 public final class BrowserToolsLinkCapability: LinkCapability {
     // MARK: - Static Variables
 
@@ -84,23 +91,30 @@ public final class BrowserToolsLinkCapability: LinkCapability {
         "browser_open", "browser_navigate", "browser_act",
     ]
     public static let allowedTools: Set<String> = readOnlyTools.union(mutatingTools)
+    public static let maxBatchItems = 8
+    /// What fits in one frame of the link once encoded for it.
+    private static let maxReplyBytes = 3_000_000
 
     public static func minimumScope(for method: String) -> DeviceLinkScope {
-        mutatingTools.contains(method) ? .approve : .tabsOnly
+        method == "browser_tabs" ? .tabsOnly : .approve
     }
 
     // MARK: - Variables
 
     public let id = BrowserToolsLinkCapability.capabilityID
+    private let deadline: Duration
     private let isTargetRestricted: @Sendable (BrowserToolRequest) async -> Bool
     private let onInvoke: @Sendable (BrowserToolRequest, PeerContext) async throws -> BrowserToolReply
 
     // MARK: - Initializers
 
+    /// `deadline` ends before the calling device stops waiting, so nothing happens here after it gave up.
     public init(
+        deadline: Duration = .seconds(50),
         isTargetRestricted: @escaping @Sendable (BrowserToolRequest) async -> Bool = { _ in false },
         onInvoke: @escaping @Sendable (BrowserToolRequest, PeerContext) async throws -> BrowserToolReply
     ) {
+        self.deadline = deadline
         self.isTargetRestricted = isTargetRestricted
         self.onInvoke = onInvoke
     }
@@ -132,10 +146,35 @@ public final class BrowserToolsLinkCapability: LinkCapability {
                 callID: call.callID,
                 message: "Tool mismatch between method '\(call.method)' and request '\(request.tool)'.")
         }
+        for name in ["tabIDs", "urls"] where (request.arguments[name]?.arrayValue?.count ?? 0) > Self.maxBatchItems {
+            return .failure(
+                callID: call.callID, message: "Pass at most \(Self.maxBatchItems) `\(name)` in one call.")
+        }
         guard !(await isTargetRestricted(request)) else {
             return .failure(callID: call.callID, message: Self.restrictedSpaceMessage)
         }
-        return try DeviceLinkCodec.reply(call, await onInvoke(request, peer))
+        guard let answer = try await answer(to: request, for: peer) else {
+            return .failure(callID: call.callID, message: "'\(request.tool)' took too long, so it was stopped.")
+        }
+        let reply = try DeviceLinkCodec.reply(call, answer)
+        guard reply.payload.count <= Self.maxReplyBytes else {
+            return .failure(
+                callID: call.callID, message: "The answer is too large to send. Ask for fewer pages or a smaller part.")
+        }
+        return reply
+    }
+
+    /// The tool's answer, or nil when the deadline stopped it first.
+    private func answer(to request: BrowserToolRequest, for peer: PeerContext) async throws -> BrowserToolReply? {
+        try await withThrowingTaskGroup(of: BrowserToolReply?.self) { [deadline, onInvoke] group in
+            group.addTask { try await onInvoke(request, peer) }
+            group.addTask {
+                try await Task.sleep(for: deadline)
+                return nil
+            }
+            defer { group.cancelAll() }
+            return try await group.next() ?? nil
+        }
     }
 }
 

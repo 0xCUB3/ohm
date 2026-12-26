@@ -342,6 +342,24 @@ final class OhmBrowserBridgeBoundaryTests: XCTestCase {
         XCTAssertEqual(space.tabs.models.map(\.id), before)
     }
 
+    /// Another device that names a locked Space's tab, by its ID or the start of one, hears that the Space is out of
+    /// reach. A tab it may use, or one that isn't there, isn't called that.
+    func testARemoteCallOnALockedSpacesTabIsRestrictedHoweverItIsNamed() throws {
+        let app = try BrowserMacApplication()
+        let space = try XCTUnwrap(app.browser.shownSpace)
+        let tabID = try Self.openTab("https://locked.ohm.test/", in: space, of: app.browser)
+        let names = [tabID.uuidString, tabID.uuidString.lowercased(), String(tabID.uuidString.prefix(8))]
+        func isRestricted(_ name: String) -> Bool {
+            OhmMacDeviceLinkHost.isRestricted(tab: name, in: app.browser.core, spaceAccess: app.spaceAccess)
+        }
+        for name in names { XCTAssertFalse(isRestricted(name), name) }
+
+        app.browser.setSpaceLock(true, in: space.id)
+
+        for name in names { XCTAssertTrue(isRestricted(name), name) }
+        XCTAssertFalse(isRestricted(UUID().uuidString))
+    }
+
     // MARK: - Actions - Pages taken out
 
     /// A tab the person took out of the chat leaves every listing and refuses every tool, until it is back.

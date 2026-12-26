@@ -1,7 +1,8 @@
 (() => {
   "use strict";
   if (globalThis.__ohmCredentialBridge) return;
-  if (!/^https?:$/.test(location.protocol)) return;
+  // An about:srcdoc or about:blank frame has the origin of the page that made it.
+  if (!/^https?:\/\//.test(self.origin)) return;
 
   const handler = webkit.messageHandlers.ohmCredentials;
   const maximumFields = 40;
@@ -1141,7 +1142,7 @@
   });
 
   const isSameOriginWithTop = () => {
-    try { return window.top.location.origin === window.location.origin; } catch (_) { return false; }
+    try { return window.top.origin === self.origin; } catch (_) { return false; }
   };
 
   const hasPendingSubframeLogin = () => {

@@ -772,7 +772,8 @@ struct OhmCLI {
             }
             arguments["colorScheme"] = rawScheme
         }
-        if !parsed.has("--annotated") { arguments["show"] = true }
+        // Another device sends the picture alone, saved only here.
+        if !parsed.has("--annotated"), target.device == nil { arguments["show"] = true }
         let reply = callTool("browser_screenshot", command: "screenshot", arguments: arguments, target: target)
         guard let obj = OhmJSON.parseObject(reply),
             let b64 = (obj["base64PNG"] as? String) ?? (obj["base64JPEG"] as? String),

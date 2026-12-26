@@ -153,6 +153,7 @@ final class OhmOhmBrowserBridge: OhmBrowserBridge {
             networkRead[tabID] = nil
             clearDevToolsCursors(for: tabID)
         }
+        for id in hiddenCopies.ids { Self.lastTouchedByTab[id] = nil }
         for desk in desks.values { desk.close() }
         desks.removeAll()
         frames.removeAll()
@@ -335,19 +336,27 @@ final class OhmOhmBrowserBridge: OhmBrowserBridge {
                 throw BrowserBridgeError.navigationFailed("\(url.absoluteString) did not load.")
             }
         } catch {
-            hiddenCopies.close(id)
+            closeCopy(id)
             throw error
         }
         guard let summary = copySummary(id) else { throw BrowserBridgeError.tabNotFound(id) }
         return summary
     }
 
+    /// Closes hidden copy `id` and lets go of everything kept for it.
+    func closeCopy(_ id: UUID) {
+        releaseRenderingHold(for: id)
+        forget(id)
+        observed[id] = nil
+        desks.removeValue(forKey: id)?.close()
+        Self.lastTouchedByTab[id] = nil
+        hiddenCopies.close(id)
+    }
+
     /// Closes tab `id`, refusing to close an agent tab currently shown to the person.
     func closeTab(id: UUID) async -> Bool {
-        if hiddenCopies.close(id) {
-            releaseRenderingHold(for: id)
-            forget(id)
-            observed[id] = nil
+        if hiddenCopies.spaceID(id) != nil {
+            closeCopy(id)
             return true
         }
         guard let (space, tab) = locate(id), !(tab.agentID == agentID && isShown(id)),
@@ -1008,35 +1017,28 @@ final class OhmOhmBrowserBridge: OhmBrowserBridge {
         return made
     }
 
-    func resolveRef(selector: String?, role: String?, name: String?, in tabID: UUID?) async throws -> String {
-        let resolvedTabID: UUID
-        if let tabID {
-            resolvedTabID = tabID
-        } else if let active = await activeTabID() {
-            resolvedTabID = active
-        } else {
-            throw BrowserBridgeError.noActiveTab
-        }
-        let page = try page(resolvedTabID)
-        let script = ProbeScript.refForSelectorScript(selector, role: role, name: name)
+    func resolveRef(_ query: AgentElementQuery, in tabID: UUID) async throws -> PageRef {
+        let page = try page(tabID)
+        let script = ProbeScript.refForSelectorScript(
+            query.selector, role: query.role, name: query.name, exactName: query.isExactName)
         guard let answer = try await probe(page).evaluateJSON(script) as? [String: Any] else {
             throw BrowserBridgeError.scriptError("Could not resolve element on the page.")
         }
         if let error = answer["error"] as? String, !error.isEmpty {
             throw BrowserBridgeError.scriptError(error)
         }
-        if let known = answer["known"] as? String {
-            return known
-        }
-        guard let made = ProbeScript.decodeRef(answer) else {
+        guard let found = ProbeScript.decodeRef(answer) else {
             throw BrowserBridgeError.scriptError("Could not resolve element on the page.")
         }
-        if made.tag == "iframe", frames[resolvedTabID]?.isEmpty == false {
+        if found.tag == "iframe", frames[tabID]?.isEmpty == false {
             throw BrowserBridgeError.scriptError(
                 "That is inside another site's frame. Use the refs the snapshot lists under “frame from”.")
         }
-        refs[resolvedTabID, default: []].append(made)
-        return made.raw
+        refs[tabID, default: []].removeAll { $0.raw == found.raw }
+        refs[tabID, default: []].append(found)
+        // A page that replaced its document counts from its own start again, and refs from before it are stale.
+        Self.latestGenerationByTab[tabID] = found.generation
+        return found
     }
 
     func pageQuestion(tabID: UUID) async -> String? { desks[tabID]?.question?.message }

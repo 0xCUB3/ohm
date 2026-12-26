@@ -66,7 +66,7 @@ struct BrowserToolsLinkCapabilityTests {
         await host.close()
     }
 
-    @Test("Enforces .tabsOnly for read-only tools and .approve for mutating tools")
+    @Test("Lists tabs at .tabsOnly and does everything else at .approve")
     func scopeGating() async throws {
         let invoked = Mutex<[String]>([])
         let cap = BrowserToolsLinkCapability { req, _ in
@@ -74,39 +74,64 @@ struct BrowserToolsLinkCapabilityTests {
             return BrowserToolReply(isError: false, contentJSON: "{\"tool\":\"\(req.tool)\"}")
         }
 
-        // 1. .tabsOnly peer: all 7 read-only tools succeed, all 3 mutations are blocked before onInvoke.
+        // 1. .tabsOnly peer: only the tab list is served, and the rest is blocked before onInvoke.
         let (roHost, roClient) = try await Self.makeSessionPair(hostScope: .tabsOnly, capability: cap)
-        for tool in BrowserToolsLinkCapability.readOnlyTools.sorted() {
+        for tool in BrowserToolsLinkCapability.allowedTools.sorted() {
             let payload = try DeviceLinkCodec.encode(BrowserToolRequest(tool: tool))
             let reply = try await roClient.invoke(
                 capability: BrowserToolsLinkCapability.capabilityID, method: tool, payload: payload)
-            #expect(reply.ok, "Expected read-only \(tool) to succeed at .tabsOnly")
-            let decoded = try DeviceLinkCodec.decode(BrowserToolReply.self, from: reply.payload)
-            #expect(!decoded.isError)
+            #expect(reply.ok == (tool == "browser_tabs"), "\(tool) at .tabsOnly")
         }
-        for tool in BrowserToolsLinkCapability.mutatingTools.sorted() {
-            let payload = try DeviceLinkCodec.encode(BrowserToolRequest(tool: tool))
-            let reply = try await roClient.invoke(
-                capability: BrowserToolsLinkCapability.capabilityID, method: tool, payload: payload)
-            #expect(!reply.ok, "Expected mutating \(tool) to fail at .tabsOnly")
-        }
-        #expect(Set(invoked.withLock { $0 }) == BrowserToolsLinkCapability.readOnlyTools)
+        #expect(invoked.withLock { $0 } == ["browser_tabs"])
         await roClient.close()
         await roHost.close()
 
-        // 2. .approve peer: all 3 mutating tools succeed.
+        // 2. .approve peer: every allowed tool succeeds.
         invoked.withLock { $0.removeAll() }
         let (rwHost, rwClient) = try await Self.makeSessionPair(hostScope: .approve, capability: cap)
-        for tool in BrowserToolsLinkCapability.mutatingTools.sorted() {
+        for tool in BrowserToolsLinkCapability.allowedTools.sorted() {
             let payload = try DeviceLinkCodec.encode(
                 BrowserToolRequest(tool: tool, arguments: ["url": .string("https://example.com")]))
             let reply = try await rwClient.invoke(
                 capability: BrowserToolsLinkCapability.capabilityID, method: tool, payload: payload)
-            #expect(reply.ok, "Expected mutating \(tool) to succeed at .approve")
+            #expect(reply.ok, "Expected \(tool) to succeed at .approve")
         }
-        #expect(Set(invoked.withLock { $0 }) == BrowserToolsLinkCapability.mutatingTools)
+        #expect(Set(invoked.withLock { $0 }) == BrowserToolsLinkCapability.allowedTools)
         await rwClient.close()
         await rwHost.close()
+    }
+
+    @Test("Bounds the pages and the time of one call, and stops the work when either runs out")
+    func batchAndDeadlineBounds() async throws {
+        let invoked = Mutex(0)
+        let stopped = Mutex(false)
+        let cap = BrowserToolsLinkCapability(deadline: .milliseconds(50)) { _, _ in
+            invoked.withLock { $0 += 1 }
+            do { try await Task.sleep(for: .seconds(30)) } catch {
+                stopped.withLock { $0 = true }
+                throw error
+            }
+            return BrowserToolReply(isError: false, contentJSON: "{}")
+        }
+        let (host, client) = try await Self.makeSessionPair(hostScope: .approve, capability: cap)
+        func call(_ tool: String, _ name: String, count: Int) async throws -> LinkReply {
+            let items = (0..<count).map { _ in JSONValue.string(UUID().uuidString) }
+            return try await client.invoke(
+                capability: BrowserToolsLinkCapability.capabilityID, method: tool,
+                payload: try DeviceLinkCodec.encode(BrowserToolRequest(tool: tool, arguments: [name: .array(items)])))
+        }
+        let tooMany = BrowserToolsLinkCapability.maxBatchItems + 1
+        #expect(try await !call("browser_read", "tabIDs", count: tooMany).ok)
+        #expect(try await !call("browser_open", "urls", count: tooMany).ok)
+        #expect(invoked.withLock { $0 } == 0)
+
+        let late = try await call("browser_read", "tabIDs", count: tooMany - 1)
+        #expect(!late.ok)
+        #expect(invoked.withLock { $0 } == 1)
+        #expect(stopped.withLock { $0 })
+
+        await client.close()
+        await host.close()
     }
 
     @Test("Rejects Private and locked Space targets without invoking handler")
@@ -115,7 +140,7 @@ struct BrowserToolsLinkCapabilityTests {
         let invoked = Mutex(0)
         let cap = BrowserToolsLinkCapability(
             isTargetRestricted: { req in
-                req.arguments["tabID"]?.stringValue == lockedTabID
+                req.targetTabIDs.contains(lockedTabID)
             },
             onInvoke: { _, _ in
                 invoked.withLock { $0 += 1 }
@@ -123,12 +148,16 @@ struct BrowserToolsLinkCapabilityTests {
             }
         )
         let (host, client) = try await Self.makeSessionPair(hostScope: .approve, capability: cap)
-        let payload = try DeviceLinkCodec.encode(
-            BrowserToolRequest(tool: "browser_read", arguments: ["tabID": .string(lockedTabID)]))
-        let reply = try await client.invoke(
-            capability: BrowserToolsLinkCapability.capabilityID, method: "browser_read", payload: payload)
-        #expect(!reply.ok)
-        #expect(reply.errorMessage == BrowserToolsLinkCapability.restrictedSpaceMessage)
+        for arguments: [String: JSONValue] in [
+            ["tabID": .string(lockedTabID)], ["tabId": .string(lockedTabID)], ["tab_id": .string(lockedTabID)],
+            ["tabIDs": .array([.string(UUID().uuidString), .string(lockedTabID)])],
+        ] {
+            let payload = try DeviceLinkCodec.encode(BrowserToolRequest(tool: "browser_read", arguments: arguments))
+            let reply = try await client.invoke(
+                capability: BrowserToolsLinkCapability.capabilityID, method: "browser_read", payload: payload)
+            #expect(!reply.ok)
+            #expect(reply.errorMessage == BrowserToolsLinkCapability.restrictedSpaceMessage)
+        }
         #expect(invoked.withLock { $0 } == 0)
 
         await client.close()

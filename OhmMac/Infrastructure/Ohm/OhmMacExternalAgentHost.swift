@@ -803,11 +803,12 @@ final class OhmMacExternalAgentHost {
 
         let target = params["device"] as? String ?? ""
         let trimmed = target.trimmingCharacters(in: .whitespacesAndNewlines)
-        let peer = deviceLink.paired.first {
-            $0.id.uuidString.caseInsensitiveCompare(trimmed) == .orderedSame
-                || $0.name.localizedCaseInsensitiveCompare(trimmed) == .orderedSame
+        let named = deviceLink.paired.filter { $0.name.localizedCaseInsensitiveCompare(trimmed) == .orderedSame }
+        let identified = UUID(uuidString: trimmed).flatMap { id in deviceLink.paired.first { $0.id == id } }
+        guard identified != nil || named.count < 2 else {
+            return fail("\(named.count) linked devices are named '\(target)'. Use an ID from `ohm devices list`.")
         }
-        guard let peer else { return fail("No linked device named '\(target)'.") }
+        guard let peer = identified ?? named.first else { return fail("No linked device named '\(target)'.") }
 
         switch action {
         case "access":

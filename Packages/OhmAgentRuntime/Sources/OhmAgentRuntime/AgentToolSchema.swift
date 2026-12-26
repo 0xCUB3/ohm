@@ -929,6 +929,8 @@ public actor AgentToolDispatcher {
     public let artifactsDirectory: URL
     public let picturesDirectory: URL?
     public let workspaceService: OhmWorkspaceService
+    /// Set when another device's calls come here.
+    private let remote: AgentRemoteServing?
     private let ownPack: AskPack?
     public nonisolated var pack: AskPack { ownPack ?? .current }
     public private(set) var allowedToolNames: Set<String>?
@@ -984,8 +986,10 @@ public actor AgentToolDispatcher {
             "ohm-artifacts", isDirectory: true),
         picturesDirectory: URL? = nil, workspaceService: OhmWorkspaceService? = nil,
         allowedToolNames: Set<String>? = nil, pack: AskPack? = nil, secretVault: EphemeralSecretVault? = nil,
-        deviceController: OhmDeviceController? = nil, scheduledTaskStore: OhmScheduledTaskStore? = nil
+        deviceController: OhmDeviceController? = nil, scheduledTaskStore: OhmScheduledTaskStore? = nil,
+        remote: AgentRemoteServing? = nil
     ) {
+        self.remote = remote
         (self.bridge, self.memoryVault, self.artifactsDirectory, self.picturesDirectory) = (
             bridge, memoryVault, artifactsDirectory, picturesDirectory
         )
@@ -1145,10 +1149,12 @@ public actor AgentToolDispatcher {
             let reached = ReachedTabs()
             let outcome: Result<String, any Error>
             do {
+                let answer = try await Self.$reachedTabs.withValue(reached) {
+                    try await executeTool(name: effectiveName, args: args, context: context)
+                }
+                // A picture names no address, and is large to take apart.
                 outcome = .success(
-                    try await Self.$reachedTabs.withValue(reached) {
-                        try await executeTool(name: effectiveName, args: args, context: context)
-                    })
+                    effectiveName == "browser_screenshot" ? answer : await remote?.prepared(answer) ?? answer)
             } catch { outcome = .failure(error) }
             // What a call read of a page the person took out meanwhile stays here, a failed one's account included.
             let tabIDs = reached.ids.withLock { $0 }
@@ -1174,7 +1180,8 @@ public actor AgentToolDispatcher {
                 pausePayload["tabID"] = tabID.uuidString
                 if let bridge {
                     let urlString = await resolveTabURLString(tabID: tabID, bridge: bridge)
-                    if !urlString.isEmpty { pausePayload["url"] = urlString }
+                    let address = await remote?.address(urlString) ?? urlString
+                    if !address.isEmpty { pausePayload["url"] = address }
                 }
             }
             return AgentToolResult(
@@ -1187,13 +1194,19 @@ public actor AgentToolDispatcher {
         s?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
     }
     private func visibleTabs(on bridge: any OhmBrowserBridge) async -> [AgentTabSummary] {
-        await bridge.listTabs(includePrivate: false).filter { !$0.isPrivate }
+        await bridge.listTabs(includePrivate: false).filter { !$0.isPrivate && isServed($0) }
+    }
+    /// Whether this caller may know of `tab`: another device only of one with an address to share.
+    private func isServed(_ tab: AgentTabSummary) -> Bool { remote == nil || tab.preparedForSharing() != nil }
+    /// The address of `tab` this caller may see.
+    private func servedAddress(of tab: AgentTabSummary) -> String {
+        remote == nil ? tab.urlString : tab.preparedForSharing()?.urlString ?? ""
     }
     private func describeSource(_ id: UUID?) async -> String? {
         guard let id, let bridge, let tab = await visibleTabs(on: bridge).first(where: { $0.id == id }) else {
             return nil
         }
-        return "“\(tab.customTitle ?? tab.title)” \(tab.urlString) [tabID: \(id.uuidString)]"
+        return "“\(tab.customTitle ?? tab.title)” \(servedAddress(of: tab)) [tabID: \(id.uuidString)]"
     }
 
     /// The JSON object `answer` with the tab it is about first.
@@ -1214,7 +1227,9 @@ public actor AgentToolDispatcher {
     }
     private func executeTool(name: String, args: [String: Any], context: AgentPolicyContext) async throws -> String {
         switch name {
-        case "browser_tabs": return try encodeCodable(await visibleTabs(on: try requireBridge()))
+        case "browser_tabs":
+            let tabs = await visibleTabs(on: try requireBridge())
+            return try encodeCodable(remote == nil ? tabs : tabs.compactMap { $0.preparedForSharing() })
         case "browser_spaces":
             let bridge = try requireBridge()
             return args.contains(where: { $0.key != "intent" })
@@ -1247,6 +1262,7 @@ public actor AgentToolDispatcher {
                 guard rawEngine == "compatibility" || rawEngine == "default" else {
                     throw Self.invalid("browser_navigate reload engine must be 'compatibility' or 'default'")
                 }
+                try await checkStillAllowed(name, context: context)
                 let ok = await bridge.switchEngine(tabID: tabID, compatibility: rawEngine == "compatibility")
                 invalidatePendingGrantsOnMutation()
                 if ok, let tab = await visibleTabs(on: bridge).first(where: { $0.id == tabID }) {
@@ -1269,6 +1285,7 @@ public actor AgentToolDispatcher {
                 try await authorizeOpening(url, toolName: "browser_navigate", context: context)
                 targetURL = url
             } else {
+                try await checkStillAllowed(name, context: context)
                 targetURL = nil
             }
             let result = try await bridge.navigate(tabID: tabID, action: action, url: targetURL)
@@ -1304,16 +1321,23 @@ public actor AgentToolDispatcher {
                         from: args, options: options, bridge: bridge, includeTabID: false, context: context))
             }
             var outputs: [[String: Any]] = []
+            var usedBytes = 0
             for rawID in rawIDs {
+                try Task.checkCancellation()
+                if let remote, usedBytes >= remote.maxBatchOutputBytes {
+                    outputs.append(["tabID": rawID, "error": "Not read: this answer is full. Read it in another call."])
+                    continue
+                }
                 guard let parsed = UUID(uuidString: rawID) else {
                     outputs.append(["tabID": rawID, "error": "Invalid tabID"])
                     continue
                 }
                 do {
-                    outputs.append(
-                        try await readOnePage(
-                            from: ["tabID": parsed.uuidString], options: options, bridge: bridge, includeTabID: true,
-                            context: context))
+                    let page = try await readOnePage(
+                        from: ["tabID": parsed.uuidString], options: options, bridge: bridge, includeTabID: true,
+                        context: context)
+                    if remote != nil { usedBytes += Self.json(page).utf8.count }
+                    outputs.append(page)
                 } catch { outputs.append(["tabID": rawID, "error": "\(error)"]) }
             }
             return Self.json(["pages": outputs])
@@ -1465,6 +1489,9 @@ public actor AgentToolDispatcher {
         let (bridge, tabID) = try await tabToUse(from: args)
         try await waitForHumanChallengeIfPresent(tabID: tabID, context: context)
         if (Self.str("format", args))?.lowercased() == "pdf" {
+            guard remote == nil else {
+                throw Self.blocked("Another device can't save a PDF on this Mac. Take a PNG or JPEG instead.")
+            }
             try enforceTrustDial(toolName: "browser_act", mode: await context.currentPermissions().mode)
             return Self.json(["ok": true, "path": try await bridge.savePDF(tabID: tabID).path])
         }
@@ -1490,8 +1517,10 @@ public actor AgentToolDispatcher {
         }
         let isPart = ref != nil || selector != nil
         let needsCustomView = viewportWidth != nil || colorScheme != nil
+        // Another device gets the picture `show` would save here, with what is secret in it covered.
+        let isShareable = shows || (remote != nil && !annotated)
         let picture =
-            shows || isPart || needsCustomView
+            isShareable || isPart || needsCustomView
             ? try await bridge.picture(
                 tabID: tabID, fullPage: isFullPage, ref: ref, selector: selector,
                 viewportWidth: viewportWidth, colorScheme: colorScheme) : nil
@@ -1521,7 +1550,7 @@ public actor AgentToolDispatcher {
             Self.strictCanonicalOrigin(forURLString: await resolveTabURLString(tabID: tabID, bridge: bridge)))
         var output = Self.imagePayload(
             idKey: "tabID", id: tabID.uuidString, data: image.data, format: image.format, extra: ["parts": parts])
-        if shows, let picture {
+        if shows, remote == nil, let picture {
             let folder = picturesFolder()
             let saved = try await Task.detached { try picture.saveFile(in: folder) }.value
             output["path"] = saved.path
@@ -2412,6 +2441,7 @@ public actor AgentToolDispatcher {
             return false
         }
         for start in stride(from: 0, to: valid.count, by: Self.tabsOpenedAtOnce) {
+            try Task.checkCancellation()
             let wave = Array(valid[start..<min(start + Self.tabsOpenedAtOnce, valid.count)])
             let opened = await wave.concurrentMap { idx -> (Int, String) in
                 do {
@@ -2638,20 +2668,17 @@ public actor AgentToolDispatcher {
         guard action != "drag" || place.to != nil || place.toRef != nil else {
             throw Self.invalid("drag needs `toRef`, or `toX` and `toY`")
         }
-        let selector = Self.optionalNonEmpty(Self.str("selector", args))
-        let role = Self.optionalNonEmpty(Self.str("role", args))
-        let name = Self.optionalNonEmpty(Self.str("name", args))
+        let query = AgentElementQuery(
+            selector: Self.optionalNonEmpty(Self.str("selector", args)),
+            role: Self.optionalNonEmpty(Self.str("role", args)), name: Self.optionalNonEmpty(Self.str("name", args)))
         let ref: String
-        var resolvedByQuery = false
-        var fallbackQuery: (selector: String?, role: String?, name: String?)?
+        var resolved: PageRef?
         if let given = Self.optionalNonEmpty(Self.str("ref", args)) {
             ref = given
-            if selector != nil || role != nil || name != nil {
-                fallbackQuery = (selector, role, name)
-            }
-        } else if selector != nil || role != nil || name != nil {
-            ref = try await bridge.resolveRef(selector: selector, role: role, name: name, in: tabID)
-            resolvedByQuery = true
+        } else if let query {
+            let found = try await bridge.resolveRef(query, in: tabID)
+            resolved = found
+            ref = found.raw
         } else if place.at != nil || action == "press" || action == "type" {
             let found = try await bridge.ref(at: place.at, tabID: tabID)
             place.found = found
@@ -2664,7 +2691,7 @@ public actor AgentToolDispatcher {
         return try await performValidatedAction(
             toolName: toolName, tabID: tabID, ref: ref, rawAction: rawAction, text: text,
             clearFirstOverride: args["clearFirst"] as? Bool, place: place, bridge: bridge, context: context,
-            resolvedByQuery: resolvedByQuery, fallbackQuery: fallbackQuery)
+            resolved: resolved, fallback: query)
     }
     private func answerDialog(
         _ action: String, text: String?, toolName: String, tabID: UUID, bridge: any OhmBrowserBridge,
@@ -3524,6 +3551,7 @@ public actor AgentToolDispatcher {
     }
     private func authorizeOpening(_ url: URL, toolName: String, context: AgentPolicyContext) async throws {
         if url.isFileURL {
+            guard remote == nil else { throw Self.blocked("Another device can't open files on this Mac.") }
             try await authorize(
                 AgentApprovalRequest(
                     toolName: toolName, domain: "", actionSummary: "Open \(url.lastPathComponent) from this Mac",
@@ -3961,11 +3989,25 @@ public actor AgentToolDispatcher {
             || lower.contains("was not found in generation")
     }
 
+    /// The element a stale ref named, found again as it is now: by the query that came with the ref, or by the role and
+    /// name it had. One of another origin is not the same element.
+    private func freshTarget(
+        for prior: PageRef?, fallback: AgentElementQuery?, tabID: UUID, bridge: any OhmBrowserBridge
+    ) async -> PageRef? {
+        if let query = fallback?.exactly { return try? await bridge.resolveRef(query, in: tabID) }
+        guard let prior, !prior.role.isEmpty, !prior.name.isEmpty,
+            let query = AgentElementQuery(role: prior.role, name: prior.name, isExactName: true),
+            let fresh = try? await bridge.resolveRef(query, in: tabID), fresh.origin == prior.origin
+        else { return nil }
+        return fresh
+    }
+
+    /// Asks for and does one action. A ref that went stale is looked up again once, and what it finds, `resolved`, goes
+    /// through every check here as a target of its own.
     private func performValidatedAction(
         toolName: String, tabID: UUID, ref: String, rawAction: String, text: String?,
         clearFirstOverride: Bool?, place: AgentActPlace = AgentActPlace(), bridge: any OhmBrowserBridge,
-        context: AgentPolicyContext, resolvedByQuery: Bool = false,
-        fallbackQuery: (selector: String?, role: String?, name: String?)? = nil
+        context: AgentPolicyContext, resolved: PageRef? = nil, fallback: AgentElementQuery? = nil
     ) async throws -> AgentActResult {
         let trimmed = rawAction.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
         let action = trimmed == "fill" ? "type" : trimmed
@@ -3984,8 +4026,12 @@ public actor AgentToolDispatcher {
         func findRef(in refs: [PageRef]?) -> PageRef? {
             refs?.first { $0.raw == ref } ?? refs?.first { Self.refMatches($0, target: ref) }
         }
-        var matchedRef = findRef(in: latestRefsByTabID[tabID])
-        if matchedRef == nil, place.found == nil, !resolvedByQuery {
+        if let resolved {
+            latestRefsByTabID[tabID] =
+                (latestRefsByTabID[tabID] ?? []).filter { $0.raw != resolved.raw } + [resolved]
+        }
+        var matchedRef = resolved ?? findRef(in: latestRefsByTabID[tabID])
+        if matchedRef == nil, place.found == nil {
             for interactiveOnly in [true, false] where matchedRef == nil {
                 if let snap = try? await bridge.snapshot(
                     tabID: tabID, interactiveOnly: interactiveOnly, showHidden: false, selector: nil, rootRef: nil)
@@ -3995,8 +4041,8 @@ public actor AgentToolDispatcher {
                 }
             }
         }
-        let priorRef = matchedRef
-        let expectedGeneration = (place.found != nil || resolvedByQuery) ? nil : latestGenerationByTabID[tabID]
+        let expectedGeneration =
+            resolved?.generation ?? (place.found != nil ? nil : latestGenerationByTabID[tabID])
         let resolvedRef = matchedRef?.raw ?? ref
         let isClick = action == "click" || action == "doubleclick"
         let mutates = !["hover", "focus", "scroll", "rightclick"].contains(action)
@@ -4069,46 +4115,28 @@ public actor AgentToolDispatcher {
         try await checkStillAllowed(toolName, context: context)
         try await refuseTakenOut(tabID)
         let clearFirst = clearFirstOverride ?? (trimmed == "fill")
-        let retryQuery: (selector: String?, role: String?, name: String?)? =
-            if let fallbackQuery {
-                fallbackQuery
-            } else if !resolvedByQuery, let priorRef, !priorRef.role.isEmpty, !priorRef.name.isEmpty {
-                (selector: nil, role: priorRef.role, name: priorRef.name)
-            } else {
-                nil
-            }
-        let result: AgentActResult
+        let outcome: Result<AgentActResult, any Error>
         do {
-            result = try await bridge.act(
-                tabID: tabID, ref: resolvedRef, action: action, text: text,
-                clearFirst: clearFirst, expectedGeneration: expectedGeneration, place: place)
-        } catch {
-            if let query = retryQuery, Self.isStaleRefMessage("\(error)"),
-                let freshRef = try? await bridge.resolveRef(
-                    selector: query.selector, role: query.role, name: query.name, in: tabID)
-            {
-                try await checkStillAllowed(toolName, context: context)
-                try await refuseTakenOut(tabID)
-                let retried = try await bridge.act(
-                    tabID: tabID, ref: freshRef, action: action, text: text,
-                    clearFirst: clearFirst, expectedGeneration: nil, place: place)
-                if retried.ok { invalidatePendingGrantsOnMutation() }
-                return retried
+            outcome = .success(
+                try await bridge.act(
+                    tabID: tabID, ref: resolvedRef, action: action, text: text,
+                    clearFirst: clearFirst, expectedGeneration: expectedGeneration, place: place))
+        } catch { outcome = .failure(error) }
+        let complaint: String? =
+            switch outcome {
+            case .success(let result): result.ok ? nil : result.detail
+            case .failure(let error): "\(error)"
             }
-            throw error
-        }
-        if !result.ok, let query = retryQuery, Self.isStaleRefMessage(result.detail),
-            let freshRef = try? await bridge.resolveRef(
-                selector: query.selector, role: query.role, name: query.name, in: tabID)
+        // A point is a place on the page as it was, so nothing found again is at it.
+        if let complaint, resolved == nil, place.at == nil, Self.isStaleRefMessage(complaint),
+            let fresh = await freshTarget(for: matchedRef, fallback: fallback, tabID: tabID, bridge: bridge)
         {
-            try await checkStillAllowed(toolName, context: context)
-            try await refuseTakenOut(tabID)
-            let retried = try await bridge.act(
-                tabID: tabID, ref: freshRef, action: action, text: text,
-                clearFirst: clearFirst, expectedGeneration: nil, place: place)
-            if retried.ok { invalidatePendingGrantsOnMutation() }
-            return retried
+            return try await performValidatedAction(
+                toolName: toolName, tabID: tabID, ref: fresh.raw, rawAction: rawAction, text: text,
+                clearFirstOverride: clearFirstOverride, place: AgentActPlace(to: place.to, toRef: place.toRef),
+                bridge: bridge, context: context, resolved: fresh)
         }
+        let result = try outcome.get()
         if result.ok { invalidatePendingGrantsOnMutation() }
         return result
     }
@@ -4128,7 +4156,7 @@ public actor AgentToolDispatcher {
             } else if raw.count >= 6 {
                 let prefix = raw.lowercased()
                 let matches = await bridge.listTabs(includePrivate: false).filter {
-                    $0.id.uuidString.lowercased().hasPrefix(prefix)
+                    $0.id.uuidString.lowercased().hasPrefix(prefix) && isServed($0)
                 }
                 guard matches.count == 1 else {
                     throw Self.invalid(
@@ -4218,7 +4246,8 @@ public actor AgentToolDispatcher {
             throw AgentDispatchError.tabClosed(address: readAddresses[id])
         }
         guard !tab.isPrivate else { throw AgentDispatchError.privateSpaceReadBlocked }
-        readAddresses[id] = tab.urlString
+        guard isServed(tab) else { throw AgentDispatchError.tabClosed(address: nil) }
+        readAddresses[id] = servedAddress(of: tab)
         Self.reachedTabs?.ids.withLock { _ = $0.insert(id) }
         if !hiddenCopyIDs.contains(id) { usedTab = (id, true) }
         return tab

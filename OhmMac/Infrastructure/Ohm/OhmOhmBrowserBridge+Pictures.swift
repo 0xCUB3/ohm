@@ -74,12 +74,7 @@ extension OhmOhmBrowserBridge {
         guard let copyID = hiddenCopies.open(url, in: space, pool: pool, like: source) else {
             throw BrowserBridgeError.navigationFailed(url.absoluteString)
         }
-        defer {
-            releaseRenderingHold(for: copyID)
-            forget(copyID)
-            observed[copyID] = nil
-            hiddenCopies.close(copyID)
-        }
+        defer { closeCopy(copyID) }
         let copy = try page(copyID, reading: true)
         if !WebKitPageAgents.configureStage(for: copy.nativeView, size: targetSize, appearance: appearance) {
             copy.nativeView.frame = CGRect(origin: .zero, size: targetSize)

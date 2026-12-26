@@ -1,6 +1,7 @@
 import Foundation
 import OhmCore
 import OhmPageProbe
+import Synchronization
 import Testing
 
 @testable import OhmAgentRuntime
@@ -430,7 +431,109 @@ struct ReadAndActToolTests {
         #expect(!recovered.isError, "\(recovered.contentJSON)")
         #expect(await bridge.resolvedQueries.last?.role == "button")
         #expect(await bridge.resolvedQueries.last?.name == "Save")
+        #expect(await bridge.resolvedQueries.last?.isExactName == true)
         #expect(await bridge.actedRefs.last == "g0-f0-e99")
+    }
+
+    @Test(
+        "What a stale ref is found again as is asked about like any other target, and a declined one is left alone",
+        arguments: [
+            (fallback: ["selector": "#next"], name: "Delete account"),
+            (fallback: ["selector": "#next"], name: "Buy now"),
+            (fallback: [:], name: "Show details"),
+        ])
+    func staleRefsAreAuthorizedAgain(fallback: [String: String], name: String) async throws {
+        let bridge = ResilientTestBridge()
+        await bridge.show(
+            .test(index: 1, role: "button", name: "Show details", tag: "button", origin: "https://demo.test"),
+            resolvingTo: .test(
+                index: 99, generation: 0, role: "button", name: name, tag: "button", origin: "https://demo.test",
+                isSubmitLike: true))
+        let asked = Mutex<[AgentApprovalRequest]>([])
+        let context = AgentPolicyContext(
+            trustDialMode: .ask,
+            approvalHandler: { request in
+                asked.withLock { $0.append(request) }
+                return false
+            })
+        let dispatcher = AgentToolDispatcher(bridge: bridge)
+        _ = await dispatcher.dispatch(AgentToolCall(name: "browser_snapshot", argumentsJSON: "{}"), context: context)
+        await bridge.failNextActAsStale()
+        let arguments = ["ref": "e1", "action": "click"].merging(fallback) { $1 }
+        let result = await dispatcher.dispatch(
+            AgentToolCall(name: "browser_act", argumentsJSON: OhmJSON.string(arguments)), context: context)
+
+        #expect(result.isError)
+        #expect(await bridge.resolvedQueries.count == 1)
+        #expect(await bridge.actedRefs.isEmpty)
+        let request = try #require(asked.withLock { $0 }.first)
+        #expect(asked.withLock { $0.count } == 1)
+        #expect(request.ref == "g0-f0-e99")
+        #expect(request.actionSummary.contains(name), "\(request.actionSummary)")
+    }
+
+    @Test("A stale ref isn't followed to a like-named element of another origin")
+    func staleRefsStayInTheirOrigin() async throws {
+        let bridge = ResilientTestBridge()
+        await bridge.show(
+            .test(index: 1, role: "button", name: "Show details", tag: "button", origin: "https://demo.test"),
+            resolvingTo: .test(
+                index: 99, generation: 0, role: "button", name: "Show details", tag: "button",
+                origin: "https://other.test"))
+        let dispatcher = AgentToolDispatcher(bridge: bridge)
+        let context = AgentPolicyContext(
+            approvalHandler: { _ in true }, permissions: { AgentPermissions(mode: .handsFree) })
+        _ = await dispatcher.dispatch(AgentToolCall(name: "browser_snapshot", argumentsJSON: "{}"), context: context)
+        await bridge.failNextActAsStale()
+        _ = await dispatcher.dispatch(
+            AgentToolCall(name: "browser_act", argumentsJSON: OhmJSON.string(["ref": "e1", "action": "click"])),
+            context: context)
+        #expect(await bridge.actedRefs.isEmpty)
+    }
+
+    @Test("Another device sees only tabs with an address to share, at that address, and leaves no file behind")
+    func remoteServing() async throws {
+        let bridge = SharedTabsBridge()
+        let pictures = FileManager.default.temporaryDirectory.appending(path: "ohm-remote-\(UUID().uuidString)")
+        defer { try? FileManager.default.removeItem(at: pictures) }
+        let dispatcher = AgentToolDispatcher(
+            bridge: bridge, picturesDirectory: pictures,
+            remote: AgentRemoteServing(maxBatchOutputBytes: 1) { address in
+                address.hasPrefix("https:") ? address.components(separatedBy: "?utm_source").first : nil
+            })
+        let context = AgentPolicyContext(permissions: { AgentPermissions(mode: .handsFree) })
+        func call(_ tool: String, _ arguments: [String: Any] = [:]) async -> AgentToolResult {
+            await dispatcher.dispatch(
+                AgentToolCall(name: tool, argumentsJSON: OhmJSON.string(arguments)), context: context)
+        }
+        let (webID, fileID) = (bridge.webID.uuidString, bridge.fileID.uuidString)
+
+        let tabs = await call("browser_tabs")
+        let read = await call("browser_read", ["tabID": webID])
+        for result in [tabs, read] {
+            #expect(!result.isError, "\(result.contentJSON)")
+            #expect(result.contentJSON.contains("https://news.test/story"))
+            #expect(!result.contentJSON.contains("utm_source"), "\(result.contentJSON)")
+            #expect(!result.contentJSON.contains("Private Plans"), "\(result.contentJSON)")
+        }
+        for id in [fileID, String(fileID.prefix(8))] {
+            let refused = await call("browser_read", ["tabID": id])
+            #expect(refused.isError)
+            #expect(!refused.contentJSON.contains("Private Plans"))
+        }
+        #expect(await call("browser_open", ["url": "file:///etc/hosts"]).isError)
+
+        // Past what one answer may hold, the rest of the pages aren't read.
+        let readsBefore = await bridge.reads
+        _ = await call("browser_read", ["tabIDs": [webID, webID, webID]])
+        #expect(await bridge.reads == readsBefore + 1)
+
+        let shot = await call("browser_screenshot", ["tabID": webID, "show": true, "format": "png"])
+        #expect(!shot.isError, "\(shot.contentJSON)")
+        #expect(shot.contentJSON.contains("base64"))
+        #expect(OhmJSON.parseObject(shot.contentJSON)?["path"] == nil)
+        #expect(!FileManager.default.fileExists(atPath: pictures.path))
+        #expect(await call("browser_screenshot", ["tabID": webID, "format": "pdf"]).isError)
     }
 
     @Test("ohm act and ohm screenshot CLI flags forward selector/role/name, width, and color-scheme over MCP")
@@ -525,25 +628,51 @@ struct ReadAndActToolTests {
     }
 }
 
+/// A page on the web, opened from a link with a tracker, and a file of this Mac's.
+private actor SharedTabsBridge: StubOhmBrowserBridge {
+    let webID = UUID()
+    let fileID = UUID()
+    private(set) var reads = 0
+
+    func listTabs(includePrivate: Bool) async -> [AgentTabSummary] {
+        [
+            AgentTabSummary(
+                id: webID, title: "Story", urlString: "https://news.test/story?utm_source=mail", isActive: true,
+                copiedURLString: "https://news.test/story"),
+            AgentTabSummary(id: fileID, title: "Private Plans", urlString: "file:///Users/me/Private%20Plans.html"),
+        ]
+    }
+    func activeTabID() async -> UUID? { webID }
+    func readPage(tabID: UUID) async throws -> AgentPageReadResult {
+        reads += 1
+        return AgentPageReadResult(
+            title: "Story", url: "https://news.test/story?utm_source=mail", paragraphs: ["Hello"], links: [])
+    }
+    func picture(tabID: UUID, fullPage: Bool, ref: String?, selector: String?) async throws -> BrowserPagePicture {
+        BrowserPagePicture(data: Data([0x89, 0x50, 0x4e, 0x47]), title: "Story", address: "https://news.test/story")
+    }
+}
+
 private actor ResilientTestBridge: StubOhmBrowserBridge {
     struct PictureRequest: Sendable {
         let viewportWidth: Int?
         let colorScheme: String?
     }
-    struct ResolveQuery: Sendable {
-        let selector: String?
-        let role: String?
-        let name: String?
-    }
-
     let tabID = UUID()
     private(set) var pictureRequests: [PictureRequest] = []
-    private(set) var resolvedQueries: [ResolveQuery] = []
+    private(set) var resolvedQueries: [AgentElementQuery] = []
     private(set) var actedRefs: [String] = []
     private(set) var liveMutations: [String] = []
     private var resolveError: String?
     private var staleOnce = false
+    private var listed = PageRef.test(
+        index: 1, role: "button", name: "Save", tag: "button", origin: "https://demo.test", isSubmitLike: true)
+    private var resolved = PageRef.test(
+        index: 99, generation: 0, role: "button", name: "Save", tag: "button", origin: "https://demo.test",
+        isSubmitLike: true)
 
+    /// The outline lists `listed`, and looking an element up finds `resolved`.
+    func show(_ listed: PageRef, resolvingTo resolved: PageRef) { (self.listed, self.resolved) = (listed, resolved) }
     func setResolveError(_ message: String?) { resolveError = message }
     func failNextActAsStale() { staleOnce = true }
 
@@ -554,19 +683,14 @@ private actor ResilientTestBridge: StubOhmBrowserBridge {
     func snapshot(tabID: UUID, interactiveOnly: Bool, showHidden: Bool, selector: String?) async throws
         -> AgentSnapshotResult
     {
-        let ref = PageRef(
-            raw: "g1-f0-e1", generation: 1, frameID: 0, elementIndex: 1, role: "button", name: "Save",
-            tag: "button", rect: CGRect(x: 10, y: 10, width: 80, height: 32),
-            fingerprint: "button|button|save||0", origin: "https://demo.test",
-            isSensitive: false, isEditable: false, isSubmitLike: true, actions: ["click"])
-        return AgentSnapshotResult(
-            tree: "[e1] button \"Save\"", diff: "", generation: 1, url: "https://demo.test/", title: "Demo",
-            refsCount: 1, refs: [ref])
+        AgentSnapshotResult(
+            tree: "[e1] button \"\(listed.name)\"", diff: "", generation: 1, url: "https://demo.test/", title: "Demo",
+            refsCount: 1, refs: [listed])
     }
-    func resolveRef(selector: String?, role: String?, name: String?, in tabID: UUID?) async throws -> String {
-        resolvedQueries.append(ResolveQuery(selector: selector, role: role, name: name))
+    func resolveRef(_ query: AgentElementQuery, in tabID: UUID) async throws -> PageRef {
+        resolvedQueries.append(query)
         if let resolveError { throw BrowserBridgeError.scriptError(resolveError) }
-        return "g0-f0-e99"
+        return resolved
     }
     func act(tabID: UUID, ref: String, action: String, text: String?) async throws -> AgentActResult {
         if staleOnce {
