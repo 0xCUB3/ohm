@@ -298,6 +298,8 @@ final class AskOrchestrationTests: XCTestCase {
             $0.delegatedTrustCeiling = .look
             $0.delegatedDepth = 1
         }
+        let limit = AskCompactionLimit(tokens: 400_000)
+        store.askedCompactLimits[thread.id] = limit
         store.send("Offload me", in: thread.id)
         await remote.waitForRun(threadID: thread.id)
         let offloadedReq = try XCTUnwrap(remote.lastRequest(for: thread.id))
@@ -305,6 +307,7 @@ final class AskOrchestrationTests: XCTestCase {
         XCTAssertTrue(offloadedReq.isOffloaded)
         XCTAssertEqual(offloadedReq.trustDial, .look)
         XCTAssertEqual(offloadedReq.delegatedDepth, 1)
+        XCTAssertEqual(offloadedReq.compactLimit, limit)
 
         // Receiving host clamps trustDial, propagates delegatedDepth, never substitutes startingFolder, and never re-offloads.
         let hostLocal = makeBackend()
@@ -320,12 +323,18 @@ final class AskOrchestrationTests: XCTestCase {
             hostStore.hostTurn(
                 sessionID: UUID(), prompt: "Incoming read-only", steer: false, workspacePath: nil,
                 clearWorkspace: false, page: nil, spaceID: hostSpaceID,
-                trustDial: .look, delegatedDepth: 1, isOffloaded: true))
+                trustDial: .look, delegatedDepth: 1, isOffloaded: true, compactLimit: limit))
         await hostLocal.waitForRun(threadID: hosted.id)
         XCTAssertNil(hostRemote.lastRequest(for: hosted.id))
         XCTAssertEqual(hostStore.dial(of: hosted.id), .look)
         XCTAssertEqual(hostStore.thread(hosted.id)?.delegatedDepth, 1)
         XCTAssertNil(hostStore.thread(hosted.id)?.workspacePath)
+        XCTAssertEqual(hostLocal.lastRequest(for: hosted.id)?.compactLimit, limit)
+        // The subagents it starts on this host share it.
+        var child = BrowserAskThread(id: UUID(), title: "Child")
+        child.parentThreadID = hosted.id
+        hostStore.threads.insert(child, at: 0)
+        XCTAssertEqual(hostStore.compactLimit(of: child.id), limit)
 
         // Follow-up turn on the same hosted thread cannot escalate trust or reset depth.
         _ = hostStore.hostTurn(

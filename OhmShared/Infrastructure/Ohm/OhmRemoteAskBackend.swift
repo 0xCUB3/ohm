@@ -169,7 +169,7 @@ final class OhmRemoteAskBackend: BrowserAskBackend {
                 ? remoteAttachments : nil,
             trustDial: request.trustDial,
             delegatedDepth: request.delegatedDepth,
-            isOffloaded: request.isOffloaded ? true : nil)
+            isOffloaded: request.isOffloaded ? true : nil, compactLimit: request.compactLimit?.tokens)
         let sendStartEpoch = liveApprovalEpoch
         let sendStartStep = stepsStarted
         let enteredSend = OSAllocatedUnfairLock(initialState: false)

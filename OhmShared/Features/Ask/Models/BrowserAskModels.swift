@@ -1525,6 +1525,7 @@ struct BrowserAskTurnRequest: Sendable {
     var trustDial: TrustDialMode? = nil
     var delegatedDepth: Int? = nil
     var isOffloaded = false
+    var compactLimit: AskCompactionLimit? = nil
 }
 
 struct BrowserAskHostedChats: Sendable {

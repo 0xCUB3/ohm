@@ -45,7 +45,6 @@ final class OhmMacDeviceLinkHost: BrowserDeviceLinkHosting {
     // MARK: - Static Variables
 
     nonisolated private static let logger = Logger(subsystem: "app.ohm.browser", category: "DeviceLinkHost")
-    private static let maxConcurrentTurns = 4
     /// Allow a missed response past the usual minute between heartbeats.
     private static let presenceLifetime: TimeInterval = 90
 
@@ -928,7 +927,8 @@ final class OhmMacDeviceLinkHost: BrowserDeviceLinkHosting {
                 spaceID: request.spaceID, takenOutTabs: takenOutTabs, putBackTabs: putBackTabs,
                 attachments: attachments, supportsHandwriting: request.supportsHandwriting == true,
                 trustDial: request.trustDial, delegatedDepth: request.delegatedDepth,
-                isOffloaded: request.isOffloaded == true)
+                isOffloaded: request.isOffloaded == true,
+                compactLimit: AskCompactionLimit(tokens: request.compactLimit))
         else { return nil }
         return detail(thread)
     }
@@ -1205,9 +1205,8 @@ final class OhmMacDeviceLinkHost: BrowserDeviceLinkHosting {
             ?? (ask()?.threads.count(where: {
                 $0.hostDeviceID == nil && $0.hasTurns && isShareableThread($0) && $0.isRunning
             }) ?? 0)
-        return DeviceHostLoad.sample(
-            activeTurns: running, maxConcurrentTurns: Self.maxConcurrentTurns,
-            memoryPressure: application.memoryPressure?.currentMemoryPressure() ?? .normal)
+        return AskConcurrencyBudget.hostLoad(
+            activeTurns: running, pressure: application.memoryPressure?.currentMemoryPressure() ?? .normal)
     }
 
     private func permissions() -> AskPermissions? { ask()?.permissions }

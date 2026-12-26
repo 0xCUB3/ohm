@@ -47,6 +47,7 @@ final class BrowserMacApplication {
                 self?.browser.closeAgentTabs(of: threadID, keepingShown: true)
             }
             made.ask.trustDialChanged = { [weak self] in self?.vault.fullAccess.modeChanged(asks: $0) }
+            made.ask.memoryPressure = { [weak self] in self?.memoryPressure?.currentMemoryPressure() ?? .normal }
             made.ask.spaceIDForTab = { [weak self] tabID in self?.browser.core.state.spaceID(forTab: tabID) }
             made.ask.homeSpaceID = { [weak self] spaceID in
                 self.flatMap { spaceID.flatMap($0.browser.spaceModel)?.id ?? $0.browser.workspaceModel?.defaultSpaceID }

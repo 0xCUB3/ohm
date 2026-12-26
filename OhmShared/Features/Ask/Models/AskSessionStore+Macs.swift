@@ -449,6 +449,22 @@ extension AskSessionStore {
     }
 }
 
+extension AskConcurrencyBudget {
+    /// This device's load with `activeTurns` under way, against what its memory has room for now.
+    static func hostLoad(activeTurns: Int, pressure: DeviceMemoryPressure) -> DeviceHostLoad {
+        let memoryGB = Int(ProcessInfo.processInfo.physicalMemory / 1_073_741_824)
+        return .sample(
+            activeTurns: activeTurns,
+            maxConcurrentTurns: maxConcurrentLocalTurns(physicalMemoryGB: memoryGB, pressure: pressure),
+            memoryPressure: pressure)
+    }
+
+    static func maxConcurrentLocalTurns(physicalMemoryGB: Int, pressure: DeviceMemoryPressure) -> Int {
+        Self().turns(
+            physicalMemoryGB: physicalMemoryGB, isWarning: pressure == .warning, isCritical: pressure == .critical)
+    }
+}
+
 extension BrowserAskThread {
     fileprivate func isChat(_ session: UUID, on mac: UUID) -> Bool {
         hostDeviceID == mac && remoteSessionID == session

@@ -1,5 +1,6 @@
 import Darwin
 import Foundation
+import OhmCore
 import Synchronization
 
 /// Transport A: Claude Code (`2.1.x`) NDJSON streaming subprocess adapter.
@@ -18,6 +19,7 @@ public actor ClaudeCodeHarness: WarmSessionHarness {
         let model: String?
         let reasoningEffort: HarnessReasoningEffort
         let fastMode: Bool
+        let compactLimit: AskCompactionLimit?
         let systemPrompt: String
 
         init(request: HarnessRequest) {
@@ -30,6 +32,7 @@ public actor ClaudeCodeHarness: WarmSessionHarness {
             model = request.model
             reasoningEffort = request.reasoningEffort
             fastMode = request.fastMode
+            compactLimit = request.compactLimit
             systemPrompt = request.staticResolvedSystemInstructions ?? ""
         }
     }
@@ -638,6 +641,8 @@ public actor ClaudeCodeHarness: WarmSessionHarness {
             env["CLAUDE_CODE_DISABLE_AUTO_MEMORY"] = "1"
         }
         if request.reasoningEffort == .off { env["MAX_THINKING_TOKENS"] = "0" }
+        // Claude Code holds it to the model's window, and to its own subagents.
+        if let limit = request.compactLimit { env["CLAUDE_CODE_AUTO_COMPACT_WINDOW"] = "\(limit.tokens)" }
         return env
     }
 

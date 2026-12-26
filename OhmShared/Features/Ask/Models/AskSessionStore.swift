@@ -166,7 +166,6 @@ final class AskSessionStore {
     private static let prewarmDebounce: Duration = .milliseconds(150)
     private static let remoteProgressInterval: Duration = .seconds(1)
     private static let remoteProgressLimit = 12
-    private static let maxConcurrentLocalTurns = 4
     private static let newDraftKey = "new"
     private static let modelLabelsKey = "ohm.ask.modelLabels"
     static let autoOffloadDefaultsKey = "ohm.ask.autoOffloadWhenBusy"
@@ -182,6 +181,10 @@ final class AskSessionStore {
     @ObservationIgnored var isPrivateSpace: ((UUID) -> Bool)?
     @ObservationIgnored var isSpaceLocked: ((UUID) -> Bool)?
     @ObservationIgnored var localHostLoadProvider: (() -> DeviceHostLoad)?
+    /// How short of memory this Mac is now.
+    @ObservationIgnored var memoryPressure: () -> DeviceMemoryPressure = { .normal }
+    /// The limits other devices sent along with the chats they asked for here.
+    @ObservationIgnored var askedCompactLimits: [UUID: AskCompactionLimit] = [:]
     @ObservationIgnored var spaceIDForTab: ((UUID) -> UUID?)?
     @ObservationIgnored var homeSpaceID: ((UUID?) -> UUID?)?
     @ObservationIgnored var followed: (macs: [UUID], task: Task<Void, Never>)?
@@ -1825,6 +1828,7 @@ final class AskSessionStore {
         offers[id] = nil
         clearedWorkspaces.remove(id)
         leaseGates.removeValue(forKey: id)
+        askedCompactLimits.removeValue(forKey: id)
         lastPlacementByThreadID.removeValue(forKey: id)
         titleTasks.removeValue(forKey: id)?.cancel()
     }
@@ -1988,8 +1992,15 @@ final class AskSessionStore {
                 personRequest: ((continues ? Self.turnsGoneOnWith(in: priorTurns) : []) + [turn]).map(\.personWords)
                     .joined(separator: "\n"),
                 takenOutPages: thread.takenOut.pages, supportsHandwriting: supportsHandwriting,
-                trustDial: forwardedTrustDial, delegatedDepth: forwardedDepth),
+                trustDial: forwardedTrustDial, delegatedDepth: forwardedDepth, compactLimit: compactLimit(of: id)),
             allowOffload: allowOffload)
+    }
+
+    /// The limit chat `id` runs under: the one its device sent along, which the subagents it starts here share, else
+    /// this device's own.
+    func compactLimit(of id: UUID) -> AskCompactionLimit? {
+        if let asked = askedCompactLimits[id] { return asked }
+        return threadMetadata(id)?.parentThreadID.map { compactLimit(of: $0) } ?? .saved()
     }
 
     /// The turn that goes on now, with the ones it went on from itself, back to what the person asked for.
@@ -2026,10 +2037,7 @@ final class AskSessionStore {
                 }
                 let localLoad =
                     localHostLoadProvider?()
-                    ?? DeviceHostLoad.sample(
-                        activeTurns: activeLocalTurns,
-                        maxConcurrentTurns: Self.maxConcurrentLocalTurns,
-                        memoryPressure: .normal)
+                    ?? AskConcurrencyBudget.hostLoad(activeTurns: activeLocalTurns, pressure: memoryPressure())
                 if localLoad.isOverloaded {
                     let currentThread = threadMetadata(id)
                     let lookup = spaceIDForTab ?? { _ in nil }
@@ -2841,7 +2849,8 @@ final class AskSessionStore {
         page: BrowserAskPageContext?, turnID: UUID? = nil, providerID: String? = nil, modelID: String? = nil,
         effortID: String? = nil, spaceID: UUID? = nil, takenOutTabs: Set<UUID> = [], putBackTabs: Set<UUID> = [],
         attachments: [BrowserAskAttachment] = [], supportsHandwriting: Bool = false,
-        trustDial: TrustDialMode? = nil, delegatedDepth: Int? = nil, isOffloaded: Bool = false
+        trustDial: TrustDialMode? = nil, delegatedDepth: Int? = nil, isOffloaded: Bool = false,
+        compactLimit: AskCompactionLimit? = nil
     ) -> BrowserAskThread? {
         guard runsLocally, sessionID.flatMap({ moves[$0] }) == nil else { return nil }
         #if os(macOS)
@@ -2894,6 +2903,7 @@ final class AskSessionStore {
             markDirty(id, content: true)
             touchHydrated(id)
         }
+        askedCompactLimits[id] = compactLimit
         if let spaceID, threadMetadata(id)?.spaceID == nil { place(id, in: spaceID) }
         if clearWorkspace {
             setWorkspace(nil, for: id)

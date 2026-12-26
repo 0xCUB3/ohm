@@ -385,6 +385,14 @@ public struct OhmCLIBrowseScript: Sendable, Equatable {
     }
 }
 
+public struct OhmCLIREPLScript: Sendable, Equatable {
+    public var code: String
+    public var keepsTabs: Bool
+
+    /// What runs in Ohm, which reads the option as the script's first call.
+    public var wrapped: String { keepsTabs ? "keepTabsOnExit(); " + code : code }
+}
+
 public struct OhmCLIComputerCommand: Sendable, Equatable {
     public let action: BrowserComputerAction
     public let arguments: [String: JSONValue]
@@ -593,6 +601,13 @@ public enum OhmCLIArgParser {
         if !pages.isEmpty { setup["pages"] = pages }
         if let chat { setup["chat"] = chat }
         return setup
+    }
+
+    public static func parseREPL(_ args: [String]) throws -> OhmCLIREPLScript {
+        let code = args.filter { $0 != "--keep-tab" }
+        let script = OhmCLIREPLScript(code: code.joined(separator: " "), keepsTabs: code.count < args.count)
+        guard !script.code.isEmpty else { throw invalid("Usage: ohm repl [--keep-tab] <js-code>") }
+        return script
     }
 
     public static func parseBrowse(_ args: [String]) throws -> OhmCLIBrowseScript {

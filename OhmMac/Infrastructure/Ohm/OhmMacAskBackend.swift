@@ -393,7 +393,7 @@ final class OhmMacAskBackend: BrowserAskBackend {
             approvalHandler: prewarmHandler)
         let harnessRequest = makeHarnessRequest(
             threadID: threadID, session: session, prompt: "", dynamicContextPrompt: nil, modelID: modelID,
-            effortID: effortID, policy: prewarmPolicy)
+            effortID: effortID, compactLimit: browser.compactLimit(of: threadID), policy: prewarmPolicy)
         await session.active.transport.prewarm(request: harnessRequest)
         if !hasActiveTurn(for: threadID) { hibernateIdleTransports(excluding: []) }
     }
@@ -701,7 +701,7 @@ final class OhmMacAskBackend: BrowserAskBackend {
             command: request.command.flatMap { words in besideCommand.map { (words, $0) } },
             resumeFallbackPrompt: resumeFallbackPrompt,
             dynamicContextPrompt: dynamicContextPrompt,
-            modelID: request.modelID, effortID: request.effortID, policy: policy)
+            modelID: request.modelID, effortID: request.effortID, compactLimit: request.compactLimit, policy: policy)
         let readPage =
             contextIsPrivate
             ? nil
@@ -834,6 +834,7 @@ final class OhmMacAskBackend: BrowserAskBackend {
         dynamicContextPrompt: String?,
         modelID: String?,
         effortID: String?,
+        compactLimit: AskCompactionLimit?,
         policy: AgentPolicyContext
     ) -> HarnessRequest {
         let server = session.host.server
@@ -848,6 +849,7 @@ final class OhmMacAskBackend: BrowserAskBackend {
             reasoningEffort: effortID.flatMap(HarnessReasoningEffort.init(rawValue:)) ?? .low,
             // Codex answers sooner for more of the plan; Claude would charge for it.
             fastMode: transports[threadID]?.transport.kind == .codex,
+            compactLimit: compactLimit,
             workingDirectory: forbidsTools ? nil : session.folder,
             policyContext: policy,
             permissionMode: forbidsTools ? .guardMode : session.mode,

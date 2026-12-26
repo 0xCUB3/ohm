@@ -539,6 +539,33 @@ struct ScriptOwnedTabTests {
         }
     }
 
+    @Test("ohm repl --keep-tab leaves every tab a script opened or used, withTab's too, even when it fails")
+    func keepTabsOnExit() async throws {
+        #expect(try OhmCLIArgParser.parseREPL(["1", "+", "1"]) == OhmCLIREPLScript(code: "1 + 1", keepsTabs: false))
+        #expect(throws: AgentSessionRegistryError.self) { try OhmCLIArgParser.parseREPL(["--keep-tab"]) }
+        let code = """
+            const own = await withTab('https://a.example.com/', (p) => p.title())
+            await openBackgroundTab('https://b.example.com/')
+            await (await attachBrowserTab('SEEN')).title()
+            closeTabsOnExit()
+            throw new Error(own)
+            """
+        for (arguments, keeps) in [([code], false), (["--keep-tab", code], true), ([code, "--keep-tab"], true)] {
+            let bridge = ScriptBridge()
+            let repl = OhmJSREPL(dispatcher: AgentToolDispatcher(bridge: bridge), timeoutSeconds: 5)
+            let script = try OhmCLIArgParser.parseREPL(arguments)
+            #expect(script.keepsTabs == keeps)
+            let wrapped = script.wrapped.replacing("SEEN", with: bridge.visible.id.uuidString)
+            await #expect(throws: OhmJSREPLError.jsException("Error: a.example.com")) {
+                try await repl.evaluate(wrapped)
+            }
+            let opened = await Set(bridge.opened.map(\.id))
+            #expect(opened.count == 2)
+            #expect(await bridge.leaked == (keeps ? 2 : 1))
+            #expect(repl.keptTabs == (keeps ? opened.union([bridge.visible.id]) : []))
+        }
+    }
+
     @Test("A script's tab stays open while a person is driving")
     func humanTakeoverKeepsTab() async throws {
         let bridge = ScriptBridge()

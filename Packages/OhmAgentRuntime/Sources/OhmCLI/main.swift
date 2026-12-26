@@ -89,7 +89,7 @@ struct OhmCLI {
           ohm network [--tab <id>] [--status <min>] [--url-contains <s>] [--limit <n>] [--verbose] [--clear] [--json]
           ohm inspect [--tab <id>] [--ref <ref>] [--selector <css>] [--x <n> --y <n>] [--json]
           ohm act (<ref> | --selector <css> | --role <role> [--name <text>] | --name <text>) <click|fill|type|press|select|hover|focus|scroll|upload> [text|path...] [--path <file>]... [--tab <id>] [--json]
-          ohm repl <js-code>
+          ohm repl [--keep-tab] <js-code>   (--keep-tab leaves the tabs it opens or uses open for the next run, withTab's too)
           ohm browse script [-e <code> | --file <path>] [--close]
           ohm screenshot [--tab <id>] [--annotated] [--full-page [--part <n>] | --ref <ref> | --selector <css>] [--width <px>] [--color-scheme light|dark] [--format jpeg|png] [--out <path>] [--json]
           ohm devices [list | host --on|--off | pair [<invite-url>] | access <device> tabs|ask | revoke <device> | tabs <device> | open <device> <url> | send <device> <prompt> [--cwd <path>] [--session <id>] | steer <device> <session-id> <prompt> | stop <device> <session-id>] [--json]
@@ -270,6 +270,7 @@ struct OhmCLI {
                   closeTab(tab)                snapshot(page?, opts?)      annotatedScreenshot(page?)
                   withTab(url, async p => …)   withTabs(urls, async (p, url, i) => …)
                                                own background tabs, loaded first and always closed; p adds text(), eval(js)
+                                               (`ohm repl --keep-tab` leaves them open, and the next run at that URL reuses them)
                   computer(action, opts)       Mac apps outside Ohm, when computer use is on
                   click(ref)                   type(ref, text)             press(ref, key)
                   hover(ref)                   focus(ref)                  scroll(ref, dir?)
@@ -1682,14 +1683,14 @@ struct OhmCLI {
 
     /// Runs in the live Ohm app when a socket or session key is given; otherwise in a local sandbox.
     private static func handleREPL(_ args: [String], target: OhmLiveTarget) async {
-        let code = args.joined(separator: " ")
-        guard !code.isEmpty else { fail("Usage: ohm repl <js-code>", code: 2) }
+        let script: OhmCLIREPLScript
+        do { script = try OhmCLIArgParser.parseREPL(args) } catch { fail("\(error)", code: 2) }
         if OhmSocketClient(target: target).isTargeted {
-            return print(callTool("browser_repl", command: "repl", arguments: ["code": code], target: target))
+            return print(callTool("browser_repl", command: "repl", arguments: ["code": script.wrapped], target: target))
         }
         let repl = OhmJSREPL(dispatcher: AgentToolDispatcher(bridge: nil, memoryVault: makeMemoryVault()))
         do {
-            let res = try await repl.evaluate(code)
+            let res = try await repl.evaluate(script.wrapped)
             for line in res.logs { print(line) }
             print(res.valueJSON)
         } catch {

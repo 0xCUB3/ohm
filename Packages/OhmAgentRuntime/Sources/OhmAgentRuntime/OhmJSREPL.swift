@@ -149,6 +149,15 @@ private final class EvaluationGate: Sendable {
 public final class REPLEvaluationToken: Sendable {
     // MARK: - Types
 
+    /// What becomes of the tabs a script opens once it ends.
+    enum TabExit {
+        /// Only `withTab` closes its own.
+        case asScripted
+        case close
+        /// Even `withTab` leaves its tab for the next run.
+        case keep
+    }
+
     private struct ControlState: Sendable {
         var revoked = false
         var nextTaskID: UInt64 = 0
@@ -178,7 +187,7 @@ public final class REPLEvaluationToken: Sendable {
     fileprivate let terminateFlag: TerminateFlag
     private let control = Mutex(ControlState())
     private let activity = Mutex(Activity())
-    private let ownership = Mutex<(tabs: Set<UUID>, ownsEveryTab: Bool, isSettled: Bool)>(([], false, false))
+    private let ownership = Mutex<(tabs: Set<UUID>, exit: TabExit, isSettled: Bool)>(([], .asScripted, false))
 
     // MARK: - Initializers
 
@@ -190,7 +199,7 @@ public final class REPLEvaluationToken: Sendable {
     // MARK: - Actions
 
     public var isRevoked: Bool { control.withLock { $0.revoked } }
-    var ownsEveryTab: Bool { ownership.withLock { $0.ownsEveryTab } }
+    var tabExit: TabExit { ownership.withLock { $0.exit } }
     var logs: [String] { activity.withLock { $0.logs } }
     var tabs: [String] { activity.withLock { $0.tabs } }
 
@@ -217,8 +226,8 @@ public final class REPLEvaluationToken: Sendable {
         }
     }
 
-    /// `browser_open` results from here on belong to the evaluation, which closes them when it ends.
-    func ownEveryTab() { ownership.withLock { $0.ownsEveryTab = true } }
+    /// Decides for the tabs opened from here on. Keeping them, which the person asked for, outlasts the script's say.
+    func setTabExit(_ exit: TabExit) { ownership.withLock { if $0.exit != .keep { $0.exit = exit } } }
 
     /// False once the evaluation has ended, when nothing is left to close the tab later.
     func own(_ tabID: UUID) -> Bool {
@@ -439,11 +448,14 @@ public final class OhmJSREPL: @unchecked Sendable {
     private let artifactJail: ArtifactJail
     private var activeEvaluationToken: REPLEvaluationToken?
     private let borrowed = Mutex<Set<UUID>>([])
+    private let kept = Mutex<Set<UUID>>([])
     private var executionLimitDepth = 0
 
     /// Every tab a script here only borrowed, with `withTab` or after `closeTabsOnExit`, and so never leaves open for
     /// anyone, however it ends.
     public var borrowedTabs: Set<UUID> { borrowed.withLock { $0 } }
+    /// Every tab a script here opened or used after `keepTabsOnExit`, for the next run to find warm.
+    public var keptTabs: Set<UUID> { kept.withLock { $0 } }
 
     // MARK: - Initializers
 
@@ -658,6 +670,7 @@ public final class OhmJSREPL: @unchecked Sendable {
             // Locator and page helpers resolve names and boxes from the structured refs the model-facing snapshot omits.
             if toolName == "browser_snapshot", dict["includeRefs"] == nil { dict["includeRefs"] = true }
             let argsJSON = OhmJSON.string(dict)
+            let usedTab = (dict["tabID"] as? String).flatMap(UUID.init(uuidString:))
             return repl.makeTokenPromise { token in
                 let result = await token.track(toolName) { policy in
                     await repl.dispatcher.dispatch(
@@ -665,10 +678,14 @@ public final class OhmJSREPL: @unchecked Sendable {
                 }
                 if let source = result.source { token.note(tab: source) }
                 if result.isError { throw OhmJSREPLError.bridgeFailed(result.contentJSON) }
-                if toolName == "browser_open", token.ownsEveryTab {
-                    let opened = Self.openedTabIDs(in: result.contentJSON)
+                let opened = toolName == "browser_open" ? Self.openedTabIDs(in: result.contentJSON) : []
+                switch token.tabExit {
+                case .asScripted: break
+                case .close:
                     repl.borrowed.withLock { $0.formUnion(opened) }
                     await repl.dispatcher.closeOwnedTabs(opened.filter { !token.own($0) })
+                case .keep:
+                    repl.kept.withLock { $0.formUnion(opened.union(usedTab.map { [$0] } ?? [])) }
                 }
                 return result.contentJSON
             }
@@ -684,6 +701,11 @@ public final class OhmJSREPL: @unchecked Sendable {
                     let opened = await repl.dispatcher.dispatch(
                         AgentToolCall(name: "browser_open", argumentsJSON: argsJSON), context: policy)
                     guard !opened.isError, let id = Self.openedTabIDs(in: opened.contentJSON).first else {
+                        return opened
+                    }
+                    if token.tabExit == .keep {
+                        _ = repl.kept.withLock { $0.insert(id) }
+                        await repl.dispatcher.waitForTabReady(id)
                         return opened
                     }
                     _ = repl.borrowed.withLock { $0.insert(id) }
@@ -710,7 +732,10 @@ public final class OhmJSREPL: @unchecked Sendable {
         }
         Self.setFunction(
             "closeTabsOnExit", on: global,
-            { [weak self] in self?.activeEvaluationToken?.ownEveryTab() } as @convention(block) () -> Void)
+            { [weak self] in self?.activeEvaluationToken?.setTabExit(.close) } as @convention(block) () -> Void)
+        Self.setFunction(
+            "keepTabsOnExit", on: global,
+            { [weak self] in self?.activeEvaluationToken?.setTabExit(.keep) } as @convention(block) () -> Void)
         bind1("__ohmAttachTab") { repl, idVal in
             let idString = idVal.toString() ?? ""
             return repl.makeAttachTabPromise { _ in

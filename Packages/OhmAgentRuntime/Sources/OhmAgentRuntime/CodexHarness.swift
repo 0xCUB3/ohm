@@ -39,6 +39,7 @@ public actor CodexHarness: WarmSessionHarness {
         let model: String?
         let baseInstructions: String?
         let persistSession: Bool
+        let compactLimit: AskCompactionLimit?
 
         init(request: HarnessRequest) {
             permissionMode = request.effectivePermissionMode
@@ -48,6 +49,7 @@ public actor CodexHarness: WarmSessionHarness {
             (mcpSocketPath, mcpNonce) = (request.mcpSocketPath, request.mcpNonce)
             (model, baseInstructions) = (request.model, request.staticResolvedSystemInstructions)
             persistSession = request.persistSession
+            compactLimit = request.compactLimit
         }
     }
 
@@ -999,9 +1001,14 @@ public actor CodexHarness: WarmSessionHarness {
 
     public static func combinedPrompt(for request: HarnessRequest) -> String { combinedPromptText(for: request) }
 
-    private static func appendCommonOverrides(to args: inout [String], for request: HarnessRequest) {
+    private static func appendCommonOverrides(to args: inout [String], for request: HarnessRequest, codexHome: URL) {
         if request.fastMode { args += ["-c", "service_tier=\"\(request.fastTierID ?? "priority")\""] }
         if request.folderInstructions != nil, !request.usesLeanProfile { args += ["-c", "project_doc_max_bytes=0"] }
+        guard let limit = request.compactLimit else { return }
+        // Codex runs a model in less than its whole window unless told to, and would compact there first.
+        let window = listedModels(codexHome: codexHome).first { $0.id == request.model }?.contextWindow
+        if let window { args += ["-c", "model_context_window=\(window)"] }
+        args += ["-c", "model_auto_compact_token_limit=\(limit.tokens(in: window))"]
     }
 
     private static func setFastAndModel(in params: inout [String: Any], for request: HarnessRequest) {
@@ -1081,7 +1088,8 @@ public actor CodexHarness: WarmSessionHarness {
         extraEnvironment: [String: String] = [:], codexHome: URL? = nil
     ) -> [String] {
         var args = [executablePath, "app-server", "--listen", "stdio://", "-c", reasoningSummaryOverride]
-        appendCommonOverrides(to: &args, for: request)
+        let codexHome = codexHome ?? codexHomeURL(extraEnvironment: extraEnvironment)
+        appendCommonOverrides(to: &args, for: request, codexHome: codexHome)
         if request.usesLeanProfile {
             appendLeanGuardOverrides(
                 to: &args, modelCatalogPath: modelCatalogPath, executablePath: executablePath,
@@ -1089,7 +1097,7 @@ public actor CodexHarness: WarmSessionHarness {
         }
         appendToolConfigOverrides(
             to: &args, ohmBinaryPath: ohmBinaryPath, ohmMCPBaseArgs: ohmMCPBaseArgs, request: request,
-            codexHome: codexHome ?? codexHomeURL(extraEnvironment: extraEnvironment))
+            codexHome: codexHome)
         return args
     }
 
@@ -1108,7 +1116,8 @@ public actor CodexHarness: WarmSessionHarness {
             reasoningSummaryOverride,
         ]
         if !request.persistSession && !isResuming { args.append("--ephemeral") }
-        appendCommonOverrides(to: &args, for: request)
+        let codexHome = codexHome ?? codexHomeURL(extraEnvironment: extraEnvironment)
+        appendCommonOverrides(to: &args, for: request, codexHome: codexHome)
         let sandbox = request.codexSandboxMode
         if sandbox == .fullAccess {
             args.append("--dangerously-bypass-approvals-and-sandbox")
@@ -1128,7 +1137,7 @@ public actor CodexHarness: WarmSessionHarness {
         if !isResuming { args += ["-C", request.spawnDirectory.path] }
         appendToolConfigOverrides(
             to: &args, ohmBinaryPath: ohmBinaryPath, ohmMCPBaseArgs: ohmMCPBaseArgs, request: request,
-            codexHome: codexHome ?? codexHomeURL(extraEnvironment: extraEnvironment))
+            codexHome: codexHome)
         args +=
             resumeID.flatMap { $0.isEmpty ? nil : [$0, request.prompt] }
             ?? [leanProfile == nil ? combinedPrompt(for: request) : request.userMessageForPersistentTurn]
@@ -1220,6 +1229,8 @@ public actor CodexHarness: WarmSessionHarness {
                 let supportedReasoningLevels: [Effort]?
                 let defaultReasoningLevel: String?
                 let additionalSpeedTiers: [String]?
+                let contextWindow: Int?
+                let maxContextWindow: Int?
             }
             let models: [Model]
         }
@@ -1237,7 +1248,8 @@ public actor CodexHarness: WarmSessionHarness {
                     id: model.slug, name: name, summary: model.description ?? "",
                     efforts: model.supportedReasoningLevels?.map(\.effort) ?? [],
                     defaultEffort: model.defaultReasoningLevel,
-                    supportsFast: model.additionalSpeedTiers?.contains("fast"))
+                    supportsFast: model.additionalSpeedTiers?.contains("fast"),
+                    contextWindow: model.maxContextWindow ?? model.contextWindow)
             }
     }
 

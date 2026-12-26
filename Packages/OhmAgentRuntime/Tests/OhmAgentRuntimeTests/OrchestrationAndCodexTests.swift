@@ -62,6 +62,44 @@ struct OrchestrationAndCodexTests {
         #expect(turnParams["summary"] as? String == "auto")
     }
 
+    @Test("A chat compacts at the chosen limit within its model's own window, and by the agent's own rule without one")
+    func compactionLimit() throws {
+        let home = FileManager.default.temporaryDirectory.appending(path: "ohm-codex-\(UUID().uuidString)")
+        try FileManager.default.createDirectory(at: home, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: home) }
+        let cache =
+            #"{"models":[{"slug":"wide","context_window":272000,"max_context_window":1000000},"#
+            + #"{"slug":"small","context_window":200000}]}"#
+        try Data(cache.utf8).write(to: home.appending(path: "models_cache.json"))
+        func overrides(_ model: String, _ limit: Int?) -> [[String]] {
+            let request = HarnessRequest(
+                prompt: "Go", model: model, compactLimit: AskCompactionLimit(tokens: limit), persistSession: true)
+            return [
+                CodexHarness.appServerArguments(executablePath: "codex", request: request, codexHome: home),
+                CodexHarness.buildArguments(executablePath: "codex", request: request, codexHome: home),
+            ].map { $0.filter { $0.hasPrefix("model_context") || $0.hasPrefix("model_auto_compact") } }
+        }
+        for found in overrides("wide", 850_000) {
+            #expect(found == ["model_context_window=1000000", "model_auto_compact_token_limit=850000"])
+        }
+        for found in overrides("small", 850_000) {
+            #expect(found == ["model_context_window=200000", "model_auto_compact_token_limit=200000"])
+        }
+        #expect(overrides("unlisted", 400_000).allSatisfy { $0 == ["model_auto_compact_token_limit=400000"] })
+        #expect(overrides("wide", nil) == [[], []])
+
+        let variable = "CLAUDE_CODE_AUTO_COMPACT_WINDOW"
+        let automatic = HarnessRequest(prompt: "Go", persistSession: true)
+        let limited = HarnessRequest(
+            prompt: "Go", compactLimit: AskCompactionLimit(tokens: 850_000), persistSession: true)
+        #expect(ClaudeCodeHarness.environment(for: limited, base: [:])[variable] == "850000")
+        #expect(ClaudeCodeHarness.environment(for: automatic, base: [:])[variable] == nil)
+        // A warm session started under another limit can't take the turn.
+        #expect(ClaudeCodeHarness.WarmKey(request: limited) != ClaudeCodeHarness.WarmKey(request: automatic))
+        #expect(CodexHarness.WarmKey(request: limited) != CodexHarness.WarmKey(request: automatic))
+        #expect(AskCompactionLimit(tokens: 0) == nil)
+    }
+
     @Test("Codex command tool detail strips zsh wrapper into concise readable titles")
     func codexCommandFormatting() {
         let wrapped = "/bin/zsh -lc 'cd /tmp/repo && swift test --filter Foo'"

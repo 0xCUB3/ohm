@@ -1302,6 +1302,8 @@ public struct HarnessRequest: Sendable {
     public let reasoningEffort: HarnessReasoningEffort
     public let fastMode: Bool
     public let fastTierID: String?
+    /// Nil leaves the agent to go by its model's own window.
+    public let compactLimit: AskCompactionLimit?
     public let workingDirectory: URL?
     public private(set) var folderInstructions: FolderInstructions?
     public let policyContext: AgentPolicyContext
@@ -1323,7 +1325,8 @@ public struct HarnessRequest: Sendable {
         sessionID: UUID = UUID(), prompt: String, resumeFallbackPrompt: String? = nil,
         systemPrompt: String? = nil, dynamicContextPrompt: String? = nil, model: String? = nil,
         reasoningEffort: HarnessReasoningEffort = .low, fastMode: Bool = false, fastTierID: String? = nil,
-        workingDirectory: URL? = nil, policyContext: AgentPolicyContext = AgentPolicyContext(),
+        compactLimit: AskCompactionLimit? = nil, workingDirectory: URL? = nil,
+        policyContext: AgentPolicyContext = AgentPolicyContext(),
         permissionMode: HarnessPermissionMode = .guardMode, mcpSocketPath: String? = nil,
         mcpNonce: String? = nil, resumeSessionID: String? = nil, persistSession: Bool = false,
         command: (words: String, rest: String)? = nil, showsSuggestions: Bool = false,
@@ -1337,6 +1340,7 @@ public struct HarnessRequest: Sendable {
         (self.dynamicContextPrompt, self.model, self.reasoningEffort, self.fastMode, self.fastTierID) = (
             isPrivate ? nil : dynamicContextPrompt, model, reasoningEffort, fastMode, fastTierID
         )
+        self.compactLimit = compactLimit
         (self.workingDirectory, self.policyContext, self.permissionMode, self.mcpSocketPath, self.mcpNonce) = (
             workingDirectory, policyContext, permissionMode, mcpSocketPath, mcpNonce
         )

@@ -39,6 +39,7 @@ final class OhmMacExternalAgentHost {
             }
             let repl = repl ?? OhmJSREPL(dispatcher: dispatcher, artifactsDirectory: artifacts)
             self.repl = repl
+            defer { bridge.keepWarm(repl.keptTabs) }
             let result = try await repl.evaluate(code, context: policy)
             guard isOneCommand else { return result.reply }
             return (result.logs + [result.valueJSON]).joined(separator: "\n")

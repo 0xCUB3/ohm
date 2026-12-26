@@ -273,7 +273,7 @@ struct RemoteChatRelayTests {
             activeTabTitle: "Stripe", clearWorkspace: true,
             providerID: "claude", modelID: "claude-opus-4-6", effortID: "high",
             takenOutPages: ["ab12"],
-            trustDial: .look, delegatedDepth: 1, isOffloaded: true)
+            trustDial: .look, delegatedDepth: 1, isOffloaded: true, compactLimit: 400_000)
         let reply = try await client.sendChatMessage(req)
         #expect(reply.messages.first?.text == "iPhone: Summarize")
         #expect(reply.messages.last?.isStreaming == true)
@@ -285,6 +285,7 @@ struct RemoteChatRelayTests {
         #expect(sent.value.first?.trustDial == .look)
         #expect(sent.value.first?.delegatedDepth == 1)
         #expect(sent.value.first?.isOffloaded == true)
+        #expect(sent.value.first?.compactLimit == 400_000)
 
         // Legacy payload without provider/model/effort or offload ceiling fields still decodes cleanly.
         let legacySend = #"{"prompt":"Legacy","steer":false}"#

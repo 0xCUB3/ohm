@@ -71,6 +71,8 @@ final class OhmOhmBrowserBridge: OhmBrowserBridge {
     private static var nextSnapshotGeneration = 0
     private static var latestGenerationByTab: [UUID: Int] = [:]
     private static var lastTouchedByTab: [UUID: ContinuousClock.Instant] = [:]
+    /// Agent tabs `ohm repl --keep-tab` left for its next run, which only memory pressure closes by itself.
+    private static var keptWarm: Set<UUID> = []
     private final class WeakBridge {
         weak var value: OhmOhmBrowserBridge?
         init(_ value: OhmOhmBrowserBridge) { self.value = value }
@@ -295,7 +297,7 @@ final class OhmOhmBrowserBridge: OhmBrowserBridge {
             var candidates: [TabStateModel] = []
             for tab in targetSpace.tabs.models
             where tab.placement == .agent && tab.id != keepID && !isShown(tab.id) && !Self.isTabInUse(tab.id)
-                && (aggressively || tab.agentID == agentID)
+                && (aggressively || (tab.agentID == agentID && !Self.keptWarm.contains(tab.id)))
             {
                 candidates.append(tab)
             }
@@ -311,6 +313,7 @@ final class OhmOhmBrowserBridge: OhmBrowserBridge {
                 guard !isFresh, aggressively || isExpired || idx < overflow else { continue }
                 if store?.closeSessionTab(tab.id, in: targetSpace.id) == true {
                     Self.lastTouchedByTab.removeValue(forKey: tab.id)
+                    Self.keptWarm.remove(tab.id)
                     residency[tab.id] = nil
                     releaseRenderingHold(for: tab.id)
                     forget(tab.id)
@@ -327,6 +330,8 @@ final class OhmOhmBrowserBridge: OhmBrowserBridge {
             || observed[tabID] != nil
             || (!isReleased && lastMoved[tabID] != nil)
     }
+
+    func keepWarm(_ ids: Set<UUID>) { Self.keptWarm.formUnion(ids) }
 
     private func touchAgentTab(_ id: UUID) { Self.lastTouchedByTab[id] = .now }
 
@@ -429,6 +434,7 @@ final class OhmOhmBrowserBridge: OhmBrowserBridge {
         clearDevToolsCursors(for: id)
         observed[id] = nil
         application.vault.clearTrackedSecrets(forTab: id)
+        Self.keptWarm.remove(id)
         return true
     }
 
@@ -869,6 +875,11 @@ final class OhmOhmBrowserBridge: OhmBrowserBridge {
         var trust = OhmAskTrust.saved
         if let ask = application.ohm.intelligence?.ask { trust.dial = ask.dial(of: id) }
         return trust
+    }
+
+    func compactLimit(of id: UUID) -> AskCompactionLimit? {
+        guard let ask = application.ohm.intelligence?.ask else { return .saved() }
+        return ask.compactLimit(of: id)
     }
 
     func tabMetadata(for tabID: UUID, in spaceID: UUID?) -> (title: String?, address: String?) {

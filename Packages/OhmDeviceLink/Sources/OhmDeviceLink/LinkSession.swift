@@ -850,6 +850,8 @@ public struct RemoteChatSendRequest: Codable, Sendable, Equatable {
     public let trustDial: TrustDialMode?
     public let delegatedDepth: Int?
     public let isOffloaded: Bool?
+    /// The sender's `AskCompactionLimit`, in tokens.
+    public let compactLimit: Int?
 
     public init(
         sessionID: UUID? = nil, prompt: String, steer: Bool = false, activeTabURL: String? = nil,
@@ -857,7 +859,8 @@ public struct RemoteChatSendRequest: Codable, Sendable, Equatable {
         turnID: String? = nil, providerID: String? = nil, modelID: String? = nil, effortID: String? = nil,
         takenOutPages: [String]? = nil, spaceID: UUID? = nil, quotes: [ChatQuote]? = nil,
         supportsHandwriting: Bool? = nil, attachments: [RemoteChatAttachment]? = nil,
-        trustDial: TrustDialMode? = nil, delegatedDepth: Int? = nil, isOffloaded: Bool? = nil
+        trustDial: TrustDialMode? = nil, delegatedDepth: Int? = nil, isOffloaded: Bool? = nil,
+        compactLimit: Int? = nil
     ) {
         (self.sessionID, self.prompt, self.steer) = (sessionID, prompt, steer)
         (self.activeTabURL, self.activeTabTitle, self.workspacePath) = (activeTabURL, activeTabTitle, workspacePath)
@@ -867,6 +870,7 @@ public struct RemoteChatSendRequest: Codable, Sendable, Equatable {
             spaceID, quotes, supportsHandwriting, attachments
         )
         (self.trustDial, self.delegatedDepth, self.isOffloaded) = (trustDial, delegatedDepth, isOffloaded)
+        self.compactLimit = compactLimit
     }
 
     public init(from decoder: Decoder) throws {
@@ -890,6 +894,7 @@ public struct RemoteChatSendRequest: Codable, Sendable, Equatable {
         trustDial = try c.decodeIfPresent(TrustDialMode.self, forKey: .trustDial)
         delegatedDepth = try c.decodeIfPresent(Int.self, forKey: .delegatedDepth)
         isOffloaded = try c.decodeIfPresent(Bool.self, forKey: .isOffloaded)
+        compactLimit = try c.decodeIfPresent(Int.self, forKey: .compactLimit)
     }
 }
 

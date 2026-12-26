@@ -178,10 +178,11 @@ struct OhmDaemonMain {
 
     // MARK: - Live Ohm.app Bridge
 
+    static var appDefaults: UserDefaults { UserDefaults(suiteName: "app.ohm.browser") ?? .standard }
+
     static func currentPermissions() -> AgentPermissions {
-        let defaults = UserDefaults(suiteName: "app.ohm.browser") ?? .standard
-        return AgentPermissions(
-            mode: defaults.string(forKey: "ohm.ask.trustDial").flatMap(TrustDialMode.init(rawValue:)) ?? .ask)
+        AgentPermissions(
+            mode: appDefaults.string(forKey: "ohm.ask.trustDial").flatMap(TrustDialMode.init(rawValue:)) ?? .ask)
     }
     private struct DaemonLiveTabSummary: Decodable {
         let id: UUID
@@ -614,7 +615,8 @@ private actor HeadlessAgentRunner {
             await self?.runTurn(
                 sessionID: sessionID, turnID: turnID, turnWireID: turnWireID, assistantMessageID: assistantMessageID,
                 prompt: effectivePrompt, modelID: modelID, effort: effort, workspacePath: validatedWorkspace,
-                takenOutPages: request.takenOutPages ?? [], transport: transport)
+                takenOutPages: request.takenOutPages ?? [],
+                compactLimit: AskCompactionLimit(tokens: request.compactLimit), transport: transport)
         }
         sessions[sessionID] = state
         let detail = Self.detail(for: state)
@@ -654,7 +656,7 @@ private actor HeadlessAgentRunner {
     private func runTurn(
         sessionID: UUID, turnID: UUID, turnWireID: String, assistantMessageID: UUID, prompt: String,
         modelID: String?, effort: HarnessReasoningEffort, workspacePath: String?,
-        takenOutPages: [String], transport: any HarnessTransport
+        takenOutPages: [String], compactLimit: AskCompactionLimit?, transport: any HarnessTransport
     ) async {
         let liveClient = OhmSocketClient(timeoutSeconds: 10)
         // Ohm hears which pages the person took out before the agent may ask it for any.
@@ -676,7 +678,8 @@ private actor HeadlessAgentRunner {
             permissions: { OhmDaemonMain.currentPermissions() })
         let req = HarnessRequest(
             sessionID: sessionID, prompt: prompt, model: modelID, reasoningEffort: effort,
-            workingDirectory: cwd, policyContext: policy,
+            compactLimit: compactLimit ?? .saved(in: OhmDaemonMain.appDefaults), workingDirectory: cwd,
+            policyContext: policy,
             permissionMode: HarnessPermissionMode(permissions.folder(cwd != nil, isPrivateSpace: false)),
             mcpSocketPath: liveSocket, mcpNonce: liveSocket == nil ? nil : liveClient.resolvedNonce(),
             persistSession: true)
