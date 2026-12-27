@@ -260,14 +260,18 @@ struct OrbitAskTurnView: View, Equatable {
                 .accessibilityLabel("Share")
         #endif
         let speaker = OrbitAskSpeaker.shared
+        let isReading = speaker.turnID == turn.id
+        let canReadAloud = isReading || !turn.reply.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
         Button {
             speaker.toggle(turn.id, reading: turn.reply)
         } label: {
-            actionSymbol(speaker.turnID == turn.id ? "stop.fill" : "speaker.wave.2")
+            actionSymbol(isReading ? "stop.fill" : "speaker.wave.2")
         }
         .buttonStyle(.plain)
-        .help(speaker.turnID == turn.id ? "Stop Reading" : "Read Aloud")
-        .accessibilityLabel(speaker.turnID == turn.id ? "Stop Reading" : "Read Aloud")
+        .disabled(!canReadAloud)
+        .opacity(canReadAloud ? 1 : 0.4)
+        .help(isReading ? "Stop Reading" : "Read Aloud")
+        .accessibilityLabel(isReading ? "Stop Reading" : "Read Aloud")
         let end = turn.finishedAt ?? turn.startedAt
         Text(verbatim: end.formatted(date: .omitted, time: .shortened))
             .font(.orbitAsk(11.5, iOS: .caption))
@@ -282,9 +286,14 @@ struct OrbitAskTurnView: View, Equatable {
         Image(systemName: name)
             .font(.orbitAsk(11, weight: .medium, iOS: .caption2))
             .foregroundStyle(.secondary)
-            .padding(.horizontal, 4)
-            .frame(minHeight: 22)
-            .contentShape(Rectangle().inset(by: OrbitAskStepMetrics.touchInset))
+            #if os(iOS)
+                .frame(minWidth: 28, minHeight: 28)
+                .contentShape(Rectangle())
+            #else
+                .padding(.horizontal, 4)
+                .frame(minHeight: 22)
+                .contentShape(Rectangle().inset(by: OrbitAskStepMetrics.touchInset))
+            #endif
     }
 
     @ViewBuilder

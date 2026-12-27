@@ -121,10 +121,18 @@ struct OrbitDevicesSettingsPane: View {
                 ? (deviceLink.isHosting
                     ? "On another device, choose this Mac in Ohm Settings > Devices." : "No Linked Devices")
                 : nil
+            let listHeight: CGFloat =
+                if deviceLink.paired.isEmpty {
+                    110
+                } else if deviceLink.canHost {
+                    deviceLink.paired.count == 1 ? 204 : 332
+                } else {
+                    208
+                }
             return VStack(alignment: .leading, spacing: OrbitSettingsMetrics.listSpacing) {
                 List(deviceLink.paired) { linkedRow($0, over: deviceLink) }
                     .listStyle(.bordered).orbitSettingsList(empty: empty)
-                    .frame(height: deviceLink.paired.isEmpty ? 110 : 208)
+                    .frame(height: listHeight)
                 HStack {
                     Button("Connect to a Mac…", action: deviceLink.startLinking)
                     if deviceLink.canHost, deviceLink.isHosting {
@@ -147,62 +155,27 @@ struct OrbitDevicesSettingsPane: View {
         }
 
         private func linkedRow(_ device: BrowserLinkedDevice, over deviceLink: DeviceLinkSessionStore) -> some View {
-            HStack(spacing: 10) {
-                deviceLabel(device, showsAccess: deviceLink.canHost)
-                Spacer()
-                syncButton
-                viewScreenButton(for: device)
-                Menu("More", systemImage: "ellipsis") {
+            VStack(alignment: .leading, spacing: 10) {
+                HStack(spacing: 10) {
+                    deviceLabel(device, showsAccess: false)
+                    Spacer()
                     Group {
-                        if deviceLink.canHost { permissions(of: device, over: deviceLink) }
-                        Button("Remove…", systemImage: "trash", role: .destructive) { pendingRemoveDevice = device }
+                        syncButton
+                        viewScreenButton(for: device)
+                        Button("Remove…", role: .destructive) { pendingRemoveDevice = device }
+                            .buttonStyle(.borderless)
+                            .controlSize(.small)
                     }
-                    .labelStyle(.titleAndIcon)
+                    .labelStyle(.titleOnly)
                 }
-                .labelStyle(.iconOnly).menuStyle(.button).buttonStyle(.borderless).menuIndicator(.hidden).fixedSize()
-                .accessibilityLabel("Options for \(device.name)")
-            }
-            .labelStyle(.titleOnly)
-            .frame(height: Self.deviceRowHeight)
-        }
-
-        /// What `device` may do on this Mac.
-        @ViewBuilder
-        private func permissions(of device: BrowserLinkedDevice, over deviceLink: DeviceLinkSessionStore) -> some View {
-            let runsAsk = device.access == .askAndTabs
-            Picker(
-                "Access", selection: deviceBinding(device.access) { await deviceLink.setAccess($0, for: device.id) }
-            ) {
-                ForEach(BrowserDeviceLinkAccess.allCases) { Label($0.title, systemImage: $0.symbol).tag($0) }
-            }
-            .pickerStyle(.inline)
-            Divider()
-            Group {
-                Toggle(
-                    isOn: deviceBinding(runsAsk && device.allowsScreenSharing, current: device.allowsScreenSharing) {
-                        await deviceLink.setAllowsScreenSharing($0, for: device.id)
-                    }
-                ) {
-                    Label("Allow Screen Sharing", systemImage: "display")
-                    Text("Full Desktop shows this Mac’s screen as it is.")
-                }
-                Toggle(
-                    isOn: deviceBinding(runsAsk && device.allowsRemoteTakeover, current: device.allowsRemoteTakeover) {
-                        await deviceLink.setRemoteTakeover($0, for: device.id)
-                    }
-                ) {
-                    Label("Allow Live Page", systemImage: "macwindow.on.rectangle")
-                    Text("Agents can hand over the page or app they work in.")
+                .frame(minHeight: Self.deviceRowHeight)
+                if deviceLink.canHost {
+                    Divider()
+                    permissions(of: device, over: deviceLink)
                 }
             }
-            .disabled(!runsAsk)
-            Divider()
-        }
-
-        private func deviceBinding<T: Equatable>(
-            _ value: T, current: T? = nil, _ set: @escaping @MainActor (T) async -> Void
-        ) -> Binding<T> {
-            Binding(get: { value }, set: { next in if next != (current ?? value) { Task { await set(next) } } })
+            .padding(.vertical, deviceLink.canHost ? 8 : 0)
+            .padding(.horizontal, deviceLink.canHost ? 4 : 0)
         }
     #else
         private var content: some View {
@@ -210,20 +183,26 @@ struct OrbitDevicesSettingsPane: View {
                 if let deviceLink {
                     Section {
                         ForEach(deviceLink.paired) { device in
-                            HStack {
-                                deviceLabel(device, showsAccess: false)
-                                Spacer()
-                                syncButton.buttonStyle(.borderless)
-                                viewScreenButton(for: device)
-                                    .labelStyle(.titleOnly).buttonStyle(.bordered).buttonBorderShape(.capsule)
-                                    .controlSize(.small)
-                                Menu("More", systemImage: "ellipsis") {
-                                    removeDeviceButton(device, role: .destructive).labelStyle(.titleAndIcon)
+                            VStack(alignment: .leading, spacing: 10) {
+                                HStack {
+                                    deviceLabel(device, showsAccess: false)
+                                    Spacer()
+                                    syncButton.buttonStyle(.borderless)
+                                    viewScreenButton(for: device)
+                                        .labelStyle(.titleOnly).buttonStyle(.bordered).buttonBorderShape(.capsule)
+                                        .controlSize(.small)
+                                    Menu("More", systemImage: "ellipsis") {
+                                        removeDeviceButton(device, role: .destructive).labelStyle(.titleAndIcon)
+                                    }
+                                    .labelStyle(.iconOnly).buttonStyle(.borderless)
+                                    .accessibilityLabel("Options for \(device.name)")
                                 }
-                                .labelStyle(.iconOnly).buttonStyle(.borderless)
-                                .accessibilityLabel("Options for \(device.name)")
+                                .frame(minHeight: Self.deviceRowHeight)
+                                if deviceLink.canHost {
+                                    Divider()
+                                    permissions(of: device, over: deviceLink)
+                                }
                             }
-                            .frame(minHeight: Self.deviceRowHeight)
                             .swipeActions(edge: .trailing, allowsFullSwipe: false) {
                                 removeDeviceButton(device).tint(OhmStatusTone.danger.color)
                             }
@@ -278,6 +257,84 @@ struct OrbitDevicesSettingsPane: View {
     #endif
 
     // MARK: - Actions - Shared
+
+    /// What `device` may do on this device, shown inline instead of hidden in a menu.
+    @ViewBuilder
+    private func permissions(of device: BrowserLinkedDevice, over deviceLink: DeviceLinkSessionStore) -> some View {
+        let runsAsk = device.access == .askAndTabs
+        VStack(alignment: .leading, spacing: 10) {
+            HStack(alignment: .center, spacing: 12) {
+                Text("Access")
+                    .foregroundStyle(.secondary)
+                Spacer(minLength: 12)
+                Picker(
+                    "Access",
+                    selection: deviceBinding(device.access) { await deviceLink.setAccess($0, for: device.id) }
+                ) {
+                    ForEach(BrowserDeviceLinkAccess.allCases) { Text($0.title).tag($0) }
+                }
+                .labelsHidden()
+                #if os(macOS)
+                    .pickerStyle(.segmented)
+                    .fixedSize()
+                #else
+                    .pickerStyle(.menu)
+                #endif
+            }
+            permissionToggle(
+                "Allow Screen Sharing",
+                subtitle: "Full Desktop shows this Mac’s screen as it is.",
+                symbol: "display",
+                isOn: deviceBinding(runsAsk && device.allowsScreenSharing, current: device.allowsScreenSharing) {
+                    await deviceLink.setAllowsScreenSharing($0, for: device.id)
+                }
+            )
+            .disabled(!runsAsk)
+            permissionToggle(
+                "Allow Live Page",
+                subtitle: "Agents can hand over the page or app they work in.",
+                symbol: "macwindow.on.rectangle",
+                isOn: deviceBinding(runsAsk && device.allowsRemoteTakeover, current: device.allowsRemoteTakeover) {
+                    await deviceLink.setRemoteTakeover($0, for: device.id)
+                }
+            )
+            .disabled(!runsAsk)
+        }
+        .labelStyle(.titleAndIcon)
+    }
+
+    private func permissionToggle(
+        _ title: LocalizedStringKey, subtitle: LocalizedStringKey, symbol: String, isOn: Binding<Bool>
+    ) -> some View {
+        HStack(alignment: .center, spacing: 12) {
+            Label {
+                VStack(alignment: .leading, spacing: 2) {
+                    Text(title)
+                    Text(subtitle)
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                }
+            } icon: {
+                Image(systemName: symbol)
+                    .foregroundStyle(.secondary)
+                    .frame(width: 18)
+                    .accessibilityHidden(true)
+            }
+            Spacer(minLength: 12)
+            Toggle(title, isOn: isOn)
+                .labelsHidden()
+                #if os(macOS)
+                    .toggleStyle(.switch)
+                    .controlSize(.small)
+                #endif
+        }
+    }
+
+    private func deviceBinding<T: Equatable>(
+        _ value: T, current: T? = nil, _ set: @escaping @MainActor (T) async -> Void
+    ) -> Binding<T> {
+        Binding(get: { value }, set: { next in if next != (current ?? value) { Task { await set(next) } } })
+    }
 
     private func resolveCloudCopy(_ choice: CloudCopyChoice) {
         guard let cloud = sync?.cloud else { return }
