@@ -177,14 +177,6 @@ struct OrbitSettingsView: View {
         #endif
     }
 
-    // MARK: - Static Variables
-
-    #if !os(macOS)
-        /// Selected sidebar row fill under white text in dark appearance
-        /// (`DesignBrandPalette.OhmBlue`, `#BE4E20`, 4.88:1 contrast against white).
-        private static let darkSelectionTint = Color(red: 190 / 255, green: 78 / 255, blue: 32 / 255)
-    #endif
-
     // MARK: - Variables
 
     let browser: BrowserStore
@@ -203,8 +195,6 @@ struct OrbitSettingsView: View {
         @State private var searchQuery = ""
         @State private var splitSelection: SectionID?
         @Environment(\.horizontalSizeClass) private var horizontalSizeClass
-        @Environment(\.colorScheme) private var colorScheme
-        @Environment(\.self) private var environment
         var onDismiss: (() -> Void)? = nil
     #endif
     @State private var searchCatalog: BrowserSearchCatalog
@@ -276,15 +266,14 @@ struct OrbitSettingsView: View {
                     ForEach(filteredGroups) { group in
                         Section(group.title) {
                             ForEach(group.items) { section in
-                                NavigationLink(value: section) {
-                                    Label(section.title, systemImage: section.symbol).symbolRenderingMode(.monochrome)
-                                }
+                                NavigationLink(value: section) { sidebarLabel(for: section) }
                             }
                         }
                     }
-                    if offersWhatsNew { Section { whatsNewButton } }
+                    if offersWhatsNew { Section { whatsNewButton.tint(accentColor.tintColor) } }
                 }
-                .tint(selectionTint)
+                // What the selected row is filled with, under white.
+                .tint(accentColor.fillColor)
                 .overlay {
                     if filteredGroups.isEmpty, !offersWhatsNew { ContentUnavailableView.search(text: searchQuery) }
                 }
@@ -319,20 +308,16 @@ struct OrbitSettingsView: View {
     // MARK: - Actions - Platform Layout
 
     #if !os(macOS)
-        /// The accent as the fill of the selected row, darkened in its own hue until the system's white text keeps
-        /// 4.5:1 on it. Green and Orange have half that as they are.
-        private var selectionTint: Color? {
-            guard let accent = accentColor.tintColor else {
-                return colorScheme == .dark ? Self.darkSelectionTint : nil
+        /// Only a list beside its pane fills the selected row. On a phone the rows lead to their panes.
+        private func sidebarLabel(for section: SectionID) -> some View {
+            let isFilled = horizontalSizeClass == .regular && splitSelection == section
+            let color = isFilled ? Color.white : accentColor.tintColor ?? .accentColor
+            return Label {
+                Text(section.title)
+            } icon: {
+                Image(systemName: section.symbol).foregroundStyle(color)
             }
-            let color = accent.resolve(in: environment)
-            let luminance = 0.2126 * color.linearRed + 0.7152 * color.linearGreen + 0.0722 * color.linearBlue
-            let most: Float = 1.05 / 4.5 - 0.05
-            guard luminance > most else { return accent }
-            let share = most / luminance
-            return Color(
-                .sRGBLinear, red: Double(color.linearRed * share), green: Double(color.linearGreen * share),
-                blue: Double(color.linearBlue * share))
+            .symbolRenderingMode(.monochrome)
         }
     #endif
 

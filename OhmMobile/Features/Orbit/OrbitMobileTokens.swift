@@ -548,7 +548,8 @@ struct OrbitMobilePeekOverlay: View {
 
     private func peekIcon(_ symbol: String) -> some View {
         Image(systemName: symbol).font(.system(size: 15, weight: .medium))
-            .frame(width: 40, height: OrbitMobileTokens.peekBarHeight).contentShape(.rect)
+            .frame(width: OrbitMobileTokens.peekBarHeight, height: OrbitMobileTokens.peekBarHeight)
+            .contentShape(.rect)
     }
 
     /// Whether the Space blocks ads on the site, and the way to change that.
@@ -567,7 +568,8 @@ struct OrbitMobilePeekOverlay: View {
             } label: {
                 Image(systemName: blocking.blocks ? "shield.lefthalf.filled" : "shield.slash")
                     .font(.system(size: 13, weight: .medium)).foregroundStyle(.secondary)
-                    .frame(width: 32, height: OrbitMobileTokens.peekBarHeight).contentShape(.rect)
+                    .frame(width: OrbitMobileTokens.peekBarHeight, height: OrbitMobileTokens.peekBarHeight)
+                    .contentShape(.rect)
             }
             .buttonStyle(.plain).accessibilityLabel(Text("Ad Blocker"))
         }
@@ -581,7 +583,8 @@ struct OrbitMobilePeekOverlay: View {
                 .font(.footnote.weight(.semibold)).lineLimit(1)
                 .padding(.horizontal, 10).frame(minWidth: 40, minHeight: 32)
                 .glassEffect(.regular.interactive(), in: .capsule)
-                .frame(height: OrbitMobileTokens.peekBarHeight).contentShape(.rect)
+                .frame(minWidth: OrbitMobileTokens.peekBarHeight, minHeight: OrbitMobileTokens.peekBarHeight)
+                .contentShape(.rect)
         }
         .buttonStyle(.plain)
         .accessibilityLabel(Text("Open in \(space.settings.name)"))

@@ -152,6 +152,7 @@ struct OrbitAskRemoteSurfaceInlineCard: View {
     private static let previewShape = RoundedRectangle(cornerRadius: 8, style: .continuous)
     /// A phone as wide as the card would push the chat off the screen.
     private static let tallestPreview: CGFloat = 320
+    private static let localHosts: Set<String> = ["localhost", "127.0.0.1", "0.0.0.0", "::1"]
 
     // MARK: - Variables
 
@@ -183,8 +184,9 @@ struct OrbitAskRemoteSurfaceInlineCard: View {
     /// The page's address where it can be opened on this device. A local server is only there on the Mac.
     private var addressHere: URL? {
         guard surface.kind == .tab, let url = surface.urlString.flatMap(URL.init(string:)),
-            ExternalWebLink.accepts(url), let host = url.host()?.lowercased(),
-            host != "localhost", host != "127.0.0.1"
+            ExternalWebLink.accepts(url),
+            let host = url.host()?.lowercased().trimmingCharacters(in: CharacterSet(charactersIn: "[].")),
+            !Self.localHosts.contains(host), !host.hasSuffix(".localhost")
         else { return nil }
         return url
     }

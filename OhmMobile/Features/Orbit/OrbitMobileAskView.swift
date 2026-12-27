@@ -40,7 +40,21 @@ struct OrbitMobileAskView: View {
                 ZStack(alignment: .bottom) {
                     if horizontalSizeClass == .regular {
                         OrbitMobileAskPane(model: model, showsBeside: showsBeside)
-                            .safeAreaBar(edge: .bottom, spacing: 0) { Color.clear.frame(height: composerHeight) }
+                            .safeAreaInset(edge: .bottom, spacing: 0) {
+                                // Gone before the field's glass, which would show it behind the words.
+                                VStack(spacing: 0) {
+                                    LinearGradient(
+                                        colors: [OrbitMobileAskPane.ground.opacity(0), OrbitMobileAskPane.ground],
+                                        startPoint: .top, endPoint: .bottom
+                                    )
+                                    .frame(height: 28)
+                                    OrbitMobileAskPane.ground
+                                }
+                                .padding(.top, -20)
+                                .frame(height: composerHeight).allowsHitTesting(false)
+                            }
+                            // Around the room for the message field too, or the transcript ends in a cut above it.
+                            .clipped()
                     } else {
                         let hasChats = !model.chats().isEmpty
                         if model.openedChatID == nil, !isSearching, !showsChatList || !hasChats {
@@ -81,6 +95,8 @@ struct OrbitMobileAskView: View {
                 .animation(OhmMotion.resolved(OhmMotion.chrome, reduceMotion: reduceMotion), value: showsComposer)
             }
         }
+        // A tab restored at launch was opened by none of the actions that load them.
+        .task(id: model.canAskLocally && !model.selectedSpaceIsLocked) { model.ensureLocalProvidersLoaded() }
         .onChange(of: model.openedChatID) { _, id in if id != nil { showsChatList = false } }
         .onChange(of: horizontalSizeClass) { _, size in if size == .regular { showsChatList = false } }
         .background {
@@ -219,6 +235,11 @@ struct OrbitMobileAskView: View {
 /// its own, and the card under the address field opens before one is ready. Without the list beside it, the chat slides
 /// over the list as a stack's page does.
 struct OrbitMobileAskPane: View {
+    // MARK: - Static Variables
+
+    /// What the transcript fades into at both ends.
+    static let ground = Color(uiColor: .systemBackground)
+
     // MARK: - Variables
 
     let model: MobileBrowserRootModel
@@ -239,11 +260,21 @@ struct OrbitMobileAskPane: View {
                 OrbitMobileAskChatList(model: model).transition(.move(edge: .leading))
             } else {
                 OrbitMobileAskConversation(model: model, chatID: shownChat?.id)
-                    .safeAreaBar(edge: .top, spacing: 0) {
+                    .safeAreaInset(edge: .top, spacing: 0) {
                         if model.canChat, hasChats || openedChatID != nil {
                             header(for: shownChat, openedChatID: openedChatID)
+                                .background {
+                                    LinearGradient(
+                                        stops: [
+                                            .init(color: Self.ground, location: 0.65),
+                                            .init(color: Self.ground.opacity(0), location: 1),
+                                        ], startPoint: .top, endPoint: .bottom
+                                    )
+                                    .padding(.bottom, -16).allowsHitTesting(false)
+                                }
                         }
                     }
+                    .scrollEdgeEffectHidden(true, for: [.top, .bottom])
                     .gesture(
                         DragGesture(minimumDistance: 20).onEnded {
                             if $0.startLocation.x < 30, $0.predictedEndTranslation.width > 120 {
@@ -256,7 +287,6 @@ struct OrbitMobileAskPane: View {
             }
         }
         .scrollEdgeEffectStyle(.soft, for: [.top, .bottom])
-        .clipped()
         .animation(
             OhmMotion.resolved(OhmMotion.morph, reduceMotion: reduceMotion),
             value: showsBeside ? nil : openedChatID

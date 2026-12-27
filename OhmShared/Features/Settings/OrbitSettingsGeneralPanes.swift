@@ -103,7 +103,8 @@ struct OrbitGeneralSettingsPane: View {
                         ForEach(BrowserAppearanceMode.all, id: \.self) { Text($0.title).tag($0) }
                     }
                     .pickerStyle(.segmented)
-                    Picker("Default Page Zoom", selection: $zoom.defaultZoom) { zoomOptions }
+                    // A menu keeps the tint it was made with, so each here is made again for a new accent.
+                    Picker("Default Page Zoom", selection: $zoom.defaultZoom) { zoomOptions }.id(accentColor)
                 }
                 Section {
                     OhmIconPicker(selection: $appearance.iconBackground)
@@ -120,12 +121,14 @@ struct OrbitGeneralSettingsPane: View {
                         Picker("Tab layout", selection: $tabLayout) {
                             ForEach([BrowserTabLayout.standard, .compact]) { Text(verbatim: $0.title).tag($0) }
                         }
+                        .id(accentColor)
                     }
                     Picker(selection: $preferences.startupBehavior) {
                         ForEach(StartupBehavior.all, id: \.self) { Text($0.title).tag($0) }
                     } label: {
                         Text(SettingsItem.startupBehavior.title)
                     }
+                    .id(accentColor)
                     Toggle(isOn: focusesNewTabs) { Text("When a link opens a new tab, make it active") }
                 }
                 .onReceive(NotificationCenter.default.publisher(for: UIApplication.didBecomeActiveNotification)) { _ in
@@ -133,9 +136,12 @@ struct OrbitGeneralSettingsPane: View {
                 }
                 Section("Search") {
                     engine("Search engine", searchCatalog.defaultProvider, choose: searchCatalog.setDefault)
+                        .id(accentColor)
                     engine(
                         "Private search engine", searchCatalog.privateDefaultProvider,
-                        choose: searchCatalog.setPrivateDefault)
+                        choose: searchCatalog.setPrivateDefault
+                    )
+                    .id(accentColor)
                     Toggle(
                         "Search suggestions",
                         isOn: Binding(

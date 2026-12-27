@@ -611,7 +611,7 @@ struct OrbitMobileTabListRow: View, Equatable {
                 Text(folder.title.isEmpty ? String(localized: "Folder") : folder.title)
                     .font(.subheadline.weight(.semibold)).foregroundStyle(.primary).lineLimit(1)
                 Spacer(minLength: 4)
-                Image(systemName: "chevron.right").font(.caption2.weight(.semibold)).foregroundStyle(.secondary)
+                Image(systemName: "chevron.right").font(.footnote.weight(.bold)).foregroundStyle(.secondary)
                     .rotationEffect(.degrees(folder.isCollapsed ? 0 : 90)).frame(width: Self.trailingColumnWidth)
             }.orbitListRowFrame(leading: leadingPadding(depth))
         }.buttonStyle(.plain).tint(.primary)

@@ -139,8 +139,8 @@ struct OhmIconPicker: View {
         }
     }
 #else
-    /// The app-wide highlight color on iOS and iPadOS. `.ohm` leaves the tint
-    /// unset so the system uses Ohm's asset-catalog `AccentColor`.
+    /// The app-wide highlight color on iOS and iPadOS. Every one is a color of its own, Ohm's too: UIKit's controls
+    /// can keep the last tint they had when the next is none.
     struct OhmMobileAccentColor: RawRepresentable, Hashable, Identifiable, Sendable {
         // MARK: - Static Variables
 
@@ -149,19 +149,20 @@ struct OhmIconPicker: View {
         static let ohm = OhmMobileAccentColor(
             rawValue: "ohm",
             title: "Ohm",
-            tintColor: nil,
-            lightSwatch: Color(red: 190 / 255, green: 78 / 255, blue: 32 / 255),
-            darkSwatch: Color(red: 255 / 255, green: 162 / 255, blue: 102 / 255)
-        )
-        static let blue = OhmMobileAccentColor(rawValue: "blue", title: "Blue", color: .blue)
-        static let indigo = OhmMobileAccentColor(rawValue: "indigo", title: "Indigo", color: .indigo)
-        static let purple = OhmMobileAccentColor(rawValue: "purple", title: "Purple", color: .purple)
-        static let pink = OhmMobileAccentColor(rawValue: "pink", title: "Pink", color: .pink)
-        static let red = OhmMobileAccentColor(rawValue: "red", title: "Red", color: .red)
-        static let orange = OhmMobileAccentColor(rawValue: "orange", title: "Orange", color: .orange)
-        static let green = OhmMobileAccentColor(rawValue: "green", title: "Green", color: .green)
-        static let teal = OhmMobileAccentColor(rawValue: "teal", title: "Teal", color: .teal)
-        static let graphite = OhmMobileAccentColor(rawValue: "graphite", title: "Graphite", color: .gray)
+            swatch: UIColor {
+                $0.userInterfaceStyle == .dark
+                    ? UIColor(red: 255 / 255, green: 162 / 255, blue: 102 / 255, alpha: 1)
+                    : UIColor(red: 190 / 255, green: 78 / 255, blue: 32 / 255, alpha: 1)
+            })
+        static let blue = OhmMobileAccentColor(rawValue: "blue", title: "Blue", swatch: .systemBlue)
+        static let indigo = OhmMobileAccentColor(rawValue: "indigo", title: "Indigo", swatch: .systemIndigo)
+        static let purple = OhmMobileAccentColor(rawValue: "purple", title: "Purple", swatch: .systemPurple)
+        static let pink = OhmMobileAccentColor(rawValue: "pink", title: "Pink", swatch: .systemPink)
+        static let red = OhmMobileAccentColor(rawValue: "red", title: "Red", swatch: .systemRed)
+        static let orange = OhmMobileAccentColor(rawValue: "orange", title: "Orange", swatch: .systemOrange)
+        static let green = OhmMobileAccentColor(rawValue: "green", title: "Green", swatch: .systemGreen)
+        static let teal = OhmMobileAccentColor(rawValue: "teal", title: "Teal", swatch: .systemTeal)
+        static let graphite = OhmMobileAccentColor(rawValue: "graphite", title: "Graphite", swatch: .systemGray)
 
         static let all: [OhmMobileAccentColor] = [
             .ohm, .blue, .indigo, .purple, .pink, .red, .orange, .green, .teal, .graphite,
@@ -171,9 +172,12 @@ struct OhmIconPicker: View {
 
         let rawValue: String
         let title: LocalizedStringResource
+        /// The swatch in dark appearance, and as `fillColor` in light, where it colors text on white.
         let tintColor: Color?
-        private let lightSwatch: Color
-        private let darkSwatch: Color
+        /// The swatch, darkened in its own hue where white on it, or it on white, would have less than 4.5:1.
+        let fillColor: Color
+        /// The color as the picker shows it.
+        let swatchColor: Color
 
         var id: String { rawValue }
 
@@ -184,28 +188,29 @@ struct OhmIconPicker: View {
             self = match
         }
 
-        private init(rawValue: String, title: LocalizedStringResource, color: Color) {
-            self.init(rawValue: rawValue, title: title, tintColor: color, lightSwatch: color, darkSwatch: color)
-        }
-
-        private init(
-            rawValue: String,
-            title: LocalizedStringResource,
-            tintColor: Color?,
-            lightSwatch: Color,
-            darkSwatch: Color
-        ) {
+        private init(rawValue: String, title: LocalizedStringResource, swatch: UIColor) {
+            let fill = Self.legible(swatch.resolvedColor(with: UITraitCollection(userInterfaceStyle: .light)))
             self.rawValue = rawValue
             self.title = title
-            self.tintColor = tintColor
-            self.lightSwatch = lightSwatch
-            self.darkSwatch = darkSwatch
+            self.tintColor = Color(
+                uiColor: UIColor { $0.userInterfaceStyle == .dark ? swatch.resolvedColor(with: $0) : fill })
+            self.fillColor = Color(uiColor: fill)
+            self.swatchColor = Color(uiColor: swatch)
         }
 
         // MARK: - Actions - Appearance
 
-        func swatchColor(in colorScheme: ColorScheme) -> Color {
-            colorScheme == .dark ? darkSwatch : lightSwatch
+        private static func legible(_ color: UIColor) -> UIColor {
+            let linear = Color(uiColor: color).resolve(in: EnvironmentValues())
+            let luminance = 0.2126 * linear.linearRed + 0.7152 * linear.linearGreen + 0.0722 * linear.linearBlue
+            // A little under what 4.5:1 allows, for the rounding to 8 bits.
+            let most: Float = 1.05 / 4.55 - 0.05
+            guard luminance > most else { return color }
+            let share = most / luminance
+            return UIColor(
+                Color(
+                    .sRGBLinear, red: Double(linear.linearRed * share), green: Double(linear.linearGreen * share),
+                    blue: Double(linear.linearBlue * share)))
         }
     }
 
@@ -248,7 +253,7 @@ struct OhmIconPicker: View {
         private var swatches: some View {
             ForEach(OhmMobileAccentColor.all) { option in
                 let isSelected = selection == option
-                let swatch = option.swatchColor(in: colorScheme)
+                let swatch = option.swatchColor
                 Button {
                     selection = option
                 } label: {

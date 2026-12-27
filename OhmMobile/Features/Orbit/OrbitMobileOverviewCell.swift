@@ -606,8 +606,11 @@ private final class OrbitMobileAskCardPreview: UIView {
     private func applyTint() {
         let isDark = traitCollection.userInterfaceStyle == .dark
         let resolvedTint = tintColor.resolvedColor(with: traitCollection)
-        headerBackdrop.backgroundColor = resolvedTint.withAlphaComponent(isDark ? 0.1 : 0.06)
-        badge.backgroundColor = resolvedTint.withAlphaComponent(isDark ? 0.16 : 0.12)
+        // An accent over a dark ground turns it brown.
+        headerBackdrop.backgroundColor =
+            isDark ? UIColor(OrbitGround.popover(for: .dark)) : resolvedTint.withAlphaComponent(0.06)
+        badge.backgroundColor =
+            isDark ? UIColor(OrbitGround.popover(for: .dark)) : resolvedTint.withAlphaComponent(0.12)
         headerIcon.tintColor = resolvedTint
         badgeIcon.tintColor = resolvedTint
     }
