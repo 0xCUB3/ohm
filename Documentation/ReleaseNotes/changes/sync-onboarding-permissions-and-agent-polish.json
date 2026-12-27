@@ -583,6 +583,40 @@
         "mac",
         "ios"
       ]
+    },
+    {
+      "id": "on-device-apple-intelligence-browser-tools",
+      "category": "new",
+      "message": "On-Device Apple Intelligence can now list and read open tabs, search history and memory, open links with approval, and search the web while showing live progress steps.",
+      "platforms": [
+        "mac",
+        "ios"
+      ]
+    },
+    {
+      "id": "second-class-context-awareness-blocks-and-captures",
+      "category": "new",
+      "message": "Context Awareness now captures full web pages, non-password form drafts, native app documents, and optional clipboard, notification, and on-device meeting audio transcripts into compressed Space-scoped blocks with fast agent overview and full verbatim recall, and scrubs cleared or forgotten terms from disk.",
+      "platforms": [
+        "mac"
+      ]
+    },
+    {
+      "id": "unified-horizontal-agents-sidebar-and-downloads-popover",
+      "category": "improved",
+      "message": "Compact and Separate tab layouts now share the window's single native sidebar for Agents with a glass title switcher when hidden, and the Downloads popover uses balanced concentric spacing and dynamic height.",
+      "platforms": [
+        "mac"
+      ]
+    },
+    {
+      "id": "webkit-link-focus-cmd-w-unloaded-tabs-and-filter-fixes",
+      "category": "fixed",
+      "message": "Fixed plain link clicks opening in the background and Command-clicks opening in front on WebKit, Command-W now closes unloaded open tabs before closing the window, custom filter lists verify digests across restarts and survive engine switches, and fixed an off-main-thread Ask layout crash on iOS.",
+      "platforms": [
+        "mac",
+        "ios"
+      ]
     }
   ]
 }

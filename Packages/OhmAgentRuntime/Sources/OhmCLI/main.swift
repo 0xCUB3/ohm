@@ -1492,17 +1492,35 @@ struct OhmCLI {
         do {
             switch action {
             case "recent":
-                let rows = try await store.recent(limit: limit, since: since, app: appFilter, context: context)
-                printActivityRows(rows, asJSON: asJSON, emptyMessage: "No recorded activity.", includeSummary: true)
+                let blockRows = try await ContextBlockStore.shared.recent(
+                    limit: limit, since: since, app: appFilter, context: context)
+                let legacyRows = try await store.recent(limit: limit, since: since, app: appFilter, context: context)
+                if !blockRows.isEmpty {
+                    printContextRevisions(
+                        blockRows, asJSON: asJSON, emptyMessage: "No recorded activity.", includeSummary: true)
+                } else {
+                    printActivityRows(
+                        legacyRows, asJSON: asJSON, emptyMessage: "No recorded activity.", includeSummary: true)
+                }
             case "search":
                 let query = parsed.positional.joined(separator: " ")
                 guard !query.isEmpty else { fail("Usage: ohm activity search <query>", code: 2) }
-                let rows = try await store.search(
+                let blockHits = try await ContextBlockStore.shared.search(
                     query: query, limit: limit, since: since, app: appFilter, context: context)
-                printActivityRows(rows, asJSON: asJSON, emptyMessage: "No matching activity.", includeSummary: false)
+                if !blockHits.isEmpty {
+                    printContextRevisions(
+                        blockHits.map(\.revision), asJSON: asJSON, emptyMessage: "No matching activity.",
+                        includeSummary: true)
+                } else {
+                    let rows = try await store.search(
+                        query: query, limit: limit, since: since, app: appFilter, context: context)
+                    printActivityRows(
+                        rows, asJSON: asJSON, emptyMessage: "No matching activity.", includeSummary: false)
+                }
             case "status":
                 let prefs = ActivityWatcherPreferences.load()
                 let stats = try await store.stats()
+                let blockStats = try await ContextBlockStore.shared.stats()
                 if asJSON {
                     struct StatusPayload: Encodable {
                         let enabled: Bool
@@ -1510,15 +1528,18 @@ struct OhmCLI {
                         let screenTextCapture: Bool
                         let retentionDays: Int
                         let stats: ActivityStoreStats
+                        let contextStats: ContextStoreStats
                     }
                     printJSON(
                         StatusPayload(
                             enabled: prefs.isEnabled, menuBarItem: prefs.showsMenuBarItem,
                             screenTextCapture: prefs.screenTextCaptureEnabled,
-                            retentionDays: prefs.retentionPeriod.days, stats: stats))
+                            retentionDays: prefs.retentionPeriod.days, stats: stats, contextStats: blockStats))
                 } else {
+                    let totalRows = blockStats.revisionCount + stats.rowCount
+                    let totalBytes = blockStats.databaseBytes + stats.databaseBytes
                     print(
-                        "Context Awareness: \(prefs.isEnabled ? "on" : "off") (menu bar: \(prefs.showsMenuBarItem ? "on" : "off"), retention: \(prefs.retentionPeriod.days)d, rows: \(stats.rowCount), size: \(stats.databaseBytes) B)"
+                        "Context Awareness: \(prefs.isEnabled ? "on" : "off") (menu bar: \(prefs.showsMenuBarItem ? "on" : "off"), retention: \(prefs.retentionPeriod.days)d, entries: \(totalRows), blocks: \(blockStats.blockCount), size: \(totalBytes) B)"
                     )
                 }
             case "on", "off":
@@ -2107,6 +2128,22 @@ struct OhmCLI {
 
     private static func printPageHeader(_ obj: [String: Any], suffix: String = "") {
         print("# \((obj["title"] as? String) ?? "") (\((obj["url"] as? String) ?? ""))\(suffix)")
+    }
+
+    private static func printContextRevisions(
+        _ rows: [ContextRevisionSummary], asJSON: Bool, emptyMessage: String, includeSummary: Bool
+    ) {
+        if asJSON { return printJSON(rows) }
+        guard !rows.isEmpty else { return print(emptyMessage) }
+        for row in rows {
+            let label = row.appName.isEmpty ? row.bundleID : row.appName
+            print(
+                "\(row.lastSeenAt.ISO8601Format())\t[\(row.kind.rawValue) #\(row.id)]\t\(label)\t\(row.title)\(row.canonicalURL.map { " (\($0))" } ?? "")"
+            )
+            if includeSummary, !row.previewText.isEmpty {
+                print("  \(row.previewText.replacingOccurrences(of: "\n", with: " ").prefix(160))")
+            }
+        }
     }
 
     private static func printActivityRows(
