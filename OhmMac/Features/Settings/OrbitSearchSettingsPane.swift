@@ -8,6 +8,7 @@ struct OrbitSearchSettingsPane: View {
     // MARK: - Variables
 
     let searchCatalog: BrowserSearchCatalog
+    @Bindable private var preferences = BrowserAppPreferenceStore.shared
 
     var body: some View {
         OrbitSettingsForm {
@@ -17,13 +18,17 @@ struct OrbitSearchSettingsPane: View {
                 choose: searchCatalog.setPrivateDefault)
 
             OrbitSettingsRow("Command bar") {
-                Toggle(
-                    "Include search engine suggestions",
-                    isOn: Binding(
-                        get: { searchCatalog.suggestionsEnabled },
-                        set: { searchCatalog.setSuggestionsEnabled($0) }
+                VStack(alignment: .leading, spacing: 8) {
+                    Toggle(
+                        "Include search engine suggestions",
+                        isOn: Binding(
+                            get: { searchCatalog.suggestionsEnabled },
+                            set: { searchCatalog.setSuggestionsEnabled($0) }
+                        )
                     )
-                )
+                    Toggle("Prefer visited sites over search", isOn: $preferences.palette.prefersSitesOverSearch)
+                    Toggle("Autocomplete visited addresses", isOn: $preferences.palette.completesInline)
+                }
             }
             .orbitSettingsGroup()
         }
