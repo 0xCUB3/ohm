@@ -466,7 +466,7 @@ extension MobileBrowserRootModel {
         let ok = submitAsk(
             prompt.text, steer: prompt.steers, page: prompt.attachesPage ? page : nil, tabID: prompt.tabID,
             supportsHandwriting: UIDevice.current.userInterfaceIdiom == .pad, to: thread, in: askStore
-        ) { send(.accepted(prompt.id, threadID: thread.id)) }
+        ) { send(.accepted(prompt.id, threadID: $0)) }
         if !ok { send(.refused(prompt.id)) }
     }
 
@@ -482,11 +482,11 @@ extension MobileBrowserRootModel {
             draft.isEmpty ? String(localized: "Here is my work.") : draft, page: page,
             attachments: [BrowserAskAttachment(fileURL: imageURL)], tabID: selectedPage?.tabID,
             supportsHandwriting: true, to: thread, in: askStore
-        ) {
+        ) { submittedID in
             if !draft.isEmpty { send(.typedPrompt("")) }
             OrbitAskScratchpadStore.shared.clear(key)
             if key.turnID == nil { OrbitAskScratchpadStore.shared.setComposerOpen(false, for: key.chatID) }
-            if presentation.threadID != thread.id { send(.started(threadID: thread.id)) }
+            if presentation.threadID != submittedID { send(.started(threadID: submittedID)) }
         }
     }
 
@@ -548,7 +548,7 @@ extension MobileBrowserRootModel {
     private func submitAsk(
         _ prompt: String, steer: Bool = false, page: BrowserAskPageContext?, attachments: [BrowserAskAttachment] = [],
         tabID: UUID?, supportsHandwriting: Bool, to thread: BrowserAskThread, in askStore: AskSessionStore,
-        afterSubmit: () -> Void
+        afterSubmit: (UUID) -> Void
     ) -> Bool {
         // What an edited prompt had selected is what it asks about, so the current page goes along as a tab.
         let restoredPage = askStore.attachedPage(for: thread.id)
@@ -567,18 +567,28 @@ extension MobileBrowserRootModel {
             if !elements.isEmpty { built.elements = elements }
             context = built
         }
-        guard
-            askStore.submit(
-                prompt: prompt, steer: steer, in: thread.id, page: context, attachments: mergedAttachments,
-                boundTabID: browser.shownTab?.nativeView == .ask ? nil : tabID,
-                supportsHandwriting: supportsHandwriting)
-        else { return false }
+        let submittedID: UUID
+        if let sideQuestion = AskSideQuestion(prompt) {
+            guard !sideQuestion.words.isEmpty,
+                let side = askStore.startSideChat(
+                    sideQuestion.words, beside: thread.id, page: context, attachments: mergedAttachments)
+            else { return false }
+            submittedID = side.id
+        } else {
+            guard
+                askStore.submit(
+                    prompt: prompt, steer: steer, in: thread.id, page: context, attachments: mergedAttachments,
+                    boundTabID: browser.shownTab?.nativeView == .ask ? nil : tabID,
+                    supportsHandwriting: supportsHandwriting)
+            else { return false }
+            submittedID = thread.id
+        }
         askStore.setQuotes([], for: thread.id)
         askStore.setElements([], for: thread.id)
         askStore.setAttachments([], for: thread.id)
         askStore.setAttachedPage(nil, for: thread.id)
-        afterSubmit()
-        askStore.show(thread.id)
+        afterSubmit(submittedID)
+        askStore.show(submittedID)
         return true
     }
 

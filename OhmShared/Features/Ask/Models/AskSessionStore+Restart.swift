@@ -41,6 +41,10 @@ extension AskSessionStore {
         for id in waiting {
             restartLedger?.withdraw(id)
             flushPendingWakes(in: id)
+            syncDelegatedTask(of: id)
+        }
+        for chat in threads where chat.delegatedTasks.contains(where: \.isOpen) {
+            for task in chat.delegatedTasks where task.isOpen { sync(task, in: chat.id) }
         }
     }
 

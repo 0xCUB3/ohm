@@ -1541,6 +1541,30 @@ final class AskOrchestrationTests: XCTestCase {
         XCTAssertTrue(wakes(of: parent, in: store).isEmpty)
     }
 
+    func testStoppingASubagentWaitingOnItsOwnSubagentCancelsWithoutWakingParent() async throws {
+        let backend = makeBackend()
+        let store = makeStore(local: backend)
+        await store.refreshProviders()
+        let (parent, turn) = try start(store, in: UUID())
+        let outer = try await give("Outer", from: parent, turn: turn, in: store)
+        let inner = try await give(
+            "Inner", from: outer.child, turn: XCTUnwrap(store.thread(outer.child)?.runningTurn?.id), in: store)
+
+        // Outer finishes its own turn while Inner is still running, so Outer is waiting on its child.
+        try await complete(parent, "Waiting on outer", on: backend, in: store)
+        try await complete(outer.child, "Waiting on inner", on: backend, in: store)
+        XCTAssertEqual(try store.delegatedTaskStatus(taskID: outer.task).workState, "waiting_for_children")
+        XCTAssertTrue(wakes(of: parent, in: store).isEmpty)
+
+        // Stopping Outer must cancel Outer and Inner without flipping Outer to done or waking Parent.
+        store.cancelSubagent(childThreadID: outer.child)
+        XCTAssertEqual(store.delegatedTask(outer.task)?.task.result?.status, "cancelled")
+        XCTAssertEqual(store.delegatedTask(outer.task)?.task.delivery.state, .disposed)
+        XCTAssertEqual(store.delegatedTask(inner.task)?.task.result?.status, "cancelled")
+        XCTAssertTrue(wakes(of: parent, in: store).isEmpty)
+        XCTAssertTrue(wakes(of: outer.child, in: store).isEmpty)
+    }
+
     private func waitUntil(_ isTrue: @MainActor () -> Bool, line: UInt = #line) async throws {
         for _ in 0..<600 where !isTrue() { try await Task.sleep(for: .milliseconds(5)) }
         XCTAssertTrue(isTrue(), "Timed out", line: line)

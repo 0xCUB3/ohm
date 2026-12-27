@@ -307,15 +307,19 @@ extension AskSessionStore {
         disposePendingWakes(in: id)
         endRun(of: id)
         var stopped = chat.isRunning ? 1 : 0
-        for task in chat.delegatedTasks { stopped += stopDelegatedTasks(from: task.childThreadID, seen: &seen) }
-        guard let (parentID, task) = delegatedTask(of: id) else { return stopped }
-        if let mac = task.hostDeviceID,
-            task.isOpen || chat.isRunning || chat.remoteIsWaitingForBackgroundWork
-        {
-            changeTask(task.id, in: parentID) { $0.stoppedThere = false }
-            Task { [weak self] in await self?.confirmStops(on: mac) }
+        // Cancel this task and dispose its wake before its own children so cancelling them can't finish it or wake its
+        // parent.
+        if let (parentID, task) = delegatedTask(of: id) {
+            changeTask(task.id, in: parentID) { $0.delivery.dispose() }
+            if let mac = task.hostDeviceID,
+                task.isOpen || chat.isRunning || chat.remoteIsWaitingForBackgroundWork
+            {
+                changeTask(task.id, in: parentID) { $0.stoppedThere = false }
+                Task { [weak self] in await self?.confirmStops(on: mac) }
+            }
+            sync(task, in: parentID, as: .cancelled())
         }
-        sync(task, in: parentID, as: .cancelled())
+        for task in chat.delegatedTasks { stopped += stopDelegatedTasks(from: task.childThreadID, seen: &seen) }
         return stopped
     }
 
