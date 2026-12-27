@@ -79,23 +79,18 @@ struct OrbitAskThreadSidebar: View {
         }
     }
 
-    /// The vertical sidebar's lifted pill behind the open chat, in place of the list's own highlight.
+    /// The vertical sidebar's lifted pill and hover fill behind chat rows, in place of the list's own highlight.
     private struct RowGround: View {
-        let isSelected: Bool
-        @Environment(\.colorScheme) private var colorScheme
+        let state: OrbitRowGround.State
+        @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
         var body: some View {
-            let isDark = colorScheme == .dark
-            let rim = LinearGradient(
-                colors: isDark
-                    ? [.white.opacity(0.24), .white.opacity(0.08)] : [.white.opacity(0.85), .black.opacity(0.10)],
-                startPoint: .top, endPoint: .bottom)
-            OrbitSidebarMetrics.rowShape
-                .fill(.white.opacity(isDark ? 0.15 : 0.78))
-                .shadow(color: .black.opacity(isDark ? 0.28 : 0.08), radius: 3, y: 1)
-                .overlay { OrbitSidebarMetrics.rowShape.strokeBorder(rim, lineWidth: 0.5) }
-                .opacity(isSelected ? 1 : 0)
-                .padding(.horizontal, 10)
+            OrbitRowGround(state: state, radius: OrbitSidebarMetrics.rowRadius)
+                .animation(
+                    OhmMotion.resolved(OhmMotion.hoverFade, reduceMotion: reduceMotion),
+                    value: state == .hovered
+                )
+                .padding(.horizontal, 8)
                 .background { PlainSelection() }
         }
     }
@@ -381,8 +376,11 @@ struct OrbitAskThreadSidebar: View {
     }
 
     private func threadRow(_ item: BrowserAskThread, group: AskFolderGroup? = nil) -> some View {
-        rowContent(item, group: group)
-            .listRowBackground(RowGround(isSelected: item.id == selectedThreadID))
+        let isSelected = item.id == selectedThreadID
+        let isHovered = item.id == hoveredThreadID && !rowsAreMoving
+        let state: OrbitRowGround.State = isSelected ? .selected : (isHovered ? .hovered : .idle)
+        return rowContent(item, group: group)
+            .listRowBackground(RowGround(state: state))
     }
 
     @ViewBuilder

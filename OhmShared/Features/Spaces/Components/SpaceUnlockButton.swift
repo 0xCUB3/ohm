@@ -68,7 +68,7 @@ struct SpaceLockToggle: View {
             }
         )
         .disabled(!space.settings.requiresAuthentication && !SystemBrowserDeviceAuthenticator.isAvailable)
-        if let failure { Text(verbatim: failure).font(.caption).foregroundStyle(.red) }
+        if let failure { Text(verbatim: failure).font(.caption).foregroundStyle(OhmStatusTone.danger.color) }
     }
 
     private var title: LocalizedStringKey {

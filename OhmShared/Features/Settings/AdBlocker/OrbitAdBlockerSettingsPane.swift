@@ -223,7 +223,7 @@ struct OrbitAdBlockerSettingsPane: View {
                 }
                 .disabled(update == .running || !lists.isOn)
             } footer: {
-                let style = status.isFailure ? AnyShapeStyle(.red) : AnyShapeStyle(.secondary)
+                let style = status.isFailure ? AnyShapeStyle(OhmStatusTone.danger.color) : AnyShapeStyle(.secondary)
                 Text(verbatim: status.text).foregroundStyle(style)
             }
         }
@@ -245,7 +245,7 @@ struct OrbitAdBlockerSettingsPane: View {
                 Button("Export Backup…", action: exportBackup)
                 Button("Import Backup…") { choosesBackup = true }
             } footer: {
-                if let backupFailure { Text(verbatim: backupFailure).foregroundStyle(.red) }
+                if let backupFailure { Text(verbatim: backupFailure).foregroundStyle(OhmStatusTone.danger.color) }
             }
         }
 
@@ -268,7 +268,7 @@ struct OrbitAdBlockerSettingsPane: View {
                         Button("Pause", action: addException).disabled(!hasExceptionInput)
                     }
                 } footer: {
-                    if let exceptionError { Text(exceptionError).foregroundStyle(.red) }
+                    if let exceptionError { Text(exceptionError).foregroundStyle(OhmStatusTone.danger.color) }
                 }
                 Section {
                     ForEach(blockingSites, id: \.origin) { Text($0.origin.displayName) }

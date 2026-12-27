@@ -457,7 +457,6 @@ struct OrbitDeviceCompactPreviewCard: View {
         let screenShape = RoundedRectangle(cornerRadius: Self.screenCornerRadius, style: .continuous)
         let screen = screenSize
         let isDark = colorScheme == .dark
-        let shadowOpacity = isHovered ? (isDark ? 0.44 : 0.18) : (isDark ? 0.34 : 0.12)
         return VStack(spacing: 0) {
             headerBar
             previewBody(screen: screen, shape: screenShape)
@@ -469,14 +468,9 @@ struct OrbitDeviceCompactPreviewCard: View {
         .frame(width: cardWidth)
         .background(Color(nsColor: .windowBackgroundColor))
         .clipShape(cardShape)
-        .overlay {
-            cardShape.strokeBorder(
-                Color.primary.opacity(isHovered ? (isDark ? 0.24 : 0.20) : 0.12),
-                lineWidth: 0.75
-            )
-        }
-        .shadow(color: .black.opacity(shadowOpacity), radius: isHovered ? 18 : 12, y: isHovered ? 7 : 4)
-        .shadow(color: .black.opacity(isDark ? 0.24 : 0.06), radius: 3, y: 1)
+        .orbitHairlineRim(in: cardShape)
+        .shadow(color: .black.opacity(isDark ? 0.28 : 0.12), radius: 28, x: 0, y: 10)
+        .shadow(color: .black.opacity(isDark ? 0.18 : 0.06), radius: 9, x: 0, y: 3)
         .contentShape(cardShape)
         .onHover { inside in withAnimation(OrbitTokens.hoverFade) { isHovered = inside } }
         .onTapGesture(perform: onExpand)

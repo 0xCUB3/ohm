@@ -187,7 +187,7 @@ struct OrbitQuickTabSwitcherOverlay: View {
 
     private var scrimTint: Color {
         if colorScheme == .dark {
-            return BrowserStartPageCard.ground.opacity(reduceTransparency ? 0.88 : 0.46)
+            return OrbitGround.popover(for: colorScheme).opacity(reduceTransparency ? 0.88 : 0.46)
         }
         return Color.white.opacity(reduceTransparency ? 0.82 : 0.24)
     }
@@ -243,11 +243,6 @@ struct OrbitQuickTabSwitcherOverlay: View {
                     in: RoundedRectangle(cornerRadius: Self.stripCornerRadius, style: .continuous),
                     prominence: .commandBar
                 )
-                .overlay {
-                    RoundedRectangle(cornerRadius: Self.stripCornerRadius, style: .continuous)
-                        .strokeBorder(specularBorderGradient, lineWidth: 0.75)
-                        .allowsHitTesting(false)
-                }
                 .accessibilityElement(children: .contain)
                 .accessibilityIdentifier("orbit-quick-tab-switcher")
                 .accessibilityLabel("Recent tabs")
@@ -287,10 +282,7 @@ struct OrbitQuickTabSwitcherOverlay: View {
     }
 
     private var blankCardFill: Color {
-        if colorScheme == .dark {
-            return BrowserStartPageCard.surface.opacity(0.88)
-        }
-        return BrowserStartPageCard.surface.opacity(0.78)
+        OrbitGround.raised(for: colorScheme).opacity(colorScheme == .dark ? 0.88 : 0.78)
     }
 
     @ViewBuilder
@@ -379,7 +371,8 @@ struct OrbitQuickTabSwitcherOverlay: View {
     @ViewBuilder
     private func blankCardBackground(shape: RoundedRectangle) -> some View {
         if reduceTransparency {
-            shape.fill(colorScheme == .dark ? BrowserStartPageCard.surface : Color(nsColor: .controlBackgroundColor))
+            shape.fill(
+                colorScheme == .dark ? OrbitGround.raised(for: colorScheme) : Color(nsColor: .controlBackgroundColor))
         } else {
             shape
                 .fill(.thinMaterial)
@@ -428,13 +421,14 @@ struct OrbitQuickTabSwitcherOverlay: View {
         .background {
             if reduceTransparency {
                 badgeShape.fill(
-                    colorScheme == .dark ? BrowserStartPageCard.surface : Color(nsColor: .windowBackgroundColor))
+                    colorScheme == .dark ? OrbitGround.raised(for: colorScheme) : Color(nsColor: .windowBackgroundColor)
+                )
             } else {
                 badgeShape.fill(.ultraThinMaterial)
                     .overlay {
                         badgeShape.fill(
                             colorScheme == .dark
-                                ? BrowserStartPageCard.surface.opacity(0.65) : Color.white.opacity(0.55)
+                                ? OrbitGround.raised(for: colorScheme).opacity(0.65) : Color.white.opacity(0.55)
                         )
                     }
             }
@@ -454,13 +448,14 @@ struct OrbitQuickTabSwitcherOverlay: View {
             .background {
                 if reduceTransparency {
                     badgeShape.fill(
-                        colorScheme == .dark ? BrowserStartPageCard.surface : Color(nsColor: .windowBackgroundColor))
+                        colorScheme == .dark
+                            ? OrbitGround.raised(for: colorScheme) : Color(nsColor: .windowBackgroundColor))
                 } else {
                     badgeShape.fill(.ultraThinMaterial)
                         .overlay {
                             badgeShape.fill(
                                 colorScheme == .dark
-                                    ? BrowserStartPageCard.surface.opacity(0.65) : Color.white.opacity(0.55)
+                                    ? OrbitGround.raised(for: colorScheme).opacity(0.65) : Color.white.opacity(0.55)
                             )
                         }
                 }

@@ -77,33 +77,3 @@ struct OrbitButton: View {
         .help(Text(accessibilityLabel))
     }
 }
-
-/// Floating 32×32 pt circular Liquid Glass button used beside the Orbit Peek Overlay
-/// (`×`, `⤢`, `▯`).
-struct OrbitCircularGlassButton: View {
-    let systemImage: String
-    let accessibilityLabel: LocalizedStringKey
-    var action: () -> Void
-
-    @Environment(\.accessibilityReduceMotion) private var reduceMotion
-    @State private var isHovered = false
-
-    var body: some View {
-        Button(action: action) {
-            Image(systemName: systemImage)
-                .font(.system(size: 13, weight: .semibold))
-                .foregroundStyle(.primary)
-                .frame(width: 32, height: 32)
-                .orbitFloatingSurface(in: Circle(), prominence: .pill, interactive: true)
-                .scaleEffect(isHovered && !reduceMotion ? 1.05 : 1.0)
-        }
-        .buttonStyle(.plain)
-        .onHover { hovering in
-            withAnimation(reduceMotion ? nil : OrbitTokens.microSpring) {
-                isHovered = hovering
-            }
-        }
-        .accessibilityLabel(accessibilityLabel)
-        .help(Text(accessibilityLabel))
-    }
-}

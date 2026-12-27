@@ -259,13 +259,9 @@ struct OrbitCommandPaletteOverlay: View {
             if showsAskFooter { askFooter }
         }
         .frame(width: min(760, max(0, area.width - 48)))
+        .clipShape(shape)
         .background(Color(nsColor: .windowBackgroundColor).opacity(0.82), in: shape)
-        .background(.regularMaterial, in: shape)
-        .overlay {
-            shape.strokeBorder(.white.opacity(colorScheme == .dark ? 0.16 : 0.7), lineWidth: 0.75)
-                .allowsHitTesting(false)
-        }
-        .shadow(color: .black.opacity(colorScheme == .dark ? 0.32 : 0.15), radius: 18, y: 6)
+        .background { Color.clear.orbitFloatingSurface(in: shape, prominence: .commandBar) }
         .transition(paletteTransition)
         .frame(width: window.width, alignment: .center).offset(x: area.midX - window.width / 2, y: top)
     }
@@ -281,7 +277,7 @@ struct OrbitCommandPaletteOverlay: View {
         ) { _, row in
             let isSelected = selected == row.id
             OrbitPaletteDropdownRow(
-                isSelected: isSelected, height: rowH, inset: 10, cornerRadius: 12,
+                isSelected: isSelected, height: rowH, inset: 10, cornerRadius: 10,
                 onPointerMove: { followPointer(to: row.id) }, onSelect: { selectDisplayedRow(row.id) }
             ) { floatingRowLabel(row, showsReturn: isSelected) }.id(row.id)
         }
@@ -1154,7 +1150,7 @@ private struct OrbitPaletteDropdownRow<Label: View>: View {
     let isSelected: Bool
     var height: CGFloat = 40
     var inset: CGFloat = 6
-    var cornerRadius: CGFloat = 11
+    var cornerRadius: CGFloat = 10
     let onPointerMove: () -> Void
     let onSelect: () -> Void
     @ViewBuilder let label: () -> Label
@@ -1166,7 +1162,7 @@ private struct OrbitPaletteDropdownRow<Label: View>: View {
                 .contentShape(shape)
         }
         .buttonStyle(.plain)
-        .background { if isSelected { shape.fill(.primary.opacity(0.1)) } }
+        .background { if isSelected { shape.fill(.primary.opacity(0.15)) } }
         .background { PointerMoves(onMove: onPointerMove).accessibilityHidden(true) }
         .accessibilityAddTraits(isSelected ? .isSelected : [])
     }

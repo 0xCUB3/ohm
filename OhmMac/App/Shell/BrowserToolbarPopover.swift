@@ -10,7 +10,10 @@ final class BrowserToolbarPopover: NSObject, NSPopoverDelegate {
     struct Content<Shown: View>: View {
         @ViewBuilder let content: () -> Shown
 
-        var body: some View { content() }
+        var body: some View {
+            content()
+                .background { Color(nsColor: .windowBackgroundColor).ignoresSafeArea() }
+        }
     }
 
     // MARK: - Variables

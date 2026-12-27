@@ -14,7 +14,7 @@ struct BrowserLaunchRecoveryView<Value>: View {
                 Text("Ohm couldn’t open your session.").font(.headline)
                 Text(failure.localizedDescription).foregroundStyle(.secondary)
                 if let error = launch.recoveryError {
-                    Text(error).font(.callout).foregroundStyle(.red)
+                    Text(error).font(.callout).foregroundStyle(OhmStatusTone.danger.color)
                 }
                 Button("Try Again", action: launch.retry).keyboardShortcut(.defaultAction)
                 if let date = failure.checkpointDate {

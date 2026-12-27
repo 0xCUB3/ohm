@@ -75,7 +75,7 @@ struct OrbitFilterRulesEditor: View {
                     .safeAreaInset(edge: .bottom) {
                         if !problems.isEmpty || failure != nil {
                             VStack(alignment: .leading, spacing: 8) {
-                                if let failure { Text(verbatim: failure).foregroundStyle(.red) }
+                                if let failure { Text(verbatim: failure).foregroundStyle(OhmStatusTone.danger.color) }
                                 if !problems.isEmpty { problemList.frame(maxHeight: 110) }
                             }
                             .font(.footnote)
@@ -120,7 +120,7 @@ struct OrbitFilterRulesEditor: View {
                             "Line \(problem.line): \(String(localized: problem.kind.text))",
                             systemImage: "exclamationmark.circle.fill"
                         )
-                        .foregroundStyle(.red)
+                        .foregroundStyle(OhmStatusTone.danger.color)
                         .contentShape(.rect)
                     }
                     .buttonStyle(.plain)

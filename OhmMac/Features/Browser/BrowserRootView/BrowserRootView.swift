@@ -512,12 +512,12 @@ private struct OrbitMacHistorySheet: View {
         .padding(.horizontal, 12)
         .padding(.vertical, 8)
         .background(
-            RoundedRectangle(cornerRadius: OrbitTokens.tabCornerRadius, style: .continuous)
-                .fill(Color(nsColor: .controlBackgroundColor))
+            Capsule(style: .continuous)
+                .fill(OrbitTokens.fieldFill(for: colorScheme))
         )
         .overlay {
-            RoundedRectangle(cornerRadius: OrbitTokens.tabCornerRadius, style: .continuous)
-                .strokeBorder(Color(nsColor: .separatorColor).opacity(0.6), lineWidth: 0.5)
+            Capsule(style: .continuous)
+                .strokeBorder(OrbitTokens.fieldLine(for: colorScheme), lineWidth: 0.5)
         }
         .padding(.horizontal, 18)
         .padding(.vertical, 10)
@@ -756,7 +756,7 @@ private struct OrbitMacHistoryRow: View {
 
     private var rowBackground: Color {
         if isSelected {
-            return Color.accentColor.opacity(colorScheme == .dark ? 0.24 : 0.14)
+            return Color.accentColor.opacity(0.15)
         }
         if isHovered {
             return OrbitTokens.hoverFill(for: colorScheme)
@@ -814,7 +814,7 @@ private struct OrbitMacHistoryRow: View {
         .padding(.horizontal, 10)
         .padding(.vertical, 6)
         .background(
-            RoundedRectangle(cornerRadius: OrbitTokens.tabCornerRadius, style: .continuous)
+            RoundedRectangle(cornerRadius: OrbitSidebarMetrics.rowRadius, style: .continuous)
                 .fill(rowBackground)
         )
         .padding(.horizontal, 8)

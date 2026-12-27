@@ -225,7 +225,7 @@ struct OrbitDevicesSettingsPane: View {
                             }
                             .frame(minHeight: Self.deviceRowHeight)
                             .swipeActions(edge: .trailing, allowsFullSwipe: false) {
-                                removeDeviceButton(device).tint(.red)
+                                removeDeviceButton(device).tint(OhmStatusTone.danger.color)
                             }
                             .contextMenu {
                                 removeDeviceButton(device, role: .destructive).labelStyle(.titleAndIcon)
@@ -236,7 +236,7 @@ struct OrbitDevicesSettingsPane: View {
                         Text("Linked Devices")
                     } footer: {
                         if let problem = deviceLink.problem {
-                            Text(verbatim: problem).foregroundStyle(.red)
+                            Text(verbatim: problem).foregroundStyle(OhmStatusTone.danger.color)
                         } else {
                             Text("A Mac you connect to can also run Agents for this device.")
                         }
@@ -252,7 +252,9 @@ struct OrbitDevicesSettingsPane: View {
                     } footer: {
                         VStack(alignment: .leading, spacing: 4) {
                             if let status = sync.state.text {
-                                Text(verbatim: status).foregroundStyle(sync.state.isStopped ? .red : .secondary)
+                                Text(verbatim: status).foregroundStyle(
+                                    sync.state.isStopped
+                                        ? AnyShapeStyle(OhmStatusTone.danger.color) : AnyShapeStyle(.secondary))
                             }
                             if !sync.choice.syncs { Text("Keeps Ohm the same on your devices.") }
                         }

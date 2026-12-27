@@ -151,7 +151,7 @@ private struct OrbitAskRemoteSurfaceCard: View {
                     .font(.system(size: 9, weight: .medium))
                     .overlay(alignment: .bottomTrailing) {
                         Circle()
-                            .fill(surface.isWorking ? Color.green : Color.secondary.opacity(0.5))
+                            .fill(surface.isWorking ? OhmStatusTone.success.color : Color.secondary.opacity(0.5))
                             .frame(width: 5, height: 5)
                             .overlay {
                                 Circle().strokeBorder(.background, lineWidth: 1)

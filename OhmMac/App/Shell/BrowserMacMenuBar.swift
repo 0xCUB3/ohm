@@ -90,7 +90,7 @@ final class BrowserMacMenuBar: NSObject, NSMenuDelegate, NSMenuItemValidation {
                         symbol: "rectangle.topthird.inset.filled"))
                 standard(
                     String(localized: "Enter Full Screen"), #selector(NSWindow.toggleFullScreen(_:)),
-                    key: "f", modifiers: [.command, .control], in: items)
+                    key: "f", modifiers: [.command, .control], in: items, symbol: "arrow.up.left.and.arrow.down.right")
             }
             if menu == .file { editMenu(in: bar) }
             if menu == .navigate { historySubmenu(in: bar) }
@@ -120,7 +120,8 @@ final class BrowserMacMenuBar: NSObject, NSMenuDelegate, NSMenuItemValidation {
         standard(
             String(localized: "Show All"), #selector(NSApplication.unhideAllApplications(_:)), in: app, target: NSApp)
         app.addItem(.separator())
-        standard(String(localized: "Quit Ohm"), #selector(quit(_:)), key: "q", in: app, target: self)
+        standard(
+            String(localized: "Quit Ohm"), #selector(quit(_:)), key: "q", in: app, target: self, symbol: "power")
     }
 
     private func editMenu(in bar: BrowserMacMainMenu) {
@@ -628,7 +629,7 @@ final class BrowserMacMenuBar: NSObject, NSMenuDelegate, NSMenuItemValidation {
     }
 
     private func textItems(in edit: NSMenu) {
-        let find = submenu(String(localized: "Find"), in: edit)
+        let find = submenu(String(localized: "Find"), in: edit, symbol: "magnifyingglass")
         command(.findInPage, titled: String(localized: "Find…"), in: find)
         command(.findNext, in: find)
         command(.findPrevious, in: find)
@@ -643,13 +644,15 @@ final class BrowserMacMenuBar: NSObject, NSMenuDelegate, NSMenuItemValidation {
         selectionItems[0].allowsKeyEquivalentWhenHidden = true
         standard(
             String(localized: "Jump to Selection"), #selector(NSResponder.centerSelectionInVisibleArea(_:)),
-            key: "j", in: find)
+            key: "j", in: find, symbol: "scope")
 
-        let spelling = submenu(String(localized: "Spelling and Grammar"), in: edit)
+        let spelling = submenu(String(localized: "Spelling and Grammar"), in: edit, symbol: "text.badge.checkmark")
         standard(
             String(localized: "Show Spelling and Grammar"), #selector(NSText.showGuessPanel(_:)), key: ":",
-            in: spelling)
-        standard(String(localized: "Check Document Now"), #selector(NSText.checkSpelling(_:)), key: ";", in: spelling)
+            in: spelling, symbol: "text.badge.checkmark")
+        standard(
+            String(localized: "Check Document Now"), #selector(NSText.checkSpelling(_:)), key: ";", in: spelling,
+            symbol: "checkmark.circle")
         spelling.addItem(.separator())
         standard(
             String(localized: "Check Spelling While Typing"), #selector(NSTextView.toggleContinuousSpellChecking(_:)),
@@ -661,9 +664,10 @@ final class BrowserMacMenuBar: NSObject, NSMenuDelegate, NSMenuItemValidation {
             String(localized: "Correct Spelling Automatically"),
             #selector(NSTextView.toggleAutomaticSpellingCorrection(_:)), in: spelling)
 
-        let subs = submenu(String(localized: "Substitutions"), in: edit)
+        let subs = submenu(String(localized: "Substitutions"), in: edit, symbol: "arrow.left.arrow.right")
         standard(
-            String(localized: "Show Substitutions"), #selector(NSTextView.orderFrontSubstitutionsPanel(_:)), in: subs)
+            String(localized: "Show Substitutions"), #selector(NSTextView.orderFrontSubstitutionsPanel(_:)), in: subs,
+            symbol: "arrow.left.arrow.right")
         subs.addItem(.separator())
         standard(String(localized: "Smart Copy/Paste"), #selector(NSTextView.toggleSmartInsertDelete(_:)), in: subs)
         standard(
@@ -677,12 +681,12 @@ final class BrowserMacMenuBar: NSObject, NSMenuDelegate, NSMenuItemValidation {
         standard(
             String(localized: "Text Replacement"), #selector(NSTextView.toggleAutomaticTextReplacement(_:)), in: subs)
 
-        let transforms = submenu(String(localized: "Transformations"), in: edit)
+        let transforms = submenu(String(localized: "Transformations"), in: edit, symbol: "textformat")
         standard(String(localized: "Make Upper Case"), #selector(NSResponder.uppercaseWord(_:)), in: transforms)
         standard(String(localized: "Make Lower Case"), #selector(NSResponder.lowercaseWord(_:)), in: transforms)
         standard(String(localized: "Capitalize"), #selector(NSResponder.capitalizeWord(_:)), in: transforms)
 
-        let speech = submenu(String(localized: "Speech"), in: edit)
+        let speech = submenu(String(localized: "Speech"), in: edit, symbol: "waveform")
         standard(String(localized: "Start Speaking"), #selector(NSTextView.startSpeaking(_:)), in: speech)
         standard(String(localized: "Stop Speaking"), #selector(NSTextView.stopSpeaking(_:)), in: speech)
     }
@@ -727,11 +731,12 @@ final class BrowserMacMenuBar: NSObject, NSMenuDelegate, NSMenuItemValidation {
 
     private func standard(
         _ title: String, _ action: Selector, key: String = "", modifiers: NSEvent.ModifierFlags = .command,
-        in menu: NSMenu, target: AnyObject? = nil
+        in menu: NSMenu, target: AnyObject? = nil, symbol: String? = nil
     ) {
         let item = NSMenuItem(title: title, action: action, keyEquivalent: key)
         item.target = target
         item.keyEquivalentModifierMask = modifiers
+        if let symbol, item.image == nil { setSymbol(symbol, of: item) }
         menu.addItem(item)
     }
 }
