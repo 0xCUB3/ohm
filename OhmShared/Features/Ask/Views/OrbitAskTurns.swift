@@ -406,7 +406,8 @@ private struct OrbitAskTurnSlot<Row: View>: View {
         Group {
             if slot.isReal { row().frame(maxWidth: .infinity, alignment: .leading) } else { Color.clear }
         }
-        .layoutValue(key: OrbitAskTurnLayout.TurnKey.self, value: (id: id, isReal: slot.isReal))
+        .layoutValue(
+            key: OrbitAskTurnLayout.TurnKey.self, value: (id: id, isReal: slot.isReal, fallbackHeight: slot.height))
     }
 }
 
@@ -414,7 +415,7 @@ private struct OrbitAskTurnLayout: Layout {
     // MARK: - Types
 
     struct TurnKey: LayoutValueKey {
-        static let defaultValue: (id: UUID, isReal: Bool)? = nil
+        static let defaultValue: (id: UUID, isReal: Bool, fallbackHeight: CGFloat)? = nil
     }
 
     struct Cache {
@@ -453,11 +454,16 @@ private struct OrbitAskTurnLayout: Layout {
     }
 
     private func arrange(_ subviews: Subviews, in width: CGFloat) -> [CGFloat] {
-        let measured = subviews.map { subview -> (id: UUID, height: CGFloat?) in
-            guard let turn = subview[TurnKey.self] else { return (UUID(), 0) }
+        let measured = subviews.map { subview -> (id: UUID, height: CGFloat?, fallback: CGFloat) in
+            guard let turn = subview[TurnKey.self] else { return (UUID(), 0, 0) }
             let size = turn.isReal ? subview.sizeThatFits(ProposedViewSize(width: width, height: nil)) : nil
-            return (turn.id, size?.height)
+            return (turn.id, size?.height, turn.fallbackHeight)
         }
-        return MainActor.assumeIsolated { places.arrange(measured, width: width, spacing: spacing) }
+        let pairs = measured.map { (id: $0.id, height: $0.height) }
+        if Thread.isMainThread {
+            return MainActor.assumeIsolated { places.arrange(pairs, width: width, spacing: spacing) }
+        }
+        Task { @MainActor [places, spacing] in _ = places.arrange(pairs, width: width, spacing: spacing) }
+        return measured.map { $0.height ?? $0.fallback }
     }
 }
