@@ -56,6 +56,39 @@ public struct ActivityRecord: Sendable, Equatable, Hashable, Codable, Identifiab
     }
 }
 
+/// Counts refer to stored timeline rows, including a repeated observation only once.
+public struct ActivityOverview: Sendable, Equatable, Codable {
+    // MARK: - Static Variables
+
+    public static let empty = ActivityOverview(
+        total: 0, emptyTextCount: 0, oldest: nil, newest: nil, appCount: 0, apps: [], recent: [])
+
+    // MARK: - Types
+
+    public struct App: Sendable, Equatable, Codable {
+        public let appName: String
+        public let count: Int
+        public let emptyTextCount: Int
+    }
+
+    public struct Entry: Sendable, Equatable, Codable {
+        public let lastSeenAt: Date
+        public let appName: String
+        public let windowTitle: String
+        public let summaryText: String
+    }
+
+    // MARK: - Variables
+
+    public let total: Int
+    public let emptyTextCount: Int
+    public let oldest: Date?
+    public let newest: Date?
+    public let appCount: Int
+    public var apps: [App]
+    public var recent: [Entry]
+}
+
 /// Summary metrics for the local activity timeline database.
 public struct ActivityStoreStats: Sendable, Equatable, Codable {
     public static let empty = ActivityStoreStats(
@@ -106,9 +139,18 @@ public actor ActivityMemoryStore {
     private static let selectColumns = columnNames.joined(separator: ", ")
     private static let latestSQL =
         "SELECT \(selectColumns) FROM activity ORDER BY last_seen_at DESC, id DESC LIMIT 1"
+    private static let activityWindow =
+        "FROM activity WHERE last_seen_at >= ?1 AND last_seen_at < ?3 "
+        + "AND (?2 = '' OR LOWER(app_name) = ?2 OR LOWER(bundle_id) = ?2)"
     private static let recentSQL =
-        "SELECT \(selectColumns) FROM activity WHERE last_seen_at >= ?1 AND last_seen_at < ?4 "
-        + "AND (?2 = '' OR LOWER(app_name) = ?2 OR LOWER(bundle_id) = ?2) ORDER BY last_seen_at DESC, id DESC LIMIT ?3"
+        "SELECT \(selectColumns) \(activityWindow) ORDER BY last_seen_at DESC, id DESC LIMIT ?4"
+    private static let overviewSQL = """
+        SELECT COALESCE(NULLIF(app_name, ''), bundle_id) AS app, COUNT(*) AS rows, SUM(summary_text = ''),
+               SUM(COUNT(*)) OVER (), MIN(MIN(timestamp)) OVER (), MAX(MAX(last_seen_at)) OVER (),
+               COUNT(*) OVER (), SUM(SUM(summary_text = '')) OVER ()
+        \(activityWindow)
+        GROUP BY app ORDER BY rows DESC, app LIMIT 32
+        """
     private static let searchSQL =
         "SELECT \(columnNames.map { "a.\($0)" }.joined(separator: ", ")), \(bm25Expr) "
         + "FROM activity_fts JOIN activity a ON a.id = activity_fts.rowid "
@@ -263,16 +305,45 @@ public actor ActivityMemoryStore {
         }
         let handle = try openIfNeeded()
         spy?.recordIndexOperation("activity:recent")
-        let (sinceSeconds, appFilter) = Self.queryWindow(since: since, app: app)
         return try queryRows(
             handle, Self.recentSQL,
             bind: {
-                sqlite3_bind_double($0, 1, sinceSeconds)
-                bindText($0, 2, appFilter)
-                sqlite3_bind_int($0, 3, Int32(max(1, min(limit, 500))))
-                sqlite3_bind_double($0, 4, before?.timeIntervalSince1970 ?? .greatestFiniteMagnitude)
+                bindWindow($0, since: since, before: before, app: app)
+                sqlite3_bind_int($0, 4, Int32(min(limit, 500)))
             },
             row: readRecord)
+    }
+
+    /// Counts the entire matching window while returning only the busiest apps and a few recent snippets.
+    public func overview(
+        since: Date? = nil, before: Date? = nil, app: String? = nil, context: MemoryAccessContext
+    ) throws -> ActivityOverview {
+        var gate = ActivityWatcherGate()
+        guard gate.evaluateQuery(isPrivateSpace: context.isPrivateSpace), databaseFileExists() else { return .empty }
+        let handle = try openIfNeeded()
+        spy?.recordIndexOperation("activity:overview")
+        let groups = try queryRows(
+            handle, Self.overviewSQL, bind: { bindWindow($0, since: since, before: before, app: app) },
+            row: { statement in
+                let app = ActivityOverview.App(
+                    appName: textColumn(statement, 0), count: Int(sqlite3_column_int64(statement, 1)),
+                    emptyTextCount: Int(sqlite3_column_int64(statement, 2)))
+                return (
+                    app: app, total: Int(sqlite3_column_int64(statement, 3)), oldest: optionalDateColumn(statement, 4),
+                    newest: optionalDateColumn(statement, 5), appCount: Int(sqlite3_column_int64(statement, 6)),
+                    emptyTextCount: Int(sqlite3_column_int64(statement, 7))
+                )
+            })
+        guard let counts = groups.first else { return .empty }
+        let entries = try recent(limit: 6, since: since, before: before, app: app, context: context).map {
+            ActivityOverview.Entry(
+                lastSeenAt: $0.lastSeenAt, appName: $0.appName.isEmpty ? $0.bundleID : $0.appName,
+                windowTitle: String($0.windowTitle.prefix(100)), summaryText: String($0.summaryText.prefix(200)))
+        }
+        return ActivityOverview(
+            total: counts.total, emptyTextCount: counts.emptyTextCount, oldest: counts.oldest, newest: counts.newest,
+            appCount: counts.appCount,
+            apps: groups.map(\.app), recent: entries)
     }
 
     /// Full-text FTS5 search combining BM25 relevance with recency decay. Zero SQLite opens in a Private Space.
@@ -510,6 +581,14 @@ public actor ActivityMemoryStore {
         sqlite3_column_type(stmt, col) == SQLITE_NULL
             ? nil : Date(timeIntervalSince1970: sqlite3_column_double(stmt, col))
     }
+
+    private func bindWindow(_ statement: OpaquePointer, since: Date?, before: Date?, app: String?) {
+        let (sinceSeconds, appFilter) = Self.queryWindow(since: since, app: app)
+        sqlite3_bind_double(statement, 1, sinceSeconds)
+        bindText(statement, 2, appFilter)
+        sqlite3_bind_double(statement, 3, before?.timeIntervalSince1970 ?? .greatestFiniteMagnitude)
+    }
+
     private func bindText(_ stmt: OpaquePointer, _ index: Int32, _ value: String) {
         _ = value.withCString { sqlite3_bind_text(stmt, index, $0, -1, transient) }
     }

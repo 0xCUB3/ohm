@@ -310,10 +310,58 @@ struct ActivityMemoryStoreTests {
 
         // Private Space queries return empty with ZERO SQLite opens.
         spy.reset()
-        #expect(try await store.recent(limit: 10, context: privateCtx).isEmpty)
+        #expect(try await store.overview(context: privateCtx) == .empty)
+        #expect(try await store.recent(limit: 10, before: now, context: privateCtx).isEmpty)
         #expect(try await store.search(query: "MemoryRouter", context: privateCtx).isEmpty)
         #expect(spy.events.isEmpty)
         #expect(await !store.isOpen)
+    }
+
+    @Test("Overview counts all matching rows and pages by last sighting, including merged observations")
+    func overviewAndPagination() async throws {
+        let dir = try makeTempDirectory("ohm-activity-overview")
+        defer { try? FileManager.default.removeItem(at: dir) }
+        let now = Date(timeIntervalSince1970: 1_800_000_000.125)
+        let store = ActivityMemoryStore(
+            databaseURL: dir.appendingPathComponent("activity.sqlite"), nowProvider: { now })
+        let context = MemoryAccessContext(spaceID: "space-a", isPrivateSpace: false)
+        for index in 0...9 {
+            let app = index.isMultiple(of: 3) ? "Editor" : "Chat"
+            try await store.record(
+                ActivityObservation(
+                    timestamp: now.addingTimeInterval(Double(index) / 16), bundleID: "example.\(app)",
+                    appName: app, windowTitle: "Window \(index)",
+                    summaryText: index.isMultiple(of: 2) ? "" : String(repeating: "x", count: 500)))
+        }
+        let last = now.addingTimeInterval(1)
+        try await store.record(
+            ActivityObservation(
+                timestamp: last, bundleID: "example.Editor", appName: "Editor", windowTitle: "Window 9",
+                summaryText: String(repeating: "x", count: 500)))
+
+        let overview = try await store.overview(context: context)
+        #expect(overview.total == 10)
+        #expect(overview.emptyTextCount == 5)
+        #expect(overview.oldest == now && overview.newest == last)
+        #expect(overview.appCount == 2)
+        #expect(
+            overview.apps == [
+                .init(appName: "Chat", count: 6, emptyTextCount: 3),
+                .init(appName: "Editor", count: 4, emptyTextCount: 2),
+            ])
+        #expect(overview.recent.first?.summaryText.count == 200)
+        #expect(overview.recent.first?.lastSeenAt == last)
+
+        let since = now.addingTimeInterval(3.0 / 16)
+        let first = try await store.recent(limit: 1, since: since, app: "Editor", context: context)
+        let cursor = try #require(first.last?.lastSeenAt)
+        let next = try await store.recent(since: since, before: cursor, app: "Editor", context: context)
+        #expect(next.map(\.windowTitle) == ["Window 6", "Window 3"])
+        let filtered = try await store.overview(since: since, before: cursor, app: "example.editor", context: context)
+        #expect(filtered.total == 2)
+        #expect(filtered.apps == [.init(appName: "Editor", count: 2, emptyTextCount: 1)])
+        #expect(filtered.recent.map(\.lastSeenAt) == next.map(\.lastSeenAt))
+        #expect(try await store.overview(before: now, context: context) == .empty)
     }
 
     @Test("Retention pruning and maxRows cap keep the activity database strictly bounded")

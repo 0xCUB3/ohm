@@ -26,7 +26,7 @@ enum ActivitySnapshotReader {
     // MARK: - Static Variables
 
     /// Upper bound on captured screenshot dimension for fast, low-memory on-device text recognition.
-    private static let maxOCRSide: CGFloat = 1_024
+    private static let maxOCRSide: CGFloat = 1_600
     /// Less text than this from Accessibility means that the app draws its own, as a game or a canvas does.
     private static let blindTextLength = 40
     /// How long an app may take over one Accessibility answer, so a hung one costs little.
@@ -118,32 +118,56 @@ enum ActivitySnapshotReader {
     /// The text on screen in the window `pid` has in front, as the app itself describes it.
     static func accessibilityText(of pid: pid_t) async -> String {
         await reading {
-            guard let window = focusedWindow(of: application(pid)) else { return "" }
-            let bounds = frame(attribute(window, "AXFrame"))
+            guard hasAccessibilityPermission() else { return "" }
+            let app = application(pid)
             let deadline = ContinuousClock.now + walkBudget
-            var lines: [String] = []
-            var room = ActivityMemoryStore.maxSummaryLength
-            var waiting = [window]
             var visited = 0
-            while let element = waiting.popLast(), room > 0, visited < maxElements, ContinuousClock.now < deadline {
-                visited += 1
-                let values = attributes(element, [kAXRoleAttribute, kAXSubroleAttribute, "AXFrame"])
-                let role = values[0] as? String ?? ""
-                if skippedRoles.contains(role) || values[1] as? String == kAXSecureTextFieldSubrole { continue }
-                if let bounds, let place = frame(values[2]), !place.isEmpty, !place.intersects(bounds) { continue }
-                let isEntry = textEntryRoles.contains(role)
-                guard isEntry || role == kAXStaticTextRole else {
-                    waiting.append(contentsOf: children(of: element, role: role).reversed())
-                    continue
-                }
-                let text = (isEntry ? visibleText(of: element) : string(element, kAXValueAttribute) ?? "")
-                    .trimmingCharacters(in: .whitespacesAndNewlines)
-                guard !text.isEmpty, text != lines.last else { continue }
-                lines.append(String(text.prefix(room)))
-                room -= text.count + 1
-            }
-            return lines.joined(separator: "\n")
+            let text = walk(app, until: deadline, visited: &visited)
+            // Electron may expose only the window until a client explicitly requests its accessibility tree.
+            guard isBlind(text), visited < maxElements, prepare(app, until: deadline) else { return text }
+            AXUIElementSetAttributeValue(app, "AXManualAccessibility" as CFString, kCFBooleanTrue)
+            let retry = walk(app, until: deadline, visited: &visited)
+            return retry.count > text.count ? retry : text
         }
+    }
+
+    /// Keep each message within the time remaining across both walks, including calls on child elements.
+    private static func prepare(_ element: AXUIElement, until deadline: ContinuousClock.Instant) -> Bool {
+        let remaining = ContinuousClock.now.duration(to: deadline)
+        guard remaining > .zero else { return false }
+        let seconds = Float(remaining / .seconds(1))
+        AXUIElementSetMessagingTimeout(element, min(messagingTimeout, seconds))
+        return true
+    }
+
+    private static func walk(_ app: AXUIElement, until deadline: ContinuousClock.Instant, visited: inout Int) -> String
+    {
+        guard visited < maxElements, prepare(app, until: deadline), let window = focusedWindow(of: app),
+            prepare(window, until: deadline)
+        else { return "" }
+        let bounds = frame(attribute(window, "AXFrame"))
+        var lines: [String] = []
+        var room = ActivityMemoryStore.maxSummaryLength
+        var waiting = [window]
+        while let element = waiting.popLast(), room > 0, visited < maxElements, prepare(element, until: deadline) {
+            visited += 1
+            let values = attributes(element, [kAXRoleAttribute, kAXSubroleAttribute, "AXFrame"])
+            let role = values[0] as? String ?? ""
+            if skippedRoles.contains(role) || values[1] as? String == kAXSecureTextFieldSubrole { continue }
+            if let bounds, let place = frame(values[2]), !place.isEmpty, !place.intersects(bounds) { continue }
+            let isEntry = textEntryRoles.contains(role)
+            guard isEntry || role == kAXStaticTextRole else {
+                waiting.append(contentsOf: children(of: element, role: role, until: deadline).reversed())
+                continue
+            }
+            guard prepare(element, until: deadline) else { break }
+            let text = (isEntry ? visibleText(of: element, until: deadline) : string(element, kAXValueAttribute) ?? "")
+                .trimmingCharacters(in: .whitespacesAndNewlines)
+            guard !text.isEmpty, text != lines.last else { continue }
+            lines.append(String(text.prefix(room)))
+            room -= text.count + 1
+        }
+        return lines.joined(separator: "\n")
     }
 
     /// Whether `text` is too little to be what the window shows.
@@ -151,18 +175,19 @@ enum ActivitySnapshotReader {
         text.count < blindTextLength
     }
 
-    private static func visibleText(of element: AXUIElement) -> String {
+    private static func visibleText(of element: AXUIElement, until deadline: ContinuousClock.Instant) -> String {
         var range = CFRange(location: 0, length: 0)
         if let visible = attribute(element, kAXVisibleCharacterRangeAttribute),
             CFGetTypeID(visible) == AXValueGetTypeID()
         {
             AXValueGetValue(visible as! AXValue, .cfRange, &range)
         }
+        guard prepare(element, until: deadline) else { return "" }
         let count = (attribute(element, kAXNumberOfCharactersAttribute) as? NSNumber)?.intValue ?? 0
         if range.length <= 0 { range = CFRange(location: 0, length: count) }
         range.length = min(range.length, ActivityMemoryStore.maxSummaryLength)
         var text: CFTypeRef?
-        if range.length > 0, let parameter = AXValueCreate(.cfRange, &range),
+        if range.length > 0, prepare(element, until: deadline), let parameter = AXValueCreate(.cfRange, &range),
             AXUIElementCopyParameterizedAttributeValue(
                 element, kAXStringForRangeParameterizedAttribute as CFString, parameter, &text) == .success,
             let text = text as? String
@@ -170,13 +195,17 @@ enum ActivitySnapshotReader {
             return text
         }
         // A long document's whole value is never asked for.
-        return count <= ActivityMemoryStore.maxSummaryLength ? string(element, kAXValueAttribute) ?? "" : ""
+        guard count <= ActivityMemoryStore.maxSummaryLength, prepare(element, until: deadline) else { return "" }
+        return string(element, kAXValueAttribute) ?? ""
     }
 
-    private static func children(of element: AXUIElement, role: String) -> [AXUIElement] {
+    private static func children(of element: AXUIElement, role: String, until deadline: ContinuousClock.Instant)
+        -> [AXUIElement]
+    {
         let holdsRows = [kAXTableRole, kAXOutlineRole, kAXListRole].contains(role)
         let names = holdsRows ? [kAXVisibleRowsAttribute, kAXVisibleChildrenAttribute] : []
         for name in names + [kAXChildrenAttribute] {
+            guard prepare(element, until: deadline) else { break }
             var values: CFArray?
             if AXUIElementCopyAttributeValues(element, name as CFString, 0, maxChildren, &values) == .success,
                 let elements = values as? [AXUIElement], !elements.isEmpty
@@ -230,7 +259,7 @@ enum ActivitySnapshotReader {
 
     // MARK: - Actions - Screen Text
 
-    /// Captures a single downscaled frame of `windowID` and runs `.fast` on-device Vision text recognition inside
+    /// Captures a single downscaled frame of `windowID` and runs `.accurate` on-device Vision text recognition inside
     /// an `autoreleasepool` so the temporary `CGImage` is freed immediately. Returns `""` if permission is missing
     /// or the window is unavailable. Never prompts for Screen Recording permission.
     static func recognizeWindowText(windowID: CGWindowID, pid: pid_t) async -> String {
@@ -271,9 +300,9 @@ enum ActivitySnapshotReader {
     private static func recognizeText(in image: CGImage) async -> String {
         await reading {
             let request = VNRecognizeTextRequest()
-            request.recognitionLevel = .fast
-            request.usesLanguageCorrection = false
-            request.minimumTextHeight = 0.015
+            request.recognitionLevel = .accurate
+            request.usesLanguageCorrection = true
+            request.minimumTextHeight = 0.008
             do {
                 try VNImageRequestHandler(cgImage: image, options: [:]).perform([request])
             } catch {

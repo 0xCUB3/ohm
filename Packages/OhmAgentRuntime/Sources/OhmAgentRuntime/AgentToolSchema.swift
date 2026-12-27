@@ -7,6 +7,47 @@ import UniformTypeIdentifiers
 
 // MARK: - Types
 
+private struct CompactActivity: Encodable {
+    let id: Int64
+    let lastSeenAt: Date
+    let appName: String
+    let windowTitle: String
+    let summaryText: String
+    let seenCount: Int
+}
+
+private struct ActivityReadMode: Sendable {
+    // MARK: - Static Variables
+
+    static let overview = ActivityReadMode(name: "overview", page: nil)
+    static let compact = ActivityReadMode(
+        name: "compact",
+        page: Page(limit: 200) { rows, encoder in
+            try encoder.encode(
+                rows.map {
+                    CompactActivity(
+                        id: $0.id, lastSeenAt: $0.lastSeenAt, appName: $0.appName.isEmpty ? $0.bundleID : $0.appName,
+                        windowTitle: String($0.windowTitle.prefix(120)),
+                        summaryText: String($0.summaryText.prefix(280)),
+                        seenCount: $0.seenCount)
+                })
+        })
+    static let full = ActivityReadMode(name: "full", page: Page(limit: 100) { try $1.encode($0) })
+    static let all = [overview, compact, full]
+
+    // MARK: - Types
+
+    struct Page: Sendable {
+        let limit: Int
+        let encode: @Sendable ([ActivityRecord], JSONEncoder) throws -> Data
+    }
+
+    // MARK: - Variables
+
+    let name: String
+    let page: Page?
+}
+
 public struct AgentToolCall: Sendable, Codable, Hashable {
     public let id: String
     public let name: String
@@ -580,7 +621,6 @@ public enum AgentToolCatalog {
         ]
         let actShot = act.merging(["returnSnapshot": t]) { $1 }
         let openCopy: [String: Any] = ["url": s, "returnSnapshot": t, "returnRead": f]
-        let activity: [String: Any] = ["limit": int(min: 1, max: 100), "sinceHours": n, "app": s]
         return [
             ro("browser_tabs", additional: false),
             schema(
@@ -724,8 +764,23 @@ public enum AgentToolCatalog {
                     "kind": en(["preference", "convention", "fact", "playbook", "note", "rule"]), "sourceURL": s,
                 ], required: ["text", "kind"]),
             schema("memory_forget", ["id": s], required: ["id"], destructive: true),
-            ro("activity_recent", activity),
-            ro("activity_search", activity.merging(["query": s]) { $1 }, required: ["query"]),
+            ro(
+                "activity_recent",
+                [
+                    "sinceHours": n, "app": s, "limit": int(min: 1, max: 200),
+                    "mode": en(
+                        ActivityReadMode.all.map(\.name), ActivityReadMode.compact.name,
+                        "Use overview for summaries or the gist (counts, time span, recent snippets). "
+                            + "Compact returns up to 200 short rows. Full returns up to 100 complete rows."),
+                    "before": [
+                        "anyOf": [s, n],
+                        "description":
+                            "Exclusive ISO-8601 date or Unix seconds. Pass the last row's lastSeenAt to page back.",
+                    ],
+                ]),
+            ro(
+                "activity_search", ["query": s, "limit": int(min: 1, max: 100), "sinceHours": n, "app": s],
+                required: ["query"]),
             schema("workspace_create", ["name": s], required: ["name"]),
             ro(
                 "workspace_locate",
@@ -2942,17 +2997,57 @@ public actor AgentToolDispatcher {
     private static let noteMaxUTF8Bytes = 1_000_000
 
     private static func activityFilter(_ args: [String: Any]) -> (limit: Int, since: Date?, app: String?) {
-        let limit = max(1, min(int("limit", args) ?? 20, 100))
+        let limit = listLimit(args["limit"], defaultLimit: 20)
         let since = dbl("sinceHours", args).map { Date().addingTimeInterval(-max(0, $0) * 3_600) }
         return (limit, since, optionalTrimmed(Self.str("app", args)))
     }
+
+    private static func activityCursor(_ value: Any?) throws -> Date? {
+        guard let value else { return nil }
+        if let seconds = doubleArg(value) { return Date(timeIntervalSince1970: seconds) }
+        if let text = value as? String {
+            let formatter = ISO8601DateFormatter()
+            if text.contains(".") { formatter.formatOptions.insert(.withFractionalSeconds) }
+            if let date = formatter.date(from: trimmed(text)) { return date }
+        }
+        throw invalid("before must be an ISO-8601 date or Unix seconds")
+    }
+
     private func executeActivityRecent(args: [String: Any], context: AgentPolicyContext) async throws -> String {
         let access = context.effectiveMemoryAccess
         guard !access.isPrivateSpace else { return "[]" }
-        let f = Self.activityFilter(args)
-        return try encodeCodable(
-            try await ActivityMemoryStore.shared.recent(limit: f.limit, since: f.since, app: f.app, context: access))
+        guard let name = (args["mode"] ?? ActivityReadMode.compact.name) as? String,
+            let mode = ActivityReadMode.all.first(where: { $0.name == name })
+        else {
+            throw Self.invalid("Unknown activity mode")
+        }
+        let filter = Self.activityFilter(args)
+        let before = try Self.activityCursor(args["before"])
+        let encoder = JSONEncoder()
+        encoder.dateEncodingStrategy = .secondsSince1970
+        encoder.outputFormatting = [.withoutEscapingSlashes]
+        if let page = mode.page {
+            let rows = try await ActivityMemoryStore.shared.recent(
+                limit: min(filter.limit, page.limit), since: filter.since, before: before, app: filter.app,
+                context: access)
+            return String(decoding: try page.encode(rows, encoder), as: UTF8.self)
+        }
+        var overview = try await ActivityMemoryStore.shared.overview(
+            since: filter.since, before: before, app: filter.app, context: access)
+        // Measure JSON bytes including escaping. Keep the totals and favor the two newest snippets.
+        let data = try encoder.encode(overview)
+        var bytes = data.count
+        guard bytes >= 4_000 else { return String(decoding: data, as: UTF8.self) }
+        while bytes >= 4_000 && (!overview.apps.isEmpty || !overview.recent.isEmpty) {
+            if overview.recent.count > min(2, overview.apps.count) {
+                bytes -= try encoder.encode(overview.recent.removeLast()).count
+            } else {
+                bytes -= try encoder.encode(overview.apps.removeLast()).count
+            }
+        }
+        return String(decoding: try encoder.encode(overview), as: UTF8.self)
     }
+
     private func executeActivitySearch(args: [String: Any], context: AgentPolicyContext) async throws -> String {
         let access = context.effectiveMemoryAccess
         guard !access.isPrivateSpace else { return "[]" }
@@ -2960,7 +3055,7 @@ public actor AgentToolDispatcher {
         return try encodeCodable(
             try await ActivityMemoryStore.shared.search(
                 query: try Self.req("query", args),
-                limit: f.limit, since: f.since, app: f.app, context: access))
+                limit: min(f.limit, 100), since: f.since, app: f.app, context: access))
     }
     private func executeMemoryRecall(args: [String: Any], context: AgentPolicyContext) async throws -> String {
         let access = context.effectiveMemoryAccess
