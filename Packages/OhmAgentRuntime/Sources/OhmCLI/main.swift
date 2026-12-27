@@ -119,7 +119,7 @@ struct OhmCLI {
                      | screenshot <id> [--max-width <n>] [--format jpeg|png] [--out <path>] [--json]
                      | close <id> [--owner <name>] [--shutdown] [--json]
           ohm schedule list [--json]
-                       | create --title <t> --prompt <p> (--every <s> | --at <HH:MM> [--weekdays 1,2,...] | --once <iso8601>) [--cwd <path>] [--json]
+                       | create --title <t> --prompt <p> (--every <s> | --at <HH:MM> [--weekdays 1,2,...] | --once <iso8601> | --webhook) [--cwd <path>] [--gate <command>] [--gate-timeout <seconds>] [--thread <uuid>] [--skip-if-busy] [--json]
                        | pause <id> [--json] | resume <id> [--json] | delete <id> [--json] | run <id> [--json]
           ohm mcp
           ohm connect [--install|--uninstall|--disconnect claude|codex|cursor|opencode|agy|pi|windsurf|zed|all]
@@ -1315,14 +1315,12 @@ struct OhmCLI {
 
     private static func handleSchedule(_ args: [String], target: OhmLiveTarget) {
         let parsed = parseFlags(
-            args, bools: ["--json"],
-            valued: ["--title", "--prompt", "--every", "--at", "--weekdays", "--once", "--gate", "--cwd"],
+            args, bools: ["--json", "--skip-if-busy", "--webhook"],
+            valued: [
+                "--title", "--prompt", "--every", "--at", "--weekdays", "--once", "--gate", "--gate-timeout", "--cwd",
+                "--thread",
+            ],
             usage: usage(for: "schedule"))
-        if parsed.value("--gate") != nil {
-            fail(
-                "ohm schedule: --gate is no longer supported; \(OhmScheduledTaskStore.legacyGateDisabledNote).",
-                code: 2)
-        }
         let sub = parsed.positional.first ?? "list"
         func taskID() -> String {
             guard parsed.positional.count > 1 else {
@@ -1339,7 +1337,20 @@ struct OhmCLI {
             }
             payload["title"] = title
             payload["prompt"] = prompt
-            if let secs = parsed.requireInt("--every", context: "ohm schedule create") {
+            let triggers =
+                ["--at", "--once", "--every"].filter { parsed.value($0) != nil }.count
+                + (parsed.has("--webhook") ? 1 : 0)
+            guard triggers == 1 else { fail("Specify one of --every, --at, --once or --webhook.", code: 2) }
+            payload["gateCommand"] = parsed.value("--gate")
+            payload["gateTimeoutSeconds"] = parsed.requireInt("--gate-timeout", context: "ohm schedule create")
+            payload["skipIfBusy"] = parsed.has("--skip-if-busy")
+            if let thread = parsed.value("--thread") {
+                payload["threadID"] =
+                    requireUUID(thread, context: "ohm schedule create", label: "thread UUID").uuidString
+            }
+            if parsed.has("--webhook") {
+                payload["scheduleType"] = "webhook"
+            } else if let secs = parsed.requireInt("--every", context: "ohm schedule create") {
                 guard secs >= OhmTaskSchedule.minimumIntervalSeconds else {
                     fail(
                         "ohm schedule create: --every must be at least \(OhmTaskSchedule.minimumIntervalSeconds)s.",
@@ -1365,9 +1376,12 @@ struct OhmCLI {
                 payload["scheduleType"] = "once"
                 payload["runAt"] = iso
             } else {
-                fail("ohm schedule create: specify --every, --at HH:MM, or --once <ISO-8601>.", code: 2)
+                fail("Specify --every, --at HH:MM, --once <ISO-8601> or --webhook.", code: 2)
             }
-            parsed.copy(strings: ["--cwd": "workspacePath"], to: &payload)
+            if let cwd = parsed.value("--cwd") {
+                payload["workspacePath"] =
+                    URL(fileURLWithPath: (cwd as NSString).expandingTildeInPath).standardizedFileURL.path
+            }
         case "pause", "resume", "delete": payload["id"] = taskID()
         case "run":
             payload["verb"] = "run_now"
@@ -1391,16 +1405,19 @@ struct OhmCLI {
                     let status =
                         (row["lastStatus"] as? String) == "failed"
                         ? "failed" : ((row["enabled"] as? Bool ?? false) ? "on" : "paused")
-                    let note = (row["lastError"] as? String).map { " (\($0))" } ?? ""
+                    let note = (row["lastStatusNote"] as? String).map { " (\($0))" } ?? ""
                     print(
-                        "\(row["id"] as? String ?? "?")\t\(status)\t\((row["nextRunAt"] as? String) ?? "-")\t\(row["title"] as? String ?? "")\(note)"
+                        "\(row["id"] as? String ?? "?")\t\(status)\t\((row["webhookUrl"] as? String) ?? (row["nextRunAt"] as? String) ?? "-")\t\(row["title"] as? String ?? "")\(note)"
                     )
                 }
-            case "create": print((reply["id"] as? String) ?? OhmJSON.prettyString(reply))
+            case "create":
+                print((reply["id"] as? String) ?? OhmJSON.prettyString(reply))
+                if let task = reply["task"] as? [String: Any], let url = task["webhookUrl"] as? String { print(url) }
             case "pause", "resume", "delete": print("\(sub)d \(payload["id"] ?? "")")
             case "run":
                 let status = (reply["status"] as? String) ?? "unknown"
                 print("\((payload["id"] as? String) ?? "")\t\(status)")
+                if let note = reply["lastStatusNote"] as? String, !note.isEmpty { print(note) }
                 if status == OhmScheduledTaskStatus.failed.rawValue { exit(1) }
             default: print(OhmJSON.prettyString(reply))
             }

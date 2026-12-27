@@ -410,15 +410,24 @@ extension AskSessionStore {
             AgentWorktreeManager.canonicalPath(taskPath), root: AgentWorktreeManager.canonicalPath(boundPath))
     }
 
+    /// Check before starting a shell, then again before committing the wake after it returns.
+    func checkScheduledWake(_ task: OhmScheduledTask, checkBusy: Bool = true) throws {
+        if let space = task.ownerSpaceID, isSpaceLocked?(space) == true || isPrivateSpace?(space) == true {
+            throw CocoaError(.fileReadNoPermission)
+        }
+        if task.gateCommand != nil, permissions.dial == .look { throw CocoaError(.fileReadNoPermission) }
+        guard let id = task.boundThreadID else { return }
+        guard let target = visibleThread(id), !touchesPrivateSpace(target),
+            task.ownerSpaceID == nil || task.ownerSpaceID == target.spaceID,
+            task.workspacePath.map({ Self.workspacesMatch(target.workspacePath, $0) }) ?? true
+        else { throw CocoaError(.fileReadNoPermission) }
+        if checkBusy && task.skipIfBusy && target.runningTurn != nil { throw OhmScheduledTaskGate.Skip.busy }
+    }
+
     func deliverScheduledTask(_ task: OhmScheduledTask) async -> Bool {
+        do { try checkScheduledWake(task) } catch { return false }
         let expectedWorkspace = Self.nonEmpty(task.workspacePath)
         let bound = task.boundThreadID.flatMap { thread($0) }
-        if task.boundThreadID != nil && bound == nil { return false }
-        if let bound {
-            guard isVisible(bound) else { return false }
-            if let ownerSpaceID = task.ownerSpaceID, bound.spaceID != ownerSpaceID { return false }
-            if let expectedWorkspace, !Self.workspacesMatch(bound.workspacePath, expectedWorkspace) { return false }
-        }
         guard task.freshSession else {
             guard let target = bound else { return false }
             return deliverScheduledWake(

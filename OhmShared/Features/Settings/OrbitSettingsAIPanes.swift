@@ -32,6 +32,10 @@ struct OrbitAIMemorySettingsPane: View {
         @State private var showsActivityWatcher = false
         @State private var scheduledTasks: [OhmScheduledTask] = []
         @State private var scheduleError: String?
+        @State private var editingSchedule: OhmScheduledTask?
+        @State private var showsWebhookAccess = false
+        @State private var funnelURL: URL?
+        @AppStorage("webhookPublicBaseURL") private var publicBase = ""
         @AppStorage("ohm.ask.notifies") private var notifies = true
         @AppStorage("ohm.ask.notifiesOnlyWhenNeeded") private var notifiesOnlyWhenNeeded = false
         @AppStorage("ohm.ask.completionSound") private var completionSound = false
@@ -304,55 +308,397 @@ struct OrbitAIMemorySettingsPane: View {
             return tasks.isEmpty ? String(localized: "None") : String(localized: "\(tasks.count) paused")
         }
 
+        private var scheduleStore: OhmScheduledTaskStore? { ohm?.intelligence?.ask.scheduledTaskStore }
+
         private var schedulesSheet: some View {
             let tasks = visibleScheduledTasks
-            return OrbitSettingsSheet {
+            return OrbitSettingsSheet(height: 480) {
+                Text("Scheduled Tasks").font(.headline)
                 OrbitSettingsCaption(failure: scheduleError)
                 List { ForEach(tasks) { scheduleRow($0) } }
                     .orbitSettingsList(empty: tasks.isEmpty ? "No scheduled tasks" : nil)
             } actions: {
+                Button {
+                    let space = browser.selectedSpaceID
+                    guard scheduleVisibilityKey.contains(space) else { return }
+                    editingSchedule = OhmScheduledTask(
+                        title: "", prompt: "", schedule: .interval(everySeconds: 600), ownerSpaceID: space)
+                } label: {
+                    Label("New Task", systemImage: "plus")
+                }
+                .disabled(
+                    browser.isPrivateBrowsing
+                        || !scheduleVisibilityKey.contains(browser.selectedSpaceID))
+                if scheduleStore?.webhookServer != nil {
+                    Button("Webhook Access…") { showsWebhookAccess = true }
+                }
                 if !tasks.isEmpty { OrbitSettingsCaption(Text(verbatim: scheduleCountLabel)) }
+            }
+            .task(id: scheduleStore?.webhookServer?.port) {
+                funnelURL = await scheduleStore?.webhookServer?.detectedFunnel()
+            }
+            .onReceive(
+                NotificationCenter.default.publisher(for: OhmScheduledTaskStore.tasksChanged).receive(
+                    on: DispatchQueue.main)
+            ) { _ in
+                refreshSchedules()
+            }
+            .sheet(item: $editingSchedule) { task in
+                let ask = ohm?.intelligence?.ask
+                let threads =
+                    ask?.visibleThreads.filter {
+                        $0.spaceID == task.ownerSpaceID && $0.hostDeviceID == nil && !$0.isDelegatedChild
+                            && ask?.touchesPrivateSpace($0) == false
+                    } ?? []
+                ScheduleEditor(
+                    task: task, existing: tasks.contains(where: { $0.id == task.id }), threads: threads,
+                    save: saveSchedule)
+            }
+            .sheet(isPresented: $showsWebhookAccess) {
+                if let server = scheduleStore?.webhookServer {
+                    WebhookAccess(server: server, base: $publicBase, funnelURL: $funnelURL)
+                }
+            }
+        }
+
+        private func badge(_ title: String) -> some View {
+            Text(verbatim: title).font(.caption).lineLimit(1).padding(.horizontal, 7).padding(.vertical, 3)
+                .background(.quaternary, in: Capsule())
+        }
+
+        private func status(_ task: OhmScheduledTask) -> String {
+            if !task.enabled && !task.schedule.isOnce { return String(localized: "Paused") }
+            switch task.lastStatus {
+            case .skipped, .skippedByGate:
+                return task.lastStatusNote ?? String(localized: "Skipped · 0 tokens")
+            case .failed: return String(localized: "Error")
+            case .succeeded: return String(localized: "Ran")
+            case nil: return task.enabled ? String(localized: "Ready") : String(localized: "Paused")
             }
         }
 
         private func scheduleRow(_ task: OhmScheduledTask) -> some View {
-            HStack(alignment: .center, spacing: 10) {
-                VStack(alignment: .leading, spacing: 2) {
-                    Text(verbatim: task.title).foregroundStyle(task.enabled ? .primary : .secondary)
-                    Text(verbatim: task.prompt).font(.subheadline).foregroundStyle(.secondary).lineLimit(2)
-                    Text(verbatim: scheduleMeta(task)).font(.caption).foregroundStyle(.secondary)
-                    if let error = task.lastError, !error.isEmpty {
-                        Label(error, systemImage: "exclamationmark.triangle")
-                            .font(.caption).foregroundStyle(OhmStatusTone.danger.color).lineLimit(2)
+            HStack(spacing: 10) {
+                VStack(alignment: .leading, spacing: 5) {
+                    Text(verbatim: task.title).font(.headline).lineLimit(1)
+                    HStack(spacing: 5) {
+                        badge(scheduleSummary(task.schedule))
+                        if task.gateCommand != nil { badge(String(localized: "Gate")) }
+                        badge(status(task))
+                    }
+                    if let error = task.lastError {
+                        Text(verbatim: error).font(.caption).foregroundStyle(OhmStatusTone.danger.color).lineLimit(2)
+                    } else if let next = task.nextRunAt {
+                        Text("Next \(next.formatted(date: .abbreviated, time: .shortened))").font(.caption)
+                            .foregroundStyle(.secondary)
                     }
                 }
                 Spacer()
-                let toggleLabel = task.enabled ? String(localized: "Pause") : String(localized: "Resume")
+                if task.schedule.webhook != nil {
+                    Button {
+                        let base = OhmScheduledWebhookServer.publicBase(publicBase) ?? funnelURL
+                        if isTaskSpaceVisible(task), let url = scheduleStore?.webhookURL(for: task, publicBase: base) {
+                            BrowserPageLinkClipboard.copy(browser.core.linkToCopy(url))
+                        }
+                    } label: {
+                        Label("Copy Webhook URL", systemImage: "doc.on.doc")
+                    }
+                    .labelStyle(.iconOnly).help("Copy Webhook URL")
+                }
                 Button {
-                    toggleSchedule(task)
+                    runSchedule(task)
                 } label: {
-                    Image(systemName: task.enabled ? "pause.fill" : "play.fill")
+                    Label("Run Now", systemImage: "play.fill")
                 }
-                .buttonStyle(.borderless).help(toggleLabel).accessibilityLabel(toggleLabel)
-                Button(role: .destructive) {
-                    deleteSchedule(task)
+                .labelStyle(.iconOnly).help("Run Now")
+                Menu {
+                    Button {
+                        editingSchedule = task
+                    } label: {
+                        Label("Edit…", systemImage: "pencil")
+                    }.labelStyle(.titleAndIcon)
+                    Button {
+                        toggleSchedule(task)
+                    } label: {
+                        if task.enabled {
+                            Label("Pause", systemImage: "pause")
+                        } else {
+                            Label("Resume", systemImage: "play")
+                        }
+                    }.labelStyle(.titleAndIcon)
+                    Divider()
+                    Button(role: .destructive) {
+                        deleteSchedule(task)
+                    } label: {
+                        Label("Delete", systemImage: "trash")
+                    }.labelStyle(.titleAndIcon)
                 } label: {
-                    Image(systemName: "trash")
+                    Label("Task Actions", systemImage: "ellipsis.circle")
                 }
-                .buttonStyle(.borderless).foregroundStyle(OhmStatusTone.danger.color)
-                .help(String(localized: "Delete")).accessibilityLabel(String(localized: "Delete"))
+                .menuStyle(.borderlessButton).menuIndicator(.hidden).fixedSize().labelStyle(.iconOnly)
+            }
+            .padding(.vertical, 5).buttonStyle(.borderless)
+        }
+
+        private func runSchedule(_ task: OhmScheduledTask) {
+            guard isTaskSpaceVisible(task), let store = scheduleStore else { return }
+            Task {
+                do {
+                    try await store.runNow(
+                        id: task.id, ownerThreadID: task.ownerThreadID, ownerSpaceID: task.ownerSpaceID)
+                    refreshSchedules()
+                } catch { scheduleError = error.localizedDescription }
             }
         }
 
-        private func scheduleMeta(_ task: OhmScheduledTask) -> String {
-            let cadence = scheduleSummary(task.schedule)
-            guard task.enabled else { return String(localized: "\(cadence) · Paused") }
-            guard let next = task.nextRunAt else { return cadence }
-            return String(localized: "\(cadence) · Next \(next.formatted(date: .abbreviated, time: .shortened))")
+        private func saveSchedule(_ draft: OhmScheduledTask, original: OhmScheduledTask?) throws {
+            guard let ask = ohm?.activate().ask, let store = ask.scheduledTaskStore,
+                isTaskSpaceVisible(draft), draft.ownerSpaceID.map(scheduleVisibilityKey.contains) == true,
+                draft.gateCommand == nil || ask.permissions.dial != .look
+            else { throw CocoaError(.fileWriteNoPermission) }
+            if let original {
+                try store.update(id: draft.id, ownerThreadID: draft.ownerThreadID, ownerSpaceID: draft.ownerSpaceID) {
+                    current in
+                    guard current == original else { throw CocoaError(.fileWriteFileExists) }
+                    current = draft
+                }
+            } else {
+                try ask.checkScheduledWake(draft, checkBusy: false)
+                try store.create(draft)
+            }
+            refreshSchedules()
+            editingSchedule = nil
+        }
+
+        private struct WebhookAccess: View {
+            let server: OhmScheduledWebhookServer
+            @Binding var base: String
+            @State private var draft = ""
+            @Binding var funnelURL: URL?
+            @State private var enabled = false
+            @State private var changing = true
+            @State private var failure: String?
+            @Environment(\.dismiss) private var dismiss
+
+            var body: some View {
+                VStack(alignment: .leading) {
+                    Text("Webhook Access").font(.headline)
+                    Form {
+                        LabeledContent("Local server", value: server.localBaseURL.absoluteString)
+                        TextField("Public HTTPS base URL", text: $draft, prompt: Text("https://relay.example.org"))
+                        if !draft.isEmpty && OhmScheduledWebhookServer.publicBase(draft) == nil {
+                            Text("Enter an HTTPS URL without credentials, a query or a fragment.").foregroundStyle(
+                                OhmStatusTone.danger.color)
+                        }
+                        Toggle(
+                            "Expose webhooks with Tailscale Funnel on port 10000",
+                            isOn: Binding(get: { enabled }, set: change)
+                        )
+                        .disabled(changing)
+                        if let funnelURL { Text(verbatim: funnelURL.absoluteString).textSelection(.enabled) }
+                        Text("Anyone with a webhook URL can send events. Use HMAC to verify the sender.").font(.caption)
+                            .foregroundStyle(.secondary)
+                        OrbitSettingsCaption(failure: failure)
+                    }.formStyle(.grouped)
+                    HStack {
+                        Spacer()
+                        Button("Cancel", role: .cancel) { dismiss() }.keyboardShortcut(.cancelAction)
+                        Button("Save URL") {
+                            base = draft
+                            dismiss()
+                        }
+                        .keyboardShortcut(.defaultAction)
+                        .disabled(!draft.isEmpty && OhmScheduledWebhookServer.publicBase(draft) == nil)
+                    }
+                }
+                .padding().frame(width: 490, height: 350)
+                .task {
+                    draft = base
+                    await refresh()
+                }
+            }
+
+            private func refresh() async {
+                funnelURL = await server.detectedFunnel()
+                enabled = await server.detectedFunnel(onPort: 10000) != nil
+                changing = false
+            }
+
+            private func change(_ value: Bool) {
+                changing = true
+                failure = nil
+                Task {
+                    do { try await server.setFunnel(value) } catch {
+                        failure = String(localized: "Check Tailscale and make sure port 10000 is available.")
+                    }
+                    await refresh()
+                }
+            }
+        }
+
+        private struct ScheduleEditor: View {
+            private enum Trigger { case interval, fixed, once, webhook }
+            private let threads: [BrowserAskThread]
+            private let original: OhmScheduledTask?
+            private let save: (OhmScheduledTask, OhmScheduledTask?) throws -> Void
+            @State private var task: OhmScheduledTask
+            @State private var trigger: Trigger
+            @State private var seconds = 600
+            @State private var date = Date().addingTimeInterval(3600)
+            @State private var weekdays: [Int]?
+            @State private var command: String
+            @State private var signed: Bool
+            @State private var header: String
+            @State private var prefix: String
+            @State private var secret = ""
+            @State private var failure: String?
+            @Environment(\.dismiss) private var dismiss
+
+            init(
+                task: OhmScheduledTask, existing: Bool, threads: [BrowserAskThread],
+                save: @escaping (OhmScheduledTask, OhmScheduledTask?) throws -> Void
+            ) {
+                self.threads = threads
+                original = existing ? task : nil
+                self.save = save
+                _task = State(initialValue: task)
+                _command = State(initialValue: task.gateCommand ?? "")
+                let signing = task.schedule.webhook?.signature
+                _signed = State(initialValue: signing != nil)
+                _header = State(initialValue: signing?.header ?? "X-Hub-Signature-256")
+                _prefix = State(initialValue: signing?.prefix ?? "sha256=")
+                switch task.schedule {
+                case .interval(let every):
+                    _trigger = State(initialValue: .interval)
+                    _seconds = State(initialValue: every)
+                case .fixedTime(let hour, let minute, let days):
+                    _trigger = State(initialValue: .fixed)
+                    _date = State(
+                        initialValue: Calendar.current.date(from: DateComponents(hour: hour, minute: minute)) ?? Date())
+                    _weekdays = State(initialValue: days)
+                case .once(let runAt):
+                    _trigger = State(initialValue: .once)
+                    _date = State(initialValue: runAt)
+                case .webhook: _trigger = State(initialValue: .webhook)
+                }
+            }
+
+            var body: some View {
+                VStack(alignment: .leading) {
+                    Text(original == nil ? "New Scheduled Task" : "Edit Scheduled Task").font(.headline)
+                    Form {
+                        TextField("Title", text: $task.title)
+                        TextField("Prompt", text: $task.prompt, axis: .vertical).lineLimit(2...5)
+                        if original == nil && !threads.isEmpty {
+                            Picker("Deliver to", selection: $task.boundThreadID) {
+                                Text("New thread").tag(UUID?.none)
+                                ForEach(threads) { Text(verbatim: $0.title).tag(Optional($0.id)) }
+                            }
+                            .onChange(of: task.boundThreadID) { _, id in
+                                task.workspacePath = threads.first { $0.id == id }?.workspacePath
+                                task.freshSession = id == nil
+                                if id == nil { task.skipIfBusy = false }
+                            }
+                        }
+                        Section("Trigger") {
+                            Picker("Trigger", selection: $trigger) {
+                                Text("Interval").tag(Trigger.interval)
+                                Text("Fixed Time").tag(Trigger.fixed)
+                                Text("One-Shot").tag(Trigger.once)
+                                Text("Webhook").tag(Trigger.webhook)
+                            }.pickerStyle(.segmented).labelsHidden()
+                            switch trigger {
+                            case .interval: TextField("Every (seconds)", value: $seconds, format: .number)
+                            case .fixed:
+                                DatePicker("Time", selection: $date, displayedComponents: .hourAndMinute)
+                                if let weekdays, !weekdays.isEmpty {
+                                    Text(
+                                        verbatim: weekdays.map { Calendar.current.shortWeekdaySymbols[$0 - 1] }.joined(
+                                            separator: ", "))
+                                }
+                            case .once: DatePicker("Run at", selection: $date)
+                            case .webhook:
+                                Toggle("Verify HMAC-SHA256", isOn: $signed)
+                                if signed {
+                                    TextField("Signature header", text: $header)
+                                    TextField("Prefix", text: $prefix)
+                                    SecureField(
+                                        "Signing secret", text: $secret,
+                                        prompt: Text(task.schedule.webhook?.signature == nil ? "Required" : "Unchanged")
+                                    )
+                                }
+                                let filters = task.schedule.webhook?.filters ?? []
+                                LabeledContent(
+                                    "Filters",
+                                    value: filters.isEmpty
+                                        ? String(localized: "None") : filters.map(\.path).joined(separator: ", "))
+                            }
+                        }
+                        Section("Zero-Token Gate") {
+                            TextField("Command", text: $command, axis: .vertical).font(.body.monospaced()).lineLimit(
+                                1...5)
+                            if !command.isEmpty {
+                                LabeledContent(
+                                    "Run in",
+                                    value: task.workspacePath ?? FileManager.default.homeDirectoryForCurrentUser.path)
+                                Stepper(
+                                    "Timeout \(task.gateTimeoutSeconds) seconds", value: $task.gateTimeoutSeconds,
+                                    in: 1...120)
+                            }
+                            Toggle("Skip when thread is busy", isOn: $task.skipIfBusy).disabled(
+                                task.boundThreadID == nil)
+                        }
+                    }.formStyle(.grouped)
+                    OrbitSettingsCaption(failure: failure)
+                    HStack {
+                        Spacer()
+                        Button("Cancel", role: .cancel) { dismiss() }.keyboardShortcut(.cancelAction)
+                        Button(command.isEmpty ? "Save" : "Approve Command and Save") { submit() }
+                            .keyboardShortcut(.defaultAction)
+                            .disabled(
+                                task.title.isEmpty || task.prompt.isEmpty || (trigger == .interval && seconds < 60)
+                                    || (trigger == .once && date <= Date())
+                                    || (trigger == .webhook && signed
+                                        && (header.isEmpty
+                                            || (secret.isEmpty && task.schedule.webhook?.signature == nil)))
+                            )
+                    }
+                }.padding().frame(width: 510, height: 550)
+            }
+
+            private func submit() {
+                var draft = task
+                draft.gateCommand = command.isEmpty ? nil : command
+                switch trigger {
+                case .interval: draft.schedule = .interval(everySeconds: seconds)
+                case .fixed:
+                    let calendar = Calendar.current
+                    draft.schedule = .fixedTime(
+                        hour: calendar.component(.hour, from: date), minute: calendar.component(.minute, from: date),
+                        weekdays: weekdays)
+                case .once:
+                    draft.schedule = .once(runAt: date)
+                    draft.enabled = true
+                case .webhook:
+                    var hook = task.schedule.webhook ?? OhmWebhookSchedule()
+                    if !signed {
+                        hook.signature = nil
+                    } else if !secret.isEmpty {
+                        hook.signature = .init(
+                            header: header, encoding: hook.signature?.encoding ?? .hex, prefix: prefix, secret: secret)
+                    } else {
+                        hook.signature?.header = header
+                        hook.signature?.prefix = prefix
+                    }
+                    draft.schedule = .webhook(hook)
+                }
+                do { try save(draft, original) } catch { failure = error.localizedDescription }
+            }
         }
 
         private func scheduleSummary(_ schedule: OhmTaskSchedule) -> String {
             switch schedule {
+            case .webhook: return String(localized: "Webhook")
             case .interval(let seconds):
                 if seconds.isMultiple(of: 86_400) {
                     let n = seconds / 86_400
@@ -404,9 +750,10 @@ struct OrbitAIMemorySettingsPane: View {
         }
 
         private func withScheduleStore(_ action: (OhmScheduledTaskStore) throws -> Void) {
-            let liveStore = ohm?.intelligence?.ask.scheduledTaskStore
-            let store = liveStore ?? OhmScheduledTaskStore()
-            defer { if liveStore == nil { store.stopTimer() } }
+            guard let store = scheduleStore else {
+                scheduledTasks = []
+                return
+            }
             do {
                 scheduleError = nil
                 try action(store)

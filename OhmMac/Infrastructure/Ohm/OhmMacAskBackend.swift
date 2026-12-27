@@ -1702,16 +1702,25 @@ final class OhmMacAskBackend: BrowserAskBackend {
     var liveScheduledTaskStore: OhmScheduledTaskStore? {
         guard OhmAIFeatures.shared.isEnabled else { return nil }
         if let existing = scheduledTaskStoreStorage { return existing }
-        guard Self.hasNonEmptyStore(at: OhmScheduledTaskStore.defaultStoreURL) else { return nil }
         return scheduledTaskStore()
     }
 
     private func scheduledTaskStore() -> OhmScheduledTaskStore {
         if let existing = scheduledTaskStoreStorage { return existing }
-        let created = OhmScheduledTaskStore(delivering: { [weak self] task in
-            guard await MainActor.run(body: { OhmAIFeatures.shared.isEnabled }) else { return false }
-            return await self?.handleScheduledTask(task) ?? false
-        })
+        let created = OhmScheduledTaskStore(
+            preflight: { [weak self] task in
+                try await MainActor.run {
+                    guard let self, OhmAIFeatures.shared.isEnabled,
+                        let ask = self.browser.application.intelligence?.ask,
+                        let space = task.ownerSpaceID, self.browser.spaces().contains(where: { $0.id == space })
+                    else { throw CocoaError(.fileReadNoPermission) }
+                    try ask.checkScheduledWake(task)
+                }
+            },
+            delivering: { [weak self] task in
+                guard await MainActor.run(body: { OhmAIFeatures.shared.isEnabled }) else { return false }
+                return try await self?.handleScheduledTask(task) ?? false
+            })
         created.setChangeHandler { [weak self] in
             Task { @MainActor [weak self] in self?.onBackgroundWorkChanged?() }
         }
@@ -1798,9 +1807,10 @@ final class OhmMacAskBackend: BrowserAskBackend {
             mode: "immediate")
     }
 
-    private func handleScheduledTask(_ task: OhmScheduledTask) async -> Bool {
+    private func handleScheduledTask(_ task: OhmScheduledTask) async throws -> Bool {
+        try browser.application.intelligence?.ask.checkScheduledWake(task)
         guard let scheduledTaskDeliverer else {
-            Self.logger.info("Scheduled task '\(task.title, privacy: .public)' fired without a delivery handler.")
+            Self.logger.info("Scheduled task fired without a delivery handler.")
             return false
         }
         return await scheduledTaskDeliverer(task)

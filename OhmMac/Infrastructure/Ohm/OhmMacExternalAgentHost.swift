@@ -344,7 +344,15 @@ final class OhmMacExternalAgentHost {
                 return false
             }
         }
-        await client.dispatcher.setAllowsUnthreadedScheduleAccess(true)
+        await client.dispatcher.setAllowsUnthreadedScheduleAccess(true) { [weak self] in
+            await MainActor.run {
+                guard let self else { return [] }
+                return Set(OhmOhmBrowserBridge(application: self.application).spaces().map(\.id))
+            }
+        }
+        await client.dispatcher.setScheduledTaskStoreProvider { [weak self] in
+            await MainActor.run { self?.application.ohm.activate().ask.scheduledTaskStore }
+        }
         await client.dispatcher.setREPLEvaluator { [weak client] code, policy in
             guard let client else { throw AgentDispatchError.replUnavailable }
             return try await client.run(code, policy, isOneCommand: identity.isOneCommand)
@@ -482,15 +490,12 @@ final class OhmMacExternalAgentHost {
                 return ["ok": true, "tasks": [] as [Any]]
             }
             let visible = store.allTasks().filter(isVisible)
-            return ["ok": true, "tasks": OhmJSON.object(visible)]
+            let base = await store.webhookServer?.publicBaseURL()
+            return ["ok": true, "tasks": visible.map { store.reply(for: $0, publicBase: base) }]
         case "create":
             guard let title = params["title"] as? String, !title.isEmpty,
                 let prompt = params["prompt"] as? String, !prompt.isEmpty
             else { return fail("schedule create requires title and prompt.") }
-            let freshSession = (params["freshSession"] as? Bool) ?? true
-            guard freshSession else {
-                return fail("schedule create requires freshSession=true when no thread is bound.")
-            }
             let scheduleType = (params["scheduleType"] as? String) ?? ""
             let schedule: OhmTaskSchedule
             switch scheduleType {
@@ -504,13 +509,14 @@ final class OhmMacExternalAgentHost {
                     return fail("fixed_time requires hour and minute.")
                 }
                 schedule = .fixedTime(hour: hour, minute: minute, weekdays: params["weekdays"] as? [Int])
+            case "webhook": schedule = .webhook(.init())
             case "once":
                 guard let raw = params["runAt"] as? String,
                     let date = Self.isoFormatter.date(from: raw)
                 else { return fail("once requires ISO-8601 runAt.") }
                 schedule = .once(runAt: date)
             default:
-                return fail("scheduleType must be interval, fixed_time, or once.")
+                return fail("scheduleType must be interval, fixed_time, once or webhook.")
             }
             let activeShownSpace = bridge.activeBrowser?.shownSpace
             if let activeShownSpace, !visibleSpaceIDs.contains(activeShownSpace.id) {
@@ -519,40 +525,60 @@ final class OhmMacExternalAgentHost {
             guard let spaceID = activeShownSpace?.id ?? bridge.workingSpace?.id ?? visibleSpaces.first?.id else {
                 return fail("No unlocked, non-private Space is available for this scheduled task.")
             }
-            if !schedule.isOnce, OhmAskTrust.saved.dial == .ask {
-                let ok = await confirmDeviceControl(
-                    summary: "Create recurring scheduled task “\(title)”",
-                    site: String(localized: "Scheduled Tasks"), isUndoable: true)
-                guard ok else { return fail("Cancelled in Ohm.") }
-            }
-            let enabled = (params["enabled"] as? Bool) ?? true
-            let workspacePath = params["workspacePath"] as? String
             let ask = application.ohm.activate().ask
+            let skipIfBusy = params["skipIfBusy"] as? Bool ?? false
+            let bound: BrowserAskThread?
+            if let raw = params["threadID"] as? String {
+                guard let id = UUID(uuidString: raw), let thread = ask.visibleThread(id),
+                    thread.spaceID == spaceID, thread.hostDeviceID == nil, !thread.isDelegatedChild,
+                    !ask.touchesPrivateSpace(thread)
+                else { return fail("Choose a visible local thread in this Space.") }
+                bound = thread
+            } else {
+                bound = nil
+            }
+            let freshSession = params["freshSession"] as? Bool ?? (bound == nil)
+            guard bound != nil || freshSession else { return fail("Choose a thread or start a fresh session.") }
+            let command = params["gateCommand"] as? String
+            let workspace = params["workspacePath"] as? String ?? bound?.workspacePath
+            if let command {
+                let directory = workspace ?? FileManager.default.homeDirectoryForCurrentUser.path
+                guard OhmAskTrust.saved.dial != .look else { return fail("Read only mode blocks shell gates.") }
+                let approved =
+                    OhmAskTrust.saved.permissions.hasFullAccess
+                    ? false
+                    : await approves(
+                        AgentApprovalRequest(
+                            toolName: "schedule_task", domain: "",
+                            actionSummary: "Run scheduled shell command in \(directory)\n\(command)",
+                            reversibility: .irreversible, detail: prompt, kind: .command))
+                let current = OhmAskTrust.saved.permissions
+                guard
+                    ScheduledTaskGatePolicy().allows(
+                        isPrivate: !bridge.spaces().contains { $0.id == spaceID },
+                        readOnly: current.mode == .look, fullAccess: current.hasFullAccess, approved: approved)
+                else { return fail("Gate command not approved.") }
+            } else if !schedule.isOnce, OhmAskTrust.saved.dial == .ask {
+                guard
+                    await confirmDeviceControl(
+                        summary: "Create recurring scheduled task “\(title)”",
+                        site: String(localized: "Scheduled Tasks"), isUndoable: true)
+                else { return fail("Cancelled in Ohm.") }
+            }
+            guard let live = ask.scheduledTaskStore, !Task.isCancelled, !isStopped else {
+                return fail("Couldn’t activate the scheduled task store.")
+            }
             do {
-                let created: OhmScheduledTask
-                if let live = ask.scheduledTaskStore {
-                    created = try live.create(
-                        title: title, prompt: prompt, schedule: schedule, enabled: enabled,
-                        ownerSpaceID: spaceID, freshSession: freshSession,
-                        workspacePath: workspacePath)
-                } else {
-                    // Stage disabled so the bootstrap store never arms a timer before the live store takes over.
-                    let bootstrap = OhmScheduledTaskStore(delivering: { _ in false })
-                    let staged = try bootstrap.create(
-                        title: title, prompt: prompt, schedule: schedule, enabled: false,
-                        ownerSpaceID: spaceID, freshSession: freshSession,
-                        workspacePath: workspacePath)
-                    bootstrap.stopTimer()
-                    guard let live = ask.scheduledTaskStore else {
-                        return fail("Couldn’t activate the scheduled task store.")
-                    }
-                    created =
-                        enabled
-                        ? try live.resume(
-                            id: staged.id, ownerThreadID: staged.ownerThreadID, ownerSpaceID: staged.ownerSpaceID)
-                        : staged
-                }
-                return ["ok": true, "task": OhmJSON.object(created), "id": created.id.uuidString]
+                let candidate = OhmScheduledTask(
+                    title: title, prompt: prompt, schedule: schedule,
+                    enabled: params["enabled"] as? Bool ?? true, boundThreadID: bound?.id, ownerSpaceID: spaceID,
+                    freshSession: freshSession,
+                    gateCommand: command, gateTimeoutSeconds: params["gateTimeoutSeconds"] as? Int ?? 30,
+                    skipIfBusy: skipIfBusy, workspacePath: workspace)
+                try ask.checkScheduledWake(candidate, checkBusy: false)
+                let created = try live.create(candidate)
+                let base = await live.webhookServer?.publicBaseURL()
+                return ["ok": true, "task": live.reply(for: created, publicBase: base), "id": created.id.uuidString]
             } catch { return fail(error.localizedDescription) }
         case "pause", "resume", "delete", "run_now":
             guard let rawID = params["id"] as? String, let id = UUID(uuidString: rawID) else {
@@ -580,7 +606,10 @@ final class OhmMacExternalAgentHost {
                 case "run_now":
                     let status = try await store.runNow(
                         id: id, ownerThreadID: existing.ownerThreadID, ownerSpaceID: existing.ownerSpaceID)
-                    return ["ok": true, "status": status.rawValue]
+                    let note = store.task(
+                        id: id, ownerThreadID: existing.ownerThreadID, ownerSpaceID: existing.ownerSpaceID)?
+                        .lastStatusNote
+                    return ["ok": true, "status": status.rawValue, "lastStatusNote": note ?? ""]
                 default:
                     return fail("Unknown schedule action '\(verb)'.")
                 }

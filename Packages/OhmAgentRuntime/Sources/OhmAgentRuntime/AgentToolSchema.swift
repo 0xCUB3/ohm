@@ -299,6 +299,23 @@ public actor EphemeralSecretVault {
         scheduleExpirySweep()
         return paths
     }
+    func signingSecret(at path: String) throws -> String {
+        sweepExpired()
+        guard batches.contains(where: { $0.paths.contains(path) }) else {
+            throw AgentDispatchError.blockedByPolicy("Use a current request_secret file from this session.")
+        }
+        let fd = Darwin.open(path, O_RDONLY | O_NOFOLLOW | O_NONBLOCK)
+        guard fd >= 0 else { throw CocoaError(.fileReadNoPermission) }
+        let file = FileHandle(fileDescriptor: fd, closeOnDealloc: true)
+        defer { try? file.close() }
+        var info = stat()
+        guard fstat(fd, &info) == 0, info.st_uid == geteuid(), info.st_mode & S_IFMT == S_IFREG,
+            info.st_mode & 0o777 == 0o600, let data = try file.read(upToCount: 8193), data.count <= 8192,
+            let secret = String(data: data, encoding: .utf8), !secret.isEmpty
+        else { throw CocoaError(.fileReadNoPermission) }
+        return secret
+    }
+
     public func cleanup() {
         expiryTask?.cancel()
         (expiryTask, batches) = (nil, [])
@@ -924,7 +941,24 @@ public enum AgentToolCatalog {
                 [
                     "action": en(["list", "create", "update", "pause", "resume", "delete", "run_now"]),
                     "id": str("Task UUID"), "title": s, "prompt": s,
-                    "scheduleType": en(["interval", "fixed_time", "once"]), "everySeconds": int(min: 1),
+                    "scheduleType": en(["interval", "fixed_time", "once", "webhook"]), "everySeconds": int(min: 60),
+                    "gateCommand": str("Approved zsh command. Nonzero exit skips the wake at zero tokens."),
+                    "gateTimeoutSeconds": int(30, min: 1, max: 120), "skipIfBusy": f,
+                    "signature": obj(
+                        [
+                            "header": s, "encoding": en(["hex", "base64"]), "prefix": s, "secret": s,
+                            "secretRef": str("request_secret file"),
+                        ], required: ["header"]),
+                    "filters": arr(
+                        obj(
+                            [
+                                "path": s, "op": en(["equals", "notEquals", "startsWith", "in", "exists"]), "value": s,
+                                "values": arr(s),
+                            ], required: ["path", "op"])),
+                    "dedupe": obj([
+                        "replayKey": s, "coalesceKey": s, "coalesceWindowSeconds": int(120, min: 10, max: 3600),
+                    ]),
+                    "maxDeliveryAgeMinutes": int(min: 1, max: 1440),
                     "hour": int(min: 0, max: 23), "minute": int(min: 0, max: 59), "weekdays": arr(int(min: 1, max: 7)),
                     "runAt": str("ISO-8601"), "enabled": b, "freshSession": t,
                     "sendMode": en(["queue", "auto"], "queue", "queue or auto-steer bound thread"), "workspacePath": s,
@@ -1051,13 +1085,14 @@ public actor AgentToolDispatcher {
     public var secretPromptHandler: SecretPromptHandler?
     public let secretVault: EphemeralSecretVault
     private var ownedDeviceController: OhmDeviceController?
-    private var ownedScheduledTaskStore: OhmScheduledTaskStore?
+    private let ownedScheduledTaskStore: OhmScheduledTaskStore?
     private var scheduledTaskStoreProvider: (@Sendable () async -> OhmScheduledTaskStore?)?
     private var watcherThreadID: UUID?
     private var pullRequestWatcherProvider: (@Sendable () async -> OhmPullRequestWatcher?)?
     private var onDeviceOpened: (@Sendable (String) async -> Void)?
     private var isTabOwnedByOtherAgent: (@Sendable (UUID) async -> Bool)?
     private var allowsUnthreadedScheduleAccess = false
+    private var scheduleSpaces: (@Sendable () async -> Set<UUID>)?
     public private(set) var drivingSession = DrivingSession()
     public private(set) var scopeTaintGate = ScopeTaintGate()
     public private(set) var dispatchGrantGate = DispatchGrantGate()
@@ -1106,7 +1141,10 @@ public actor AgentToolDispatcher {
     }
     public func setOnDeviceOpened(_ handler: (@Sendable (String) async -> Void)?) { onDeviceOpened = handler }
     public func setOtherAgentTabCheck(_ check: (@Sendable (UUID) async -> Bool)?) { isTabOwnedByOtherAgent = check }
-    public func setAllowsUnthreadedScheduleAccess(_ allowed: Bool) { allowsUnthreadedScheduleAccess = allowed }
+    public func setAllowsUnthreadedScheduleAccess(_ allowed: Bool, spaces: (@Sendable () async -> Set<UUID>)? = nil) {
+        allowsUnthreadedScheduleAccess = allowed
+        scheduleSpaces = spaces
+    }
     public func setScheduledTaskStoreProvider(_ provider: (@Sendable () async -> OhmScheduledTaskStore?)?) {
         scheduledTaskStoreProvider = provider
     }
@@ -1114,12 +1152,12 @@ public actor AgentToolDispatcher {
         threadID: UUID, pullRequestWatcher: (@Sendable () async -> OhmPullRequestWatcher?)?
     ) { (watcherThreadID, pullRequestWatcherProvider) = (threadID, pullRequestWatcher) }
     private func resolvedDeviceController() -> OhmDeviceController { ownedDeviceController ?? .shared }
-    private func resolvedScheduledTaskStore() async -> OhmScheduledTaskStore {
+    private func resolvedScheduledTaskStore() async throws -> OhmScheduledTaskStore {
         if let existing = ownedScheduledTaskStore { return existing }
-        if let provided = await scheduledTaskStoreProvider?() { return provided }
-        let created = OhmScheduledTaskStore()
-        ownedScheduledTaskStore = created
-        return created
+        guard let provided = await scheduledTaskStoreProvider?() else {
+            throw Self.blocked("Scheduling is unavailable.")
+        }
+        return provided
     }
     public func restrictTools(to allowed: Set<String>?) {
         allowedToolNames = allowedToolNames.flatMap { e in allowed.map { e.intersection($0) } } ?? allowed
@@ -2247,15 +2285,6 @@ public actor AgentToolDispatcher {
         let sentence = trimmed.firstIndex(of: ".").map { String(trimmed[...$0]) } ?? trimmed
         return sentence.count <= 160 ? sentence : String(sentence.prefix(157)) + "..."
     }
-    private func requireOwnedTaskID(
-        _ args: [String: Any], in store: OhmScheduledTaskStore, threadID: UUID, spaceID: UUID?
-    ) throws -> UUID {
-        let id = try Self.uuid("id", args)
-        guard store.task(id: id, ownerThreadID: threadID, ownerSpaceID: spaceID) != nil else {
-            throw Self.blocked("Scheduled task not found or belongs to another thread or Space.")
-        }
-        return id
-    }
     private func validatedTaskWorkspace(_ raw: String?) async throws -> String? {
         let trimmed = Self.trimmed(raw)
         guard !trimmed.isEmpty else { return nil }
@@ -2270,22 +2299,95 @@ public actor AgentToolDispatcher {
         }
         return canonical
     }
-    private func authorizeRecurringSchedule(
-        title: String, prompt: String, verb: String, context: AgentPolicyContext
+    private func authorizeSchedule(
+        title: String, prompt: String, verb: String, schedule: OhmTaskSchedule,
+        command: String?, workspace: String?, context: AgentPolicyContext
     ) async throws {
         let permissions = await context.currentPermissions()
-        guard permissions.mode == .ask else { return }
-        try await authorize(
-            AgentApprovalRequest(
-                toolName: "schedule_task", domain: "",
-                actionSummary: "\(verb) recurring scheduled task “\(title)”",
-                reversibility: .ohmCanUndo, detail: prompt, kind: .command),
-            asksAlways: true, context: context)
+        guard permissions.mode != .look else { throw Self.blocked("Scheduled tasks require write access.") }
+        guard let command else {
+            if !schedule.isOnce && !permissions.hasFullAccess {
+                try await authorize(
+                    AgentApprovalRequest(
+                        toolName: "schedule_task", domain: "",
+                        actionSummary: "\(verb) recurring scheduled task “\(title)”",
+                        reversibility: .ohmCanUndo, detail: prompt, kind: .command), asksAlways: true, context: context)
+            }
+            return
+        }
+        let directory = workspace ?? FileManager.default.homeDirectoryForCurrentUser.path
+        let request = AgentApprovalRequest(
+            toolName: "schedule_task", domain: "",
+            actionSummary: "\(verb) scheduled shell command in \(directory)\n\(command)",
+            reversibility: .irreversible, detail: "gateCommand\n\(command)\nworkspacePath\n\(directory)\n\n\(prompt)",
+            kind: .command)
+        let approved = try await authorize(request, asksAlways: true, context: context)
+        let current = await context.currentPermissions()
+        guard !Task.isCancelled,
+            ScheduledTaskGatePolicy().allows(
+                isPrivate: context.isPrivateSpace || context.effectiveMemoryAccess.isPrivateSpace,
+                readOnly: current.mode == .look, fullAccess: current.hasFullAccess, approved: approved)
+        else { throw Self.blocked("Gate command requires approval.") }
     }
+
+    private struct WebhookArguments: Decodable {
+        struct Signing: Decodable {
+            let header: String
+            let encoding: OhmWebhookSchedule.Signature.Encoding?
+            let prefix: String?
+            let secret: String?
+            let secretRef: String?
+        }
+        let signature: Signing?
+        let filters: [OhmWebhookSchedule.Filter]?
+        let dedupe: OhmWebhookSchedule.Dedupe?
+        let maxDeliveryAgeMinutes: Int?
+    }
+
+    private func taskSchedule(_ args: [String: Any], existing: OhmTaskSchedule? = nil) async throws -> OhmTaskSchedule {
+        let webhook =
+            Self.str("scheduleType", args) == "webhook" || (args["scheduleType"] == nil && existing?.webhook != nil)
+        guard webhook else {
+            if let existing, args["scheduleType"] == nil { return existing }
+            return try Self.parseTaskSchedule(args)
+        }
+        var hook = existing?.webhook ?? OhmWebhookSchedule()
+        let options = try Self.jsonDecoder.decode(
+            WebhookArguments.self, from: JSONSerialization.data(withJSONObject: args))
+        if let sign = options.signature {
+            let secret: String
+            if let path = sign.secretRef, sign.secret == nil {
+                secret = try await secretVault.signingSecret(at: path)
+            } else if let raw = sign.secret, sign.secretRef == nil {
+                secret = raw
+            } else {
+                throw Self.invalid("Specify either secretRef or secret.")
+            }
+            hook.signature = .init(
+                header: sign.header, encoding: sign.encoding ?? .hex, prefix: sign.prefix ?? "", secret: secret)
+        }
+        if let filters = options.filters { hook.filters = filters }
+        if let dedupe = options.dedupe { hook.dedupe = dedupe }
+        if let age = options.maxDeliveryAgeMinutes { hook.maxDeliveryAgeMinutes = age }
+        try hook.validate()
+        return .webhook(hook)
+    }
+
     private func executeScheduleTask(args: [String: Any], context: AgentPolicyContext) async throws -> String {
         try requireNonPrivate(context)
-        let store = await resolvedScheduledTaskStore()
+        guard !context.effectiveMemoryAccess.isPrivateSpace, await context.currentPermissions().mode != .look else {
+            throw Self.blocked("Scheduled tasks require a non-private Space and write access.")
+        }
+        guard args["gateScript"] == nil,
+            args["gateCommand"] == nil || args["gateCommand"] is String,
+            args["workspacePath"] == nil || args["workspacePath"] is String
+        else { throw Self.invalid("Use gateCommand and workspacePath strings for scheduled gates.") }
+        let store = try await resolvedScheduledTaskStore()
         let action = try Self.req("action", args)
+        func reply(_ task: OhmScheduledTask) async -> String {
+            let base = task.schedule.webhook == nil ? nil : await store.webhookServer?.publicBaseURL()
+            return Self.json(store.reply(for: task, publicBase: base))
+        }
         let spaceID: UUID?
         if let rawSpace = context.memoryAccess?.spaceID, !rawSpace.isEmpty {
             guard let parsed = UUID(uuidString: rawSpace) else {
@@ -2295,98 +2397,84 @@ public actor AgentToolDispatcher {
         } else {
             spaceID = nil
         }
-        guard let threadID = watcherThreadID else {
-            guard allowsUnthreadedScheduleAccess else {
-                throw Self.blocked("schedule_task requires an active thread.")
-            }
-            switch action {
-            case "list":
-                return try encodeCodable(store.allTasks())
-            case "pause", "resume", "delete", "run_now":
-                let id = try Self.uuid("id", args)
-                guard let existing = store.allTasks().first(where: { $0.id == id }) else {
-                    throw Self.blocked("Scheduled task not found.")
-                }
-                let (ownerThread, ownerSpace) = (existing.ownerThreadID, existing.ownerSpaceID)
-                switch action {
-                case "pause":
-                    return try encodeCodable(
-                        try store.pause(id: id, ownerThreadID: ownerThread, ownerSpaceID: ownerSpace))
-                case "resume":
-                    return try encodeCodable(
-                        try store.resume(id: id, ownerThreadID: ownerThread, ownerSpaceID: ownerSpace))
-                case "delete":
-                    try store.delete(id: id, ownerThreadID: ownerThread, ownerSpaceID: ownerSpace)
-                    return Self.json(["ok": true, "deleted": id.uuidString])
-                case "run_now":
-                    let status = try await store.runNow(id: id, ownerThreadID: ownerThread, ownerSpaceID: ownerSpace)
-                    return Self.json(["ok": true, "status": status.rawValue])
-                default:
-                    throw Self.invalid("Unknown schedule_task action '\(action)'")
-                }
-            default:
-                throw Self.blocked("schedule_task requires an active thread.")
-            }
+        let threadID = watcherThreadID
+        guard threadID != nil || allowsUnthreadedScheduleAccess else {
+            throw Self.blocked("schedule_task requires an active thread.")
         }
-        switch action {
-        case "list":
-            return try encodeCodable(store.list(ownerThreadID: threadID, ownerSpaceID: spaceID))
-        case "create":
-            let schedule = try Self.parseTaskSchedule(args)
+        let visible = await scheduleSpaces?()
+        let tasks =
+            threadID == nil
+            ? store.allTasks().filter { task in
+                guard let visible else { return true }
+                return task.ownerSpaceID.map(visible.contains) ?? false
+            } : store.list(ownerThreadID: threadID, ownerSpaceID: spaceID)
+        if action == "list" {
+            let base = await store.webhookServer?.publicBaseURL()
+            return OhmJSON.string(tasks.map { store.reply(for: $0, publicBase: base) })
+        }
+        if action == "create" {
+            guard let threadID else { throw Self.blocked("schedule_task requires an active thread.") }
+            let schedule = try await taskSchedule(args)
             let title = try Self.req("title", args)
             let prompt = try Self.req("prompt", args)
-            if !schedule.isOnce {
-                try await authorizeRecurringSchedule(title: title, prompt: prompt, verb: "Create", context: context)
-            }
             let sendMode: OhmScheduledTaskSendMode =
                 try Self.optionalEnumArg("sendMode", in: args, error: "sendMode must be 'queue' or 'auto'") ?? .queue
             let defaultWorkspace = await workspaceService.boundWorkspaceURL?.path
-            let workspacePath = try await validatedTaskWorkspace(Self.str("workspacePath", args)) ?? defaultWorkspace
-            return try encodeCodable(
+            let workspace = try await validatedTaskWorkspace(Self.str("workspacePath", args)) ?? defaultWorkspace
+            let command = Self.str("gateCommand", args)
+            try await authorizeSchedule(
+                title: title, prompt: prompt, verb: "Create", schedule: schedule, command: command,
+                workspace: workspace, context: context)
+            return await reply(
                 try store.create(
-                    title: title, prompt: prompt,
-                    schedule: schedule, enabled: Self.flag("enabled", args, true), boundThreadID: threadID,
-                    ownerThreadID: threadID, ownerSpaceID: spaceID,
-                    freshSession: Self.flag("freshSession", args, true), sendMode: sendMode,
-                    workspacePath: workspacePath))
+                    title: title, prompt: prompt, schedule: schedule,
+                    enabled: Self.flag("enabled", args, true), boundThreadID: threadID, ownerThreadID: threadID,
+                    ownerSpaceID: spaceID,
+                    freshSession: Self.flag("freshSession", args, true), sendMode: sendMode, gateCommand: command,
+                    gateTimeoutSeconds: Self.int("gateTimeoutSeconds", args) ?? 30,
+                    skipIfBusy: Self.flag("skipIfBusy", args), workspacePath: workspace))
+        }
+        let id = try Self.uuid("id", args)
+        guard let existing = tasks.first(where: { $0.id == id }) else {
+            throw Self.blocked("Scheduled task not found or belongs to another thread or Space.")
+        }
+        let owner = existing.ownerThreadID
+        let space = existing.ownerSpaceID
+        switch action {
         case "update":
-            let id = try requireOwnedTaskID(args, in: store, threadID: threadID, spaceID: spaceID)
-            guard let existing = store.task(id: id, ownerThreadID: threadID, ownerSpaceID: spaceID) else {
-                throw Self.blocked("Scheduled task not found or belongs to another thread or Space.")
-            }
-            let schedule = args["scheduleType"] != nil ? try Self.parseTaskSchedule(args) : nil
-            let effectiveSchedule = schedule ?? existing.schedule
-            if !effectiveSchedule.isOnce {
-                let title = Self.str("title", args) ?? existing.title
-                let prompt = Self.str("prompt", args) ?? existing.prompt
-                try await authorizeRecurringSchedule(title: title, prompt: prompt, verb: "Update", context: context)
-            }
+            guard threadID != nil else { throw Self.blocked("schedule_task requires an active thread.") }
+            let schedule = try await taskSchedule(args, existing: existing.schedule)
+            let title = Self.str("title", args) ?? existing.title
+            let prompt = Self.str("prompt", args) ?? existing.prompt
+            let workspace = try await validatedTaskWorkspace(Self.str("workspacePath", args)) ?? existing.workspacePath
+            let raw = Self.str("gateCommand", args) ?? existing.gateCommand
+            let command = raw == "" ? nil : raw
             let sendMode: OhmScheduledTaskSendMode? = try Self.optionalEnumArg(
                 "sendMode", in: args, error: "sendMode must be 'queue' or 'auto'")
-            let workspace = try await validatedTaskWorkspace(Self.str("workspacePath", args))
-            return try encodeCodable(
-                try store.update(id: id, ownerThreadID: threadID, ownerSpaceID: spaceID) { t in
-                    if let v = Self.str("title", args) { t.title = v }
-                    if let v = Self.str("prompt", args) { t.prompt = v }
-                    if let schedule { t.schedule = schedule }
-                    if let v = args["enabled"] as? Bool { t.enabled = v }
-                    if let v = args["freshSession"] as? Bool { t.freshSession = v }
-                    if let sendMode { t.sendMode = sendMode }
-                    if let workspace { t.workspacePath = workspace }
+            try await authorizeSchedule(
+                title: title, prompt: prompt, verb: "Update", schedule: schedule, command: command,
+                workspace: workspace, context: context)
+            return await reply(
+                try store.update(id: id, ownerThreadID: owner, ownerSpaceID: space) { task in
+                    guard task == existing else { throw Self.blocked("Task changed during approval. Review it again.") }
+                    task.title = title
+                    task.prompt = prompt
+                    task.schedule = schedule
+                    task.gateCommand = command
+                    task.workspacePath = workspace
+                    if let timeout = Self.int("gateTimeoutSeconds", args) { task.gateTimeoutSeconds = timeout }
+                    if let busy = args["skipIfBusy"] as? Bool { task.skipIfBusy = busy }
+                    if let enabled = args["enabled"] as? Bool { task.enabled = enabled }
+                    if let fresh = args["freshSession"] as? Bool { task.freshSession = fresh }
+                    if let sendMode { task.sendMode = sendMode }
                 })
-        case "pause":
-            let id = try requireOwnedTaskID(args, in: store, threadID: threadID, spaceID: spaceID)
-            return try encodeCodable(try store.pause(id: id, ownerThreadID: threadID, ownerSpaceID: spaceID))
-        case "resume":
-            let id = try requireOwnedTaskID(args, in: store, threadID: threadID, spaceID: spaceID)
-            return try encodeCodable(try store.resume(id: id, ownerThreadID: threadID, ownerSpaceID: spaceID))
+        case "pause": return await reply(try store.pause(id: id, ownerThreadID: owner, ownerSpaceID: space))
+        case "resume": return await reply(try store.resume(id: id, ownerThreadID: owner, ownerSpaceID: space))
         case "delete":
-            let id = try requireOwnedTaskID(args, in: store, threadID: threadID, spaceID: spaceID)
-            try store.delete(id: id, ownerThreadID: threadID, ownerSpaceID: spaceID)
+            try store.delete(id: id, ownerThreadID: owner, ownerSpaceID: space)
             return Self.json(["ok": true, "deleted": id.uuidString])
         case "run_now":
-            let id = try requireOwnedTaskID(args, in: store, threadID: threadID, spaceID: spaceID)
-            let status = try await store.runNow(id: id, ownerThreadID: threadID, ownerSpaceID: spaceID)
+            let status = try await store.runNow(id: id, ownerThreadID: owner, ownerSpaceID: space)
             return Self.json(["ok": true, "status": status.rawValue])
         default: throw Self.invalid("Unknown schedule_task action '\(action)'")
         }
@@ -2408,7 +2496,7 @@ public actor AgentToolDispatcher {
                 throw Self.invalid("runAt must be ISO-8601")
             }
             return .once(runAt: date)
-        default: throw Self.invalid("scheduleType must be interval, fixed_time, or once")
+        default: throw Self.invalid("scheduleType must be interval, fixed_time, once or webhook")
         }
     }
 
@@ -2615,7 +2703,7 @@ public actor AgentToolDispatcher {
             output["note"] =
                 redacted.duration == nil && redacted.tracks.isEmpty
                 ? "The page has no media with captions to read."
-                : "The page hands out no caption text here. If the site shows a transcript of its own, open it in a `browser_copy` and read it there, leaving the person's tab alone."
+                : "The page has no readable caption tracks here. Use `browser_media` for storyboard frames and on-device audio transcription, or read an on-page transcript directly if visible."
         }
         return Self.json(output)
     }
