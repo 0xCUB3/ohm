@@ -676,6 +676,14 @@
         "mac",
         "ios"
       ]
+    },
+    {
+      "id": "liquid-glass-sidebar-switch-and-update-indicator",
+      "category": "improved",
+      "message": "The vertical sidebar Tabs and Agents switcher now slides and swipes with a Liquid Glass pill, and available updates show a gentle notice plus an unobtrusive update indicator in the sidebar footer or toolbar.",
+      "platforms": [
+        "mac"
+      ]
     }
   ]
 }

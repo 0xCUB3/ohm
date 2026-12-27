@@ -28,6 +28,7 @@ final class BrowserToolbarState {
     let askHeader: OrbitAskHeader
     @ObservationIgnored weak var actions: Actions?
     @ObservationIgnored weak var ohm: OhmIntelligenceHost?
+    weak var softwareUpdates: BrowserSoftwareUpdateService?
     @ObservationIgnored weak var windows: BrowserMacWindows?
     @ObservationIgnored weak var paletteController: OrbitCommandPaletteController?
     var style = BrowserWindowToolbar.Style.none
@@ -201,7 +202,7 @@ struct BrowserToolbarContext: ViewModifier {
     let state: BrowserToolbarState
     func body(content: Content) -> some View {
         content.disabled(!state.setupCompleted).allowsHitTesting(state.setupCompleted).environment(state.model)
-            .environment(state.ohm).environment(\.browserMacWindows, state.windows)
+            .environment(state.ohm).environment(state.softwareUpdates).environment(\.browserMacWindows, state.windows)
     }
 }
 

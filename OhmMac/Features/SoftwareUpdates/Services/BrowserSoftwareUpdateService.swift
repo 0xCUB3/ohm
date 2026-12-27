@@ -345,6 +345,7 @@ final class BrowserSoftwareUpdateService {
     @ObservationIgnored private let updaterDelegate: UpdaterDelegate
     @ObservationIgnored private let updater: SPUUpdater
     @ObservationIgnored private let refreshCoordinator: BrowserSoftwareUpdateRefreshCoordinator
+    @ObservationIgnored private var announcedNoticeKey: String?
 
     /// The last status the updater rested in, which a canceled check or download returns to.
     @ObservationIgnored private var restingStatus = Status.idle
@@ -455,6 +456,37 @@ final class BrowserSoftwareUpdateService {
     private func show(_ status: Status) {
         if !status.isWorking { restingStatus = status }
         self.status = status
+    }
+
+    // MARK: - Actions - Indicator
+
+    /// Whether the window chrome should show the subtle update button.
+    var showsIndicator: Bool {
+        guard isEnabled else { return false }
+        switch status {
+        case .available, .downloading, .readyToInstall: return true
+        case .idle, .checking, .upToDate, .failed: return false
+        }
+    }
+
+    /// Consumes a one-time gentle top-of-window notice message when a new update becomes available or ready.
+    func consumePendingUpdateNotice() -> String? {
+        guard isEnabled else { return nil }
+        let key: String
+        let message: String
+        switch status {
+        case .available(let version, let build, _):
+            key = "available:\(version):\(build ?? "")"
+            message = String(localized: "Ohm \(version) is available")
+        case .readyToInstall(let version):
+            key = "ready:\(version)"
+            message = String(localized: "Ohm \(version) is ready to install")
+        case .idle, .checking, .upToDate, .downloading, .failed:
+            return nil
+        }
+        guard announcedNoticeKey != key else { return nil }
+        announcedNoticeKey = key
+        return message
     }
 
     // MARK: - Actions - Installing

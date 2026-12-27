@@ -135,7 +135,17 @@ final class BrowserWindowToolbar: NSObject {
         let shown: NSToolbar? = state.style == .items ? toolbar : state.style == .titleBar ? titleBar : nil
         if window?.toolbar !== shown { window?.toolbar = shown }
         if state.style == .items {
-            arrange(arrangement.items(showing: shownExtensions))
+            var ordered = arrangement.items(showing: shownExtensions)
+            if state.softwareUpdates?.showsIndicator == true,
+                !ordered.contains(BrowserToolbarArrangement.softwareUpdate)
+            {
+                let anchor =
+                    ordered.firstIndex(where: {
+                        ["downloads", "share", "activity", "newTab", BrowserToolbarArrangement.askToggle].contains($0)
+                    }) ?? ordered.count
+                ordered.insert(BrowserToolbarArrangement.softwareUpdate, at: anchor)
+            }
+            arrange(ordered)
         }
         let items = toolbar.items
         items.forEach(refresh)

@@ -28,6 +28,7 @@ struct OrbitMacShellView: View {
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @Environment(\.layoutDirection) private var layoutDirection
     @Environment(OhmIntelligenceHost.self) private var ohm: OhmIntelligenceHost?
+    @Environment(BrowserSoftwareUpdateService.self) private var softwareUpdates: BrowserSoftwareUpdateService?
 
     @AppStorage(BrowserTabLayout.storageKey) private var layout = BrowserTabLayout.standard
     @State private var isWindowFullScreen = false
@@ -449,6 +450,7 @@ struct OrbitMacShellView: View {
         actions.toggleAsk = toggleAsk
         actions.editor = { palette(fieldOnly: true) }
         state.ohm = ohm
+        state.softwareUpdates = softwareUpdates
         state.windows = windows
         state.paletteController = paletteController
         // AppKit centers the native traffic lights in its unified titlebar. In the vertical layout the page
@@ -655,15 +657,27 @@ struct OrbitMacShellView: View {
 
     private func sidebarFooter() -> some View {
         let downloads = OrbitDownloadsButton(model: model, arrowEdge: .top)
+        let showsUpdate = softwareUpdates?.showsIndicator == true
         let activity = OrbitAgentBeadsButton(
             ohm: ohm, controller: agentBeads, currentSpaceID: model.browser.shownSpace?.id,
             arrowEdge: .top)
         let showsActivity = canShowAskDrawer && activity.isShown
         return SidebarFooterLayout(spacing: 8) {
-            if downloads.isShown {
-                downloads.buttonStyle(BrowserFieldButtonStyle.titlebar)
-                    .modifier(OrbitTabStripSurface(isShown: true, isInteractive: true))
-                    .layoutValue(key: SidebarFooterSlot.self, value: .leading)
+            if showsUpdate || downloads.isShown {
+                HStack(spacing: 8) {
+                    if showsUpdate {
+                        OrbitSoftwareUpdateButton(style: .sidebar, arrowEdge: .top)
+                            .buttonStyle(BrowserFieldButtonStyle.titlebar)
+                            .modifier(OrbitTabStripSurface(isShown: true, isInteractive: true))
+                            .transition(OhmMotion.inPlaceTransition)
+                    }
+                    if downloads.isShown {
+                        downloads.buttonStyle(BrowserFieldButtonStyle.titlebar)
+                            .modifier(OrbitTabStripSurface(isShown: true, isInteractive: true))
+                    }
+                }
+                .animation(OhmMotion.resolved(OhmMotion.micro, reduceMotion: reduceMotion), value: showsUpdate)
+                .layoutValue(key: SidebarFooterSlot.self, value: .leading)
             }
             if hasMultipleVisibleSpaces {
                 SidebarSpaceIndicators(model: model)
@@ -718,6 +732,11 @@ struct OrbitMacShellView: View {
                 .modifier(OrbitShellPane())
                 .overlay { OrbitLiveSessionHost(model: model) }
                 .overlay(alignment: .top) { OrbitNoticeToastHost(model: model) }
+                .onChange(of: softwareUpdates?.status) { _, _ in
+                    guard controlActiveState == .key, let message = softwareUpdates?.consumePendingUpdateNotice()
+                    else { return }
+                    model.chrome.showNotice(BrowserNotice(message: message, systemImage: "arrow.up.circle"))
+                }
                 BrowserExtensionSidePanelColumn(host: model.extensionSidePanel)
                 OrbitDeviceDockHost(
                     model: model, state: deviceDock, onSendScreenshotToAsk: attachDeviceScreenshotToAsk)

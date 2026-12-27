@@ -39,6 +39,17 @@ struct BrowserToolbarItem {
         symbol: "magnifyingglass",
         showsViewInPalette: true, view: { BrowserToolbarLocationHost(state: $0) },
         perform: { $0.model.chrome.openLocation() })
+    static let update = BrowserToolbarItem(
+        name: "update", title: String(localized: "Software Update"), symbol: "arrow.up.circle",
+        isShown: { $0.softwareUpdates?.showsIndicator == true },
+        view: { $0.host(OrbitSoftwareUpdateButton(style: .toolbar, arrowEdge: .bottom)) },
+        popover: Popover { state, _ in
+            state.popover {
+                if let softwareUpdates = state.softwareUpdates {
+                    OrbitSoftwareUpdateButton(style: .toolbar).popover(for: softwareUpdates)
+                }
+            }
+        })
     static let downloads = BrowserToolbarItem(
         name: "downloads", title: String(localized: "Downloads"), symbol: "arrow.down.circle",
         isShown: { OrbitDownloadsButton(model: $0.model).isShown },
@@ -101,8 +112,8 @@ struct BrowserToolbarItem {
         menu: { $0.askHeader.content?.actions() ?? NSMenu() })
 
     static let all = [
-        spaces, history, blocking, location, downloads, share, activity, askTab, ask, newTab, askHistory, askNew,
-        askExpand, askMore,
+        spaces, history, blocking, location, update, downloads, share, activity, askTab, ask, newTab, askHistory,
+        askNew, askExpand, askMore,
     ]
 
     // MARK: - Variables

@@ -656,43 +656,9 @@ private struct OrbitAgentPreviewCard: View {
 
 // MARK: - Sidebar Agents
 
-/// The two sides of a Space in the vertical sidebar, its tabs and its agents, in a recessed track. Which one shows
-/// follows from what the Space has selected.
+/// The two sides of a Space in the vertical sidebar, its tabs and its agents, using the system's native Liquid Glass
+/// segmented control. Which one shows follows from what the Space has selected.
 struct OrbitSidebarSwitch: View {
-    // MARK: - Static Variables
-
-    private static let height: CGFloat = 32
-    private static let inset: CGFloat = 3
-
-    // MARK: - Types
-
-    /// A side's face, with the lifted ground of a selected row on the one that shows.
-    private struct SideStyle: ButtonStyle {
-        let isSelected: Bool
-        @Environment(\.accessibilityReduceMotion) private var reduceMotion
-        @State private var isHovered = false
-
-        func makeBody(configuration: Configuration) -> some View {
-            let isLit = isHovered || configuration.isPressed
-            configuration.label
-                .font(.system(size: 12.5, weight: .medium))
-                .foregroundStyle(isSelected || isLit ? .primary : .secondary)
-                .frame(maxWidth: .infinity, maxHeight: .infinity)
-                .background {
-                    OrbitRowGround(
-                        state: isSelected ? .selected : isLit ? .hovered : .idle,
-                        // Concentric with the track.
-                        radius: OrbitSidebarSwitch.height / 2 - OrbitSidebarSwitch.inset)
-                }
-                .contentShape(Capsule())
-                .onHover { hovering in
-                    withAnimation(OhmMotion.resolved(OhmMotion.hoverFade, reduceMotion: reduceMotion)) {
-                        isHovered = hovering
-                    }
-                }
-        }
-    }
-
     // MARK: - Variables
 
     let space: SpaceModel
@@ -701,42 +667,56 @@ struct OrbitSidebarSwitch: View {
     let showTabs: () -> Void
     let showAgents: () -> Void
 
-    @Environment(\.colorScheme) private var colorScheme
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
+
+    private var selection: Binding<Bool> {
+        Binding(
+            get: { showsAgents },
+            set: { next in
+                if next {
+                    showAgents()
+                } else if showsAgents {
+                    showTabs()
+                }
+            }
+        )
+    }
 
     // MARK: - Body
 
     var body: some View {
         // The most urgent of what the Space's chats are up to. One that touches a locked Space isn't among them.
         let activity = ohm.intelligence?.ask.shellStatusSummaries(in: space.id).first?.lifecycleState
-        HStack(spacing: 0) {
-            Button("Tabs") { if showsAgents { showTabs() } }
-                .buttonStyle(SideStyle(isSelected: !showsAgents))
-                .accessibilityAddTraits(showsAgents ? [] : .isSelected)
+        Picker("Sidebar", selection: selection) {
+            Text("Tabs")
+                .tag(false)
                 .accessibilityIdentifier("orbit-sidebar-tabs")
-            Button(action: showAgents) {
-                // Beside the word, which stays in the middle as it comes and goes.
-                Text("Agents").overlay(alignment: .trailing) {
-                    if activity != nil {
-                        Circle().fill(.tint).frame(width: 6, height: 6).offset(x: 11).transition(.opacity)
-                    }
-                }
-            }
-            .buttonStyle(SideStyle(isSelected: showsAgents))
-            .accessibilityLabel("Agents")
-            .accessibilityValue(Text(verbatim: activity?.title ?? ""))
-            .accessibilityAddTraits(showsAgents ? .isSelected : [])
-            .accessibilityIdentifier("orbit-sidebar-agents")
+            Text("Agents")
+                .tag(true)
+                .accessibilityIdentifier("orbit-sidebar-agents")
         }
-        .padding(Self.inset)
-        .frame(height: Self.height)
-        .background(OrbitTokens.fieldFill(for: colorScheme), in: Capsule())
+        .pickerStyle(.segmented)
+        .labelsHidden()
+        .controlSize(.large)
+        .frame(maxWidth: .infinity)
         .overlay {
-            Capsule().strokeBorder(OrbitTokens.fieldLine(for: colorScheme), lineWidth: 0.5).allowsHitTesting(false)
+            // A segment holds only words, so the activity dot lies beside a hidden copy of them.
+            HStack(spacing: 0) {
+                Color.clear
+                Text("Agents")
+                    .font(.system(size: 13, weight: .medium))
+                    .hidden()
+                    .overlay(alignment: .trailing) {
+                        if activity != nil {
+                            Circle().fill(.tint).frame(width: 6, height: 6).offset(x: 11).transition(.opacity)
+                        }
+                    }
+                    .frame(maxWidth: .infinity)
+            }
+            .allowsHitTesting(false)
         }
-        .animation(OhmMotion.resolved(OhmMotion.hoverFade, reduceMotion: reduceMotion), value: showsAgents)
         .animation(OhmMotion.resolved(OhmMotion.hoverFade, reduceMotion: reduceMotion), value: activity == nil)
-        .accessibilityElement(children: .contain)
+        .accessibilityValue(Text(verbatim: activity?.title ?? ""))
         // The chats come from the store, which holds nothing until something asks for it.
         .task { ohm.activate() }
     }
