@@ -42,6 +42,10 @@ struct OrbitAskComposerView: View {
     }
 
     /// Wraps context chips onto multiple lines while keeping each chip within the container width.
+    private struct ChipMaxWidthKey: LayoutValueKey {
+        static let defaultValue: CGFloat = .infinity
+    }
+
     private struct ContextChipFlowLayout: Layout {
         // MARK: - Variables
 
@@ -61,11 +65,13 @@ struct OrbitAskComposerView: View {
 
         private func layout(subviews: Subviews, width: CGFloat, origin: CGPoint?) -> CGSize {
             var (place, rowHeight, maxX, maxY) = (CGPoint.zero, CGFloat.zero, CGFloat.zero, CGFloat.zero)
-            let bounded = ProposedViewSize(width: width.isFinite ? width : nil, height: nil)
             for subview in subviews {
+                let chipLimit = min(width, subview[ChipMaxWidthKey.self])
                 let ideal = subview.sizeThatFits(.unspecified)
-                let size = width.isFinite && ideal.width > width ? subview.sizeThatFits(bounded) : ideal
-                let clampedWidth = width.isFinite ? min(size.width, width) : size.width
+                let size =
+                    chipLimit.isFinite && ideal.width > chipLimit
+                    ? subview.sizeThatFits(ProposedViewSize(width: chipLimit, height: nil)) : ideal
+                let clampedWidth = chipLimit.isFinite ? min(size.width, chipLimit) : size.width
                 if place.x > 0, place.x + clampedWidth > width + 0.5 {
                     (place, rowHeight) = (CGPoint(x: 0, y: place.y + rowHeight + lineSpacing), 0)
                 }
@@ -896,7 +902,7 @@ struct OrbitAskComposerView: View {
                 Text(verbatim: chip.site).truncationMode(.tail).layoutPriority(0.5)
             }
         }
-        .lineLimit(1).frame(maxWidth: chip.maximumWidth).fixedSize(horizontal: false, vertical: true)
+        .lineLimit(1).fixedSize(horizontal: false, vertical: true)
         .contentShape(.rect).accessibilityElement(children: .combine)
         .accessibilityAddTraits(isSelected ? .isSelected : [])
         .layoutPriority(0)
@@ -957,6 +963,7 @@ struct OrbitAskComposerView: View {
                 Button("Remove", systemImage: "xmark.circle", action: remove).labelStyle(.titleAndIcon)
             }
         }
+        .layoutValue(key: ChipMaxWidthKey.self, value: chip.maximumWidth + 36)
         .id(chip.id)
     }
 
