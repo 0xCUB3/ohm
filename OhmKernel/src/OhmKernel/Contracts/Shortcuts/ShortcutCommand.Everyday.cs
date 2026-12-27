@@ -13,9 +13,10 @@ public sealed partial class ShortcutCommand {
         supportedOn: platform => platform.SupportsMultipleWindows, reservedFromPages: true, runsWithoutWindow: true,
         perform: run => run.Request(new OpenNormalWindow(run.ShownSpace?.Id, InitialUrl: null)));
 
+    // The Mac moves the blank window one modifier up to make room for the Quick Window.
     public static readonly ShortcutCommand NewBlankWindow = new(Kinds.NewBlankWindow, name: "newBlankWindow",
         ShortcutSection.Everyday, title: "New Blank Window", symbol: "macwindow.badge.plus",
-        shortcuts: [new(DevicePlatform.Desktop, Character("n", Command | Option), YieldsToOverrides: true)],
+        shortcuts: [new(DevicePlatform.Desktop, Character("n", Command | Option | Shift), YieldsToOverrides: true)],
         searchTerms: "temporary disposable unsynced window",
         supportedOn: platform => platform.SupportsBlankWindows,
         availableWhen: (facts, _) => facts.ShowsSpace && !facts.IsPrivate, reservedFromPages: true,
@@ -29,15 +30,14 @@ public sealed partial class ShortcutCommand {
         reservedFromPages: true, managesPalette: true,
         perform: run => run.Request(new OpenNewTabPalette()));
 
-    // The Mac moves the Quick Window one modifier up to make room for the blank window.
     public static readonly ShortcutCommand NewQuickWindow = new(Kinds.NewQuickWindow, name: "newQuickWindow",
-        ShortcutSection.Everyday, title: "New Quick Window", symbol: "macwindow.badge.plus",
+        ShortcutSection.Everyday, title: "New Mini Window", symbol: "macwindow.badge.plus",
         shortcuts: [
-            new(DevicePlatform.Desktop, Character("n", Command | Option | Shift), YieldsToOverrides: true),
+            new(DevicePlatform.Desktop, Character("n", Command | Option), YieldsToOverrides: true),
             new(DevicePlatform.Mobile, Character("n", Command | Option), YieldsToOverrides: false)
         ],
-        searchTerms: "little arc quick lookup",
-        supportedOn: platform => platform == DevicePlatform.Windows,
+        searchTerms: "little arc quick window lookup",
+        supportedOn: platform => platform == DevicePlatform.Desktop || platform == DevicePlatform.Windows,
         availableWhen: ShowingSpace, reservedFromPages: true, runsWithoutWindow: true,
         perform: run => run.Request(new OpenQuickWindow(run.ShownSpace?.Id, InitialUrl: null)));
 

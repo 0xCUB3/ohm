@@ -365,8 +365,8 @@ final class BrowserDesktopWebView: WKWebView {
 
     /// Names WebKit's new-window items for where Ohm opens them, and answers the link's.
     ///
-    /// A tab's page opens them as tabs. A Peek or Quick Window would load them over its own page, so an image or media
-    /// with an address opens in a Quick Window there instead, and the rest go: Ohm has its own item for a link.
+    /// A tab's page opens them as tabs. A Peek or Mini Window would load them over its own page, so an image or media
+    /// with an address opens in a Mini Window there instead, and the rest go: Ohm has its own item for a link.
     private func configureNewWindowItems(
         in menu: NSMenu, for context: BrowserDesktopWebViewMenuContext?, opensTabs: Bool
     ) -> NSMenuItem? {
@@ -375,12 +375,12 @@ final class BrowserDesktopWebView: WKWebView {
             let symbol = "macwindow.badge.plus"
             menu.removeWebKitItems(.webKitOpenLinkInNewWindow, .webKitOpenFrameInNewWindow)
             menu.renameWebKitItem(
-                .webKitOpenImageInNewWindow, String(localized: "Open Image in New Quick Window"), symbol: symbol)
+                .webKitOpenImageInNewWindow, String(localized: "Open Image in New Mini Window"), symbol: symbol)
             menu.renameWebKitItem(
                 .webKitOpenMediaInNewWindow,
                 isAudio
-                    ? String(localized: "Open Audio in New Quick Window")
-                    : String(localized: "Open Video in New Quick Window"), symbol: symbol)
+                    ? String(localized: "Open Audio in New Mini Window")
+                    : String(localized: "Open Video in New Mini Window"), symbol: symbol)
             let action = #selector(openInQuickWindow(_:))
             menu.rebindWebKitItem(
                 .webKitOpenImageInNewWindow, to: context?.imageLinkURL, target: self, action: action)

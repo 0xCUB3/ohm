@@ -15,7 +15,7 @@ public sealed class ExternalLinkDestination {
     /// A Quick Window on the Space remembered for the link's site, when the
     /// preferences remember one and it can open; a tab in the most recent
     /// Space where the platform opens no Quick Windows.
-    public static readonly ExternalLinkDestination QuickWindow = new(name: "quickWindow", title: "Quick Window",
+    public static readonly ExternalLinkDestination QuickWindow = new(name: "quickWindow", title: "Mini Window",
         opensQuickWindow: true, withoutQuickWindows: () => MostRecentSpace, space: (preferences, remembered, context) =>
             preferences.RemembersSpaceBySite && remembered is { } site && context.IsAvailable(site) ? site : context.Fallback());
 

@@ -80,8 +80,8 @@ public sealed class ShortcutCatalogTests {
     }
 
     [Theory]
-    [InlineData("newQuickWindow", "newBlankWindow", "n", ShortcutChord.Command | ShortcutChord.Option)]
-    [InlineData("newTab", "newQuickWindow", "n", ShortcutChord.Command | ShortcutChord.Option | ShortcutChord.Shift)]
+    [InlineData("newBlankWindow", "newQuickWindow", "n", ShortcutChord.Command | ShortcutChord.Option)]
+    [InlineData("newTab", "newBlankWindow", "n", ShortcutChord.Command | ShortcutChord.Option | ShortcutChord.Shift)]
     [InlineData("newTab", "findNext", "g", ShortcutChord.Command)]
     [InlineData("newTab", "findPrevious", "g", ShortcutChord.Command | ShortcutChord.Shift)]
     [InlineData("newTab", "capturePage", "2", ShortcutChord.Command | ShortcutChord.Shift)]

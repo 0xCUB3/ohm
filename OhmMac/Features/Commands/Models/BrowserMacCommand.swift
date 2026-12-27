@@ -10,6 +10,9 @@ struct BrowserMacCommand {
         .newWindow, withoutWindow: .always { $0.open(.normal(sourceWindowID: nil), activation: .key) }
     ) { $0.openNewWindow() }
     static let newBlankWindow = cmd(.newBlankWindow) { $0.openBlankWindow() }
+    static let newQuickWindow = cmd(.newQuickWindow, withoutWindow: .always { $0.openNewQuickWindow() }) {
+        $0.openQuickWindow()
+    }
     static let newTab = cmd(.newTab, palette: true) { $0.openNewTab() }
     static let openLocation = cmd(.openLocation, palette: true) { $0.openLocation() }
     static let toggleCommandBar = cmd(.toggleCommandBar, palette: true) { $0.chrome.toggleCommandBar() }
@@ -129,7 +132,7 @@ struct BrowserMacCommand {
     static let openNextExtension = page(
         .openNextExtension, { $0.canOpenNextExtension }, withoutWindow: .opensNextExtensionOverKeyPopup,
         { $0.openNextExtension() })
-    /// Opens Ask in the Companion Ask Drawer (or Space's Ask tab), outside private, locked, or Quick Windows.
+    /// Opens Ask in the Companion Ask Drawer (or Space's Ask tab), outside private, locked, or Mini Windows.
     static let toggleAskPanel = cmd(
         .toggleAskPanel,
         { $0.offersAsk && $0.browser.shownTab?.nativeView != .ask && !$0.chrome.isCommandPalettePresented },
@@ -146,7 +149,7 @@ struct BrowserMacCommand {
         run: { if let selection = $0.numberedSelections[$1] { $0.select(selection) } },
         withoutWindow: nil, actsOnPage: false, managesPalette: false, isOfferedInMenuBar: true)
     static let all = [
-        newWindow, newBlankWindow, newTab, openLocation, toggleCommandBar, openFile, newPrivateWindow,
+        newWindow, newBlankWindow, newQuickWindow, newTab, openLocation, toggleCommandBar, openFile, newPrivateWindow,
         closeTabOrWindow, closeWindow, back, forward, reloadPage, stopLoading, reloadFromOrigin,
         toggleSelectedTabPinned, toggleSelectedTabSaved, returnToSavedAddress, duplicateTab, reopenClosedTab,
         clearOtherTabs, clearAllTabs, archiveTab, previousTab, nextTab, mostRecentTab, mostRecentTabBackward,

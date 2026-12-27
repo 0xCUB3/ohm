@@ -119,6 +119,7 @@ struct BrowserCommandActions: BrowserNumberedSelectionPerformer {
 
     func openNewTab() { chrome.openNewTab(in: browser, pages: pages, spaceAccess: spaceAccess) }
     func openNewWindow() { windows?.openNewWindow(beside: targetWindowID) }
+    func openQuickWindow() { windows?.openNewQuickWindow(beside: targetWindowID) }
     func openPrivateWindow() { windows?.openPrivateWindow() }
     func closeKeyWindow() { NSApp.keyWindow?.performClose(nil) }
 

@@ -25,7 +25,7 @@ struct BrowserPageContextMenuAction {
         case trailing
     }
 
-    /// Runs the row on the page; Quick Windows and Peeks have no navigation context.
+    /// Runs the row on the page; Mini Windows and Peeks have no navigation context.
     typealias Perform = @MainActor (BrowserPage, BrowserPageNavigationContext?, BrowserTabRuntimeAssignment?) -> Bool
 
     // MARK: - Variables
@@ -72,7 +72,7 @@ struct BrowserPageContextMenuAction {
 
     static func quickWindow(_ linkURL: URL) -> BrowserPageContextMenuAction {
         .init(
-            kind: .quickWindow, title: String(localized: "Open Link in New Quick Window"),
+            kind: .quickWindow, title: String(localized: "Open Link in Mini Window"),
             symbolName: "macwindow.badge.plus", linkURL: linkURL, selectionText: nil
         ) { page, _, _ in page.openInQuickWindow(linkURL) }
     }
@@ -270,6 +270,7 @@ extension BrowserPage {
         if let linkURL, ExternalWebLink.accepts(linkURL), linkDestinationHost.canOpenLink(from: source) {
             actions.append(.peek(linkURL))
             if splitLinkHost.canOpenLink(context.tabID, context.assignment) { actions.append(.split(linkURL)) }
+            actions.append(.quickWindow(linkURL))
             for space in linkDestinationHost.otherSpaces(from: source) {
                 actions.append(.space(space, opening: linkURL))
             }

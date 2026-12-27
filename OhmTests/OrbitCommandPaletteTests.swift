@@ -510,6 +510,7 @@ final class OrbitCommandPaletteTests: XCTestCase {
         for windowCommand in [
             ShortcutCommand.newWindow,
             ShortcutCommand.newBlankWindow,
+            ShortcutCommand.newQuickWindow,
             ShortcutCommand.newPrivateWindow,
             ShortcutCommand.openPageInPrivateWindow,
         ] {
@@ -624,7 +625,7 @@ final class OrbitCommandPaletteTests: XCTestCase {
         XCTAssertEqual(browser.shownCards.count, 1)
         XCTAssertFalse(full.contains(try XCTUnwrap(browser.shownTab?.id)))
 
-        // A Quick Window opens over the window and leaves its tabs alone.
+        // A Mini Window opens over the window and leaves its tabs alone.
         var request: BrowserQuickWindowRequest?
         model.pages.popupWindowPresenter = { request = $0 }
         let shown = browser.shownTab?.id

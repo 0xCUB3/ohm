@@ -32,7 +32,7 @@ public sealed class SettingsSection {
     // Links
 
     public static readonly SettingsSection ExternalLinks = new(name: "externalLinks", title: "Links from other apps");
-    public static readonly SettingsSection QuickWindow = new(name: "quickWindow", title: "Quick Window");
+    public static readonly SettingsSection QuickWindow = new(name: "quickWindow", title: "Mini Window");
     public static readonly SettingsSection Peek = new(name: "peek", title: "Peek");
     public static readonly SettingsSection Routing = new(name: "routing", title: "Routing");
 

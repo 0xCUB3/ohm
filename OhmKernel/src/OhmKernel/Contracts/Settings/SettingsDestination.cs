@@ -66,8 +66,8 @@ public sealed class SettingsDestination {
     public static readonly SettingsDestination Links = new(
         name: "links",
         title: "Links",
-        subtitle: "Quick Window and Peek",
-        searchTerms: "external apps Quick Window Peek pinned saved routing open",
+        subtitle: "Mini Window and Peek",
+        searchTerms: "external apps Mini Window Quick Window Peek pinned saved routing open",
         symbol: "link",
         color: Sage,
         placement: SettingsSidebarPlacement.Leading,

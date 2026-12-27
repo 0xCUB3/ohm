@@ -30,7 +30,7 @@ public sealed class PaletteOpening {
 
     /// Opens in the host's Quick Window.
     public static readonly PaletteOpening QuickWindow = new(name: "quickWindow", modifiers: ShortcutModifiers.Option,
-        title: "Open in Quick Window", symbol: "macwindow", offered: (platform, origin) =>
+        title: "Open in Mini Window", symbol: "macwindow", offered: (platform, origin) =>
             platform.Palette.OffersQuickWindowOpening && origin.TabId is not null,
         move: (pick, target) => pick.Native(target), open: null);
 

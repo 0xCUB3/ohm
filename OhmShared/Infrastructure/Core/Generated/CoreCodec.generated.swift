@@ -7,7 +7,7 @@ import Foundation
 enum CoreCodec {
     /// SHA-256 of the canonical contract schema. The core refuses any other.
     static let fingerprint: [UInt8] = [
-        0x6e, 0x1d, 0xcc, 0xcb, 0xa4, 0x88, 0x4d, 0x5d, 0xe8, 0xcd, 0x59, 0xe2, 0xab, 0xc7, 0xec, 0xe3, 0x42, 0xf4, 0x6d, 0x4b, 0x76, 0x61, 0x1c, 0x7c, 0x23, 0xc7, 0x7d, 0x2d, 0x2e, 0x7f, 0x49, 0xaa
+        0x00, 0x2c, 0xe8, 0x7e, 0xde, 0x5e, 0xe7, 0x07, 0x3c, 0x5c, 0x71, 0x58, 0x3d, 0x07, 0x0d, 0xdf, 0x76, 0x9e, 0x44, 0x34, 0x81, 0xab, 0x50, 0x8a, 0x6a, 0x6f, 0xe7, 0x52, 0xb1, 0xf2, 0x90, 0xd5
     ]
     /// SHA-256 of the engine contract alone, which an engine binding registers with.
     static let engineFingerprint: [UInt8] = [
@@ -3343,7 +3343,8 @@ extension AppPreferences {
         let floatsMutedVideo = try reader.readBool()
         let hidesNowPlaying = try reader.readBool()
         let closesWindowWithLastTab = try reader.readBool()
-        self.init(startup: startup, offersTranslation: offersTranslation, automaticallyTranslates: automaticallyTranslates, translationRules: translationRules, checksSpelling: checksSpelling, automaticallyEntersPictureInPicture: automaticallyEntersPictureInPicture, pinnedTabClose: pinnedTabClose, savedTabClose: savedTabClose, savedTabFaviconReturnsToSavedURL: savedTabFaviconReturnsToSavedURL, unloadedSavedTabsStay: unloadedSavedTabsStay, splitFocusFollowsMouse: splitFocusFollowsMouse, automaticallyShowsDeveloperToolbar: automaticallyShowsDeveloperToolbar, showsRecentTabs: showsRecentTabs, newTabPosition: newTabPosition, newTabsJoinFolder: newTabsJoinFolder, confirmsQuit: confirmsQuit, palette: palette, floatsVideoOnAppSwitch: floatsVideoOnAppSwitch, floatsVideoOnDesktopSwitch: floatsVideoOnDesktopSwitch, redocksVideoOnFocus: redocksVideoOnFocus, offersTabTidying: offersTabTidying, floatsMutedVideo: floatsMutedVideo, hidesNowPlaying: hidesNowPlaying, closesWindowWithLastTab: closesWindowWithLastTab)
+        let opensExternalLinksInMiniWindow = try reader.readBool()
+        self.init(startup: startup, offersTranslation: offersTranslation, automaticallyTranslates: automaticallyTranslates, translationRules: translationRules, checksSpelling: checksSpelling, automaticallyEntersPictureInPicture: automaticallyEntersPictureInPicture, pinnedTabClose: pinnedTabClose, savedTabClose: savedTabClose, savedTabFaviconReturnsToSavedURL: savedTabFaviconReturnsToSavedURL, unloadedSavedTabsStay: unloadedSavedTabsStay, splitFocusFollowsMouse: splitFocusFollowsMouse, automaticallyShowsDeveloperToolbar: automaticallyShowsDeveloperToolbar, showsRecentTabs: showsRecentTabs, newTabPosition: newTabPosition, newTabsJoinFolder: newTabsJoinFolder, confirmsQuit: confirmsQuit, palette: palette, floatsVideoOnAppSwitch: floatsVideoOnAppSwitch, floatsVideoOnDesktopSwitch: floatsVideoOnDesktopSwitch, redocksVideoOnFocus: redocksVideoOnFocus, offersTabTidying: offersTabTidying, floatsMutedVideo: floatsMutedVideo, hidesNowPlaying: hidesNowPlaying, closesWindowWithLastTab: closesWindowWithLastTab, opensExternalLinksInMiniWindow: opensExternalLinksInMiniWindow)
     }
 
     func encode(into writer: inout WireWriter) {
@@ -3374,6 +3375,7 @@ extension AppPreferences {
         writer.writeBool(floatsMutedVideo)
         writer.writeBool(hidesNowPlaying)
         writer.writeBool(closesWindowWithLastTab)
+        writer.writeBool(opensExternalLinksInMiniWindow)
     }
 }
 
@@ -26515,6 +26517,34 @@ extension StaleUnlockRequest {
     }
 }
 
+extension StandaloneQuickWindowDestination {
+    init(from reader: inout WireReader) throws(WireError) {
+        let spaceID: UUID?
+        if try reader.readPresence() {
+            let spaceIDValue = try reader.readUUID()
+            spaceID = spaceIDValue
+        } else {
+            spaceID = nil
+        }
+        self.init(spaceID: spaceID)
+    }
+}
+
+extension StandaloneQuickWindowSpace {
+    func encode(into writer: inout WireWriter) {
+    }
+
+    func encodeQuery(into writer: inout WireWriter) {
+        writer.writeTag(187)
+        encode(into: &writer)
+    }
+
+    static func decodeAnswer(from reader: inout WireReader) throws(WireError) -> StandaloneQuickWindowDestination {
+        let answer = try StandaloneQuickWindowDestination(from: &reader)
+        return answer
+    }
+}
+
 extension StandardMenuChoice {
     init(from reader: inout WireReader) throws(WireError) {
         let action = try StandardMenuAction(from: &reader)
@@ -32213,7 +32243,7 @@ extension MenuLabel {
         case Self.openLinkIn.tag:
             return String(localized: "Open Link in")
         case Self.openLinkInNewQuickWindow.tag:
-            return String(localized: "Open Link in New Quick Window")
+            return String(localized: "Open Link in Mini Window")
         case Self.blockElement.tag:
             return String(localized: "Hide Elements")
         case Self.edit.tag:
@@ -32811,7 +32841,7 @@ extension SettingsSection {
         case Self.externalLinks.tag:
             return String(localized: "Links from other apps")
         case Self.quickWindow.tag:
-            return String(localized: "Quick Window")
+            return String(localized: "Mini Window")
         case Self.peek.tag:
             return String(localized: "Peek")
         case Self.routing.tag:

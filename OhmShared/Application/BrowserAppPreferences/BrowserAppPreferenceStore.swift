@@ -65,6 +65,12 @@ final class BrowserAppPreferenceStore {
         set { set { $0.closesWindowWithLastTab = newValue } }
     }
 
+    /// Whether a link another app opens gets a Mini Window rather than a tab.
+    var opensExternalLinksInMiniWindow: Bool {
+        get { preferences.opensExternalLinksInMiniWindow }
+        set { set { $0.opensExternalLinksInMiniWindow = newValue } }
+    }
+
     var redocksVideoOnFocus: Bool {
         get { preferences.redocksVideoOnFocus }
         set { set { $0.redocksVideoOnFocus = newValue } }

@@ -24,6 +24,16 @@ final class BrowserMacExternalOpening {
 
     @discardableResult
     func openLink(_ url: URL, handoff: PageReference? = nil) async -> Bool {
+        if handoff == nil, BrowserAppPreferenceStore.shared.opensExternalLinksInMiniWindow,
+            let (placement, space) = await space(for: url)
+        {
+            let source = placement.windowID.flatMap(application.windowCoordinator.existingModel)?.pages
+            let request = BrowserQuickWindowRequest(
+                url: url, spaceAssignment: BrowserSpaceRuntimeAssignment(space: space),
+                targetWindowID: placement.windowID)
+            // With no window open the page belongs to the app, and a window opens only to keep it as a tab.
+            if windows.openQuickWindow(request, from: source ?? application.pages) { return true }
+        }
         guard let destination = await destination(for: url),
             let request = preparedWindow(destination.window.windowID, opens: destination.window.opensWindow),
             application.openExternalLink(url, in: destination.assignment, window: request.id)
@@ -55,6 +65,17 @@ final class BrowserMacExternalOpening {
     }
 
     func destination(for url: URL) async -> LinkDestination? {
+        // The core has a Mini Window of the link's own in mind where none is open. Unless the person chose those, a
+        // link opens as a tab, in the window a click in the Dock would bring back.
+        guard let (placement, space) = await space(for: url),
+            let window = placement.windowID.map({ ReopenedWindow(windowID: $0, opensWindow: placement.opensWindow) })
+                ?? (try? application.browser.core.query(WindowToReopen(windowIDs: application.stackedWindowIDs)))
+        else { return nil }
+        return LinkDestination(window: window, assignment: BrowserSpaceRuntimeAssignment(space: space))
+    }
+
+    /// The unlocked Space the core opens a link from another app in.
+    private func space(for url: URL) async -> (placement: ExternalLinkPlacement, space: SpaceModel)? {
         let browser = application.browser
         guard
             let placement = try? browser.core.query(
@@ -62,13 +83,9 @@ final class BrowserMacExternalOpening {
             let spaceID = placement.spaceID, let space = browser.spaceModel(spaceID)
         else { return nil }
         let assignment = BrowserSpaceRuntimeAssignment(space: space)
-        // The core has a small window of the link's own in mind where none is open. On the Mac a link opens as a tab,
-        // in the window a click in the Dock would bring back.
-        guard await application.spaceAccess.unlock(space), browser.spaceModel(matching: assignment) != nil,
-            let window = placement.windowID.map({ ReopenedWindow(windowID: $0, opensWindow: placement.opensWindow) })
-                ?? (try? browser.core.query(WindowToReopen(windowIDs: application.stackedWindowIDs)))
+        guard await application.spaceAccess.unlock(space), let current = browser.spaceModel(matching: assignment)
         else { return nil }
-        return LinkDestination(window: window, assignment: assignment)
+        return (placement, current)
     }
 
     private func preparedWindow(_ windowID: UUID?, opens: Bool) -> BrowserMacWindowRequest? {

@@ -127,12 +127,17 @@ public sealed class AppPreferenceSwitch {
         isOn: preferences => preferences.ClosesWindowWithLastTab,
         setting: (preferences, on) => preferences with { ClosesWindowWithLastTab = on });
 
+    /// A link another app opens gets a Quick Window of its own rather than a tab.
+    public static readonly AppPreferenceSwitch OpensExternalLinksInMiniWindow = new(name: "opensExternalLinksInMiniWindow",
+        isOn: preferences => preferences.OpensExternalLinksInMiniWindow,
+        setting: (preferences, on) => preferences with { OpensExternalLinksInMiniWindow = on });
+
     public static IReadOnlyList<AppPreferenceSwitch> All { get; } = [
         OffersTranslation, AutomaticallyTranslates, ChecksSpelling, AutomaticallyEntersPictureInPicture, FloatsVideoOnAppSwitch,
         FloatsVideoOnDesktopSwitch, FloatsMutedVideo, RedocksVideoOnFocus, AutomaticallyShowsDeveloperToolbar, ConfirmsQuit,
         NewTabsJoinFolder, UnloadedSavedTabsStay, SavedTabFaviconReturnsToSavedUrl, SplitFocusFollowsMouse, ShowsRecentTabs,
         SearchesSitesWithTab, ShowsPaletteTopHit, PrefersOpenTabs, ShowsPaletteReasons, PrefersSitesOverSearch, CompletesInline,
-        LearnsPaletteChoices, ShowsNowPlaying, ClosesWindowWithLastTab
+        LearnsPaletteChoices, ShowsNowPlaying, ClosesWindowWithLastTab, OpensExternalLinksInMiniWindow
     ];
 
     #endregion

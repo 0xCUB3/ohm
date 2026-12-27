@@ -23,7 +23,14 @@ struct OrbitTabsSettingsPane: View {
             }
             .orbitSettingsGroup()
             OrbitSettingsCaption(
-                Text("Hold Shift as you open a link to do the opposite."), underCheckbox: true)
+                Text("Press ⇧⌘ as you click a link to do the opposite."), underCheckbox: true)
+
+            OrbitSettingsRow("Links") {
+                Toggle(
+                    "Open links from other apps in a Mini Window",
+                    isOn: $preferences.opensExternalLinksInMiniWindow)
+            }
+            .orbitSettingsGroup()
 
             OrbitSettingsRow("Windows") {
                 Toggle("Closing the last tab closes the window", isOn: $preferences.closesWindowWithLastTab)

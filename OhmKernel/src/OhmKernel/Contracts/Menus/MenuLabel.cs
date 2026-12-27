@@ -199,7 +199,7 @@ public sealed class MenuLabel {
     public static readonly MenuLabel OpenLinkIn = new(name: "openLinkIn", text: "Open Link in");
     public static readonly MenuLabel OpenLinkInNewQuickWindow = new(
         name: "openLinkInNewQuickWindow",
-        text: "Open Link in New Quick Window");
+        text: "Open Link in Mini Window");
     public static readonly MenuLabel SearchWith = new(
         name: "searchWith",
         text: "Search with %@",

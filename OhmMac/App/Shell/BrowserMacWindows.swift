@@ -16,38 +16,11 @@ extension EnvironmentValues {
 final class BrowserMacWindows {
     // MARK: - Types
 
-    @Observable
-    @MainActor
-    fileprivate final class QuickWindowEntry {
-        @ObservationIgnored let chrome = BrowserChromeState()
-        @ObservationIgnored let pageID: UUID
-        @ObservationIgnored let lease: BrowserTransientPageLease
-        @ObservationIgnored let sourcePool: BrowserPagePool
-        @ObservationIgnored weak var controller: BrowserMacWindowController?
-        var isClosing = false
-        var isPromoting = false
-
-        init(pageID: UUID, lease: BrowserTransientPageLease, sourcePool: BrowserPagePool) {
-            self.pageID = pageID
-            self.lease = lease
-            self.sourcePool = sourcePool
-        }
-    }
-
-    private struct QuickWindowKeepAccessory: View {
-        let entry: QuickWindowEntry
-        let keep: () -> Void
-
-        var body: some View {
-            Button("Keep as Tab", systemImage: "rectangle.stack.badge.plus", action: keep)
-                .buttonStyle(.bordered)
-                .controlSize(.small)
-                .labelStyle(.titleAndIcon)
-                .disabled(entry.isPromoting || entry.isClosing)
-                .padding(.trailing, 8)
-                .fixedSize()
-                .help("Keep as Tab")
-        }
+    /// Where a Mini Window's page becomes a tab.
+    private struct PromotionTarget {
+        let context: BrowserMacWindowContext
+        /// The window to show once the page is in it, when none was open.
+        let opens: BrowserMacWindowRequest?
     }
 
     /// Gives a window the scheme the application draws in. SwiftUI keeps the last scheme it was given when the choice
@@ -67,7 +40,7 @@ final class BrowserMacWindows {
     private unowned let application: BrowserMacApplication
     unowned let engineHost: any BrowserMacEngineHost
     private var controllers: [BrowserMacWindowController] = []
-    private var quickWindows: [UUID: QuickWindowEntry] = [:]
+    private var quickWindows: [UUID: BrowserQuickWindowModel] = [:]
 
     var activeBrowserWindow: NSWindow? {
         let browsing = controllers.filter(\.kind.hasWindowModel).map(\.window)
@@ -79,10 +52,10 @@ final class BrowserMacWindows {
     var activeActions: BrowserCommandActions? { actions(showing: NSApp.keyWindow) }
 
     var activeQuickWindowActions: BrowserCommandActions? {
-        guard let entry = quickWindow(showing: NSApp.keyWindow), let page = entry.lease.page else { return nil }
+        guard let model = quickWindow(showing: NSApp.keyWindow), let page = model.page else { return nil }
         return BrowserCommandActions(
-            browser: entry.sourcePool.browser, pages: entry.sourcePool, chrome: entry.chrome,
-            windows: self, spaceAccess: application.spaceAccess, targetWindowID: entry.sourcePool.windowID,
+            browser: model.pool.browser, pages: model.pool, chrome: model.chrome,
+            windows: self, spaceAccess: application.spaceAccess, targetWindowID: model.pool.windowID,
             quickWindowPage: page)
     }
 
@@ -98,6 +71,11 @@ final class BrowserMacWindows {
         self.engineHost = engineHost
         BrowserDialogPresenter.colorBehind = { [weak self] in
             self?.context(showing: $0)?.pages.activePage?.sampledTopColor
+        }
+        // A Mini Window with no browser window open has the app's own pages, whose popups open like any other's.
+        application.pages.popupWindowPresenter = { [weak self, weak pages = application.pages] request in
+            guard let pages else { return }
+            self?.openQuickWindow(request, from: pages)
         }
     }
 
@@ -170,7 +148,7 @@ final class BrowserMacWindows {
         controllers.first { $0.kind == kind && (id == nil || $0.windowID == id) }
     }
 
-    private func quickWindow(showing window: NSWindow?) -> QuickWindowEntry? {
+    private func quickWindow(showing window: NSWindow?) -> BrowserQuickWindowModel? {
         controller(showing: window).flatMap { quickWindows[$0.windowID] }
     }
 
@@ -298,10 +276,30 @@ final class BrowserMacWindows {
             closed: { [weak self] in self?.forget($0) })
     }
 
-    // MARK: - Quick Windows
+    // MARK: - Mini Windows
 
-    /// Claims `openedPageID` when set so WebKit preserves `window.opener` and initial navigation.
-    func openQuickWindow(_ request: BrowserQuickWindowRequest, from sourcePages: BrowserPagePool) {
+    /// Opens a Mini Window that asks for an address, in the Space of the window it is asked from. With no window open
+    /// it takes the Space a window would open on, or that window itself while the Space is locked.
+    func openNewQuickWindow(beside windowID: UUID? = nil) {
+        if let current = quickWindow(showing: NSApp.keyWindow) {
+            openQuickWindow(.empty(spaceAssignment: current.assignment), from: openPool(for: current))
+        } else if let context = context(showing: windowID.map(window(for:)) ?? activeBrowserWindow) {
+            guard let space = context.browser.shownSpace else { return }
+            openQuickWindow(
+                .empty(spaceAssignment: .init(space: space), targetWindowID: context.windowID), from: context.pages)
+        } else if let spaceID = (try? application.browser.core.query(StandaloneQuickWindowSpace()))?.spaceID,
+            let space = application.browser.spaceModel(spaceID)
+        {
+            openQuickWindow(.empty(spaceAssignment: .init(space: space)), from: application.pages)
+        } else {
+            openNewWindow(beside: nil)
+        }
+    }
+
+    /// Claims `openedPageID` when set so WebKit preserves `window.opener` and initial navigation. Answers whether the
+    /// window opened.
+    @discardableResult
+    func openQuickWindow(_ request: BrowserQuickWindowRequest, from sourcePages: BrowserPagePool) -> Bool {
         guard !sourcePages.browser.isClosed,
             let space = sourcePages.browser.spaceModel(matching: request.assignment),
             !application.spaceAccess.isLocked(space)
@@ -309,106 +307,125 @@ final class BrowserMacWindows {
             if let openedPageID = request.openedPageID {
                 sourcePages.host.takePopupWindowPage(openedPageID)?.release(keepingState: false)
             }
-            return
+            return false
         }
-        let lease =
-            request.openedPageID.flatMap { sourcePages.takePopupWindowPageLease(pageID: $0, url: request.url) }
-            ?? sourcePages.makeTransientPageLease(url: request.url, in: space, presentation: .quickWindow)
-        guard let lease, let page = lease.page else { return }
+        var lease: BrowserTransientPageLease?
+        if let url = request.initialURL {
+            lease =
+                request.openedPageID.flatMap { sourcePages.takePopupWindowPageLease(pageID: $0, url: url) }
+                ?? sourcePages.makeTransientPageLease(url: url, in: space, presentation: .quickWindow)
+            guard lease?.page != nil else { return false }
+        }
 
         let shellWindowID = UUID()
-        let entry = QuickWindowEntry(pageID: page.corePage.id, lease: lease, sourcePool: sourcePages)
-        quickWindows[shellWindowID] = entry
+        let model = BrowserQuickWindowModel(
+            assignment: request.assignment, pool: sourcePages, address: request.initialURL, lease: lease)
+        let isPrivate = sourcePages.browser.isPrivateBrowsing
+        quickWindows[shellWindowID] = model
         show(
             .quickWindow, id: shellWindowID,
-            placing: { [weak self, weak entry, weak sourceWindow = sourcePages.presentationWindow] window in
+            placing: { [weak sourceWindow = sourcePages.presentationWindow] window in
                 if request.geometry?.allowsResizing == false { window.styleMask.remove(.resizable) }
+                // The size a page asks for is its own, so the bar and the bezel lie outside it.
+                let asksForSize = request.geometry?.width != nil || request.geometry?.height != nil
                 window.setFrame(
                     Self.popupFrame(
                         for: request.geometry, relativeTo: sourceWindow,
-                        frameRectForContentRect: window.frameRect(forContentRect:)),
+                        frameRectForContentRect: { content in
+                            guard asksForSize else { return window.frameRect(forContentRect: content) }
+                            let size = OrbitMiniBar.outerSize(showing: content.size)
+                            return window.frameRect(forContentRect: NSRect(origin: content.origin, size: size))
+                        }),
                     display: false)
-                window.title = Self.quickWindowTitle(for: page, fallbackURL: request.url)
-                window.subtitle = Self.quickWindowSubtitle(for: page, fallbackURL: request.url)
-                if page.isPrivateBrowsing { window.appearance = NSAppearance(named: .darkAqua) }
-                if let self, let entry {
-                    window.addTitlebarAccessoryViewController(
-                        self.makeKeepAsTabAccessory(entry: entry) { [weak self, weak entry] in
-                            guard let self, let entry else { return }
-                            self.promoteQuickWindow(entry, page: page, request: request, sourcePages: sourcePages)
-                        })
-                }
+                window.title = model.title
+                if isPrivate { window.appearance = NSAppearance(named: .darkAqua) }
             },
             activation: .key,
-            content: {
-                BrowserQuickWindowView(page: page, fallbackURL: request.url, window: $0, notices: entry.chrome.notices)
-                    .modifier(ShownColorScheme(isPrivate: page.isPrivateBrowsing))
+            content: { [weak self, spaceAccess = application.spaceAccess] window in
+                BrowserQuickWindowView(
+                    model: model, spaceAccess: spaceAccess, window: window,
+                    navigate: { [weak self, weak model] in
+                        guard let self, let model else { return false }
+                        return model.open($0, on: openPool(for: model))
+                    },
+                    open: { [weak self, weak model] in model.map { self?.promoteQuickWindow($0) } },
+                    ask: { [weak self, weak model] in model.map { self?.promoteQuickWindow($0, asking: true) } }
+                )
+                .modifier(ShownColorScheme(isPrivate: isPrivate))
             },
             closed: { [weak self] in self?.quickWindowClosed($0) })
-        entry.controller = controller(.quickWindow, id: shellWindowID)
-        sourcePages.browser.core.followClosedTransientPages(entry) { [weak self, weak entry] closed in
-            guard let self, let entry, closed.pageID == entry.pageID else { return }
-            self.closeQuickWindow(entry)
+        model.controller = controller(.quickWindow, id: shellWindowID)
+        sourcePages.browser.core.followClosedTransientPages(model) { [weak model] closed in
+            guard let model, closed.pageID == model.lease?.pageID else { return }
+            model.close()
         }
+        return true
     }
 
     func closeQuickWindowsWithoutAsking() {
-        for entry in Array(quickWindows.values) { closeQuickWindow(entry) }
+        for model in Array(quickWindows.values) { model.close() }
     }
 
     func closeQuickWindows(ownedBy pool: BrowserPagePool) {
-        for entry in Array(quickWindows.values) where entry.sourcePool === pool { closeQuickWindow(entry) }
+        for model in Array(quickWindows.values) where model.pool === pool { model.close() }
     }
 
-    private func makeKeepAsTabAccessory(
-        entry: QuickWindowEntry, keep: @escaping () -> Void
-    ) -> NSTitlebarAccessoryViewController {
-        let accessory = NSTitlebarAccessoryViewController()
-        let hosting = NSHostingView(rootView: QuickWindowKeepAccessory(entry: entry, keep: keep))
-        hosting.sizingOptions = [.intrinsicContentSize]
-        hosting.frame = NSRect(origin: .zero, size: hosting.fittingSize)
-        accessory.view = hosting
-        accessory.layoutAttribute = .trailing
-        return accessory
+    /// The pages of the window `model` opened over, or the app's own once that window closed.
+    private func openPool(for model: BrowserQuickWindowModel) -> BrowserPagePool {
+        model.pool.isWindowOpen || model.pool.browser.isPrivateBrowsing ? model.pool : application.pages
     }
 
-    private func promoteQuickWindow(
-        _ entry: QuickWindowEntry, page: BrowserPage, request: BrowserQuickWindowRequest,
-        sourcePages: BrowserPagePool
-    ) {
-        guard !entry.isClosing, !entry.isPromoting,
-            let destination = sourcePages.browser.spaceModel(matching: request.assignment),
-            !application.spaceAccess.isLocked(destination)
-        else { return }
-        entry.isPromoting = true
+    /// The window `model`'s page becomes a tab of: the one it opened over, or once that closed the frontmost over the
+    /// same Spaces, or with none open the one a Dock click would open.
+    private func promotionTarget(for model: BrowserQuickWindowModel) -> PromotionTarget? {
+        if model.pool.isWindowOpen, let context = context(showing: model.pool.presentationWindow) {
+            return PromotionTarget(context: context, opens: nil)
+        }
+        guard !model.pool.browser.isPrivateBrowsing else { return nil }
+        if let front = application.normalWindowModels().first(where: { isBrowserWindowOpen($0.id) }) {
+            return PromotionTarget(context: Self.context(of: front), opens: nil)
+        }
         guard
+            let reopened = try? application.browser.core.query(
+                WindowToReopen(windowIDs: application.stackedWindowIDs))
+        else { return nil }
+        let request = BrowserMacWindowRequest.reopening(reopened.windowID)
+        return application.windowCoordinator.model(for: request)
+            .map { PromotionTarget(context: Self.context(of: $0), opens: request) }
+    }
+
+    /// Moves the live page into a tab, so what was typed and what plays there go on, and closes the Mini Window.
+    /// `asking` then asks about the page, which Ask reads from the tab on show.
+    private func promoteQuickWindow(_ model: BrowserQuickWindowModel, asking: Bool = false) {
+        guard model.phase == .browsing, model.page != nil,
+            model.space.map(application.spaceAccess.isLocked) == false, let target = promotionTarget(for: model)
+        else { return }
+        let destination = target.context
+        let isKept = model.promote { page, lease in
             BrowserTransientPagePromotion(
-                page: page.corePage, url: page.live.documentURL ?? request.url,
-                destinationAssignment: request.assignment
+                page: page.corePage, url: page.live.documentURL ?? model.address,
+                destinationAssignment: model.assignment
             ).perform(
-                in: sourcePages.browser, isLocked: application.spaceAccess.isLocked,
-                adoptPage: { sourcePages.adoptTransientPage(entry.lease, as: $0, in: $1) }) != nil
-        else {
-            entry.isPromoting = false
+                in: destination.browser, isLocked: application.spaceAccess.isLocked,
+                adoptPage: { destination.pages.adoptTransientPage(lease, as: $0, in: $1) }) != nil
+        }
+        guard isKept else {
+            if let unshown = target.opens { application.windowCoordinator.closeWindow(unshown.id) }
             return
         }
-        sourcePages.select()
-        closeQuickWindow(entry)
-        sourcePages.presentationWindow?.makeKeyAndOrderFront(nil)
-    }
-
-    private func closeQuickWindow(_ entry: QuickWindowEntry) {
-        guard !entry.isClosing else { return }
-        entry.isClosing = true
-        entry.controller?.window.closeAfterApproval()
+        destination.pages.select()
+        if let request = target.opens {
+            open(request, activation: .key)
+        } else {
+            controllers.first { $0.windowID == destination.windowID }?.bringForward()
+        }
+        model.close()
+        if asking { destination.chrome.openAsk(attachingPage: true) }
     }
 
     private func quickWindowClosed(_ controller: BrowserMacWindowController) {
-        for index in controller.window.titlebarAccessoryViewControllers.indices.reversed() {
-            controller.window.removeTitlebarAccessoryViewController(at: index)
-        }
         forget(controller)
-        quickWindows.removeValue(forKey: controller.windowID)?.lease.release()
+        quickWindows.removeValue(forKey: controller.windowID)?.release()
     }
 
     static func popupFrame(
@@ -474,26 +491,6 @@ final class BrowserMacWindows {
             if let match = screens.first(where: { $0.frame.contains(point) }) { return match }
         }
         return fallback ?? screens.first
-    }
-
-    private static func quickWindowOrigin(for page: BrowserPage, fallbackURL: URL) -> String {
-        let url = page.live.displayURL ?? page.live.pendingNavigationURL ?? fallbackURL
-        if let host = url.host(), !host.isEmpty { return host }
-        return url.scheme?.lowercased() == "about" ? url.absoluteString : ""
-    }
-
-    static func quickWindowTitle(for page: BrowserPage, fallbackURL: URL) -> String {
-        let trimmed = page.live.title.trimmingCharacters(in: .whitespacesAndNewlines)
-        if !trimmed.isEmpty { return trimmed }
-        let origin = quickWindowOrigin(for: page, fallbackURL: fallbackURL)
-        return origin.isEmpty ? ProductIdentity.name : origin
-    }
-
-    static func quickWindowSubtitle(for page: BrowserPage, fallbackURL: URL) -> String {
-        let origin = quickWindowOrigin(for: page, fallbackURL: fallbackURL)
-        guard page.isPrivateBrowsing else { return origin }
-        let label = String(localized: "Private Browsing")
-        return origin.isEmpty ? label : "\(label) · \(origin)"
     }
 
     private func privateWindowClosed(_ controller: BrowserMacWindowController) {

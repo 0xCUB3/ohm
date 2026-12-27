@@ -3202,7 +3202,8 @@ struct AppPreferences: Equatable, Sendable {
         offersTabTidying: false,
         floatsMutedVideo: false,
         hidesNowPlaying: false,
-        closesWindowWithLastTab: true
+        closesWindowWithLastTab: true,
+        opensExternalLinksInMiniWindow: false
     )
 
     var startup: StartupBehavior
@@ -3229,6 +3230,7 @@ struct AppPreferences: Equatable, Sendable {
     var floatsMutedVideo: Bool
     var hidesNowPlaying: Bool
     var closesWindowWithLastTab: Bool
+    var opensExternalLinksInMiniWindow: Bool
 }
 
 struct AppPreferencesChanged: CoreChange, Equatable, Sendable {
@@ -11382,6 +11384,15 @@ struct StaleUnlockRequest: Equatable, Sendable {
     let requestID: UUID
 }
 
+struct StandaloneQuickWindowDestination: Equatable, Sendable {
+    let spaceID: UUID?
+}
+
+struct StandaloneQuickWindowSpace: Query, Equatable, Sendable {
+    typealias Answer = StandaloneQuickWindowDestination
+
+}
+
 struct StandardMenuChoice: Equatable, Sendable {
     let action: StandardMenuAction
 }
@@ -12925,6 +12936,7 @@ struct AppPreferenceSwitch: Hashable, Sendable {
     static let learnsPaletteChoices = AppPreferenceSwitch(tag: 21, name: "learnsPaletteChoices")
     static let showsNowPlaying = AppPreferenceSwitch(tag: 22, name: "showsNowPlaying")
     static let closesWindowWithLastTab = AppPreferenceSwitch(tag: 23, name: "closesWindowWithLastTab")
+    static let opensExternalLinksInMiniWindow = AppPreferenceSwitch(tag: 24, name: "opensExternalLinksInMiniWindow")
 
     static let all: [AppPreferenceSwitch] = [
         offersTranslation,
@@ -12950,7 +12962,8 @@ struct AppPreferenceSwitch: Hashable, Sendable {
         completesInline,
         learnsPaletteChoices,
         showsNowPlaying,
-        closesWindowWithLastTab
+        closesWindowWithLastTab,
+        opensExternalLinksInMiniWindow
     ]
 
     static func named(_ name: String?) -> AppPreferenceSwitch? {
@@ -13351,7 +13364,7 @@ struct ArchiveFilterGroup: Hashable, Sendable {
     static let quickWindow = ArchiveFilterGroup(
         tag: 3,
         name: "quickWindow",
-        title: LocalizedStringResource("Quick Windows"),
+        title: LocalizedStringResource("Mini Windows"),
         symbol: "timer"
     )
 
@@ -13484,7 +13497,7 @@ struct ArchiveReason: Hashable, Sendable {
         storedReason: "quickWindow",
         deletionOrigin: nil,
         filterGroup: ArchiveFilterGroup.quickWindow,
-        title: LocalizedStringResource("Quick Window"),
+        title: LocalizedStringResource("Mini Window"),
         symbol: "timer",
         tone: nil,
         isExplicitDeletion: false,
@@ -17556,7 +17569,7 @@ struct DockMenuCommand: Hashable, Sendable {
         tag: 1,
         name: "newQuickWindow",
         command: ShortcutCommand.newQuickWindow,
-        title: LocalizedStringResource("New Quick Window")
+        title: LocalizedStringResource("New Mini Window")
     )
     static let newPrivateWindow = DockMenuCommand(
         tag: 2,
@@ -19039,7 +19052,7 @@ struct ExternalLinkDestination: Hashable, Sendable {
     static let quickWindow = ExternalLinkDestination(
         tag: 0,
         name: "quickWindow",
-        title: LocalizedStringResource("Quick Window"),
+        title: LocalizedStringResource("Mini Window"),
         opensQuickWindow: true,
         asksForSpace: false
     )
@@ -22414,7 +22427,7 @@ struct MenuLabel: Hashable, Sendable {
     static let openLinkInNewQuickWindow = MenuLabel(
         tag: 129,
         name: "openLinkInNewQuickWindow",
-        text: LocalizedStringResource("Open Link in New Quick Window")
+        text: LocalizedStringResource("Open Link in Mini Window")
     )
     static let searchWith = MenuLabel(
         tag: 130,
@@ -26413,7 +26426,7 @@ struct PaletteOpening: Hashable, Sendable {
         tag: 4,
         name: "quickWindow",
         modifiers: [.option],
-        title: LocalizedStringResource("Open in Quick Window"),
+        title: LocalizedStringResource("Open in Mini Window"),
         symbol: "macwindow"
     )
 
@@ -29768,8 +29781,8 @@ struct SettingsDestination: Hashable, Sendable {
         formAccessibilityIdentifier: "settings-form-links",
         title: LocalizedStringResource("Links"),
         navigationTitle: LocalizedStringResource("Links"),
-        subtitle: LocalizedStringResource("Quick Window and Peek"),
-        searchTerms: LocalizedStringResource("external apps Quick Window Peek pinned saved routing open"),
+        subtitle: LocalizedStringResource("Mini Window and Peek"),
+        searchTerms: LocalizedStringResource("external apps Mini Window Quick Window Peek pinned saved routing open"),
         symbol: "link",
         color: BrandColor(red: 0.5529411764705883, green: 0.7490196078431373, blue: 0.6039215686274509, alpha: 1),
         placement: SettingsSidebarPlacement.leading,
@@ -32428,7 +32441,7 @@ struct SettingsSection: Hashable, Sendable {
     static let quickWindow = SettingsSection(
         tag: 16,
         name: "quickWindow",
-        title: LocalizedStringResource("Quick Window")
+        title: LocalizedStringResource("Mini Window")
     )
     static let peek = SettingsSection(tag: 17, name: "peek", title: LocalizedStringResource("Peek"))
     static let routing = SettingsSection(tag: 18, name: "routing", title: LocalizedStringResource("Routing"))
@@ -33522,7 +33535,7 @@ struct ShortcutCommand: Hashable, Sendable {
         defaultShortcuts: [
             ShortcutDefault(
                 platform: DevicePlatform.desktop,
-                keys: KeyCombination(key: "n", isSpecialKey: false, modifiers: [.command, .option]),
+                keys: KeyCombination(key: "n", isSpecialKey: false, modifiers: [.command, .option, .shift]),
                 yieldsToOverrides: true
             )
         ],
@@ -33584,8 +33597,8 @@ struct ShortcutCommand: Hashable, Sendable {
         kind: .newQuickWindow,
         name: "newQuickWindow",
         section: ShortcutSection.everyday,
-        title: LocalizedStringResource("New Quick Window"),
-        searchTerms: LocalizedStringResource("little arc quick lookup"),
+        title: LocalizedStringResource("New Mini Window"),
+        searchTerms: LocalizedStringResource("little arc quick window lookup"),
         menuTitle: nil,
         symbol: "macwindow.badge.plus",
         requiredCapability: nil,
@@ -33594,7 +33607,7 @@ struct ShortcutCommand: Hashable, Sendable {
         defaultShortcuts: [
             ShortcutDefault(
                 platform: DevicePlatform.desktop,
-                keys: KeyCombination(key: "n", isSpecialKey: false, modifiers: [.command, .option, .shift]),
+                keys: KeyCombination(key: "n", isSpecialKey: false, modifiers: [.command, .option]),
                 yieldsToOverrides: true
             ),
             ShortcutDefault(
@@ -45896,7 +45909,7 @@ struct UtilityFilter: Hashable, Sendable {
     static let archiveQuickWindow = UtilityFilter(
         tag: 4,
         name: "archive.quickWindow",
-        title: LocalizedStringResource("Quick Windows"),
+        title: LocalizedStringResource("Mini Windows"),
         symbol: "timer"
     )
     static let historyToday = UtilityFilter(
@@ -47821,8 +47834,6 @@ final class TabStateModel: ObservedModel, Identifiable {
 @available(*, unavailable, message: "Run Scripts/control-plane/generate-contracts.sh.") enum SpectrumHue {}
 @available(*, unavailable, message: "Run Scripts/control-plane/generate-contracts.sh.") enum SplitDropTarget {}
 @available(*, unavailable, message: "Run Scripts/control-plane/generate-contracts.sh.") enum SplitGroupContextMenu {}
-@available(*, unavailable, message: "Run Scripts/control-plane/generate-contracts.sh.") enum StandaloneQuickWindowDestination {}
-@available(*, unavailable, message: "Run Scripts/control-plane/generate-contracts.sh.") enum StandaloneQuickWindowSpace {}
 @available(*, unavailable, message: "Run Scripts/control-plane/generate-contracts.sh.") enum StoreListingExtension {}
 @available(*, unavailable, message: "Run Scripts/control-plane/generate-contracts.sh.") enum StoreListingInstall {}
 @available(*, unavailable, message: "Run Scripts/control-plane/generate-contracts.sh.") enum StoreListingMatch {}

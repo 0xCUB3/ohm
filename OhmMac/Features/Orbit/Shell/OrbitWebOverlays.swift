@@ -174,9 +174,8 @@ private struct OrbitFloatingFindPill: View {
         .padding(.trailing, 6)
         .frame(height: 32)
         // Glass alone lets a page's header show through the field.
-        .background(.thickMaterial, in: shape)
+        .background(Color(nsColor: .windowBackgroundColor).opacity(0.82), in: shape)
         .orbitFloatingSurface(in: shape, prominence: .pill)
-        .orbitHairlineRim(in: shape)
         .onKeyPress(.escape) {
             page.dismissFind()
             return .handled
@@ -229,7 +228,7 @@ private struct OrbitLinkHoverOverlay: View {
                     .truncationMode(.middle)
                     .padding(.horizontal, 8)
                     .padding(.vertical, 4)
-                    .background(.thickMaterial, in: shape)
+                    .background(Color(nsColor: .windowBackgroundColor).opacity(0.82), in: shape)
                     .orbitFloatingSurface(in: shape, prominence: .pill)
                     .frame(maxWidth: maxWidth, alignment: .leading)
                     .padding(8)
@@ -250,15 +249,9 @@ private struct OrbitLinkHoverOverlay: View {
     }
 }
 
-// MARK: - Orbit Peek Overlay (72% × 78% floating card with Liquid Glass header)
+// MARK: - Orbit Peek Overlay (72% × 78% floating card under the bar a Mini Window wears)
 
 struct OrbitPeekOverlayView: View {
-    // MARK: - Static Variables
-
-    private static let headerHeight: CGFloat = 44
-    private static let pillHeight: CGFloat = 28
-    private static let compactWidthThreshold: CGFloat = 560
-
     // MARK: - Variables
 
     let request: BrowserPeekRequest
@@ -266,25 +259,13 @@ struct OrbitPeekOverlayView: View {
     let coordinator: BrowserTransientBrowsingCoordinator
     var allowsExpandShortcut: Bool = true
 
-    @Environment(\.colorScheme) private var colorScheme
-    @Environment(\.accessibilityReduceTransparency) private var reduceTransparency
     @Environment(\.scenePhase) private var scenePhase
     @State private var peekModel: BrowserPeekModel
 
-    private var peekCard: RoundedRectangle {
-        RoundedRectangle(cornerRadius: OrbitTokens.floatCornerRadius, style: .continuous)
-    }
+    private var ground: Color { Color(nsColor: .windowBackgroundColor) }
 
-    private var cardBackground: Color {
-        colorScheme == .dark ? BrowserStartPageCard.ground : Color(nsColor: .windowBackgroundColor)
-    }
-
-    private var bareDomain: String {
-        let url = peekModel.page?.live.displayURL ?? peekModel.page?.live.pendingNavigationURL ?? request.url
-        if let host = url.host(), !host.isEmpty {
-            return OrbitPaletteNavigationItem.stripWWW(host)
-        }
-        return url.scheme?.lowercased() == "about" ? url.absoluteString : ""
+    private var spaceName: String {
+        model.browser.spaceModel(matching: request.assignment)?.settings.name ?? ""
     }
 
     // MARK: - Initializers
@@ -313,10 +294,8 @@ struct OrbitPeekOverlayView: View {
     // MARK: - Body
 
     var body: some View {
+        let card = RoundedRectangle(cornerRadius: OrbitTokens.windowCornerRadius, style: .continuous)
         GeometryReader { proxy in
-            let cardWidth = max(proxy.size.width * 0.72, min(360, proxy.size.width - 108))
-            let cardHeight = proxy.size.height * 0.78
-
             ZStack {
                 // Undimmed page behind; clicking outside the card dismisses Peek.
                 Color.clear
@@ -324,42 +303,20 @@ struct OrbitPeekOverlayView: View {
                     .onTapGesture { dismissPeek() }
                     .accessibilityHidden(true)
 
-                // Centered 72% × 78% floating Peek card with slim Liquid Glass header.
                 VStack(spacing: 0) {
-                    peekHeader(cardWidth: cardWidth)
-
-                    ZStack {
-                        if let page = peekModel.page {
-                            OrbitLiveWebPane(
-                                page: page,
-                                isPageActive: true,
-                                focusRestorationGate: BrowserWebFocusRestorationGate(
-                                    browserChromeOwnsFocus: model.chromeOwnsFocus,
-                                    pageChromeOwnsFocus: page.isFindPresented || page.showsFailure
-                                ),
-                                report: model.chrome.showNotice
-                            )
-                        } else {
-                            cardBackground
-                                .overlay {
-                                    OrbitQuietProgressRing(size: 20)
-                                }
-                        }
-                    }
-                    .frame(maxWidth: .infinity, maxHeight: .infinity)
+                    OrbitMiniBar(
+                        closing: .button(dismissPeek), page: peekModel.page, address: request.url,
+                        spaceName: spaceName, allowsShortcut: allowsExpandShortcut,
+                        report: model.chrome.showNotice, open: expandToTab, ask: askAboutPage, split: openInSplit)
+                    pageContent.orbitMiniPageCard()
                 }
-                .frame(width: cardWidth, height: cardHeight)
-                .clipShape(peekCard)
-                .overlay {
-                    peekCard
-                        .strokeBorder(cardBorderGradient, lineWidth: 0.75)
-                        .allowsHitTesting(false)
-                }
+                .clipShape(card)
                 .background {
-                    peekCard.fill(cardBackground)
-                        .shadow(color: .black.opacity(colorScheme == .dark ? 0.54 : 0.22), radius: 54, y: 20)
-                        .shadow(color: .black.opacity(colorScheme == .dark ? 0.40 : 0.14), radius: 16, y: 6)
+                    card.fill(ground).orbitFloatingSurface(in: card, prominence: .commandBar)
                 }
+                .frame(
+                    width: max(proxy.size.width * 0.72, min(360, proxy.size.width - 108)),
+                    height: proxy.size.height * 0.78)
             }
             .frame(maxWidth: .infinity, maxHeight: .infinity)
         }
@@ -380,181 +337,21 @@ struct OrbitPeekOverlayView: View {
 
     // MARK: - Actions - Subviews
 
-    private var cardBorderGradient: LinearGradient {
-        if colorScheme == .dark {
-            return LinearGradient(
-                colors: [Color.white.opacity(0.16), Color.white.opacity(0.06)],
-                startPoint: .top,
-                endPoint: .bottom
+    @ViewBuilder
+    private var pageContent: some View {
+        if let page = peekModel.page {
+            OrbitLiveWebPane(
+                page: page,
+                isPageActive: true,
+                focusRestorationGate: BrowserWebFocusRestorationGate(
+                    browserChromeOwnsFocus: model.chromeOwnsFocus,
+                    pageChromeOwnsFocus: page.isFindPresented || page.showsFailure
+                ),
+                report: model.chrome.showNotice
             )
+        } else {
+            ground.overlay { OrbitQuietProgressRing(size: 20) }
         }
-        return LinearGradient(
-            colors: [Color.white.opacity(0.70), Color.black.opacity(0.12)],
-            startPoint: .top,
-            endPoint: .bottom
-        )
-    }
-
-    private var headerBackground: some View {
-        Group {
-            if reduceTransparency {
-                colorScheme == .dark ? BrowserStartPageCard.surface : Color(nsColor: .windowBackgroundColor)
-            } else if #available(macOS 26.0, *) {
-                Rectangle()
-                    .fill(.ultraThinMaterial)
-                    .overlay {
-                        colorScheme == .dark
-                            ? BrowserStartPageCard.ground.opacity(0.50)
-                            : Color.white.opacity(0.28)
-                    }
-            } else {
-                OrbitVisualEffectRepresentable(material: .headerView, blendingMode: .withinWindow)
-                    .overlay {
-                        colorScheme == .dark
-                            ? BrowserStartPageCard.surface.opacity(0.72)
-                            : Color.white.opacity(0.20)
-                    }
-            }
-        }
-    }
-
-    private func peekHeader(cardWidth: CGFloat) -> some View {
-        let isCompact = cardWidth < Self.compactWidthThreshold
-        return ZStack {
-            HStack(spacing: 8) {
-                Spacer(minLength: 0)
-                peekActionPill(isCompact: isCompact)
-            }
-
-            peekDomainPill(maxTextWidth: max(60, cardWidth - (isCompact ? 316 : 476)))
-        }
-        .padding(.horizontal, 10)
-        .frame(height: Self.headerHeight)
-        .background { headerBackground }
-        .overlay(alignment: .bottom) {
-            Rectangle()
-                .fill(Color(nsColor: .separatorColor).opacity(colorScheme == .dark ? 0.55 : 0.45))
-                .frame(height: 0.5)
-        }
-        .overlay(alignment: .bottom) {
-            BrowserLoadingBar(page: peekModel.page)
-                .frame(height: 1.5)
-        }
-        .accessibilityElement(children: .contain)
-        .accessibilityIdentifier("orbit-peek-header")
-    }
-
-    /// Centered glass pill holding Back, Forward, bare domain (tap copies clean link), and Reload/Stop.
-    private func peekDomainPill(maxTextWidth: CGFloat) -> some View {
-        let page = peekModel.page
-        let canGoBack = page?.live.canGoBack == true
-        let canGoForward = page?.live.canGoForward == true
-        let isLoading = page?.live.isLoading == true
-        let canCopy = page?.linkToCopy != nil
-
-        return HStack(spacing: 2) {
-            OrbitButton(
-                systemImage: "chevron.left",
-                accessibilityLabel: "Back",
-                isEnabled: canGoBack,
-                size: 22,
-                iconSize: 10.5,
-                action: { page?.goBack() }
-            )
-            OrbitButton(
-                systemImage: "chevron.right",
-                accessibilityLabel: "Forward",
-                isEnabled: canGoForward,
-                size: 22,
-                iconSize: 10.5,
-                action: { page?.goForward() }
-            )
-
-            Button {
-                guard let page, page.copyPageLink() else { return }
-                model.chrome.showNotice(.urlCopied)
-            } label: {
-                Text(verbatim: bareDomain.isEmpty ? String(localized: "Loading…") : bareDomain)
-                    .font(.system(size: 12, weight: .medium))
-                    .foregroundStyle(.primary)
-                    .lineLimit(1)
-                    .truncationMode(.middle)
-                    .padding(.horizontal, 8)
-                    .frame(maxWidth: maxTextWidth)
-                    .frame(height: 22)
-                    .contentShape(Capsule())
-            }
-            .buttonStyle(.plain)
-            .disabled(!canCopy)
-            .help("Copy Link")
-            .accessibilityIdentifier("orbit-peek-domain")
-
-            OrbitButton(
-                systemImage: isLoading ? "xmark" : "arrow.clockwise",
-                accessibilityLabel: isLoading ? "Stop Loading" : "Reload",
-                isEnabled: page != nil,
-                size: 22,
-                iconSize: 10,
-                action: {
-                    guard let page else { return }
-                    if page.live.isLoading {
-                        page.stopLoading()
-                    } else {
-                        page.reload()
-                    }
-                }
-            )
-        }
-        .padding(.horizontal, 5)
-        .frame(height: Self.pillHeight)
-        .modifier(OrbitPeekGlassCapsule(isInteractive: false))
-    }
-
-    /// Trailing glass action pill with Open as Tab, Open in Split, and Close controls.
-    private func peekActionPill(isCompact: Bool) -> some View {
-        HStack(spacing: 2) {
-            Button(action: expandToTab) {
-                HStack(spacing: 5) {
-                    Image(systemName: "arrow.up.left.and.arrow.down.right")
-                        .font(.system(size: 10.5, weight: .semibold))
-                    if !isCompact {
-                        Text("Open as Tab")
-                            .font(.system(size: 11.5, weight: .medium))
-                    }
-                }
-                .foregroundStyle(.primary)
-                .padding(.horizontal, isCompact ? 6 : 9)
-                .frame(height: 22)
-            }
-            .buttonStyle(OrbitPressButtonStyle(pressedScale: 0.95, cornerRadius: 11, showsHoverFill: true))
-            .accessibilityLabel("Open as Tab")
-            .help("Open as Tab")
-            .accessibilityIdentifier("orbit-peek-open-as-tab")
-
-            OrbitButton(
-                systemImage: "rectangle.split.2x1",
-                accessibilityLabel: "Open in Split",
-                size: 22,
-                iconSize: 10.5,
-                action: openInSplit
-            )
-
-            Rectangle()
-                .fill(Color(nsColor: .separatorColor).opacity(0.6))
-                .frame(width: 0.5, height: 14)
-                .padding(.horizontal, 1)
-
-            OrbitButton(
-                systemImage: "xmark",
-                accessibilityLabel: "Close Peek",
-                size: 22,
-                iconSize: 10,
-                action: dismissPeek
-            )
-        }
-        .padding(.horizontal, 4)
-        .frame(height: Self.pillHeight)
-        .modifier(OrbitPeekGlassCapsule(isInteractive: true))
     }
 
     // MARK: - Actions - Lifecycle
@@ -565,6 +362,12 @@ struct OrbitPeekOverlayView: View {
 
     private func expandToTab() {
         _ = peekModel.promote(to: request.assignment)
+    }
+
+    /// Ask reads the tab on show, so the page becomes one first.
+    private func askAboutPage() {
+        guard peekModel.promote(to: request.assignment) else { return }
+        model.chrome.openAsk(attachingPage: true)
     }
 
     /// Keeps the live page as a tab, then puts that tab beside the one the Peek lay over.
@@ -578,46 +381,6 @@ struct OrbitPeekOverlayView: View {
     }
 }
 
-private struct OrbitPeekGlassCapsule: ViewModifier {
-    let isInteractive: Bool
-    @Environment(\.colorScheme) private var colorScheme
-    @Environment(\.accessibilityReduceTransparency) private var reduceTransparency
-
-    func body(content: Content) -> some View {
-        let shape = Capsule()
-        if reduceTransparency {
-            content
-                .background {
-                    shape.fill(
-                        colorScheme == .dark ? BrowserStartPageCard.surface : Color(nsColor: .controlBackgroundColor))
-                }
-                .overlay {
-                    shape.strokeBorder(Color(nsColor: .separatorColor).opacity(0.65), lineWidth: 0.5)
-                }
-        } else if #available(macOS 26.0, *) {
-            content
-                .orbitGlassSurface(in: shape, interactive: isInteractive)
-        } else {
-            content
-                .background {
-                    OrbitVisualEffectRepresentable(material: .popover, blendingMode: .withinWindow)
-                        .overlay {
-                            colorScheme == .dark
-                                ? BrowserStartPageCard.surface.opacity(0.58)
-                                : Color.white.opacity(0.45)
-                        }
-                        .clipShape(shape)
-                }
-                .overlay {
-                    shape.strokeBorder(
-                        colorScheme == .dark ? Color.white.opacity(0.14) : Color.black.opacity(0.10),
-                        lineWidth: 0.5
-                    )
-                }
-        }
-    }
-}
-
 // MARK: - Minimal Failure & Locked Space Cards
 
 private struct OrbitPageFailureView: View {
@@ -625,7 +388,7 @@ private struct OrbitPageFailureView: View {
 
     let report: (BrowserNotice) -> Void
 
-    /// The window the page is in. A Quick Window has none, and offers no report.
+    /// The window the page is in. A Mini Window has none, and offers no report.
     @Environment(BrowserRootModel.self) private var model: BrowserRootModel?
 
     private var copyLink: (() -> Void)? {

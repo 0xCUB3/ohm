@@ -19,8 +19,8 @@ struct BrowserMacWindowKind: Hashable {
     /// though the content runs under it.
     static let browserContentSize = CGSize(width: 1440, height: 900)
     static let browserMinimumContentSize = CGSize(width: 500, height: 350)
-    /// Default and minimum content sizes for a popup Quick Window.
-    static let quickWindowContentSize = CGSize(width: 520, height: 660)
+    /// Default and minimum content sizes for a Mini Window.
+    static let quickWindowContentSize = CGSize(width: 900, height: 640)
     static let quickWindowMinimumContentSize = CGSize(width: 320, height: 240)
     private static let plainStyle: NSWindow.StyleMask = [.titled, .closable, .miniaturizable, .resizable]
 
@@ -38,10 +38,12 @@ struct BrowserMacWindowKind: Hashable {
         contentSize: browserContentSize,
         minimumContentSize: browserMinimumContentSize,
         hasWindowModel: true, hasPageRow: true)
-    /// A compact standalone window for a page popup (such as OAuth sign-in)
-    /// or a link opened in a Quick Window, preserving opener and Space ownership.
+    /// A Mini Window: one page under a slim bar, for a page popup (such as
+    /// OAuth sign-in), a link or an address, preserving opener and Space
+    /// ownership.
     static let quickWindow = BrowserMacWindowKind(
-        name: "quickWindow", title: ProductIdentity.name, styleMask: plainStyle,
+        name: "quickWindow", title: ProductIdentity.name, styleMask: browsingStyle, hidesTitle: true,
+        showsOnlyCloseButton: true,
         contentSize: quickWindowContentSize,
         minimumContentSize: quickWindowMinimumContentSize,
         sizingOptions: [],
@@ -70,6 +72,9 @@ struct BrowserMacWindowKind: Hashable {
     /// Whether the content draws under a transparent title bar that shows no
     /// title.
     var hidesTitle = false
+    /// Whether the close button stands alone, centered in a title bar as tall
+    /// as `OrbitMiniBar`. The window still minimizes and zooms from the menus.
+    var showsOnlyCloseButton = false
     /// The content size the window opens at when it keeps no frame of its own.
     let contentSize: CGSize
     var minimumContentSize: CGSize?
@@ -88,11 +93,11 @@ struct BrowserMacWindowKind: Hashable {
     /// Whether one window of the kind is open at a time, which is brought
     /// forward when asked for again.
     var isSingleton = false
-    /// How the window joins the Mac's Spaces, beyond AppKit's own: a Quick
+    /// How the window joins the Mac's Spaces, beyond AppKit's own: a Mini
     /// Window comes to the Space the person is on rather than taking them to
     /// the Space it opened on.
     var collectionBehavior: NSWindow.CollectionBehavior = []
-    /// Lets accessibility clients distinguish a Quick Window from a browser window.
+    /// Lets accessibility clients distinguish a Mini Window from a browser window.
     var accessibilitySubrole: NSAccessibility.Subrole?
 
     // MARK: - Actions - Windows
@@ -120,7 +125,7 @@ struct BrowserMacWindowKind: Hashable {
         if hidesTitle {
             window.titleVisibility = .hidden
             window.titlebarAppearsTransparent = true
-            window.toolbarStyle = .unified
+            window.toolbarStyle = showsOnlyCloseButton ? .unifiedCompact : .unified
         }
         return window
     }
@@ -134,6 +139,12 @@ struct BrowserMacWindowKind: Hashable {
         // A browser window's toolbar is its own; see `BrowserWindowToolbar`.
         controller.sceneBridgingOptions = .title
         window.contentViewController = controller
+        if showsOnlyCloseButton {
+            // An empty compact toolbar makes the title bar 40 points tall.
+            window.toolbar = NSToolbar(identifier: name)
+            window.standardWindowButton(.miniaturizeButton)?.isHidden = true
+            window.standardWindowButton(.zoomButton)?.isHidden = true
+        }
         window.setContentSize(contentSize)
     }
 }

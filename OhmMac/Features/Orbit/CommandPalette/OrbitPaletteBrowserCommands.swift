@@ -63,7 +63,7 @@ enum OrbitPaletteBrowserCommands {
     // MARK: - Static Variables
 
     private static let windowCommandKinds: Set<ShortcutCommand.Kinds> = [
-        .newWindow, .newBlankWindow, .newPrivateWindow, .openPageInPrivateWindow,
+        .newWindow, .newBlankWindow, .newQuickWindow, .newPrivateWindow, .openPageInPrivateWindow,
     ]
     private static let destructiveCommandKinds: Set<ShortcutCommand.Kinds> = [
         .closeTabOrWindow, .closeWindow, .archiveTab, .clearOtherTabs, .clearAllTabs, .clearSiteCookies,

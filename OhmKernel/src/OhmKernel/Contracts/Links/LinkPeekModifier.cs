@@ -1,7 +1,8 @@
 namespace OhmKernel.Contracts;
 
 /// The key a person holds while clicking a link to open it in Peek. Command
-/// then opens the link in a new tab, or Option when Command opens Peek.
+/// then opens the link in a new tab, or Option when Command opens Peek. Shift
+/// held alone opens Peek whichever key the person chose.
 ///
 /// Link preferences (`ohm.link-preferences.v1`) and the link-navigation
 /// policy spell a modifier as its `Name`, so a name never changes.
@@ -76,9 +77,11 @@ public sealed class LinkPeekModifier {
 
     /// What a click with `held` keys asks for. Peek wins over the new-tab key
     /// when both are held, unless this key yields to it, and a middle click
-    /// always asks for a new tab.
+    /// always asks for a new tab. Shift alone asks for Peek under every choice
+    /// but on a middle click, where it says the new tab comes to the front.
     public (bool Peek, bool NewTab) Intent(ShortcutModifiers held, bool isMiddleClick) {
-        bool peek = held.HasFlag(PeekKey) && !(YieldsToNewTabKey && held.HasFlag(NewTabKey));
+        bool peek = (held.HasFlag(PeekKey) && !(YieldsToNewTabKey && held.HasFlag(NewTabKey)))
+            || (held == ShortcutModifiers.Shift && !isMiddleClick);
         return (peek, (!peek && held.HasFlag(NewTabKey)) || isMiddleClick);
     }
 

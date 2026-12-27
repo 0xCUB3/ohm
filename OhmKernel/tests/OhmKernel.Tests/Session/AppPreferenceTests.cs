@@ -111,6 +111,21 @@ public sealed partial class BrowserContractsTests {
         Assert.True(restored.FloatsMutedVideo);
     }
 
+    /// Nobody who never chose has a link from another app stop opening as a tab.
+    [Fact]
+    public void LinksFromOtherAppsOpenInAMiniWindowOnlyOnceChosen() {
+        var session = SavedSession().Document["session"]!;
+        session["appPreferences"] = new JsonObject { ["startupBehavior"] = "lastActiveTab" };
+        byte[] saved;
+        using (var device = new TestDevice(session)) {
+            Assert.False(device.Authority.Current.AppPreferences!.OpensExternalLinksInMiniWindow);
+            device.Send(new SetAppPreferenceSwitch(device.Workspace, AppPreferenceSwitch.OpensExternalLinksInMiniWindow, true));
+            saved = device.Authority.Checkpoint().Read("core");
+        }
+        using var relaunched = new TestDevice(JsonNode.Parse(saved)!);
+        Assert.True(relaunched.Authority.Current.AppPreferences!.OpensExternalLinksInMiniWindow);
+    }
+
     [Fact]
     public void CloudReplacementNeverCarriesOrReplacesAppPreferences() {
         var fixture = SavedSession(); var session = fixture.Document["session"]!.AsObject();
