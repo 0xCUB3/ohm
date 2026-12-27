@@ -758,6 +758,16 @@ struct PopoverRowButton: View {
 }
 
 private struct OrbitDownloadsPopoverView: View {
+    // MARK: - Static Variables
+
+    private static let width: CGFloat = 340
+    private static let headerHeight: CGFloat = 40
+    private static let rowSpacing: CGFloat = 2
+    /// Half of the seventh row stays in sight, so a longer list shows that it scrolls.
+    private static let mostRows: CGFloat = 6.5
+
+    // MARK: - Variables
+
     let downloads: [DownloadState]
     let downloadCenter: BrowserDownloadCenter
     let profileID: UUID
@@ -766,24 +776,34 @@ private struct OrbitDownloadsPopoverView: View {
     @State private var cachedIcons: [String: NSImage] = [:]
     @State private var existingFilePaths: Set<String> = []
 
+    /// The list's height, from its rows' own, since a lazy stack only estimates the rows it hasn't drawn.
+    private var listHeight: CGFloat {
+        let rows = min(CGFloat(downloads.count), Self.mostRows)
+        return rows * OrbitDownloadRow.height + (rows.rounded(.up) - 1) * Self.rowSpacing + 2 * OrbitFlyout.inset
+    }
+
+    // MARK: - Body
+
     var body: some View {
         VStack(spacing: 0) {
-            Text("Downloads").frame(maxWidth: .infinity).frame(height: 24)
-                .overlay(alignment: .trailing) {
-                    if downloads.contains(where: { !$0.phase.isLive }) {
-                        Button("Clear") {
-                            guard canAccessFiles() else { return }
-                            for item in downloads where !item.phase.isLive { downloadCenter.clear(item.id) }
-                        }
-                    }
+            HStack {
+                Text("Downloads").fontWeight(.semibold).accessibilityAddTraits(.isHeader)
+                Spacer()
+                if downloads.contains(where: { !$0.phase.isLive }) {
+                    Button("Clear", action: clear).controlSize(.small)
                 }
-                .padding(8)
+            }
+            .padding(.horizontal, OrbitFlyout.inset + OrbitDownloadRow.padding)
+            .frame(height: Self.headerHeight)
+            Divider()
             if downloads.isEmpty {
                 ContentUnavailableView("No Downloads", systemImage: "arrow.down.circle")
                     .controlSize(.small).frame(maxWidth: .infinity).padding(.vertical, 12)
+                    // At its own height, or it gives up its symbol to keep to the height the last row had.
+                    .fixedSize(horizontal: false, vertical: true)
             } else {
                 ScrollView {
-                    LazyVStack(spacing: 0) {
+                    LazyVStack(spacing: Self.rowSpacing) {
                         ForEach(downloads) { item in
                             let path = item.destinationURL.flatMap { $0.isFileURL ? $0.path : nil }
                             OrbitDownloadRow(
@@ -793,16 +813,26 @@ private struct OrbitDownloadsPopoverView: View {
                                 onProbeFile: probeFile, onQuickLook: { previewURL = $0 })
                         }
                     }
-                    .padding(.bottom, 10)
+                    .padding(OrbitFlyout.inset)
                 }
-                .frame(maxHeight: 420).fixedSize(horizontal: false, vertical: true)
+                .scrollBounceBehavior(.basedOnSize)
+                .frame(height: listHeight)
             }
         }
-        .font(.system(size: 13)).frame(width: 320)
+        .font(.system(size: 13)).frame(width: Self.width)
+        // The sidebar's own ink reaches the popover it opens, and would draw the line and Clear as dark as its symbols.
+        .foregroundStyle(Color.primary)
         .onAppear { if canAccessFiles() { _ = downloadCenter.acknowledgeItems(for: profileID) } }
         .onChange(of: canAccessFiles()) { _, allowed in if !allowed { clearCaches(preview: true) } }
         .onChange(of: profileID) { clearCaches(preview: true) }
         .onDisappear { clearCaches() }
+    }
+
+    // MARK: - Actions
+
+    private func clear() {
+        guard canAccessFiles() else { return }
+        for item in downloads where !item.phase.isLive { downloadCenter.clear(item.id) }
     }
 
     private func probeFile(at url: URL) {
@@ -833,11 +863,20 @@ private struct OrbitDownloadsPopoverView: View {
 }
 
 private struct OrbitDownloadRow: View {
+    // MARK: - Static Variables
+
+    /// Every row's, with room for a name over two lines of why it stopped.
+    static let height: CGFloat = 56
+    static let padding: CGFloat = 12
+    private static let actionSize: CGFloat = 24
     private static let typeIconCache: NSCache<NSString, NSImage> = {
         let cache = NSCache<NSString, NSImage>()
         cache.countLimit = 128
         return cache
     }()
+
+    // MARK: - Variables
+
     let item: DownloadState
     let downloadCenter: BrowserDownloadCenter
     let canAccessFiles: () -> Bool
@@ -845,6 +884,9 @@ private struct OrbitDownloadRow: View {
     let isKnownExisting: Bool
     let onProbeFile: (URL) -> Void
     let onQuickLook: (URL) -> Void
+
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @State private var isHovered = false
 
     private var fileProbeKey: String {
         guard !item.phase.isLive, canAccessFiles(), let url = item.destinationURL, url.isFileURL else { return "" }
@@ -860,20 +902,7 @@ private struct OrbitDownloadRow: View {
         return icon
     }
 
-    private func validatedFileURL() -> URL? {
-        guard canAccessFiles(), let url = item.destinationURL, url.isFileURL,
-            FileManager.default.fileExists(atPath: url.path)
-        else { return nil }
-        return url
-    }
-
-    private func open() { if let url = validatedFileURL() { NSWorkspace.shared.open(url) } }
-    private func reveal() { if let url = validatedFileURL() { NSWorkspace.shared.activateFileViewerSelecting([url]) } }
-    private func menuItem(
-        _ title: LocalizedStringKey, symbol: String, role: ButtonRole? = nil, action: @escaping () -> Void
-    ) -> some View {
-        Button(title, systemImage: symbol, role: role) { if canAccessFiles() { action() } }
-    }
+    // MARK: - Body
 
     var body: some View {
         let canAccess = canAccessFiles()
@@ -882,7 +911,7 @@ private struct OrbitDownloadRow: View {
         let completedFileURL = item.phase.isComplete ? knownFileURL : nil
         HStack(spacing: 8) {
             Button(action: open) {
-                HStack(spacing: 8) {
+                HStack(spacing: 10) {
                     Image(nsImage: (canAccess ? cachedIcon : nil) ?? typeIcon)
                         .resizable().aspectRatio(contentMode: .fit).frame(width: 32, height: 32)
                     VStack(alignment: .leading, spacing: 1) {
@@ -899,26 +928,36 @@ private struct OrbitDownloadRow: View {
                 }
                 .contentShape(Rectangle())
             }
+            .buttonStyle(.plain)
             .allowsHitTesting(completedFileURL != nil)
-            if item.canResume {
-                PopoverRowButton(title: "Resume", symbol: "play.circle.fill") {
-                    if canAccessFiles() { downloadCenter.resume(item.id) }
+            Group {
+                if item.canResume {
+                    PopoverRowButton(title: "Resume", symbol: "play.circle.fill") {
+                        if canAccessFiles() { downloadCenter.resume(item.id) }
+                    }
+                } else if item.phase.isLive {
+                    PopoverRowButton(title: "Cancel Download", symbol: "xmark.circle.fill") {
+                        if canAccessFiles() { downloadCenter.cancel(item.id) }
+                    }
+                } else if item.phase.canRetry {
+                    PopoverRowButton(title: "Allow Download", symbol: "arrow.clockwise.circle.fill") {
+                        if canAccessFiles() { downloadCenter.restart(item.id) }
+                    }
+                } else if knownFileURL != nil {
+                    PopoverRowButton(title: "Show in Finder", symbol: "magnifyingglass.circle.fill", action: reveal)
                 }
-            } else if item.phase.isLive {
-                PopoverRowButton(title: "Cancel Download", symbol: "xmark.circle.fill") {
-                    if canAccessFiles() { downloadCenter.cancel(item.id) }
-                }
-            } else if item.phase.canRetry {
-                PopoverRowButton(title: "Allow Download", symbol: "arrow.clockwise.circle.fill") {
-                    if canAccessFiles() { downloadCenter.restart(item.id) }
-                }
-            } else if knownFileURL != nil {
-                PopoverRowButton(title: "Show in Finder", symbol: "magnifyingglass.circle.fill", action: reveal)
             }
+            .buttonStyle(BrowserFieldButtonStyle(size: CGSize(width: Self.actionSize, height: Self.actionSize)))
         }
-        .buttonStyle(.plain).padding(.leading, 28).padding(.trailing, 37)
-        .frame(minHeight: item.phase.isLive ? 60 : 52)
-        .padding(.vertical, 6)
+        .padding(.leading, Self.padding)
+        // The symbol, not the round ground around it, ends as far in as the icon starts.
+        .padding(.trailing, Self.padding - 4)
+        .frame(height: Self.height)
+        .background { OrbitRowGround(state: isHovered ? .hovered : .idle, radius: OrbitFlyout.rowRadius) }
+        .contentShape(RoundedRectangle(cornerRadius: OrbitFlyout.rowRadius, style: .continuous))
+        .onHover { hovering in
+            withAnimation(OhmMotion.resolved(OhmMotion.hoverFade, reduceMotion: reduceMotion)) { isHovered = hovering }
+        }
         .orbitOptionalFileDraggable(completedFileURL)
         .task(id: fileProbeKey) { if !fileProbeKey.isEmpty, let url = item.destinationURL { onProbeFile(url) } }
         .contextMenu {
@@ -945,6 +984,23 @@ private struct OrbitDownloadRow: View {
             }
             .labelStyle(.titleAndIcon)
         }
+    }
+
+    // MARK: - Actions
+
+    private func validatedFileURL() -> URL? {
+        guard canAccessFiles(), let url = item.destinationURL, url.isFileURL,
+            FileManager.default.fileExists(atPath: url.path)
+        else { return nil }
+        return url
+    }
+
+    private func open() { if let url = validatedFileURL() { NSWorkspace.shared.open(url) } }
+    private func reveal() { if let url = validatedFileURL() { NSWorkspace.shared.activateFileViewerSelecting([url]) } }
+    private func menuItem(
+        _ title: LocalizedStringKey, symbol: String, role: ButtonRole? = nil, action: @escaping () -> Void
+    ) -> some View {
+        Button(title, systemImage: symbol, role: role) { if canAccessFiles() { action() } }
     }
 }
 
