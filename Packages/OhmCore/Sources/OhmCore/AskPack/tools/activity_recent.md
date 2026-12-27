@@ -1,1 +1,1 @@
-List recent opt-in Activity Watcher entries (empty if off or Private Space).
+List recent opt-in Context Awareness entries (empty if off or Private Space).

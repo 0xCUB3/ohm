@@ -1,1 +1,1 @@
-Search recent opt-in Activity Watcher entries (empty if off or Private Space).
+Search recent opt-in Context Awareness entries (empty if off or Private Space).

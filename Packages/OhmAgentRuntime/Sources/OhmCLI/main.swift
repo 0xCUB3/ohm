@@ -1518,7 +1518,7 @@ struct OhmCLI {
                             retentionDays: prefs.retentionPeriod.days, stats: stats))
                 } else {
                     print(
-                        "Activity Watcher: \(prefs.isEnabled ? "on" : "off") (menu bar: \(prefs.showsMenuBarItem ? "on" : "off"), retention: \(prefs.retentionPeriod.days)d, rows: \(stats.rowCount), size: \(stats.databaseBytes) B)"
+                        "Context Awareness: \(prefs.isEnabled ? "on" : "off") (menu bar: \(prefs.showsMenuBarItem ? "on" : "off"), retention: \(prefs.retentionPeriod.days)d, rows: \(stats.rowCount), size: \(stats.databaseBytes) B)"
                     )
                 }
             case "on", "off":
@@ -1526,7 +1526,7 @@ struct OhmCLI {
                 prefs.isEnabled = (action == "on")
                 if action == "on" { prefs.showsMenuBarItem = true }
                 prefs.save()
-                print("Activity Watcher \(prefs.isEnabled ? "enabled" : "disabled").")
+                print("Context Awareness \(prefs.isEnabled ? "enabled" : "disabled").")
             case "clear":
                 guard parsed.has("--yes") else {
                     fail("Usage: ohm activity clear [--older-than-hours H] --yes", code: 2)
