@@ -115,6 +115,13 @@ public actor MemoryVault {
     let externalFoldersProvider: @Sendable () -> [String]
     /// The added notes folders' index, made on first use and dropped with the last folder or under memory pressure.
     var externalIndex: ExternalMemoryIndex?
+    var briefingCache: MemoryBriefingCache?
+    var revision: UInt64 = 0
+
+    func invalidateBriefing() {
+        briefingCache = nil
+        revision &+= 1
+    }
 
     public static var defaultRootDirectory: URL {
         let base =

@@ -160,7 +160,9 @@ public struct MemoryNoteFile: Sendable, Equatable {
 
     static let knownKeys: Set<String> = [
         "id", "kind", "scope", "confidence", "source", "source_ref", "pin", "ttl", "ttl_days", "tags",
-        "updated_at", "hit_count", "muted",
+        "updated_at", "hit_count", "muted", "category", "subject", "predicate", "semantic_key",
+        "source_kind", "source_chat_id", "source_quote", "replaces_id", "superseded_by_id", "locked",
+        "pinned", "status", "first_seen_at", "last_confirmed_at", "expires_at",
     ]
     private static let yamlKeywords: Set<String> = ["true", "false", "yes", "no", "on", "off", "null", "~"]
     private static let boolTrueValues: Set<String> = ["true", "yes", "on"]
@@ -206,7 +208,8 @@ public struct MemoryNoteFile: Sendable, Equatable {
         let scope = parsedScope ?? path.defaultScope
         var invalid: String?
         let scopeSpaceID: String? = if case .space(let id) = scope { id } else { nil }
-        for candidate in [spaceAssertion, scopeSpaceID] where candidate != nil && candidate != path.owner.spaceID {
+        for candidate in [spaceAssertion, scopeSpaceID]
+        where candidate != nil && candidate.map({ MemoryOwner.space($0) }) != path.owner {
             invalid = "scope names Space \(candidate!) but the note lives in \(path.owner)"
         }
         let rawID = Self.scalar(fields["id"]) ?? path.fileStem
@@ -222,16 +225,31 @@ public struct MemoryNoteFile: Sendable, Equatable {
             MemoryBlockMetadata.Source(rawValue: raw)
                 ?? (["agentconfirmed", "agent_confirmed"].contains(raw.lowercased()) ? .agentConfirmed : nil)
         }
+        let status = Self.scalar(fields["status"]).flatMap(MemoryFactStatus.init(rawValue:))
+        let expiry = Self.scalar(fields["expires_at"]).flatMap(Self.parseDate)
+        if fields["status"] != nil && status == nil || fields["expires_at"] != nil && expiry == nil {
+            invalid = "invalid status or expiration"
+        }
         metadata = MemoryBlockMetadata(
             id: id,
             kind: Self.scalar(fields["kind"]).flatMap(MemoryBlockMetadata.Kind.init(rawValue:)) ?? path.defaultKind,
             scope: scope,
             confidence: min(1, max(0, Self.scalar(fields["confidence"]).flatMap(Double.init) ?? 1)),
-            source: source ?? .user, sourceRef: Self.scalar(fields["source_ref"]), pin: Self.bool(fields["pin"]),
+            source: source ?? .user, sourceRef: Self.scalar(fields["source_ref"]),
+            pin: Self.bool(fields["pinned"] ?? fields["pin"]),
             ttlDays: ttl.map { max(0, $0) }, tags: Self.list(fields["tags"]),
             updatedAt: Self.scalar(fields["updated_at"]).flatMap(Self.parseDate) ?? fallbackDate,
             hitCount: max(0, Self.scalar(fields["hit_count"]).flatMap(Int.init) ?? 0),
-            muted: Self.bool(fields["muted"]))
+            muted: Self.bool(fields["muted"]),
+            category: Self.scalar(fields["category"]).flatMap(MemoryCategory.init(rawValue:)),
+            subject: Self.scalar(fields["subject"]), predicate: Self.scalar(fields["predicate"]),
+            semanticKey: Self.scalar(fields["semantic_key"]),
+            sourceKind: Self.scalar(fields["source_kind"]).flatMap(MemorySourceKind.init(rawValue:)),
+            sourceChatID: Self.scalar(fields["source_chat_id"]).flatMap(UUID.init(uuidString:)),
+            sourceQuote: Self.scalar(fields["source_quote"]), replacesID: Self.scalar(fields["replaces_id"]),
+            supersededByID: Self.scalar(fields["superseded_by_id"]), locked: Self.bool(fields["locked"]),
+            status: status ?? .current, firstSeenAt: Self.scalar(fields["first_seen_at"]).flatMap(Self.parseDate),
+            lastConfirmedAt: Self.scalar(fields["last_confirmed_at"]).flatMap(Self.parseDate), expiresAt: expiry)
         invalidReason = invalid
     }
 
@@ -295,6 +313,21 @@ public struct MemoryNoteFile: Sendable, Equatable {
         text.contains("</") ? text.replacing(#/</(?=(?:ohm-)?memory)/#.ignoresCase(), with: #"<\/"#) : text
     }
 
+    func superseded(by id: String) -> Self {
+        var old = metadata
+        old.status = .superseded
+        old.supersededByID = id
+        return revised(old)
+    }
+
+    func revised(_ metadata: MemoryBlockMetadata, at destination: MemoryNotePath? = nil, body: String? = nil) -> Self {
+        let target = destination ?? path
+        return Self(
+            path: target,
+            data: Self.render(
+                metadata: metadata, owner: target.owner, body: body ?? self.body, extraFields: extraFields))
+    }
+
     /// Renders a new note. Space-owned notes record their Space in `scope` for readability; the folder stays authority.
     public static func render(
         metadata: MemoryBlockMetadata, owner: MemoryOwner, body: String, extraFields: [MemoryNoteField] = []
@@ -311,8 +344,21 @@ public struct MemoryNoteFile: Sendable, Equatable {
         if let ttl = metadata.ttlDays { lines.append("ttl: \(ttl)d") }
         lines += [
             "tags: \(yamlList(metadata.tags))", "updated_at: \(formatDate(metadata.updatedAt))",
-            "hit_count: \(metadata.hitCount)",
+            "category: \(metadata.category.rawValue)", "source_kind: \(metadata.sourceKind.rawValue)",
+            "status: \(metadata.status.rawValue)",
         ]
+        if metadata.locked { lines.append("locked: true") }
+        let fields: [(String, String?)] = [
+            ("subject", metadata.subject), ("predicate", metadata.predicate), ("semantic_key", metadata.semanticKey),
+            ("source_chat_id", metadata.sourceChatID?.uuidString), ("source_quote", metadata.sourceQuote),
+            ("replaces_id", metadata.replacesID), ("superseded_by_id", metadata.supersededByID),
+            ("first_seen_at", metadata.firstSeenAt.map(formatDate)),
+            ("last_confirmed_at", metadata.lastConfirmedAt.map(formatDate)),
+            ("expires_at", metadata.expiresAt.map(formatDate)),
+        ]
+        for (key, value) in fields {
+            if let value { lines.append("\(key): \(yamlScalar(value))") }
+        }
         if metadata.muted { lines.append("muted: true") }
         for field in extraFields where !knownKeys.contains(field.key) {
             lines.append("\(field.key): \(field.rawValue)")

@@ -121,6 +121,7 @@ public actor MemorySearchIndex {
                 \(Self.noteSchema)
                 """)
             try addContentKeys(handle)
+            try addFactColumns(handle)
             try exec(handle, "COMMIT;")
         } catch {
             sqlite3_close_v2(handle)

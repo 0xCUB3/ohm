@@ -29,10 +29,10 @@ public actor MemoryRouter {
 
     public init(
         vault: MemoryVault,
-        nowProvider: @escaping @Sendable () -> Date = { Date() }
+        nowProvider: (@Sendable () -> Date)? = nil
     ) {
         self.vault = vault
-        self.nowProvider = nowProvider
+        self.nowProvider = nowProvider ?? vault.nowProvider
         let rootPath = vault.rootDirectory.path
         rootPrefix = rootPath.hasSuffix("/") ? rootPath : rootPath + "/"
     }
@@ -51,7 +51,7 @@ public actor MemoryRouter {
         tokenBudget: Int = MemoryRouter.defaultTokenBudget
     ) async throws -> MemoryBundle {
         var gate = MemoryDeliveryGate()
-        gate.begin(isPrivateSpace: context.isPrivateSpace, budget: tokenBudget)
+        gate.begin(isPrivateSpace: context.isPrivateSpace, budget: tokenBudget, isLockedSpace: context.isLockedSpace)
         guard gate.openStore() else { return .empty }
         let started = ContinuousClock.now
         guard let index = vault.searchIndex else { throw MemoryNoteError.indexUnavailable }
@@ -73,6 +73,7 @@ public actor MemoryRouter {
         var entries: [String] = []
         var receipts: [MemoryDeliveryReceipt] = []
         var stale: [String] = []
+        var delivered: [String] = []
         for candidate in queue where receipts.count < Self.maxBlocks {
             let minimumCost = (receipts.isEmpty ? Self.fixedCost : 0) + 1
             if gate.budget - gate.spent < minimumCost { break }
@@ -83,8 +84,12 @@ public actor MemoryRouter {
             let entry = Self.render(candidate)
             let entryCost = Self.estimatedTokens(entry)
             let cost = entryCost + (receipts.isEmpty ? Self.fixedCost : 0)
-            guard gate.offer(cost: cost, approved: current, visible: owners.contains(candidate.owner), muted: false)
+            guard
+                gate.offer(
+                    cost: cost, approved: current, visible: owners.contains(candidate.owner), muted: false,
+                    expired: candidate.expiresAt.map { $0 <= now } ?? false)
             else { continue }
+            if !candidate.isExternal { delivered.append(candidate.id) }
             entries.append(entry)
             let relevance = Self.compositeScore(for: candidate, now: now)
             receipts.append(
@@ -101,6 +106,7 @@ public actor MemoryRouter {
         }
         if !stale.isEmpty { scheduleReconcile(stale, context: context) }
 
+        try await index.recordDelivery(ids: delivered, at: now)
         let elapsed = (ContinuousClock.now - started).milliseconds
         guard !receipts.isEmpty else {
             return MemoryBundle(renderedPrompt: "", receipts: [], totalTokenCost: 0, assemblyMilliseconds: elapsed)

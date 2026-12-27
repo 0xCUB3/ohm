@@ -12,10 +12,6 @@ public enum MemoryExtractor {
     // MARK: - Static Variables
 
     private static let split = try! NSRegularExpression(pattern: #"(?<=[.!?])\s+|[\r\n]+"#)
-    private static let optOut = try! NSRegularExpression(
-        pattern:
-            #"(?i)\b(?:do not|don['’]t|never) (?:remember|save|store|memorize|record) (?:this|that|any|what|my|the|it)\b"#
-    )
     private static let noise = try! NSRegularExpression(
         pattern:
             #"(?i)\b(?:today|tonight|tomorrow|yesterday|right now|currently|this (?:time|once|morning|week|turn|chat|request)"#
@@ -64,7 +60,7 @@ public enum MemoryExtractor {
         }
         guard !input.isEmpty, !input.contains("```"), !input.contains("~~~"),
             !input.contains("\n>"), !input.hasPrefix(">"), !input.hasPrefix("/"),
-            optOut.firstMatch(in: input, range: NSRange(input.startIndex..., in: input)) == nil,
+            !DistilledMemoryChange.optedOut(input),
             MemoryRiskScanner.scrubSecrets(input).scrubbed == input
         else { return [] }
         let lines = split.stringByReplacingMatches(

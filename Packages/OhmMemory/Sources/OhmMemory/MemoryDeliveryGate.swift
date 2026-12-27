@@ -5,6 +5,7 @@ import Foundation
 /// cost never exceeds the budget.
 public struct MemoryDeliveryGate: Sendable, Equatable {
     public private(set) var isPrivateSpace = false
+    public private(set) var isLockedSpace = false
     public private(set) var authorized = false
     public private(set) var storeOpened = false
     public private(set) var budget = 0
@@ -15,8 +16,13 @@ public struct MemoryDeliveryGate: Sendable, Equatable {
     public private(set) var lastVisible = false
     public private(set) var lastMuted = false
 
+    public private(set) var lastCurrent = false
+    public private(set) var lastExpired = false
+
     public init() {}
 
+    // gdp: law Locked Space never opens or delivers: isLockedSpace implies (!storeOpened && deliveredCount == 0 && spent == 0)
+    // gdp: law Superseded archived pending or expired facts never reach delivery: lastDelivered implies (lastCurrent && !lastExpired)
     // gdp: law Private Space never opens the store: isPrivateSpace implies !storeOpened
     // gdp: law Private Space delivers nothing: isPrivateSpace implies (deliveredCount == 0 && spent == 0)
     // gdp: law Delivery stays within the token budget: spent <= budget
@@ -27,12 +33,17 @@ public struct MemoryDeliveryGate: Sendable, Equatable {
 
     /// Admits one block when the turn may read and the block's current revision is approved, visible to the turn,
     /// unmuted, and fits the remaining budget.
-    public mutating func offer(cost: Int, approved: Bool, visible: Bool, muted: Bool) -> Bool {
+    public mutating func offer(
+        cost: Int, approved: Bool, visible: Bool, muted: Bool, current: Bool = true, expired: Bool = false
+    ) -> Bool {
+        lastCurrent = current
+        lastExpired = expired
         lastApproved = approved
         lastVisible = visible
         lastMuted = muted
         lastDelivered = false
-        if !authorized || !storeOpened || isPrivateSpace || !approved || !visible || muted || cost < 0
+        if !authorized || !storeOpened || isPrivateSpace || isLockedSpace || !current || expired || !approved
+            || !visible || muted || cost < 0
             || cost > budget - spent
         {
             return false
@@ -45,7 +56,7 @@ public struct MemoryDeliveryGate: Sendable, Equatable {
 
     /// Allows the store to open for this turn, unless the turn is Private or revoked.
     public mutating func openStore() -> Bool {
-        if !authorized || isPrivateSpace {
+        if !authorized || isPrivateSpace || isLockedSpace {
             return false
         }
         storeOpened = true
@@ -53,9 +64,10 @@ public struct MemoryDeliveryGate: Sendable, Equatable {
     }
 
     /// Starts a turn. A Private Space turn starts unauthorized.
-    public mutating func begin(isPrivateSpace: Bool, budget: Int) {
+    public mutating func begin(isPrivateSpace: Bool, budget: Int, isLockedSpace: Bool = false) {
         self.isPrivateSpace = isPrivateSpace
-        authorized = !isPrivateSpace
+        self.isLockedSpace = isLockedSpace
+        authorized = !isPrivateSpace && !isLockedSpace
         storeOpened = false
         self.budget = max(0, budget)
         spent = 0

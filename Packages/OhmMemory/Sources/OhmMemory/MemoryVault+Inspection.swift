@@ -19,6 +19,8 @@ public struct MemoryNoteSummary: Sendable, Equatable, Identifiable {
     public let updatedAt: Date
     public let expiresAt: Date?
     public let hitCount: Int
+    public internal(set) var lastUsedAt: Date?
+    public internal(set) var status: MemoryFactStatus = .current
 
     /// True when the note's TTL has elapsed by `now`. Pinned notes never expire.
     public func isExpired(at now: Date) -> Bool {
@@ -28,7 +30,7 @@ public struct MemoryNoteSummary: Sendable, Equatable, Identifiable {
 
     /// True when the note is approved, unmuted, and unexpired at `now`.
     public func isDeliverableApproved(at now: Date) -> Bool {
-        isApproved && !isMuted && !isExpired(at: now)
+        status == .current && isApproved && !isMuted && !isExpired(at: now)
     }
 }
 
@@ -48,7 +50,11 @@ extension MemoryVault {
         let notes = candidates.sorted { ($0.lexicalRank, $0.id) < ($1.lexicalRank, $1.id) }.prefix(limit)
             .map(Self.recallHit)
         let external = await externalCandidates(context: context, query: query, limit: limit).map(Self.recallHit)
-        return external.isEmpty ? notes : RecallHit.fuse([notes, external], limit: limit)
+        let hits = external.isEmpty ? notes : RecallHit.fuse([notes, external], limit: limit)
+        let delivered = Set(hits.map(\.id))
+        try await searchIndex?.recordDelivery(
+            ids: candidates.filter { delivered.contains("memory:\($0.id)") }.map(\.id), at: now)
+        return hits
     }
     private static func recallHit(_ candidate: MemoryRouteCandidate) -> RecallHit {
         RecallHit(
@@ -91,7 +97,7 @@ extension MemoryVault {
         return await index.note(id: id, in: folders)
     }
     private func externalNotes(for context: MemoryAccessContext) -> (index: ExternalMemoryIndex, folders: [String])? {
-        guard !context.isPrivateSpace else { return nil }
+        guard context.visibleOwners.contains(.shared) else { return nil }
         let folders = externalFoldersProvider()
         guard !folders.isEmpty else {
             externalIndex = nil
@@ -109,14 +115,14 @@ extension MemoryVault {
     public func searchWithLegacyFallback(
         query: String, context: MemoryAccessContext, limit: Int = 10
     ) async throws -> [MemorySearchHit] {
-        guard !context.isPrivateSpace, limit > 0 else { return [] }
+        guard !context.blocked, limit > 0 else { return [] }
         let notes = (try? await recall(query: query, context: context, limit: limit)) ?? []
         var hits = notes.map {
             MemorySearchHit(
                 relativePath: $0.pathOrURL, section: $0.title,
                 blockID: String($0.id.dropFirst("memory:".count)), snippet: $0.snippet, rank: -$0.score)
         }
-        if hits.count < limit {
+        if hits.count < limit && context.visibleOwners.contains(.shared) {
             hits += try await search(query: query, limit: limit - hits.count, isPrivateSpace: false)
         }
         return Array(hits.prefix(limit))
@@ -182,11 +188,11 @@ extension MemorySearchIndex {
     func noteSummaries(owners: [MemoryOwner], query: String?, limit: Int) throws -> [MemoryNoteSummary] {
         let handle = try openIfNeeded()
         let columns =
-            "b.id, b.file, b.kind, b.title, b.scope_label, b.excerpt, b.token_cost, b.pin, b.muted, b.approved, b.updated_at, b.expires_at, b.hit_count"
+            "b.id, b.file, b.kind, b.title, b.scope_label, b.excerpt, b.token_cost, b.pin, b.muted, b.approved, b.updated_at, \(Self.effectiveExpiry), b.hit_count, b.last_used_at, b.status"
         let expressions = query.map { Self.matchExpressions(for: $0, columns: "{title excerpt}") } ?? []
         var found: [(summary: MemoryNoteSummary, rank: Double)] = []
         for owner in owners {
-            let row = { (stmt: OpaquePointer) in (self.summary(stmt, owner: owner), sqlite3_column_double(stmt, 13)) }
+            let row = { (stmt: OpaquePointer) in (self.summary(stmt, owner: owner), sqlite3_column_double(stmt, 15)) }
             guard !expressions.isEmpty else {
                 found += try queryRows(
                     handle,
@@ -255,7 +261,10 @@ extension MemorySearchIndex {
             isApproved: sqlite3_column_int(stmt, 9) != 0,
             updatedAt: Date(timeIntervalSince1970: sqlite3_column_double(stmt, 10)),
             expiresAt: expiresAt,
-            hitCount: Int(sqlite3_column_int64(stmt, 12))
+            hitCount: Int(sqlite3_column_int64(stmt, 12)),
+            lastUsedAt: sqlite3_column_type(stmt, 13) == SQLITE_NULL
+                ? nil : Date(timeIntervalSince1970: sqlite3_column_double(stmt, 13)),
+            status: MemoryFactStatus(rawValue: textColumn(stmt, 14)) ?? .archived
         )
     }
 }

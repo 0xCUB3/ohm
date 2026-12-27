@@ -323,7 +323,7 @@ public actor ActivityMemoryStore {
         context: MemoryAccessContext
     ) throws -> [ActivityRecord] {
         var gate = ActivityWatcherGate()
-        guard gate.evaluateQuery(isPrivateSpace: context.isPrivateSpace), limit > 0, databaseFileExists() else {
+        guard gate.evaluateQuery(isPrivateSpace: context.blocked), limit > 0, databaseFileExists() else {
             return []
         }
         let handle = try openIfNeeded()
@@ -344,7 +344,7 @@ public actor ActivityMemoryStore {
         context: MemoryAccessContext
     ) throws -> ActivityOverview {
         var gate = ActivityWatcherGate()
-        guard gate.evaluateQuery(isPrivateSpace: context.isPrivateSpace), databaseFileExists() else { return .empty }
+        guard gate.evaluateQuery(isPrivateSpace: context.blocked), databaseFileExists() else { return .empty }
         let handle = try openIfNeeded()
         spy?.recordIndexOperation("activity:overview")
         let groups = try queryRows(
@@ -384,7 +384,7 @@ public actor ActivityMemoryStore {
         context: MemoryAccessContext
     ) throws -> [ActivityRecord] {
         var gate = ActivityWatcherGate()
-        guard gate.evaluateQuery(isPrivateSpace: context.isPrivateSpace), limit > 0 else { return [] }
+        guard gate.evaluateQuery(isPrivateSpace: context.blocked), limit > 0 else { return [] }
         let trimmed = query.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !trimmed.isEmpty else {
             return try recent(limit: limit, since: since, app: app, otherAppsOnly: otherAppsOnly, context: context)

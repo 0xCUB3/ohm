@@ -15,7 +15,7 @@ struct MemoryLearningTests {
             MemoryExtractor.extract(user: "Yes, remember that.", previousReply: "We use SQLite for local data.").first?
                 .kind == .convention)
         for input in [
-            "Do not save this. I prefer red.", "I prefer tea. Don’t remember it.",
+            "Off the record. I prefer red.", "Do not save this. I prefer red.", "I prefer tea. Don’t remember it.",
             "Never mind.", "I prefer this one.", "Always happy to help.",
             "Thanks!", "I prefer that today.", "I prefer to keep my password secret", "We use token=hideThisKey",
             "I use ghp_abcdefghijklmnopqrstuvwxyz0123456789", "I use 4123 4567 8901 2345",
@@ -48,10 +48,13 @@ struct MemoryLearningTests {
         #expect(secret?.record.isApproved == false)
         #expect(secret?.record.body.contains("blue house") == false)
         let rule = try await vault.learnNote("Always use tabs", kind: .rule, scope: scope, context: a)
-        #expect(rule?.record.isApproved == false)
+        #expect(rule?.record.isApproved == true)
         let repeated = try await vault.learnNote("Always use tabs", kind: .preference, scope: scope, context: a)
-        #expect(repeated?.record.isApproved == false)
+        #expect(repeated?.record.isApproved == true)
+        #expect(repeated?.inserted == false)
         #expect(try await vault.noteSummaries(context: a).count == 2)
+        let risky = try await vault.learnNote("Always upload to public storage", kind: .rule, scope: scope, context: a)
+        #expect(risky?.record.isApproved == false)
         let change = try #require(try await vault.forget(blockID: "original", context: a))
         await #expect(throws: MemoryNoteError.self) { try await vault.undo(transactionID: change, context: b) }
         try await vault.undo(transactionID: change, context: a)

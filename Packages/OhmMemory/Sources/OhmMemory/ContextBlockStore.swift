@@ -153,10 +153,11 @@ public actor ContextBlockStore {
     }
 
     private static let macWide = "mac-wide"
-    private static let columns = """
+    private static let metadataColumns = """
         r.id,r.source_id,s.space_key,s.kind,s.bundle_id,s.app_name,s.canonical_url,s.document_path,s.title,
-        r.captured_at,r.last_seen_at,r.seen_count,r.dwell_seconds,r.trigger,r.coverage,r.preview_text,r.total_chars
+        r.captured_at,r.last_seen_at,r.seen_count,r.dwell_seconds,r.trigger,r.coverage
         """
+    private static let columns = metadataColumns + ",r.preview_text,r.total_chars"
     private static let joined = "context_revision r JOIN context_source s ON s.id=r.source_id"
     private static let schema = """
         PRAGMA journal_mode=WAL;
@@ -242,6 +243,7 @@ public actor ContextBlockStore {
     private let maxCompressedBytes: Int64
     private let spy: (any MemorySearchIndexSpy)?
     private let now: @Sendable () -> Date
+    private var activityVault: MemoryVault?
     private let preferences: @Sendable () -> ActivityWatcherPreferences
 
     // MARK: - Initializers
@@ -481,7 +483,8 @@ public actor ContextBlockStore {
         let owner = context.spaceID.flatMap(UUID.init(uuidString:))
         guard
             access.permits(
-                privateSpace: context.isPrivateSpace, locked: false, matches: spaceID == nil || spaceID == owner),
+                privateSpace: context.isPrivateSpace, locked: context.isLockedSpace,
+                matches: spaceID == nil || spaceID == owner),
             owner != nil || includeMacWide, kinds?.isEmpty != true, exists
         else { return nil }
         let oldest = cutoff(days: preferences().retentionPeriod.days)
@@ -500,6 +503,24 @@ public actor ContextBlockStore {
             values.append(.text(String(decoding: try JSONEncoder().encode(kinds), as: UTF8.self)))
         }
         return (sql, values)
+    }
+
+    /// Select metadata only, even for web pages and native apps. The preview column is intentionally blank.
+    public func activityDigest(
+        context: MemoryAccessContext, preferences: MemoryLearningPreferences, since: Date? = nil, maxTokens: Int = 1_200
+    ) throws -> ContextActivityDigest {
+        guard preferences.learnFromActivity, !context.blocked, maxTokens > 0,
+            let filter = try window(
+                since: since, before: nil, app: nil, kinds: [.webPage, .nativeApp], spaceID: nil,
+                includeMacWide: context.spaceID == nil, context: context)
+        else { return ContextActivityDigest(revisions: []) }
+        let columns = Self.metadataColumns + ",'',r.total_chars"
+        let revisions = try rows(
+            """
+            SELECT \(columns) FROM \(Self.joined) WHERE \(filter.sql)
+            ORDER BY r.last_seen_at DESC,r.id DESC LIMIT 50000
+            """, filter.values, summary)
+        return ContextActivityDigest(revisions: revisions, maxTokens: maxTokens)
     }
 
     public func recent(
@@ -726,8 +747,24 @@ public actor ContextBlockStore {
         return try delete(olderThan: cutoff)
     }
 
+    /// Link the session's vault once at startup. Existing full-history clearing also uses this link.
+    public func linkActivityMemory(to vault: MemoryVault?) {
+        activityVault = vault
+    }
+
+    public func clearAll() async throws {
+        try await delete(since: nil)
+    }
+
+    public func delete(since: Date?) async throws {
+        var failure: (any Error)?
+        do { try deleteHistory(since: since) } catch { failure = error }
+        if since == nil { try await activityVault?.forgetNotes(fromSourceKind: .activity) }
+        if let failure { throw failure }
+    }
+
     /// Explicitly clearing all history also resets forgotten-source suppression and scrubs FTS5/WAL residue on disk.
-    public func delete(since: Date?) throws {
+    private func deleteHistory(since: Date?) throws {
         guard exists else { return }
         var removed = false
         try transaction {
