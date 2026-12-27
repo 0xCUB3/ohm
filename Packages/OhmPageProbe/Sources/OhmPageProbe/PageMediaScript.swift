@@ -103,7 +103,50 @@ public enum PageMediaScript {
         return found.map((m) => [m, weight(m)]).sort((a, b) => b[1] - a[1]).map((pair) => pair[0]);
         };
         const mainMedia = (all) => all[0] && !all[0].paused && !all[0].muted ? all[0] : all.find((m) => m.textTracks && m.textTracks.length) || all[0];
-        const mediaTracks = (m) => Array.from(m.textTracks || []).map((t) => ({ kind: t.kind || 'subtitles', label: t.label || '', language: t.language || '' }));
+        const ytCaptionTracks = () => {
+        const host = String(location.hostname || '').toLowerCase();
+        if (!host.endsWith('youtube.com') && host !== 'youtu.be') return [];
+        const fromPlayer = (() => {
+        try {
+        const p = document.querySelector('#movie_player');
+        const pr = (p && typeof p.getPlayerResponse === 'function' ? p.getPlayerResponse() : null) || window.ytInitialPlayerResponse;
+        const tracks = pr?.captions?.playerCaptionsTracklistRenderer?.captionTracks;
+        return Array.isArray(tracks) ? tracks : null;
+        } catch (_) { return null; }
+        })();
+        if (fromPlayer?.length) return fromPlayer;
+        try {
+        for (const s of document.scripts) {
+        const txt = s.textContent || '';
+        const idx = txt.indexOf('"captionTracks":');
+        if (idx < 0) continue;
+        const start = txt.indexOf('[', idx);
+        if (start < 0) continue;
+        let depth = 0, inStr = false, esc = false, end = -1;
+        for (let i = start; i < txt.length && i < start + 120000; i++) {
+        const ch = txt[i];
+        if (inStr) { if (esc) esc = false; else if (ch === '\\\\') esc = true; else if (ch === '"') inStr = false; continue; }
+        if (ch === '"') inStr = true;
+        else if (ch === '[') depth++;
+        else if (ch === ']') { depth--; if (depth === 0) { end = i + 1; break; } }
+        }
+        if (end > start) {
+        const parsed = JSON.parse(txt.slice(start, end));
+        if (Array.isArray(parsed) && parsed.length) return parsed;
+        }
+        }
+        } catch (_) {}
+        return [];
+        };
+        const mediaTracks = (m) => {
+        const native = Array.from(m.textTracks || []).map((t) => ({ kind: t.kind || 'subtitles', label: t.label || '', language: t.language || '' }));
+        if (native.length) return native;
+        return ytCaptionTracks().map((t) => ({
+        kind: t.kind === 'asr' ? 'captions' : 'subtitles',
+        label: String(t.name?.simpleText || t.name?.runs?.map((r) => r.text).join('') || ''),
+        language: String(t.languageCode || '')
+        }));
+        };
         """
 
     /// The page's media as `PageMediaItem` values.
@@ -118,7 +161,10 @@ public enum PageMediaScript {
     /// What a media's captions say in the wanted language, or its first with any words, joined into short runs. Nil when
     /// no track gives its text. It reads the tracks' own files and cues already loaded; a track that is off stays off.
     private static let captionsJSHelper = """
-        const speechTracks = (m) => Array.from(m.textTracks || []).filter((t) => t.kind === 'captions' || t.kind === 'subtitles' || !t.kind);
+        const speechTracks = (m) => {
+        const native = Array.from(m.textTracks || []).filter((t) => t.kind === 'captions' || t.kind === 'subtitles' || !t.kind);
+        return native.length ? native : ytCaptionTracks();
+        };
         const captionRuns = async (media, wanted, keeps = () => true) => {
         const words = (raw) => {
         const el = document.createElement('textarea');
@@ -133,7 +179,41 @@ public enum PageMediaScript {
         const [start, end] = at < 0 ? [NaN, NaN] : lines[at].split('-->').map((side) => clock(side.trim().split(/\\s/)[0]));
         return validTime(start) ? [{ at: start, end: validTime(end) ? end : start, text: words(lines.slice(at + 1).join(' ')) }] : [];
         });
+        const parseYT = (raw) => {
+        const trimmed = String(raw || '').trim();
+        if (trimmed.startsWith('{')) {
+        try {
+        const json = JSON.parse(trimmed);
+        return (json.events || []).flatMap((ev) => {
+        const start = Number(ev.tStartMs) / 1000;
+        const dur = Number(ev.dDurationMs || 0) / 1000;
+        const text = words((ev.segs || []).map((s) => s.utf8 || '').join(''));
+        return validTime(start) && text ? [{ at: start, end: start + (Number.isFinite(dur) ? dur : 0), text }] : [];
+        });
+        } catch (_) {}
+        }
+        try {
+        const doc = new DOMParser().parseFromString(trimmed, 'text/xml');
+        return Array.from(doc.querySelectorAll('text')).flatMap((node) => {
+        const start = parseFloat(node.getAttribute('start') || '');
+        const dur = parseFloat(node.getAttribute('dur') || '0');
+        const text = words(node.textContent || '');
+        return validTime(start) && text ? [{ at: start, end: start + (Number.isFinite(dur) ? dur : 0), text }] : [];
+        });
+        } catch (_) { return []; }
+        };
         const read = async (track) => {
+        if (track && typeof track.baseUrl === 'string' && track.baseUrl) {
+        try {
+        const sep = track.baseUrl.includes('?') ? '&' : '?';
+        const reply = await fetch(track.baseUrl + sep + 'fmt=json3', { credentials: 'same-origin', signal: AbortSignal.timeout(8000) });
+        if (reply.ok) {
+        const cues = parseYT(await reply.text());
+        if (cues.length) return cues;
+        }
+        } catch (_) {}
+        return [];
+        }
         const element = Array.from(media.querySelectorAll('track')).find((el) => el.track === track);
         if (element?.src) {
         try {
@@ -145,7 +225,8 @@ public enum PageMediaScript {
         return Array.from(track.cues || []).flatMap((cue) => validTime(cue.startTime) ? [{ at: cue.startTime, end: validTime(cue.endTime) ? cue.endTime : cue.startTime, text: words(cue.text || '') }] : []);
         };
         const base = (code) => String(code || '').toLowerCase().split('-')[0];
-        const rank = (t) => (wanted && t.language.toLowerCase() === wanted.toLowerCase() ? 4 : 0) + (wanted && base(t.language) === base(wanted) ? 2 : 0) + (t.mode === 'showing' ? 1 : 0);
+        const langOf = (t) => String(t.language || t.languageCode || '');
+        const rank = (t) => (wanted && langOf(t).toLowerCase() === wanted.toLowerCase() ? 8 : 0) + (wanted && base(langOf(t)) === base(wanted) ? 4 : 0) + (!wanted && base(langOf(t)) === 'en' ? 3 : 0) + (t.kind !== 'asr' ? 2 : 0) + (t.mode === 'showing' ? 1 : 0);
         const ordered = speechTracks(media).map((t, i) => [t, rank(t), i]).sort((a, b) => b[1] - a[1] || a[2] - b[2]).map((entry) => entry[0]);
         for (const track of ordered) {
         const cues = (await read(track)).filter((cue) => cue.text);
@@ -160,7 +241,7 @@ public enum PageMediaScript {
         if (run && cue.at - run.at < 12 && run.text.length + fresh.length < 240) run.text += ' ' + fresh;
         else runs.push({ at: Math.floor(cue.at), text: fresh });
         }
-        return { language: track.language || null, runs };
+        return { language: langOf(track) || null, runs };
         }
         return null;
         };
