@@ -330,10 +330,13 @@ struct OrbitProviderSettingsPane<General: View>: View {
                 selection: Binding(
                     get: { activeModel?.id ?? "" },
                     set: { nextID in
+                        let hostID: UUID? = if case .linkedMac(let mac) = settingsScope { mac } else { nil }
                         sendPatch(
                             RemoteProviderSettingsPatch(
                                 providerID: provider.id, defaultModelID: nextID,
-                                defaultEffortID: provider.models.first { $0.id == nextID }?.defaultEffortID))
+                                defaultEffortID: ask.effort(
+                                    forModelID: nextID, of: provider.id, on: hostID,
+                                    setting: provider.models.first { $0.id == nextID }?.defaultEffortID)))
                     })
             ) { ForEach(provider.models) { Text($0.title).tag($0.id) } }.orbitSettingsGroup()
         }

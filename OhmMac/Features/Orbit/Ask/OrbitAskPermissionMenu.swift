@@ -10,6 +10,8 @@ struct OrbitAskPermissionMenu: View {
     let chatID: UUID?
     let folder: AskFolder
 
+    @State private var showsModes = false
+
     private var own: TrustDialMode? { folder.path == nil ? nil : ask.entry(of: folder).settings.dial }
     private var dial: Binding<TrustDialMode> {
         Binding(
@@ -28,37 +30,35 @@ struct OrbitAskPermissionMenu: View {
     // MARK: - Body
 
     var body: some View {
-        Menu {
-            Section(own == nil ? String(localized: "On This Mac") : ask.name(of: folder)) {
-                Picker("Agent permissions", selection: dial) {
-                    ForEach(TrustDialMode.allCases, id: \.self) { mode in
-                        Label(mode.title, systemImage: mode.symbolName).tag(mode)
-                    }
-                }
-                .pickerStyle(.inline)
-                .labelsHidden()
-            }
-            .labelStyle(.titleAndIcon)
-            if own != nil, let path = folder.path {
-                Divider()
-                Button {
-                    var settings = ask.entry(of: folder).settings
-                    settings.dial = nil
-                    ask.keep(settings, for: path)
-                } label: {
-                    Label("Reset to Default", systemImage: "arrow.uturn.backward")
-                }
-                .labelStyle(.titleAndIcon)
-            }
+        Button {
+            showsModes.toggle()
         } label: {
             Label("Agent permissions", systemImage: dial.wrappedValue.symbolName).labelStyle(.iconOnly)
         }
-        .menuStyle(.button)
         .buttonStyle(.borderless)
-        .menuIndicator(.hidden)
         .fixedSize()
+        .ohmPopover(isPresented: $showsModes, arrowEdge: .top) { modes }
         .accessibilityValue(dial.wrappedValue.title)
         .help(dial.wrappedValue.subtitle)
         .accessibilityIdentifier("orbit-ask-permission-menu")
+    }
+
+    private var modes: some View {
+        OrbitFlyoutPicker<TrustDialMode>(
+            heading: own == nil ? Text("On This Mac") : Text(verbatim: ask.name(of: folder)),
+            choices: TrustDialMode.allCases.map { .init(value: $0, title: $0.title, symbol: $0.symbolName) },
+            selection: dial.wrappedValue,
+            onSelect: { dial.wrappedValue = $0 },
+            onReset: own == nil ? nil : { reset() })
+    }
+
+    // MARK: - Actions
+
+    /// Has the folder go by this Mac's default again.
+    private func reset() {
+        guard let path = folder.path else { return }
+        var settings = ask.entry(of: folder).settings
+        settings.dial = nil
+        ask.keep(settings, for: path)
     }
 }

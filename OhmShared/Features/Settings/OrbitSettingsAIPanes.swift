@@ -609,7 +609,8 @@ struct OrbitAIMemorySettingsPane: View {
                 row
             #else
                 row.swipeActions(edge: .trailing, allowsFullSwipe: false) {
-                    Button("Forget", systemImage: "trash") { forget(note, in: memory) }.tint(.red)
+                    Button("Forget", systemImage: "trash") { forget(note, in: memory) }
+                        .tint(OhmStatusTone.danger.color)
                 }
             #endif
         }
@@ -634,7 +635,8 @@ struct OrbitAIMemorySettingsPane: View {
                     body.lineLimit(!isMobile && warning != nil ? nil : 2)
                 }
                 if let warning {
-                    Label(warning, systemImage: "exclamationmark.triangle").font(.caption).foregroundStyle(.orange)
+                    Label(warning, systemImage: "exclamationmark.triangle").font(.caption)
+                        .foregroundStyle(OhmStatusTone.warning.color)
                 }
             }
             Spacer()
@@ -769,8 +771,13 @@ struct OrbitAIMemorySettingsPane: View {
                         Picker(
                             "Default Model",
                             selection: patchBinding({ model.id }, macs) { id in
-                                let effort = provider.models.first { $0.id == id }?.defaultEffortID
-                                return .init(providerID: provider.id, defaultModelID: id, defaultEffortID: effort)
+                                let hostID: UUID? =
+                                    if case .linkedMac(let mac) = macs.scope { mac } else { macs.baseID }
+                                return .init(
+                                    providerID: provider.id, defaultModelID: id,
+                                    defaultEffortID: macs.ask.effort(
+                                        forModelID: id, of: provider.id, on: hostID,
+                                        setting: provider.models.first { $0.id == id }?.defaultEffortID))
                             }
                         ) { ForEach(provider.models) { Text(verbatim: $0.title).tag($0.id) } }
                         if model.efforts.count > 1 {
@@ -791,7 +798,7 @@ struct OrbitAIMemorySettingsPane: View {
             proposalsSection(memory)
             Section("Memory") {
                 if let failure = memory.failure, !failure.isEmpty {
-                    Text(failure).font(.caption).foregroundStyle(.red)
+                    Text(failure).font(.caption).foregroundStyle(OhmStatusTone.danger.color)
                 }
                 if let summary = memory.summary {
                     LabeledContent("Notes for Every Space", value: "\(summary.sharedNotes)")

@@ -806,7 +806,8 @@ extension OrbitAskTurnView {
                     let models = ForEach(provider.models) { model in
                         Button {
                             ask.setModel(
-                                providerID: provider.id, modelID: model.id, effortID: model.defaultEffortID,
+                                providerID: provider.id, modelID: model.id,
+                                effortID: ask.effort(for: model, of: provider.id, on: thread.hostDeviceID),
                                 for: thread.id)
                             retry()
                         } label: {

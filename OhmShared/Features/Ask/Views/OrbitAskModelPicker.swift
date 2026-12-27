@@ -22,20 +22,19 @@ struct OrbitAskModelPicker: View {
     // MARK: - Static Variables
 
     #if os(macOS)
-        private static let rowHeight: CGFloat = 28
         private static let railWidth: CGFloat = 44
         private static let railInset: CGFloat = 5
         private static let railTile: (height: CGFloat, radius: CGFloat) = (32, 7)
+        private static let starWidth: CGFloat = 16
     #else
-        private static let rowHeight: CGFloat = 44
         private static let railWidth: CGFloat = 64
         /// Round and well inside, so the popover's own corner doesn't cut it.
         private static let railInset: CGFloat = 10
         private static let railTile: (height: CGFloat, radius: CGFloat) = (44, 22)
+        private static let starWidth: CGFloat = 24
     #endif
     private static let favoriteStarColor = Color(
         red: Tincture.gold.color.red, green: Tincture.gold.color.green, blue: Tincture.gold.color.blue)
-    private static let selectionFill = Color.accentColor.opacity(0.15)
 
     // MARK: - Variables
 
@@ -49,6 +48,7 @@ struct OrbitAskModelPicker: View {
     var onDismiss: (() -> Void)?
 
     @Environment(\.dismiss) private var dismiss
+    @Environment(\.ohmAccent) private var ohmAccent
     @AppStorage("ohm.ask.favoriteModels") private var favoriteIDs = ""
     @State private var shelf: Shelf?
     @State private var query = ""
@@ -99,7 +99,7 @@ struct OrbitAskModelPicker: View {
                         .textInputAutocapitalization(.never)
                     #endif
                     .padding(.horizontal, 12)
-                    .frame(height: Self.rowHeight + 8)
+                    .frame(height: OrbitFlyout.rowHeight + 8)
                     .onSubmit { if let highlighted { choose(highlighted) } }
                     .onKeyPress(.downArrow) { highlight(1, in: choices) }
                     .onKeyPress(.upArrow) { highlight(-1, in: choices) }
@@ -146,7 +146,7 @@ struct OrbitAskModelPicker: View {
                 }
                 .labelStyle(.iconOnly)
                 .buttonStyle(.borderless)
-                .frame(height: Self.rowHeight)
+                .frame(height: OrbitFlyout.rowHeight)
                 .help("Agents Settings…")
             }
         }
@@ -162,7 +162,7 @@ struct OrbitAskModelPicker: View {
             icon()
                 .frame(width: Self.railWidth - 2 * Self.railInset, height: Self.railTile.height)
                 .background(
-                    isShown ? AnyShapeStyle(Self.selectionFill) : AnyShapeStyle(.clear),
+                    isShown ? AnyShapeStyle(OrbitFlyout.selectionFill(accent: ohmAccent)) : AnyShapeStyle(.clear),
                     in: .rect(cornerRadius: Self.railTile.radius)
                 )
                 .contentShape(.rect)
@@ -195,7 +195,7 @@ struct OrbitAskModelPicker: View {
                             row(choice, index: index, isHighlighted: choice.id == highlighted)
                         }
                     }
-                    .padding(5)
+                    .padding(OrbitFlyout.inset)
                 }
                 .onChange(of: highlighted, initial: true) { _, id in proxy.scrollTo(id) }
             }
@@ -210,58 +210,56 @@ struct OrbitAskModelPicker: View {
     }
 
     private func row(_ choice: Choice, index: Int, isHighlighted: Bool) -> some View {
-        let isFavorite = favorites.contains(choice.id)
-        return HStack(spacing: 7) {
-            Button {
-                choose(choice)
-            } label: {
-                HStack(spacing: 7) {
-                    if shownProvider == nil {
-                        OrbitProviderIcon(providerID: choice.provider.id, fallbackSymbol: choice.provider.symbol)
-                    }
-                    Text(verbatim: choice.model.title).lineLimit(1)
-                    if let vendor = choice.vendor {
-                        Text(verbatim: vendor).font(.caption).foregroundStyle(.secondary).lineLimit(1)
-                    }
-                    Spacer(minLength: 0)
-                    if choice.id == selectedID {
-                        Image(systemName: "checkmark").fontWeight(.semibold).accessibilityHidden(true)
-                    }
-                    #if os(macOS)
-                        if index < 9 { Text(verbatim: "⌘\(index + 1)").font(.caption).foregroundStyle(.tertiary) }
-                    #endif
-                }
-                .frame(maxHeight: .infinity)
-                .contentShape(.rect)
+        let isSelected = choice.id == selectedID
+        return OrbitFlyoutRow(isSelected: isSelected, isHighlighted: isHighlighted) {
+            choose(choice)
+        } leading: {
+            if shownProvider == nil {
+                OrbitProviderIcon(providerID: choice.provider.id, fallbackSymbol: choice.provider.symbol)
             }
-            .buttonStyle(.plain)
-            .keyboardShortcut(index < 9 ? KeyboardShortcut(KeyEquivalent(Character("\(index + 1)"))) : nil)
-            .accessibilityAddTraits(choice.id == selectedID ? .isSelected : [])
-
-            Button(
-                isFavorite ? "Remove from Favorites" : "Add to Favorites",
-                systemImage: isFavorite ? "star.fill" : "star"
-            ) {
-                favoriteIDs = (isFavorite ? favorites.filter { $0 != choice.id } : favorites + [choice.id])
-                    .joined(separator: "\n")
+            Text(verbatim: choice.model.title).lineLimit(1)
+            if let vendor = choice.vendor {
+                Text(verbatim: vendor).font(.caption).foregroundStyle(.secondary).lineLimit(1)
             }
-            .labelStyle(.iconOnly)
-            .buttonStyle(.plain)
-            .foregroundStyle(isFavorite ? AnyShapeStyle(Self.favoriteStarColor) : AnyShapeStyle(.tertiary))
-            #if os(macOS)
-                .opacity(isFavorite || hoveredID == choice.id ? 1 : 0)
-            #endif
+        } trailing: {
+            OrbitFlyoutShortcutLabel(index: index)
+            Color.clear.frame(width: Self.starWidth, height: 1)
+            if !isSelected { OrbitFlyoutCheckmarkSpace() }
         }
-        .padding(.horizontal, 8)
-        .frame(height: Self.rowHeight)
-        .background(
-            isHighlighted ? AnyShapeStyle(Self.selectionFill) : AnyShapeStyle(.clear),
-            in: .rect(cornerRadius: 6)
-        )
+        .keyboardShortcut(OrbitFlyoutShortcutLabel.shortcut(at: index))
+        // Over the row rather than in it, since a button in a button's label can't be told apart by VoiceOver.
+        .overlay(alignment: .trailing) {
+            HStack(spacing: 8) {
+                favoriteButton(choice)
+                OrbitFlyoutCheckmarkSpace()
+            }
+            .padding(.trailing, 10)
+        }
         .onHover { isInside in
             hoveredID = isInside ? choice.id : hoveredID == choice.id ? nil : hoveredID
             if isInside { highlightedID = choice.id }
         }
+    }
+
+    private func favoriteButton(_ choice: Choice) -> some View {
+        let isFavorite = favorites.contains(choice.id)
+        return Button {
+            favoriteIDs = (isFavorite ? favorites.filter { $0 != choice.id } : favorites + [choice.id])
+                .joined(separator: "\n")
+        } label: {
+            Label(
+                isFavorite ? "Remove from Favorites" : "Add to Favorites",
+                systemImage: isFavorite ? "star.fill" : "star"
+            )
+            .labelStyle(.iconOnly)
+            .frame(width: Self.starWidth, height: OrbitFlyout.rowHeight)
+            .contentShape(.rect)
+        }
+        .buttonStyle(.plain)
+        .foregroundStyle(isFavorite ? AnyShapeStyle(Self.favoriteStarColor) : AnyShapeStyle(.tertiary))
+        #if os(macOS)
+            .opacity(isFavorite || hoveredID == choice.id ? 1 : 0)
+        #endif
     }
 
     // MARK: - Actions

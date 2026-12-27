@@ -168,6 +168,7 @@ final class AskSessionStore {
     private static let remoteProgressLimit = 12
     private static let newDraftKey = "new"
     private static let modelLabelsKey = "ohm.ask.modelLabels"
+    private static let modelEffortsKey = "ohm.ask.modelEfforts"
     static let autoOffloadDefaultsKey = "ohm.ask.autoOffloadWhenBusy"
     static let remoteRetryDelays: [Duration] = [.seconds(5), .seconds(15), .seconds(30), .seconds(60)]
     static let reconnectDelays: [Duration] = [.seconds(1), .seconds(4), .seconds(10)]
@@ -222,6 +223,10 @@ final class AskSessionStore {
     @ObservationIgnored private var modelLabels: [String: AskModelLabel] =
         UserDefaults.standard.data(forKey: modelLabelsKey)
         .flatMap { try? JSONDecoder().decode([String: AskModelLabel].self, from: $0) } ?? [:]
+    /// The effort each model was last given, by its Mac, provider and ID.
+    var modelEfforts = UserDefaults.standard.dictionary(forKey: modelEffortsKey) as? [String: String] ?? [:] {
+        didSet { UserDefaults.standard.set(modelEfforts, forKey: Self.modelEffortsKey) }
+    }
     var composers: [UUID?: AskComposer] = [:]
     private var offers: [UUID: AskOffer] = [:]
     /// The message field a sent prompt was last put back in, as it was left then, and what the prompt took the place of.
@@ -684,7 +689,8 @@ final class AskSessionStore {
                 {
                     let chosen = self.providers.first(where: \.isReady) ?? self.providers.first
                     (self.defaultProviderID, self.defaultModelID, self.defaultEffortID) = (
-                        chosen?.id, chosen?.defaultModel?.id, chosen?.defaultModel?.defaultEffortID
+                        chosen?.id, chosen?.defaultModel?.id,
+                        self.effort(forModelID: chosen?.defaultModel?.id, of: chosen?.id, on: nil)
                     )
                 }
             }
@@ -736,6 +742,7 @@ final class AskSessionStore {
                 else { return nil }
                 self.permissions = patch.permissions(from: self.permissions)
                 self.localSnapshot = snapshot
+                self.rememberEffort(setBy: patch, in: snapshot, on: nil)
                 return snapshot
             },
             applyRemote: { [weak self] macID, patch in
@@ -747,6 +754,7 @@ final class AskSessionStore {
                     let snapshot = try await self.deviceLink.bridge.updateProviderSettings(on: macID, patch: patch)
                     guard self.isCurrent(macID, generation) else { throw OhmDeviceLinkBridge.Failure.unknownDevice }
                     self.cacheRemoteProviders(from: snapshot, for: macID)
+                    self.rememberEffort(setBy: patch, in: snapshot, on: macID)
                     return snapshot
                 } catch let error where OhmDeviceLinkBridge.wasRefused(error) {
                     throw ProviderSettingsCoordinator.Refused()
@@ -762,14 +770,17 @@ final class AskSessionStore {
     }
 
     private func resolveSelection(
-        in list: [BrowserAskProvider], snapshot: RemoteProviderSettingsSnapshot, preferredID: String?
+        in list: [BrowserAskProvider], snapshot: RemoteProviderSettingsSnapshot, preferredID: String?, on hostID: UUID?
     ) -> (providerID: String?, modelID: String?, effortID: String?) {
         let chosen =
             preferredID.flatMap { id in list.first { $0.id == id } }
             ?? list.first(where: \.isReady) ?? list.first
         let status = chosen.flatMap { p in snapshot.providers.first { $0.id == p.id } }
         let model = chosen?.models.first { $0.id == status?.defaultModelID } ?? chosen?.defaultModel
-        return (chosen?.id, model?.id, status?.defaultEffortID ?? model?.defaultEffortID)
+        guard let chosen, let model else { return (chosen?.id, nil, status?.defaultEffortID) }
+        return (
+            chosen.id, model.id, effort(for: model, of: chosen.id, on: hostID, setting: status?.defaultEffortID)
+        )
     }
 
     private func syncDefaults(from snapshot: RemoteProviderSettingsSnapshot) {
@@ -777,7 +788,7 @@ final class AskSessionStore {
             providers.contains(where: { $0.id == targetID })
         else { return }
         (defaultProviderID, defaultModelID, defaultEffortID) = resolveSelection(
-            in: providers, snapshot: snapshot, preferredID: targetID)
+            in: providers, snapshot: snapshot, preferredID: targetID, on: nil)
     }
 
     func provider(_ id: String?) -> BrowserAskProvider? {
@@ -795,11 +806,12 @@ final class AskSessionStore {
     }
 
     func defaultSelection(for hostDeviceID: UUID?) -> (providerID: String?, modelID: String?, effortID: String?) {
-        guard let hostDeviceID else { return (defaultProviderID, defaultModelID, defaultEffortID) }
-        if let mac = macModels[hostDeviceID] { return (mac.providerID, mac.modelID, mac.effortID) }
-        let list = providers(for: hostDeviceID)
-        let chosen = list.first(where: \.isReady) ?? list.first
-        return (chosen?.id, chosen?.defaultModel?.id, chosen?.defaultModel?.defaultEffortID)
+        let mac = hostDeviceID.map { macModels[$0] ?? AskMacModels() }
+        let (providerID, modelID, effortID) =
+            mac.map { ($0.providerID, $0.modelID, $0.effortID) } ?? (defaultProviderID, defaultModelID, defaultEffortID)
+        return (
+            providerID, modelID, effort(forModelID: modelID, of: providerID, on: hostDeviceID, setting: effortID)
+        )
     }
 
     func defaultSelection(for folder: AskFolder) -> (providerID: String?, modelID: String?, effortID: String?) {
@@ -807,7 +819,10 @@ final class AskSessionStore {
         guard let id = settings.providerID, mayRun(id, on: folder.hostID) else {
             return defaultSelection(for: folder.hostID)
         }
-        return (id, settings.modelID, settings.effortID)
+        return (
+            id, settings.modelID,
+            settings.effortID ?? effort(forModelID: settings.modelID, of: id, on: folder.hostID)
+        )
     }
 
     /// The label a message field showed last for `thread`'s choice of model, or for `folder`'s in a new chat.
@@ -845,7 +860,11 @@ final class AskSessionStore {
             return (id, thread.modelID, thread.effortID)
         }
         guard mayRun(id, on: thread.hostDeviceID) else { return defaults }
-        return (id, thread.modelID ?? defaults.modelID, thread.effortID ?? defaults.effortID)
+        let modelID = thread.modelID ?? defaults.modelID
+        return (
+            id, modelID,
+            thread.effortID ?? effort(forModelID: modelID, of: id, on: thread.hostDeviceID) ?? defaults.effortID
+        )
     }
 
     private func mayRun(_ id: String, on hostDeviceID: UUID?) -> Bool {
@@ -959,7 +978,7 @@ final class AskSessionStore {
         let mapped = Self.browserProviders(from: snapshot)
         if !mapped.contains(where: { $0.id == mac.providerID }) {
             (mac.providerID, mac.modelID, mac.effortID) = resolveSelection(
-                in: mapped, snapshot: snapshot, preferredID: snapshot.defaultProviderID)
+                in: mapped, snapshot: snapshot, preferredID: snapshot.defaultProviderID, on: hostID)
         }
         macModels[hostID] = mac
         saveMacModels()
@@ -1902,6 +1921,13 @@ final class AskSessionStore {
             macModels[targetHostID]?.modelID = modelID
             macModels[targetHostID]?.effortID = effortID
             saveMacModels()
+        }
+        // What a model doesn't offer isn't the person's choice of level for it.
+        if let effortID, let providerID,
+            let model = provider(providerID, for: targetHostID)?.models.first(where: { $0.id == modelID }),
+            model.efforts.contains(where: { $0.id == effortID })
+        {
+            rememberEffort(effortID, for: model.id, of: providerID, on: targetHostID)
         }
     }
 
@@ -2891,7 +2917,9 @@ final class AskSessionStore {
             var thread = BrowserAskThread(
                 id: sessionID ?? UUID(), title: ChatTitle.local(for: prompt),
                 providerID: providerID ?? defaultProviderID, modelID: modelID ?? defaultModelID,
-                effortID: effortID ?? defaultEffortID)
+                effortID: effortID
+                    ?? effort(forModelID: modelID ?? defaultModelID, of: providerID ?? defaultProviderID, on: nil)
+                    ?? defaultEffortID)
             thread.workspacePath = workspacePath ?? (isOffloaded ? nil : startingFolder(in: spaceID))
             thread.delegatedTrustCeiling = incomingTrustCeiling
             thread.delegatedDepth = delegatedDepth ?? 0

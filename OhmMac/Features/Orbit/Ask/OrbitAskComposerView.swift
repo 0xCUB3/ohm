@@ -188,7 +188,6 @@ struct OrbitAskComposerView: View {
     let ensureActiveThread: () -> BrowserAskThread
 
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
-    @Environment(\.usesFloatingGlass) private var usesFloatingGlass
     @State private var pendingImportCount = 0
     /// Whether Stop takes a click yet, a moment after the one that sent.
     @State private var takesStop = false
@@ -199,6 +198,7 @@ struct OrbitAskComposerView: View {
     @State private var mentionTabItems: [OrbitPaletteNavigationItem] = []
     @State private var mentionTabResultKey: MentionTabSearchKey?
     @State private var showsModels = false
+    @State private var showsEffort = false
     @State private var browsedMac: BrowserAskHost?
     @State private var caret = 0
     @State private var recalledPrompt: Int?
@@ -479,14 +479,8 @@ struct OrbitAskComposerView: View {
             .padding(.horizontal, 12).padding(.top, 10).padding(.bottom, 8)
             .frame(minWidth: 0, maxWidth: readingWidth)
             .background {
-                Group {
-                    if usesFloatingGlass {
-                        Color.clear.orbitGlassSurface(in: cardShape).orbitHairlineRim(in: cardShape)
-                    } else {
-                        solidSurface(in: cardShape)
-                    }
-                }
-                .shadow(color: .black.opacity(0.1), radius: 12, y: 4)
+                Color.clear.orbitFloatingSurface(in: cardShape, prominence: nil)
+                    .shadow(color: .black.opacity(0.1), radius: 12, y: 4)
             }
             .overlay {
                 if isDropTargeted {
@@ -504,13 +498,7 @@ struct OrbitAskComposerView: View {
                     let dropdownShape = RoundedRectangle(cornerRadius: 16, style: .continuous)
                     OrbitAskSuggestionList(rows: rows, selectedID: $selectedRowID, onSelect: executeRow)
                         .frame(maxWidth: readingWidth).clipShape(dropdownShape)
-                        .background {
-                            if usesFloatingGlass {
-                                Color.clear.orbitFloatingSurface(in: dropdownShape, prominence: nil)
-                            } else {
-                                solidSurface(in: dropdownShape)
-                            }
-                        }
+                        .background { Color.clear.orbitFloatingSurface(in: dropdownShape, prominence: nil) }
                         .offset(y: presentsCommandListBelow ? (composerCardHeight + 6) : -(composerCardHeight + 6))
                         .transition(.opacity)
                 }
@@ -628,13 +616,6 @@ struct OrbitAskComposerView: View {
             try? await Task.sleep(for: .milliseconds(350))
             takesStop = !Task.isCancelled
         }
-    }
-
-    // MARK: - Actions - Surfaces
-
-    /// What the field and its list lie on where the panel around them is glass already.
-    private func solidSurface(in shape: RoundedRectangle) -> some View {
-        shape.fill(Color(nsColor: .controlBackgroundColor)).orbitHairlineRim(in: shape)
     }
 
     // MARK: - Actions - Workspace & Context
@@ -1300,8 +1281,8 @@ struct OrbitAskComposerView: View {
                     providers: providers, selectedProviderID: selection.provider?.id,
                     selectedModelID: selection.model?.id,
                     onSelect: { provider, model in
-                        let keepsEffort = model.efforts.contains { $0.id == effortID }
-                        choose(model, of: provider, effortID: keepsEffort ? effortID : model.defaultEffortID)
+                        choose(
+                            model, of: provider, effortID: ask.effort(for: model, of: provider.id, on: targetHostID))
                     },
                     onOpenSettings: targetHostID == nil
                         ? onOpenSettings.map { open in
@@ -1317,22 +1298,19 @@ struct OrbitAskComposerView: View {
             .onChange(of: resolved, initial: true) { _, resolved in remember(resolved) }
             .onChange(of: chatID) { remember(resolved) }
             if let provider = selection.provider, let model = selection.model, let activeEffort {
-                Menu {
-                    Picker(
-                        "Effort",
-                        selection: Binding(get: { activeEffort.id }, set: { choose(model, of: provider, effortID: $0) })
-                    ) {
-                        ForEach(model.efforts) { effort in
-                            Label(effort.title, systemImage: "gauge.with.dots.needle.50percent").tag(effort.id)
-                        }
-                    }
-                    .pickerStyle(.inline)
-                    .labelStyle(.titleAndIcon)
+                Button {
+                    showsEffort.toggle()
                 } label: {
                     choiceLabel(activeEffort.title)
                 }
-                .menuStyle(.button).menuIndicator(.hidden).buttonStyle(.plain).fixedSize()
+                .buttonStyle(.plain).fixedSize()
+                .ohmPopover(isPresented: $showsEffort, arrowEdge: .top) {
+                    OrbitAskEffortPicker(
+                        efforts: model.efforts, selectedEffortID: activeEffort.id,
+                        onSelect: { choose(model, of: provider, effortID: $0.id) })
+                }
                 .help("Change effort").accessibilityLabel(Text("Effort: \(activeEffort.title)"))
+                .accessibilityIdentifier("orbit-ask-effort-picker")
             }
         }
     }

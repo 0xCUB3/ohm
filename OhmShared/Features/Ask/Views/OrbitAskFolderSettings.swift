@@ -72,7 +72,7 @@ struct OrbitAskFolderSettings: View {
                     Text(
                         verbatim: [AskFolder.short(entry.path), ask.hosts.count > 1 ? host?.name : nil]
                             .compactMap(\.self).joined(separator: " · "))
-                    if let failure { Text(verbatim: failure).foregroundStyle(.red) }
+                    if let failure { Text(verbatim: failure).foregroundStyle(OhmStatusTone.danger.color) }
                 }
             }
             Section("New Chats") {
@@ -80,13 +80,7 @@ struct OrbitAskFolderSettings: View {
                     Button(model?.title ?? provider?.title ?? String(localized: "Same as Other Chats")) {
                         showsModels = true
                     }
-                    #if os(macOS)
-                        .ohmPopover(isPresented: $showsModels, arrowEdge: .bottom) { modelPicker }
-                    #else
-                        .popover(isPresented: $showsModels) {
-                            modelPicker.presentationCompactAdaptation(.popover)
-                        }
-                    #endif
+                    .ohmPopover(isPresented: $showsModels, arrowEdge: .bottom) { modelPicker }
                     if settings.providerID != nil {
                         Button("Same as Other Chats", systemImage: "xmark.circle.fill") {
                             (settings.providerID, settings.modelID, settings.effortID) = (nil, nil, nil)
@@ -97,8 +91,11 @@ struct OrbitAskFolderSettings: View {
                 }
                 if let model, model.efforts.count > 1 {
                     Picker("Effort", selection: $settings.effortID) {
-                        ForEach(model.efforts) { Text(verbatim: $0.title).tag(Optional($0.id)) }
+                        ForEach(model.efforts) { effort in
+                            Label(effort.title, systemImage: effort.gauge(in: model.efforts)).tag(Optional(effort.id))
+                        }
                     }
+                    .labelStyle(.titleAndIcon)
                 }
             }
             Section {
@@ -152,7 +149,7 @@ struct OrbitAskFolderSettings: View {
             selectedModelID: settings.modelID,
             onSelect: { provider, model in
                 (settings.providerID, settings.modelID, settings.effortID) = (
-                    provider.id, model.id, model.defaultEffortID
+                    provider.id, model.id, ask.effort(for: model, of: provider.id, on: folder.hostID)
                 )
             },
             onDismiss: { showsModels = false }
