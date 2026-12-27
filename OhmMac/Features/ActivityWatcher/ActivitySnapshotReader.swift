@@ -3,6 +3,7 @@ import ApplicationServices
 import Carbon.HIToolbox
 import CoreGraphics
 import Foundation
+import OhmCore
 import OhmMemory
 @preconcurrency import ScreenCaptureKit
 import UniformTypeIdentifiers
@@ -15,6 +16,143 @@ struct ActivityWindow: Sendable, Equatable {
     var id: CGWindowID?
     var title = ""
     var url: String?
+
+    /// The address of a page, without that of a file or what a form put in it.
+    var webAddress: String? {
+        url.flatMap { URL(string: $0)?.isFileURL == true ? nil : ActivityPrivateText.redact(address: $0) }
+    }
+    var filePath: String? {
+        url.flatMap(URL.init(string:)).flatMap { $0.isFileURL ? $0.path(percentEncoded: false) : nil }
+    }
+}
+
+/// Text read from another app, and how much of what is there it covers.
+struct ActivityText: Sendable, Equatable {
+    static let empty = ActivityText(text: "", coverage: .visible)
+
+    var text: String
+    var coverage: ContextCoverage
+}
+
+/// A text field in another app and what it holds.
+struct ActivityField: Sendable {
+    let key: String
+    let label: String
+    let content: ActivityText
+}
+
+/// An element of another app's window, which only the reader's queue asks anything of.
+struct ActivityElement: @unchecked Sendable {
+    let element: AXUIElement
+}
+
+// MARK: - ActivityPrivateText
+
+/// Takes the numbers and codes that identify or authorize a person out of text before it is kept. The store itself
+/// takes out keys, tokens and passwords that are named as such.
+enum ActivityPrivateText {
+    // MARK: - Static Variables
+
+    /// What stands where something was taken out.
+    static let placeholder = "[REDACTED]"
+
+    private static let cardRun = expression(#"(?<![0-9])[0-9](?:[ -]?[0-9]){12,18}(?![0-9])"#)
+    private static let socialSecurity = expression(#"(?<![0-9-])[0-9]{3}-[0-9]{2}-[0-9]{4}(?![0-9-])"#)
+    private static let codeAfterName = expression(
+        #"(?i)(\b(?:code|otp|passcode|pin)\b[^0-9\n]{0,24})[0-9][0-9 -]{2,8}[0-9]\b"#)
+    private static let codeBeforeName = expression(
+        #"(?i)\b[0-9][0-9 -]{2,8}[0-9]\b([^0-9\n]{0,24}\b(?:code|otp|passcode)\b)"#)
+    private static let secretName = expression(
+        #"(?i)pass.?(?:word|code|phrase|wd)|\bpwd\b|\botp\b|one.?time|(?:verification|security).?code|card.?number|"#
+            + #"credit.?card|\bcv[vc]\d?\b|\bpw\b|\bssn\b|social.?security|\bpin\b|secret|api.?key"#)
+
+    // MARK: - Actions - Redacting
+
+    /// `text` without card and Social Security numbers, or any of `knownSecrets`. With `withoutCodes`, it also loses
+    /// the digits beside a word for a one-time code.
+    nonisolated static func redact(
+        _ text: String, knownSecrets: [String] = [], withoutCodes: Bool = false
+    ) async -> String {
+        var clean = withoutNumbers(text)
+        if withoutCodes {
+            clean = replacing(codeAfterName, in: clean, with: "$1" + placeholder)
+            clean = replacing(codeBeforeName, in: clean, with: placeholder + "$1")
+        }
+        return knownSecrets.isEmpty ? clean : SecretRedactor.redact(clean, knownSecrets: knownSecrets)
+    }
+
+    /// `address` without what a form that was sent as an address put in it: anything named like a secret, and card and
+    /// Social Security numbers.
+    static func redact(address: String) -> String {
+        guard var parts = URLComponents(string: address), let items = parts.percentEncodedQueryItems else {
+            return address
+        }
+        let kept = items.filter { item in
+            let value = item.value?.removingPercentEncoding ?? ""
+            let name = item.name.replacing(/([a-z])([A-Z])/) { "\($0.1) \($0.2)" }.replacing("_", with: " ")
+            return !isSecretName(name) && withoutNumbers(value) == value
+        }
+        guard kept.count < items.count else { return address }
+        parts.percentEncodedQueryItems = kept.isEmpty ? nil : kept
+        return parts.string ?? address
+    }
+
+    private static func withoutNumbers(_ text: String) -> String {
+        let clean = NSMutableString(string: replacing(socialSecurity, in: text, with: placeholder))
+        let runs = cardRun.matches(in: clean as String, range: NSRange(location: 0, length: clean.length))
+        for run in runs.reversed() where isCard(clean.substring(with: run.range)) {
+            clean.replaceCharacters(in: run.range, with: placeholder)
+        }
+        return clean as String
+    }
+
+    private static func replacing(
+        _ expression: NSRegularExpression, in text: String, with template: String
+    ) -> String {
+        expression.stringByReplacingMatches(
+            in: text, range: NSRange(text.startIndex..., in: text), withTemplate: template)
+    }
+
+    /// Whether a field called `name` holds a secret.
+    static func isSecretName(_ name: String) -> Bool {
+        secretName.firstMatch(in: name, range: NSRange(name.startIndex..., in: name)) != nil
+    }
+
+    /// Whether `text` is nothing but a one-time code, or a password as generators and people make them.
+    static func isLoneSecret(_ text: String) -> Bool {
+        let word = text.trimmingCharacters(in: .whitespacesAndNewlines)
+        if word.count <= 10, (4...8).contains(word.filter(\.isNumber).count),
+            word.allSatisfy({ $0.isNumber || $0 == " " || $0 == "-" })
+        {
+            return true
+        }
+        guard (8...64).contains(word.count), !word.contains(where: \.isWhitespace), !word.contains("/"),
+            word.wholeMatch(of: /[^@]+@[^@]+\.[A-Za-z]+/) == nil
+        else { return false }
+        let kinds = [
+            word.contains(where: \.isLowercase), word.contains(where: \.isUppercase), word.contains(where: \.isNumber),
+            word.contains { !$0.isLetter && !$0.isNumber },
+        ]
+        return kinds.count { $0 } >= 3 && word.contains(where: \.isNumber)
+    }
+
+    private static func expression(_ pattern: String) -> NSRegularExpression {
+        do {
+            return try NSRegularExpression(pattern: pattern)
+        } catch {
+            preconditionFailure("The pattern \(pattern) is a constant that compiles.")
+        }
+    }
+
+    /// Whether the digits of `run` add up as a card's do.
+    private static func isCard(_ run: String) -> Bool {
+        let digits = run.compactMap(\.wholeNumberValue)
+        let sum = digits.reversed().enumerated().reduce(0) { sum, digit in
+            let value = digit.offset.isMultiple(of: 2) ? digit.element : digit.element * 2
+            return sum + (value > 9 ? value - 9 : value)
+        }
+        return sum > 0 && sum.isMultiple(of: 10)
+    }
 }
 
 // MARK: - ActivitySnapshotReader
@@ -31,9 +169,14 @@ enum ActivitySnapshotReader {
     private static let blindTextLength = 40
     /// How long an app may take over one Accessibility answer, so a hung one costs little.
     private static let messagingTimeout: Float = 0.25
-    private static let maxElements = 400
+    private static let maxElements = 1_200
     private static let maxChildren = 100
-    private static let walkBudget: Duration = .milliseconds(300)
+    private static let walkBudget: Duration = .milliseconds(500)
+    /// The most text kept of one window, and how much of a long document one message asks for.
+    private static let maxTextLength = 128 * 1024
+    private static let chunkLength = 16 * 1024
+    /// How much of the text around a selection is kept on either side.
+    private static let selectionMargin = 600
     private static let queue = DispatchQueue(label: "app.ohm.activity-watcher.read", qos: .utility)
     /// Parts of a window that hold controls and not what the person reads.
     private static let skippedRoles: Set<String> = [
@@ -115,19 +258,20 @@ enum ActivitySnapshotReader {
 
     // MARK: - Actions - Accessibility Text
 
-    /// The text on screen in the window `pid` has in front, as the app itself describes it.
-    static func accessibilityText(of pid: pid_t) async -> String {
+    /// The text in the window `pid` has in front, as the app itself describes it: a document whole, as far as there is
+    /// room for it, and everything else as far as the window shows it.
+    static func accessibilityText(of pid: pid_t) async -> ActivityText {
         await reading {
-            guard hasAccessibilityPermission() else { return "" }
+            guard hasAccessibilityPermission() else { return .empty }
             let app = application(pid)
             let deadline = ContinuousClock.now + walkBudget
             var visited = 0
-            let text = walk(app, until: deadline, visited: &visited)
+            let found = walk(app, until: deadline, visited: &visited)
             // Electron may expose only the window until a client explicitly requests its accessibility tree.
-            guard isBlind(text), visited < maxElements, prepare(app, until: deadline) else { return text }
+            guard isBlind(found.text), visited < maxElements, prepare(app, until: deadline) else { return found }
             AXUIElementSetAttributeValue(app, "AXManualAccessibility" as CFString, kCFBooleanTrue)
             let retry = walk(app, until: deadline, visited: &visited)
-            return retry.count > text.count ? retry : text
+            return retry.text.count > found.text.count ? retry : found
         }
     }
 
@@ -140,16 +284,23 @@ enum ActivitySnapshotReader {
         return true
     }
 
-    private static func walk(_ app: AXUIElement, until deadline: ContinuousClock.Instant, visited: inout Int) -> String
-    {
+    private static func walk(
+        _ app: AXUIElement, until deadline: ContinuousClock.Instant, visited: inout Int
+    ) -> ActivityText {
         guard visited < maxElements, prepare(app, until: deadline), let window = focusedWindow(of: app),
             prepare(window, until: deadline)
-        else { return "" }
+        else { return .empty }
         let bounds = frame(attribute(window, "AXFrame"))
         var lines: [String] = []
-        var room = ActivityMemoryStore.maxSummaryLength
+        var room = maxTextLength
+        var documentLength = 0
+        var isCutShort = false
         var waiting = [window]
-        while let element = waiting.popLast(), room > 0, visited < maxElements, prepare(element, until: deadline) {
+        while let element = waiting.popLast() {
+            guard room > 0, visited < maxElements, prepare(element, until: deadline) else {
+                isCutShort = true
+                break
+            }
             visited += 1
             let values = attributes(element, [kAXRoleAttribute, kAXSubroleAttribute, "AXFrame"])
             let role = values[0] as? String ?? ""
@@ -160,14 +311,21 @@ enum ActivitySnapshotReader {
                 waiting.append(contentsOf: children(of: element, role: role, until: deadline).reversed())
                 continue
             }
-            guard prepare(element, until: deadline) else { break }
-            let text = (isEntry ? visibleText(of: element, until: deadline) : string(element, kAXValueAttribute) ?? "")
-                .trimmingCharacters(in: .whitespacesAndNewlines)
+            let found =
+                isEntry
+                ? documentText(of: element, room: room, until: deadline)
+                : ActivityText(text: string(element, kAXValueAttribute) ?? "", coverage: .full)
+            let text = found.text.trimmingCharacters(in: .whitespacesAndNewlines)
+            isCutShort = isCutShort || found.coverage != .full || text.count > room
             guard !text.isEmpty, text != lines.last else { continue }
             lines.append(String(text.prefix(room)))
             room -= text.count + 1
+            if isEntry { documentLength += text.count }
         }
-        return lines.joined(separator: "\n")
+        // A window that is mostly one document was read whole. Any other was read as far as it shows.
+        let isDocument = documentLength * 2 > maxTextLength - room
+        return ActivityText(
+            text: lines.joined(separator: "\n"), coverage: isCutShort ? .partial : isDocument ? .full : .visible)
     }
 
     /// Whether `text` is too little to be what the window shows.
@@ -175,28 +333,95 @@ enum ActivitySnapshotReader {
         text.count < blindTextLength
     }
 
-    private static func visibleText(of element: AXUIElement, until deadline: ContinuousClock.Instant) -> String {
-        var range = CFRange(location: 0, length: 0)
-        if let visible = attribute(element, kAXVisibleCharacterRangeAttribute),
-            CFGetTypeID(visible) == AXValueGetTypeID()
-        {
-            AXValueGetValue(visible as! AXValue, .cfRange, &range)
-        }
-        guard prepare(element, until: deadline) else { return "" }
+    /// The text of a field or a document, a chunk at a time, so a long one is never asked for at once. A document with
+    /// more text than `room` is read from a little before what it shows.
+    private static func documentText(
+        of element: AXUIElement, room: Int, until deadline: ContinuousClock.Instant
+    ) -> ActivityText {
+        guard prepare(element, until: deadline) else { return ActivityText(text: "", coverage: .partial) }
         let count = (attribute(element, kAXNumberOfCharactersAttribute) as? NSNumber)?.intValue ?? 0
-        if range.length <= 0 { range = CFRange(location: 0, length: count) }
-        range.length = min(range.length, ActivityMemoryStore.maxSummaryLength)
-        var text: CFTypeRef?
-        if range.length > 0, prepare(element, until: deadline), let parameter = AXValueCreate(.cfRange, &range),
-            AXUIElementCopyParameterizedAttributeValue(
-                element, kAXStringForRangeParameterizedAttribute as CFString, parameter, &text) == .success,
-            let text = text as? String
-        {
-            return text
+        var start = 0
+        if count > room {
+            // Whole chunks, so a document that only grew divides into the same blocks as before.
+            let shown = range(element, kAXVisibleCharacterRangeAttribute)?.location ?? 0
+            start = min(max(0, shown - room / 2), count - room) / chunkLength * chunkLength
         }
-        // A long document's whole value is never asked for.
-        guard count <= ActivityMemoryStore.maxSummaryLength, prepare(element, until: deadline) else { return "" }
-        return string(element, kAXValueAttribute) ?? ""
+        let end = min(count, start + room)
+        let text = NSMutableString()
+        var place = start
+        while place < end, prepare(element, until: deadline),
+            let chunk = string(element, in: CFRange(location: place, length: min(chunkLength, end - place)))
+        {
+            // Appended as UTF-16, because a chunk may end between the halves of one character.
+            CFStringAppend(text, chunk)
+            place += min(chunkLength, end - place)
+        }
+        if place > start {
+            return ActivityText(text: text as String, coverage: place - start == count ? .full : .partial)
+        }
+        // Some fields only answer with their whole value, which a long document is never asked for.
+        guard count <= chunkLength, prepare(element, until: deadline) else {
+            return ActivityText(text: "", coverage: .partial)
+        }
+        return ActivityText(text: string(element, kAXValueAttribute) ?? "", coverage: .full)
+    }
+
+    // MARK: - Actions - Fields
+
+    /// The field a person paused writing in, or nil when it holds a secret or is no place for a draft.
+    static func field(_ field: ActivityElement) async -> ActivityField? {
+        await reading {
+            let element = field.element
+            let deadline = ContinuousClock.now + walkBudget
+            guard hasAccessibilityPermission(), prepare(element, until: deadline), !holdsSecret(element) else {
+                return nil
+            }
+            // A single line is a search, a name or an address, and never a draft.
+            guard string(element, kAXRoleAttribute) == kAXTextAreaRole else { return nil }
+            let content = documentText(of: element, room: maxTextLength, until: deadline)
+            guard !content.text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { return nil }
+            let label = names(of: element).first ?? ""
+            return ActivityField(
+                key: string(element, kAXIdentifierAttribute).flatMap { $0.isEmpty ? nil : $0 } ?? label, label: label,
+                content: content)
+        }
+    }
+
+    /// The text selected in `field` and what surrounds it, or nil when nothing is selected or it is a secret.
+    static func selection(in field: ActivityElement) async -> String? {
+        await reading {
+            let element = field.element
+            let deadline = ContinuousClock.now + walkBudget
+            guard hasAccessibilityPermission(), prepare(element, until: deadline),
+                let selected = string(element, kAXSelectedTextAttribute)?.trimmingCharacters(
+                    in: .whitespacesAndNewlines),
+                selected.count > 2, !holdsSecret(element)
+            else { return nil }
+            let quoted = String(selected.prefix(maxTextLength))
+            guard let place = range(element, kAXSelectedTextRangeAttribute), prepare(element, until: deadline),
+                let count = (attribute(element, kAXNumberOfCharactersAttribute) as? NSNumber)?.intValue
+            else { return quoted }
+            let start = max(0, place.location - selectionMargin)
+            let end = min(count, place.location + place.length + selectionMargin)
+            guard end - start <= chunkLength, end - start > place.length, prepare(element, until: deadline),
+                let around = string(element, in: CFRange(location: start, length: end - start)) as String?
+            else { return quoted }
+            return quoted + "\n\n" + around.trimmingCharacters(in: .whitespacesAndNewlines)
+        }
+    }
+
+    private static func holdsSecret(_ element: AXUIElement) -> Bool {
+        string(element, kAXSubroleAttribute) == kAXSecureTextFieldSubrole
+            || attribute(element, "AXContainsProtectedContent") as? Bool == true
+            || names(of: element).contains(where: ActivityPrivateText.isSecretName)
+    }
+
+    /// What the app calls a field, for the person and for itself.
+    private static func names(of element: AXUIElement) -> [String] {
+        attributes(
+            element,
+            [kAXTitleAttribute, kAXDescriptionAttribute, kAXPlaceholderValueAttribute, kAXIdentifierAttribute]
+        ).compactMap { $0 as? String }.filter { !$0.isEmpty }
     }
 
     private static func children(of element: AXUIElement, role: String, until deadline: ContinuousClock.Instant)
@@ -237,7 +462,31 @@ enum ActivitySnapshotReader {
         attribute(element, name) as? String
     }
 
-    private static func attribute(_ element: AXUIElement, _ name: String) -> CFTypeRef? {
+    private static func string(_ element: AXUIElement, in range: CFRange) -> CFString? {
+        var range = range
+        var text: CFTypeRef?
+        guard let parameter = AXValueCreate(.cfRange, &range),
+            AXUIElementCopyParameterizedAttributeValue(
+                element, kAXStringForRangeParameterizedAttribute as CFString, parameter, &text) == .success,
+            let text, CFGetTypeID(text) == CFStringGetTypeID()
+        else { return nil }
+        return (text as! CFString)
+    }
+
+    private static func range(_ element: AXUIElement, _ name: String) -> CFRange? {
+        guard let value = attribute(element, name), CFGetTypeID(value) == AXValueGetTypeID() else { return nil }
+        var range = CFRange()
+        return AXValueGetValue(value as! AXValue, .cfRange, &range) ? range : nil
+    }
+
+    static func focusedElement(of application: AXUIElement) -> AXUIElement? {
+        guard let element = attribute(application, kAXFocusedUIElementAttribute),
+            CFGetTypeID(element) == AXUIElementGetTypeID()
+        else { return nil }
+        return (element as! AXUIElement)
+    }
+
+    static func attribute(_ element: AXUIElement, _ name: String) -> CFTypeRef? {
         var value: CFTypeRef?
         return AXUIElementCopyAttributeValue(element, name as CFString, &value) == .success ? value : nil
     }
@@ -309,7 +558,7 @@ enum ActivitySnapshotReader {
                 return ""
             }
             var lines: [String] = []
-            var room = ActivityMemoryStore.maxSummaryLength
+            var room = maxTextLength
             for observation in request.results ?? [] where room > 0 {
                 let line = (observation.topCandidates(1).first?.string ?? "")
                     .trimmingCharacters(in: .whitespacesAndNewlines)
@@ -331,35 +580,93 @@ enum ActivitySnapshotReader {
 
 // MARK: - ActivityWindowFollower
 
-/// Tells when the app in front changes its window or that window's title, so nothing has to ask again and again.
+/// Tells when the app in front changes its window or that window's title, and when the person paused writing or
+/// selecting in it, so nothing has to ask again and again. It learns that a field changed, and never which key did it.
 @MainActor
 final class ActivityWindowFollower {
+    // MARK: - Types
+
+    enum Change {
+        case window(title: String)
+        case paused(writingIn: ActivityElement)
+        case selected(in: ActivityElement)
+    }
+
+    /// Acts once an element has been still for a while, with one wait for any number of changes.
+    @MainActor
+    private final class Rest {
+        // MARK: - Variables
+
+        private let delay: Duration
+        private var element: AXUIElement?
+        private var due = ContinuousClock.now
+        private var waiting: Task<Void, Never>?
+
+        // MARK: - Initializers
+
+        init(after delay: Duration) { self.delay = delay }
+
+        isolated deinit { waiting?.cancel() }
+
+        // MARK: - Actions - Waiting
+
+        func restart(for element: AXUIElement, then act: @escaping @MainActor (ActivityElement) -> Void) {
+            self.element = element
+            due = .now + delay
+            guard waiting == nil else { return }
+            waiting = Task { [weak self] in
+                while let due = self?.due, due > .now {
+                    try? await Task.sleep(until: due)
+                    if Task.isCancelled { return }
+                }
+                guard let self, let element = self.element else { return }
+                (waiting, self.element) = (nil, nil)
+                act(ActivityElement(element: element))
+            }
+        }
+    }
+
+    // MARK: - Static Variables
+
+    /// What an app tells of any element in it.
+    private static let appNotifications = [
+        kAXFocusedWindowChangedNotification, kAXFocusedUIElementChangedNotification, kAXValueChangedNotification,
+        kAXSelectedTextChangedNotification,
+    ]
+
     // MARK: - Variables
 
     let pid: pid_t
     private let application: AXUIElement
     private var window: AXUIElement?
+    private var focused: AXUIElement?
     private var observer: AXObserver?
-    private let changed: @MainActor (_ title: String) -> Void
+    private let writing = Rest(after: .seconds(4))
+    private let selecting = Rest(after: .milliseconds(750))
+    private let changed: @MainActor (Change) -> Void
 
     // MARK: - Initializers
 
-    /// Nil when Accessibility is not allowed or the app takes no observer.
-    init?(pid: pid_t, changed: @escaping @MainActor (_ title: String) -> Void) {
+    /// Nil when Accessibility is not allowed or the app takes no observer. Without `readsText`, only its windows are
+    /// followed.
+    init?(pid: pid_t, readsText: Bool, changed: @escaping @MainActor (Change) -> Void) {
         guard ActivitySnapshotReader.hasAccessibilityPermission() else { return nil }
         self.pid = pid
         self.changed = changed
         application = ActivitySnapshotReader.application(pid)
-        let heard: AXObserverCallback = { _, _, name, context in
+        let heard: AXObserverCallback = { _, element, name, context in
             guard let context else { return }
             let follower = Unmanaged<ActivityWindowFollower>.fromOpaque(context).takeUnretainedValue()
-            let isNewWindow = name as String == kAXFocusedWindowChangedNotification
+            let (element, name) = (ActivityElement(element: element), name as String)
             // The observer's source is on the main run loop.
-            MainActor.assumeIsolated { follower.hear(isNewWindow: isNewWindow) }
+            MainActor.assumeIsolated { follower.hear(name, from: element.element) }
         }
         guard AXObserverCreate(pid, heard, &observer) == .success, let observer else { return nil }
         CFRunLoopAddSource(CFRunLoopGetMain(), AXObserverGetRunLoopSource(observer), .defaultMode)
-        AXObserverAddNotification(observer, application, kAXFocusedWindowChangedNotification as CFString, context)
+        for name in readsText ? Self.appNotifications : [kAXFocusedWindowChangedNotification] {
+            AXObserverAddNotification(observer, application, name as CFString, context)
+        }
+        if readsText { focused = ActivitySnapshotReader.focusedElement(of: application) }
         followWindow()
     }
 
@@ -372,9 +679,19 @@ final class ActivityWindowFollower {
 
     private var context: UnsafeMutableRawPointer { Unmanaged.passUnretained(self).toOpaque() }
 
-    private func hear(isNewWindow: Bool) {
-        if isNewWindow { followWindow() }
-        changed(window.flatMap { ActivitySnapshotReader.string($0, kAXTitleAttribute) } ?? "")
+    private func hear(_ name: String, from element: AXUIElement) {
+        switch name {
+        case kAXFocusedUIElementChangedNotification: focused = element
+        case kAXValueChangedNotification:
+            // Progress bars and scrollers change their values too.
+            guard let focused, CFEqual(focused, element) else { return }
+            writing.restart(for: element) { [changed] in changed(.paused(writingIn: $0)) }
+        case kAXSelectedTextChangedNotification:
+            selecting.restart(for: element) { [changed] in changed(.selected(in: $0)) }
+        default:
+            if name == kAXFocusedWindowChangedNotification { followWindow() }
+            changed(.window(title: window.flatMap { ActivitySnapshotReader.string($0, kAXTitleAttribute) } ?? ""))
+        }
     }
 
     private func followWindow() {

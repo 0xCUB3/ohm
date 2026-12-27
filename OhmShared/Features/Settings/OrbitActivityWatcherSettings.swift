@@ -20,7 +20,7 @@
 
         // MARK: - Static Variables
 
-        private static let size = CGSize(width: 520, height: 540)
+        private static let size = CGSize(width: 520, height: 590)
 
         // MARK: - Variables
 
@@ -63,7 +63,7 @@
                     .accessibilityHidden(true)
                 VStack(alignment: .leading, spacing: 2) {
                     Text("Context Awareness").font(.headline)
-                    Text("Remember your recent apps, windows, and pages locally on this Mac.")
+                    Text("Remember your recent pages, apps, and drafts locally on this Mac.")
                         .font(.subheadline).foregroundStyle(.secondary)
                 }
                 Spacer()
@@ -82,13 +82,76 @@
 
     // MARK: - Timeline
 
+    /// Which kinds of entries the timeline shows.
+    private struct OrbitActivityFilter: Identifiable, Equatable {
+        // MARK: - Static Variables
+
+        static let everything = OrbitActivityFilter(id: "all", title: "All", kinds: nil)
+        static let all = [
+            everything,
+            OrbitActivityFilter(id: "pages", title: "Pages", kinds: [.webPage]),
+            OrbitActivityFilter(id: "drafts", title: "Drafts", kinds: [.draftInput]),
+            OrbitActivityFilter(id: "apps", title: "Apps", kinds: [.nativeApp, .selection]),
+            OrbitActivityFilter(id: "clipboard", title: "Clipboard", kinds: [.clipboard]),
+            OrbitActivityFilter(id: "notifications", title: "Notifications", kinds: [.notification]),
+            OrbitActivityFilter(id: "meetings", title: "Meetings", kinds: [.meetingAudio]),
+        ]
+
+        // MARK: - Variables
+
+        let id: String
+        let title: LocalizedStringResource
+        /// Nil for every kind.
+        let kinds: Set<ContextCaptureKind>?
+
+        // MARK: - Actions - Comparing
+
+        static func == (first: Self, second: Self) -> Bool { first.id == second.id }
+    }
+
+    private struct OrbitActivityFilterBar: View {
+        // MARK: - Static Variables
+
+        private static let height: CGFloat = 24
+
+        // MARK: - Variables
+
+        @Binding var selection: OrbitActivityFilter
+
+        // MARK: - Body
+
+        var body: some View {
+            ScrollView(.horizontal) {
+                HStack(spacing: 2) {
+                    ForEach(OrbitActivityFilter.all) { filter in
+                        let isSelected = filter == selection
+                        Button {
+                            selection = filter
+                        } label: {
+                            Text(filter.title)
+                                .font(.subheadline.weight(isSelected ? .semibold : .regular))
+                                .foregroundStyle(isSelected ? .primary : .secondary)
+                                .padding(.horizontal, 10)
+                                .frame(height: Self.height)
+                                .background { if isSelected { Capsule().fill(.quaternary) } }
+                        }
+                        .buttonStyle(OrbitPressButtonStyle(cornerRadius: Self.height / 2, showsHoverFill: !isSelected))
+                        .accessibilityAddTraits(isSelected ? .isSelected : [])
+                    }
+                }
+            }
+            .scrollIndicators(.never)
+            .scrollBounceBehavior(.basedOnSize, axes: .horizontal)
+        }
+    }
+
     /// Everything recorded, a day at a time, with a search over all of it.
     private struct OrbitActivityTimeline: View {
         // MARK: - Types
 
         private struct Day: Identifiable {
             let id: Date
-            var records: [ActivityRecord]
+            var entries: [ContextEntry]
 
             var title: String {
                 let formatter = DateFormatter()
@@ -99,8 +162,9 @@
 
         private struct Request: Equatable {
             var query = ""
+            var filter = OrbitActivityFilter.everything
             var count = OrbitActivityTimeline.page
-            var isPrivate = false
+            var context: MemoryAccessContext
             var revision = 0
         }
 
@@ -111,16 +175,23 @@
         // MARK: - Variables
 
         let watcher: OhmMenuBarWatcher
-        @State private var request = Request()
+        @State private var request: Request
         @State private var days: [Day] = []
         @State private var hasEarlier = false
-        @State private var stats = ActivityStoreStats.empty
-        @State private var expanded: Set<ActivityRecord.ID> = []
+        @State private var stats = ContextHistoryStats()
+        @State private var expanded: Set<ContextEntry.ID> = []
 
         private var emptyMessage: LocalizedStringResource? {
             if watcher.accessContext.isPrivateSpace { return "The history stays closed in a Private Space." }
             guard days.isEmpty else { return nil }
-            return request.query.isEmpty ? "Nothing Recorded Yet" : "No Results"
+            return request.query.isEmpty && request.filter == .everything ? "Nothing Recorded Yet" : "No Results"
+        }
+
+        // MARK: - Initializers
+
+        init(watcher: OhmMenuBarWatcher) {
+            self.watcher = watcher
+            _request = State(initialValue: Request(context: watcher.accessContext))
         }
 
         // MARK: - Body
@@ -128,16 +199,17 @@
         var body: some View {
             VStack(alignment: .leading, spacing: 10) {
                 OrbitSettingsSearchField(text: $request.query, accessibilityLabel: String(localized: "Search Timeline"))
+                OrbitActivityFilterBar(selection: $request.filter)
                 if watcher.preferences.isEnabled, let event = watcher.lastEvent {
                     TimelineView(.everyMinute) { _ in ActivityEventRow(event: event, now: Date()) }
                 }
                 List {
                     ForEach(days) { day in
                         Section(day.title) {
-                            ForEach(day.records) { record in
+                            ForEach(day.entries) { entry in
                                 OrbitActivityRow(
-                                    watcher: watcher, record: record, isExpanded: expanded.contains(record.id)
-                                ) { expanded.formSymmetricDifference([record.id]) }
+                                    watcher: watcher, entry: entry, isExpanded: expanded.contains(entry.id)
+                                ) { expanded.formSymmetricDifference([entry.id]) }
                             }
                         }
                     }
@@ -147,75 +219,61 @@
                 }
                 .orbitSettingsList(empty: emptyMessage)
                 HStack {
-                    Text(verbatim: summary).font(.subheadline).foregroundStyle(.secondary).monospacedDigit()
+                    Text(verbatim: stats.entryCount > 0 ? stats.summary : "")
+                        .font(.subheadline).foregroundStyle(.secondary).monospacedDigit()
                     Spacer()
-                    ActivityClearMenu(watcher: watcher).disabled(stats.rowCount == 0)
+                    ActivityClearMenu(watcher: watcher).disabled(stats.entryCount == 0)
                 }
             }
             .task(id: request) { await load() }
-            .onChange(of: watcher.accessContext.isPrivateSpace, initial: true) { request.isPrivate = $1 }
+            .onChange(of: watcher.accessContext) { request.context = $1 }
+            .onChange(of: request.filter) { request.count = Self.page }
             .onReceive(
                 NotificationCenter.default.publisher(for: ActivityWatcherPreferences.historyDidChangeNotification)
             ) { _ in request.revision &+= 1 }
         }
 
-        /// How much is kept, how much room it takes, and since when.
-        private var summary: String {
-            guard stats.rowCount > 0, let oldest = stats.oldestTimestamp, let newest = stats.newestTimestamp else {
-                return ""
-            }
-            let entries =
-                stats.rowCount == 1 ? String(localized: "1 entry") : String(localized: "\(stats.rowCount) entries")
-            let size = ByteCountFormatter.string(fromByteCount: stats.databaseBytes, countStyle: .file)
-            let days = DateIntervalFormatter()
-            (days.dateStyle, days.timeStyle) = (.medium, .none)
-            return [entries, size, days.string(from: oldest, to: newest)].joined(separator: " · ")
-        }
-
         // MARK: - Actions - Data
 
         private func load() async {
-            let context = watcher.accessContext
             if !request.query.isEmpty { try? await Task.sleep(for: .milliseconds(150)) }
             guard !Task.isCancelled else { return }
-            var records: [ActivityRecord] = []
+            var entries: [ContextEntry] = []
             var mayHaveEarlier = false
             if request.query.isEmpty {
                 repeat {
-                    let next =
-                        (try? await watcher.store.recent(
-                            limit: Self.page, before: records.last?.lastSeenAt, context: context)) ?? []
-                    records += next
+                    let next = await watcher.entries(
+                        kinds: request.filter.kinds, limit: Self.page, before: entries.last?.lastSeenAt)
+                    entries += next
                     mayHaveEarlier = next.count == Self.page
-                } while mayHaveEarlier && records.count < request.count
+                } while mayHaveEarlier && entries.count < request.count && !Task.isCancelled
             } else {
-                records =
-                    (try? await watcher.store.search(query: request.query, limit: Self.page, context: context)) ?? []
-                records.sort { $0.lastSeenAt > $1.lastSeenAt }
+                entries = await watcher.entries(
+                    matching: request.query, kinds: request.filter.kinds, limit: Self.page)
             }
-            let current = context.isPrivateSpace ? .empty : (try? await watcher.store.stats()) ?? .empty
+            let current = request.context.isPrivateSpace ? ContextHistoryStats() : await watcher.stats()
             guard !Task.isCancelled else { return }
-            (days, hasEarlier, stats) = (Self.days(of: records), mayHaveEarlier, current)
+            (days, hasEarlier, stats) = (Self.days(of: entries), mayHaveEarlier, current)
         }
 
-        private static func days(of records: [ActivityRecord]) -> [Day] {
-            records.reduce(into: []) { days, record in
-                let day = Calendar.current.startOfDay(for: record.lastSeenAt)
+        private static func days(of entries: [ContextEntry]) -> [Day] {
+            entries.reduce(into: []) { days, entry in
+                let day = Calendar.current.startOfDay(for: entry.lastSeenAt)
                 if days.last?.id == day {
-                    days[days.count - 1].records.append(record)
+                    days[days.count - 1].entries.append(entry)
                 } else {
-                    days.append(Day(id: day, records: [record]))
+                    days.append(Day(id: day, entries: [entry]))
                 }
             }
         }
     }
 
-    /// One window or page, with the text kept of it once opened.
+    /// One page, draft, app or copy, with every word kept of it once opened.
     private struct OrbitActivityRow: View {
         // MARK: - Variables
 
         let watcher: OhmMenuBarWatcher
-        let record: ActivityRecord
+        let entry: ContextEntry
         let isExpanded: Bool
         let toggle: () -> Void
 
@@ -234,7 +292,7 @@
                     }
                     .menuStyle(.borderlessButton).menuIndicator(.hidden).fixedSize()
                 }
-                if isExpanded { details.padding(.leading, 32) }
+                if isExpanded { OrbitActivityText(watcher: watcher, entry: entry).padding(.leading, 32) }
             }
             .padding(.vertical, 3)
             .contextMenu { actions }
@@ -242,49 +300,96 @@
 
         private var heading: some View {
             HStack(spacing: 8) {
-                ActivityAppIcon(app: ActivityApp(record), size: 24)
+                ActivityAppIcon(app: entry.app, size: 24)
                 VStack(alignment: .leading, spacing: 1) {
-                    Text(verbatim: record.heading).lineLimit(1)
-                    if !record.place.isEmpty {
-                        Text(verbatim: record.place).font(.subheadline).foregroundStyle(.secondary).lineLimit(1)
+                    Text(verbatim: entry.heading).lineLimit(1)
+                    if !entry.place.isEmpty {
+                        Text(verbatim: entry.place).font(.subheadline).foregroundStyle(.secondary).lineLimit(1)
                     }
                 }
                 Spacer(minLength: 8)
                 VStack(alignment: .trailing, spacing: 1) {
-                    Text(record.lastSeenAt, format: .dateTime.hour().minute())
-                    if record.seenCount > 1 { Text("Seen \(record.seenCount) times") }
+                    Text(entry.lastSeenAt, format: .dateTime.hour().minute())
+                    if entry.seenCount > 1 { Text("Seen \(entry.seenCount) times") }
                 }
                 .font(.subheadline).foregroundStyle(.secondary).monospacedDigit()
             }
         }
 
-        private var details: some View {
-            VStack(alignment: .leading, spacing: 4) {
-                if let url = record.url {
-                    Text(verbatim: url).lineLimit(1).truncationMode(.middle)
-                }
-                if record.summaryText.isEmpty {
-                    Text("No text recorded")
-                } else {
-                    Text(verbatim: record.summaryText).foregroundStyle(.primary)
-                }
-            }
-            .font(.subheadline).foregroundStyle(.secondary)
-            .textSelection(.enabled)
-            .fixedSize(horizontal: false, vertical: true)
-        }
-
         private var actions: some View {
             Group {
-                let subject = ActivitySubject(record)
+                let subject = ActivitySubject(entry)
+                Button("Copy", systemImage: "doc.on.doc") { Task { await watcher.copyText(of: entry) } }
+                Divider()
                 if subject.host != nil { ActivityExcludeButton(watcher: watcher, subject: subject) }
                 ActivityExcludeButton(watcher: watcher, subject: ActivitySubject(app: subject.app))
                 Divider()
-                Button("Delete Entry", systemImage: "trash", role: .destructive) {
-                    Task { await watcher.delete(record) }
-                }
+                Button("Forget", systemImage: "trash", role: .destructive) { Task { await watcher.forget(entry) } }
             }
             .labelStyle(.titleAndIcon)
+        }
+    }
+
+    /// The text of one entry, word for word, a part at a time when it is long.
+    private struct OrbitActivityText: View {
+        // MARK: - Static Variables
+
+        private static let maximumHeight: CGFloat = 240
+
+        // MARK: - Variables
+
+        let watcher: OhmMenuBarWatcher
+        let entry: ContextEntry
+        @State private var text = ""
+        @State private var nextOffset: Int?
+        @State private var isLoaded = false
+
+        // MARK: - Body
+
+        var body: some View {
+            VStack(alignment: .leading, spacing: 8) {
+                if let url = entry.url {
+                    Text(verbatim: url).foregroundStyle(.secondary).lineLimit(1).truncationMode(.middle)
+                }
+                if text.isEmpty {
+                    if isLoaded { Text("No text recorded").foregroundStyle(.secondary) }
+                } else {
+                    ViewThatFits(in: .vertical) {
+                        content
+                        ScrollView { content }
+                    }
+                    .frame(maxHeight: Self.maximumHeight, alignment: .top)
+                }
+                HStack(spacing: 8) {
+                    Button("Copy", systemImage: "doc.on.doc") { Task { await watcher.copyText(of: entry) } }
+                        .disabled(text.isEmpty)
+                    Button("Forget", systemImage: "trash") { Task { await watcher.forget(entry) } }
+                }
+                .controlSize(.small)
+            }
+            .font(.subheadline)
+            // A page still open can add to its entry.
+            .task(id: entry) { await load(from: 0) }
+        }
+
+        private var content: some View {
+            VStack(alignment: .leading, spacing: 6) {
+                Text(verbatim: text).textSelection(.enabled)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .fixedSize(horizontal: false, vertical: true)
+                if let nextOffset {
+                    Button("Show More") { Task { await load(from: nextOffset) } }.buttonStyle(.link)
+                }
+            }
+        }
+
+        // MARK: - Actions - Data
+
+        private func load(from offset: Int) async {
+            let part = await watcher.text(of: entry, from: offset)
+            guard !Task.isCancelled else { return }
+            text = (offset == 0 ? "" : text) + (part?.text ?? "")
+            (nextOffset, isLoaded) = (part?.nextOffset, true)
         }
     }
 
@@ -417,51 +522,106 @@
         // MARK: - Variables
 
         let watcher: OhmMenuBarWatcher
+        @State private var stats = ContextHistoryStats()
 
         // MARK: - Body
 
         var body: some View {
-            VStack(alignment: .leading, spacing: 14) {
+            ScrollView {
+                VStack(alignment: .leading, spacing: 14) {
+                    sources.disabled(!watcher.preferences.isEnabled)
+                    Divider()
+                    Toggle("Show in menu bar when off", isOn: binding(\.showsMenuBarItem))
+                    HStack {
+                        Text("Keep history for")
+                        Picker("Keep history for", selection: binding(\.retentionPeriod)) {
+                            ForEach(ActivityRetentionPeriod.allCases) { Text(verbatim: $0.title).tag($0) }
+                        }
+                        .labelsHidden().fixedSize()
+                        Spacer()
+                        Text(verbatim: stats.summary).foregroundStyle(.secondary).monospacedDigit()
+                    }
+                    Divider()
+                    permissions
+                    Divider()
+                    Text(
+                        "The history is kept on this Mac with passwords and keys removed, and agents can look things up in it. Password managers, Private Spaces, Locked Spaces, and password entry are never recorded."
+                    )
+                    .font(.subheadline).foregroundStyle(.secondary)
+                    .fixedSize(horizontal: false, vertical: true)
+                }
+                .toggleStyle(.checkbox)
+                .frame(maxWidth: .infinity, alignment: .leading)
+            }
+            .scrollBounceBehavior(.basedOnSize)
+            .task { stats = await watcher.stats() }
+            .onReceive(
+                NotificationCenter.default.publisher(for: ActivityWatcherPreferences.historyDidChangeNotification)
+            ) { _ in Task { stats = await watcher.stats() } }
+        }
+
+        private var sources: some View {
+            VStack(alignment: .leading, spacing: 8) {
+                Toggle("Web pages and form drafts", isOn: binding(\.webPageCaptureEnabled))
+                Toggle("Other apps", isOn: binding(\.nativeAppCaptureEnabled))
                 VStack(alignment: .leading, spacing: 4) {
                     Toggle("Read visible text", isOn: binding(\.screenTextCaptureEnabled))
-                        .disabled(!watcher.preferences.isEnabled)
                     OrbitSettingsCaption(
                         Text(
                             "Reads the text an app shares, and recognizes it on screen only when an app shares none. No pictures are kept."
                         ),
                         underCheckbox: true)
                 }
-                Toggle("Show in menu bar when off", isOn: binding(\.showsMenuBarItem))
-                HStack {
-                    Text("Keep history for")
-                    Picker("Keep history for", selection: binding(\.retentionPeriod)) {
-                        ForEach(ActivityRetentionPeriod.allCases) { Text(verbatim: $0.title).tag($0) }
-                    }
-                    .labelsHidden().fixedSize()
+                .padding(.leading, OrbitSettingsMetrics.checkboxIndent)
+                .disabled(!watcher.preferences.nativeAppCaptureEnabled)
+                Toggle("Clipboard", isOn: binding(\.clipboardCaptureEnabled))
+                Toggle("Notifications", isOn: binding(\.notificationsCaptureEnabled))
+                VStack(alignment: .leading, spacing: 4) {
+                    Toggle("Meeting audio transcripts", isOn: binding(\.meetingAudioCaptureEnabled))
+                    OrbitSettingsCaption(
+                        Text(
+                            "Adds Record Meeting to the menu bar. Your microphone is turned into text on this Mac, and no audio is kept."
+                        ),
+                        underCheckbox: true)
                 }
-                Divider()
-                permission(.screenRecording, isAllowed: watcher.hasScreenRecording)
-                permission(.accessibility, isAllowed: watcher.hasAccessibility)
-                Divider()
-                Text(
-                    "The history is kept on this Mac with passwords and keys removed, and agents can look things up in it. Password managers, Private Spaces, Locked Spaces, and password entry are never recorded."
-                )
-                .font(.subheadline).foregroundStyle(.secondary)
-                .fixedSize(horizontal: false, vertical: true)
             }
-            .toggleStyle(.checkbox)
+        }
+
+        private var permissions: some View {
+            VStack(alignment: .leading, spacing: 8) {
+                permission(.accessibility, isAllowed: watcher.hasAccessibility)
+                permission(.screenRecording, isAllowed: watcher.hasScreenRecording)
+                if watcher.preferences.meetingAudioCaptureEnabled {
+                    permission(
+                        String(localized: "Microphone"), isAllowed: watcher.hasMicrophone,
+                        canAsk: ContextMeetingAudioCapture.canAskForMicrophone
+                    ) { watcher.allowMicrophone() }
+                    permission(
+                        String(localized: "Speech Recognition"), isAllowed: watcher.hasSpeechRecognition,
+                        canAsk: ContextMeetingAudioCapture.canAskForSpeechRecognition
+                    ) { watcher.allowSpeechRecognition() }
+                }
+            }
         }
 
         private func permission(_ permission: BrowserPermissionGuide.Permission, isAllowed: Bool) -> some View {
+            self.permission(permission.title, isAllowed: isAllowed, canAsk: false) {
+                watcher.openSystemSettings(for: permission)
+            }
+        }
+
+        private func permission(
+            _ title: String, isAllowed: Bool, canAsk: Bool, allow: @escaping () -> Void
+        ) -> some View {
             HStack(spacing: 8) {
                 Image(systemName: isAllowed ? "checkmark.circle" : "exclamationmark.triangle")
                     .foregroundStyle(isAllowed ? OhmStatusTone.success.color : OhmStatusTone.warning.color)
-                Text(verbatim: permission.title)
+                Text(verbatim: title)
                 Spacer()
                 if isAllowed {
                     Text("Allowed").foregroundStyle(.secondary)
                 } else {
-                    Button("Open System Settings") { watcher.openSystemSettings(for: permission) }
+                    Button(canAsk ? "Allow" : "Open System Settings", action: allow)
                 }
             }
         }

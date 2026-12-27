@@ -8,7 +8,7 @@ import SwiftUI
 /// What Context Awareness made of the last thing it looked at. It is held in memory only.
 struct ActivityWatcherEvent: Equatable {
     enum Outcome: Equatable {
-        case captured(ActivityRecord, withheld: TextWithheld?)
+        case captured(ContextEntry, withheld: TextWithheld?)
         case skipped(ActivitySkipReason)
         case failed
     }
@@ -26,10 +26,13 @@ struct ActivityWatcherEvent: Equatable {
 
 // MARK: - OhmMenuBarWatcher
 
-/// Context Awareness: remembers the apps, windows and pages a person uses, on this Mac only and once they opt in.
+/// Context Awareness: remembers the pages, apps and drafts a person uses, and what else they turn on, on this Mac only
+/// and once they opt in.
 ///
-/// It waits for macOS and Ohm to say that something changed and never polls. `ActivityWatcherGate` decides before each
-/// reading and again before each write, and what it decided last is `lastEvent`, which the menu bar and Settings show.
+/// It waits for macOS and Ohm to say that something changed, and one adapter reads each kind of source.
+/// `ActivityWatcherGate` decides before each reading and again before each write, and what it decided last is
+/// `lastEvent`, which the menu bar and Settings show. Everything goes to `ContextBlockStore`. What earlier versions
+/// recorded stays readable in `ActivityMemoryStore` until it is as old as the person lets the history get.
 @MainActor
 @Observable
 final class OhmMenuBarWatcher: NSObject {
@@ -42,6 +45,24 @@ final class OhmMenuBarWatcher: NSObject {
         let pid: pid_t
         let title: String
         var url: String?
+        /// The document in Ohm's tab. Nil until a tab that was just restored has its page.
+        var document: Int?
+        var isLoading = false
+    }
+
+    /// The meeting being recorded: what it is kept as, and where its text went so far.
+    private struct Meeting {
+        let id = UUID()
+        let app: ActivityApp
+        let spaceID: UUID?
+        let title: String
+        var revisionID: ContextRevision.ID?
+    }
+
+    /// A draft in another app when it was last kept.
+    private struct KeptDraft: Equatable {
+        let key: String
+        let length: Int
     }
 
     // MARK: - Static Variables
@@ -54,10 +75,14 @@ final class OhmMenuBarWatcher: NSObject {
     private static let longestDelay: Duration = .seconds(10)
     /// The least time between two readings of one app that stays in front.
     private static let restBetweenReadings: Duration = .seconds(10)
+    /// How much a draft in another app has to change to be kept again while the person writes it, and to be kept at all.
+    private static let draftChange = 80
+    private static let minimumDraftLength = 12
 
     // MARK: - Variables
 
-    @ObservationIgnored let store: ActivityMemoryStore
+    @ObservationIgnored let store: ContextBlockStore
+    @ObservationIgnored let legacyStore: ActivityMemoryStore
     /// Supplies live Private Space and Locked Space state from Ohm's active window before every capture.
     @ObservationIgnored var browserPrivacyProvider: (@MainActor () -> (isPrivateSpace: Bool, isLockedSpace: Bool))?
     /// Opens Ohm Settings directly to the Agents pane.
@@ -67,7 +92,15 @@ final class OhmMenuBarWatcher: NSObject {
     private(set) var lastEvent: ActivityWatcherEvent?
     private(set) var hasScreenRecording = ActivitySnapshotReader.hasScreenRecordingPermission()
     private(set) var hasAccessibility = ActivitySnapshotReader.hasAccessibilityPermission()
+    private(set) var hasMicrophone = ContextMeetingAudioCapture.hasMicrophone
+    private(set) var hasSpeechRecognition = ContextMeetingAudioCapture.hasSpeechRecognition
+    /// The Space Ohm shows, whose pages the person sees in the history beside what the rest of the Mac left there.
+    private(set) var shownSpaceID: UUID?
     private var gate = ActivityWatcherGate()
+    /// Turns a meeting into text once the person presses Record Meeting.
+    @ObservationIgnored private(set) lazy var meetingAudio = ContextMeetingAudioCapture { [weak self] in
+        await self?.recordMeeting($0, isWhole: $1)
+    }
 
     @ObservationIgnored private let defaults: UserDefaults
     @ObservationIgnored private var statusItem: NSStatusItem?
@@ -79,6 +112,23 @@ final class OhmMenuBarWatcher: NSObject {
     @ObservationIgnored private var firstChange: ContinuousClock.Instant?
     @ObservationIgnored private var lastReading: ContinuousClock.Instant?
     @ObservationIgnored private var lastSight: Sight?
+    @ObservationIgnored private var frontApp: (app: ActivityApp, pid: pid_t)?
+    @ObservationIgnored private var keptDraft: KeptDraft?
+    @ObservationIgnored private var meeting: Meeting?
+    @ObservationIgnored private lazy var webPages = ContextWebPageCapture { [weak self] source in
+        guard let self, preferences.webPageCaptureEnabled else { return false }
+        return permits(.current, addresses: [source.address.absoluteString, source.recordedAddress])
+    } record: { [weak self] in
+        await self?.save($0, from: .current)
+    }
+    @ObservationIgnored private lazy var clipboard = ContextClipboardCapture { [weak self] in
+        self?.allows($0) ?? false
+    } record: { [weak self] in
+        self?.record($0)
+    }
+    @ObservationIgnored private lazy var notifications = ContextNotificationCapture { [weak self] in
+        self?.record($0)
+    }
     @ObservationIgnored private var follower: ActivityWindowFollower?
     @ObservationIgnored private var pageWatch = 0
     @ObservationIgnored private var systemObservers: [Observer] = []
@@ -95,16 +145,31 @@ final class OhmMenuBarWatcher: NSObject {
 
     /// Without Screen Recording, macOS keeps the titles of other apps' windows, and the text of apps that share none.
     var needsScreenRecording: Bool {
-        !hasScreenRecording && (preferences.screenTextCaptureEnabled || !hasAccessibility)
+        !hasScreenRecording && preferences.nativeAppCaptureEnabled
+            && (preferences.screenTextCaptureEnabled || !hasAccessibility)
     }
 
+    var canRecordMeetings: Bool { status.isWatching && preferences.meetingAudioCaptureEnabled }
+
     /// What reads the history for the person here. A Private Space reads nothing.
-    var accessContext: MemoryAccessContext { MemoryAccessContext(isPrivateSpace: gate.isPrivateSpace) }
+    var accessContext: MemoryAccessContext {
+        MemoryAccessContext(spaceID: shownSpaceID?.uuidString, isPrivateSpace: gate.isPrivateSpace)
+    }
+
+    /// Whether anything may be recorded at all now, whatever is in front.
+    private var isOpen: Bool {
+        isStarted && gate.enabled && !gate.paused && !gate.screenLocked && !gate.screenAsleep && !gate.isPrivateSpace
+            && !gate.isLockedSpace
+    }
 
     // MARK: - Initializers
 
-    init(store: ActivityMemoryStore = .shared, defaults: UserDefaults = ActivityWatcherPreferences.sharedDefaults) {
+    init(
+        store: ContextBlockStore = .shared, legacyStore: ActivityMemoryStore = .shared,
+        defaults: UserDefaults = ActivityWatcherPreferences.sharedDefaults
+    ) {
         self.store = store
+        self.legacyStore = legacyStore
         self.defaults = defaults
         preferences = ActivityWatcherPreferences.load(from: defaults)
         super.init()
@@ -136,12 +201,19 @@ final class OhmMenuBarWatcher: NSObject {
     func relieveMemoryPressure() async {
         gate.closeStore()
         ActivityApp.forgetIcons()
+        await closeStores()
+    }
+
+    private func closeStores() async {
         await store.relieveMemoryPressure()
+        await legacyStore.relieveMemoryPressure()
     }
 
     /// Looks again at what can change without a word: the Space Ohm shows, a pause that ended, the permissions.
     func refresh() {
-        let page = Self.isOhmInFront ? OhmPage.inFront : nil
+        let shown = OhmPage.inFront
+        if shownSpaceID != shown?.spaceID { shownSpaceID = shown?.spaceID }
+        let page = Self.isOhmInFront ? shown : nil
         let told = browserPrivacyProvider?() ?? (isPrivateSpace: false, isLockedSpace: false)
         let isPrivate = told.isPrivateSpace || page?.isPrivate == true
         let isLocked = told.isLockedSpace || page?.isLocked == true
@@ -154,8 +226,24 @@ final class OhmMenuBarWatcher: NSObject {
         )
         if hasScreenRecording != recording { hasScreenRecording = recording }
         if hasAccessibility != access { hasAccessibility = access }
+        let (microphone, speech) = (
+            ContextMeetingAudioCapture.hasMicrophone, ContextMeetingAudioCapture.hasSpeechRecognition
+        )
+        if hasMicrophone != microphone { hasMicrophone = microphone }
+        if hasSpeechRecognition != speech { hasSpeechRecognition = speech }
         if gate.isPrivateSpace || gate.isLockedSpace || gate.paused { cancelCapture() }
+        followSources()
         updateStatusIcon()
+    }
+
+    /// Starts and stops the sources that wait for something of their own, by what may be recorded now.
+    private func followSources() {
+        clipboard.setActive(isOpen && preferences.clipboardCaptureEnabled)
+        notifications.setActive(isOpen && preferences.notificationsCaptureEnabled)
+        if !isOpen || !preferences.webPageCaptureEnabled { webPages.stop() }
+        if !isOpen || !preferences.meetingAudioCaptureEnabled, meetingAudio.isRecording || meetingAudio.isBusy {
+            stopMeeting()
+        }
     }
 
     // MARK: - Actions - Preferences
@@ -215,16 +303,77 @@ final class OhmMenuBarWatcher: NSObject {
 
     // MARK: - Actions - History
 
+    /// What the history holds, newest first, from before `date` when there is one, or what matches `query` best.
+    func entries(
+        matching query: String = "", kinds: Set<ContextCaptureKind>? = nil, limit: Int, before date: Date? = nil
+    ) async -> [ContextEntry] {
+        let context = accessContext
+        let found: [ContextEntry]
+        let legacy: [ContextEntry]
+        if query.isEmpty {
+            found =
+                ((try? await store.recent(limit: limit, before: date, kinds: kinds, context: context)) ?? [])
+                .map(ContextEntry.init)
+            legacy =
+                ((try? await legacyStore.recent(limit: limit, before: date, context: context)) ?? [])
+                .map(ContextEntry.init)
+        } else {
+            found =
+                ((try? await store.search(query: query, limit: limit, kinds: kinds, context: context)) ?? [])
+                .map { ContextEntry($0.revision) }
+            legacy =
+                ((try? await legacyStore.search(query: query, limit: limit, context: context)) ?? [])
+                .map(ContextEntry.init)
+        }
+        let merged = found + legacy.filter { kinds?.contains($0.kind) ?? true }
+        return Array(merged.sorted { $0.lastSeenAt > $1.lastSeenAt }.prefix(limit))
+    }
+
+    /// A part of what `entry` holds, word for word, from `offset` on.
+    func text(of entry: ContextEntry, from offset: Int = 0, length: Int = 12_000) async -> ContextEntryText? {
+        switch entry.id {
+        case .revision(let id):
+            (try? await store.readRevision(id: id, offset: offset, maxChars: length, context: accessContext))
+                .map { ContextEntryText(text: $0.text, nextOffset: $0.nextOffset) }
+        case .legacy: ContextEntryText(text: entry.preview, nextOffset: nil)
+        }
+    }
+
+    /// Copies all of `entry`. What goes on the pasteboard is in the history already.
+    func copyText(of entry: ContextEntry) async {
+        guard let whole = await text(of: entry, length: .max), !whole.text.isEmpty else { return }
+        OrbitAskMarkdownView.copyString(whole.text)
+        clipboard.passOver()
+    }
+
+    func stats() async -> ContextHistoryStats {
+        ContextHistoryStats(try? await store.stats(), legacy: try? await legacyStore.stats())
+    }
+
+    /// Clears both stores.
     func clearHistory(_ range: ActivityClearRange) async {
-        try? await range.clear(store)
+        meetingAudio.forgetTranscript()
+        try? await range.clear(legacyStore)
         if case .captured = lastEvent?.outcome { lastEvent = nil }
         historyDidChange()
     }
 
-    func delete(_ record: ActivityRecord) async {
-        _ = try? await store.delete(id: record.id)
-        if case .captured(record, _) = lastEvent?.outcome { lastEvent = nil }
+    /// Deletes `entry` and keeps the same text from the same place out of the history from now on.
+    func forget(_ entry: ContextEntry) async {
+        switch entry.id {
+        case .revision(let id):
+            if id == meeting?.revisionID { meetingAudio.forgetTranscript() }
+            try? await store.forgetRevision(id: id)
+        case .legacy(let id): _ = try? await legacyStore.delete(id: id)
+        }
+        if case .captured(entry, _) = lastEvent?.outcome { lastEvent = nil }
         historyDidChange()
+    }
+
+    /// Nothing is added to the earlier store any more, so its old entries go here.
+    private func removeOutdatedLegacyEntries() {
+        let oldest = Date().addingTimeInterval(-Double(preferences.retentionPeriod.days) * 24 * 60 * 60)
+        Task { [legacyStore] in _ = try? await legacyStore.clear(olderThan: oldest) }
     }
 
     private func historyDidChange() {
@@ -234,6 +383,7 @@ final class OhmMenuBarWatcher: NSObject {
     // MARK: - Actions - Watching
 
     private func startWatching() {
+        removeOutdatedLegacyEntries()
         guard systemObservers.isEmpty else { return }
         let workspace = NSWorkspace.shared.notificationCenter
         let distributed = DistributedNotificationCenter.default()
@@ -259,16 +409,18 @@ final class OhmMenuBarWatcher: NSObject {
             observe(.default, NSApplication.didResignActiveNotification) { $0.appDidChange() },
             observe(.default, .NSSystemClockDidChange) { $0.reloadPreferences() },
         ]
+        frontApp = Self.appInFront
         followOhmPage()
     }
 
     private func stopWatching() {
         cancelCapture()
-        (follower, lastSight) = (nil, nil)
+        followSources()
+        (follower, lastSight, frontApp, keptDraft) = (nil, nil, nil, nil)
         pageWatch &+= 1
         removeObservers(&systemObservers)
         gate.closeStore()
-        Task { [store] in await store.relieveMemoryPressure() }
+        Task { await closeStores() }
     }
 
     private func observe(
@@ -288,6 +440,7 @@ final class OhmMenuBarWatcher: NSObject {
 
     private func screenDidChange(locked: Bool? = nil, asleep: Bool? = nil) {
         updateGate(locked: locked, asleep: asleep)
+        followSources()
         if gate.screenLocked || gate.screenAsleep { cancelCapture() } else { scheduleCapture() }
     }
 
@@ -299,10 +452,41 @@ final class OhmMenuBarWatcher: NSObject {
             isPrivateSpace: privateSpace ?? gate.isPrivateSpace, isLockedSpace: lockedSpace ?? gate.isLockedSpace)
     }
 
+    private static var appInFront: (app: ActivityApp, pid: pid_t)? {
+        NSWorkspace.shared.frontmostApplication.flatMap { running in
+            ActivityApp(running).map { ($0, running.processIdentifier) }
+        }
+    }
+
     private func appDidChange() {
+        let next = Self.appInFront
+        if let frontApp, frontApp.pid != next?.pid {
+            // What was copied belongs to the app the person comes from.
+            clipboard.look(from: frontApp.app)
+            leave(frontApp.app, pid: frontApp.pid)
+        }
+        frontApp = next
         (follower, lastReading) = (nil, nil)
         followOhmPage()
         scheduleCapture()
+    }
+
+    /// Reads the app the person leaves a last time, for what they finished there.
+    private func leave(_ app: ActivityApp, pid: pid_t) {
+        let wasRead = lastSight?.pid == pid
+        lastSight = nil
+        if pid == getpid() { return webPages.leave() }
+        guard wasRead else { return }
+        guard preferences.nativeAppCaptureEnabled, allows(app), gate.lastAccessibilityTextAllowed else { return }
+        Task(priority: .utility) {
+            let window = await ActivitySnapshotReader.window(of: pid)
+            guard mayReadText(of: window, in: app), allows(app, addresses: [window.url]) else { return }
+            let content = await ActivitySnapshotReader.accessibilityText(of: pid)
+            guard !ActivitySnapshotReader.isBlind(content.text), await isUnchanged(window, pid: pid),
+                allows(app, addresses: [window.url])
+            else { return }
+            await record(app, window: window, content: content, trigger: .appSwitch)
+        }
     }
 
     private func windowDidChange(to title: String) {
@@ -329,14 +513,22 @@ final class OhmMenuBarWatcher: NSObject {
     }
 
     private func ohmPageDidChange() {
-        guard Self.isOhmInFront else { return }
+        guard Self.isOhmInFront else { return refresh() }
         followOhmPage()
-        refresh()
         let page = OhmPage.inFront
+        // The tab left behind is read before anything about the new one is decided.
+        if let source = page?.source { webPages.leave(for: source) } else { webPages.leave() }
+        if page?.isNavigating == true { webPages.navigationDidStart() }
+        refresh()
         let wasSkipped: Bool = if case .skipped = lastEvent?.outcome { true } else { false }
-        let sight = page.map { Sight(pid: getpid(), title: $0.title, url: $0.address?.absoluteString) }
-        guard wasSkipped || sight != lastSight else { return }
+        guard wasSkipped || page.map(Self.sight) != lastSight else { return }
         scheduleCapture()
+    }
+
+    private static func sight(of page: OhmPage) -> Sight {
+        Sight(
+            pid: getpid(), title: page.title, url: page.address?.absoluteString, document: page.source?.document,
+            isLoading: page.isLoading)
     }
 
     // MARK: - Actions - Capture
@@ -346,11 +538,13 @@ final class OhmMenuBarWatcher: NSObject {
         refresh()
         settleTask?.cancel()
         guard let app = NSWorkspace.shared.frontmostApplication.flatMap(ActivityApp.init) else { return }
-        guard permits(app, addresses: []) else { return }
+        guard mayFollow(app) else { return }
         let now = ContinuousClock.now
         let first = firstChange ?? now
         firstChange = first
-        var due = min(now + Self.settleDelay, first + Self.longestDelay)
+        // A page that still loads is read once it is done, or as it is when that takes too long.
+        let isLoading = Self.isOhmInFront && OhmPage.inFront?.isLoading == true
+        var due = min(now + (isLoading ? Self.longestDelay : Self.settleDelay), first + Self.longestDelay)
         if let lastReading, !Self.isOhmInFront { due = max(due, lastReading + Self.restBetweenReadings) }
         settleTask = Task { [weak self] in
             try? await Task.sleep(until: due)
@@ -362,7 +556,7 @@ final class OhmMenuBarWatcher: NSObject {
         firstChange = nil
         refresh()
         guard let running = NSWorkspace.shared.frontmostApplication, let app = ActivityApp(running) else { return }
-        guard permits(app, addresses: []) else { return }
+        guard mayFollow(app) else { return }
         lastReading = .now
         captureTask?.cancel()
         let pid = running.processIdentifier
@@ -371,73 +565,205 @@ final class OhmMenuBarWatcher: NSObject {
         }
     }
 
-    /// Ohm already knows its page, so its own window is never read or recognized.
+    /// Ohm reads its page itself, so its own window is never read or recognized.
     private func captureOhm(_ app: ActivityApp) async {
         let page = OhmPage.inFront
-        lastSight = Sight(pid: getpid(), title: page?.title ?? "", url: page?.address?.absoluteString)
-        let address = page?.addressToRecord
-        guard permits(app, addresses: [page?.address?.absoluteString, address]) else { return }
-        await record(app, title: page?.title ?? NSApp.mainWindow?.title ?? "", address: address)
+        lastSight = page.map(Self.sight)
+        guard preferences.webPageCaptureEnabled, let source = page?.source else { return }
+        guard mayFollow(app, addresses: [source.address.absoluteString, source.recordedAddress]) else { return }
+        await webPages.follow(source)
     }
 
     private func capture(_ app: ActivityApp, pid: pid_t) async {
+        guard preferences.nativeAppCaptureEnabled else { return }
         let window = await ActivitySnapshotReader.window(of: pid)
         guard !Task.isCancelled, permits(app, addresses: [window.url]) else { return }
+        let trigger: ContextCaptureTrigger = lastSight?.pid == pid ? .windowChange : .appSwitch
         lastSight = Sight(pid: pid, title: window.title)
         if follower?.pid != pid {
-            follower = ActivityWindowFollower(pid: pid) { [weak self] in self?.windowDidChange(to: $0) }
+            follower = ActivityWindowFollower(pid: pid, readsText: gate.lastAccessibilityTextAllowed) {
+                [weak self] change in
+                switch change {
+                case .window(let title): self?.windowDidChange(to: title)
+                case .paused(let field): self?.keepDraft(in: field, of: app, pid: pid)
+                case .selected(let field): self?.keepSelection(in: field, of: app, pid: pid)
+                }
+            }
         }
-        var text = ""
+        var content = ActivityText.empty
         var withheld: ActivityWatcherEvent.TextWithheld?
         if preferences.screenTextCaptureEnabled {
-            if window.url == nil, ActivitySnapshotReader.isWebBrowser(app.bundleID) {
-                // An excluded website could be on screen, and nothing here can tell.
-                withheld = .unknownAddress
+            if mayReadText(of: window, in: app) {
+                (content, withheld) = await readText(of: window, pid: pid)
             } else {
-                (text, withheld) = await readText(of: window, pid: pid)
+                withheld = .unknownAddress
             }
         }
         // The page may have become an excluded one while its text was read.
-        let after = await ActivitySnapshotReader.window(of: pid)
+        let isUnchanged = await isUnchanged(window, pid: pid)
         guard !Task.isCancelled else { return }
-        guard after.url == window.url, after.id == window.id else { return scheduleCapture() }
+        guard isUnchanged else { return scheduleCapture() }
         refresh()
-        guard permits(app, addresses: [after.url]) else { return }
-        await record(app, title: window.title, address: window.url, text: text, withheld: withheld)
+        guard permits(app, addresses: [window.url]) else { return }
+        await record(app, window: window, content: content, trigger: trigger, withheld: withheld)
+    }
+
+    /// An excluded website could be on screen in another browser that doesn't say its address, and nothing here can
+    /// tell.
+    private func mayReadText(of window: ActivityWindow, in app: ActivityApp) -> Bool {
+        window.url != nil || !ActivitySnapshotReader.isWebBrowser(app.bundleID)
+    }
+
+    private func isUnchanged(_ window: ActivityWindow, pid: pid_t) async -> Bool {
+        let after = await ActivitySnapshotReader.window(of: pid)
+        return after.url == window.url && after.id == window.id
     }
 
     /// The window's text from Accessibility, or recognized from the screen when the app shares next to none.
     private func readText(
         of window: ActivityWindow, pid: pid_t
-    ) async -> (String, ActivityWatcherEvent.TextWithheld?) {
-        var text = ""
-        if gate.lastAccessibilityTextAllowed { text = await ActivitySnapshotReader.accessibilityText(of: pid) }
-        guard !Task.isCancelled, ActivitySnapshotReader.isBlind(text) else { return (text, nil) }
-        guard gate.lastScreenTextAllowed, let id = window.id else {
-            return (text, hasScreenRecording ? nil : .screenRecordingOff)
+    ) async -> (ActivityText, ActivityWatcherEvent.TextWithheld?) {
+        // Another reading may ask the gate while this one waits.
+        let (readsApp, readsScreen) = (gate.lastAccessibilityTextAllowed, gate.lastScreenTextAllowed)
+        var content = ActivityText.empty
+        if readsApp { content = await ActivitySnapshotReader.accessibilityText(of: pid) }
+        guard !Task.isCancelled, ActivitySnapshotReader.isBlind(content.text) else { return (content, nil) }
+        guard readsScreen, let id = window.id else {
+            return (content, hasScreenRecording ? nil : .screenRecordingOff)
         }
         let recognized = await ActivitySnapshotReader.recognizeWindowText(windowID: id, pid: pid)
-        return (recognized.count > text.count ? recognized : text, nil)
+        return (
+            recognized.count > content.text.count ? ActivityText(text: recognized, coverage: .visible) : content, nil
+        )
     }
 
+    /// Keeps a window's text, or its title when it shares none.
     private func record(
-        _ app: ActivityApp, title: String, address: String?, text: String = "",
+        _ app: ActivityApp, window: ActivityWindow, content: ActivityText, trigger: ContextCaptureTrigger,
         withheld: ActivityWatcherEvent.TextWithheld? = nil
     ) async {
-        let observation = ActivityObservation(
-            bundleID: app.bundleID, appName: app.name, windowTitle: title, url: address, summaryText: text)
+        let name = window.title.isEmpty ? app.name : window.title
+        await save(
+            ContextCapture(
+                kind: .nativeApp, bundleID: app.bundleID, appName: app.name, canonicalURL: window.webAddress,
+                documentPath: window.filePath, title: window.title,
+                text: content.text.isEmpty ? name : await ActivityPrivateText.redact(content.text), trigger: trigger,
+                coverage: content.text.isEmpty ? .visible : content.coverage),
+            from: app, withheld: withheld)
+    }
+
+    private func keepDraft(in field: ActivityElement, of app: ActivityApp, pid: pid_t) {
+        keep(of: app, pid: pid) { window in
+            guard let draft = await ActivitySnapshotReader.field(field),
+                draft.content.text.count >= Self.minimumDraftLength
+            else { return nil }
+            let kept = KeptDraft(key: "\(pid) \(window.title) \(draft.key)", length: draft.content.text.count)
+            if let last = self.keptDraft, last.key == kept.key, abs(last.length - kept.length) < Self.draftChange {
+                return nil
+            }
+            self.keptDraft = kept
+            return ContextCapture(
+                kind: .draftInput, bundleID: app.bundleID, appName: app.name, canonicalURL: window.webAddress,
+                documentPath: window.filePath, title: window.title.isEmpty ? draft.label : window.title,
+                text: await ActivityPrivateText.redact(draft.content.text), trigger: .typingIdle,
+                coverage: draft.content.coverage, sourceKey: draft.key)
+        }
+    }
+
+    private func keepSelection(in field: ActivityElement, of app: ActivityApp, pid: pid_t) {
+        keep(of: app, pid: pid) { window in
+            guard let selection = await ActivitySnapshotReader.selection(in: field) else { return nil }
+            return ContextCapture(
+                kind: .selection, bundleID: app.bundleID, appName: app.name, canonicalURL: window.webAddress,
+                documentPath: window.filePath, title: window.title,
+                text: await ActivityPrivateText.redact(selection), trigger: .selection, coverage: .visible)
+        }
+    }
+
+    /// Keeps what `read` finds in the window `pid` has in front, when that window may be read before and after.
+    private func keep(
+        of app: ActivityApp, pid: pid_t, _ read: @escaping @MainActor (ActivityWindow) async -> ContextCapture?
+    ) {
+        Task(priority: .utility) {
+            let window = await ActivitySnapshotReader.window(of: pid)
+            guard mayReadText(of: window, in: app), permits(app, addresses: [window.url]),
+                gate.lastAccessibilityTextAllowed, let capture = await read(window),
+                await isUnchanged(window, pid: pid), permits(app, addresses: [window.url])
+            else { return }
+            await save(capture, from: app)
+        }
+    }
+
+    private func record(_ copy: ContextClipboardCapture.Copy) {
+        let spaceID = copy.app == .current ? shownSpaceID : nil
+        Task(priority: .utility) {
+            let text = await ActivityPrivateText.redact(copy.text, withoutCodes: true)
+            // A copied card number leaves nothing else to keep.
+            guard text.trimmingCharacters(in: .whitespacesAndNewlines) != ActivityPrivateText.placeholder else {
+                return
+            }
+            await save(
+                ContextCapture(
+                    spaceID: spaceID, kind: .clipboard, bundleID: copy.app.bundleID, appName: copy.app.name, title: "",
+                    text: text, trigger: .clipboard),
+                from: copy.app)
+        }
+    }
+
+    private func record(_ notice: ContextNotificationCapture.Notice) {
+        let app = ActivityApp(bundleID: "", name: notice.appName)
+        guard allows(app) else { return }
+        Task(priority: .utility) {
+            let text = [notice.title, notice.body].filter { !$0.isEmpty }.joined(separator: "\n")
+            await save(
+                ContextCapture(
+                    kind: .notification, bundleID: "", appName: notice.appName,
+                    title: await ActivityPrivateText.redact(notice.title, withoutCodes: true),
+                    text: await ActivityPrivateText.redact(text, withoutCodes: true), trigger: .notification),
+                from: app)
+        }
+    }
+
+    @discardableResult
+    private func save(
+        _ capture: ContextCapture, from app: ActivityApp, withheld: ActivityWatcherEvent.TextWithheld? = nil
+    ) async -> ContextRevision? {
         do {
-            let record = try await store.record(observation, retentionDays: preferences.retentionPeriod.days)
-            guard let record else { return }
-            note(app, .captured(record, withheld: withheld))
+            let revision = try await store.record(capture, retentionDays: preferences.retentionPeriod.days)
+            guard let revision else { return nil }
+            note(app, .captured(ContextEntry(revision), withheld: withheld))
             historyDidChange()
+            return revision
         } catch {
             note(app, .failed)
+            return nil
         }
     }
 
     /// Asks the gate whether `app` may be read now, and keeps the reason when it may not.
     private func permits(_ app: ActivityApp, addresses: [String?]) -> Bool {
+        let (isAllowed, match) = decide(app, addresses: addresses)
+        if let reason = gate.skipReason(excludedBy: match) {
+            lastSight = nil
+            note(app, .skipped(reason))
+        }
+        return isAllowed
+    }
+
+    /// Whether `app` may be read now or once a password is entered. Ohm's page is followed until then, for what the
+    /// person writes on it next, and nothing is kept of it before.
+    private func mayFollow(_ app: ActivityApp, addresses: [String?] = []) -> Bool {
+        permits(app, addresses: addresses) || app == .current && lastEvent?.outcome == .skipped(.secureInput)
+    }
+
+    /// Asks the gate about something other than what is in front, so the answer isn't what the person sees.
+    private func allows(_ app: ActivityApp, addresses: [String?] = []) -> Bool {
+        decide(app, addresses: addresses).isAllowed
+    }
+
+    private func decide(
+        _ app: ActivityApp, addresses: [String?]
+    ) -> (isAllowed: Bool, match: ActivityExclusionMatch?) {
         let match = ([nil] + addresses).lazy.compactMap { [preferences] address in
             ActivityWatcherExclusion.match(
                 bundleID: app.bundleID, appName: app.name, url: address,
@@ -446,11 +772,7 @@ final class OhmMenuBarWatcher: NSObject {
         let isAllowed = gate.evaluateCapture(
             secureInputActive: ActivitySnapshotReader.isSecureInputActive(), excluded: match != nil,
             screenRecordingGranted: hasScreenRecording, accessibilityGranted: hasAccessibility)
-        if let reason = gate.skipReason(excludedBy: match) {
-            lastSight = nil
-            note(app, .skipped(reason))
-        }
-        return isAllowed
+        return (isAllowed, match)
     }
 
     private func note(_ app: ActivityApp, _ outcome: ActivityWatcherEvent.Outcome) {
@@ -461,6 +783,52 @@ final class OhmMenuBarWatcher: NSObject {
         settleTask?.cancel()
         captureTask?.cancel()
         firstChange = nil
+    }
+
+    // MARK: - Actions - Meetings
+
+    /// Starts to turn what the microphone hears into text. Only the person's own click leads here.
+    func recordMeeting() {
+        refresh()
+        guard canRecordMeetings, !meetingAudio.isRecording, !meetingAudio.isBusy else { return }
+        // The meeting belongs to the app it is held in: a page's to its Space, and any other to this Mac.
+        let front = frontApp?.app
+        let isInOhm = front == nil || front == .current
+        let isNamed = front.map { allows($0) } ?? false && (!isInOhm || shownSpaceID != nil)
+        let app = isNamed ? front ?? .current : .microphone
+        let date = Date().formatted(date: .abbreviated, time: .shortened)
+        meeting = Meeting(
+            app: app, spaceID: isInOhm && isNamed ? shownSpaceID : nil, title: String(localized: "Meeting on \(date)"))
+        Task {
+            await meetingAudio.start()
+            updateStatusIcon()
+            // A pause or a Private Space may have come while macOS asked for the microphone.
+            refresh()
+        }
+    }
+
+    func stopMeeting() {
+        Task {
+            await meetingAudio.stop()
+            updateStatusIcon()
+        }
+    }
+
+    /// Adds a stretch of the meeting to the history, or puts the finished meeting in place of its stretches.
+    private func recordMeeting(_ text: String, isWhole: Bool) async {
+        guard let meeting else { return }
+        let revision = await save(
+            ContextCapture(
+                spaceID: meeting.spaceID, kind: .meetingAudio, bundleID: meeting.app.bundleID,
+                appName: meeting.app.name, title: meeting.title, text: await ActivityPrivateText.redact(text),
+                trigger: .meetingChunk, coverage: isWhole ? .full : .partial, sourceKey: meeting.id.uuidString),
+            from: meeting.app)
+        guard let revision else { return }
+        if isWhole, let stretches = meeting.revisionID, stretches != revision.id {
+            try? await store.forgetRevision(id: stretches)
+            historyDidChange()
+        }
+        self.meeting?.revisionID = revision.id
     }
 
     // MARK: - Actions - Menu Bar
@@ -484,8 +852,11 @@ final class OhmMenuBarWatcher: NSObject {
     private func updateStatusIcon() {
         guard let button = statusItem?.button else { return }
         let status = status
-        let title = "\(String(localized: "Context Awareness")) · \(status.title(at: Date()))"
-        let image = NSImage(systemSymbolName: status.menuBarSymbol, accessibilityDescription: title)
+        let isRecording = meetingAudio.isRecording
+        let state = isRecording ? meetingAudio.liveStatus ?? "" : status.title(at: Date())
+        let title = "\(String(localized: "Context Awareness")) · \(state)"
+        let image = NSImage(
+            systemSymbolName: isRecording ? "record.circle" : status.menuBarSymbol, accessibilityDescription: title)
         image?.isTemplate = true
         button.image = image
         button.appearsDisabled = !status.isWatching
@@ -535,6 +906,25 @@ final class OhmMenuBarWatcher: NSObject {
         popover?.close()
         BrowserPermissionGuide.shared.show(permission)
     }
+
+    /// Asks for the microphone, or opens the list in System Settings once macOS won't ask again.
+    func allowMicrophone() {
+        Task {
+            let isAllowed = await ContextMeetingAudioCapture.requestMicrophone()
+            refresh()
+            if !isAllowed, let settings = BrowserSystemSettingsPage.microphone { NSWorkspace.shared.open(settings) }
+        }
+    }
+
+    func allowSpeechRecognition() {
+        Task {
+            let isAllowed = await ContextMeetingAudioCapture.requestSpeechRecognition()
+            refresh()
+            let list = URL(
+                string: "x-apple.systempreferences:com.apple.preference.security?Privacy_SpeechRecognition")
+            if !isAllowed, let list { NSWorkspace.shared.open(list) }
+        }
+    }
 }
 
 // MARK: - NSPopoverDelegate
@@ -543,7 +933,7 @@ extension OhmMenuBarWatcher: NSPopoverDelegate {
     func popoverDidClose(_ notification: Notification) {
         if let outsideClicks { NSEvent.removeMonitor(outsideClicks) }
         (outsideClicks, popover) = (nil, nil)
-        if !gate.enabled { Task { [store] in await store.relieveMemoryPressure() } }
+        if !gate.enabled { Task { await closeStores() } }
     }
 }
 
@@ -571,11 +961,21 @@ private struct OhmPage {
             return OhmPage(isLocked: true)
         }
         // Settings and other windows of Ohm's own stand for themselves.
-        if let main = NSApp.mainWindow, main !== front.window { return OhmPage(title: main.title) }
-        guard let tab = model.browser.shownTab else { return OhmPage() }
+        if let main = NSApp.mainWindow, main !== front.window {
+            return OhmPage(title: main.title, spaceID: space.id)
+        }
+        guard let tab = model.browser.shownTab else { return OhmPage(spaceID: space.id) }
         let address = tab.url.flatMap(URL.init(string:)).flatMap { $0.webScheme == nil ? nil : $0 }
-        return OhmPage(
-            title: ActivitySnapshotReader.stableTitle(tab.displayTitle), address: address, core: model.browser.core)
+        let page = front.pool.presentedPage(for: tab.id).flatMap { $0.spaceID == space.id ? $0 : nil }
+        var shown = OhmPage(
+            title: ActivitySnapshotReader.stableTitle(tab.displayTitle), address: address, spaceID: space.id)
+        guard let address, let page else { return shown }
+        shown.isLoading = page.live.isLoading
+        shown.isNavigating = page.live.pendingNavigationURL != nil
+        shown.source = ContextWebPageCapture.Source(
+            page: page, document: page.committedNavigationCount, tabID: tab.id, spaceID: space.id, title: shown.title,
+            address: address, core: model.browser.core)
+        return shown
     }
 
     // MARK: - Variables
@@ -584,12 +984,13 @@ private struct OhmPage {
     var isLocked = false
     var title = ""
     var address: URL?
-    var core: OhmKernel?
-
-    /// The address without its trackers, as every address that leaves the browser goes.
-    var addressToRecord: String? {
-        address.flatMap { core?.linkToCopy($0).url?.absoluteString }
-    }
+    /// The Space the window shows, unless it is private or locked.
+    var spaceID: UUID?
+    var isLoading = false
+    /// Whether the page is about to become another one.
+    var isNavigating = false
+    /// The document in the tab, once its page is there to read.
+    var source: ContextWebPageCapture.Source?
 }
 
 // MARK: - Apps
@@ -603,6 +1004,10 @@ struct ActivityApp: Hashable, Identifiable, Sendable {
         icons.countLimit = 64
         return icons
     }()
+
+    static let current = ActivityApp(bundleID: Bundle.main.bundleIdentifier ?? "", name: ProductIdentity.name)
+    /// Where a meeting comes from that is held in no app.
+    static let microphone = ActivityApp(bundleID: "", name: String(localized: "Microphone"))
 
     // MARK: - Variables
 
@@ -631,10 +1036,6 @@ struct ActivityApp: Hashable, Identifiable, Sendable {
     init?(_ running: NSRunningApplication) {
         self.init(bundleID: running.bundleIdentifier ?? "", name: running.localizedName ?? "")
         if id.isEmpty { return nil }
-    }
-
-    init(_ record: ActivityRecord) {
-        self.init(bundleID: record.bundleID, name: record.appName.isEmpty ? record.bundleID : record.appName)
     }
 
     /// The app a person excluded, by the bundle identifier or the name they gave.
@@ -698,11 +1099,11 @@ struct ActivitySubject: Hashable, Identifiable {
         (self.app, self.host) = (app, host)
     }
 
-    init(_ record: ActivityRecord) {
-        let address = record.url.flatMap(URL.init(string:))
+    init(_ entry: ContextEntry) {
+        let address = entry.url.flatMap(URL.init(string:))
         self.init(
-            app: ActivityApp(record),
-            host: address?.webScheme == nil ? nil : record.url.flatMap(ActivityWatcherExclusion.normalizedDomain))
+            app: entry.app,
+            host: address?.webScheme == nil ? nil : entry.url.flatMap(ActivityWatcherExclusion.normalizedDomain))
     }
 
     // MARK: - Actions - Excluding
@@ -796,16 +1197,109 @@ extension ActivityWatcherEvent {
     }
 }
 
-extension ActivityRecord {
-    // MARK: - Actions - Wording
+// MARK: - History
+
+/// One thing in the history, whichever store keeps it.
+struct ContextEntry: Identifiable, Equatable, Sendable {
+    // MARK: - Types
+
+    enum ID: Hashable, Sendable {
+        case revision(ContextRevision.ID)
+        /// Recorded by a version that kept titles and short texts only.
+        case legacy(ActivityRecord.ID)
+    }
+
+    // MARK: - Variables
+
+    let id: ID
+    let app: ActivityApp
+    let kind: ContextCaptureKind
+    let title: String
+    let url: String?
+    let preview: String
+    let lastSeenAt: Date
+    let seenCount: Int
 
     /// What the person was looking at, by the best name there is.
-    var heading: String { windowTitle.isEmpty ? ActivitySubject(self).name : windowTitle }
+    var heading: String {
+        if !title.isEmpty { return title }
+        let firstLine = kind == .clipboard ? preview.split(whereSeparator: \.isNewline).first.map(String.init) : nil
+        return firstLine?.trimmingCharacters(in: .whitespaces) ?? ActivitySubject(self).name
+    }
 
-    /// The app, and the website when there is one, beside a heading that names neither.
+    /// What it is, the app, and the website when there is one, beside a heading that names neither.
     var place: String {
         let subject = ActivitySubject(self)
-        return [subject.app.name, subject.host].compactMap { $0 }.filter { $0 != heading }.joined(separator: " · ")
+        return [kind.title, subject.app.name, subject.host].compactMap(\.self).filter { $0 != heading }
+            .joined(separator: " · ")
+    }
+
+    // MARK: - Initializers
+
+    init(_ revision: ContextRevision) {
+        id = .revision(revision.id)
+        app = ActivityApp(
+            bundleID: revision.bundleID, name: revision.appName.isEmpty ? revision.bundleID : revision.appName)
+        (kind, title, url) = (revision.kind, revision.title, revision.canonicalURL)
+        (preview, lastSeenAt, seenCount) = (revision.previewText, revision.lastSeenAt, revision.seenCount)
+    }
+
+    init(_ record: ActivityRecord) {
+        id = .legacy(record.id)
+        app = ActivityApp(
+            bundleID: record.bundleID, name: record.appName.isEmpty ? record.bundleID : record.appName)
+        kind = record.bundleID == ActivityApp.current.bundleID ? .webPage : .nativeApp
+        (title, url, preview) = (record.windowTitle, record.url, record.summaryText)
+        (lastSeenAt, seenCount) = (record.lastSeenAt, record.seenCount)
+    }
+}
+
+/// A part of what an entry holds, and where the next one starts.
+struct ContextEntryText: Equatable, Sendable {
+    let text: String
+    let nextOffset: Int?
+}
+
+/// How much both stores hold.
+struct ContextHistoryStats: Equatable {
+    // MARK: - Variables
+
+    var entryCount = 0
+    var blockCount = 0
+    var bytes: Int64 = 0
+
+    /// The entries, the blocks their text is kept in, and the room those take once compressed.
+    var summary: String {
+        let entries = entryCount == 1 ? String(localized: "1 entry") : String(localized: "\(entryCount) entries")
+        let blocks = blockCount == 1 ? String(localized: "1 block") : String(localized: "\(blockCount) blocks")
+        return [entries, blocks, ByteCountFormatter.string(fromByteCount: bytes, countStyle: .file)]
+            .joined(separator: " · ")
+    }
+
+    // MARK: - Initializers
+
+    init() {}
+
+    init(_ stats: ContextStoreStats?, legacy: ActivityStoreStats?) {
+        entryCount = (stats?.revisionCount ?? 0) + (legacy?.rowCount ?? 0)
+        blockCount = stats?.blockCount ?? 0
+        bytes = (stats?.compressedBytes ?? 0) + (legacy.map { $0.rowCount > 0 ? $0.databaseBytes : 0 } ?? 0)
+    }
+}
+
+extension ContextCaptureKind {
+    // MARK: - Actions - Wording
+
+    var title: String {
+        switch self {
+        case .webPage: String(localized: "Page")
+        case .draftInput: String(localized: "Draft")
+        case .selection: String(localized: "Selection")
+        case .nativeApp: String(localized: "App")
+        case .clipboard: String(localized: "Clipboard")
+        case .notification: String(localized: "Notification")
+        case .meetingAudio: String(localized: "Meeting")
+        }
     }
 }
 
@@ -970,12 +1464,12 @@ struct ContextAwarenessPopoverView: View {
     // MARK: - Variables
 
     let watcher: OhmMenuBarWatcher
-    @State private var records: [ActivityRecord] = []
+    @State private var entries: [ContextEntry] = []
 
-    /// The app or website of each recent record once, newest first.
-    private var recent: [ActivityRecord] {
+    /// The app or website of each recent entry once, newest first.
+    private var recent: [ContextEntry] {
         var seen: Set<String> = []
-        return Array(records.filter { seen.insert(ActivitySubject($0).id).inserted }.prefix(Self.recentCount))
+        return Array(entries.filter { seen.insert(ActivitySubject($0).id).inserted }.prefix(Self.recentCount))
     }
 
     // MARK: - Body
@@ -991,6 +1485,9 @@ struct ContextAwarenessPopoverView: View {
                 } else {
                     insight(at: now)
                     if !recent.isEmpty { recentList(at: now) }
+                }
+                if watcher.canRecordMeetings || watcher.meetingAudio.liveStatus != nil {
+                    ContextMeetingControl(watcher: watcher)
                 }
                 Divider()
                 if watcher.preferences.isEnabled { ContextAwarenessPauseControls(watcher: watcher) }
@@ -1017,10 +1514,10 @@ struct ContextAwarenessPopoverView: View {
     @ViewBuilder
     private func insight(at now: Date) -> some View {
         let event = watcher.preferences.isEnabled ? watcher.lastEvent : nil
-        if event?.explanation != nil || records.first != nil {
+        if event?.explanation != nil || entries.first != nil {
             VStack(alignment: .leading, spacing: 8) {
                 if let event { ActivityEventRow(event: event, now: now) }
-                if let record = records.first { lastCaptured(record, at: now) }
+                if let entry = entries.first { lastCaptured(entry, at: now) }
             }
             .padding(10)
             .frame(maxWidth: .infinity, alignment: .leading)
@@ -1029,34 +1526,34 @@ struct ContextAwarenessPopoverView: View {
             Text(
                 watcher.preferences.isEnabled
                     ? "What you use next appears here."
-                    : "Remember your recent apps, windows, and pages locally on this Mac."
+                    : "Remember your recent pages, apps, and drafts locally on this Mac."
             )
             .foregroundStyle(.secondary)
             .fixedSize(horizontal: false, vertical: true)
         }
     }
 
-    private func lastCaptured(_ record: ActivityRecord, at now: Date) -> some View {
+    private func lastCaptured(_ entry: ContextEntry, at now: Date) -> some View {
         VStack(alignment: .leading, spacing: 6) {
             HStack(spacing: 8) {
                 Text("Last Captured")
                 Spacer(minLength: 0)
-                Text(verbatim: record.lastSeenAt.ago(at: now)).monospacedDigit()
+                Text(verbatim: entry.lastSeenAt.ago(at: now)).monospacedDigit()
             }
             .font(.subheadline).foregroundStyle(.secondary)
             HStack(alignment: .top, spacing: 8) {
-                ActivityAppIcon(app: ActivityApp(record), size: 32)
+                ActivityAppIcon(app: entry.app, size: 32)
                 VStack(alignment: .leading, spacing: 2) {
-                    Text(verbatim: record.heading).fontWeight(.medium).lineLimit(1)
+                    Text(verbatim: entry.heading).fontWeight(.medium).lineLimit(1)
                     HStack(spacing: 4) {
-                        Text(verbatim: record.place).lineLimit(1).truncationMode(.middle)
-                        if record.seenCount > 1 { Text("· Seen \(record.seenCount) times").fixedSize() }
+                        Text(verbatim: entry.place).lineLimit(1).truncationMode(.middle)
+                        if entry.seenCount > 1 { Text("· Seen \(entry.seenCount) times").fixedSize() }
                     }
                     .font(.subheadline).foregroundStyle(.secondary)
                 }
             }
-            if !record.summaryText.isEmpty {
-                Text(verbatim: record.summaryText.replacing("\n", with: " "))
+            if !entry.preview.isEmpty, entry.preview != entry.heading {
+                Text(verbatim: entry.preview.replacing("\n", with: " "))
                     .font(.subheadline).foregroundStyle(.secondary).lineLimit(2)
             }
         }
@@ -1070,8 +1567,8 @@ struct ContextAwarenessPopoverView: View {
                 Spacer()
                 ActivityClearMenu(watcher: watcher).menuStyle(.borderlessButton).controlSize(.small)
             }
-            ForEach(recent) { record in
-                ContextAwarenessRecentRow(watcher: watcher, record: record, now: now)
+            ForEach(recent) { entry in
+                ContextAwarenessRecentRow(watcher: watcher, entry: entry, now: now)
             }
             .padding(.horizontal, -6)
         }
@@ -1097,7 +1594,45 @@ struct ContextAwarenessPopoverView: View {
     // MARK: - Actions - Data
 
     private func load() async {
-        records = (try? await watcher.store.recent(limit: 60, context: watcher.accessContext)) ?? []
+        entries = await watcher.entries(limit: 60)
+    }
+}
+
+/// Records a meeting, and says so for as long as it does.
+private struct ContextMeetingControl: View {
+    // MARK: - Variables
+
+    let watcher: OhmMenuBarWatcher
+
+    // MARK: - Body
+
+    var body: some View {
+        let audio = watcher.meetingAudio
+        VStack(alignment: .leading, spacing: 6) {
+            Button {
+                if audio.isRecording { watcher.stopMeeting() } else { watcher.recordMeeting() }
+            } label: {
+                HStack(spacing: 6) {
+                    Image(systemName: audio.isRecording ? "stop.fill" : "record.circle")
+                        .foregroundStyle(OhmStatusTone.danger.color)
+                    if let start = audio.startedAt {
+                        Text("Stop Meeting")
+                        Text(start, style: .timer).monospacedDigit().foregroundStyle(.secondary)
+                    } else {
+                        Text(verbatim: audio.isBusy ? audio.liveStatus ?? "" : String(localized: "Record Meeting"))
+                    }
+                }
+                .font(.callout.weight(.medium))
+                .padding(.horizontal, 12)
+                .frame(height: 28)
+                .orbitGlassSurface(in: Capsule(), interactive: true)
+            }
+            .buttonStyle(OrbitPressButtonStyle(cornerRadius: 14))
+            .disabled(audio.isBusy)
+            if let message = audio.errorMessage {
+                Text(verbatim: message).font(.subheadline).foregroundStyle(OhmStatusTone.warning.color)
+            }
+        }
     }
 }
 
@@ -1106,21 +1641,21 @@ private struct ContextAwarenessRecentRow: View {
     // MARK: - Variables
 
     let watcher: OhmMenuBarWatcher
-    let record: ActivityRecord
+    let entry: ContextEntry
     let now: Date
     @State private var isHovered = false
 
     // MARK: - Body
 
     var body: some View {
-        let subject = ActivitySubject(record)
+        let subject = ActivitySubject(entry)
         let isExcluded = watcher.isExcluded(subject)
         HStack(spacing: 8) {
             ActivityAppIcon(app: subject.app)
             VStack(alignment: .leading, spacing: 0) {
                 Text(verbatim: subject.name).lineLimit(1)
-                if record.heading != subject.name {
-                    Text(verbatim: record.heading).font(.caption).foregroundStyle(.secondary).lineLimit(1)
+                if entry.heading != subject.name {
+                    Text(verbatim: entry.heading).font(.caption).foregroundStyle(.secondary).lineLimit(1)
                 }
             }
             Spacer(minLength: 8)
@@ -1129,7 +1664,7 @@ private struct ContextAwarenessRecentRow: View {
                     .controlSize(.small)
                     .help(isExcluded ? "Include \(subject.name)" : "Exclude \(subject.name)")
             } else {
-                Text(verbatim: record.lastSeenAt.ago(at: now))
+                Text(verbatim: entry.lastSeenAt.ago(at: now))
                     .font(.caption).monospacedDigit().foregroundStyle(.secondary)
             }
         }

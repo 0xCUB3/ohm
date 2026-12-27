@@ -1135,6 +1135,23 @@ final class BrowserPage: NSObject, BrowserMediaSessionCommandEndpoint {
         guard let scripting = pageEngine.contentScripting else { return engineAdapter.credentialMainFrameEvaluator }
         return { try await scripting.callAsyncJavaScriptInMainFrame($0, arguments: $1) }
     }
+    /// What `script`, the body of an async function that only reads, answers from the main document, or nil when it
+    /// takes longer than `limit`. It runs in the bridges' world, so no popup meanwhile is taken for an agent's.
+    func readDocument(_ script: String, within limit: Duration) async -> String? {
+        guard !isPrivateBrowsing, let evaluate = credentialMainFrameEvaluator else { return nil }
+        let (answers, answer) = AsyncStream.makeStream(of: String?.self)
+        Task { @MainActor in
+            answer.yield(try? await evaluate(script, [:]) as? String)
+            answer.finish()
+        }
+        let expiry = Task {
+            try? await Task.sleep(for: limit)
+            answer.finish()
+        }
+        defer { expiry.cancel() }
+        for await answer in answers { return answer }
+        return nil
+    }
     var pressesThroughEngine: Bool { pageEngine.contentScripting != nil }
     func press(at point: CGPoint) async -> Bool {
         await enginePage.deliver(.click(at: PagePoint(x: point.x, y: point.y)), timeout: .seconds(5))?.delivered == true
