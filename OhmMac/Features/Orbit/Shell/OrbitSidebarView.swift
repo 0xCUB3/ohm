@@ -44,6 +44,8 @@ private final class SidebarRowCache {
     }
 
     private var entries: [UUID: Entry] = [:]
+    /// Where each Space's tabs were scrolled to.
+    var offsets: [UUID: CGFloat] = [:]
 
     func entry(
         for space: SpaceModel, savedRows: [SidebarRow], currentRows: [SidebarRow], pins: [TabStateModel]
@@ -73,9 +75,10 @@ private final class SidebarRowCache {
     }
 
     func prune(keeping spaces: [SpaceModel]) {
-        guard entries.count > spaces.count else { return }
+        guard max(entries.count, offsets.count) > spaces.count else { return }
         let ids = Set(spaces.map(\.id))
         entries = entries.filter { ids.contains($0.key) }
+        offsets = offsets.filter { ids.contains($0.key) }
     }
 
     private static func foldersMatch(_ snapshots: [FolderSnapshot], in space: SpaceModel) -> Bool {
@@ -156,6 +159,9 @@ struct OrbitSidebarView: View {
     @Environment(OhmIntelligenceHost.self) private var ohm: OhmIntelligenceHost?
     @Environment(\.layoutDirection) private var layoutDirection
     var paletteController: OrbitCommandPaletteController?
+    /// Goes back to the page the Space showed before its Agents tab.
+    let showTabs: () -> Void
+    let showAgents: () -> Void
     @AppStorage(BrowserTabLayout.storageKey) private var layout = BrowserTabLayout.standard
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @State private var pageID: UUID?
@@ -167,9 +173,14 @@ struct OrbitSidebarView: View {
 
     // MARK: - Initializers
 
-    init(model: BrowserRootModel, paletteController: OrbitCommandPaletteController? = nil) {
+    init(
+        model: BrowserRootModel, paletteController: OrbitCommandPaletteController? = nil,
+        showTabs: @escaping () -> Void, showAgents: @escaping () -> Void
+    ) {
         self.model = model
         self.paletteController = paletteController
+        self.showTabs = showTabs
+        self.showAgents = showAgents
         _pageID = State(initialValue: model.browser.shownSpace?.id)
     }
 
@@ -235,23 +246,46 @@ struct OrbitSidebarView: View {
         if activeID != id { pageID = activeID }
     }
 
-    @ViewBuilder
+    /// The Space's name, the way between its tabs and its agents, and whichever of the two shows. Only that changes, in
+    /// place, as sliding is for going from Space to Space.
     private func spacePage(_ space: SpaceModel) -> some View {
-        if model.spaceAccess.isLocked(space) {
-            spacePicker(space).padding(8).frame(maxHeight: .infinity, alignment: .top)
-        } else {
-            sidebarList(in: space)
+        let agents = layout.showsSidebar && model.offersAgents(in: space) ? ohm : nil
+        let showsAgents = agents != nil && model.isShowingAgents(in: space)
+        return VStack(spacing: 6) {
+            VStack(spacing: 6) {
+                OrbitSpacePickerView(model: model, style: .sidebarHeader, displayedSpace: space)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                if let agents {
+                    OrbitSidebarSwitch(
+                        space: space, showsAgents: showsAgents, ohm: agents, showTabs: showTabs,
+                        showAgents: showAgents)
+                }
+            }
+            .padding(.horizontal, 8)
+            if model.spaceAccess.isLocked(space) {
+                Spacer(minLength: 0)
+            } else {
+                ZStack {
+                    if showsAgents, let agents {
+                        OrbitSidebarChats(space: space, model: model, ohm: agents).transition(.opacity)
+                    } else {
+                        sidebarList(in: space, listsAgentsTab: agents == nil).transition(.opacity)
+                    }
+                }
+                .animation(OhmMotion.resolved(OhmMotion.hoverFade, reduceMotion: reduceMotion), value: showsAgents)
+            }
         }
-    }
-
-    private func spacePicker(_ space: SpaceModel) -> some View {
-        OrbitSpacePickerView(model: model, style: .sidebarHeader, displayedSpace: space)
-            .frame(maxWidth: .infinity, alignment: .leading)
+        .padding(.top, 4)
     }
 
     // MARK: - Actions - Tabs
 
-    private func sidebarList(in space: SpaceModel) -> some View {
+    /// Whether `row` is the Agents tab on its own, which the switch above stands for.
+    private func isAgentsTab(_ row: SidebarRow, in space: SpaceModel) -> Bool {
+        row.kind == .tab && space.shownTab(row.id)?.nativeView == .ask
+    }
+
+    private func sidebarList(in space: SpaceModel, listsAgentsTab: Bool) -> some View {
         let selectedTabID = model.browser.selectedTabID(in: space.id)
         let cards = model.browser.cards(in: space)
         let splitCards = cards.count > 1 ? cards : []
@@ -259,24 +293,21 @@ struct OrbitSidebarView: View {
         let currentRows = space.sidebar.section(.current).rows
         let pins = space.shownPins
         let cached = rowCache.entry(for: space, savedRows: savedRows, currentRows: currentRows, pins: pins)
-        return ScrollView {
+        let isListed = { (row: SidebarRow) in listsAgentsTab || !isAgentsTab(row, in: space) }
+        return SidebarTabsScroll(spaceID: space.id, cache: rowCache) {
             LazyVStack(spacing: OrbitSidebarMetrics.rowSpacing) {
                 if !pins.isEmpty {
                     favoritesGrid(pins: pins, in: space, selectedTabID: selectedTabID).padding(.vertical, 4)
                 }
-                spacePicker(space)
-                if let ohm, OhmAIFeatures.shared.isEnabled, !model.browser.isPrivateBrowsing {
-                    OrbitAgentChatsSection(space: space, model: model, ohm: ohm).padding(.bottom, 6)
-                }
-                ForEach(cached.savedItems) { item in
+                ForEach(cached.savedItems.filter { isListed($0.row) }) { item in
                     sidebarItemView(item, space: space, selectedTabID: selectedTabID, splitCards: splitCards)
                 }
-                if !pins.isEmpty || !savedRows.isEmpty {
+                if !pins.isEmpty || savedRows.contains(where: isListed) {
                     OrbitTabTrailingDropZone(axis: .vertical, placement: .saved, space: space, model: model, length: 20)
                         .overlay { sidebarSeparator }
                 }
                 newTabRow
-                ForEach(cached.currentItems) { item in
+                ForEach(cached.currentItems.filter { isListed($0.row) }) { item in
                     sidebarItemView(item, space: space, selectedTabID: selectedTabID, splitCards: splitCards)
                 }
                 OrbitTabTrailingDropZone(axis: .vertical, placement: .current, space: space, model: model, length: 40)
@@ -363,6 +394,31 @@ struct OrbitSidebarView: View {
         .buttonStyle(SidebarActionStyle()).foregroundStyle(.secondary)
         .contextMenu { Group { BrowserClosedTabsMenuItems(model: model) }.labelStyle(.titleAndIcon) }
         .accessibilityIdentifier("orbit-sidebar-new-tab")
+    }
+}
+
+/// A Space's tabs, which are where they were scrolled to when they come back from its agents.
+private struct SidebarTabsScroll<Content: View>: View {
+    let spaceID: UUID
+    let cache: SidebarRowCache
+    let content: Content
+    @State private var position: ScrollPosition
+
+    init(spaceID: UUID, cache: SidebarRowCache, @ViewBuilder content: () -> Content) {
+        self.spaceID = spaceID
+        self.cache = cache
+        self.content = content()
+        _position = State(initialValue: ScrollPosition(y: cache.offsets[spaceID] ?? 0))
+    }
+
+    var body: some View {
+        ScrollView { content }
+            .scrollPosition($position)
+            .onScrollGeometryChange(for: CGFloat.self) {
+                $0.contentOffset.y
+            } action: { _, offset in
+                cache.offsets[spaceID] = offset
+            }
     }
 }
 

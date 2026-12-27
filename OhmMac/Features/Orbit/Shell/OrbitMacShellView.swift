@@ -53,13 +53,15 @@ struct OrbitMacShellView: View {
     @State private var sidebarPeek = EdgePeek.away
     /// Ask over the page while its sidebar is closed, for as long as the pointer or the keyboard is in it.
     @State private var askPeek = EdgePeek.away
-    @State private var askPeekHeader = OrbitAskHeader()
+    @State private var askPeekChats = OrbitAskChatState()
     @State private var paletteController = OrbitCommandPaletteController()
     /// Counts the times the person opened Ask's sidebar, each of which focuses its field. One that comes with an
     /// agent's tab leaves the keyboard where it is.
     @State private var askFocusRequest = 0
     @State private var agentBeads = OrbitAgentBeadsController()
-    @State private var askHeader = OrbitAskHeader()
+    @State private var askDrawerChats = OrbitAskChatState()
+    /// What the full Agents tab shares with the vertical sidebar, which lists its chats.
+    @State private var agentsChats = OrbitAskChatState()
     @State private var isReaderFocusMode = false
     @State private var deferredDownloadsTask: Task<Void, Never>?
     @State private var quickSwitcher = OrbitQuickTabSwitcherController()
@@ -274,6 +276,12 @@ struct OrbitMacShellView: View {
             && model.browser.shownCards.first?.nativeView == .ask
     }
 
+    /// Whether the vertical sidebar is on its Agents side, with the chats of the tab beside it.
+    private var sidebarListsChats: Bool {
+        layout.showsSidebar && showsSidebar && !isReaderFocusMode
+            && model.browser.shownSpace.map(model.isShowingAgents) == true
+    }
+
     private var shellWithDrawerModifiers: some View {
         rootShellStack
             .modifier(minimumWidth)
@@ -281,12 +289,13 @@ struct OrbitMacShellView: View {
             .overlay(alignment: .topLeading) { sidebarPeekHost }
             .overlay(alignment: .topTrailing) { askPeekHost }
             .environment(model)
+            .environment(agentsChats)
             .environment(\.liveSessionWindowID, model.windowID)
             .background {
                 OrbitToolbarAccentTitlebar(model: model, enabled: usesToolbar && layout.inline)
                 if stylesWindow {
                     BrowserToolbarBridge(
-                        model: model, agentBeads: agentBeads, askHeader: askHeader,
+                        model: model, agentBeads: agentBeads, askHeader: askDrawerChats.header,
                         splitAnchor: toolbarSplitAnchor, update: updateToolbar)
                 }
             }
@@ -309,6 +318,9 @@ struct OrbitMacShellView: View {
                     if wasOpen { return }
                 }
                 if focusesOpenAskDrawer() { askFocusRequest &+= 1 } else { toggleAskDrawer() }
+            }
+            .onReceive(NotificationCenter.default.publisher(for: .orbitToggleAgents)) { note in
+                if note.object as? UUID == model.windowID { toggleAsk(in: .tab) }
             }
             .onReceive(NotificationCenter.default.publisher(for: .orbitToggleReaderFocus)) { note in
                 // A window ID names one window; without one only the focused window answers.
@@ -484,7 +496,7 @@ struct OrbitMacShellView: View {
             NavigationSplitView(columnVisibility: columns) {
                 VStack(spacing: 0) {
                     if layout.showsSidebar { sidebarNavigation() }
-                    OrbitSidebarView(model: model, paletteController: paletteController)
+                    sidebar
                     if layout.showsSidebar { sidebarActions() }
                 }
                 .modifier(SidebarInk())
@@ -539,6 +551,11 @@ struct OrbitMacShellView: View {
         }
     }
 
+    private var sidebar: OrbitSidebarView {
+        OrbitSidebarView(
+            model: model, paletteController: paletteController, showTabs: leaveAskTab, showAgents: openAskTab)
+    }
+
     private var sidebarPeekHost: some View {
         EdgePeekHost(
             edge: .leading, peek: $sidebarPeek, isAvailable: canPeekSidebar, width: clampedSidebarWidth,
@@ -547,7 +564,7 @@ struct OrbitMacShellView: View {
             lightGround: SidebarPageCard.lightGround
         ) { margin in
             sidebarNavigation(margin: margin)
-            OrbitSidebarView(model: model, paletteController: paletteController)
+            sidebar
             sidebarActions()
         }
         .ignoresSafeArea(.container, edges: .top)
@@ -565,7 +582,7 @@ struct OrbitMacShellView: View {
         ) { _ in
             askPeekControls
             OrbitAskTabView(
-                header: askPeekHeader,
+                chats: askPeekChats,
                 // The row above stands in for the header, whose sidebar button would close Ask.
                 usesWindowToolbar: true,
                 onOpenSettings: openSettingsDestination,
@@ -579,7 +596,7 @@ struct OrbitMacShellView: View {
 
     private var askPeekControls: some View {
         HStack(spacing: 0) {
-            Button("New Chat", systemImage: "square.and.pencil") { askPeekHeader.content?.newThread() }
+            Button("New Chat", systemImage: "square.and.pencil") { askPeekChats.header.content?.newThread() }
                 .help("New Chat")
                 .modifier(OrbitTabStripSurface(isShown: true, isInteractive: true))
             Spacer(minLength: 8)
@@ -703,6 +720,7 @@ struct OrbitMacShellView: View {
                 )
                 .environment(\.browserPagePresentationWindowID, model.pages.windowID)
                 .environment(\.askHoldsWindowControls, askHoldsWindowControls)
+                .environment(\.sidebarListsChats, sidebarListsChats)
                 .modifier(OrbitShellPane())
                 .overlay { OrbitLiveSessionHost(model: model) }
                 .overlay(alignment: .top) { OrbitNoticeToastHost(model: model) }
@@ -751,7 +769,7 @@ struct OrbitMacShellView: View {
                     OrbitAskTabView(
                         isDrawerPresented: isAskDrawerVisible,
                         focusRequest: askFocusRequest,
-                        header: askHeader,
+                        chats: askDrawerChats,
                         usesWindowToolbar: usesToolbar,
                         onOpenSettings: openSettingsDestination,
                         onMove: { openAskTab() },
@@ -1140,6 +1158,7 @@ struct OrbitMacShellView: View {
         if askPeek == .shown { moveAskPeek(to: .away) }
         model.browser.openAsk()
         model.pages.select()
+        agentsChats.requestFocus()
     }
 
     /// Goes back to what the window showed before the full Ask tab, which stays open. A window that has shown nothing
@@ -1233,6 +1252,8 @@ struct OrbitMacShellView: View {
 // MARK: - Notifications
 
 extension Notification.Name {
+    /// Goes to the Agents tab of a window's Space, or back from it (`object`: the window's `UUID`).
+    static let orbitToggleAgents = Notification.Name("ohm.agents.toggle")
     /// Toggles the single-window Device Simulator dock. Optional `object`: target window `UUID`.
     static let orbitDeviceDockToggle = Notification.Name("ohm.deviceDock.toggle")
     /// Opens the Device Simulator dock for a device ID (`object: String`, optional `userInfo["windowID"]`).

@@ -158,6 +158,11 @@ extension BrowserMacShell {
             if (NSApp.keyWindow?.firstResponder as? NSTextInputClient)?.hasMarkedText() == true { return }
         }
         guard canPerform(command) else { return }
+        // Only the window knows what it showed before its Agents tab.
+        if command == .openAsk, let window = activeActions?.browser.windowID {
+            NotificationCenter.default.post(name: .orbitToggleAgents, object: window)
+            return
+        }
         if let actions = actions(for: command) {
             actions.perform(command)
             return
@@ -166,7 +171,7 @@ extension BrowserMacShell {
     }
 
     private static func isToggleCommand(_ command: ShortcutCommand) -> Bool {
-        command == .toggleCommandBar || command == .toggleAskPanel || command == .toggleReaderFocus
+        [.toggleCommandBar, .toggleAskPanel, .openAsk, .toggleReaderFocus].contains(command)
     }
 
     /// The actions `command` runs with now: the page in front's for a command

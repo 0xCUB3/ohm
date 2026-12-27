@@ -55,6 +55,8 @@ extension BrowserAskPageContext {
 extension EnvironmentValues {
     /// Whether the window's buttons lie on the full Ask tab, which makes room for them.
     @Entry var askHoldsWindowControls = false
+    /// Whether the vertical sidebar lists the chats beside the full Ask tab, which then has no list of its own.
+    @Entry var sidebarListsChats = false
 }
 
 /// Native Ask view used both inside the macOS AI inspector sidebar (`onCloseDrawer != nil`)
@@ -65,8 +67,9 @@ struct OrbitAskTabView: View {
     var isDrawerPresented: Bool = true
     /// Focuses the composer each time it changes.
     var focusRequest = 0
-    /// What the conversation's header shows, for the window's toolbar to show in its place.
-    var header: OrbitAskHeader?
+    /// What the lists and menus of the chats share, and the conversation's header with it, for the window's toolbar to
+    /// show in its place. The full tab has the window's own.
+    var chats: OrbitAskChatState?
     var usesWindowToolbar = false
     var onOpenSettings: ((BrowserSettingsDestination?) -> Void)? = nil
     /// Moves Ask to its other place: a tab's to the sidebar, and the sidebar's to a tab.
@@ -75,7 +78,8 @@ struct OrbitAskTabView: View {
 
     @Environment(OhmIntelligenceHost.self) private var ohm: OhmIntelligenceHost?
     @Environment(BrowserRootModel.self) private var model: BrowserRootModel?
-    @State private var ownHeader = OrbitAskHeader()
+    @Environment(OrbitAskChatState.self) private var windowChats: OrbitAskChatState?
+    @State private var ownChats = OrbitAskChatState()
 
     // MARK: - Body
 
@@ -83,8 +87,9 @@ struct OrbitAskTabView: View {
         Group {
             if let ask = ohm?.intelligence?.ask {
                 OrbitAskTabContent(
-                    header: header ?? ownHeader, ask: ask, thread: ask.current(in: model?.browser.shownSpace?.id),
-                    ohm: ohm, isDrawerPresented: isDrawerPresented, externalFocusRequest: focusRequest,
+                    chats: chats ?? windowChats ?? ownChats, ask: ask,
+                    thread: ask.current(in: model?.browser.shownSpace?.id), ohm: ohm,
+                    isDrawerPresented: isDrawerPresented, externalFocusRequest: focusRequest,
                     usesWindowToolbar: usesWindowToolbar, onOpenSettings: onOpenSettings,
                     onMove: onMove, onCloseDrawer: onCloseDrawer)
             } else {
@@ -139,6 +144,8 @@ private struct OrbitAskTabContent: View, Equatable {
     private static let historyWidths = 212.0...480.0
     private static let defaultHistoryWidth = 270.0
     static let readingWidth: CGFloat = 736
+    /// What the inspector's buttons take of the toolbar beside its title.
+    private static let toolbarButtonsWidth: CGFloat = 180
     private static let dockTransition: AnyTransition =
         .scale(scale: OhmMotion.entranceScale, anchor: .bottom).combined(with: .opacity)
 
@@ -218,6 +225,7 @@ private struct OrbitAskTabContent: View, Equatable {
         let parentID: UUID?
         let parentTitle: String?
         let holdsWindowControls: Bool
+        let sidebarListsChats: Bool
         let isDrawer: Bool
         let usesWindowToolbar: Bool
         let canMove: Bool
@@ -271,7 +279,7 @@ private struct OrbitAskTabContent: View, Equatable {
 
     // MARK: - Variables
 
-    let header: OrbitAskHeader
+    let chats: OrbitAskChatState
     let ask: AskSessionStore
     let thread: BrowserAskThread?
     let ohm: OhmIntelligenceHost?
@@ -286,16 +294,15 @@ private struct OrbitAskTabContent: View, Equatable {
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @Environment(\.appearsActive) private var appearsActive
     @Environment(\.askHoldsWindowControls) private var holdsWindowControls
+    @Environment(\.sidebarListsChats) private var sidebarListsChats
     @State private var isComposerFocused = false
     @State private var isDrawerActive = false
     @State private var focusRequest = 0
     @State private var handledExternalFocusRequest = 0
-    @State private var editedFolder: AskFolder?
     @AppStorage("ohm.ask.historyWidth") private var storedHistoryWidth = OrbitAskTabContent.defaultHistoryWidth
     @AppStorage("ohm.ask.hidesHistory") private var hidesHistory = false
     @AppStorage(BrowserTabLayout.storageKey) private var layout = BrowserTabLayout.standard
     @State private var liveHistoryWidth: Double?
-    @AppStorage("ohm.ask.workingShelfEnabled") private var workingShelfEnabled = true
     @AppStorage(OrbitAskPageCards.hiddenKey) private var hidesPages = false
     /// The cards the person put away, by what they show.
     @State private var hiddenPreviews: Set<String> = []
@@ -307,10 +314,8 @@ private struct OrbitAskTabContent: View, Equatable {
     @State private var railPlace = OrbitAskRailPlace()
     @State private var fileOpener = OrbitAskFileOpener()
     @State private var previewedFile: OrbitAskPreviewedFile?
-    @State private var undoClearTask: Task<Void, Never>?
     @State private var surfaceID = UUID()
     @State private var windowHidden = false
-    @State private var threadPendingDeletion: BrowserAskThread?
     @State private var scrollToBottomTrigger = 0
     @State private var lastObservedTurnState = TurnScrollKey(threadID: nil, turnCount: 0)
     @State private var activeRemoteRunningThreadIDs: Set<UUID> = []
@@ -322,16 +327,8 @@ private struct OrbitAskTabContent: View, Equatable {
 
     private var isDrawer: Bool { onCloseDrawer != nil }
 
-    /// Whether the window's vertical sidebar shows beside the tab. It has the recent chats itself, so the tab's own list
-    /// stays away until the person asks for it.
-    private var isBesideSidebar: Bool {
-        !isDrawer && layout.showsSidebar && model.map { $0.chrome.columnVisibility != .detailOnly } == true
-    }
-
-    private var opensHistory: Bool {
-        guard isBesideSidebar, let model else { return !hidesHistory }
-        return OrbitAgentChatList.shared.openWindows.contains(model.windowID)
-    }
+    private var header: OrbitAskHeader { chats.header }
+    private var actions: OrbitAskChatActions { OrbitAskChatActions(state: chats, ask: ask, model: model) }
 
     private var spaceID: UUID? { model?.browser.shownSpace?.id }
     private var activeThreadID: UUID? { thread?.id }
@@ -384,8 +381,9 @@ private struct OrbitAskTabContent: View, Equatable {
         let parent = thread?.originChatID.flatMap(ask.visibleThread)
         let workingID = thread.flatMap { ask.previewTabIDs[$0.id]?.first }
         GeometryReader { proxy in
-            let canToggleHistory = !isDrawer && proxy.size.width >= 720
-            let inlineHistory = canToggleHistory && opensHistory
+            // A window with vertical tabs has its chat list in that sidebar, and never a second one.
+            let canToggleHistory = !isDrawer && !layout.showsSidebar && proxy.size.width >= 720
+            let inlineHistory = canToggleHistory && !hidesHistory
             HStack(spacing: 0) {
                 let width = inlineHistory ? historyWidth(in: proxy.size.width) : nil
                 let historyKey = HistoryKey(
@@ -399,7 +397,8 @@ private struct OrbitAskTabContent: View, Equatable {
                     let conversationKey = ConversationKey(
                         room: room, thread: threadKey, items: itemKeys, workingID: workingID,
                         parentID: parent?.id, parentTitle: parent?.title, holdsWindowControls: holdsWindowControls,
-                        isDrawer: isDrawer, usesWindowToolbar: usesWindowToolbar, canMove: onMove != nil,
+                        sidebarListsChats: sidebarListsChats, isDrawer: isDrawer, usesWindowToolbar: usesWindowToolbar,
+                        canMove: onMove != nil,
                         isComposerFocused: isComposerFocused || isDrawerActive || finder.isShown,
                         focusRequest: focusRequest,
                         scrollToBottomTrigger: scrollToBottomTrigger, hidesHistory: hidesHistory,
@@ -409,13 +408,7 @@ private struct OrbitAskTabContent: View, Equatable {
                 }
             }
             .animation(OhmMotion.resolved(OhmMotion.chrome, reduceMotion: reduceMotion), value: inlineHistory)
-            .onChange(of: inlineHistory) { _, _ in header.showsThreadList = false }
-            // Too narrow for the list beside the chat, the tab shows it over the chat.
-            .onChange(of: isBesideSidebar && opensHistory && !canToggleHistory, initial: true) { _, needsPopover in
-                guard needsPopover else { return }
-                showHistory(false)
-                header.showsThreadList = true
-            }
+            .onChange(of: inlineHistory || sidebarListsChats) { _, _ in header.showsThreadList = false }
         }
         .background {
             if isDrawer {
@@ -451,9 +444,9 @@ private struct OrbitAskTabContent: View, Equatable {
             }
             fileOpener.onFailure = { BrowserNoticeCenter.shared.post(.failure($0)) }
             header.content = OrbitAskHeader.Content(
-                history: { BrowserToolbarHost(rootView: part { historyButton }) },
+                history: { BrowserToolbarHost(rootView: part { titleButton(inToolbar: true) }) },
                 threads: { NSHostingController(rootView: part { threadPopover(selected: current?.id) }) },
-                newThread: { newThread() },
+                newThread: { actions.start() },
                 actions: { NSHostingMenu(rootView: part { threadActions(for: current) }) })
         }
         .onDisappear {
@@ -461,9 +454,15 @@ private struct OrbitAskTabContent: View, Equatable {
             ask.setViewedThread(nil, forSurface: surfaceID)
             if let activeThreadID { ask.discardIfBlank(activeThreadID, leaving: surfaceID) }
             header.reset()
-            if !isDrawer, let model { OrbitAgentChatList.shared.openWindows.remove(model.windowID) }
         }
         .onChange(of: quoting.writes) { requestComposerFocus() }
+        .onChange(of: chats.focusRequests) { requestComposerFocus() }
+        // The toolbar's title makes room for the buttons beside it.
+        .onGeometryChange(for: CGFloat.self) {
+            max(56, (($0.size.width - Self.toolbarButtonsWidth) / 12).rounded(.down) * 12)
+        } action: { room in
+            if isDrawer, chats.titleRoom != room { chats.titleRoom = room }
+        }
         .onChange(of: quoting.losses) {
             model?.chrome.showNotice(
                 BrowserNotice(message: String(localized: "The quoted words have changed"), systemImage: "text.quote"))
@@ -517,10 +516,9 @@ private struct OrbitAskTabContent: View, Equatable {
         }
         .onChange(of: model?.lockedSpaceIDs) {
             if let settled = header.recentlySettled, ask.visibleThread(settled.chat.id) == nil {
-                undoClearTask?.cancel()
-                header.recentlySettled = nil
+                chats.offerUndo(of: nil)
             }
-            if let pending = threadPendingDeletion, !ask.isVisible(pending) { threadPendingDeletion = nil }
+            if let pending = chats.pendingDeletion, !ask.isVisible(pending) { chats.pendingDeletion = nil }
         }
         .task(id: thread?.id) { if let id = thread?.id { await ask.refreshMemoryReceipts(in: id) } }
         .task(id: isDrawer ? (isDrawerPresented ? externalFocusRequest : -1) : 0) {
@@ -536,21 +534,21 @@ private struct OrbitAskTabContent: View, Equatable {
             try? await Task.sleep(for: .milliseconds(80))
             if !Task.isCancelled && (!isDrawer || isDrawerPresented) { requestComposerFocus() }
         }
-        .sheet(item: $editedFolder) { folder in
+        .sheet(item: Bindable(chats).editedFolder) { folder in
             OrbitAskFolderSettings(folder, ask: ask, openFile: model.map { m in { m.openFile($0) } })
         }
         .confirmationDialog(
-            "Delete Chat?", isPresented: .isPresent($threadPendingDeletion), titleVisibility: .visible,
-            presenting: threadPendingDeletion
+            "Delete Chat?", isPresented: .isPresent(Bindable(chats).pendingDeletion), titleVisibility: .visible,
+            presenting: chats.pendingDeletion
         ) { thread in
             Button("Delete", role: .destructive) {
                 if ask.isVisible(thread) {
                     ask.deleteThread(thread.id)
                     if activeThreadID == thread.id { header.showsThreadList = false }
                 }
-                threadPendingDeletion = nil
+                chats.pendingDeletion = nil
             }
-            Button("Cancel", role: .cancel) { threadPendingDeletion = nil }
+            Button("Cancel", role: .cancel) { chats.pendingDeletion = nil }
         } message: { thread in
             Text("“\(thread.title)” will be permanently deleted.")
         }
@@ -636,7 +634,7 @@ private struct OrbitAskTabContent: View, Equatable {
             ask: ask, quoting: quoting, model: model, thread: thread, host: ask.host(of: thread), isFullTab: !isDrawer,
             isVisible: !isDrawer || isDrawerPresented, readingWidth: isDrawer ? .infinity : Self.readingWidth,
             presentsCommandListBelow: presentsCommandListBelow, focusRequest: focusRequest,
-            isComposerFocused: $isComposerFocused, onEditFolder: { editedFolder = $0 },
+            isComposerFocused: $isComposerFocused, onEditFolder: { chats.editedFolder = $0 },
             onOpenSettings: onOpenSettings, onCloseDrawer: onCloseDrawer, chatID: thread?.id ?? spaceID,
             composerID: { current?.id ?? spaceID }, ensureActiveThread: { current ?? startFreshThread() })
     }
@@ -720,7 +718,7 @@ private struct OrbitAskTabContent: View, Equatable {
 
     /// The chat list on the shared window ground with a crisp hairline, matching macOS's intermediary list pattern.
     private func history(width: CGFloat) -> some View {
-        threadList(inline: true, selected: activeThreadID)
+        threadList(.tab { hidesHistory = true }, selected: activeThreadID)
             .frame(width: width)
             .background { OrbitWindowGround() }
             .overlay(alignment: .trailing) {
@@ -778,7 +776,7 @@ private struct OrbitAskTabContent: View, Equatable {
                 HStack(spacing: 0) {
                     VStack(spacing: 0) {
                         if let thread, let parent = thread.originChatID.flatMap(ask.visibleThread) {
-                            OrbitAskParentBar(ask: ask, chat: thread, parent: parent) { selectThread(parent.id) }
+                            OrbitAskParentBar(ask: ask, chat: thread, parent: parent) { actions.open(parent.id) }
                         }
                         transcriptArea(contentWidth: width, showsInlineRemoteDeck: showsInlineRemoteDeck)
                             .frame(maxWidth: .infinity, maxHeight: .infinity).clipped()
@@ -818,21 +816,28 @@ private struct OrbitAskTabContent: View, Equatable {
     }
 
     private func fullTabHeader(in room: ConversationRoom, clearsControls: Bool) -> some View {
-        HStack(spacing: 8) {
+        let listsChats = room.inlineHistory || sidebarListsChats
+        return HStack(spacing: 8) {
             // An open list hides itself, from its own header.
-            if !room.canToggleHistory {
-                historyButton.modifier(OrbitTabStripSurface(isShown: true, isInteractive: true))
-            } else if !room.inlineHistory {
-                Button("Show Chat List", systemImage: "sidebar.left") { showHistory(true) }
+            if room.canToggleHistory, !room.inlineHistory {
+                Button("Show Chat List", systemImage: "sidebar.left") { hidesHistory = false }
                     .modifier(OrbitTabStripSurface(isShown: true, isInteractive: true))
                     .help("Show Chat List").accessibilityIdentifier("orbit-ask-toggle-history")
             }
-            if let thread, !thread.turns.isEmpty {
+            if !listsChats {
+                titleButton()
+            } else if let thread, !thread.turns.isEmpty {
                 Text(verbatim: thread.title).lineLimit(1).font(.body.weight(.medium))
             }
             Spacer(minLength: 0)
+            if !room.hasRoom, let model, let thread, !chatItems.isEmpty {
+                OrbitAgentPreviewsButton(
+                    model: model, thread: thread, ask: ask, items: chatItems, isWatched: !windowHidden
+                )
+                .modifier(OrbitTabStripSurface(isShown: true, isInteractive: true))
+            }
             HStack(spacing: 0) {
-                if !room.inlineHistory { newThreadButton }
+                if !listsChats { newThreadButton }
                 if room.hasRoom, !chatItems.isEmpty {
                     let isAway = !room.showsPages
                     Button(
@@ -853,7 +858,7 @@ private struct OrbitAskTabContent: View, Equatable {
         .padding(.trailing, 8)
         .padding(
             .leading,
-            clearsControls ? OrbitTokens.windowControlsWidth + 8 : room.inlineHistory ? OrbitTokens.inset : 8
+            clearsControls ? OrbitTokens.windowControlsWidth + 8 : listsChats ? OrbitTokens.inset : 8
         )
         .frame(height: OrbitTokens.titlebarControlSize).padding(.top, 8)
         .padding(.bottom, holdsWindowControls ? 8 : 0)
@@ -862,13 +867,14 @@ private struct OrbitAskTabContent: View, Equatable {
     /// The header where no toolbar reaches above the chat: what the toolbar shows there, in the same groups.
     private func drawerHeader(close: @escaping () -> Void) -> some View {
         HStack(spacing: 0) {
+            titleButton()
+            Spacer(minLength: 8)
             HStack(spacing: 0) {
-                historyButton
                 newThreadButton
                 overflowMenu.disabled(thread == nil)
             }
             .modifier(OrbitTabStripSurface(isShown: true, isInteractive: true))
-            Spacer(minLength: 8)
+            .padding(.trailing, 8)
             HStack(spacing: 0) {
                 OrbitAskPlaceButtons(shown: .sidebar, offersSidebar: true) {
                     if $0 == .sidebar { close() } else { onMove?() }
@@ -945,17 +951,8 @@ private struct OrbitAskTabContent: View, Equatable {
         return nil
     }
 
-    /// Starts a chat in `folder`, or in the one last used here.
-    private func newThread(in folder: AskFolder? = nil) {
-        let created = ask.startThread(
-            in: spaceID, on: folder?.hostID, workspacePath: folder?.path, adoptsUnsavedComposer: false)
-        if let folder { ask.setFolder(folder, for: created.id) }
-        header.showsThreadList = false
-        requestComposerFocus()
-    }
-
     private var newThreadButton: some View {
-        Button("New Chat", systemImage: "square.and.pencil") { newThread() }
+        Button("New Chat", systemImage: "square.and.pencil") { actions.start() }
             .help("New Chat").accessibilityIdentifier("orbit-ask-new-thread")
     }
 
@@ -969,12 +966,8 @@ private struct OrbitAskTabContent: View, Equatable {
         }
     }
 
-    private var historyButton: some View {
-        Button("Recent Chats", systemImage: "clock.arrow.circlepath") { header.showsThreadList.toggle() }
-            .help("Recent Chats").accessibilityIdentifier("orbit-ask-drawer-threads")
-            .ohmPopover(isPresented: Bindable(header).showsThreadList, arrowEdge: .bottom) {
-                threadPopover(selected: activeThreadID)
-            }
+    private func titleButton(inToolbar: Bool = false) -> some View {
+        OrbitAskTitleButton(actions: actions, isInToolbar: inToolbar) { threadPopover(selected: current?.id) }
     }
 
     /// A part of the header the window's toolbar shows, outside this view's environment.
@@ -982,39 +975,12 @@ private struct OrbitAskTabContent: View, Equatable {
         OrbitAskHeader.Part(header: header, content: content).environment(model).environment(ohm)
     }
 
-    private func showHistory(_ shows: Bool) {
-        guard isBesideSidebar, let model else {
-            hidesHistory = !shows
-            return
-        }
-        if shows {
-            OrbitAgentChatList.shared.openWindows.insert(model.windowID)
-        } else {
-            OrbitAgentChatList.shared.openWindows.remove(model.windowID)
-        }
-    }
-
     private func threadPopover(selected: UUID?) -> some View {
-        threadList(inline: false, selected: selected).frame(width: 320, height: 360)
+        threadList(.popover, selected: selected).frame(width: 320, height: 360)
     }
 
-    private func threadList(inline: Bool, selected: UUID?) -> some View {
-        OrbitAskThreadSidebar(
-            ask: ask, selectedThreadID: selected, isUndoOffered: header.recentlySettled != nil,
-            onSelect: { id in
-                if !inline { header.showsThreadList = false }
-                selectThread(id)
-                requestComposerFocus()
-            },
-            onUndoSettle: undoSettle, perform: perform, browser: model?.browser, onNewThread: newThread,
-            onEditFolder: { editedFolder = $0 }, showsNewThread: inline,
-            onExitSearch: {
-                header.showsThreadList = false
-                requestComposerFocus()
-            },
-            onReselect: inline ? nil : { header.showsThreadList = false },
-            onHide: inline ? { showHistory(false) } : nil,
-            onPrefetch: { ask.prefetchThread($0) })
+    private func threadList(_ place: OrbitAskThreadSidebar.Place, selected: UUID?) -> some View {
+        OrbitAskThreadSidebar(actions: actions, place: place, spaceID: spaceID, selectedThreadID: selected)
     }
 
     private var overflowMenu: some View {
@@ -1026,9 +992,9 @@ private struct OrbitAskTabContent: View, Equatable {
         Group {
             if let thread {
                 AskChatActionButton(
-                    action: .settle, chat: thread, perform: perform,
+                    action: .settle, chat: thread, perform: actions.perform,
                     settleBlocker: ask.effectiveLifecycleState(of: thread).settleBlocker)
-                AskChatActionButton(action: .pin, chat: thread, perform: perform)
+                AskChatActionButton(action: .pin, chat: thread, perform: actions.perform)
                 if thread.boundTabID != nil && (thread.isRunning || thread.leaseHeldByUser) {
                     Button(
                         thread.leaseHeldByUser ? "Resume" : "Take Over",
@@ -1037,14 +1003,14 @@ private struct OrbitAskTabContent: View, Equatable {
                         if thread.leaseHeldByUser { ask.handBack(thread.id) } else { ask.takeOver(thread.id) }
                     }
                 }
-                AskChatActionButton(action: .copy, chat: thread, perform: perform)
-                AskChatActionButton(action: .fork, chat: thread, perform: perform)
+                AskChatActionButton(action: .copy, chat: thread, perform: actions.perform)
+                AskChatActionButton(action: .fork, chat: thread, perform: actions.perform)
                 if let model { AskChatSpaceMenu(chat: thread, ask: ask, browser: model.browser) }
                 AskChatMacMenu(chat: thread, ask: ask)
                 Divider()
                 if thread.workspacePath != nil {
                     Button("Folder Settings…", systemImage: "gearshape") {
-                        editedFolder = AskFolder(hostID: thread.hostDeviceID, path: thread.workspacePath)
+                        chats.editedFolder = AskFolder(hostID: thread.hostDeviceID, path: thread.workspacePath)
                     }
                 }
                 if thread.hostDeviceID == nil, let workspacePath = thread.workspacePath {
@@ -1055,58 +1021,12 @@ private struct OrbitAskTabContent: View, Equatable {
                     }
                 }
                 Divider()
-                Button("Delete Chat", systemImage: "trash", role: .destructive) { threadPendingDeletion = thread }
+                Button("Delete Chat", systemImage: "trash", role: .destructive) { chats.pendingDeletion = thread }
             } else {
-                Button("New Chat", systemImage: "square.and.pencil") { newThread() }
+                Button("New Chat", systemImage: "square.and.pencil") { actions.start() }
             }
         }
         .labelStyle(.titleAndIcon)
-    }
-
-    /// Shows chat `id`, in its own Space.
-    private func selectThread(_ id: UUID) {
-        header.showsThreadList = false
-        guard let chat = ask.visibleThread(id) else { return }
-        if ask.spaceID(of: chat) == spaceID { ask.show(id) } else { model?.chrome.askDrawerRequest = .show(id) }
-    }
-
-    private func perform(_ action: AskChatAction, on chat: BrowserAskThread) {
-        // The one the person chose from may be some words behind.
-        guard let chat = ask.visibleThread(chat.id) else { return }
-        switch action {
-        case .settle where chat.isSettled: ask.unsettleThread(chat.id)
-        case .settle: settle(chat)
-        case .pin: ask.togglePin(chat.id)
-        case .copy:
-            OrbitAskMarkdownView.copyString(chat.transcript)
-            model?.chrome.showNotice(.copied)
-        case .fork: if let forked = ask.forkThread(chat.id) { selectThread(forked.id) }
-        case .markUnread: ask.markUnread(chat.id)
-        case .delete: threadPendingDeletion = chat
-        }
-    }
-
-    /// Settles `chat` and offers to undo it. The open one makes way for the next in the list.
-    private func settle(_ chat: BrowserAskThread) {
-        let isOpen = chat.id == current?.id
-        let next = ask.triageBuckets(in: spaceID, workingShelfEnabled: workingShelfEnabled).next(after: chat.id)?.id
-        guard ask.settleThread(chat.id) else { return }
-        // A blank chat is gone rather than settled.
-        header.recentlySettled = ask.thread(chat.id) == nil ? nil : .init(chat: chat, wasOpen: isOpen)
-        if isOpen, let next { ask.show(next) }
-        undoClearTask?.cancel()
-        undoClearTask = Task {
-            try? await Task.sleep(for: .seconds(4))
-            if !Task.isCancelled { header.recentlySettled = nil }
-        }
-    }
-
-    private func undoSettle() {
-        guard let settled = header.recentlySettled, ask.visibleThread(settled.chat.id) != nil else { return }
-        undoClearTask?.cancel()
-        ask.undoSettle(of: settled.chat)
-        if settled.wasOpen { ask.show(settled.chat.id) }
-        header.recentlySettled = nil
     }
 
     // MARK: - Actions - Transcript
@@ -1152,7 +1072,7 @@ private struct OrbitAskTabContent: View, Equatable {
                     requestComposerFocus()
                 },
                 onOpenChat: {
-                    selectThread($0.id)
+                    actions.open($0.id)
                     requestComposerFocus()
                 }
             )
@@ -1222,7 +1142,7 @@ private struct OrbitAskTabContent: View, Equatable {
                             }
                         },
                         onOpenLink: { openLink($0, from: $1, in: thread) },
-                        onOpenChat: selectThread,
+                        onOpenChat: actions.open,
                         onReportProblem: model.map { model in
                             {
                                 model.commandActions(windows: nil, layoutDirection: .leftToRight)
@@ -1234,7 +1154,7 @@ private struct OrbitAskTabContent: View, Equatable {
                 if showsInlineRemoteDeck {
                     OrbitAskInlineRemoteDeckSlot(thread: thread, ask: ask)
                 }
-                OrbitAskWaitingForBackgroundRow(thread: thread, ask: ask, onOpenChat: selectThread)
+                OrbitAskWaitingForBackgroundRow(thread: thread, ask: ask, onOpenChat: actions.open)
             }
             .frame(width: max(0, contentWidth - 2 * OrbitTokens.inset), alignment: .leading)
             .padding(.horizontal, OrbitTokens.inset).padding(.vertical, isDrawer ? OrbitTokens.inset : 22)
@@ -1290,6 +1210,50 @@ private struct OrbitAskTabContent: View, Equatable {
                         Task { await memory.bringBack(note) }
                     }))
         }
+    }
+}
+
+/// The chat's title where none of the lists shows beside it, which opens one under it. A dot says another chat waits for
+/// the person. It looks up its own chat, as the window's toolbar keeps it from one chat to the next.
+private struct OrbitAskTitleButton<Chats: View>: View {
+    // MARK: - Variables
+
+    let actions: OrbitAskChatActions
+    let isInToolbar: Bool
+    @ViewBuilder let chats: () -> Chats
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+
+    // MARK: - Body
+
+    var body: some View {
+        let chat = actions.ask.shellCurrentSummary(in: actions.model?.browser.shownSpace?.id)
+        let isWaitedFor = actions.ask.shellStatusSummaries().contains {
+            $0.id != chat?.id && !$0.lifecycleState.showsSpinner
+        }
+        let title = chat?.title ?? String(localized: "New Chat")
+        let height = isInToolbar ? 28 : OrbitTokens.titlebarControlSize
+        Button {
+            actions.state.header.showsThreadList.toggle()
+        } label: {
+            HStack(spacing: 5) {
+                Text(verbatim: title).font(.body.weight(.medium)).lineLimit(1).truncationMode(.tail)
+                Image(systemName: "chevron.down").font(.system(size: 9, weight: .semibold))
+                    .foregroundStyle(.secondary)
+                if isWaitedFor {
+                    Circle().fill(.tint).frame(width: 6, height: 6).padding(.leading, 1).transition(.opacity)
+                }
+            }
+            .padding(.horizontal, 10)
+            .frame(maxWidth: isInToolbar ? actions.state.titleRoom : nil)
+            .frame(height: height)
+        }
+        .buttonStyle(OrbitPressButtonStyle(pressedScale: 1, cornerRadius: height / 2, showsHoverFill: true))
+        .animation(OhmMotion.resolved(OhmMotion.hoverFade, reduceMotion: reduceMotion), value: isWaitedFor)
+        .help("Recent Chats")
+        .accessibilityLabel("Recent Chats")
+        .accessibilityValue(Text(verbatim: title))
+        .accessibilityIdentifier("orbit-ask-drawer-threads")
+        .ohmPopover(isPresented: Bindable(actions.state.header).showsThreadList, arrowEdge: .bottom, content: chats)
     }
 }
 

@@ -51,26 +51,18 @@ extension BrowserRootModel {
         return OrbitAskPageCards.items(of: thread, workedTabIDs: ask.previewTabIDs[thread.id] ?? [], in: self)
     }
 
-    /// Shows the full Agents tab of the Space on screen.
-    func showAgents() {
-        chrome.dismissCommandPalette()
-        browser.openAsk()
-        pages.select()
+    /// Whether `space` has agents to go to. A private window, a locked Space and Ohm without AI have none.
+    func offersAgents(in space: SpaceModel) -> Bool {
+        OhmAIFeatures.shared.isEnabled && !browser.isPrivateBrowsing && !spaceAccess.isLocked(space)
     }
-}
 
-/// The windows whose Agents tab shows its own chat list beside a vertical sidebar, which lists the recent chats itself.
-/// Each closes again as its Agents tab goes.
-@MainActor
-@Observable
-final class OrbitAgentChatList {
-    // MARK: - Static Variables
-
-    static let shared = OrbitAgentChatList()
-
-    // MARK: - Variables
-
-    var openWindows: Set<UUID> = []
+    /// Whether `space` is on its Agents tab, and on nothing else. Beside a page it is among its tabs, whichever of the
+    /// two has the keyboard.
+    func isShowingAgents(in space: SpaceModel) -> Bool {
+        guard offersAgents(in: space) else { return false }
+        let cards = browser.cards(in: space)
+        return cards.count == 1 && cards[0].nativeView == .ask
+    }
 }
 
 /// One agent's tabs in a Space: an Ask chat's, or a connected agent's.
@@ -202,6 +194,20 @@ struct OrbitAgentTabsList: View {
     }
 }
 
+/// How many tabs agents have, which pulses while one works.
+private struct OrbitAgentTabCount: View {
+    let count: Int
+    let isRunning: Bool
+
+    var body: some View {
+        HStack(spacing: 4) {
+            Image(systemName: TabPlacement.agent.symbol).symbolEffect(.pulse, isActive: isRunning)
+            Text(verbatim: "\(count)").monospacedDigit()
+        }
+        .font(.system(size: 12, weight: .medium))
+    }
+}
+
 /// The agents' tabs at the end of a tab bar: one small button of a fixed width, so nothing beside it moves as they come
 /// and go, which opens their list.
 struct OrbitAgentTabsButton: View {
@@ -225,14 +231,9 @@ struct OrbitAgentTabsButton: View {
         Button {
             isPresented.toggle()
         } label: {
-            HStack(spacing: 4) {
-                Image(systemName: TabPlacement.agent.symbol)
-                    .symbolEffect(.pulse, isActive: isRunning)
-                Text(verbatim: "\(count)").monospacedDigit()
-            }
-            .font(.system(size: 12, weight: .medium))
-            .frame(width: Self.width - 6, height: 26)
-            .contentShape(Capsule())
+            OrbitAgentTabCount(count: count, isRunning: isRunning)
+                .frame(width: Self.width - 6, height: 26)
+                .contentShape(Capsule())
         }
         .buttonStyle(SidebarActionStyle())
         .foregroundStyle(isRunning ? .primary : .secondary)
@@ -444,6 +445,7 @@ struct OrbitAgentPreviewRail: View {
     /// Whether the window can be seen, without which nothing is looked at.
     let isWatched: Bool
     let onHide: (String) -> Void
+    var onOpen: () -> Void = {}
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
     private var agentTabCount: Int {
@@ -458,8 +460,9 @@ struct OrbitAgentPreviewRail: View {
                 ForEach(items) { item in
                     OrbitAgentPreviewCard(
                         item: item, model: model, thread: thread, ask: ask,
-                        isWorking: item.isWorking(for: thread, among: items, in: ask), isWatched: isWatched
-                    ) { onHide(item.id) }
+                        isWorking: item.isWorking(for: thread, among: items, in: ask), isWatched: isWatched,
+                        onHide: { onHide(item.id) }, onOpen: onOpen
+                    )
                     .transition(OhmMotion.inPlaceTransition)
                 }
                 if !thread.isRunning, agentTabCount > 1 {
@@ -475,6 +478,52 @@ struct OrbitAgentPreviewRail: View {
         }
         .frame(width: Self.width)
         .accessibilityIdentifier("orbit-ask-pages")
+    }
+}
+
+/// The same cards where the chat leaves no room for them beside it: how many there are, which opens them.
+struct OrbitAgentPreviewsButton: View {
+    // MARK: - Variables
+
+    let model: BrowserRootModel
+    let thread: BrowserAskThread
+    let ask: AskSessionStore
+    let items: [OrbitAskPageCards.Item]
+    let isWatched: Bool
+
+    @State private var isPresented = false
+    /// The cards put away since the popover opened, all of which are there again the next time.
+    @State private var hidden: Set<String> = []
+
+    // MARK: - Body
+
+    var body: some View {
+        Button {
+            hidden = []
+            isPresented.toggle()
+        } label: {
+            OrbitAgentTabCount(count: items.count, isRunning: thread.isRunning)
+                .padding(.horizontal, 10)
+                .frame(height: OrbitTokens.titlebarControlSize)
+        }
+        .buttonStyle(OrbitPressButtonStyle(cornerRadius: OrbitTokens.titlebarControlSize / 2, showsHoverFill: true))
+        .help("Agent Tabs")
+        .accessibilityLabel("Agent Tabs")
+        .accessibilityValue(Text(verbatim: "\(items.count)"))
+        .accessibilityIdentifier("orbit-ask-pages-button")
+        .ohmPopover(isPresented: $isPresented, arrowEdge: .bottom) {
+            OrbitAgentPreviewRail(
+                model: model, thread: thread, ask: ask, items: items.filter { !hidden.contains($0.id) },
+                isWatched: isWatched,
+                onHide: {
+                    hidden.insert($0)
+                    if items.allSatisfy({ hidden.contains($0.id) }) { isPresented = false }
+                },
+                onOpen: { isPresented = false }
+            )
+            .frame(maxHeight: 480)
+            .fixedSize(horizontal: false, vertical: true)
+        }
     }
 }
 
@@ -495,6 +544,7 @@ private struct OrbitAgentPreviewCard: View {
     let isWorking: Bool
     let isWatched: Bool
     let onHide: () -> Void
+    let onOpen: () -> Void
 
     @Environment(\.colorScheme) private var colorScheme
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
@@ -526,9 +576,7 @@ private struct OrbitAgentPreviewCard: View {
     var body: some View {
         let title = item.title(in: model)
         let (closeLabel, closeAction) = close ?? ("Hide", onHide)
-        Button {
-            item.open(for: thread, in: model, ask: ask)
-        } label: {
+        Button(action: open) {
             VStack(spacing: 0) {
                 HStack(spacing: 8) {
                     OrbitAgentPreviewIcon(item: item, model: model)
@@ -574,15 +622,18 @@ private struct OrbitAgentPreviewCard: View {
 
     // MARK: - Actions
 
+    private func open() {
+        onOpen()
+        item.open(for: thread, in: model, ask: ask)
+    }
+
     @ViewBuilder
     private var menu: some View {
         if case .page(let page) = item, page.isAgents {
             OrbitAgentTabMenu(tab: page.tab, space: page.space, model: model)
         } else {
             Group {
-                Button("Go to \(item.title(in: model))", systemImage: "arrow.up.forward.square") {
-                    item.open(for: thread, in: model, ask: ask)
-                }
+                Button("Go to \(item.title(in: model))", systemImage: "arrow.up.forward.square", action: open)
                 if case .app(let app) = item, app.phase == .working {
                     Button("Stop Using \(app.app.name)", systemImage: "stop.circle") { OhmUsedApps.shared.remove(app) }
                 } else if case .remote(let surface) = item, surface.canClose {
@@ -603,277 +654,109 @@ private struct OrbitAgentPreviewCard: View {
     }
 }
 
-// MARK: - Sidebar Chats
+// MARK: - Sidebar Agents
 
-/// The Space's chats in the vertical sidebar: a new one, the latest few and the way to the rest.
-struct OrbitAgentChatsSection: View {
+/// The two sides of a Space in the vertical sidebar, its tabs and its agents, in a recessed track. Which one shows
+/// follows from what the Space has selected.
+struct OrbitSidebarSwitch: View {
     // MARK: - Static Variables
 
-    private static let expandedKey = "ohm.browser.agentChatsExpanded"
-    private static let maximumChats = 3
+    private static let height: CGFloat = 32
+    private static let inset: CGFloat = 3
+
+    // MARK: - Types
+
+    /// A side's face, with the lifted ground of a selected row on the one that shows.
+    private struct SideStyle: ButtonStyle {
+        let isSelected: Bool
+        @Environment(\.accessibilityReduceMotion) private var reduceMotion
+        @State private var isHovered = false
+
+        func makeBody(configuration: Configuration) -> some View {
+            let isLit = isHovered || configuration.isPressed
+            configuration.label
+                .font(.system(size: 12.5, weight: .medium))
+                .foregroundStyle(isSelected || isLit ? .primary : .secondary)
+                .frame(maxWidth: .infinity, maxHeight: .infinity)
+                .background {
+                    OrbitRowGround(
+                        state: isSelected ? .selected : isLit ? .hovered : .idle,
+                        // Concentric with the track.
+                        radius: OrbitSidebarSwitch.height / 2 - OrbitSidebarSwitch.inset)
+                }
+                .contentShape(Capsule())
+                .onHover { hovering in
+                    withAnimation(OhmMotion.resolved(OhmMotion.hoverFade, reduceMotion: reduceMotion)) {
+                        isHovered = hovering
+                    }
+                }
+        }
+    }
 
     // MARK: - Variables
 
     let space: SpaceModel
+    let showsAgents: Bool
+    let ohm: OhmIntelligenceHost
+    let showTabs: () -> Void
+    let showAgents: () -> Void
+
+    @Environment(\.colorScheme) private var colorScheme
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+
+    // MARK: - Body
+
+    var body: some View {
+        // The most urgent of what the Space's chats are up to. One that touches a locked Space isn't among them.
+        let activity = ohm.intelligence?.ask.shellStatusSummaries(in: space.id).first?.lifecycleState
+        HStack(spacing: 0) {
+            Button("Tabs") { if showsAgents { showTabs() } }
+                .buttonStyle(SideStyle(isSelected: !showsAgents))
+                .accessibilityAddTraits(showsAgents ? [] : .isSelected)
+                .accessibilityIdentifier("orbit-sidebar-tabs")
+            Button(action: showAgents) {
+                // Beside the word, which stays in the middle as it comes and goes.
+                Text("Agents").overlay(alignment: .trailing) {
+                    if activity != nil {
+                        Circle().fill(.tint).frame(width: 6, height: 6).offset(x: 11).transition(.opacity)
+                    }
+                }
+            }
+            .buttonStyle(SideStyle(isSelected: showsAgents))
+            .accessibilityLabel("Agents")
+            .accessibilityValue(Text(verbatim: activity?.title ?? ""))
+            .accessibilityAddTraits(showsAgents ? .isSelected : [])
+            .accessibilityIdentifier("orbit-sidebar-agents")
+        }
+        .padding(Self.inset)
+        .frame(height: Self.height)
+        .background(OrbitTokens.fieldFill(for: colorScheme), in: Capsule())
+        .overlay {
+            Capsule().strokeBorder(OrbitTokens.fieldLine(for: colorScheme), lineWidth: 0.5).allowsHitTesting(false)
+        }
+        .animation(OhmMotion.resolved(OhmMotion.hoverFade, reduceMotion: reduceMotion), value: showsAgents)
+        .animation(OhmMotion.resolved(OhmMotion.hoverFade, reduceMotion: reduceMotion), value: activity == nil)
+        .accessibilityElement(children: .contain)
+        // The chats come from the store, which holds nothing until something asks for it.
+        .task { ohm.activate() }
+    }
+}
+
+/// The chats of a Space on the Agents side of the vertical sidebar. What is done to them, the full Agents tab beside
+/// it does.
+struct OrbitSidebarChats: View {
+    let space: SpaceModel
     let model: BrowserRootModel
     let ohm: OhmIntelligenceHost
-
-    @Environment(\.accessibilityReduceMotion) private var reduceMotion
-    @AppStorage(OrbitAgentChatsSection.expandedKey) private var isExpanded = true
-    @State private var previewedID: UUID?
-    @State private var previewTask: Task<Void, Never>?
-
-    /// The keys that open Agents, as the person has them.
-    private var agentsShortcut: String? {
-        model.browser.core.state.shortcuts[.openAsk]?.keys.flatMap(BrowserShortcut.init(boundKeys:))?.displayString
-    }
-
-    // MARK: - Body
+    @Environment(OrbitAskChatState.self) private var chats: OrbitAskChatState?
 
     var body: some View {
-        let ask = ohm.intelligence?.ask
-        let chats = isExpanded ? ask?.chats(in: space.id) ?? [] : []
-        VStack(spacing: OrbitSidebarMetrics.rowSpacing) {
-            header
-            if isExpanded {
-                OrbitAgentSidebarRow(title: String(localized: "New Chat"), action: startChat) {
-                    Image(systemName: "square.and.pencil")
-                }
-                .foregroundStyle(.secondary)
-                .accessibilityIdentifier("orbit-sidebar-new-chat")
-                if let ask {
-                    ForEach(Self.recent(chats, in: ask)) { chat in row(chat, in: ask) }
-                }
-                if !chats.isEmpty {
-                    OrbitAgentSidebarRow(
-                        title: String(localized: "View All"), shortcut: agentsShortcut, action: showAll
-                    ) {
-                        Image(systemName: "clock.arrow.circlepath")
-                    }
-                    .foregroundStyle(.secondary)
-                    .accessibilityIdentifier("orbit-sidebar-all-chats")
-                }
-            }
+        if let ask = ohm.intelligence?.ask, let chats {
+            OrbitAskThreadSidebar(
+                actions: OrbitAskChatActions(state: chats, ask: ask, model: model), place: .sidebar,
+                spaceID: space.id, selectedThreadID: ask.shellCurrentSummary(in: space.id)?.id)
+        } else {
+            Color.clear
         }
-        // The chats come from the store, which holds nothing until something asks for it.
-        .task(id: isExpanded) { if isExpanded { ohm.activate() } }
-        .onDisappear {
-            previewTask?.cancel()
-            previewedID = nil
-        }
-    }
-
-    // MARK: - Actions - Rows
-
-    private var header: some View {
-        Button {
-            withAnimation(OhmMotion.resolved(OhmMotion.tabs, reduceMotion: reduceMotion)) { isExpanded.toggle() }
-        } label: {
-            HStack(spacing: 4) {
-                Text("Agents")
-                Image(systemName: "chevron.right")
-                    .font(.system(size: 9, weight: .semibold))
-                    .rotationEffect(.degrees(isExpanded ? 90 : 0))
-                Spacer(minLength: 0)
-            }
-            .font(.subheadline)
-            .padding(.horizontal, OrbitSidebarMetrics.rowInset)
-            .frame(maxWidth: .infinity, minHeight: 26, alignment: .leading)
-            .contentShape(Rectangle())
-        }
-        .buttonStyle(SidebarActionStyle())
-        .foregroundStyle(.secondary)
-        .accessibilityValue(Text(isExpanded ? "Expanded" : "Collapsed"))
-        .accessibilityIdentifier("orbit-sidebar-agents")
-    }
-
-    private func row(_ chat: BrowserAskThread, in ask: AskSessionStore) -> some View {
-        let state = ask.effectiveLifecycleState(of: chat)
-        let provider = OrbitAskSidebarRowSnapshot.provider(of: chat, in: ask)
-        return OrbitAgentSidebarRow(
-            title: chat.title, isCurrent: model.isShowingAskSurface && ask.current(in: space.id)?.id == chat.id,
-            onHover: { point(at: $0 ? chat.id : nil) }
-        ) {
-            preview(nil)
-            ask.show(chat.id)
-            model.showAgents()
-        } icon: {
-            if state.showsSpinner || state.symbol != nil {
-                OrbitAskStatusMark(state: state).accessibilityLabel(state.title)
-            } else {
-                OrbitProviderIcon(providerID: provider.id, fallbackSymbol: provider.symbol, size: 14, muted: true)
-            }
-        }
-        .ohmPopover(
-            isPresented: Binding(
-                get: { previewedID == chat.id }, set: { if !$0, previewedID == chat.id { preview(nil) } }),
-            arrowEdge: .trailing
-        ) {
-            OrbitAgentChatPreview(id: chat.id, model: model, ask: ask) { preview(nil) }
-                .onHover { point(at: $0 ? chat.id : nil) }
-        }
-        .accessibilityIdentifier("orbit-sidebar-chat")
-    }
-
-    /// The chats at work or waiting for the person, and then the latest that aren't put away.
-    private static func recent(_ chats: [BrowserAskThread], in ask: AskSessionStore) -> [BrowserAskThread] {
-        let open = chats.map { (chat: $0, state: ask.effectiveLifecycleState(of: $0)) }.filter { $0.state != .settled }
-        let busy = open.filter { $0.state.showsSpinner || $0.state == .needsInput }
-        let rest = open.filter { !($0.state.showsSpinner || $0.state == .needsInput) }
-        return (busy + rest).prefix(maximumChats).map(\.chat)
-    }
-
-    // MARK: - Actions - Previews
-
-    /// The pointer rests on chat `id`, on its row or its card. A card shows after a moment, and the next one sooner.
-    private func point(at id: UUID?) {
-        previewTask?.cancel()
-        guard id != previewedID else { return }
-        let patience: Duration = previewedID == nil ? .milliseconds(500) : .milliseconds(180)
-        previewTask = Task {
-            try? await Task.sleep(for: patience)
-            if !Task.isCancelled { previewedID = id }
-        }
-    }
-
-    private func preview(_ id: UUID?) {
-        previewTask?.cancel()
-        previewedID = id
-    }
-
-    // MARK: - Actions - Chats
-
-    private func startChat() {
-        ohm.activate().ask.startThread(in: space.id, adoptsUnsavedComposer: false)
-        model.showAgents()
-    }
-
-    private func showAll() {
-        OrbitAgentChatList.shared.openWindows.insert(model.windowID)
-        model.showAgents()
-    }
-}
-
-/// A row of the sidebar's chats, whose keys show under the pointer.
-private struct OrbitAgentSidebarRow<Icon: View>: View {
-    // MARK: - Variables
-
-    let title: String
-    var shortcut: String?
-    var isCurrent = false
-    var onHover: ((Bool) -> Void)?
-    let action: () -> Void
-    @ViewBuilder let icon: Icon
-
-    @Environment(\.accessibilityReduceMotion) private var reduceMotion
-    @State private var isHovered = false
-
-    // MARK: - Body
-
-    var body: some View {
-        Button(action: action) {
-            HStack(spacing: OrbitSidebarMetrics.iconSpacing) {
-                icon.frame(width: OrbitSidebarMetrics.iconSize, height: OrbitSidebarMetrics.iconSize)
-                Text(verbatim: title).lineLimit(1)
-                Spacer(minLength: 0)
-                if isHovered, let shortcut {
-                    Text(verbatim: shortcut).foregroundStyle(Color.secondary).transition(.opacity)
-                }
-            }
-            .font(OrbitSidebarMetrics.titleFont)
-            .padding(.horizontal, OrbitSidebarMetrics.rowInset)
-            .frame(maxWidth: .infinity, minHeight: OrbitSidebarMetrics.rowHeight, alignment: .leading)
-            .contentShape(Rectangle())
-        }
-        .buttonStyle(SidebarActionStyle())
-        // The Agents tab's own row is the selected one, so the chat it shows has the quieter fill.
-        .background { if isCurrent { OrbitRowGround(state: .hovered, radius: OrbitSidebarMetrics.rowRadius) } }
-        .onHover { hovering in
-            withAnimation(OhmMotion.resolved(OhmMotion.hoverFade, reduceMotion: reduceMotion)) {
-                isHovered = hovering
-            }
-            onHover?(hovering)
-        }
-        .accessibilityAddTraits(isCurrent ? .isSelected : [])
-    }
-}
-
-/// What a chat is doing, over the pages it works in, as the pointer rests on its row.
-private struct OrbitAgentChatPreview: View {
-    // MARK: - Static Variables
-
-    private static let thumbnail = CGSize(width: 138, height: 83)
-    private static let maximumThumbnails = 4
-
-    // MARK: - Variables
-
-    let id: UUID
-    let model: BrowserRootModel
-    let ask: AskSessionStore
-    let onOpen: () -> Void
-
-    // MARK: - Body
-
-    var body: some View {
-        if let chat = ask.visibleThread(id) {
-            let items = model.agentPreviews(of: chat, in: ask)
-            VStack(alignment: .leading, spacing: 8) {
-                VStack(alignment: .leading, spacing: 3) {
-                    Text(verbatim: chat.title).font(.system(size: 13, weight: .semibold)).lineLimit(1)
-                    Text(verbatim: status(of: chat)).font(.system(size: 12)).foregroundStyle(.secondary).lineLimit(1)
-                }
-                Text(verbatim: chat.shortLiveSummary).font(.system(size: 12)).foregroundStyle(.secondary)
-                    .lineLimit(3).fixedSize(horizontal: false, vertical: true)
-                if !items.isEmpty {
-                    LazyVGrid(columns: Array(repeating: GridItem(.fixed(Self.thumbnail.width), spacing: 8), count: 2)) {
-                        ForEach(items.prefix(Self.maximumThumbnails)) { item in
-                            thumbnail(item, isWorking: item.isWorking(for: chat, among: items, in: ask), of: chat)
-                        }
-                    }
-                }
-            }
-            .frame(width: Self.thumbnail.width * 2 + 8, alignment: .leading)
-            .padding(12)
-            .accessibilityIdentifier("orbit-sidebar-chat-preview")
-        }
-    }
-
-    // MARK: - Actions
-
-    /// The agent, and its state or how long ago it last did something.
-    private func status(of chat: BrowserAskThread) -> String {
-        let state = ask.effectiveLifecycleState(of: chat).title
-        let provider = ask.provider(ask.selection(of: chat).providerID, for: chat.hostDeviceID)?.title
-        return [provider, state.isEmpty ? chat.shortRelativeTime(relativeTo: .now) : state]
-            .compactMap { $0 }.filter { !$0.isEmpty }.joined(separator: " · ")
-    }
-
-    private func thumbnail(_ item: OrbitAskPageCards.Item, isWorking: Bool, of chat: BrowserAskThread) -> some View {
-        let shape = RoundedRectangle(cornerRadius: 8, style: .continuous)
-        return Button {
-            onOpen()
-            item.open(for: chat, in: model, ask: ask)
-        } label: {
-            VStack(alignment: .leading, spacing: 5) {
-                OrbitAgentPreviewPicture(
-                    item: item, model: model, room: Self.thumbnail, isLive: isWorking, pointerSize: 11
-                )
-                .frame(width: Self.thumbnail.width, height: Self.thumbnail.height)
-                .background(.fill.quaternary)
-                .clipShape(shape)
-                .overlay { shape.strokeBorder(.primary.opacity(0.1), lineWidth: 0.5) }
-                HStack(spacing: 6) {
-                    if isWorking {
-                        OrbitQuietProgressRing(size: 12).frame(width: 16, height: 16)
-                    } else {
-                        OrbitAgentPreviewIcon(item: item, model: model)
-                    }
-                    Text(verbatim: item.title(in: model)).font(.system(size: 12)).lineLimit(1)
-                }
-            }
-            .contentShape(Rectangle())
-        }
-        .buttonStyle(OrbitFavoriteTileButtonStyle(pressedScale: 0.97))
-        .accessibilityLabel(Text("Go to \(item.title(in: model))"))
     }
 }
