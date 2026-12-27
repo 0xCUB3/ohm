@@ -1221,6 +1221,8 @@ struct BrowserAskPageContext: Hashable, Sendable, Codable {
     var elements: [BrowserAskElement]?
     var errors: BrowserAskPageErrors?
     var side: BrowserAskSideContext?
+    /// The attached tabs that are open on the Mac the prompt came from, the page it is about first.
+    var peerTabs: [BrowserAskPeerTab]?
     var displayTitle: String { title.isEmpty ? address ?? "" : title }
 
     init(
@@ -1245,7 +1247,7 @@ struct BrowserAskPageContext: Hashable, Sendable, Codable {
             (address != nil || selection != nil || quotes?.isEmpty == false)
             && spaceID == nil && tabID == nil && (sources ?? []).isEmpty
         let unresolvedSide = side.map { !$0.excerpt.isEmpty && $0.spaceIDs.isEmpty } ?? false
-        return unresolvedPage || unresolvedSide
+        return unresolvedPage || unresolvedSide || peerTabs?.isEmpty == false
     }
 
     func spaceIDs(spaceIDForTab: (UUID) -> UUID?) -> Set<UUID?> {
@@ -1302,6 +1304,25 @@ struct BrowserAskPageContext: Hashable, Sendable, Codable {
         if !quotes.isEmpty { parts.append(ChatQuote.context(of: quotes)) }
         return parts[0] + BrowserAskTurn.contextMarker + parts.dropFirst().joined(separator: "\n\n")
     }
+}
+
+/// A tab attached to a prompt from another Mac, where it stays open and signed in.
+struct BrowserAskPeerTab: Hashable, Sendable, Codable, Identifiable {
+    // MARK: - Types
+
+    /// Leaves out the excerpt, which only the turn it came with uses.
+    private enum CodingKeys: String, CodingKey { case id, address, title, macID, macName }
+
+    // MARK: - Variables
+
+    let id: UUID
+    let address: String
+    let title: String
+    /// The Mac whose authenticated link the prompt came over. Never what a message says of itself.
+    let macID: UUID
+    let macName: String
+    /// What the page said as the prompt was sent. Kept in memory only.
+    var excerpt: String?
 }
 
 /// The errors a local dev page still has, which go with a prompt that asks to fix them.

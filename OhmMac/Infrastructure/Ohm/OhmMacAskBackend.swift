@@ -51,7 +51,8 @@ final class OhmMacAskBackend: BrowserAskBackend {
         let spawnDirectoryPath: String
         let transport: any HarnessTransport
         var handoffDelivered: Bool
-        var lastPrefetchedPage: (tabID: UUID, page: PrefetchedPageExcerpt)?
+        /// The page texts the session was last given, by tab, so none is given twice while it stays the same.
+        var givenPages: [UUID: PrefetchedPageExcerpt] = [:]
         var folder: (told: FolderInstructions, known: FolderInstructions, sent: FolderInstructions)?
     }
 
@@ -80,6 +81,7 @@ final class OhmMacAskBackend: BrowserAskBackend {
     static let maxWarmIdleTransports = 2
     private static let maxStopHookRetries = 3
     private static let maxOnDevicePageExcerptCharacters = 2_400
+    private static let maxPeerTabs = 16
 
     private static var missingAgentMessage: String {
         String(localized: "Install Claude Code or Codex to use Agents on this Mac.")
@@ -521,6 +523,9 @@ final class OhmMacAskBackend: BrowserAskBackend {
             ? request.page?.tabID : nil
         var targetTabIDs = attachedTabIDs
         if let targetTabID { targetTabIDs.insert(targetTabID, at: 0) }
+        let peerTabs =
+            contextIsPrivate
+            ? AgentPeerTabs() : Self.peerTabs(for: request, takenOut: browser.takenOut(of: request.threadID))
         var prefetchTask: Task<PrefetchedPageExcerpt?, Never>?
         defer { prefetchTask?.cancel() }
         async let bundleTask = memory.assembleContext(for: origin.access, query: request.prompt)
@@ -547,7 +552,8 @@ final class OhmMacAskBackend: BrowserAskBackend {
                             continuation.yield(.previewTabs([tabID]))
                         }
                     }
-                    await self.prepareDispatcher(host.dispatcher, for: targetTabIDs, request: request)
+                    await self.prepareDispatcher(
+                        host.dispatcher, for: targetTabIDs, peerTabs: peerTabs, request: request)
                     // Start prefetch once prepareDispatcher sets attachedTabIDs and resets scope taint,
                     // so it overlaps with workspace binding, transport setup, and memory assembly.
                     if let prefetchTabID,
@@ -587,7 +593,7 @@ final class OhmMacAskBackend: BrowserAskBackend {
             guard canContinue(threadID: request.threadID, turnID: request.turnID) else { return }
         }
         if needsHandoff, transports[request.threadID]?.sessionID == active.sessionID {
-            transports[request.threadID]?.lastPrefetchedPage = nil
+            transports[request.threadID]?.givenPages = [:]
             transports[request.threadID]?.folder = nil
         }
         guard canContinue(threadID: request.threadID, turnID: request.turnID), browser.allowsMemory(origin.access)
@@ -645,16 +651,27 @@ final class OhmMacAskBackend: BrowserAskBackend {
                 }
             }
         }
-        let kept = transports[request.threadID].flatMap {
-            $0.sessionID == active.sessionID ? $0.lastPrefetchedPage : nil
+        let given =
+            transports[request.threadID].flatMap { $0.sessionID == active.sessionID ? $0.givenPages : nil } ?? [:]
+        var givenPages: [UUID: PrefetchedPageExcerpt] = [:]
+        if let prefetchTabID, let pageExcerpt { givenPages[prefetchTabID] = pageExcerpt }
+        for tab in peerTabs.tabs {
+            guard let excerpt = tab.excerpt else { continue }
+            givenPages[tab.id] = PrefetchedPageExcerpt(
+                title: "\(tab.title) (on \(tab.macName), as this message was sent)", url: tab.address,
+                excerpt: excerpt)
         }
-        if !isOnDevice, let prefetched = pageExcerpt, kept?.tabID != prefetchTabID || kept?.page != prefetched,
-            let block = OhmContextLayer.userPageExcerptBlock(
-                url: prefetched.url, title: prefetched.title, excerpt: prefetched.excerpt,
-                isPrivateSpace: origin.access.isPrivateSpace)
-        {
-            prompt = "\(block)\n\n\(prompt)"
-            besideCommand = besideCommand.map { "\(block)\n\n\($0)" }
+        if !isOnDevice {
+            for (tabID, page) in givenPages.sorted(by: { $0.key.uuidString < $1.key.uuidString })
+            where given[tabID] != page {
+                guard
+                    let block = OhmContextLayer.userPageExcerptBlock(
+                        url: page.url, title: page.title, excerpt: page.excerpt,
+                        isPrivateSpace: origin.access.isPrivateSpace)
+                else { continue }
+                prompt = "\(block)\n\n\(prompt)"
+                besideCommand = besideCommand.map { "\(block)\n\n\($0)" }
+            }
         }
         if isOnDevice {
             prompt = Self.sanitizedOnDevicePrompt(prompt)
@@ -688,13 +705,22 @@ final class OhmMacAskBackend: BrowserAskBackend {
             dynamicContextPrompt = Self.onDeviceDynamicContext(
                 pageTitle: contextIsPrivate ? nil : (request.page?.title ?? tabMetadata.title),
                 pageAddress: contextIsPrivate ? nil : (request.page?.address ?? tabMetadata.address),
-                excerpt: contextIsPrivate ? nil : pageExcerpt,
+                excerpt: contextIsPrivate
+                    ? nil
+                    : pageExcerpt
+                        ?? peerTabs.currentID.flatMap { givenPages[$0] }.map {
+                            PrefetchedPageExcerpt(
+                                title: $0.title, url: $0.url,
+                                excerpt: String($0.excerpt.prefix(Self.maxOnDevicePageExcerptCharacters)))
+                        },
                 isPrivateSpace: contextIsPrivate)
         } else {
             dynamicContextPrompt = OhmContextLayer.turnContext(
                 pageTitle: contextIsPrivate ? nil : (request.page?.title ?? tabMetadata.title),
                 pageAddress: contextIsPrivate ? nil : (request.page?.address ?? tabMetadata.address),
-                tabID: contextIsPrivate ? nil : targetTabID, space: browser.spaceContext(for: request), memory: bundle,
+                tabID: contextIsPrivate
+                    ? nil : peerTabs.tabs.first { $0.address == request.page?.address }?.id ?? targetTabID,
+                space: browser.spaceContext(for: request), peerTabs: peerTabs.context, memory: bundle,
                 isPrivateSpace: contextIsPrivate, supportsHandwriting: request.supportsHandwriting)
         }
         let harnessRequest = makeHarnessRequest(
@@ -761,9 +787,7 @@ final class OhmMacAskBackend: BrowserAskBackend {
                 }
                 if transports[request.threadID]?.sessionID == active.sessionID {
                     transports[request.threadID]?.handoffDelivered = true
-                    if let prefetched = pageExcerpt, let prefetchTabID {
-                        transports[request.threadID]?.lastPrefetchedPage = (tabID: prefetchTabID, page: prefetched)
-                    }
+                    transports[request.threadID]?.givenPages.merge(givenPages) { $1 }
                 }
                 let isSaved = await saveSession(
                     for: request.threadID, providerID: providerID, spawnDirectoryPath: session.spawnDirectoryPath,
@@ -977,7 +1001,7 @@ final class OhmMacAskBackend: BrowserAskBackend {
         transportLastUsed.removeValue(forKey: threadID)
         if !Self.resumesNatively(entry.transport.kind) {
             transports[threadID]?.handoffDelivered = false
-            transports[threadID]?.lastPrefetchedPage = nil
+            transports[threadID]?.givenPages = [:]
         }
         await entry.transport.stop()
     }
@@ -1090,7 +1114,7 @@ final class OhmMacAskBackend: BrowserAskBackend {
             transportLastUsed.removeValue(forKey: threadID)
             if !Self.resumesNatively(entry.transport.kind), savedSessions[threadID] == nil {
                 transports[threadID]?.handoffDelivered = false
-                transports[threadID]?.lastPrefetchedPage = nil
+                transports[threadID]?.givenPages = [:]
             }
             if let host = threadHosts[threadID], host.activeTurn == nil { host.releaseREPL() }
             let token = UUID()
@@ -1342,17 +1366,39 @@ final class OhmMacAskBackend: BrowserAskBackend {
         request.page?.tabID ?? request.boundTabID
     }
 
+    /// The tabs of other Macs the chat may use: those that came with this prompt, whose first is the page it is about,
+    /// and those attached before. A prompt about a page of this Mac means that one.
+    static func peerTabs(for request: BrowserAskTurnRequest, takenOut: Set<UUID>) -> AgentPeerTabs {
+        let own = request.page?.peerTabs ?? []
+        let earlier = request.priorTurns.reversed().compactMap(\.attachedPage)
+        var seen = takenOut
+        var tabs: [AgentPeerTab] = []
+        for (tab, isOwn) in own.map({ ($0, true) }) + earlier.flatMap({ $0.peerTabs ?? [] }).map({ ($0, false) })
+        where tabs.count < maxPeerTabs && seen.insert(tab.id).inserted {
+            tabs.append(
+                AgentPeerTab(
+                    id: tab.id, title: tab.title, address: tab.address, macID: tab.macID, macName: tab.macName,
+                    excerpt: isOwn ? tab.excerpt : nil))
+        }
+        let latest = ([request.page].compactMap(\.self) + earlier).first {
+            $0.tabID != nil || $0.peerTabs?.isEmpty == false
+        }
+        let current = latest?.tabID == nil ? latest?.peerTabs?.first?.id : nil
+        return AgentPeerTabs(tabs, currentID: current.flatMap { id in tabs.contains { $0.id == id } ? id : nil })
+    }
+
     private static func resumesNatively(_ kind: HarnessKind) -> Bool {
         kind == .claudeCode || kind == .codex || kind == .pi
     }
 
     private func prepareDispatcher(
-        _ dispatcher: AgentToolDispatcher, for tabIDs: [UUID], request: BrowserAskTurnRequest
+        _ dispatcher: AgentToolDispatcher, for tabIDs: [UUID], peerTabs: AgentPeerTabs, request: BrowserAskTurnRequest
     ) async {
         await dispatcher.replaceAttachedTab(
             tabIDs.first, with: Array(tabIDs.dropFirst()), isShown: request.page?.tabID != nil)
         await dispatcher.resetScopeForNewRun(
             personWords: request.personWords, personRequest: request.personRequest, attachedTabs: Set(tabIDs))
+        await dispatcher.setPeerTabs(peerTabs)
         if tabIDs.isEmpty {
             await dispatcher.handBack(attachedTabs: 1)
         } else {

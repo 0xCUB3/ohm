@@ -4,6 +4,8 @@ import OhmAgentRuntime
 import OhmCore
 import OhmDeviceLink
 import OhmDeviceLinkHost
+import OhmMemory
+import OhmPageProbe
 
 /// Lets this Mac host Device Link: a paired iPhone, iPad or Mac lists and sends tabs,
 /// and with Ask & Tabs access runs Ask threads here, serving only unlocked non-private Spaces.
@@ -45,6 +47,8 @@ final class OhmMacDeviceLinkHost: BrowserDeviceLinkHosting {
     // MARK: - Static Variables
 
     nonisolated private static let logger = Logger(subsystem: "app.ohm.browser", category: "DeviceLinkHost")
+    /// How long a message waits for the text of its attached tabs, which the Mac it goes to can also read later.
+    private static let excerptTimeout: Duration = .seconds(1)
     /// Allow a missed response past the usual minute between heartbeats.
     private static let presenceLifetime: TimeInterval = 90
 
@@ -53,6 +57,7 @@ final class OhmMacDeviceLinkHost: BrowserDeviceLinkHosting {
     private unowned let application: BrowserMacApplication
     private let bridge: OhmDeviceLinkBridge
     private let ask: @MainActor () -> AskSessionStore?
+    private let transport: (DeviceIdentity) -> any LinkListenerTransport
     private let accessApprovals = BrowserAgentApprovals()
     private var pendingAccessRequests: Set<String> = []
     private let linkRequestPanel = DeviceLinkRequestPanel()
@@ -80,11 +85,13 @@ final class OhmMacDeviceLinkHost: BrowserDeviceLinkHosting {
 
     init(
         application: BrowserMacApplication, bridge: OhmDeviceLinkBridge,
-        ask: @escaping @MainActor () -> AskSessionStore?
+        ask: @escaping @MainActor () -> AskSessionStore?,
+        transport: @escaping (DeviceIdentity) -> any LinkListenerTransport = { LANLinkTransport(identity: $0) }
     ) {
         self.application = application
         self.bridge = bridge
         self.ask = ask
+        self.transport = transport
         mover = OhmChatMover(
             application: application,
             link: .init(
@@ -98,6 +105,7 @@ final class OhmMacDeviceLinkHost: BrowserDeviceLinkHosting {
         bridge.notificationPeers = { [weak self] in self?.notificationPeers() ?? [] }
         bridge.notifyPeer = { [weak self] in await self?.notify($0, on: $1) ?? false }
         bridge.dismissPeers = { [weak self] in await self?.dismiss($0) }
+        bridge.attachedTabs = { [unowned application] in await Self.attachedTabs(of: $0, in: application) }
     }
 
     // MARK: - Actions - Hosting
@@ -230,7 +238,7 @@ final class OhmMacDeviceLinkHost: BrowserDeviceLinkHosting {
     private func makeServer() async -> DeviceLinkHostServer {
         let identity = await bridge.identity()
         let server = DeviceLinkHostServer(
-            identity: identity, transport: LANLinkTransport(identity: identity),
+            identity: identity, transport: transport(identity),
             lookupPeer: { [weak self] in await self?.bridge.device(fingerprint: $0) },
             onPeerPaired: { [weak self] device in
                 await MainActor.run {
@@ -287,7 +295,7 @@ final class OhmMacDeviceLinkHost: BrowserDeviceLinkHosting {
                             for: request, shown: allowed?.files, workspacePath: allowed?.workspacePath)
                     }.value
                 },
-                onSendChatMessage: { [weak self] req, _ in await self?.receive(req) },
+                onSendChatMessage: { [weak self] req, peer in await self?.receive(req, from: peer) },
                 onStopChatSession: { [weak self] id, turnID, _ in await self?.stop(id, turnID: turnID) ?? false },
                 onRevokeLease: { [weak self] id, _ in
                     await self?.shareableThread(id)?.ask.revokeLeaseFromRemote(id) ?? false
@@ -493,6 +501,78 @@ final class OhmMacDeviceLinkHost: BrowserDeviceLinkHosting {
         }
         NSApp.activate()
         return true
+    }
+
+    /// The open web tabs `page` names, for a chat on another Mac, with what the loaded ones say now. Tabs of Private and
+    /// locked Spaces stay out, also when their Space locks while they are read.
+    static func attachedTabs(
+        of page: BrowserAskPageContext, in application: BrowserMacApplication
+    ) async -> [RemoteChatAttachedTab] {
+        var ids: [UUID] = []
+        for id in [page.tabID].compactMap(\.self) + page.tabs.map(\.id) where !ids.contains(id) { ids.append(id) }
+        var tabs: [RemoteChatAttachedTab] = []
+        let deadline = ContinuousClock.now + excerptTimeout
+        for id in ids.prefix(RemoteChatAttachedTab.maxTabs) {
+            guard let offered = offeredTab(id, in: application) else { continue }
+            let excerpt = ContinuousClock.now < deadline ? await excerpt(of: id, in: application) : nil
+            guard let still = offeredTab(id, in: application) else { continue }
+            // Text of a page it left while it was read would go under the wrong address.
+            let isSame = still.url == offered.url
+            if let tab = RemoteChatAttachedTab(
+                tabID: id, url: still.url, title: still.title, excerpt: isSame ? excerpt : nil)
+            {
+                tabs.append(tab)
+            }
+        }
+        return RemoteChatAttachedTab.bounded(tabs.filter { offeredTab($0.tabID, in: application) != nil })
+    }
+
+    private static func offeredTab(
+        _ id: UUID, in application: BrowserMacApplication
+    ) -> (url: String, title: String)? {
+        let core = application.browser.core
+        for workspace in core.state.workspaces.values {
+            for space in workspace.spaces.models {
+                guard let tab = space.tabs.model(id) else { continue }
+                let link = webLink(for: tab, in: core)
+                guard let link,
+                    AttachedTabGate().offers(
+                        isWeb: OhmOhmBrowserBridge.showsWebPage(tab), known: workspace.kind.keepsAppPreferences,
+                        privateSpace: workspace.kind.isPrivate, locked: application.spaceAccess.isLocked(space))
+                else { return nil }
+                return (link.absoluteString, tab.displayTitle)
+            }
+        }
+        return nil
+    }
+
+    /// What the loaded page of tab `id` says now, without its secrets. It neither loads, shows nor holds the page.
+    private static func excerpt(of id: UUID, in application: BrowserMacApplication) async -> String? {
+        guard let page = application.pages.residentPage(ofTab: id), !page.isPrivateBrowsing else { return nil }
+        let document = page.committedNavigationCount
+        let scripts = OhmEnginePageScripts(page: page.enginePage, timeout: excerptTimeout)
+        guard
+            let part = try? await OhmPageProbeExecutor(page: scripts).read(
+                maxChars: RemoteChatAttachedTab.maxExcerptBytes),
+            document == page.committedNavigationCount
+        else { return nil }
+        let text = part.blocks.joined(separator: "\n\n")
+        return MemoryRiskScanner.scrubSecrets(
+            SecretRedactor.redact(text, knownSecrets: application.vault.recentSecrets(forTab: id))
+        ).scrubbed
+    }
+
+    /// The tabs a message brought, as open on the Mac at the other end of its authenticated link, whatever it claims.
+    static func peerTabs(_ tabs: [RemoteChatAttachedTab]?, from peer: PeerContext?) -> [BrowserAskPeerTab] {
+        guard let tabs, let peer,
+            AttachedTabGate().reaches(
+                linked: true, isMac: peer.peerKind.isMac, canApprove: peer.effectiveScope >= .approve)
+        else { return [] }
+        return RemoteChatAttachedTab.bounded(tabs).map {
+            BrowserAskPeerTab(
+                id: $0.tabID, address: $0.url, title: $0.title, macID: peer.peerID, macName: peer.peerName,
+                excerpt: $0.excerpt)
+        }
     }
 
     // MARK: - Actions - Remote Browser Tools
@@ -932,24 +1012,24 @@ final class OhmMacDeviceLinkHost: BrowserDeviceLinkHosting {
 
     /// Runs a message from a linked device. The first one of a chat another device's chat gave a task may take a new
     /// worktree, and where that can't be had, or its folder is gone, it says so instead of working anywhere else.
-    private func receive(_ request: RemoteChatSendRequest) async -> RemoteChatSessionDetail? {
+    private func receive(_ request: RemoteChatSendRequest, from peer: PeerContext) async -> RemoteChatSessionDetail? {
         guard let delegation = request.delegation, let id = request.sessionID, let ask = ask(), ask.thread(id) == nil
-        else { return send(request) }
+        else { return send(request, from: peer) }
         guard let folder = request.workspacePath else {
             return delegation.usesWorktree
                 ? refusal(of: request, message: String(localized: "A worktree needs a folder to make it from."))
-                : send(request)
+                : send(request, from: peer)
         }
         guard AskSessionStore.isFolder(folder) else {
             return refusal(of: request, message: String(localized: "The folder \(folder) isn’t on this Mac."))
         }
-        guard delegation.usesWorktree else { return send(request) }
+        guard delegation.usesWorktree else { return send(request, from: peer) }
         let making = worktrees[id] ?? Task { try await ask.createWorktree(for: delegation, in: folder) }
         worktrees[id] = making
         defer { worktrees[id] = nil }
         do {
             let worktree = try await making.value
-            let answer = send(request, worktree: worktree)
+            let answer = send(request, from: peer, worktree: worktree)
             if ask.thread(id) == nil {
                 await AgentWorktreeManager.removeWorktree(at: worktree.path, repoRoot: folder, branch: worktree.branch)
             }
@@ -960,7 +1040,8 @@ final class OhmMacDeviceLinkHost: BrowserDeviceLinkHosting {
     }
 
     func send(
-        _ request: RemoteChatSendRequest, worktree: (path: String, branch: String)? = nil
+        _ request: RemoteChatSendRequest, from peer: PeerContext? = nil,
+        worktree: (path: String, branch: String)? = nil
     ) -> RemoteChatSessionDetail? {
         // A device that never heard back sends the same turn again.
         if let turnID = request.turnID.flatMap(UUID.init(uuidString:)),
@@ -1022,11 +1103,20 @@ final class OhmMacDeviceLinkHost: BrowserDeviceLinkHosting {
                 chatID: side.chatID, spaceIDs: Array(side.spaceIDs.prefix(64)),
                 excerpt: String(side.excerpt.prefix(16_000)))
         }
+        let attached = Self.peerTabs(request.attachedTabs, from: peer)
+        if !attached.isEmpty {
+            page = page ?? BrowserAskPageContext(link: nil, title: "")
+            page?.peerTabs = attached
+        }
         let out = request.takenOutPages.flatMap { $0.isEmpty ? nil : Set($0) }
         var takenOutTabs = Set<UUID>()
-        var putBackTabs = Set<UUID>()
+        var putBackTabs = Set(attached.map(\.id))
         if out != nil || page != nil {
-            for entry in Self.openPages(in: core) {
+            let earlier = request.sessionID.flatMap { ask()?.thread($0) }?.turns.flatMap {
+                $0.attachedPage?.peerTabs ?? []
+            }
+            let theirs = ((earlier ?? []) + attached).map { (id: $0.id, address: $0.address) }
+            for entry in Self.openPages(in: core) + theirs {
                 if let out, out.contains(BrowserAskPageContext.fingerprint(of: entry.address)) {
                     takenOutTabs.insert(entry.id)
                 }

@@ -2,6 +2,7 @@ import AppKit
 import Foundation
 import OhmCore
 import OhmDeviceLink
+import OhmDeviceLinkHost
 
 extension OhmDeviceLinkBridge {
     // MARK: - Actions - Identity
@@ -18,6 +19,15 @@ extension OhmDeviceLinkBridge {
         Task.detached(priority: .userInitiated) {
             let device = await thisDevice()
             return DeviceLinkSharedStorage.loadOrCreateIdentity(service: service, name: device.name, kind: device.kind)
+        }
+    }
+
+    // MARK: - Actions - Browser Tools
+
+    /// Runs a browser tool on linked device `id`, again after a lost link only when it changes nothing.
+    func runBrowserTool(_ request: BrowserToolRequest, on id: UUID) async throws -> BrowserToolReply {
+        try await call(id, retryOnTransportError: BrowserToolsLinkCapability.readOnlyTools.contains(request.tool)) {
+            try await $0.runBrowserTool(request)
         }
     }
 

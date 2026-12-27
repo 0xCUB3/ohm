@@ -907,6 +907,8 @@ public struct RemoteChatSendRequest: Codable, Sendable, Equatable {
     public let isOffloaded: Bool?
     /// The sender's `AskCompactionLimit`, in tokens.
     public let compactLimit: Int?
+    /// The tabs attached to the message, the page it is about first, while they are open on the sender.
+    public let attachedTabs: [RemoteChatAttachedTab]?
 
     public init(
         sessionID: UUID? = nil, prompt: String, steer: Bool = false, activeTabURL: String? = nil,
@@ -916,7 +918,7 @@ public struct RemoteChatSendRequest: Codable, Sendable, Equatable {
         sideContext: RemoteChatSideContext? = nil,
         supportsHandwriting: Bool? = nil, attachments: [RemoteChatAttachment]? = nil,
         trustDial: TrustDialMode? = nil, delegatedDepth: Int? = nil, delegation: RemoteChatDelegation? = nil,
-        isOffloaded: Bool? = nil, compactLimit: Int? = nil
+        isOffloaded: Bool? = nil, compactLimit: Int? = nil, attachedTabs: [RemoteChatAttachedTab]? = nil
     ) {
         (self.sessionID, self.prompt, self.steer) = (sessionID, prompt, steer)
         (self.activeTabURL, self.activeTabTitle, self.workspacePath) = (activeTabURL, activeTabTitle, workspacePath)
@@ -926,7 +928,7 @@ public struct RemoteChatSendRequest: Codable, Sendable, Equatable {
             spaceID, quotes, sideContext, supportsHandwriting, attachments
         )
         (self.trustDial, self.delegatedDepth, self.isOffloaded) = (trustDial, delegatedDepth, isOffloaded)
-        (self.delegation, self.compactLimit) = (delegation, compactLimit)
+        (self.delegation, self.compactLimit, self.attachedTabs) = (delegation, compactLimit, attachedTabs)
     }
 
     public init(from decoder: Decoder) throws {
@@ -953,6 +955,7 @@ public struct RemoteChatSendRequest: Codable, Sendable, Equatable {
         delegation = try c.decodeIfPresent(RemoteChatDelegation.self, forKey: .delegation)
         isOffloaded = try c.decodeIfPresent(Bool.self, forKey: .isOffloaded)
         compactLimit = try c.decodeIfPresent(Int.self, forKey: .compactLimit)
+        attachedTabs = try c.decodeIfPresent([RemoteChatAttachedTab].self, forKey: .attachedTabs)
     }
 }
 
@@ -1060,7 +1063,7 @@ public struct DeviceLinkClient: Sendable {
         try DeviceLinkCodec.decode(R.self, from: try await invokeOK(capability, method, timeout: timeout))
     }
 
-    func call<B: Encodable, R: Decodable>(
+    package func call<B: Encodable, R: Decodable>(
         _ capability: String, _ method: String, _ body: B, timeout: Double = 10.0
     ) async throws -> R {
         try DeviceLinkCodec.decode(

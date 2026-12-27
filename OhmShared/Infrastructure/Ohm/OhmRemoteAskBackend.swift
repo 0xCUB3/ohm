@@ -169,6 +169,9 @@ final class OhmRemoteAskBackend: BrowserAskBackend {
                 id: attachment.id, filename: attachment.filename, mimeType: attachment.mimeType, data: data)
             return item.hasValidContent ? item : nil
         }
+        var attachedTabs: [RemoteChatAttachedTab] = []
+        if !isRunningThere, let page = request.page { attachedTabs = await bridge.attachedTabs?(page) ?? [] }
+        guard !Task.isCancelled, activeTurnsBySession[plannedSessionID] == turnID else { return }
         let send = RemoteChatSendRequest(
             sessionID: plannedSessionID, prompt: sentPrompt, steer: request.steer,
             activeTabURL: request.page?.address, activeTabTitle: request.page?.title,
@@ -184,7 +187,8 @@ final class OhmRemoteAskBackend: BrowserAskBackend {
                 ? remoteAttachments : nil,
             trustDial: request.trustDial,
             delegatedDepth: request.delegatedDepth, delegation: request.delegation,
-            isOffloaded: request.isOffloaded ? true : nil, compactLimit: request.compactLimit?.tokens)
+            isOffloaded: request.isOffloaded ? true : nil, compactLimit: request.compactLimit?.tokens,
+            attachedTabs: attachedTabs.isEmpty ? nil : attachedTabs)
         let sendStartEpoch = liveApprovalEpoch
         let sendStartStep = stepsStarted
         let enteredSend = OSAllocatedUnfairLock(initialState: false)

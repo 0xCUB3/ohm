@@ -222,7 +222,9 @@ final class OhmTakeoverHost {
         var capturedApps: [CapturedApp] = []
         for space in unlockedShareableSpaces() {
             for tab in space.tabs.models
-            where tab.nativeView == nil && (tab.agentID == thread.id || workedTabIDs.contains(tab.id)) {
+            where OhmOhmBrowserBridge.showsWebPage(tab)
+                && (tab.agentID == thread.id || workedTabIDs.contains(tab.id))
+            {
                 let capturedURL = tab.url
                 let page =
                     request.includePreviews
@@ -238,7 +240,7 @@ final class OhmTakeoverHost {
                 let liveWorkedTabIDs = Set(liveStore.previewTabIDs[liveThread.id] ?? [])
                 guard let liveSpace = unlockedShareableSpaces().first(where: { $0.id == space.id }),
                     let liveTab = liveSpace.tabs.models.first(where: {
-                        $0.id == tab.id && $0.nativeView == nil && $0.url == capturedURL
+                        $0.id == tab.id && OhmOhmBrowserBridge.showsWebPage($0) && $0.url == capturedURL
                             && ($0.agentID == liveThread.id || liveWorkedTabIDs.contains($0.id))
                     })
                 else { continue }
@@ -316,7 +318,7 @@ final class OhmTakeoverHost {
         for item in capturedTabs {
             guard let space = finalSpaces[item.spaceID],
                 space.tabs.models.contains(where: {
-                    $0.id == item.tabID && $0.nativeView == nil && $0.url == item.url
+                    $0.id == item.tabID && OhmOhmBrowserBridge.showsWebPage($0) && $0.url == item.url
                         && ($0.agentID == finalThread.id || finalWorkedTabIDs.contains($0.id))
                 })
             else { continue }
@@ -817,7 +819,7 @@ final class OhmTakeoverHost {
         for space in unlockedShareableSpaces() {
             guard
                 let tab = space.tabs.models.first(where: {
-                    $0.id == tabID && $0.nativeView == nil
+                    $0.id == tabID && OhmOhmBrowserBridge.showsWebPage($0)
                         && (threadID == nil || $0.agentID == threadID || worked.contains($0.id))
                 })
             else { continue }

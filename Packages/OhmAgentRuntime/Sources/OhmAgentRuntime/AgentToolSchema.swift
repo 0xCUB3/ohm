@@ -963,6 +963,8 @@ public actor AgentToolDispatcher {
     private var pickedTabID: UUID?
     private var usedTab: (id: UUID, isThisTurn: Bool)?
     private var outlinedTabID: UUID?
+    /// The tabs of other Macs the person attached to the chat.
+    public private(set) var peerTabs = AgentPeerTabs()
     public private(set) var hiddenCopyIDs: Set<UUID> = []
     private var copyGeneration = 0
     public private(set) var drivingSessionGeneration: UInt64 = 0
@@ -1104,6 +1106,20 @@ public actor AgentToolDispatcher {
         inScopeOrigins.removeAll()
         invalidatePendingGrantsOnMutation()
     }
+    /// Gives the turn the tabs of other Macs it may use, after `resetScopeForNewRun`. What the agent was given of them
+    /// counts as read from a signed-in page.
+    public func setPeerTabs(_ tabs: AgentPeerTabs) {
+        let earlier = peerTabs
+        peerTabs = tabs
+        peerTabs.keepOpened(from: earlier)
+        for tab in peerTabs.tabs {
+            guard let origin = Self.strictCanonicalOrigin(forURLString: tab.address) else { continue }
+            inScopeOrigins.insert(origin)
+            guard let excerpt = tab.excerpt else { continue }
+            recordReadOrigin(origin)
+            recordText(excerpt, url: tab.address, isSignedIn: true, links: [])
+        }
+    }
     public func setREPLEvaluator(_ evaluator: (@Sendable (String, AgentPolicyContext) async throws -> String)?) {
         replEvaluator = evaluator
     }
@@ -1165,6 +1181,9 @@ public actor AgentToolDispatcher {
             try enforceComputerUseGate(for: effectiveName, context: context)
             try await enforceDrivingSession(for: effectiveName, context: context)
 
+            if let route = try peerTabs.route(effectiveName, args, outlinedID: outlinedTabID) {
+                return try await runOnPeer(route, as: effectiveName, callID: call.id, context: context)
+            }
             let reached = ReachedTabs()
             let outcome: Result<String, any Error>
             do {
@@ -1180,9 +1199,15 @@ public actor AgentToolDispatcher {
             for tabID in tabIDs { try await refuseTakenOut(tabID) }
             let source = tabIDs.count == 1 ? await describeSource(tabIDs.first) : nil
             do {
+                let answer = try outcome.get()
+                // Naming a tab of this Mac, or showing one it opened, turns to it.
+                if Self.rawTabID(args) != nil || effectiveName == "browser_open" && !Self.flag("background", args, true)
+                {
+                    peerTabs.turnToThisMac()
+                }
                 return AgentToolResult(
                     callID: call.id, toolName: effectiveName, isError: false,
-                    contentJSON: Self.naming(source, in: try outcome.get()), source: source)
+                    contentJSON: Self.naming(source, in: answer), source: source)
             } catch let error where !(error is AgentDispatchError || error is RichToolError) {
                 return errorResult(callID: call.id, toolName: effectiveName, error: error, source: source)
             }
@@ -1229,9 +1254,9 @@ public actor AgentToolDispatcher {
     }
 
     /// The JSON object `answer` with the tab it is about first.
-    private static func naming(_ source: String?, in answer: String) -> String {
+    private static func naming(_ source: String?, as key: String = "tab", in answer: String) -> String {
         guard let source, answer.hasPrefix("{"), answer != "{}" else { return answer }
-        return "\(Self.json(["tab": source]).dropLast()),\(answer.dropFirst())"
+        return "\(Self.json([key: source]).dropLast()),\(answer.dropFirst())"
     }
     private func picturesFolder() -> URL { picturesDirectory ?? artifactsDirectory.appending(path: "pictures") }
     private static func imagePayload(
@@ -1247,8 +1272,19 @@ public actor AgentToolDispatcher {
     private func executeTool(name: String, args: [String: Any], context: AgentPolicyContext) async throws -> String {
         switch name {
         case "browser_tabs":
-            let tabs = await visibleTabs(on: try requireBridge())
-            return try encodeCodable(remote == nil ? tabs : tabs.compactMap { $0.preparedForSharing() })
+            let bridge = try requireBridge()
+            let tabs = await visibleTabs(on: bridge).filter { peerTabs[$0.id] == nil }
+            let own = try encodeCodable(remote == nil ? tabs : tabs.compactMap { $0.preparedForSharing() })
+            guard !peerTabs.tabs.isEmpty, !context.isPrivateSpace else { return own }
+            let takenOut = await bridge.takenOutTabs()
+            let theirs = peerTabs.tabs.filter { !takenOut.contains($0.id) }.map { tab in
+                Self.json([
+                    "id": tab.id.uuidString, "title": tab.title, "urlString": tab.address, "mac": tab.macName,
+                    "isAttached": true, "isUsedByDefault": tab.id == peerTabs.currentID,
+                ])
+            }
+            return "[" + (theirs + [String(own.dropFirst().dropLast())]).filter { !$0.isEmpty }.joined(separator: ",")
+                + "]"
         case "browser_spaces":
             let bridge = try requireBridge()
             return args.contains(where: { $0.key != "intent" })
@@ -1597,15 +1633,19 @@ public actor AgentToolDispatcher {
         }
         if let note = picture?.fallbackNote { output["fallbackNote"] = note }
         if shows, remote == nil, let picture {
-            let folder = picturesFolder()
-            let saved = try await Task.detached { try picture.saveFile(in: folder) }.value
-            output["path"] = saved.path
-            output["markdown"] = saved.markdown
-            output["parts"] = nil
-            output["note"] =
-                "The user sees nothing yet. They see this picture, all of it, once your reply has the line in `markdown` as it is. Its passwords and card numbers are covered already."
+            try await show(picture, in: &output)
         }
         return Self.json(output)
+    }
+    /// Keeps `picture` on this Mac and says how a reply shows it.
+    private func show(_ picture: BrowserPagePicture, in output: inout [String: Any]) async throws {
+        let folder = picturesFolder()
+        let saved = try await Task.detached { try picture.saveFile(in: folder) }.value
+        output["path"] = saved.path
+        output["markdown"] = saved.markdown
+        output["parts"] = nil
+        output["note"] =
+            "The user sees nothing yet. They see this picture, all of it, once your reply has the line in `markdown` as it is. Its passwords and card numbers are covered already."
     }
     private func executeEvaluate(
         name: String, args: [String: Any], context: AgentPolicyContext
@@ -2440,7 +2480,9 @@ public actor AgentToolDispatcher {
         }
         let blocked = pages.enumerated().compactMap { i, p -> (Int, String, URL)? in
             guard p.needsBrowserFallback == true || [403, 429, 503].contains(p.status),
-                let url = URL(string: p.url), !AgentPaymentCheck.pays(opening: url), isAllowed(url)
+                let url = URL(string: p.url), !AgentPaymentCheck.pays(opening: url), isAllowed(url),
+                // This Mac may not be signed in where the person attached a tab from another one.
+                !peerTabs.tabs.contains(where: { $0.sharesSite(with: url) })
             else { return nil }
             return (i, p.url, url)
         }
@@ -3478,6 +3520,13 @@ public actor AgentToolDispatcher {
         }
         if let tabID = Self.tabID(inResourceURI: uri) {
             try requireNonPrivate(context)
+            if peerTabs[tabID] != nil {
+                let read = await dispatch(
+                    AgentToolCall(name: "browser_read", argumentsJSON: Self.json(["tabID": tabID.uuidString])),
+                    context: context)
+                guard !read.isError else { throw Self.blocked(read.contentJSON) }
+                return AgentResourceContent(uri: uri, mimeType: json, text: read.contentJSON)
+            }
             let bridge = try requireBridge()
             let authorized = try await resolveAndAuthorizeTabID(from: ["tabID": tabID.uuidString], bridge: bridge)
             let page = try await bridge.readPage(tabID: authorized)
@@ -3492,6 +3541,114 @@ public actor AgentToolDispatcher {
         let parts = uri.split(separator: "/", omittingEmptySubsequences: false)
         guard parts.count == 5, parts[0] == "ohm:", parts[2] == "tab", parts[4] == "text" else { return nil }
         return UUID(uuidString: String(parts[3]))
+    }
+
+    // MARK: - Tabs on Other Macs
+
+    /// Runs a call about an attached tab on the Mac it is open on, which holds it to its own rules as well. Nothing here
+    /// stands in for a tab that can't be reached.
+    private func runOnPeer(
+        _ route: AgentPeerTabs.Route, as name: String, callID: String, context: AgentPolicyContext
+    ) async throws -> AgentToolResult {
+        let bridge = try requireBridge()
+        let tab = route.tab
+        try await checkPeerRoute(route, bridge: bridge, context: context)
+        try await authorizeSending(to: route, context: context)
+        try await checkStillAllowed(name, context: context)
+        let reply: AgentPeerReply
+        do {
+            reply = try await bridge.runOnPeer(
+                route.tool, argumentsJSON: Self.json(route.arguments), macID: tab.macID)
+        } catch let error where !(error is CancellationError) {
+            throw Self.blocked("\(error.localizedDescription) \(tab.note)")
+        }
+        try await checkPeerRoute(route, bridge: bridge, context: context)
+        let answer = (try? JSONSerialization.jsonObject(with: Data(reply.contentJSON.utf8))) ?? [String: Any]()
+        let page = answer as? [String: Any]
+        guard !reply.isError else {
+            let failed = (page ?? [:]).merging(["mac": tab.macName, "note": tab.note]) { $1 }
+            return AgentToolResult(callID: callID, toolName: name, isError: true, contentJSON: Self.json(failed))
+        }
+        let known = Set(peerTabs.tabs.map(\.id))
+        peerTabs.take(answer, from: route)
+        if page?["generation"] != nil {
+            let opened = peerTabs.tabs.last { !known.contains($0.id) }
+            outlinedTabID = route.tool == "browser_open" ? opened?.id ?? outlinedTabID : tab.id
+        }
+        recordPeerRead(answer, of: peerTabs[tab.id] ?? tab)
+        // The other Mac keeps no picture for this one, so one to show is kept here.
+        var content = reply.contentJSON
+        if route.tool == "browser_screenshot", Self.flag("show", route.arguments), var shown = page,
+            let data = ((shown["base64PNG"] ?? shown["base64JPEG"]) as? String).flatMap({ Data(base64Encoded: $0) })
+        {
+            try await show(BrowserPagePicture(data: data, title: tab.title, address: tab.address), in: &shown)
+            content = Self.json(shown)
+        }
+        if !Self.readOnlyTools.contains(route.tool) { invalidatePendingGrantsOnMutation() }
+        return AgentToolResult(
+            callID: callID, toolName: name, isError: false,
+            contentJSON: page == nil ? content : Self.naming(tab.macName, as: "mac", in: content),
+            source: page?["tab"] as? String)
+    }
+    private func checkPeerRoute(
+        _ route: AgentPeerTabs.Route, bridge: any OhmBrowserBridge, context: AgentPolicyContext
+    ) async throws {
+        let isTakenOut = await !bridge.takenOutTabs().isDisjoint(with: route.tabIDs)
+        guard
+            AgentPeerTabGate().routes(
+                attached: route.tabIDs.allSatisfy { peerTabs[$0] != nil },
+                served: AgentPeerTabs.servedTools.contains(route.tool),
+                privateChat: context.isPrivateSpace, takenOut: isTakenOut)
+        else {
+            throw context.isPrivateSpace
+                ? AgentDispatchError.privateSpaceReadBlocked
+                : isTakenOut ? AgentDispatchError.tabTakenOut : AgentDispatchError.tabClosed(address: nil)
+        }
+    }
+
+    /// Asks before what another signed-in page says goes to the tab's site, which only this Mac knows was read.
+    private func authorizeSending(to route: AgentPeerTabs.Route, context: AgentPolicyContext) async throws {
+        let addresses =
+            (route.arguments["urls"] as? [String] ?? []) + [Self.str("url", route.arguments)].compactMap(\.self)
+        for url in addresses.compactMap(Self.address) {
+            try await authorizeOutboundURL(url, toolName: route.tool, context: context)
+        }
+        guard let text = Self.str("text", route.arguments) else { return }
+        let origin = Self.strictCanonicalOrigin(forURLString: route.tab.address)
+        let site = URL(string: route.tab.address)?.host ?? route.tab.title
+        guard let carried = signedInTextCarried(by: [text], to: origin, target: origin ?? site) else { return }
+        try await authorizeSending(
+            AgentApprovalRequest(
+                toolName: route.tool, domain: site, actionSummary: "Enter text on \(site)",
+                reversibility: .irreversible, detail: text, targetOrigin: origin, kind: .submit,
+                signedInTextSource: carried.site, reason: carried.reason(to: site)),
+            target: origin ?? site, context: context)
+    }
+
+    /// Keeps what `answer` says of `tab` as read from a signed-in page: the person attached it for its sign-in, and only
+    /// its own Mac could look for a sign of one.
+    private func recordPeerRead(_ answer: Any, of tab: AgentPeerTab) {
+        if let pages = (answer as? [String: Any])?["pages"] as? [[String: Any]] {
+            for page in pages {
+                guard let id = (page["tabID"] as? String).flatMap(UUID.init(uuidString:)), let read = peerTabs[id]
+                else { continue }
+                recordPeerRead(page, of: read)
+            }
+            return
+        }
+        recordReadOrigin(Self.strictCanonicalOrigin(forURLString: tab.address))
+        var (texts, links): ([String], [String]) = ([], [])
+        func collect(_ value: Any, key: String) {
+            switch value {
+            case let text as String where key == "url" || key == "href": links.append(text)
+            case let text as String where !key.hasPrefix("base64"): texts.append(text)
+            case let items as [Any]: for item in items { collect(item, key: key) }
+            case let object as [String: Any]: for (key, item) in object { collect(item, key: key) }
+            default: break
+            }
+        }
+        collect(answer, key: "")
+        recordText(texts.joined(separator: "\n"), url: tab.address, isSignedIn: true, links: links)
     }
 
     // MARK: - Policy Gates
@@ -4369,7 +4526,8 @@ public actor AgentToolDispatcher {
         }
         let tab = try await readableTab(candidateID, bridge: bridge)
         guard personRequest != nil else {
-            if !attachedTabIDs.isEmpty && !attachedTabIDs.contains(candidateID) {
+            // Another device reaches every tab this Mac shares with it, also after it opened one of its own.
+            if remote == nil, !attachedTabIDs.isEmpty, !attachedTabIDs.contains(candidateID) {
                 throw AgentDispatchError.tabOutOfScope(tabID: candidateID)
             }
             return candidateID

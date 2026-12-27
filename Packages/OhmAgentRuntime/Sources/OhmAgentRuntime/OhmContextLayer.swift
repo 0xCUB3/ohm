@@ -83,6 +83,7 @@ public enum OhmContextLayer {
         pageAddress: String?,
         tabID: UUID? = nil,
         space: String? = nil,
+        peerTabs: String? = nil,
         memory: MemoryBundle,
         isPrivateSpace: Bool,
         supportsHandwriting: Bool = false
@@ -106,7 +107,8 @@ public enum OhmContextLayer {
             "\($0) It may have changed since an earlier message, so read it again before you say what it holds."
         }
         let handwriting = supportsHandwriting ? AskPack.current[.ipadHandwriting] : nil
-        let parts = [space, fresh, handwriting, memory.isEmpty ? nil : memory.renderedPrompt].compactMap { $0 }
+        let remembered = memory.isEmpty ? nil : memory.renderedPrompt
+        let parts = [space, fresh, peerTabs, handwriting, remembered].compactMap { $0 }
         return parts.isEmpty ? nil : parts.joined(separator: "\n\n")
     }
 

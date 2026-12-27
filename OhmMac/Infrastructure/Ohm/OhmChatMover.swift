@@ -196,6 +196,8 @@ final class OhmChatMover {
         let here = [pictures.path, pictures.path(percentEncoded: true)]
         var chat = parcel.chat
         for turn in chat.turns.indices {
+            // The chat only claims where these are open. The person attaches them here again.
+            chat.turns[turn].attachedPage?.peerTabs = nil
             for (place, new) in zip(places, here) {
                 chat.turns[turn].reply = chat.turns[turn].reply.replacing(place, with: new)
             }

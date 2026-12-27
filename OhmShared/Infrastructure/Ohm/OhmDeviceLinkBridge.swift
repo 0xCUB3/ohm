@@ -132,6 +132,8 @@ final class OhmDeviceLinkBridge {
     var onLink: (() -> Void)?
     /// Where other devices can reach this one, on a Mac that takes connections.
     var ownRoutes: (() async -> [OhmCore.LinkRoute])?
+    /// The tabs a prompt names as a linked Mac may use them, on a Mac that can serve them.
+    var attachedTabs: ((BrowserAskPageContext) async -> [RemoteChatAttachedTab])?
 
     private let archive: OhmLocalArchive<[LinkedDevice]>
     private var devicesStamp: PairedArchiveStamp?

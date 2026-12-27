@@ -1,6 +1,8 @@
 import AppKit
 import OhmAgentRuntime
 import OhmCore
+import OhmDeviceLink
+import OhmDeviceLinkHost
 import OhmMemory
 import OhmPageProbe
 import Synchronization
@@ -245,10 +247,38 @@ final class OhmOhmBrowserBridge: OhmBrowserBridge {
     // MARK: - Actions - Tabs
 
     lazy var takenOut: @MainActor () -> Set<UUID> = { [unowned self] in
-        isAsk ? application.ohm.intelligence?.ask.takenOut(of: agentID).tabIDs ?? [] : []
+        isAsk ? takenOut(of: agentID) : []
+    }
+
+    func takenOut(of threadID: UUID) -> Set<UUID> {
+        application.ohm.intelligence?.ask.takenOut(of: threadID).tabIDs ?? []
     }
 
     func takenOutTabs() async -> Set<UUID> { takenOut() }
+
+    /// The links to the Macs whose tabs a chat may use.
+    lazy var link: OhmDeviceLinkBridge? = application.ohm.intelligence?.deviceLink.bridge
+
+    /// Runs a tool on the Mac a tab was attached from, while that Mac is still linked here and may run Ask.
+    func runOnPeer(_ tool: String, argumentsJSON: String, macID: UUID) async throws -> AgentPeerReply {
+        guard isAsk, let link else {
+            throw BrowserBridgeError.unsupportedAction("Tabs on another Mac can't be reached from here.")
+        }
+        let mac = link.pairedDevices.first { $0.id == macID }
+        guard
+            AttachedTabGate().reaches(
+                linked: mac != nil, isMac: mac?.isMac == true, canApprove: mac?.access == .askAndTabs)
+        else { throw OhmDeviceLinkBridge.Failure.unknownDevice }
+        let arguments = try JSONDecoder().decode([String: JSONValue].self, from: Data(argumentsJSON.utf8))
+        let reply = try await link.runBrowserTool(BrowserToolRequest(tool: tool, arguments: arguments), on: macID)
+        return AgentPeerReply(isError: reply.isError, contentJSON: reply.contentJSON)
+    }
+
+    /// Whether `tab` shows a page of the web, which can be watched. A Start Page is blank.
+    static func showsWebPage(_ tab: TabStateModel) -> Bool {
+        tab.nativeView == nil && tab.surface.showsPage && !tab.isStartPage
+            && tab.url.flatMap(URL.init(string:))?.webScheme != nil
+    }
 
     func listTabs(includePrivate: Bool) async -> [AgentTabSummary] {
         let (active, takenOut) = (await activeTabID(), takenOut())
@@ -560,7 +590,15 @@ final class OhmOhmBrowserBridge: OhmBrowserBridge {
         forget(tabID)
         await settle(page)
         if hiddenCopies.page(tabID) != nil { await silence(page) }
+        // A Start Page only now shows a page.
+        noteWork(on: tabID)
         return try await summary(ofTab: tabID)
+    }
+
+    /// Tells of work on `tabID` once it shows a page someone could watch.
+    private func noteWork(on tabID: UUID) {
+        guard let (_, tab) = locate(tabID), Self.showsWebPage(tab) else { return }
+        onWork?(tabID)
     }
 
     private func reloadPage(_ page: BrowserPage) -> Bool {
@@ -1947,7 +1985,7 @@ final class OhmOhmBrowserBridge: OhmBrowserBridge {
                 residency.removeValue(forKey: tabID)?.release()
                 residency[tabID] = hold
             }
-            onWork?(tabID)
+            noteWork(on: tabID)
         }
         OhmUsedApps.shared.rest(agentID)
         let enginePage = page.enginePage

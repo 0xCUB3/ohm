@@ -75,6 +75,13 @@ public struct BrowserToolReply: Codable, Sendable, Equatable {
     }
 }
 
+extension DeviceLinkClient {
+    /// Runs one browser tool on the linked Mac, waiting longer than that Mac works on one call.
+    public func runBrowserTool(_ request: BrowserToolRequest) async throws -> BrowserToolReply {
+        try await call(BrowserToolsLinkCapability.capabilityID, request.tool, request, timeout: 60)
+    }
+}
+
 /// Remote CLI browser tool capability registered only in the interactive Mac app (never `ohmd`).
 /// Allowlists only the 10 CLI browser tools, lists tabs at `.tabsOnly` and does all else at `.approve`, refuses Private
 /// or locked Spaces, and bounds how many pages, how long and how large one call may be.

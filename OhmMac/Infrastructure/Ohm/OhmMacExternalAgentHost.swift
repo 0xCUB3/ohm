@@ -880,19 +880,7 @@ final class OhmMacExternalAgentHost {
             let request = BrowserToolRequest(tool: tool, arguments: decodedArgs)
             let unsupported = "Unsupported device capability: \(BrowserToolsLinkCapability.capabilityID)"
             do {
-                let session = try await deviceLink.bridge.link(with: peer.id)
-                let payload = try DeviceLinkCodec.encode(request)
-                let reply = try await session.invoke(
-                    capability: BrowserToolsLinkCapability.capabilityID, method: tool,
-                    payload: payload, timeoutSeconds: 60.0)
-                guard reply.ok else {
-                    let message = reply.errorMessage ?? "\(tool) failed on \(peer.name)."
-                    if message.localizedCaseInsensitiveContains(unsupported) {
-                        return fail("Open Ohm on \(peer.name) to drive its tabs.")
-                    }
-                    return fail(message)
-                }
-                let toolReply = try DeviceLinkCodec.decode(BrowserToolReply.self, from: reply.payload)
+                let toolReply = try await deviceLink.bridge.runBrowserTool(request, on: peer.id)
                 if toolReply.isError {
                     let message =
                         (OhmJSON.parseObject(toolReply.contentJSON)?["error"] as? String)

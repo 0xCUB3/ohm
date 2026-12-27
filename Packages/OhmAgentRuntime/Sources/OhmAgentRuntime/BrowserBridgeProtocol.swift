@@ -664,6 +664,8 @@ public struct AgentTabOutline: Sendable, Hashable {
 public protocol OhmBrowserBridge: Sendable {
     func listTabs(includePrivate: Bool) async -> [AgentTabSummary]
     func takenOutTabs() async -> Set<UUID>
+    /// Runs `tool` on linked Mac `macID`, which must still be one this Mac may reach.
+    func runOnPeer(_ tool: String, argumentsJSON: String, macID: UUID) async throws -> AgentPeerReply
     func activeTabID() async -> UUID?
     func openTab(url: URL, background: Bool) async throws -> AgentTabSummary
     func openBackgroundTab(url: URL) async throws -> AgentTabSummary
@@ -758,6 +760,9 @@ public protocol OhmBrowserBridge: Sendable {
 
 extension OhmBrowserBridge {
     public func takenOutTabs() async -> Set<UUID> { [] }
+    public func runOnPeer(_ tool: String, argumentsJSON: String, macID: UUID) async throws -> AgentPeerReply {
+        throw BrowserBridgeError.unsupportedAction("Tabs on another Mac can't be reached from here.")
+    }
     public func computerAction(action: String, arguments: [String: JSONValue]) async throws -> String {
         throw BrowserBridgeError.unsupportedAction("computer(\(action))")
     }
