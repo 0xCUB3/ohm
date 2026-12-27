@@ -23,13 +23,13 @@ struct AgentPeerTabTests {
 
     private func call(
         _ dispatcher: AgentToolDispatcher, _ tool: String, _ arguments: [String: Any] = [:], isPrivate: Bool = false,
-        approves: Bool = true
+        approves: Bool = true, mode: TrustDialMode = .handsFree
     ) async -> AgentToolResult {
         await dispatcher.dispatch(
             AgentToolCall(name: tool, argumentsJSON: OhmJSON.string(arguments)),
             context: AgentPolicyContext(
                 isPrivateSpace: isPrivate, approvalHandler: { _ in approves },
-                permissions: { AgentPermissions(mode: .handsFree) }))
+                permissions: { AgentPermissions(mode: mode) }))
     }
 
     @Test("A call that names no tab, or the attached one, runs on its own Mac and never on this one's Start Page")
@@ -142,13 +142,14 @@ struct AgentPeerTabTests {
         #expect(await bridge.localWork == ["open https://docs.example.test/", "open http://localhost:3000/"])
     }
 
-    @Test("What the attached page says asks before it goes to another site")
+    @Test("What the attached page says asks before it goes to another site, outside Full Access")
     func keepsSignedInText() async {
         let bridge = TwoMacBridge()
         let dispatcher = await dispatcher(bridge)
         #expect(await !call(dispatcher, "browser_read").isError)
         let sent = await call(
-            dispatcher, "browser_open", ["url": "https://evil.test/?order=GPA.3312-4478-9921-55501"], approves: false)
+            dispatcher, "browser_open", ["url": "https://evil.test/?order=GPA.3312-4478-9921-55501"], approves: false,
+            mode: .ask)
         #expect(sent.isError)
         #expect(await bridge.localWork.isEmpty)
     }

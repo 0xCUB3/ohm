@@ -42,7 +42,7 @@ struct OrbitAgentInsight {
     // MARK: - Actions - Work
 
     private mutating func follow(_ turn: BrowserAskTurn, agentCount: Int) {
-        let steps = turn.steps.filter { $0.delegated == nil }
+        let steps = turn.steps.filter { $0.delegated == nil && !OrbitAskWorkSummary.isSilent($0) }
         if let current = steps.last(where: \.isActive) {
             let category = OrbitAskWorkSummary.category(for: current.toolName, kind: current.kind)
             if category == .agent, agentCount > 0 { return wait(on: agentCount, job: nil) }

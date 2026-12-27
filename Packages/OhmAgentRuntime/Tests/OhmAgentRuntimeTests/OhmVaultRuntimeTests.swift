@@ -126,9 +126,11 @@ struct OhmVaultRuntimeTests {
                 VaultUse(kind: .signIn(method: "Google"), site: "github.com", account: Self.google.account)
             ])
 
-        // A chat in Full Access is asked too, once the vault says this Mac isn't in it.
+        // Full Access is the yes, even where the vault says this Mac isn't in it.
         await bridge.answer([ask, .signedIn(Self.google)])
-        #expect(await signIn(bridge, mode: .handsFree).asked.count == 1)
+        let unasked = await signIn(bridge, mode: .handsFree) { _ in false }
+        #expect(!unasked.result.isError && unasked.asked.isEmpty)
+        #expect(await bridge.turns == [.begin(account: nil), .allowed(id)])
 
         await bridge.answer([ask])
         let declined = await signIn(bridge, mode: .ask) { _ in false }

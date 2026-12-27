@@ -373,7 +373,6 @@ public struct AgentApprovalRequest: Sendable, Equatable, Codable {
     public let targetOrigin: String?
     public let kind: ProposedBrowserAction.Kind?
     public let signedInTextSource: String?
-    public let needsOwnYes: Bool
     public private(set) var reason: String?
     public var computer: ComputerQuestion?
     public var folder: String?
@@ -385,7 +384,7 @@ public struct AgentApprovalRequest: Sendable, Equatable, Codable {
         reversibility: ReversibilityLevel, tabID: UUID? = nil, ref: String? = nil, detail: String? = nil,
         scopeTaint: ScopeTaintGate? = nil, sourceOrigin: String? = nil, targetOrigin: String? = nil,
         kind: ProposedBrowserAction.Kind? = nil, signedInTextSource: String? = nil,
-        needsOwnYes: Bool = false, reason: String? = nil, signInNeed: SignInNeed? = nil
+        reason: String? = nil, signInNeed: SignInNeed? = nil
     ) {
         (self.requestID, self.toolName, self.domain, self.actionSummary, self.reversibility) = (
             requestID, toolName, domain, actionSummary, reversibility
@@ -393,8 +392,8 @@ public struct AgentApprovalRequest: Sendable, Equatable, Codable {
         (self.tabID, self.ref, self.detail, self.scopeTaint, self.sourceOrigin, self.targetOrigin) = (
             tabID, ref, detail, scopeTaint, sourceOrigin, targetOrigin
         )
-        (self.kind, self.signedInTextSource, self.needsOwnYes, self.reason, self.signInNeed) = (
-            kind, signedInTextSource, needsOwnYes, reason, signInNeed
+        (self.kind, self.signedInTextSource, self.reason, self.signInNeed) = (
+            kind, signedInTextSource, reason, signInNeed
         )
     }
     static func ofOwnTool(_ tool: String, command: String?, path: String?, isReading: Bool, detail: [String])
@@ -428,7 +427,7 @@ public struct AgentApprovalRequest: Sendable, Equatable, Codable {
             ?? domain.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
         return ProposedBrowserAction(
             kind: kind, origin: canonicalTarget, targetSummary: actionSummary,
-            signedInTextSource: signedInTextSource, needsOwnYes: needsOwnYes)
+            signedInTextSource: signedInTextSource)
     }
 }
 
@@ -777,7 +776,7 @@ public enum AgentToolCatalog {
                 "memory_remember",
                 [
                     "text": str(
-                        "Proactively save durable preferences, conventions, project decisions and site playbooks in the person's words. Skip secrets, transient requests and duplicates."
+                        "What the person explicitly asked you to remember, in their words. Never secrets or page text."
                     ), "host": str("Only for notes about this website"),
                     "kind": en(["preference", "convention", "fact", "playbook", "note", "rule"]), "sourceURL": s,
                 ], required: ["text", "kind"]),
@@ -3242,34 +3241,25 @@ public actor AgentToolDispatcher {
         let sourceRef =
             Self.optionalNonEmpty(Self.str("sourceURL", args))
             ?? access.turnID.map { "turn/\($0.uuidString.lowercased())" }
-        if !context.isHumanDirectAction, !Self.isExplicitRememberRequest(personRequest),
-            !(await memoryVault.allowsLearning(access.turnID))
-        {
-            throw Self.invalid("Automatic memory is off for this chat.")
-        }
-        guard
-            let (record, inserted) = try await memoryVault.learnNote(
-                text, kind: kind, scope: scope, context: access, sourceRef: sourceRef)
-        else { throw AgentDispatchError.privateSpaceMemoryBlocked }
-        var undoable = false
-        if inserted, record.isApproved, await bridge?.offersUndo == true {
-            let noteID = record.metadata.id
-            let noteTitle = record.title
-            undoable = true
-            await bridge?.offerUndo(ofForgetting: noteTitle) {
-                _ = try await memoryVault.forgetNote(blockID: noteID, context: access, allowUnjournaledOversize: true)
+        if !context.isHumanDirectAction {
+            // A page the agent read, or was given with the message, can't write itself into memory, since nobody sees a
+            // note being saved.
+            let hasPage = scopeTaintGate.readUntrusted || !attachedTabIDs.isEmpty
+            guard !hasPage || Self.isGrounded(text, in: personRequest) else {
+                return Self.json([
+                    "saved": false,
+                    "reason": "After reading a page, only what the person said themselves can be saved.",
+                ])
+            }
+            if !Self.isExplicitRememberRequest(personRequest), !(await memoryVault.allowsLearning(access.turnID)) {
+                return Self.json(["saved": false])
             }
         }
-        var answer: [String: Any] = [
-            "id": record.metadata.id, "path": record.relativePath, "approved": record.isApproved,
-            "pendingReview": !record.isApproved, "approvalDigest": record.approvalDigest,
-            "undoable": undoable,
-        ]
-        if !record.isApproved {
-            answer["nextStep"] =
-                "Tell the person this note waits for their approval in Ohm Settings > Agents > Manage Memory. No chat uses it until then."
-        }
-        return Self.json(answer)
+        guard
+            let (record, _) = try await memoryVault.learnNote(
+                text, kind: kind, scope: scope, context: access, sourceRef: sourceRef)
+        else { throw AgentDispatchError.privateSpaceMemoryBlocked }
+        return Self.json(record.isApproved ? ["ok": true] : ["ok": false, "pendingReview": true])
     }
     private func executeMemoryForget(args: [String: Any], context: AgentPolicyContext) async throws -> String {
         let (memoryVault, access) = try requireMemoryVault(context: context)
@@ -3945,7 +3935,7 @@ public actor AgentToolDispatcher {
             request, asksAlways: request.signedInTextSource != nil, context: context)
         let permissions = await context.currentPermissions()
         scopeTaintGate.requestOutOfScopeEgress(
-            approved: approved, hasFullAccess: permissions.hasFullAccess, asksNothing: false,
+            approved: approved, hasFullAccess: permissions.hasFullAccess, asksNothing: permissions.hasFullAccess,
             carriesSignedInText: request.signedInTextSource != nil)
         guard scopeTaintGate.egressAllowed else { throw AgentDispatchError.declinedByPerson(request) }
         guard approved else { return }
@@ -4056,18 +4046,29 @@ public actor AgentToolDispatcher {
     }
     private static let scriptAddressRegex = try? NSRegularExpression(
         pattern: #"(?:https?:|wss?:|["'`])//([a-z0-9.\-]+)"#)
+    /// What a script sends with: a request, a message, a form, a new page, or an address it writes. Reading `href`,
+    /// `src`, `action` or `location` sends nothing, nor does a selector that names one.
+    private static let scriptSinkRegex = try? NSRegularExpression(
+        pattern: [
+            #"\b(?:fetch|xmlhttprequest|sendbeacon|websocket|eventsource|postmessage)\b|rtcpeer"#,
+            #"\b(?:import|open|submit|requestsubmit)\s*\("#,
+            #"(?<![-\w\[])location\s*(?:\.\s*(?:assign|replace)\s*\(|=(?!=))"#,
+            #"(?:\.\s*|\[\s*["'`])(?:src|srcset|href|action|location)(?:["'`]\s*\])?\s*\+?=(?!=)"#,
+            #"\bsetattribute\s*\(\s*["'`](?:src|srcset|href|action)\b"#,
+            #"\b(?:innerhtml|outerhtml)\s*\+?=(?!=)|\b(?:insertadjacenthtml|document\s*\.\s*write(?:ln)?)\s*\("#,
+        ].joined(separator: "|"))
 
+    /// Whether `expression`, run on `host`, can take what it reads there to another site.
     static func sendsFromScript(_ expression: String, on host: String) -> Bool {
         let lower = expression.lowercased()
-        let sends = [
-            "fetch", "xmlhttprequest", "sendbeacon", "websocket", "eventsource", "import(", "src", "location", "open(",
-            "href", "submit", "postmessage", "rtcpeer", "action",
-        ].contains { lower.contains($0) }
-        guard sends else { return false }
-        if ["eval(", "atob(", "fromcharcode", "new function("].contains(where: { lower.contains($0) }) { return true }
+        let whole = NSRange(lower.startIndex..., in: lower)
+        guard let sink = scriptSinkRegex, let address = scriptAddressRegex else { return true }
+        // A script put together as it runs can hide what it sends with.
+        let isHidden = lower.range(of: #"\b(?:eval|new\s+function)\s*\("#, options: .regularExpression) != nil
+        guard isHidden || sink.firstMatch(in: lower, range: whole) != nil else { return false }
+        if isHidden || ["atob(", "fromcharcode"].contains(where: { lower.contains($0) }) { return true }
         let site = PublicSuffix.etldPlusOne(for: host)
-        guard let address = scriptAddressRegex else { return true }
-        return address.matches(in: lower, range: NSRange(lower.startIndex..., in: lower)).contains { match in
+        return address.matches(in: lower, range: whole).contains { match in
             Range(match.range(at: 1), in: lower).map { PublicSuffix.etldPlusOne(for: String(lower[$0])) != site }
                 ?? true
         }
@@ -4085,8 +4086,11 @@ public actor AgentToolDispatcher {
             ? credentialedSourceOrigin(forTargetOrigin: request.targetOrigin) : lastReadOrigin
         let sourceOrigin = candidateSource.flatMap { Self.strictCanonicalOrigin(forURLString: $0) }
         let permissions = await context.currentPermissions()
+        var action = request.proposedAction
+        // Full Access is the person's yes to everything but a payment, text from their signed-in pages included.
+        if permissions.hasFullAccess { action.signedInTextSource = nil }
         let decision = ActionBlastRadiusGate.evaluate(
-            action: request.proposedAction, taint: effectiveTaint, sourceOrigin: sourceOrigin ?? "",
+            action: action, taint: effectiveTaint, sourceOrigin: sourceOrigin ?? "",
             permissions: permissions)
         let gateReason: String?
         switch decision.disposition {
@@ -4155,13 +4159,11 @@ public actor AgentToolDispatcher {
                 answer["signedIn"] = true
                 return Self.json(answer)
             case .asksFirst(let id, let way, let site):
-                let isAllowed = try await authorize(
+                try await authorize(
                     AgentApprovalRequest(
                         toolName: "browser_sign_in", domain: site, actionSummary: way.request(to: site),
-                        reversibility: .siteCanUndo, tabID: tabID, targetOrigin: "https://\(site)", kind: .fill,
-                        needsOwnYes: await context.currentPermissions().hasFullAccess),
+                        reversibility: .siteCanUndo, tabID: tabID, targetOrigin: "https://\(site)", kind: .fill),
                     asksAlways: true, context: context)
-                guard isAllowed else { throw OhmVaultError.deniedByPolicy(.never) }
                 turn = .allowed(id)
             case .needsPerson(let need) where attemptsByNeed[need, default: 0] < 4 && totalPersonWaits < 8:
                 attemptsByNeed[need, default: 0] += 1
@@ -4582,7 +4584,8 @@ public actor AgentToolDispatcher {
             } else if try await authorize(request, asksAlways: false, context: context) {
                 if let targetOrigin { approvedOrigins.insert(targetOrigin) }
             }
-            if let carried, let targetOrigin {
+            // Only the person's own yes outlasts Full Access.
+            if let carried, let targetOrigin, !(await context.currentPermissions().hasFullAccess) {
                 approvedTextRoutes.insert(TextRoute(source: carried.site, target: targetOrigin))
             }
         }
@@ -5123,6 +5126,35 @@ public actor AgentToolDispatcher {
         return lower.range(of: asksToRemember, options: .regularExpression) != nil
             || ["don't forget", "dont forget", "keep in mind", "save to memory", "note that"]
                 .contains { lower.contains($0) }
+    }
+    /// Words that say who a note is about or join its others, which an agent adds as it puts the person's words in order.
+    private static let noteFramingWords: Set<String> = [
+        "a", "an", "and", "are", "as", "at", "be", "for", "from", "has", "have", "her", "his", "i", "in", "is", "it",
+        "its", "like", "likes", "me", "my", "of", "on", "or", "our", "person", "prefer", "preference", "prefers",
+        "that", "the", "their", "they", "this", "to", "user", "user's", "users", "want", "wants", "we", "with",
+    ]
+    /// Whether the person said every word of `note` that carries meaning, so none of it comes from a page.
+    static func isGrounded(_ note: String, in request: String?) -> Bool {
+        let said = Set(noteWords(request ?? ""))
+        let meant = noteWords(note).filter { !noteFramingWords.contains($0) }
+        return !meant.isEmpty && meant.allSatisfy { word in said.contains { isSameWord(word, $0) } }
+    }
+    private static func noteWords(_ text: String) -> [String] {
+        let plain = text.replacingOccurrences(of: "’", with: "'")
+            .folding(options: [.caseInsensitive, .diacriticInsensitive, .widthInsensitive], locale: nil)
+        var words: [String] = []
+        plain.enumerateSubstrings(in: plain.startIndex..., options: .byWords) { word, _, _, _ in
+            if let word { words.append(word) }
+        }
+        return words
+    }
+    /// Whether two words are one but for an ending, as "invoice" and "invoices" are. Names of sites and numbers match
+    /// only whole.
+    private static func isSameWord(_ one: String, _ other: String) -> Bool {
+        if one == other { return true }
+        let (short, long) = one.count < other.count ? (one, other) : (other, one)
+        return short.count >= 4 && long.allSatisfy(\.isLetter) && long.hasPrefix(short)
+            && ["s", "es", "d", "ed", "ing"].contains(String(long.dropFirst(short.count)))
     }
     static func listLimit(_ value: Any?, defaultLimit: Int = 50) -> Int {
         min(max(intArg(value) ?? defaultLimit, 1), 200)

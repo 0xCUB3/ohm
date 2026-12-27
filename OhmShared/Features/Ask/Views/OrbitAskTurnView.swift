@@ -34,6 +34,7 @@ struct OrbitAskTurnView: View, Equatable {
     @State private var isActionCopied = false
     @State private var isHostCommandCopied = false
     @State private var accessRequestNote: String?
+    @State private var showsMemory = false
 
     private var turn: BrowserAskTurn { latest }
     private var isRemoteHost: Bool { thread.hostDeviceID != nil }
@@ -89,7 +90,8 @@ struct OrbitAskTurnView: View, Equatable {
     var body: some View {
         let hasReply = pace?.hasReply(turn) ?? !turn.reply.isEmpty
         // A reply that took no steps takes the place of its "Working" line, rather than losing it from above as it ends.
-        let showsTimeline = turn.hasWorkLog || (turn.state.isRunning && !hasReply)
+        let work = OrbitAskWorkSummary.withoutSilentSteps(turn)
+        let showsTimeline = work.hasWorkLog || (turn.state.isRunning && !hasReply)
         VStack(alignment: .leading, spacing: 14) {
             if let wake = turn.wakeNotification {
                 OrbitAskSystemWakeRow(wake: wake, startedAt: turn.startedAt)
@@ -101,7 +103,7 @@ struct OrbitAskTurnView: View, Equatable {
 
             if showsTimeline {
                 OrbitAskWorkTimelineView(
-                    turn: turn, hasReply: hasReply, bodyFontSize: bodyFontSize, actions: stepActions,
+                    turn: work, hasReply: hasReply, bodyFontSize: bodyFontSize, actions: stepActions,
                     showsCollapsedDelegatedRows: !panelListsSubagents)
             }
 
@@ -236,6 +238,7 @@ struct OrbitAskTurnView: View, Equatable {
             #else
                 moreReplyActions
             #endif
+            if !turn.memoryReceipts.isEmpty { moreMenu }
             Spacer(minLength: 0)
         }
         .padding(.top, 2)
@@ -280,6 +283,21 @@ struct OrbitAskTurnView: View, Equatable {
             .help(
                 [turn.modelTitle, end.formatted(date: .abbreviated, time: .standard)].compactMap(\.self)
                     .joined(separator: " · "))
+    }
+
+    private var moreMenu: some View {
+        Menu {
+            Toggle(isOn: $showsMemory) { Label("Used memory", systemImage: "brain.head.profile") }
+                .labelStyle(.titleAndIcon)
+        } label: {
+            actionSymbol("ellipsis")
+        }
+        .menuStyle(.button)
+        .buttonStyle(.plain)
+        .menuIndicator(.hidden)
+        .fixedSize()
+        .help("More")
+        .accessibilityLabel("More")
     }
 
     private func actionSymbol(_ name: String) -> some View {
@@ -373,9 +391,10 @@ struct OrbitAskTurnView: View, Equatable {
             }
         }
 
-        if !turn.memoryReceipts.isEmpty {
+        if showsMemory, !turn.memoryReceipts.isEmpty {
             OrbitAskMemoryRow(
                 turn: turn,
+                isShown: $showsMemory,
                 onRevealPath: isRemoteTurn ? nil : onRevealMemoryPath,
                 onForgetMemory: onForgetMemory
             )
@@ -956,21 +975,20 @@ struct OrbitAskReceiptRow: View {
 
 // MARK: - Memory Row
 
-/// Quiet inline disclosure showing memory notes supplied to a turn, with optional
-/// Forget and Show in Finder actions.
+/// The memory notes supplied to a turn, shown from its More menu until folded, with optional Forget and Show in Finder
+/// actions.
 struct OrbitAskMemoryRow: View {
     // MARK: - Variables
 
     let turn: BrowserAskTurn
+    @Binding var isShown: Bool
     var onRevealPath: ((String) -> Void)? = nil
     var onForgetMemory: ((String) -> Void)? = nil
-
-    @State private var isExpanded = false
 
     // MARK: - Body
 
     var body: some View {
-        DisclosureGroup("Used memory", isExpanded: $isExpanded) {
+        DisclosureGroup("Used memory", isExpanded: $isShown) {
             VStack(alignment: .leading, spacing: 8) {
                 ForEach(turn.memoryReceipts) { receipt in
                     VStack(alignment: .leading, spacing: 3) {

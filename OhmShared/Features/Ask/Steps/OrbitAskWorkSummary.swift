@@ -192,6 +192,17 @@ struct OrbitAskWorkSummary: Equatable, Sendable {
     static func isCompaction(_ step: BrowserAskStep) -> Bool {
         normalizedToolName(step.toolName) == "compact" && !step.isError && step.wasInterrupted != true
     }
+    /// Whether `step` saves a memory, which goes without saying unless it fails.
+    static func isSilent(_ step: BrowserAskStep) -> Bool {
+        normalizedToolName(step.toolName) == "memory_remember" && !step.isError && step.wasInterrupted != true
+    }
+    /// `turn` with only the steps a chat shows.
+    static func withoutSilentSteps(_ turn: BrowserAskTurn) -> BrowserAskTurn {
+        guard turn.steps.contains(where: isSilent) else { return turn }
+        var shown = turn
+        shown.steps.removeAll(where: isSilent)
+        return shown
+    }
     static func category(for toolName: String, kind: BrowserAskStepKind? = nil) -> Category {
         resolveMeta(for: toolName, kind: kind).category
     }
@@ -223,6 +234,7 @@ struct OrbitAskWorkSummary: Equatable, Sendable {
         _ count: Int, _ one: LocalizedStringResource, _ many: LocalizedStringResource
     ) -> String { String(localized: count == 1 ? one : many) }
     static func liveStepSummary(for step: BrowserAskStep) -> String {
+        if isSilent(step) { return String(localized: "Thinking…") }
         if let intent = intent(of: step) { return intent }
         let label = activeActionLabel(for: step.toolName, kind: step.kind)
         guard let detail = scrubbedDetail(for: step) else { return "\(label)…" }
@@ -238,7 +250,8 @@ struct OrbitAskWorkSummary: Equatable, Sendable {
         guard !aliases.contains(lower), !runtimePathMarkers.contains(where: lower.contains) else { return nil }
         return raw
     }
-    static func describe(steps: [BrowserAskStep]) -> OrbitAskWorkSummary? {
+    static func describe(steps allSteps: [BrowserAskStep]) -> OrbitAskWorkSummary? {
+        let steps = allSteps.filter { !isSilent($0) }
         guard !steps.isEmpty else { return nil }
         let interrupted = steps.filter { $0.wasInterrupted == true }
         let failed = steps.filter { $0.isError && $0.wasInterrupted != true }
