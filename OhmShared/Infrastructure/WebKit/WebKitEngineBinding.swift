@@ -158,7 +158,8 @@ final class WebKitEngineBinding: EngineBinding {
 
     /// Offers a popup synchronously so the core adopts and drains changes before WebKit navigates.
     func offer(
-        _ popup: WebKitPopup, from opener: WebKitEnginePage, for request: URLRequest, foreground: Bool
+        _ popup: WebKitPopup, from opener: WebKitEnginePage, for request: URLRequest, foreground: Bool,
+        isPersons: Bool
     ) -> WebKitEnginePage? {
         guard let engines else { return nil }
         let offerID = UUID()
@@ -169,8 +170,9 @@ final class WebKitEngineBinding: EngineBinding {
         defer { offers[offerID] = nil }
         var foreground = foreground
         #if os(macOS)
-            // Agent-triggered popups never steal focus or open as Quick Windows.
-            let isAgents = enginePages.agents.isActing(in: opener.id)
+            // Agent-triggered popups never steal focus or open as Quick Windows. Ohm's own reads of a page count as
+            // acting too, so a popup the person asked for stays theirs.
+            let isAgents = !isPersons && enginePages.agents.isActing(in: opener.id)
             if isAgents { foreground = false }
             let window = popup.wantsWindow && !isAgents ? source?.spaceID : nil
         #else

@@ -75,6 +75,7 @@ final class BrowserDesktopWebView: WKWebView {
     weak var linkDrag: BrowserLinkDragController?
     /// Told each time the view joins or leaves a window, while an agent holds its page.
     var onWindowChange: (() -> Void)?
+    private var lastPersonInput: BrowserPersonInput?
     private var wheelGestureStart: TimeInterval?
     private var latchedBackSwipeDirection: CGFloat?
     private var awaitingBackSwipeDirection = false
@@ -85,6 +86,9 @@ final class BrowserDesktopWebView: WKWebView {
     private var backSwipeWindowResignObserver: NSObjectProtocol?
     private var pendingExternalLinkDrag: (url: URL, label: String?)?
     private var pendingExternalLinkDragTime: TimeInterval = 0
+
+    /// The person's click or key press the page may still be answering.
+    var personInput: BrowserPersonInput? { lastPersonInput.flatMap { $0.isRecent ? $0 : nil } }
 
     var isBackSwiping: Bool { wheelGestureStart != nil || backSwipeIndicator != nil }
 
@@ -97,9 +101,30 @@ final class BrowserDesktopWebView: WKWebView {
     // MARK: - Actions - Presentation and input
 
     override func mouseDown(with event: NSEvent) {
+        recordPersonInput(event)
         pendingExternalLinkDrag = nil
         linkDrag?.mouseDown(event)
         super.mouseDown(with: event)
+    }
+
+    override func mouseUp(with event: NSEvent) {
+        recordPersonInput(event)
+        super.mouseUp(with: event)
+    }
+
+    override func otherMouseUp(with event: NSEvent) {
+        recordPersonInput(event)
+        super.otherMouseUp(with: event)
+    }
+
+    override func keyDown(with event: NSEvent) {
+        recordPersonInput(event)
+        super.keyDown(with: event)
+    }
+
+    private func recordPersonInput(_ event: NSEvent) {
+        guard let input = BrowserPersonInput(event) else { return }
+        lastPersonInput = input
     }
 
     override func viewWillMove(toSuperview newSuperview: NSView?) {

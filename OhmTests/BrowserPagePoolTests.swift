@@ -189,6 +189,29 @@ final class BrowserPagePoolTests: XCTestCase {
         XCTAssertTrue(privateContext.pool.activePage?.wasOpenedAsPopup == true)
     }
 
+    /// WebKit names no keys for a window a script opens, and Ohm's own reads of a page mark it as an agent's.
+    func testAPersonsClickDecidesWhetherAScriptsWindowIsShownWhileThePageIsRead() throws {
+        let cases: [(click: NSEvent.ModifierFlags?, shows: Bool)] = [
+            ([], true), (.command, false), ([.command, .shift], true), (nil, false),
+        ]
+        for (click, shows) in cases {
+            let context = try makePopupContext()
+            let opener = try XCTUnwrap(context.opener.webKitAdapter?.webKitPage)
+            let binding = try XCTUnwrap(opener.binding)
+            let openerTabID = context.store.shownTab?.id
+            if let click { try clickAsPerson(in: context.opener.webView, holding: click) }
+            XCTAssertTrue(
+                binding.enginePages.agents.evaluate(
+                    EvaluatePageScript(pageID: opener.id, evaluationID: UUID(), source: "return 1", world: .agent)))
+
+            let popup = context.requestPopup(url: URL(string: "https://example.com/opened"), navigationType: .other)
+
+            XCTAssertNotNil(popup)
+            XCTAssertEqual(context.store.shownSpace?.tabs.models.count, 2)
+            XCTAssertEqual(context.store.shownTab?.id != openerTabID, shows, "Holding \(String(describing: click))")
+        }
+    }
+
     func testPopupWindowRequestClaimsParkedPageWithGeometryWithoutLoadingOverIt() throws {
         let context = try makePopupContext()
         var presented: [BrowserQuickWindowRequest] = []
@@ -598,6 +621,19 @@ final class BrowserPagePoolTests: XCTestCase {
             if attempt < attempts - 1 { try? await Task.sleep(for: .milliseconds(20)) }
         }
         return false
+    }
+
+    /// Clicks through the app's event queue, as a person's click arrives and an agent's never does.
+    private func clickAsPerson(in webView: WKWebView, holding modifiers: NSEvent.ModifierFlags) throws {
+        let event = try XCTUnwrap(
+            NSEvent.mouseEvent(
+                with: .leftMouseUp, location: .zero, modifierFlags: modifiers,
+                timestamp: ProcessInfo.processInfo.systemUptime, windowNumber: 0, context: nil, eventNumber: 0,
+                clickCount: 1, pressure: 0))
+        NSApp.postEvent(event, atStart: true)
+        webView.mouseUp(
+            with: try XCTUnwrap(
+                NSApp.nextEvent(matching: .leftMouseUp, until: .now + 1, inMode: .default, dequeue: true)))
     }
 
     private func makeTab(_ title: String, url: URL? = nil, splitGroupID: UUID? = nil) -> TabState.Seed {

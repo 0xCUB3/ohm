@@ -83,10 +83,13 @@ extension BrowserPage: WKUIDelegate {
         let popups = BrowserPopupCoordinator {
             externalSchemeCoordinator.handOff(destinationURL: $0, trigger: $1, origin: $2)
         }
-        let foreground = corePage.selectsOpenedWindow(gesture: navigationAction.linkGesture)
+        let input = (webView as? BrowserDesktopWebView)?.personInput
+        let reported = navigationAction.linkGesture
+        let foreground = corePage.selectsOpenedWindow(gesture: input?.gesture(for: reported) ?? reported)
         let popup = WebKitPopup(configuration: configuration, features: windowFeatures.popupWindowFeatures)
         return popups.resolveOpen(for: navigationAction, currentURL: webView.url) { _ in
-            webKitAdapter?.webKitPage.offer(popup, for: navigationAction.request, foreground: foreground)?.webView
+            webKitAdapter?.webKitPage.offer(
+                popup, for: navigationAction.request, foreground: foreground, isPersons: input != nil)?.webView
         }
     }
 
