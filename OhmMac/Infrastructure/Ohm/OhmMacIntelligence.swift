@@ -1,5 +1,6 @@
 import AppKit
 import Foundation
+import Observation
 import OhmAgentRuntime
 import OhmMemory
 
@@ -12,11 +13,20 @@ extension OhmIntelligenceHost {
             let browser = OhmOhmBrowserBridge(application: application)
             var host: OhmMacDeviceLinkHost?
             var localBackend: OhmMacAskBackend?
+            var consolidation: MemoryConsolidationScheduler?
             let intelligence = OhmIntelligence(
                 local: { bridge, memory in
                     bridge.installMacSleepObservers()
                     let backend = OhmMacAskBackend(browser: browser, memory: memory)
                     localBackend = backend
+                    let writer = MemoryDistillationWriter(settings: backend.providerSettings)
+                    let distiller = MemoryDistiller(memory: memory) { question, model, mayAsk in
+                        await writer.answer(question, with: model, mayAsk: mayAsk)
+                    }
+                    memory.distiller = distiller
+                    backend.onTurnStart = { [weak distiller] in distiller?.giveWay() }
+                    consolidation = MemoryConsolidationScheduler(
+                        application: application, memory: memory, distiller: distiller)
                     return backend
                 },
                 hosting: { bridge, ask in
@@ -25,10 +35,16 @@ extension OhmIntelligenceHost {
                 },
                 onMemoryPressure: {
                     await MainActor.run { browser.reapIdleAgentTabs(aggressively: true) }
+                    await MainActor.run { consolidation?.distiller.relieveMemoryPressure() }
                     await localBackend?.relieveMemoryPressure()
                     await OhmMenuBarWatcher.shared.relieveMemoryPressure()
                     await ContextBlockStore.shared.relieveMemoryPressure()
                 })
+            consolidation?.start()
+            application.vault.isInFullAccess = { [weak ask = intelligence.ask] in
+                OhmAskTrust.saved.dial == .handsFree || ask.map(hasFullAccessFolder) == true
+            }
+            followFullAccessFolders(of: intelligence.ask, vault: application.vault)
             localBackend?.makeOrchestrationHost = { [weak ask = intelligence.ask] threadID, turnID in
                 ask?.orchestrationHost(for: threadID, turnID: turnID)
             }
@@ -188,6 +204,29 @@ extension OhmIntelligenceHost {
             }
             intelligence.ask.readFolder = WorkspaceFolderFacts.facts
             return intelligence
+        }
+    }
+
+    // MARK: - Actions - Full Access
+
+    /// Whether the person gave agents Full Access in one of this Mac's folders, whatever they chose for the Mac.
+    private static func hasFullAccessFolder(_ ask: AskSessionStore) -> Bool {
+        ask.folders.values.contains { $0.settings.dial == .handsFree }
+    }
+
+    /// The owner's approval to sign in ends with the last folder in Full Access, as it does with the Mac's own.
+    private static func followFullAccessFolders(
+        of ask: AskSessionStore, vault: OhmAgentVaultController, wasOn: Bool? = nil
+    ) {
+        let isOn = hasFullAccessFolder(ask)
+        if let wasOn, wasOn != isOn { vault.fullAccess.modeChanged(asks: false) }
+        withObservationTracking {
+            _ = hasFullAccessFolder(ask)
+        } onChange: { [weak ask, weak vault] in
+            Task { @MainActor in
+                guard let ask, let vault else { return }
+                followFullAccessFolders(of: ask, vault: vault, wasOn: isOn)
+            }
         }
     }
 }

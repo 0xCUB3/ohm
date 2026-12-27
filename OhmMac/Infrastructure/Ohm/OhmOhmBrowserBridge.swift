@@ -113,10 +113,12 @@ final class OhmOhmBrowserBridge: OhmBrowserBridge {
     var isPersonHere: Bool { application.ohm.intelligence?.ask.isPersonHere(for: agentID) ?? true }
     var vaultAsker: VaultAsker {
         guard isAsk else { return .agent }
-        let hasFullAccess = application.vault.isInFullAccess() && trust(of: agentID).dial == .handsFree
+        let hasFullAccess = hasFullAccess
         guard isPersonHere else { return .linkedDevice(hasFullAccess: hasFullAccess) }
         return hasFullAccess ? .fullAccess : .ask
     }
+    /// Whether this chat goes on without asking, as the person chose for its folder or for this Mac.
+    var hasFullAccess: Bool { trust(of: agentID).dial == .handsFree }
     private let outlines: Outlines
     private let sharesOutlines: Bool
     var renderingHoldIdleTimeout: Duration = OhmOhmBrowserBridge.renderingHoldIdleTimeout
@@ -881,8 +883,9 @@ final class OhmOhmBrowserBridge: OhmBrowserBridge {
         guard form?["ok"] as? Bool == true else {
             throw OhmVaultError.fillFailed("No visible new password field found on the active page.")
         }
-        let wasAsked = trust(of: agentID).dial != .handsFree
-        if wasAsked { application.vault.allow(id) }
+        // In Full Access at this Mac the owner's one approval lets it through instead.
+        let isAllowedInChat = !hasFullAccess || !isPersonHere
+        if isAllowedInChat { application.vault.allow(id) }
         try await refuseUnseenQuestion(about: id)
         let policy = try await application.vault.enforceAgentPolicy(
             credentialID: id, in: space.id, origin: expectedOrigin,
@@ -899,7 +902,7 @@ final class OhmOhmBrowserBridge: OhmBrowserBridge {
             })
         {
             username = current.account
-            if wasAsked { application.vault.allow(current.id) }
+            if isAllowedInChat { application.vault.allow(current.id) }
             _ = try await fillLogin(current.id, into: target)
         }
         let saved = try await browser.saveCredential(
@@ -997,20 +1000,10 @@ final class OhmOhmBrowserBridge: OhmBrowserBridge {
         else { return [] }
         var lists: [[RecallHit]] = []
         if sources.contains(.browserHistory) {
-            let words = AskSessionStore.searchKeywords(for: query)
-            if !words.isEmpty {
-                let minimumMatches = words.count >= 4 ? 2 : 1
-                var pages: [(entry: HistoryEntryState, score: Int)] = []
-                for entry in space.groupHistory where URL(string: entry.url)?.webScheme != nil {
-                    let text = (entry.url + " " + entry.title).lowercased()
-                    let score = words.count { text.contains($0) }
-                    if score >= minimumMatches { pages.append((entry, score)) }
-                }
-                pages.sort {
-                    $0.score != $1.score ? $0.score > $1.score : $0.entry.lastVisitedAt > $1.entry.lastVisitedAt
-                }
+            let recall = BrowsingRecall(query)
+            if !recall.isEmpty {
                 lists.append(
-                    pages.prefix(limit).map { page in
+                    recall.matches(in: space.groupHistory, limit: limit).map { page in
                         RecallHit(
                             id: "history:\(page.entry.id.uuidString.lowercased())", source: .browserHistory,
                             title: Self.scrubbed(page.entry.title, limit: 200), snippet: "",
@@ -1037,29 +1030,25 @@ final class OhmOhmBrowserBridge: OhmBrowserBridge {
     /// locked Spaces, and scrubs secrets and angle brackets before rendering.
     func proactiveContext(
         for query: String, access: MemoryAccessContext, excludingThreadID: UUID,
-        excludingAddresses: Set<String> = []
+        excludingAddresses: Set<String> = [], includesFrequentSites: Bool = true
     ) async -> String? {
         guard !frontmostWindowIsPrivate, !access.isPrivateSpace,
             let space = unlockedSpace(access.spaceID.flatMap(UUID.init(uuidString:)))
         else { return nil }
-        let words = AskSessionStore.searchKeywords(for: query)
-        guard !words.isEmpty else { return nil }
-        let minimumMatches = words.count >= 4 ? 2 : 1
+        let recall = BrowsingRecall(query)
+        let watching = ActivityWatcherPreferences.load()
+        let history = space.groupHistory
+        let frequentSites =
+            includesFrequentSites
+            ? BrowsingRecall.frequentSites(in: history, excludedDomains: watching.excludedDomains) : []
+        guard !recall.isEmpty || !frequentSites.isEmpty else { return nil }
         var lines: [String] = []
 
-        var historyHits: [(entry: HistoryEntryState, score: Int)] = []
-        for entry in space.groupHistory where URL(string: entry.url)?.webScheme != nil {
-            if excludingAddresses.contains(entry.url) { continue }
-            let text = (entry.url + " " + entry.title).lowercased()
-            let score = words.count { text.contains($0) }
-            if score >= minimumMatches { historyHits.append((entry, score)) }
-        }
-        historyHits.sort {
-            $0.score != $1.score ? $0.score > $1.score : $0.entry.lastVisitedAt > $1.entry.lastVisitedAt
-        }
+        let historyHits = recall.matches(
+            in: history, limit: 3, excluding: excludingAddresses, excludedDomains: watching.excludedDomains)
         if !historyHits.isEmpty {
             lines.append("Recent browsing history in this Space:")
-            for hit in historyHits.prefix(3) {
+            for hit in historyHits {
                 let title = Self.safeContextText(hit.entry.title, limit: 120)
                 let url = Self.safeContextText(hit.entry.url, limit: 240)
                 lines.append("- \(title.isEmpty ? url : "\(title) (\(url))")")
@@ -1084,9 +1073,9 @@ final class OhmOhmBrowserBridge: OhmBrowserBridge {
             }
         }
 
-        if !BrowserLaunchEnvironment.current.requiresIsolation, ActivityWatcherPreferences.load().isEnabled {
+        if !recall.words.isEmpty, !BrowserLaunchEnvironment.current.requiresIsolation, watching.isEnabled {
             let since = Date().addingTimeInterval(-7 * 86_400)
-            let keywordQuery = words.sorted().prefix(6).joined(separator: " ")
+            let keywordQuery = recall.words.sorted().prefix(6).joined(separator: " ")
             let ownBundleID = Bundle.main.bundleIdentifier
             if let hits = try? await ContextBlockStore.shared.search(
                 query: keywordQuery, limit: 6, since: since, spaceID: space.id, context: access)
@@ -1135,6 +1124,9 @@ final class OhmOhmBrowserBridge: OhmBrowserBridge {
             }
         }
 
+        if let line = BrowsingRecall.line(for: frequentSites, cleaning: { Self.safeContextText($0, limit: $1) }) {
+            lines.insert(line, at: 0)
+        }
         guard !frontmostWindowIsPrivate, allowsMemory(access), !lines.isEmpty else { return nil }
         let body = String(lines.joined(separator: "\n").prefix(1_800))
         return """
@@ -2557,4 +2549,150 @@ struct OhmFrameScripts: OhmPageScriptRunning {
     let frame: any EnginePageFrame
 
     func runProbe(_ body: String) async throws -> Any? { try await frame.evaluate(body) }
+}
+
+/// Finds the pages of a Space's history a message is about, and the sites the person keeps coming back to.
+@MainActor
+struct BrowsingRecall {
+    // MARK: - Types
+
+    struct Site: Equatable {
+        let host: String
+        let title: String
+    }
+
+    // MARK: - Static Variables
+
+    private static let longWordLength = 7
+    private static let identifierWeight = 4
+    private static let titleWeight = 2
+    /// The history is newest first, so this many visits say where the person goes now.
+    private static let recentVisits = 400
+    private static let maxSites = 6
+    private static let maxLineTokens = 80
+
+    // MARK: - Variables
+
+    /// What any page is looked up by, in lowercase.
+    let words: Set<String>
+    /// Names one thing by itself, such as `18.335`, `node.js`, `useState` or `Canvas`, in lowercase.
+    private let identifiers: Set<String>
+
+    var isEmpty: Bool { words.isEmpty && identifiers.isEmpty }
+
+    // MARK: - Initializers
+
+    init(_ query: String) {
+        words = AskSessionStore.searchKeywords(for: query)
+        var identifiers: Set<String> = []
+        var startsSentence = true
+        for raw in query.split(whereSeparator: \.isWhitespace) {
+            let token = raw.trimmingCharacters(in: .punctuationCharacters.union(.symbols))
+            defer { startsSentence = raw.last.map { ".!?:".contains($0) } ?? false }
+            if Self.isIdentifier(token)
+                || token.dropFirst(startsSentence ? 1 : 0).contains(where: \.isUppercase)
+                    && words.contains(token.lowercased())
+            {
+                identifiers.insert(token.lowercased())
+            }
+        }
+        self.identifiers = identifiers
+    }
+
+    /// Digits joined to letters or by a dot, or a dotted name. A plain number or year isn't.
+    private static func isIdentifier(_ token: String) -> Bool {
+        guard token.count >= 3 else { return false }
+        let hasLetter = token.contains(where: \.isLetter)
+        if token.contains(where: \.isNumber) { return hasLetter || token.contains(".") }
+        return hasLetter && token.contains(".") && token.count > 3
+    }
+
+    // MARK: - Actions - Matching
+
+    /// How well a page answers the query, or nil when it doesn't. A specific word is enough by itself; of the others
+    /// a longer message needs two.
+    func score(title: String, url: String) -> Int? {
+        let (title, url) = (title.lowercased(), url.lowercased())
+        var (score, matches, isSpecific) = (0, 0, false)
+        for identifier in identifiers {
+            let isInTitle = Self.contains(identifier, in: title)
+            guard isInTitle || Self.contains(identifier, in: url) else { continue }
+            isSpecific = true
+            score += Self.identifierWeight + (isInTitle ? Self.titleWeight : 0)
+        }
+        for word in words {
+            let isInTitle = title.contains(word)
+            guard isInTitle || url.contains(word) else { continue }
+            matches += 1
+            score += 1
+            if word.count >= Self.longWordLength { isSpecific = true }
+        }
+        return isSpecific || matches >= (words.count >= 4 ? 2 : 1) ? score : nil
+    }
+
+    func matches(
+        in history: [HistoryEntryState], limit: Int, excluding addresses: Set<String> = [],
+        excludedDomains: [String]? = nil
+    ) -> [(entry: HistoryEntryState, score: Int)] {
+        var found: [(entry: HistoryEntryState, score: Int)] = []
+        for entry in history where !addresses.contains(entry.url) {
+            guard let score = score(title: entry.title, url: entry.url),
+                URL(string: entry.url)?.webScheme != nil,
+                excludedDomains.map({ !Self.isExcluded(entry.url, by: $0) }) ?? true
+            else { continue }
+            found.append((entry, score))
+        }
+        found.sort { $0.score != $1.score ? $0.score > $1.score : $0.entry.lastVisitedAt > $1.entry.lastVisitedAt }
+        return Array(found.prefix(limit))
+    }
+
+    /// `identifier` as a whole, so `18.335` isn't found in `118.3350`.
+    private static func contains(_ identifier: String, in text: String) -> Bool {
+        var rest = text[...]
+        while let range = rest.range(of: identifier) {
+            let before = range.lowerBound == text.startIndex ? nil : text[text.index(before: range.lowerBound)]
+            let after = range.upperBound == text.endIndex ? nil : text[range.upperBound]
+            if ![before, after].contains(where: { $0.map { $0.isLetter || $0.isNumber } ?? false }) { return true }
+            rest = rest[range.upperBound...]
+        }
+        return false
+    }
+
+    private static func isExcluded(_ url: String, by domains: [String]) -> Bool {
+        ActivityWatcherExclusion.isExcluded(bundleID: nil, appName: nil, url: url, userExcludedDomains: domains)
+    }
+
+    // MARK: - Actions - Frequent sites
+
+    /// The sites most visited of late, each with the title of its most visited page. None the person keeps out of
+    /// Context Awareness, and no sign-in, bank or health site.
+    static func frequentSites(in history: [HistoryEntryState], excludedDomains: [String]) -> [Site] {
+        var visits: [String: (count: Int, top: HistoryEntryState)] = [:]
+        for entry in history.prefix(recentVisits) {
+            guard let url = URL(string: entry.url), url.webScheme != nil,
+                let host = ActivityWatcherExclusion.normalizedDomain(entry.url)
+            else { continue }
+            let known = visits[host]
+            let top = known.map { $0.top.visitCount >= entry.visitCount ? $0.top : entry } ?? entry
+            visits[host] = ((known?.count ?? 0) + max(1, entry.visitCount), top)
+        }
+        return visits.sorted {
+            $0.value.count != $1.value.count ? $0.value.count > $1.value.count : $0.key < $1.key
+        }.lazy.filter { !isExcluded("https://\($0.key)", by: excludedDomains) }
+            .prefix(maxSites).map { Site(host: $0.key, title: $0.value.top.title) }
+    }
+
+    /// `sites` on one short line, or nil without any.
+    static func line(for sites: [Site], cleaning: (_ text: String, _ limit: Int) -> String) -> String? {
+        var line = "Frequent sites in this Space:"
+        var hasSite = false
+        for site in sites {
+            let title = cleaning(site.title, 32)
+            let item = title.isEmpty || title == site.host ? site.host : "\(site.host) (\(title))"
+            let longer = line + (hasSite ? ", " : " ") + item
+            guard MemoryRouter.estimatedTokens(longer) <= maxLineTokens else { continue }
+            (line, hasSite) = (longer, true)
+        }
+        return hasSite ? line : nil
+    }
 }

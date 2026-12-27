@@ -101,7 +101,7 @@ final class OhmMacAskBackend: BrowserAskBackend {
 
     private let browser: OhmOhmBrowserBridge
     private let memory: OhmLocalMemoryBackend
-    private let providerSettings = LocalProviderSettingsService()
+    let providerSettings = LocalProviderSettingsService()
     private lazy var titles = ChatTitleWriter(settings: providerSettings)
     private var harnesses: [String: DiscoveredHarness] = [:]
     private var inFlightProvidersScan: Task<[BrowserAskProvider], Never>?
@@ -130,6 +130,10 @@ final class OhmMacAskBackend: BrowserAskBackend {
     private nonisolated(unsafe) var credentialsObserver: NSObjectProtocol?
     private var threadHosts: [UUID: ThreadHost] = [:]
     private var openingHosts: [UUID: Task<ThreadHost, Error>] = [:]
+    /// What each chat was asked last. The turn a steer cuts short is still running in the history sent along with it,
+    /// so it is missing there.
+    private var lastRequests: [UUID: BrowserAskTurn] = [:]
+    var onTurnStart: (@MainActor () -> Void)?
     private var turnTasks: [UUID: (turnID: UUID, task: Task<Void, Never>, sawTerminal: Bool)] = [:]
     private let turns = OhmThreadTurnRegistry()
     private lazy var approvals = OhmAskApprovalRouter(trust: browser.trust) { [weak self] threadID, turnID in
@@ -312,6 +316,11 @@ final class OhmMacAskBackend: BrowserAskBackend {
     func run(_ request: BrowserAskTurnRequest) -> AsyncStream<BrowserAskEvent> {
         // Claim ownership synchronously before any await so a late turn cannot overwrite its replacement.
         turns.claim(threadID: request.threadID, turnID: request.turnID)
+        onTurnStart?()
+        let request = Self.keepingInterrupted(lastRequests[request.threadID], in: request)
+        lastRequests[request.threadID] = BrowserAskTurn(
+            id: request.turnID, prompt: request.prompt, state: .redirected, attachedPage: request.page,
+            spaceID: request.spaceID)
         let prior = turnTasks[request.threadID]
         if let prior, !prior.sawTerminal { prior.task.cancel() }
         return AsyncStream { continuation in
@@ -349,6 +358,7 @@ final class OhmMacAskBackend: BrowserAskBackend {
                         self.markTransportUsed(request.threadID)
                     }
                     self.turnTasks[request.threadID] = nil
+                    self.lastRequests[request.threadID] = nil
                 }
                 self.hibernateIdleTransports(excluding: [])
                 continuation.finish()
@@ -536,7 +546,7 @@ final class OhmMacAskBackend: BrowserAskBackend {
             allowsRecentContext
             ? browser.proactiveContext(
                 for: request.prompt, access: origin.access, excludingThreadID: request.threadID,
-                excludingAddresses: attachedAddresses)
+                excludingAddresses: attachedAddresses, includesFrequentSites: request.priorTurns.isEmpty)
             : nil
         async let promptTask = Self.prompt(for: request)
         var working: UUID?
@@ -608,7 +618,7 @@ final class OhmMacAskBackend: BrowserAskBackend {
         guard canContinue(threadID: request.threadID, turnID: request.turnID), browser.allowsMemory(origin.access)
         else { return }
         let pageExcerpt: PrefetchedPageExcerpt?
-        let bundle: MemoryBundle
+        let bundle: OhmTurnMemory
         let recentContext: String?
         var prompt: String
         if !origin.access.isPrivateSpace && isPageSpaceAllowed(), let prefetchTask {
@@ -629,7 +639,15 @@ final class OhmMacAskBackend: BrowserAskBackend {
         }
         guard canContinue(threadID: request.threadID, turnID: request.turnID), browser.allowsMemory(origin.access)
         else { return }
-        continuation.yield(.memoryUsed(spaceID: origin.spaceID, receipts: bundle.receipts.map(Self.receipt)))
+        continuation.yield(.memoryUsed(spaceID: origin.spaceID, receipts: []))
+        let told: (text: String?, receipts: [MemoryDeliveryReceipt]) =
+            if contextIsPrivate {
+                (nil, [])
+            } else if isOnDevice {
+                bundle.onDevice().map { ($0.text, $0.receipts) } ?? (nil, [])
+            } else {
+                (bundle.briefing, bundle.receipts)
+            }
         var besideCommand = request.command.map { String(prompt.dropFirst($0.count)) }
         let canRunHooks =
             !isOnDevice && !origin.access.isPrivateSpace && browser.trust(of: request.threadID).dial != .look
@@ -714,9 +732,10 @@ final class OhmMacAskBackend: BrowserAskBackend {
             } else {
                 (nil, nil)
             }
-        let dynamicContextPrompt: String?
+        let steerCue = Self.steerCue(for: request)
+        let turnContext: String?
         if isOnDevice {
-            dynamicContextPrompt = Self.onDeviceDynamicContext(
+            let pageContext = Self.onDeviceDynamicContext(
                 pageTitle: contextIsPrivate ? nil : (request.page?.title ?? tabMetadata.title),
                 pageAddress: contextIsPrivate ? nil : (request.page?.address ?? tabMetadata.address),
                 excerpt: contextIsPrivate
@@ -728,22 +747,27 @@ final class OhmMacAskBackend: BrowserAskBackend {
                                 excerpt: String($0.excerpt.prefix(Self.maxOnDevicePageExcerptCharacters)))
                         },
                 isPrivateSpace: contextIsPrivate)
+            turnContext = Self.joined([told.text, pageContext, steerCue])
         } else {
             let baseContext = OhmContextLayer.turnContext(
                 pageTitle: contextIsPrivate ? nil : (request.page?.title ?? tabMetadata.title),
                 pageAddress: contextIsPrivate ? nil : (request.page?.address ?? tabMetadata.address),
                 tabID: contextIsPrivate
                     ? nil : peerTabs.tabs.first { $0.address == request.page?.address }?.id ?? targetTabID,
-                space: browser.spaceContext(for: request), peerTabs: peerTabs.context, memory: bundle,
+                space: browser.spaceContext(for: request), peerTabs: peerTabs.context, memory: bundle.routed,
                 isPrivateSpace: contextIsPrivate, supportsHandwriting: request.supportsHandwriting)
-            let parts = [baseContext, contextIsPrivate ? nil : recentContext].compactMap { $0 }
-            dynamicContextPrompt = parts.isEmpty ? nil : parts.joined(separator: "\n\n")
+            turnContext = Self.joined([told.text, baseContext, contextIsPrivate ? nil : recentContext, steerCue])
+        }
+        // A private Space's turn carries no context, so the cue goes with the message itself.
+        if origin.access.isPrivateSpace, let steerCue {
+            prompt = "\(steerCue)\n\n\(prompt)"
+            besideCommand = besideCommand.map { "\(steerCue)\n\n\($0)" }
         }
         let harnessRequest = makeHarnessRequest(
             threadID: request.threadID, session: session, prompt: prompt,
             command: request.command.flatMap { words in besideCommand.map { (words, $0) } },
             resumeFallbackPrompt: resumeFallbackPrompt,
-            dynamicContextPrompt: dynamicContextPrompt,
+            dynamicContextPrompt: turnContext,
             modelID: request.modelID, effortID: request.effortID, compactLimit: request.compactLimit, policy: policy)
         let readPage =
             contextIsPrivate
@@ -751,6 +775,9 @@ final class OhmMacAskBackend: BrowserAskBackend {
             : browser.readPage(
                 address: request.page?.address, tabID: targetTabID, spaceID: request.page?.spaceID ?? origin.spaceID)
         if let readPage { continuation.yield(.pageRead(readPage)) }
+        if !told.receipts.isEmpty {
+            continuation.yield(.memoryUsed(spaceID: origin.spaceID, receipts: told.receipts.map(Self.receipt)))
+        }
         var sawOutput = false
         var savedSession = false
         var pageSteps: [String: UUID?] = [:]
@@ -953,6 +980,30 @@ final class OhmMacAskBackend: BrowserAskBackend {
         return parts.isEmpty ? nil : parts.joined(separator: "\n\n")
     }
 
+    /// What an agent hears beside a message that cut its work short. The chat never shows it.
+    static func steerCue(for request: BrowserAskTurnRequest) -> String? {
+        guard request.steer else { return nil }
+        return "The user sent this message while you were still working on the previous request. Address their message "
+            + "first; unless they asked you to stop, cancel, or change direction, immediately continue and finish the "
+            + "interrupted task without waiting to be asked."
+    }
+
+    /// `request` with the turn it cut short in its history, which a session that starts afresh goes on from.
+    static func keepingInterrupted(_ last: BrowserAskTurn?, in request: BrowserAskTurnRequest) -> BrowserAskTurnRequest
+    {
+        guard request.steer, let last, last.id != request.turnID,
+            !request.priorTurns.contains(where: { $0.id == last.id })
+        else { return request }
+        var request = request
+        request.priorTurns.append(last)
+        return request
+    }
+
+    private static func joined(_ parts: [String?]) -> String? {
+        let parts = parts.compactMap { $0 }
+        return parts.isEmpty ? nil : parts.joined(separator: "\n\n")
+    }
+
     private static func sanitizedOnDevicePrompt(_ prompt: String) -> String {
         let cleaned =
             prompt
@@ -1046,6 +1097,7 @@ final class OhmMacAskBackend: BrowserAskBackend {
         pendingStopHookRetryThreads.remove(threadID)
         turns.revoke(threadID: threadID)
         turnTasks.removeValue(forKey: threadID)?.task.cancel()
+        lastRequests.removeValue(forKey: threadID)
         openingHosts.removeValue(forKey: threadID)?.cancel()
         pendingEvictions.remove(threadID)
         removeSavedSession(for: threadID)
@@ -1070,6 +1122,7 @@ final class OhmMacAskBackend: BrowserAskBackend {
         scheduledTaskStoreStorage = nil
         for entry in turnTasks.values { entry.task.cancel() }
         turnTasks.removeAll()
+        lastRequests.removeAll()
         for task in openingHosts.values { task.cancel() }
         openingHosts.removeAll()
         for entry in transports.values { await entry.transport.stop() }
@@ -1685,6 +1738,8 @@ final class OhmMacAskBackend: BrowserAskBackend {
             case .hostAlias: String(localized: "Related site")
             case .projectBinding: String(localized: "This project")
             case .routineBinding: String(localized: "This routine")
+            case .spaceRule where receipt.scopeLabel == MemoryBlockMetadata.Scope.global.label:
+                String(localized: "Every Space")
             case .spaceRule: String(localized: "This Space")
             case .pinned: String(localized: "Pinned")
             case .lexicalBM25: String(localized: "Matches your question")

@@ -14,12 +14,15 @@ extension OhmOhmBrowserBridge {
 
     func signIn(tabID: UUID, _ turn: SignInTurn) async throws -> SignInOutcome {
         let signIn: AgentSignIn
+        var allowedID: UUID?
         switch turn {
         case .begin(let account):
             signIn = AgentSignIn(page: TabSignIn(tabID: tabID, bridge: self), account: account)
             signIns[tabID] = signIn
         case .allowed(let id):
-            application.vault.allow(id, asOwner: !isPersonHere)
+            allowedID = id
+            application.vault.allow(
+                id, asOwner: OwnersYesCheck().stands(isPersonHere: isPersonHere, hasFullAccess: hasFullAccess))
             fallthrough
         case .personDone:
             guard let begun = signIns[tabID] else { throw BrowserBridgeError.tabNotFound(tabID) }
@@ -33,6 +36,8 @@ extension OhmOhmBrowserBridge {
             forget(tabID)
         }
         let outcome = try await signIn.run()
+        // Full Access said yes and the sign-in still asks, so only its owner's own yes will do.
+        if case .asksFirst(let id, _, _) = outcome, id == allowedID { throw OhmVaultError.ownerElsewhere }
         if case .signedIn = outcome { signIns[tabID] = nil }
         return outcome
     }
@@ -80,6 +85,17 @@ extension OhmOhmBrowserBridge {
 
     func savedSignIns(at url: URL, named account: String?) async throws -> [SavedSignIn] {
         try await application.vault.signIns(toSiteOf: url, named: account, asker: vaultAsker, browser: browser)
+    }
+}
+
+/// Whether a yes to a sign-in is its owner's, given at the linked device they follow the chat from. Full Access says
+/// yes by itself, which is nobody's, so it never stands in for them where a login always asks.
+struct OwnersYesCheck {
+    // gdp: law Full Access is nobody's yes: hasFullAccess implies !result
+    // gdp: law At this Mac the vault asks by itself: isPersonHere implies !result
+    // gdp: law An answer from a linked device is its owner's: (!isPersonHere && !hasFullAccess) implies result
+    func stands(isPersonHere: Bool, hasFullAccess: Bool) -> Bool {
+        return !isPersonHere && !hasFullAccess
     }
 }
 

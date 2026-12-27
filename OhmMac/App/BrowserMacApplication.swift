@@ -1,4 +1,5 @@
 import AppKit
+import OhmMemory
 import SwiftUI
 import UserNotifications
 
@@ -341,6 +342,10 @@ final class BrowserMacApplication {
             OhmOhmBrowserBridge.reapIdleAgentTabsAggressively(in: self)
         }
         memoryPressure?.start()
+        // Clearing Context Awareness forgets what it taught, even before anyone opens Agents.
+        Task(priority: .utility) { [vault = OhmLocalMemoryBackend().vault] in
+            await ContextBlockStore.shared.linkActivityMemory(to: vault)
+        }
         if !isolated {
             if OhmAIFeatures.shared.isEnabled {
                 startMenuBarWatcher()
