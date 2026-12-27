@@ -23,6 +23,11 @@ final class BrowserPageEngineMoveTests: XCTestCase {
         let corePage = page.corePage
         let engines = browser.core.engines
         let leftView = try XCTUnwrap(page.webKitView)
+        // The old engine has already answered a document. Its session can
+        // evaluate replies only in that engine's frames.
+        page.cosmeticFilters = BrowserCosmeticFilterSession(
+            webView: leftView, core: browser.core, spaceID: space.id, picker: page.elementPicker)
+        _ = try browser.core.send(AddFilterListText(id: UUID(), name: "Mine", text: "moves.example##.promo"))
 
         // The core closes the page on the engine it leaves.
         engines.run(.closePage(ClosePage(pageID: corePage.id, keepsState: false)), on: .webKit)
@@ -50,5 +55,18 @@ final class BrowserPageEngineMoveTests: XCTestCase {
         }
         XCTAssertEqual(movedView.url?.absoluteString, "about:blank")
         XCTAssertNil(leftView.url)
+
+        let url = try XCTUnwrap(URL(string: "https://moves.example/"))
+        movedView.loadSimulatedRequest(URLRequest(url: url), responseHTML: "<div class='promo'>Offer</div>")
+        for _ in 0..<150 {
+            if movedView.url == url, !movedView.isLoading,
+                try await movedView.evaluateJavaScript("getComputedStyle(document.querySelector('.promo')).display")
+                    as? String == "none"
+            {
+                return
+            }
+            try await Task.sleep(for: .milliseconds(20))
+        }
+        XCTFail("The new view never received the custom list's cosmetic rule.")
     }
 }

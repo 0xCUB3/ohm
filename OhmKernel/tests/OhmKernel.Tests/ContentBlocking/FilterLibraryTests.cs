@@ -60,7 +60,7 @@ public sealed partial class FilterLibraryTests {
     private static unsafe partial int ohm_content_filter_slot_check(nint slot,
         ContentFilterLibrary.Request* request, ContentFilterLibrary.Decision* decision);
 
-    private static unsafe bool SlotBlocks(nint slot, string url, string page) {
+    internal static unsafe bool SlotBlocks(nint slot, string url, string page) {
         byte[] urlBytes = Encoding.UTF8.GetBytes(url), pageBytes = Encoding.UTF8.GetBytes(page);
         ContentFilterLibrary.Decision decision = default;
         fixed (byte* urlPointer = urlBytes)

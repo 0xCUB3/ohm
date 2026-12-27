@@ -1,3 +1,4 @@
+using System.Security.Cryptography;
 using System.Text;
 using System.Text.Json.Nodes;
 
@@ -72,15 +73,24 @@ internal sealed partial class FilterLibrary {
     /// Whether `name` is of a list the person added.
     private static bool IsAdded(string name) => name.StartsWith(AddedPrefix, StringComparison.Ordinal);
 
-    /// Takes back the text of each list the person added that the device still
-    /// holds though its state does not say so.
+    /// An edit can replace the file before its digest is saved. Verify added
+    /// lists before either cache is keyed: a cache hit skips reading the text.
     private void RecoverAddedLists() {
         try {
             var lists = new DirectoryInfo(Path.Combine(folder!, "lists"));
             if (!lists.Exists) return;
             foreach (var file in lists.EnumerateFiles(AddedPrefix + "*.txt")) {
-                string name = Path.GetFileNameWithoutExtension(file.Name);
-                if (copies.GetValueOrDefault(name)?.Digest is null) TakeBack(name, File.ReadAllBytes(file.FullName));
+                try {
+                    if (file.Length > MaximumListBytes) continue;
+                    string name = Path.GetFileNameWithoutExtension(file.Name);
+                    if (copies.GetValueOrDefault(name)?.Digest is { } digest) {
+                        using var stream = file.OpenRead();
+                        if (Convert.ToHexStringLower(SHA256.HashData(stream)) == digest) continue;
+                    }
+                    TakeBack(name, File.ReadAllBytes(file.FullName));
+                } catch (Exception error) when (error is IOException or UnauthorizedAccessException) {
+                    // An unreadable list leaves the others recoverable.
+                }
             }
         } catch (Exception error) when (error is IOException or UnauthorizedAccessException) {
             // The next launch tries again.

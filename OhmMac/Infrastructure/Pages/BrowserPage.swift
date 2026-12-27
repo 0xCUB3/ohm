@@ -684,7 +684,6 @@ final class BrowserPage: NSObject, BrowserMediaSessionCommandEndpoint {
         faviconData = nil
         sharingPicker = nil
         printOperation = nil
-        cosmeticFilters = nil
         cancelElementPicking()
         elementForAsk = nil
         selectionForAsk = nil
@@ -696,6 +695,9 @@ final class BrowserPage: NSObject, BrowserMediaSessionCommandEndpoint {
         tearDownEngine()
     }
     private func tearDownEngine() {
+        // A session sends its answers through the engine that received the
+        // request. WebKit creates the next one on its first message.
+        cosmeticFilters = nil
         cancelNoteFollowing()
         autofill?.hide()
         faviconSession?.stop()

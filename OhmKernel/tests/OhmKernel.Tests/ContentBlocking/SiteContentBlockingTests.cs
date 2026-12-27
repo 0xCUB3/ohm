@@ -51,23 +51,46 @@ public sealed partial class BrowserContractsTests {
         using var directory = new StorageDirectory();
         var id = Guid.NewGuid();
         string folder = Path.Combine(directory.Path, "ContentFilter"), state = Path.Combine(folder, "state.json");
-        const string rules = "news.example##.feed", edited = "news.example##.feed\nnews.example##.stories";
+        // Both caches survive a new build. An edit may have replaced the
+        // text just before the previous launch ended, leaving the old digest.
+        const string page = "https://www.youtube.com/";
+        const string rules = "youtube.com##.old\n||before.example^";
+        const string edited = "youtube.com##ytd-rich-section-renderer\n||shorts.example^";
+        string previous;
         {
-            var (app, _, _) = DeviceApp(directory);
+            var (app, _, spaces) = DeviceApp(directory);
             using var disposal = app;
             app.Send(new AddFilterListText(id, "Mine", rules));
+            var query = new DocumentCosmetics(SpaceId(spaces[0]!), page, page, First: true, [], [], []);
+            Assert.True(SpinWait.SpinUntil(() => !app.Query(query).Pending, TimeSpan.FromSeconds(30)));
+            Assert.Contains(".old", app.Query(query).Style);
+            Assert.True(SpinWait.SpinUntil(() => app.Query(new ContentRuleLists()).Identifiers.Count > 0, TimeSpan.FromSeconds(30)));
+            previous = Assert.Single(app.Query(new ContentRuleLists()).Identifiers);
         }
-        if (damaged == "edit") File.WriteAllText(Path.Combine(folder, "lists", $"custom-{id:N}.txt"), edited);
+        bool changed = damaged == "edit";
+        if (changed) File.WriteAllText(Path.Combine(folder, "lists", $"custom-{id:N}.txt"), edited);
         else File.WriteAllText(state, damaged == "state" ? "{" : File.ReadAllText(state).Replace("\"digest\":\"", "\"digest\":0,\"was\":\"", StringComparison.Ordinal));
         {
             var (app, _, spaces) = DeviceApp(directory);
             using var disposal = app;
-            // The device lacks the catalog's lists, so only the person's own say what hides.
-            foreach (var kind in ContentBlockKind.Switches) app.Send(new SetFilterKind(kind, IsOn: false));
-            string Hidden() => app.Query(new DocumentCosmetics(SpaceId(spaces[0]!), "https://news.example/", "https://news.example/", First: true, [], [], [])).Style;
-            Assert.True(SpinWait.SpinUntil(() => Hidden().Contains(damaged == "edit" ? ".stories" : ".feed", StringComparison.Ordinal), TimeSpan.FromSeconds(30)));
-            Assert.Equal(damaged == "edit" ? edited : rules, app.Query(new GetFilterListText(id)));
-            Assert.Equal(FilterListHealth.Current, Assert.Single(app.Query(new GetFilterLists()).CustomLists).Health);
+            var space = SpaceId(spaces[0]!);
+            var list = Assert.Single(app.Query(new GetFilterLists()).CustomLists);
+            Assert.True(list.List.IsOn);
+            Assert.Equal(FilterListHealth.Current, list.Health);
+            Assert.Equal(changed ? edited : rules, app.Query(new GetFilterListText(id)));
+            var slot = app.ContentFilterSlot();
+            var query = new DocumentCosmetics(space, page, page, First: true, [], [], []);
+            Assert.True(SpinWait.SpinUntil(() => !app.Query(query).Pending, TimeSpan.FromSeconds(30)));
+            Assert.Contains(changed ? "ytd-rich-section-renderer" : ".old", app.Query(query).Style);
+            Assert.Equal(!changed, FilterLibraryTests.SlotBlocks(slot, "https://before.example/ad.js", page));
+            if (!changed) return;
+            Assert.True(FilterLibraryTests.SlotBlocks(slot, "https://shorts.example/ad.js", page));
+            Assert.DoesNotContain(".old", app.Query(query).Style);
+            Assert.Contains("ytd-rich-section-renderer", app.Query(new PageScriptlets(space, page, page)).Isolated);
+            Assert.True(SpinWait.SpinUntil(() => app.Query(new ContentRuleLists()).Identifiers.Any(value => value != previous),
+                TimeSpan.FromSeconds(30)));
+            var source = app.Query(new ContentRuleListSource(Assert.Single(app.Query(new ContentRuleLists()).Identifiers)));
+            Assert.Contains("shorts", File.ReadAllText(source.Path!));
         }
     }
 
