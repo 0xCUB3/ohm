@@ -6,6 +6,7 @@ from __future__ import annotations
 import pathlib
 import importlib.util
 import plistlib
+import shutil
 import subprocess
 import tempfile
 import unittest
@@ -115,12 +116,30 @@ class DirectDistributionContractTests(unittest.TestCase):
                 self.assertEqual(find(), (fitting, profiles[fitting]))
                 self.assertEqual(find(fitting), find())
 
-            extension = folder / "Provider.appex"
-            (extension / "Contents/MacOS").mkdir(parents=True)
-            (extension / "Contents/Info.plist").write_bytes(plistlib.dumps(
-                {"CFBundleExecutable": "Provider", "CFBundleIdentifier": f"app.example{suffix}"}))
+            # The WebKit export used for packaging can omit AutoFill even when
+            # the host profile grants it. The host redeems the import token.
+            declared = {"com.apple.security.network.client": True}
+            self.assertEqual(PACKAGING.host_entitlements(declared, app, None), declared)
+            for denied in (None, profile(autofill=False)):
+                with self.subTest(host=denied), self.assertRaisesRegex(ValueError, "autofill-credential-provider"):
+                    PACKAGING.host_entitlements(declared, denied, profiles[fitting])
+            host = PACKAGING.host_entitlements(declared, app, profiles[fitting])
+            self.assertEqual(host, {"com.apple.security.network.client": True, PACKAGING.AUTOFILL_ENTITLEMENT: True})
+            with self.assertRaisesRegex(ValueError, "autofill-credential-provider"):
+                PACKAGING.host_entitlements(host, None, None)
+
             (folder / "main.c").write_text("int main(void) { return 0; }\n")
-            subprocess.run(["clang", str(folder / "main.c"), "-o", str(extension / "Contents/MacOS/Provider")], check=True)
+            subprocess.run(["clang", str(folder / "main.c"), "-o", str(folder / "main")], check=True)
+
+            def bundle(name, identifier):
+                target = folder / name
+                (target / "Contents/MacOS").mkdir(parents=True)
+                (target / "Contents/Info.plist").write_bytes(plistlib.dumps(
+                    {"CFBundleExecutable": target.stem, "CFBundleIdentifier": identifier}))
+                shutil.copy2(folder / "main", target / "Contents/MacOS" / target.stem)
+                return target
+
+            extension = bundle("Provider.appex", f"app.example{suffix}")
             sandboxed = PACKAGING.provider_entitlements(REPOSITORY_ROOT, None)
             entitlements = PACKAGING.provider_entitlements(REPOSITORY_ROOT, profiles[fitting])
             self.assertEqual(sandboxed, {"com.apple.security.app-sandbox": True})
@@ -130,20 +149,28 @@ class DirectDistributionContractTests(unittest.TestCase):
                 "com.apple.developer.team-identifier": "TEAM", "com.apple.security.app-sandbox": True,
                 "keychain-access-groups": ["TEAM.app.ohm.browser"]})
 
-            def sign(signed):
+            def sign(target, signed):
                 (folder / "signed.plist").write_bytes(plistlib.dumps(signed))
                 subprocess.run(["codesign", "--force", "--sign", "-", "--entitlements", str(folder / "signed.plist"),
-                                str(extension)], check=True, capture_output=True)
+                                str(target)], check=True, capture_output=True)
 
-            sign({})
+            sign(extension, {})
             with self.assertRaisesRegex(SystemExit, "app-sandbox"):
                 PACKAGING.require_provider_entitlements(extension, sandboxed)
             (extension / "Contents/embedded.provisionprofile").touch()
-            sign({**entitlements, "keychain-access-groups": ["TEAM.other"]})
+            sign(extension, {**entitlements, "keychain-access-groups": ["TEAM.other"]})
             with self.assertRaisesRegex(SystemExit, "keychain-access-groups"):
                 PACKAGING.require_provider_entitlements(extension, entitlements)
-            sign(entitlements)
+            sign(extension, entitlements)
             PACKAGING.require_provider_entitlements(extension, entitlements)
+
+            application = bundle("Host.app", "app.example")
+            (application / "Contents/embedded.provisionprofile").touch()
+            sign(application, declared)
+            with self.assertRaisesRegex(SystemExit, "autofill-credential-provider"):
+                PACKAGING.require_provider_entitlements(application, host)
+            sign(application, host)
+            PACKAGING.require_provider_entitlements(application, host)
 
     def test_the_launcher_loads_the_core_at_launch_where_its_header_has_room(self) -> None:
         core = b"@executable_path/../Frameworks/OhmKernel.Native.dylib"

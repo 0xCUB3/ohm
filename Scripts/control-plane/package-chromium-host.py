@@ -117,6 +117,16 @@ def find_provider_profile(explicit, app_path, app_profile, identity):
     return max(fitting, key=lambda found: found[1]["ExpirationDate"], default=(None, None))
 
 
+def host_entitlements(declared, app_profile, provider_profile):
+    """The extension advertises Credential Exchange, but AuthenticationServices
+    checks the host's own signature when it redeems the import token."""
+    if not provider_profile and not declared.get(AUTOFILL_ENTITLEMENT):
+        return declared
+    if (app_profile or {}).get("Entitlements", {}).get(AUTOFILL_ENTITLEMENT) is not True:
+        raise ValueError(f"The host's --provisioning-profile must grant {AUTOFILL_ENTITLEMENT}")
+    return {**declared, AUTOFILL_ENTITLEMENT: True}
+
+
 def provider_entitlements(repo, profile):
     """What the credential provider is signed with. macOS registers no
     extension outside the sandbox, and kills one that claims AutoFill
@@ -129,13 +139,13 @@ def provider_entitlements(repo, profile):
             SANDBOX_ENTITLEMENT: True, APPLICATION_ID: granted[APPLICATION_ID], TEAM_ID: granted[TEAM_ID]}
 
 
-def require_provider_entitlements(provider, expected):
-    """Without these, macOS never lists Ohm in AutoFill or in Passwords, and says nothing."""
-    signed = signed_entitlements(provider)
+def require_provider_entitlements(bundle, expected):
+    """Check the signed host or extension, including its embedded AutoFill profile."""
+    signed = signed_entitlements(bundle)
     if missing := sorted(key for key, value in expected.items() if signed.get(key) != value):
-        raise SystemExit(f"{provider.name} is signed without its {', '.join(missing)}")
-    if AUTOFILL_ENTITLEMENT in expected and not (provider / "Contents/embedded.provisionprofile").is_file():
-        raise SystemExit(f"{provider.name} claims AutoFill without a provisioning profile")
+        raise SystemExit(f"{bundle.name} is signed without its {', '.join(missing)}")
+    if expected.get(AUTOFILL_ENTITLEMENT) and not (bundle / "Contents/embedded.provisionprofile").is_file():
+        raise SystemExit(f"{bundle.name} claims AutoFill without a provisioning profile")
 
 
 def require_helper_entitlements(frameworks):
@@ -567,7 +577,7 @@ def main():
         project_setting(repo, "OHM_MAC_BUNDLE_IDENTIFIER") if args.product
         else "com.pauldavis.ohm.chromium-baseline" if args.baseline
         else "com.pauldavis.ohm.control-plane.chromium")
-    product_entitlements = None
+    product_entitlements = {}
     if args.entitlements:
         with args.entitlements.open("rb") as stream:
             product_entitlements = plistlib.load(stream)
@@ -624,6 +634,7 @@ def main():
         try:
             provider_profile_path, provider_profile = find_provider_profile(
                 args.extension_provisioning_profile, args.provisioning_profile, profile, identity)
+            product_entitlements = host_entitlements(product_entitlements, profile, provider_profile)
         except ValueError as error:
             parser.error(str(error))
         if args.distribution and not provider_profile:
@@ -772,7 +783,7 @@ def main():
         shutil.copy2(args.provisioning_profile, output / "Contents/embedded.provisionprofile")
     if provider_profile:
         shutil.copy2(provider_profile_path, output / CREDENTIAL_PROVIDER / "Contents/embedded.provisionprofile")
-    entitlements = {output: {**(product_entitlements or {}), **(cloud_entitlements or {})}}
+    entitlements = {output: {**product_entitlements, **(cloud_entitlements or {})}}
     if args.product:
         entitlements[output / CREDENTIAL_PROVIDER] = provider_entitlements(repo, provider_profile)
     if args.distribution:
@@ -811,6 +822,8 @@ def main():
                          ["--timestamp", "--options", "runtime", "--sign", args.signing_identity],
                          chromium_engine.engine_key(repo), args.engine_archive and args.engine_archive.resolve())
     if args.product:
+        if provider_profile:
+            require_provider_entitlements(output, {AUTOFILL_ENTITLEMENT: True})
         print(f"Packaged {output} as {identity}. It launches without switches and registers "
               "for HTTP, HTTPS and HTML documents once it is installed and its signature is accepted. "
               "Distribution still requires signing and provisioning that identity.")
