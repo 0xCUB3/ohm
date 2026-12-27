@@ -276,7 +276,7 @@ private struct OrbitTabCellView: View {
                 OrbitTabContextMenuContent(tab: tab, space: space, model: model, isInStrip: centered)
                 if centered {
                     Divider()
-                    BrowserCustomizeToolbarButton()
+                    BrowserToolbarMenuItems()
                 }
             }
             .labelStyle(.titleAndIcon)

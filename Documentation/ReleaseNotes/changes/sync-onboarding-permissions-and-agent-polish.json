@@ -604,7 +604,7 @@
     {
       "id": "unified-horizontal-agents-sidebar-and-downloads-popover",
       "category": "improved",
-      "message": "Compact and Separate tab layouts now share the window's single native sidebar for Agents with a glass title switcher when hidden, and the Downloads popover uses balanced concentric spacing and dynamic height.",
+      "message": "In Compact and Separate, the Agents tab has its own resizable chat list that Show or Hide Sidebar opens and closes, with a glass title switcher when hidden. The tab sidebar now belongs to Vertical alone, and toolbar menus switch the Tab Layout. The Downloads popover uses balanced concentric spacing and dynamic height.",
       "platforms": [
         "mac"
       ]

@@ -17,12 +17,9 @@ struct BrowserToolbarItem {
 
     // MARK: - Static Variables
 
-    static let sidebar = BrowserToolbarItem(
-        name: "sidebar", title: String(localized: "Sidebar"), symbol: "sidebar.left",
-        view: { $0.host(BrowserToolbarSidebarButton(state: $0)) }, perform: { $0.actions?.toggleSidebar() })
     static let spaces = BrowserToolbarItem(
         name: "spaces", title: String(localized: "Spaces"), symbol: "circle.grid.2x2", showsViewInPalette: true,
-        isShown: { $0.model.browser.spaceModels.count > 1 && !$0.showsSidebar },
+        isShown: { $0.model.browser.spaceModels.count > 1 },
         view: { $0.host(OrbitSpacePickerView(model: $0.model)) },
         menu: { $0.menu(OrbitSpacePickerMenu(model: $0.model)) })
     static let history = BrowserToolbarItem(
@@ -104,8 +101,8 @@ struct BrowserToolbarItem {
         menu: { $0.askHeader.content?.actions() ?? NSMenu() })
 
     static let all = [
-        sidebar, spaces, history, blocking, location, downloads, share, activity, askTab, ask, newTab, askHistory,
-        askNew, askExpand, askMore,
+        spaces, history, blocking, location, downloads, share, activity, askTab, ask, newTab, askHistory, askNew,
+        askExpand, askMore,
     ]
 
     // MARK: - Variables
@@ -173,10 +170,8 @@ struct BrowserToolbarItem {
         if name == BrowserToolbarArrangement.location || BrowserToolbarArrangement.askItems.contains(name) {
             item.visibilityPriority = .high
         }
-        // Last in line, it would be the first in the overflow menu, and either pane's button stays as panes move.
-        if [BrowserToolbarArrangement.askToggle, Self.sidebar.name].contains(name) {
-            item.visibilityPriority = .init(rawValue: 500)
-        }
+        // Last in line, it would be the first in the overflow menu, and it stays as Ask's pane moves.
+        if name == BrowserToolbarArrangement.askToggle { item.visibilityPriority = .init(rawValue: 500) }
         return item
     }
 

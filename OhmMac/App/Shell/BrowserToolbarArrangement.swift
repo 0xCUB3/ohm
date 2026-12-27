@@ -19,33 +19,30 @@ final class BrowserToolbarArrangement {
     private static let version = 3
     static let location = "location"
     static let askToggle = "ask"
-    private static let sidebar = "sidebar"
     /// Ask's own items, which only show above it and are no part of the person's order.
     static let askItems = ["ask.history", "ask.new", askExpand, "ask.more"]
     /// Opens Ask's sidebar in a tab, as the pill does where it ends the toolbar.
     static let askExpand = "ask.expand"
     private static let askDivider = NSToolbarItem.Identifier.inspectorTrackingSeparator.rawValue
-    private static let sidebarDivider = NSToolbarItem.Identifier.sidebarTrackingSeparator.rawValue
     private static let space = NSToolbarItem.Identifier.space.rawValue
     private static let flexibleSpace = NSToolbarItem.Identifier.flexibleSpace.rawValue
     /// The items an extension's icon goes in front of.
     private static let closingItems = ["downloads", "share", "activity", "askTab", "newTab", askToggle]
     /// The items Customize Toolbar offers that no toolbar starts out with.
     static let optional = ["askTab"]
-    private static let items = [sidebar, "spaces", "history", "blocking", location] + closingItems
+    private static let items = ["spaces", "history", "blocking", location] + closingItems
 
     /// Where everything starts out. Each group sits in its own glass, as Safari's do, and the pill that opens
     /// Ask is at the end, above the edge Ask comes in from.
     static let initial = spaced(
-        [sidebar, "spaces", space, "history", space, "blocking", flexibleSpace, location, flexibleSpace]
+        ["spaces", space, "history", space, "blocking", flexibleSpace, location, flexibleSpace]
             + closingItems.dropLast().filter { !optional.contains($0) } + [space, askToggle])
     /// Where everything started out in earlier versions, for those who never changed it.
     private static let former = [
         ["downloads", "share", "activity", "askTab", askToggle, "newTab"],
         ["downloads", "share", "activity", "askTab", "newTab", space, askToggle],
     ].map { closing in
-        spaced(
-            [sidebar, "spaces", space, "history", space, "blocking", flexibleSpace, location, flexibleSpace] + closing)
+        spaced(["spaces", space, "history", space, "blocking", flexibleSpace, location, flexibleSpace] + closing)
     }
 
     // MARK: - Variables
@@ -123,27 +120,20 @@ final class BrowserToolbarArrangement {
     /// opens it, which stays where it is.
     static func dividingWidth(for items: [String]) -> CGFloat { items.last == askToggle ? 93 : 1 }
 
-    /// `items` as the toolbar shows them. The button that hides the sidebar sits at the sidebar's trailing edge,
-    /// as Safari's does, where the person left it first. Beside Ask, what belongs to it goes after the
-    /// `askDivider`, with the pill that closes it still at the far end where the person has it last. The pill opens
-    /// Ask in a tab too, so no other button does there.
+    /// `items` as the toolbar shows them. Beside Ask, what belongs to it goes after the `askDivider`, with the pill
+    /// that closes it still at the far end where the person has it last. The pill opens Ask in a tab too, so no other
+    /// button does there.
     static func dividing(_ items: [String], besideAsk: Bool, showingAskItems: Bool) -> [String] {
-        let leads = items.first == sidebar
-        let leading = leads ? [flexibleSpace, sidebar, sidebarDivider] : [sidebarDivider]
-        var page = Array(leads ? items.dropFirst() : items[...])
-        guard besideAsk else { return leading + page }
+        guard besideAsk else { return items }
         let shownItems = showingAskItems ? askItems : []
-        guard page.last == askToggle else { return leading + page + [askDivider] + shownItems }
-        page.removeLast(1 + spacesBeforeToggle(in: page))
-        return leading + page + [askDivider] + shownItems.filter { $0 != askExpand } + [flexibleSpace, askToggle]
+        guard items.last == askToggle else { return items + [askDivider] + shownItems }
+        let page = Array(items.dropLast(1 + spacesBeforeToggle(in: items)))
+        return page + [askDivider] + shownItems.filter { $0 != askExpand } + [flexibleSpace, askToggle]
     }
 
     /// The person's items in a toolbar that shows `shown`, with the spaces `order` has where the toolbar divides.
     static func items(in shown: [String], keeping order: [String]) -> [String] {
         var items = shown
-        if let divide = items.firstIndex(of: sidebarDivider) {
-            items = items[..<divide].filter { !isSpace($0) } + items[(divide + 1)...]
-        }
         if let divide = items.firstIndex(of: askDivider) {
             let closes = items[divide...].contains(askToggle)
             let spaces = order.last == askToggle ? spacesBeforeToggle(in: order) : 0

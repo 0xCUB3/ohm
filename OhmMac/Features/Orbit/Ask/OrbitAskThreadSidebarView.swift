@@ -1,7 +1,7 @@
 import AppKit
 import SwiftUI
 
-/// What the lists and menus of one Agents surface share: the window's sidebar of chats and the full Agents tab beside
+/// What the lists and menus of one Agents surface share: the vertical sidebar's chats and the full Agents tab beside
 /// them, or the inspector's title and its header.
 @Observable
 @MainActor
@@ -99,7 +99,8 @@ struct OrbitAskChatActions {
     }
 }
 
-/// Searchable conversation history shared by the window's sidebar and the menu under a chat's title.
+/// Searchable conversation history shared by the vertical sidebar, the full Agents tab and the menu under a chat's
+/// title.
 struct OrbitAskThreadSidebar: View {
     // MARK: - Static Variables
 
@@ -112,8 +113,10 @@ struct OrbitAskThreadSidebar: View {
 
     /// Where the list shows, which decides what is above its search.
     enum Place {
-        /// On the Agents side of the window's sidebar.
+        /// On the Agents side of the vertical sidebar.
         case sidebar
+        /// Beside the chat in the full Agents tab, where it can be hidden.
+        case tab(hide: () -> Void)
         /// Under the chat's title.
         case popover
     }
@@ -291,7 +294,7 @@ struct OrbitAskThreadSidebar: View {
     private var ask: AskSessionStore { actions.ask }
     private var browser: BrowserStore? { actions.model?.browser }
     private var isUndoOffered: Bool { actions.state.header.recentlySettled != nil }
-    private var isPopover: Bool { place == .popover }
+    private var isPopover: Bool { if case .popover = place { true } else { false } }
     private var showHost: Bool { ask.hosts.count > 1 }
 
     // MARK: - Body
@@ -352,6 +355,19 @@ struct OrbitAskThreadSidebar: View {
                 .foregroundStyle(.secondary)
                 .padding(.bottom, 6)
                 .accessibilityIdentifier("orbit-ask-new-thread")
+            case .tab(let hide):
+                // In line with the chat's own header, whose button for the list is where this one is.
+                HStack(spacing: 0) {
+                    Button("Hide Chat List", systemImage: "sidebar.left", action: hide)
+                        .modifier(OrbitTabStripSurface(isShown: true, isInteractive: true))
+                        .help("Hide Chat List").accessibilityIdentifier("orbit-ask-toggle-history")
+                    Spacer(minLength: 8)
+                    Button("New Chat", systemImage: "square.and.pencil") { actions.start() }
+                        .modifier(OrbitTabStripSurface(isShown: true, isInteractive: true))
+                        .help("New Chat").accessibilityIdentifier("orbit-ask-new-thread")
+                }
+                .frame(height: OrbitTokens.titlebarControlSize)
+                .padding(.vertical, 8)
             case .popover: Color.clear.frame(height: 8)
             }
             HStack(spacing: 8) {

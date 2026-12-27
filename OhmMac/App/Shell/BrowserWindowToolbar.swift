@@ -158,14 +158,14 @@ final class BrowserWindowToolbar: NSObject {
         }
     }
 
-    /// Keeps Ask shrinking before the page so the sidebar button stays out of overflow.
+    /// Keeps Ask shrinking before the page so the page's buttons stay out of overflow.
     private func limitPage() {
         guard let panes = (askSplit?.delegate as? NSSplitViewController)?.splitViewItems,
             let page = panes.first, let ask = panes.last
         else { return }
         let width =
             state.style == .items
-            ? BrowserToolbarState.minimumPageWidth(besideSidebar: state.showsSidebar)
+            ? BrowserToolbarState.minimumPageWidth
             : NSSplitViewItem.unspecifiedDimension
         if page.minimumThickness != width { page.minimumThickness = width }
         if ask.collapseBehavior != .useConstraints { ask.collapseBehavior = .useConstraints }
@@ -355,15 +355,13 @@ extension BrowserWindowToolbar: NSToolbarDelegate {
     }
     func toolbarImmovableItemIdentifiers(_ toolbar: NSToolbar) -> Set<NSToolbarItem.Identifier> {
         let names = [BrowserToolbarArrangement.location] + BrowserToolbarArrangement.askItems
-        return Set(names.map { .init($0) } + [.sidebarTrackingSeparator, .inspectorTrackingSeparator])
+        return Set(names.map { .init($0) } + [.inspectorTrackingSeparator])
     }
 
     func toolbar(_ toolbar: NSToolbar, itemIdentifier: NSToolbarItem.Identifier, canBeInsertedAt index: Int) -> Bool {
         guard index != NSNotFound else { return true }
         let ids = toolbar.itemIdentifiers
-        let first = ids.firstIndex(of: .sidebarTrackingSeparator).map { $0 + 1 } ?? 0
-        let last = ids.firstIndex(of: .inspectorTrackingSeparator) ?? ids.count
-        return first...max(first, last) ~= index
+        return index <= ids.firstIndex(of: .inspectorTrackingSeparator) ?? ids.count
     }
 
     func toolbar(

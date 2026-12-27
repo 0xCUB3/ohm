@@ -62,6 +62,11 @@ extension EnvironmentValues {
 /// Native Ask view used both inside the macOS AI inspector sidebar (`onCloseDrawer != nil`)
 /// and when an Ask thread is opened as a full browser tab or split pane.
 struct OrbitAskTabView: View {
+    // MARK: - Static Variables
+
+    /// Whether the person closed the list of chats in the full tab, which it has only without a vertical sidebar.
+    static let hidesChatListKey = "ohm.ask.hidesHistory"
+
     // MARK: - Variables
 
     var isDrawerPresented: Bool = true
@@ -140,6 +145,11 @@ extension BrowserAskThread {
 private struct OrbitAskTabContent: View, Equatable {
     // MARK: - Static Variables
 
+    private static let chatListWidths = 212.0...480.0
+    private static let defaultChatListWidth = 270.0
+    /// What the chat keeps beside the list, which goes under the chat's title in a tab too narrow for both.
+    private static let leastWidthBesideChatList: CGFloat = 460
+    private static let leastWidthWithChatList: CGFloat = 720
     static let readingWidth: CGFloat = 736
     /// What the inspector's buttons take of the toolbar beside its title.
     private static let toolbarButtonsWidth: CGFloat = 180
@@ -160,13 +170,22 @@ private struct OrbitAskTabContent: View, Equatable {
         let sends: Int
         let isFocused: Bool
         let showsInlineRemoteDeck: Bool
+        let showsRail: Bool
 
         nonisolated static func == (lhs: Self, rhs: Self) -> Bool {
             lhs.width == rhs.width && lhs.sends == rhs.sends && lhs.isFocused == rhs.isFocused
-                && lhs.showsInlineRemoteDeck == rhs.showsInlineRemoteDeck
+                && lhs.showsInlineRemoteDeck == rhs.showsInlineRemoteDeck && lhs.showsRail == rhs.showsRail
                 && lhs.thread.hasSameHeader(as: rhs.thread)
                 && lhs.thread.turns.isSameTurns(as: rhs.thread.turns)
         }
+    }
+
+    private struct ChatListKey: Equatable {
+        let width: CGFloat?
+        let most: Double
+        let selectedThreadID: UUID?
+        let isUndoOffered: Bool
+        let spaceID: UUID?
     }
 
     private struct ConversationItemKey: Equatable {
@@ -243,6 +262,8 @@ private struct OrbitAskTabContent: View, Equatable {
     /// What a conversation takes from the width of its pane. A pane that moves changes its width with every frame, and
     /// this hardly ever.
     private struct ConversationRoom: Equatable {
+        /// Whether the tab's own list of chats shows beside it, or nil where there is no room for one.
+        let showsChatList: Bool?
         let hasRoom: Bool
         let showsPages: Bool
         let width: CGFloat
@@ -284,6 +305,10 @@ private struct OrbitAskTabContent: View, Equatable {
     @State private var isDrawerActive = false
     @State private var focusRequest = 0
     @State private var handledExternalFocusRequest = 0
+    @AppStorage("ohm.ask.historyWidth") private var storedChatListWidth = OrbitAskTabContent.defaultChatListWidth
+    @State private var liveChatListWidth: Double?
+    @AppStorage(OrbitAskTabView.hidesChatListKey) private var hidesChatList = false
+    @AppStorage(BrowserTabLayout.storageKey) private var layout = BrowserTabLayout.standard
     @AppStorage(OrbitAskPageCards.hiddenKey) private var hidesPages = false
     /// The cards the person put away, by what they show.
     @State private var hiddenPreviews: Set<String> = []
@@ -355,18 +380,37 @@ private struct OrbitAskTabContent: View, Equatable {
         let (itemKeys, threadKey) = (items.map(Self.itemKey), thread.map(ThreadChromeKey.init))
         let workingID = thread.flatMap { ask.previewTabIDs[$0.id]?.first }
         GeometryReader { proxy in
-            let room = room(in: proxy.size.width, items: items)
-            let conversationKey = ConversationKey(
-                room: room, thread: threadKey, items: itemKeys, workingID: workingID,
-                holdsWindowControls: holdsWindowControls,
-                sidebarListsChats: sidebarListsChats, isDrawer: isDrawer, usesWindowToolbar: usesWindowToolbar,
-                canMove: onMove != nil,
-                isComposerFocused: isComposerFocused || isDrawerActive || finder.isShown,
-                focusRequest: focusRequest, scrollToBottomTrigger: scrollToBottomTrigger,
-                hidesPages: hidesPages, hiddenPreviews: hiddenPreviews, isWindowHidden: windowHidden,
-                isDrawerPresented: isDrawerPresented)
-            OrbitAskKept(key: conversationKey) { conversation(in: room, items: items) }.equatable()
-                .onChange(of: sidebarListsChats) { header.showsThreadList = false }
+            // Vertical tabs have the chats in their own sidebar, and never a second list of them here.
+            let hasRoomForChatList =
+                !isDrawer && !layout.showsSidebar && proxy.size.width >= Self.leastWidthWithChatList
+            let showsChatList = hasRoomForChatList ? !hidesChatList : nil
+            HStack(spacing: 0) {
+                let widths = chatListWidths(in: proxy.size.width)
+                let width = showsChatList == true ? liveChatListWidth ?? restingChatListWidth(in: widths) : nil
+                let chatListKey = ChatListKey(
+                    width: width.map { CGFloat($0) }, most: widths.upperBound, selectedThreadID: activeThreadID,
+                    isUndoOffered: header.recentlySettled != nil, spaceID: spaceID)
+                OrbitAskKept(key: chatListKey) { if let width { chatList(width: width, in: widths) } }
+                    .equatable().zIndex(1)
+                GeometryReader { pane in
+                    let room = room(in: pane.size.width, showsChatList: showsChatList, items: items)
+                    let conversationKey = ConversationKey(
+                        room: room, thread: threadKey, items: itemKeys, workingID: workingID,
+                        holdsWindowControls: holdsWindowControls,
+                        sidebarListsChats: sidebarListsChats, isDrawer: isDrawer, usesWindowToolbar: usesWindowToolbar,
+                        canMove: onMove != nil,
+                        isComposerFocused: isComposerFocused || isDrawerActive || finder.isShown,
+                        focusRequest: focusRequest, scrollToBottomTrigger: scrollToBottomTrigger,
+                        hidesPages: hidesPages, hiddenPreviews: hiddenPreviews, isWindowHidden: windowHidden,
+                        isDrawerPresented: isDrawerPresented)
+                    OrbitAskKept(key: conversationKey) { conversation(in: room, items: items) }.equatable()
+                }
+            }
+            .animation(OhmMotion.resolved(OhmMotion.chrome, reduceMotion: reduceMotion), value: showsChatList)
+            .onChange(of: showsChatList == true || sidebarListsChats) { header.showsThreadList = false }
+            .onChange(of: showsChatList, initial: true) { _, shows in
+                if !isDrawer { model?.chrome.showsChatList = shows }
+            }
         }
         .background {
             if isDrawer {
@@ -674,13 +718,47 @@ private struct OrbitAskTabContent: View, Equatable {
 
     // MARK: - Actions - Header & Threads
 
-    private func room(in width: CGFloat, items: [OrbitAskPageCards.Item]) -> ConversationRoom {
+    /// How narrow and how wide the list may be in a tab `width` wide, which leaves room to read a chat.
+    private func chatListWidths(in width: CGFloat) -> ClosedRange<Double> {
+        let least = Self.chatListWidths.lowerBound
+        let most = min(Self.chatListWidths.upperBound, Double(width - Self.leastWidthBesideChatList))
+        return least...max(least, most)
+    }
+
+    private func restingChatListWidth(in widths: ClosedRange<Double>) -> Double {
+        min(max(storedChatListWidth, widths.lowerBound), widths.upperBound)
+    }
+
+    /// The Space's chats beside the one the tab shows, on the ground the window's sidebars lie on.
+    private func chatList(width: Double, in widths: ClosedRange<Double>) -> some View {
+        threadList(.tab { hidesChatList = true }, selected: activeThreadID)
+            .frame(width: width)
+            .background { OrbitWindowGround() }
+            .overlay(alignment: .trailing) {
+                Rectangle().fill(Color(nsColor: .separatorColor)).frame(width: OrbitResizePhysics.hairlineWidth)
+                    .allowsHitTesting(false)
+            }
+            .overlay(alignment: .trailing) {
+                OrbitResizeSeam(
+                    width: $storedChatListWidth, currentWidth: restingChatListWidth(in: widths), range: widths,
+                    defaultWidth: Self.defaultChatListWidth, liveWidth: $liveChatListWidth,
+                    accessibilityLabel: String(localized: "Resize Chat List"),
+                    accessibilityIdentifier: "orbit-ask-history-seam"
+                )
+                // Its own line comes up right on the one at rest.
+                .offset(x: (OrbitResizePhysics.hitWidth - OrbitResizePhysics.hairlineWidth) / 2)
+            }
+    }
+
+    private func room(
+        in width: CGFloat, showsChatList: Bool?, items: [OrbitAskPageCards.Item]
+    ) -> ConversationRoom {
         // The chat keeps the room it needs, so a narrow window has no cards.
         let hasRoom = !isDrawer && width >= OrbitAgentPreviewRail.width + 420
         let showsPages = !hidesPages && hasRoom && !items.isEmpty
         let room = showsPages ? width - OrbitAgentPreviewRail.width : width
         return ConversationRoom(
-            hasRoom: hasRoom, showsPages: showsPages,
+            showsChatList: showsChatList, hasRoom: hasRoom, showsPages: showsPages,
             width: isDrawer ? width : min(room, Self.readingWidth + 2 * OrbitTokens.inset))
     }
 
@@ -713,13 +791,17 @@ private struct OrbitAskTabContent: View, Equatable {
                                 actions.open($0.id)
                             }
                         }
-                        transcriptArea(contentWidth: width, showsInlineRemoteDeck: showsInlineRemoteDeck)
-                            .frame(maxWidth: .infinity, maxHeight: .infinity).clipped()
-                            // No taller than the room above the first message and under the last, which stay whole there.
-                            .orbitScrollEdgeFade(
-                                top: isDrawer ? OrbitTokens.inset : 22, bottom: isDrawer ? 12 : 22
-                            )
-                            .overlay(alignment: .bottom) { OrbitAskFileProgressBar(opener: fileOpener) }
+                        // Marks beside the list's edge look like a part of it.
+                        transcriptArea(
+                            contentWidth: width, showsInlineRemoteDeck: showsInlineRemoteDeck,
+                            showsRail: !isDrawer && room.showsChatList != true
+                        )
+                        .frame(maxWidth: .infinity, maxHeight: .infinity).clipped()
+                        // No taller than the room above the first message and under the last, which stay whole there.
+                        .orbitScrollEdgeFade(
+                            top: isDrawer ? OrbitTokens.inset : 22, bottom: isDrawer ? 12 : 22
+                        )
+                        .overlay(alignment: .bottom) { OrbitAskFileProgressBar(opener: fileOpener) }
                         Group {
                             if let working, let model, let thread, thread.pendingApproval == nil {
                                 dockCard(
@@ -751,8 +833,15 @@ private struct OrbitAskTabContent: View, Equatable {
     }
 
     private func fullTabHeader(in room: ConversationRoom) -> some View {
-        HStack(spacing: 8) {
-            if !sidebarListsChats {
+        let listsChats = room.showsChatList == true || sidebarListsChats
+        return HStack(spacing: 8) {
+            // An open list closes from the same place, in its own header.
+            if room.showsChatList == false {
+                Button("Show Chat List", systemImage: "sidebar.left") { hidesChatList = false }
+                    .modifier(OrbitTabStripSurface(isShown: true, isInteractive: true))
+                    .help("Show Chat List").accessibilityIdentifier("orbit-ask-toggle-history")
+            }
+            if !listsChats {
                 titleButton().modifier(OrbitTabStripSurface(isShown: true, isInteractive: true))
             } else if let thread, !thread.turns.isEmpty {
                 Text(verbatim: thread.title).lineLimit(1).font(.body.weight(.medium))
@@ -765,7 +854,7 @@ private struct OrbitAskTabContent: View, Equatable {
                 .modifier(OrbitTabStripSurface(isShown: true, isInteractive: true))
             }
             HStack(spacing: 0) {
-                if !sidebarListsChats { newThreadButton }
+                if !listsChats { newThreadButton }
                 if room.hasRoom, !chatItems.isEmpty {
                     let isAway = !room.showsPages
                     Button(
@@ -787,7 +876,7 @@ private struct OrbitAskTabContent: View, Equatable {
         .padding(
             .leading,
             holdsWindowControls
-                ? OrbitTokens.windowControlsWidth + 8 : sidebarListsChats ? OrbitTokens.inset : 8
+                ? OrbitTokens.windowControlsWidth + 8 : listsChats ? OrbitTokens.inset : 8
         )
         .frame(height: OrbitTokens.titlebarControlSize).padding(.top, 8)
         .padding(.bottom, holdsWindowControls ? 8 : 0)
@@ -961,7 +1050,9 @@ private struct OrbitAskTabContent: View, Equatable {
     // MARK: - Actions - Transcript
 
     @ViewBuilder
-    private func transcriptArea(contentWidth: CGFloat, showsInlineRemoteDeck: Bool) -> some View {
+    private func transcriptArea(
+        contentWidth: CGFloat, showsInlineRemoteDeck: Bool, showsRail: Bool
+    ) -> some View {
         if let thread, !thread.turns.isEmpty {
             Transcript(
                 ask: ask, id: thread.id,
@@ -969,9 +1060,12 @@ private struct OrbitAskTabContent: View, Equatable {
                     TranscriptKey(
                         thread: $0, width: contentWidth, sends: scrollToBottomTrigger,
                         isFocused: isComposerFocused || isDrawerActive || finder.isShown,
-                        showsInlineRemoteDeck: showsInlineRemoteDeck)
+                        showsInlineRemoteDeck: showsInlineRemoteDeck, showsRail: showsRail)
                 },
-                content: { transcript(of: $0, width: contentWidth, showsInlineRemoteDeck: showsInlineRemoteDeck) })
+                content: {
+                    transcript(
+                        of: $0, width: contentWidth, showsInlineRemoteDeck: showsInlineRemoteDeck, showsRail: showsRail)
+                })
         } else {
             // The composer's own placeholder already says what to do.
             Group {
@@ -1025,7 +1119,7 @@ private struct OrbitAskTabContent: View, Equatable {
     }
 
     private func transcript(
-        of thread: BrowserAskThread, width contentWidth: CGFloat, showsInlineRemoteDeck: Bool
+        of thread: BrowserAskThread, width contentWidth: CGFloat, showsInlineRemoteDeck: Bool, showsRail: Bool
     ) -> some View {
         let bodySize: CGFloat = 14
         return OrbitAskTranscriptScrollView(
@@ -1103,7 +1197,7 @@ private struct OrbitAskTabContent: View, Equatable {
             .environment(\.orbitAskPace, pace)
         }
         .overlay {
-            if !isDrawer, thread.turns.count > 1, railPlace.isLong {
+            if showsRail, thread.turns.count > 1, railPlace.isLong {
                 OrbitAskRail(
                     turns: thread.turns, place: railPlace, textWidth: contentWidth - 2 * OrbitTokens.inset,
                     go: quoting.go(to:))

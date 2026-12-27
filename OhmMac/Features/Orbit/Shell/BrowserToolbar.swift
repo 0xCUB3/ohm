@@ -9,8 +9,6 @@ final class BrowserToolbarState {
     // MARK: - Types
 
     final class Actions {
-        var toggleSidebar: @MainActor () -> Void = {}
-        var setLayout: @MainActor (BrowserTabLayout) -> Void = { _ in }
         var askTab: @MainActor () -> Void = {}
         var toggleAsk: @MainActor (OrbitAskPlace) -> Void = { _ in }
         var editor: @MainActor () -> OrbitCommandPaletteOverlay? = { nil }
@@ -19,6 +17,9 @@ final class BrowserToolbarState {
     // MARK: - Static Variables
 
     private nonisolated static let minimumFieldWidth: CGFloat = 256
+    /// What the buttons beside the address field take of the page's width.
+    private nonisolated static let gutter: CGFloat = 192
+    nonisolated static let minimumPageWidth = minimumFieldWidth + gutter
 
     // MARK: - Variables
 
@@ -31,7 +32,6 @@ final class BrowserToolbarState {
     @ObservationIgnored weak var paletteController: OrbitCommandPaletteController?
     var style = BrowserWindowToolbar.Style.none
     var layout = BrowserTabLayout.standard
-    var showsSidebar = false
     var isEditing = false
     /// Whether the window has Ask at all, which a locked Space keeps from use.
     var hasAsk = false
@@ -62,7 +62,7 @@ final class BrowserToolbarState {
         OrbitAgentBeadsButton(ohm: ohm, controller: agentBeads, currentSpaceID: model.browser.shownSpace?.id)
     }
     var locationWidths: ClosedRange<CGFloat> {
-        let field = Self.fieldWidth(besidePageOf: pageWidth, besideSidebar: showsSidebar)
+        let field = Self.fieldWidth(besidePageOf: pageWidth)
         let isInline = OrbitTopbarView.usesCompactToolbar(in: model, layout: layout)
         return field...(isInline ? max(field, pageWidth) : field)
     }
@@ -92,12 +92,8 @@ final class BrowserToolbarState {
 
     // MARK: - Actions - Layout
 
-    private nonisolated static func gutter(besideSidebar: Bool) -> CGFloat { besideSidebar ? 72 : 192 }
-    nonisolated static func minimumPageWidth(besideSidebar: Bool) -> CGFloat {
-        minimumFieldWidth + gutter(besideSidebar: besideSidebar)
-    }
-    nonisolated static func fieldWidth(besidePageOf width: CGFloat, besideSidebar: Bool = false) -> CGFloat {
-        min(max(minimumFieldWidth, (width * 0.41).rounded(.up)), max(96, width - gutter(besideSidebar: besideSidebar)))
+    nonisolated static func fieldWidth(besidePageOf width: CGFloat) -> CGFloat {
+        min(max(minimumFieldWidth, (width * 0.41).rounded(.up)), max(96, width - gutter))
     }
     nonisolated static func stripSpan(
         in room: ClosedRange<CGFloat>, around center: CGFloat, comfortable: CGFloat, most: CGFloat
@@ -211,22 +207,6 @@ struct BrowserToolbarContext: ViewModifier {
 
 // MARK: - Items
 
-struct BrowserToolbarSidebarButton: View {
-    let state: BrowserToolbarState
-    var body: some View {
-        Button(state.showsSidebar ? "Hide Sidebar" : "Show Sidebar", systemImage: "sidebar.left") {
-            state.actions?.toggleSidebar()
-        }
-        .labelStyle(.iconOnly)
-        .contextMenu {
-            BrowserLayoutPicker(layout: Binding(get: { state.layout }, set: { state.actions?.setLayout($0) }))
-                .labelStyle(.titleAndIcon)
-            Divider()
-            BrowserCustomizeToolbarButton().labelStyle(.titleAndIcon)
-        }
-    }
-}
-
 /// Ask's two places in one glass, as Back and Forward are: a tab of its own, and the sidebar beside the page.
 struct BrowserToolbarAsk: View {
     let state: BrowserToolbarState
@@ -238,7 +218,7 @@ struct BrowserToolbarAsk: View {
         .contextMenu {
             BrowserAskCommands(state: state).labelStyle(.titleAndIcon)
             Divider()
-            BrowserCustomizeToolbarButton().labelStyle(.titleAndIcon)
+            BrowserToolbarMenuItems()
         }
     }
 }
@@ -270,7 +250,7 @@ struct BrowserToolbarNewTabButton: View {
         .contextMenu {
             BrowserClosedTabsMenuItems(model: state.model).labelStyle(.titleAndIcon)
             Divider()
-            BrowserCustomizeToolbarButton().labelStyle(.titleAndIcon)
+            BrowserToolbarMenuItems()
         }
         .disabled(state.isLocked).help("New Tab")
     }
@@ -436,7 +416,7 @@ final class BrowserToolbarLocationHost: BrowserToolbarHost<
 struct BrowserLayoutPicker: View {
     @Binding var layout: BrowserTabLayout
     var body: some View {
-        Picker("Tab Layout", selection: $layout) {
+        Picker("Tab Layout", systemImage: "macwindow", selection: $layout) {
             ForEach(BrowserTabLayout.all) { style in Label(style.title, systemImage: style.symbol).tag(style) }
         }
     }
@@ -592,7 +572,7 @@ struct BrowserLocationButton: View {
                 pageMenuItems(isLocked: isLocked, page: page).labelStyle(.titleAndIcon)
                 if !inSidebar { Divider() }
             }
-            if !inSidebar { BrowserCustomizeToolbarButton().labelStyle(.titleAndIcon) }
+            if !inSidebar { BrowserToolbarMenuItems() }
         }
         .labelStyle(.titleAndIcon)
     }
@@ -809,10 +789,16 @@ extension BrowserTabIconAccent {
     }
 }
 
-struct BrowserCustomizeToolbarButton: View {
+/// What the menus of the toolbar, its buttons and the tabs in it end with.
+struct BrowserToolbarMenuItems: View {
+    @AppStorage(BrowserTabLayout.storageKey) private var layout = BrowserTabLayout.standard
+
     var body: some View {
-        Button("Customize Toolbar…", systemImage: "rectangle.topthird.inset.filled") {
-            NSApp.keyWindow?.runToolbarCustomizationPalette(nil)
+        Group {
+            BrowserLayoutPicker(layout: $layout)
+            Button("Customize Toolbar…", systemImage: "rectangle.topthird.inset.filled") {
+                NSApp.keyWindow?.runToolbarCustomizationPalette(nil)
+            }
         }
         .labelStyle(.titleAndIcon)
     }

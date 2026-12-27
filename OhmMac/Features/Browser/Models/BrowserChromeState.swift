@@ -47,6 +47,8 @@ final class BrowserChromeState {
     /// The download shown in Quick Look, which goes when its Space locks or another shows.
     var downloadPreviewURL: URL?
     var isAskDrawerPresented = false
+    /// Whether the window's Agents tab lists its chats beside the one it shows, or nil where it has no room to.
+    var showsChatList: Bool?
     /// What the window's sidebar is to do next, which it takes once it can.
     var askDrawerRequest: BrowserAskDrawerRequest?
 
@@ -62,6 +64,12 @@ final class BrowserChromeState {
     }
 
     func toggleSidebar() { sidebarToggles &+= 1 }
+
+    /// Whether the sidebar a window laid out as `layout` has now is open, or nil where it has none. Vertical tabs lie in
+    /// the window's own, and the other layouts have only the Agents tab's.
+    func showsSidebar(in layout: BrowserTabLayout, onAgents: Bool) -> Bool? {
+        layout.showsSidebar ? columnVisibility != .detailOnly : onAgents ? showsChatList : nil
+    }
 
     func openLocation(_ address: String = "") {
         open(.editLocation(address))

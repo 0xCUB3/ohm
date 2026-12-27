@@ -7,7 +7,6 @@ import XCTest
 final class BrowserToolbarArrangementTests: XCTestCase {
     private let space = NSToolbarItem.Identifier.space.rawValue
     private let flexible = NSToolbarItem.Identifier.flexibleSpace.rawValue
-    private let sidebarDivider = NSToolbarItem.Identifier.sidebarTrackingSeparator.rawValue
     private let divider = NSToolbarItem.Identifier.inspectorTrackingSeparator.rawValue
 
     private func arrangement(order: [String]?, hidden: [String]? = [], version: Int = 0) throws -> (
@@ -22,13 +21,14 @@ final class BrowserToolbarArrangementTests: XCTestCase {
         return (BrowserToolbarArrangement(defaults: defaults), defaults)
     }
 
-    /// What an earlier Ohm kept still holds: its order and spaces, what the person took out, and nothing of Ask's.
+    /// What an earlier Ohm kept still holds: its order and spaces, what the person took out, and nothing of Ask's or of
+    /// what Ohm no longer has.
     func testAnArrangementKeptByAnEarlierVersionHolds() throws {
         let (kept, _) = try arrangement(
             order: [
-                "blocking", flexible, "history", "location", space, "newTab", "share", divider, "ask.history", "ask",
-                "share", "unknown",
-            ], hidden: ["sidebar", "spaces", "share", "downloads", "activity"])
+                "sidebar", "blocking", flexible, "history", "location", space, "newTab", "share", divider,
+                "ask.history", "ask", "share", "unknown",
+            ], hidden: ["spaces", "share", "downloads", "activity"])
         XCTAssertEqual(
             kept.items(showing: []), ["blocking", flexible, "history", "location", space, "newTab", "ask"])
         let (untouched, _) = try arrangement(order: nil, hidden: ["share"])
@@ -39,7 +39,7 @@ final class BrowserToolbarArrangementTests: XCTestCase {
     func testExtensionIconsKeepTheirPlaces() throws {
         let (shared, defaults) = try arrangement(
             order: ["extension.a", "location", "extension.b", "share", "newTab"],
-            hidden: ["sidebar", "spaces", "history", "blocking", "downloads", "activity", "askTab", "ask"])
+            hidden: ["spaces", "history", "blocking", "downloads", "activity", "askTab", "ask"])
         XCTAssertEqual(
             shared.items(showing: ["extension.b", "extension.new"]),
             ["location", "extension.b", "extension.new", "share", "newTab"])
@@ -69,7 +69,7 @@ final class BrowserToolbarArrangementTests: XCTestCase {
         moved.keep(former.filter { $0 != "share" })
         XCTAssertEqual(
             BrowserToolbarArrangement(defaults: defaults).items(showing: ["extension.a"]),
-            former.filter { $0 != "share" })
+            former.filter { !["sidebar", "share"].contains($0) })
 
         let second = Array(former.dropLast(2)) + ["newTab", space, "ask"]
         let (cleaned, _) = try arrangement(order: second, version: 2)
@@ -78,24 +78,24 @@ final class BrowserToolbarArrangementTests: XCTestCase {
 
         // The button that opens Ask in a tab stays with whoever took the other one out, or adds it back.
         let (tabOnly, _) = try arrangement(order: second.dropLast(2), hidden: ["ask"], version: 2)
-        XCTAssertEqual(tabOnly.items(showing: ["extension.a"]), second.dropLast(2))
+        XCTAssertEqual(tabOnly.items(showing: ["extension.a"]), Array(second.dropFirst().dropLast(2)))
         let (added, _) = try arrangement(order: second, version: 3)
-        XCTAssertEqual(added.items(showing: ["extension.a"]), second)
+        XCTAssertEqual(added.items(showing: ["extension.a"]), Array(second.dropFirst()))
 
         var own = former
-        own.swapAt(0, 1)
+        own.swapAt(1, 3)
         let (kept, _) = try arrangement(order: own)
-        XCTAssertEqual(kept.items(showing: ["extension.a"]), own)
+        XCTAssertEqual(kept.items(showing: ["extension.a"]), Array(own.dropFirst()))
     }
 
     /// The panes' parts of the toolbar never become part of the person's order, whatever they do while one is open.
     func testPanesLeaveTheOrderAlone() {
         let ask = ["ask.history", "ask.new", "ask.expand", "ask.more"]
         for order in [
-            ["sidebar", "history", flexible, "location", flexible, "share", "newTab", space, "ask"],
-            ["history", "sidebar", "location", "newTab", "share", flexible, "ask"],
+            ["history", flexible, "location", flexible, "share", "newTab", space, "ask"],
+            ["history", "location", "newTab", "share", flexible, "ask"],
             ["history", flexible, "location", flexible, "ask", space, "share", "newTab"],
-            ["sidebar", "location", "share"],
+            ["location", "share"],
         ] {
             for shown in [
                 BrowserToolbarArrangement.dividing(order, besideAsk: false, showingAskItems: false),
@@ -112,12 +112,12 @@ final class BrowserToolbarArrangementTests: XCTestCase {
         // in a tab too, so that button only shows without it there.
         XCTAssertEqual(
             BrowserToolbarArrangement.dividing(
-                ["sidebar", "location", "newTab", space, "ask"], besideAsk: true, showingAskItems: true),
-            [flexible, "sidebar", sidebarDivider, "location", "newTab", divider]
+                ["location", "newTab", space, "ask"], besideAsk: true, showingAskItems: true),
+            ["location", "newTab", divider]
                 + ask.filter { $0 != "ask.expand" } + [flexible, "ask"])
         XCTAssertEqual(
             BrowserToolbarArrangement.dividing(["location", "ask", "newTab"], besideAsk: true, showingAskItems: true),
-            [sidebarDivider, "location", "ask", "newTab", divider] + ask)
+            ["location", "ask", "newTab", divider] + ask)
     }
 
     /// AppKit fills a new toolbar with the default items first, which must not replace what the person kept.
@@ -126,7 +126,7 @@ final class BrowserToolbarArrangementTests: XCTestCase {
         let order = [
             "blocking", flexible, "history", "spaces", "location", space, "newTab", "share", flexible, "ask",
         ]
-        let hidden = ["activity", "askTab", "downloads", "sidebar", "spaces"]
+        let hidden = ["activity", "askTab", "downloads", "spaces"]
         let (kept, defaults) = try arrangement(order: order, hidden: hidden)
         let first = try openWindow(following: kept)
         try await settle()

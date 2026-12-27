@@ -162,7 +162,6 @@ struct OrbitSidebarView: View {
     /// Goes back to the page the Space showed before its Agents tab.
     let showTabs: () -> Void
     let showAgents: () -> Void
-    @AppStorage(BrowserTabLayout.storageKey) private var layout = BrowserTabLayout.standard
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @State private var pageID: UUID?
     @State private var swipeOrigin: UUID?
@@ -191,12 +190,10 @@ struct OrbitSidebarView: View {
         rowCache.prune(keeping: spaces)
         return VStack(spacing: 4) {
             if let space = model.browser.shownSpace {
-                if layout.showsSidebar {
-                    BrowserLocationButton(model: model, inSidebar: true)
-                        .modifier(SidebarFieldSurface())
-                        .padding(.horizontal, 8)
-                }
-                if layout.showsSidebar, spaces.count > 1 { spacePager(spaces) } else { spacePage(space).id(space.id) }
+                BrowserLocationButton(model: model, inSidebar: true)
+                    .modifier(SidebarFieldSurface())
+                    .padding(.horizontal, 8)
+                if spaces.count > 1 { spacePager(spaces) } else { spacePage(space).id(space.id) }
             }
         }
     }

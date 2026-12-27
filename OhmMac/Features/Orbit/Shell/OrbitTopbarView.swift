@@ -563,7 +563,7 @@ private struct OrbitCompactAddressPill: View {
             Group {
                 OrbitTabContextMenuContent(tab: tab, space: space, model: model, isInStrip: true)
                 Divider()
-                BrowserCustomizeToolbarButton()
+                BrowserToolbarMenuItems()
             }
             .labelStyle(.titleAndIcon)
         }
