@@ -87,6 +87,10 @@ final class OhmMenuBarWatcher: NSObject {
     @ObservationIgnored var browserPrivacyProvider: (@MainActor () -> (isPrivateSpace: Bool, isLockedSpace: Bool))?
     /// Opens Ohm Settings directly to the Agents pane.
     @ObservationIgnored var onOpenSettings: (@MainActor () -> Void)?
+    /// Opens a new chat in Ohm with a prompt written in its field, for the person to send.
+    @ObservationIgnored var onAskHistory: (@MainActor (_ prompt: String) -> Void)?
+    /// The episode the history in Settings shows next, picked in the menu bar.
+    var episodeToShow: ContextEpisode?
 
     private(set) var preferences: ActivityWatcherPreferences
     private(set) var lastEvent: ActivityWatcherEvent?
@@ -150,6 +154,16 @@ final class OhmMenuBarWatcher: NSObject {
     }
 
     var canRecordMeetings: Bool { status.isWatching && preferences.meetingAudioCaptureEnabled }
+
+    /// Whether everything the person turned on has the permission it needs.
+    var hasNeededPermissions: Bool {
+        (!preferences.nativeAppCaptureEnabled || hasAccessibility && !needsScreenRecording)
+            && (!preferences.meetingAudioCaptureEnabled || hasMicrophone && hasSpeechRecognition)
+    }
+
+    var canAskHistory: Bool {
+        onAskHistory != nil && OhmAIFeatures.shared.isEnabled && !gate.isPrivateSpace && !gate.isLockedSpace
+    }
 
     /// What reads the history for the person here. A Private Space reads nothing.
     var accessContext: MemoryAccessContext {
@@ -303,19 +317,21 @@ final class OhmMenuBarWatcher: NSObject {
 
     // MARK: - Actions - History
 
-    /// What the history holds, newest first, from before `date` when there is one, or what matches `query` best.
+    /// What the history holds, newest first, last seen between `start` and `date` when they are given, or what matches
+    /// `query` best.
     func entries(
-        matching query: String = "", kinds: Set<ContextCaptureKind>? = nil, limit: Int, before date: Date? = nil
+        matching query: String = "", kinds: Set<ContextCaptureKind>? = nil, limit: Int, since start: Date? = nil,
+        before date: Date? = nil
     ) async -> [ContextEntry] {
         let context = accessContext
         let found: [ContextEntry]
         let legacy: [ContextEntry]
         if query.isEmpty {
             found =
-                ((try? await store.recent(limit: limit, before: date, kinds: kinds, context: context)) ?? [])
-                .map(ContextEntry.init)
+                ((try? await store.recent(limit: limit, since: start, before: date, kinds: kinds, context: context))
+                ?? []).map(ContextEntry.init)
             legacy =
-                ((try? await legacyStore.recent(limit: limit, before: date, context: context)) ?? [])
+                ((try? await legacyStore.recent(limit: limit, since: start, before: date, context: context)) ?? [])
                 .map(ContextEntry.init)
         } else {
             found =
@@ -931,9 +947,10 @@ final class OhmMenuBarWatcher: NSObject {
 
     // MARK: - Actions - Settings
 
-    /// Opens Context Awareness in Ohm's Settings, over the Agents pane that lists it.
-    func openSettings() {
+    /// Opens Context Awareness in Ohm's Settings, over the Agents pane that lists it, at `episode` when there is one.
+    func openSettings(showing episode: ContextEpisode? = nil) {
         popover?.close()
+        episodeToShow = episode
         NSApp.activate()
         onOpenSettings?()
         guard
@@ -943,6 +960,15 @@ final class OhmMenuBarWatcher: NSObject {
         let presenter = NSHostingView(rootView: ContextAwarenessSheetPresenter())
         presenter.rootView.closed = { [weak presenter] in presenter?.removeFromSuperview() }
         window.contentView?.addSubview(presenter)
+    }
+
+    /// Writes a question about the history, or about one episode of it, into a new chat. The person sends it.
+    func askHistory(about episode: ContextEpisode? = nil) {
+        guard canAskHistory else { return }
+        popover?.close()
+        onAskHistory?(
+            episode?.question
+                ?? String(localized: "Using my Context Awareness history, what was I working on today?"))
     }
 
     /// Opens the list in System Settings that Ohm has to be turned on in, with a guide beside it.
@@ -1160,10 +1186,9 @@ struct ActivitySubject: Hashable, Identifiable {
     }
 
     init(_ entry: ContextEntry) {
-        let address = entry.url.flatMap(URL.init(string:))
         self.init(
             app: entry.app,
-            host: address?.webScheme == nil ? nil : entry.url.flatMap(ActivityWatcherExclusion.normalizedDomain))
+            host: entry.webAddress == nil ? nil : entry.url.flatMap(ActivityWatcherExclusion.normalizedDomain))
     }
 
     // MARK: - Actions - Excluding
@@ -1276,9 +1301,17 @@ struct ContextEntry: Identifiable, Equatable, Sendable {
     let kind: ContextCaptureKind
     let title: String
     let url: String?
+    let documentPath: String?
     let preview: String
+    let capturedAt: Date
     let lastSeenAt: Date
     let seenCount: Int
+    let dwellSeconds: Double
+    /// The page, field or window it comes from, which other entries can share. Earlier versions kept none.
+    let sourceID: Int64?
+
+    /// Its address, when that is a website.
+    var webAddress: URL? { url.flatMap(URL.init(string:)).flatMap { $0.webScheme == nil ? nil : $0 } }
 
     /// What the person was looking at, by the best name there is.
     var heading: String {
@@ -1287,13 +1320,22 @@ struct ContextEntry: Identifiable, Equatable, Sendable {
         return firstLine?.trimmingCharacters(in: .whitespaces) ?? ActivitySubject(self).name
     }
 
+    /// A heading for where it can be on screen unasked, which never says what was copied or who wrote.
+    var discreetHeading: String { kind == .clipboard || kind == .notification ? kind.title : heading }
+
     /// What it is, the app, and the website when there is one, beside a heading that names neither.
-    var place: String {
+    var place: String { place(beside: heading) }
+
+    // MARK: - Actions - Wording
+
+    func place(beside heading: String) -> String {
         let subject = ActivitySubject(self)
         return [kind.title, subject.app.name, subject.host].compactMap(\.self).filter { $0 != heading }
             .joined(separator: " · ")
     }
+}
 
+extension ContextEntry {
     // MARK: - Initializers
 
     init(_ revision: ContextRevision) {
@@ -1301,7 +1343,9 @@ struct ContextEntry: Identifiable, Equatable, Sendable {
         app = ActivityApp(
             bundleID: revision.bundleID, name: revision.appName.isEmpty ? revision.bundleID : revision.appName)
         (kind, title, url) = (revision.kind, revision.title, revision.canonicalURL)
-        (preview, lastSeenAt, seenCount) = (revision.previewText, revision.lastSeenAt, revision.seenCount)
+        (documentPath, sourceID, preview) = (revision.documentPath, revision.sourceID, revision.previewText)
+        (capturedAt, lastSeenAt) = (revision.capturedAt, revision.lastSeenAt)
+        (seenCount, dwellSeconds) = (revision.seenCount, revision.dwellSeconds)
     }
 
     init(_ record: ActivityRecord) {
@@ -1310,7 +1354,9 @@ struct ContextEntry: Identifiable, Equatable, Sendable {
             bundleID: record.bundleID, name: record.appName.isEmpty ? record.bundleID : record.appName)
         kind = record.bundleID == ActivityApp.current.bundleID ? .webPage : .nativeApp
         (title, url, preview) = (record.windowTitle, record.url, record.summaryText)
-        (lastSeenAt, seenCount) = (record.lastSeenAt, record.seenCount)
+        (documentPath, sourceID) = (nil, nil)
+        (capturedAt, lastSeenAt) = (record.timestamp, record.lastSeenAt)
+        (seenCount, dwellSeconds) = (record.seenCount, 0)
     }
 }
 
@@ -1436,21 +1482,43 @@ struct ContextAwarenessPermissionBanner: View {
     }
 }
 
-struct ContextAwarenessPauseControls: View {
+/// Pauses Context Awareness for a while, or ends the pause it is in.
+struct ContextAwarenessPauseMenu: View {
     let watcher: OhmMenuBarWatcher
 
     var body: some View {
-        HStack(spacing: 6) {
-            if watcher.preferences.pausedUntil != nil, case .paused = watcher.status {
-                Button("Resume Now", systemImage: "play.fill") { watcher.resume() }
-            } else {
-                Text("Pause").foregroundStyle(.secondary)
-                ForEach(ActivityPause.all) { pause in Button(pause.title) { watcher.pause(pause) } }
+        if watcher.preferences.pausedUntil != nil, case .paused = watcher.status {
+            Button("Resume", systemImage: "play.fill") { watcher.resume() }
+        } else {
+            Menu("Pause", systemImage: "pause.fill") {
+                Group {
+                    ForEach(ActivityPause.all) { pause in
+                        Button(pause.title, systemImage: "clock") { watcher.pause(pause) }
+                    }
+                }
+                .labelStyle(.titleAndIcon)
             }
+            .fixedSize()
+            .disabled(!watcher.preferences.isEnabled)
         }
-        .controlSize(.small)
-        .lineLimit(1)
-        .disabled(!watcher.preferences.isEnabled)
+    }
+}
+
+/// Turns Context Awareness on and off.
+struct ContextAwarenessSwitch: View {
+    let watcher: OhmMenuBarWatcher
+
+    var body: some View {
+        Toggle(
+            "Context Awareness",
+            isOn: Binding {
+                watcher.preferences.isEnabled
+            } set: {
+                watcher.setEnabled($0)
+            }
+        )
+        .toggleStyle(.switch).labelsHidden()
+        .help("Turn Context Awareness on or off")
     }
 }
 
@@ -1497,6 +1565,110 @@ struct ActivityEventRow: View {
     private var isSkip: Bool { if case .skipped = event.outcome { true } else { false } }
 }
 
+/// One episode on the rail of its day: when it began, what it was about, and the apps it was in.
+struct ContextEpisodeRow: View, Equatable {
+    // MARK: - Static Variables
+
+    private static let timeWidth: CGFloat = 64
+    private static let railWidth: CGFloat = 16
+    private static let dotSize: CGFloat = 7
+    private static let spacing: CGFloat = 8
+    /// How far down the dot's middle is, beside the first line.
+    private static let dotCenter: CGFloat = 16
+    private static let shownApps = 5
+    /// Where the text begins, and what opens under a row with it.
+    static let textInset = timeWidth + railWidth + 2 * spacing
+    /// The rail's line, for what lies between two rows to draw behind itself.
+    static var line: some View {
+        Rectangle().fill(.separator).frame(width: 1).frame(width: railWidth).padding(.leading, timeWidth + spacing)
+    }
+
+    private static let timeFormatter: DateFormatter = {
+        let formatter = DateFormatter()
+        formatter.dateStyle = .none
+        formatter.timeStyle = .short
+        return formatter
+    }()
+
+    // MARK: - Variables
+
+    let watcher: OhmMenuBarWatcher
+    let episode: ContextEpisode
+    /// Whether the rail goes on above and below.
+    let isFirst: Bool
+    let isLast: Bool
+    var isExpanded = false
+    var summaryLines = 3
+    var iconSize: CGFloat = 18
+    let ask: () -> Void
+    let action: () -> Void
+
+    // MARK: - Body
+
+    var body: some View {
+        Button(action: action) {
+            HStack(alignment: .top, spacing: Self.spacing) {
+                Text(verbatim: Self.timeFormatter.string(from: episode.start))
+                    .font(.subheadline).monospacedDigit().foregroundStyle(.secondary).lineLimit(1)
+                    .frame(width: Self.timeWidth, alignment: .trailing)
+                    .padding(.top, 1)
+                Color.clear.frame(width: Self.railWidth, height: 1)
+                VStack(alignment: .leading, spacing: 3) {
+                    Text(verbatim: episode.title).fontWeight(.semibold).lineLimit(1)
+                    if !episode.summary.isEmpty {
+                        Text(verbatim: episode.summary)
+                            .font(.subheadline).foregroundStyle(.secondary).lineLimit(summaryLines)
+                            .multilineTextAlignment(.leading)
+                    }
+                    icons.padding(.top, 1)
+                }
+                .frame(maxWidth: .infinity, alignment: .leading)
+            }
+            .padding(.vertical, 8).padding(.trailing, 10)
+            .background(alignment: .topLeading) { rail }
+        }
+        .buttonStyle(OrbitPressButtonStyle(pressedScale: 1, cornerRadius: 8, showsHoverFill: true))
+        .contextMenu {
+            if watcher.canAskHistory {
+                Button("Ask About This Session", systemImage: "sparkles", action: ask)
+                    .labelStyle(.titleAndIcon)
+            }
+        }
+    }
+
+    private var icons: some View {
+        HStack(spacing: 4) {
+            ForEach(episode.apps.prefix(Self.shownApps)) { ActivityAppIcon(app: $0, size: iconSize).help($0.name) }
+            if episode.apps.count > Self.shownApps {
+                Text(verbatim: "+\(episode.apps.count - Self.shownApps)")
+                    .font(.caption).monospacedDigit().foregroundStyle(.secondary)
+            }
+        }
+        .accessibilityElement(children: .ignore)
+        .accessibilityLabel(episode.apps.map(\.name).formatted(.list(type: .and)))
+    }
+
+    private var rail: some View {
+        ZStack(alignment: .topLeading) {
+            Self.line
+                .padding(.top, isFirst ? Self.dotCenter : 0)
+                .frame(maxHeight: isLast ? Self.dotCenter : .infinity, alignment: .top)
+            Circle().fill(isExpanded ? AnyShapeStyle(.tint) : AnyShapeStyle(.secondary))
+                .frame(width: Self.dotSize, height: Self.dotSize)
+                .frame(width: Self.railWidth)
+                .padding(.leading, Self.timeWidth + Self.spacing)
+                .padding(.top, Self.dotCenter - Self.dotSize / 2)
+        }
+    }
+
+    // MARK: - Actions - Comparing
+
+    nonisolated static func == (first: Self, second: Self) -> Bool {
+        first.episode == second.episode && first.isFirst == second.isFirst && first.isLast == second.isLast
+            && first.isExpanded == second.isExpanded
+    }
+}
+
 /// Presents Context Awareness over Settings through SwiftUI, which alone hears the sheet's Done.
 private struct ContextAwarenessSheetPresenter: View {
     var closed: () -> Void = {}
@@ -1515,146 +1687,196 @@ private struct ContextAwarenessSheetPresenter: View {
 
 // MARK: - Popover
 
-/// What Context Awareness does now, what it last saw, and the controls a person reaches for in the menu bar.
+/// What Context Awareness does now, what it last saw, and what the day went to so far.
 struct ContextAwarenessPopoverView: View {
+    // MARK: - Types
+
+    /// What a change of makes the popover read the history again.
+    private struct Request: Equatable {
+        let context: MemoryAccessContext
+        let isWatching: Bool
+        var revision = 0
+    }
+
     // MARK: - Static Variables
 
-    private static let recentCount = 6
+    private static let entryLimit = 60
+    private static let episodeLimit = 3
+    /// How long a run of changes to the history has to rest before it is read again.
+    static let changeDelay: Duration = .milliseconds(300)
 
     // MARK: - Variables
 
     let watcher: OhmMenuBarWatcher
-    @State private var entries: [ContextEntry] = []
+    @State private var latest: ContextEntry?
+    @State private var episodes: [ContextEpisode] = []
+    @State private var revision = 0
 
-    /// The app or website of each recent entry once, newest first.
-    private var recent: [ContextEntry] {
-        var seen: Set<String> = []
-        return Array(entries.filter { seen.insert(ActivitySubject($0).id).inserted }.prefix(Self.recentCount))
+    /// Why there is nothing to show, while Context Awareness isn't watching.
+    private var closedMessage: LocalizedStringKey? {
+        switch watcher.status {
+        case .off: "Remember your recent pages, apps, and drafts locally on this Mac."
+        case .paused: "Nothing is recorded during a pause."
+        case .privateSpace: "The history stays closed in a Private Space."
+        case .lockedSpace: "The history stays closed in a Locked Space."
+        case .needsScreenRecording, .active: nil
+        }
     }
 
     // MARK: - Body
 
     var body: some View {
-        TimelineView(.everyMinute) { _ in
-            let now = Date()
-            VStack(alignment: .leading, spacing: 12) {
-                header
+        VStack(alignment: .leading, spacing: 12) {
+            header
+            if let closedMessage {
+                Text(closedMessage).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+            } else {
                 if watcher.status == .needsScreenRecording { ContextAwarenessPermissionBanner(watcher: watcher) }
-                if watcher.status == .privateSpace {
-                    Text("The history stays closed in a Private Space.").foregroundStyle(.secondary)
-                } else {
-                    insight(at: now)
-                    if !recent.isEmpty { recentList(at: now) }
-                }
-                if watcher.canRecordMeetings || watcher.meetingAudio.liveStatus != nil {
-                    ContextMeetingControl(watcher: watcher)
-                }
-                Divider()
-                if watcher.preferences.isEnabled { ContextAwarenessPauseControls(watcher: watcher) }
-                footer
+                TimelineView(.everyMinute) { _ in now(at: Date()) }
+                if !episodes.isEmpty { today }
+                actions
             }
-            .padding(14)
-            .frame(width: 360, alignment: .leading)
+            Divider()
+            HStack {
+                ContextAwarenessPauseMenu(watcher: watcher)
+                Spacer()
+                Button("Open History…") { watcher.openSettings() }
+            }
+            .controlSize(.small)
         }
-        .task { await load() }
+        .padding(14)
+        .frame(width: 360, alignment: .leading)
+        .task(
+            id: Request(context: watcher.accessContext, isWatching: watcher.status.isWatching, revision: revision)
+        ) { await load() }
         .onReceive(
             NotificationCenter.default.publisher(for: ActivityWatcherPreferences.historyDidChangeNotification)
-        ) { _ in Task { await load() } }
-        .onChange(of: watcher.accessContext) { Task { await load() } }
+        ) { _ in revision &+= 1 }
     }
 
     private var header: some View {
-        HStack(spacing: 0) {
-            Label("Context Awareness", systemImage: "square.3.layers.3d").font(.headline).lineLimit(1)
-            Spacer(minLength: 8)
-            ContextAwarenessStatusPill(watcher: watcher)
+        HStack(spacing: 8) {
+            Text("Context Awareness").font(.headline).lineLimit(1).minimumScaleFactor(0.85)
+            Spacer(minLength: 0)
+            // The banner below says it at length, and there is no room for both.
+            if watcher.status != .needsScreenRecording { ContextAwarenessStatusPill(watcher: watcher) }
+            ContextAwarenessSwitch(watcher: watcher).controlSize(.small)
+        }
+    }
+
+    /// The last thing recorded, or why the last thing looked at wasn't.
+    private func now(at date: Date) -> some View {
+        VStack(alignment: .leading, spacing: 8) {
+            if let event = watcher.lastEvent { ActivityEventRow(event: event, now: date) }
+            if let latest {
+                ContextAwarenessLatestRow(watcher: watcher, entry: latest, now: date)
+            } else if watcher.lastEvent?.explanation == nil {
+                Text("What you use next appears here.").foregroundStyle(.secondary)
+            }
+        }
+        .padding(10)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .background(.quaternary, in: RoundedRectangle(cornerRadius: 10, style: .continuous))
+    }
+
+    private var today: some View {
+        VStack(alignment: .leading, spacing: 0) {
+            Text("Today").font(.subheadline).foregroundStyle(.secondary).padding(.bottom, 2)
+            ForEach(episodes) { episode in
+                ContextEpisodeRow(
+                    watcher: watcher, episode: episode, isFirst: episode.id == episodes.first?.id,
+                    isLast: episode.id == episodes.last?.id, summaryLines: 1, iconSize: 16,
+                    ask: { watcher.askHistory(about: episode) }
+                ) { watcher.openSettings(showing: episode) }
+            }
+            .padding(.leading, -10)
         }
     }
 
     @ViewBuilder
-    private func insight(at now: Date) -> some View {
-        let event = watcher.preferences.isEnabled ? watcher.lastEvent : nil
-        if event?.explanation != nil || entries.first != nil {
-            VStack(alignment: .leading, spacing: 8) {
-                if let event { ActivityEventRow(event: event, now: now) }
-                if let entry = entries.first { lastCaptured(entry, at: now) }
-            }
-            .padding(10)
-            .frame(maxWidth: .infinity, alignment: .leading)
-            .background(.quaternary, in: RoundedRectangle(cornerRadius: 10, style: .continuous))
-        } else {
-            Text(
-                watcher.preferences.isEnabled
-                    ? "What you use next appears here."
-                    : "Remember your recent pages, apps, and drafts locally on this Mac."
-            )
-            .foregroundStyle(.secondary)
-            .fixedSize(horizontal: false, vertical: true)
-        }
-    }
-
-    private func lastCaptured(_ entry: ContextEntry, at now: Date) -> some View {
-        VStack(alignment: .leading, spacing: 6) {
-            HStack(spacing: 8) {
-                Text("Last Captured")
-                Spacer(minLength: 0)
-                Text(verbatim: entry.lastSeenAt.ago(at: now)).monospacedDigit()
-            }
-            .font(.subheadline).foregroundStyle(.secondary)
-            HStack(alignment: .top, spacing: 8) {
-                ActivityAppIcon(app: entry.app, size: 32)
-                VStack(alignment: .leading, spacing: 2) {
-                    Text(verbatim: entry.heading).fontWeight(.medium).lineLimit(1)
-                    HStack(spacing: 4) {
-                        Text(verbatim: entry.place).lineLimit(1).truncationMode(.middle)
-                        if entry.seenCount > 1 { Text("· Seen \(entry.seenCount) times").fixedSize() }
+    private var actions: some View {
+        let showsMeeting = watcher.canRecordMeetings || watcher.meetingAudio.liveStatus != nil
+        if watcher.canAskHistory || showsMeeting {
+            VStack(alignment: .leading, spacing: 0) {
+                if watcher.canAskHistory {
+                    ContextAwarenessActionRow {
+                        watcher.askHistory()
+                    } label: {
+                        Label("Ask About Your History", systemImage: "sparkles")
                     }
-                    .font(.subheadline).foregroundStyle(.secondary)
                 }
+                if showsMeeting { ContextMeetingControl(watcher: watcher) }
             }
-            if !entry.preview.isEmpty, entry.preview != entry.heading {
-                Text(verbatim: entry.preview.replacing("\n", with: " "))
-                    .font(.subheadline).foregroundStyle(.secondary).lineLimit(2)
-            }
-        }
-        .accessibilityElement(children: .combine)
-    }
-
-    private func recentList(at now: Date) -> some View {
-        VStack(alignment: .leading, spacing: 2) {
-            HStack {
-                Text("Recent").font(.subheadline).foregroundStyle(.secondary)
-                Spacer()
-                ActivityClearMenu(watcher: watcher).menuStyle(.borderlessButton).controlSize(.small)
-            }
-            ForEach(recent) { entry in
-                ContextAwarenessRecentRow(watcher: watcher, entry: entry, now: now)
-            }
-            .padding(.horizontal, -6)
-        }
-    }
-
-    private var footer: some View {
-        HStack {
-            Toggle(
-                "Context Awareness",
-                isOn: Binding {
-                    watcher.preferences.isEnabled
-                } set: {
-                    watcher.setEnabled($0)
-                }
-            )
-            .toggleStyle(.switch).controlSize(.small).labelsHidden()
-            .help("Turn Context Awareness on or off")
-            Spacer()
-            Button("Open Timeline & Settings…") { watcher.openSettings() }.controlSize(.small)
+            .padding(.horizontal, -10)
         }
     }
 
     // MARK: - Actions - Data
 
     private func load() async {
-        entries = await watcher.entries(limit: 60)
+        guard watcher.status.isWatching else {
+            (latest, episodes) = (nil, [])
+            return
+        }
+        if revision > 0 { try? await Task.sleep(for: Self.changeDelay) }
+        guard !Task.isCancelled, let day = Calendar.current.dateInterval(of: .day, for: Date()) else { return }
+        let entries = await watcher.entries(limit: Self.entryLimit, since: day.start)
+        var made = await ContextEpisode.makeInBackground(from: entries, day: day)
+        guard !Task.isCancelled else { return }
+        // The oldest may have begun before the entries read here.
+        if entries.count == Self.entryLimit, made.count > 1 { made.removeLast() }
+        (latest, episodes) = (entries.first, Array(made.prefix(Self.episodeLimit)))
+    }
+}
+
+/// The last thing recorded, which one click keeps out from now on.
+private struct ContextAwarenessLatestRow: View {
+    // MARK: - Variables
+
+    let watcher: OhmMenuBarWatcher
+    let entry: ContextEntry
+    let now: Date
+
+    // MARK: - Body
+
+    var body: some View {
+        let subject = ActivitySubject(entry)
+        let isExcluded = watcher.isExcluded(subject)
+        let heading = entry.discreetHeading
+        HStack(spacing: 8) {
+            ActivityAppIcon(app: entry.app, size: 24)
+            VStack(alignment: .leading, spacing: 1) {
+                Text(verbatim: heading).fontWeight(.medium).lineLimit(1)
+                HStack(spacing: 4) {
+                    Text(verbatim: entry.place(beside: heading)).lineLimit(1).truncationMode(.middle)
+                    Text(verbatim: "· \(entry.lastSeenAt.ago(at: now))").monospacedDigit().fixedSize()
+                }
+                .font(.subheadline).foregroundStyle(.secondary)
+            }
+            .accessibilityElement(children: .combine)
+            Spacer(minLength: 4)
+            Button(isExcluded ? "Include" : "Exclude") { watcher.setExcluded(!isExcluded, subject) }
+                .controlSize(.small)
+                .help(isExcluded ? "Include \(subject.name)" : "Exclude \(subject.name)")
+        }
+    }
+}
+
+/// Something to do from the menu bar, as wide as the popover.
+private struct ContextAwarenessActionRow<Content: View>: View {
+    // MARK: - Variables
+
+    let action: () -> Void
+    @ViewBuilder let label: () -> Content
+    @State private var isHovered = false
+
+    // MARK: - Body
+
+    var body: some View {
+        OrbitFlyoutRow(isSelected: false, isHighlighted: isHovered, isAction: true, action: action, leading: label) {
+            EmptyView()
+        }
+        .onHover { isHovered = $0 }
     }
 }
 
@@ -1668,80 +1890,27 @@ private struct ContextMeetingControl: View {
 
     var body: some View {
         let audio = watcher.meetingAudio
-        VStack(alignment: .leading, spacing: 6) {
-            Button {
-                if audio.isRecording { watcher.stopMeeting() } else { watcher.recordMeeting() }
-            } label: {
-                HStack(spacing: 6) {
-                    Image(systemName: audio.isRecording ? "stop.fill" : "record.circle")
-                        .foregroundStyle(OhmStatusTone.danger.color)
-                    if let start = audio.startedAt {
+        ContextAwarenessActionRow {
+            if audio.isRecording { watcher.stopMeeting() } else { watcher.recordMeeting() }
+        } label: {
+            Label {
+                if let start = audio.startedAt {
+                    HStack(spacing: 6) {
                         Text("Stop Meeting")
                         Text(start, style: .timer).monospacedDigit().foregroundStyle(.secondary)
-                    } else {
-                        Text(verbatim: audio.isBusy ? audio.liveStatus ?? "" : String(localized: "Record Meeting"))
                     }
+                } else {
+                    Text(verbatim: audio.isBusy ? audio.liveStatus ?? "" : String(localized: "Record Meeting"))
                 }
-                .font(.callout.weight(.medium))
-                .padding(.horizontal, 12)
-                .frame(height: 28)
-                .orbitGlassSurface(in: Capsule(), interactive: true)
-            }
-            .buttonStyle(OrbitPressButtonStyle(cornerRadius: 14))
-            .disabled(audio.isBusy)
-            if let message = audio.errorMessage {
-                Text(verbatim: message).font(.subheadline).foregroundStyle(OhmStatusTone.warning.color)
+            } icon: {
+                Image(systemName: audio.isRecording ? "stop.fill" : "record.circle")
+                    .foregroundStyle(OhmStatusTone.danger.color)
             }
         }
-    }
-}
-
-/// One app or website used lately, which one click keeps out from now on.
-private struct ContextAwarenessRecentRow: View {
-    // MARK: - Variables
-
-    let watcher: OhmMenuBarWatcher
-    let entry: ContextEntry
-    let now: Date
-    @State private var isHovered = false
-
-    // MARK: - Body
-
-    var body: some View {
-        let subject = ActivitySubject(entry)
-        let isExcluded = watcher.isExcluded(subject)
-        HStack(spacing: 8) {
-            ActivityAppIcon(app: subject.app)
-            VStack(alignment: .leading, spacing: 0) {
-                Text(verbatim: subject.name).lineLimit(1)
-                if entry.heading != subject.name {
-                    Text(verbatim: entry.heading).font(.caption).foregroundStyle(.secondary).lineLimit(1)
-                }
-            }
-            Spacer(minLength: 8)
-            if isHovered || isExcluded {
-                Button(isExcluded ? "Include" : "Exclude") { watcher.setExcluded(!isExcluded, subject) }
-                    .controlSize(.small)
-                    .help(isExcluded ? "Include \(subject.name)" : "Exclude \(subject.name)")
-            } else {
-                Text(verbatim: entry.lastSeenAt.ago(at: now))
-                    .font(.caption).monospacedDigit().foregroundStyle(.secondary)
-            }
-        }
-        .opacity(isExcluded ? 0.6 : 1)
-        .padding(.horizontal, 6)
-        .frame(height: 34)
-        .background(
-            isHovered ? OrbitFlyout.hoverFill : .clear, in: RoundedRectangle(cornerRadius: 8, style: .continuous)
-        )
-        .contentShape(Rectangle())
-        .onHover { isHovered = $0 }
-        .contextMenu {
-            ActivityExcludeButton(watcher: watcher, subject: subject).labelStyle(.titleAndIcon)
-        }
-        .accessibilityElement(children: .combine)
-        .accessibilityAction(named: isExcluded ? "Include \(subject.name)" : "Exclude \(subject.name)") {
-            watcher.setExcluded(!isExcluded, subject)
+        .disabled(audio.isBusy)
+        if let message = audio.errorMessage {
+            Text(verbatim: message).font(.subheadline).foregroundStyle(OhmStatusTone.warning.color)
+                .padding(.horizontal, 10)
         }
     }
 }

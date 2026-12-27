@@ -2,92 +2,163 @@
     import OhmMemory
     import SwiftUI
 
-    /// Context Awareness in Settings › Agents: whether it works, everything it recorded, and what it leaves out.
+    /// Context Awareness in Settings › Agents: whether it works, what the person did, and what it leaves out.
     struct OrbitActivityWatcherSettingsRows: View {
         // MARK: - Types
 
-        private enum Pane: CaseIterable {
-            case timeline, exclusions, options
+        /// What the sheet goes to and comes back from.
+        private enum Page {
+            case exclusions, sources
 
             var title: LocalizedStringKey {
                 switch self {
-                case .timeline: "Timeline"
                 case .exclusions: "Exclusions"
-                case .options: "Options"
+                case .sources: "Sources & Permissions"
                 }
             }
         }
 
         // MARK: - Static Variables
 
-        private static let size = CGSize(width: 520, height: 590)
+        /// Makes the sheet 560 by 640 points with its margins and Done.
+        private static let size = CGSize(width: 520, height: 564)
+        /// Room for the focus rings at the edges.
+        private static let ringRoom: CGFloat = 6
 
         // MARK: - Variables
 
         private let watcher = OhmMenuBarWatcher.shared
-        @State private var pane = Pane.timeline
+        @State private var page: Page?
+        @Environment(\.accessibilityReduceMotion) private var reduceMotion
+
+        private var excludedCount: Int {
+            watcher.preferences.excludedApps.count + watcher.preferences.excludedDomains.count
+        }
 
         // MARK: - Body
 
         var body: some View {
-            VStack(alignment: .leading, spacing: 12) {
-                header
-                HStack {
-                    ContextAwarenessStatusPill(watcher: watcher)
-                    Spacer()
-                    ContextAwarenessPauseControls(watcher: watcher)
+            ZStack(alignment: .topLeading) {
+                // It stays while another page covers it, so the history is where the person left it.
+                VStack(alignment: .leading, spacing: 12) {
+                    controls
+                    OrbitActivityHistory(watcher: watcher)
                 }
-                if watcher.preferences.isEnabled, watcher.needsScreenRecording {
-                    ContextAwarenessPermissionBanner(watcher: watcher)
-                }
-                Picker("View", selection: $pane) {
-                    ForEach(Pane.allCases, id: \.self) { Text($0.title).tag($0) }
-                }
-                .pickerStyle(.segmented).labelsHidden()
-                switch pane {
-                case .timeline: OrbitActivityTimeline(watcher: watcher)
-                case .exclusions: OrbitActivityExclusions(watcher: watcher)
-                case .options: OrbitActivityOptions(watcher: watcher)
+                .offset(x: page == nil ? 0 : -Self.size.width - 2 * Self.ringRoom)
+                .disabled(page != nil).accessibilityHidden(page != nil)
+                if let page {
+                    VStack(alignment: .leading, spacing: 12) {
+                        header(of: page)
+                        switch page {
+                        case .exclusions: OrbitActivityExclusions(watcher: watcher)
+                        case .sources: OrbitActivityOptions(watcher: watcher)
+                        }
+                    }
+                    .frame(maxHeight: .infinity, alignment: .top)
+                    .transition(.move(edge: .trailing))
                 }
             }
             .frame(width: Self.size.width, height: Self.size.height, alignment: .topLeading)
+            .clipShape(Rectangle().inset(by: -Self.ringRoom))
             .onAppear { watcher.refresh() }
             .onReceive(
                 NotificationCenter.default.publisher(for: OrbitSettingsPlatform.applicationDidBecomeActiveNotification)
             ) { _ in watcher.refresh() }
+            .onChange(of: watcher.episodeToShow) { if $1 != nil { show(nil) } }
         }
 
-        private var header: some View {
-            HStack(spacing: 10) {
-                Image(systemName: "square.3.layers.3d").font(.title2).foregroundStyle(.secondary)
-                    .accessibilityHidden(true)
-                VStack(alignment: .leading, spacing: 2) {
-                    Text("Context Awareness").font(.headline)
-                    Text("Remember your recent pages, apps, and drafts locally on this Mac.")
-                        .font(.subheadline).foregroundStyle(.secondary)
-                }
-                Spacer()
-                Toggle(
-                    "Context Awareness",
-                    isOn: Binding {
-                        watcher.preferences.isEnabled
-                    } set: {
-                        watcher.setEnabled($0)
+        private var controls: some View {
+            GroupBox {
+                VStack(alignment: .leading, spacing: 8) {
+                    HStack(spacing: 10) {
+                        VStack(alignment: .leading, spacing: 2) {
+                            Text("Context Awareness").font(.headline)
+                            Text("Remember your recent pages, apps, and drafts locally on this Mac.")
+                                .font(.subheadline).foregroundStyle(.secondary)
+                        }
+                        Spacer()
+                        ContextAwarenessSwitch(watcher: watcher)
                     }
-                )
-                .toggleStyle(.switch).labelsHidden()
+                    HStack {
+                        ContextAwarenessStatusPill(watcher: watcher)
+                        Spacer()
+                        ContextAwarenessPauseMenu(watcher: watcher).controlSize(.small)
+                    }
+                    if watcher.preferences.isEnabled, watcher.needsScreenRecording {
+                        ContextAwarenessPermissionBanner(watcher: watcher)
+                    }
+                    VStack(spacing: 0) {
+                        Divider()
+                        row(to: .exclusions) {
+                            Text(excludedCount == 0 ? "None" : "\(excludedCount) excluded")
+                        }
+                        Divider()
+                        row(to: .sources) {
+                            Text(watcher.hasNeededPermissions ? "All allowed" : "Needs setup")
+                        }
+                    }
+                    .padding(.bottom, -4)
+                }
+                .padding(6)
             }
+        }
+
+        private func row(to page: Page, @ViewBuilder detail: () -> some View) -> some View {
+            Button {
+                show(page)
+            } label: {
+                HStack(spacing: 6) {
+                    Text(page.title)
+                    Spacer()
+                    detail().foregroundStyle(.secondary).monospacedDigit()
+                    Image(systemName: "chevron.right").font(.caption.weight(.semibold)).foregroundStyle(.tertiary)
+                        .accessibilityHidden(true)
+                }
+                .padding(.horizontal, 6)
+                .frame(height: 28)
+                .contentShape(Rectangle())
+            }
+            .buttonStyle(OrbitPressButtonStyle(pressedScale: 1, cornerRadius: 6, showsHoverFill: true))
+            .padding(.horizontal, -6)
+        }
+
+        private func header(of page: Page) -> some View {
+            ZStack {
+                Text(page.title).font(.headline)
+                Button {
+                    show(nil)
+                } label: {
+                    HStack(spacing: 4) {
+                        Image(systemName: "chevron.left").fontWeight(.semibold)
+                        Text("Back")
+                    }
+                    .padding(.horizontal, 8)
+                    .frame(height: 24)
+                }
+                .buttonStyle(OrbitPressButtonStyle(cornerRadius: 6, showsHoverFill: true))
+                .keyboardShortcut("[", modifiers: .command)
+                .padding(.leading, -8)
+                .frame(maxWidth: .infinity, alignment: .leading)
+            }
+        }
+
+        // MARK: - Actions - Pages
+
+        private func show(_ next: Page?) {
+            withAnimation(OhmMotion.resolved(OhmMotion.chrome, reduceMotion: reduceMotion)) { page = next }
         }
     }
 
-    // MARK: - Timeline
+    // MARK: - History
 
-    /// Which kinds of entries the timeline shows.
+    /// Which kinds of entries the history shows, or the day's sessions put together from all of them.
     private struct OrbitActivityFilter: Identifiable, Equatable {
         // MARK: - Static Variables
 
+        static let sessions = OrbitActivityFilter(id: "sessions", title: "Sessions", kinds: nil, pageSize: 1_000)
         static let everything = OrbitActivityFilter(id: "all", title: "All", kinds: nil)
         static let all = [
+            sessions,
             everything,
             OrbitActivityFilter(id: "pages", title: "Pages", kinds: [.webPage]),
             OrbitActivityFilter(id: "drafts", title: "Drafts", kinds: [.draftInput]),
@@ -103,6 +174,8 @@
         let title: LocalizedStringResource
         /// Nil for every kind.
         let kinds: Set<ContextCaptureKind>?
+        /// How many entries are read at first, and again for Show Earlier.
+        var pageSize = 200
 
         // MARK: - Actions - Comparing
 
@@ -122,7 +195,7 @@
 
         var body: some View {
             ScrollView(.horizontal) {
-                HStack(spacing: 2) {
+                HStack(spacing: 1) {
                     ForEach(OrbitActivityFilter.all) { filter in
                         let isSelected = filter == selection
                         Button {
@@ -131,7 +204,7 @@
                             Text(filter.title)
                                 .font(.subheadline.weight(isSelected ? .semibold : .regular))
                                 .foregroundStyle(isSelected ? .primary : .secondary)
-                                .padding(.horizontal, 10)
+                                .padding(.horizontal, 7)
                                 .frame(height: Self.height)
                                 .background { if isSelected { Capsule().fill(.quaternary) } }
                         }
@@ -145,36 +218,101 @@
         }
     }
 
-    /// Everything recorded, a day at a time, with a search over all of it.
-    private struct OrbitActivityTimeline: View {
-        // MARK: - Types
-
-        private struct Day: Identifiable {
-            let id: Date
-            let title: String
-            var entries: [ContextEntry]
-        }
-
-        private struct Request: Equatable {
-            var query = ""
-            var filter = OrbitActivityFilter.everything
-            var count = OrbitActivityTimeline.page
-            var context: MemoryAccessContext
-            var revision = 0
-        }
-
+    /// Picks a day from as far back as the history goes.
+    private struct OrbitActivityDayPicker: View {
         // MARK: - Static Variables
 
-        private nonisolated static let page = 200
-
-        @MainActor private static let dayFormatter: DateFormatter = {
+        private static let relativeFormatter: DateFormatter = {
             let formatter = DateFormatter()
             formatter.dateStyle = .medium
             formatter.doesRelativeDateFormatting = true
             return formatter
         }()
 
-        @MainActor private static let timeFormatter: DateFormatter = {
+        // MARK: - Variables
+
+        @Binding var selection: Date
+        let retention: ActivityRetentionPeriod
+
+        private var days: [Date] {
+            let today = Calendar.current.startOfDay(for: Date())
+            return (0...retention.days).compactMap { Calendar.current.date(byAdding: .day, value: -$0, to: today) }
+        }
+
+        // MARK: - Body
+
+        var body: some View {
+            Menu(Self.title(of: selection)) {
+                Picker("Day", selection: $selection) {
+                    ForEach(days, id: \.self) { Label(Self.title(of: $0), systemImage: "calendar").tag($0) }
+                }
+                .pickerStyle(.inline).labelsHidden().labelStyle(.titleAndIcon)
+            }
+            .controlSize(.small)
+            .fixedSize()
+            .accessibilityLabel("Day")
+            .accessibilityValue(Self.title(of: selection))
+        }
+
+        // MARK: - Actions - Wording
+
+        /// Today and Yesterday by name, and any other day by its date.
+        static func title(of day: Date) -> String {
+            Calendar.current.isDateInToday(day) || Calendar.current.isDateInYesterday(day)
+                ? relativeFormatter.string(from: day)
+                : day.formatted(.dateTime.weekday(.abbreviated).month(.abbreviated).day())
+        }
+    }
+
+    /// The sessions or entries of a day, with a search over all of them.
+    private struct OrbitActivityHistory: View {
+        // MARK: - Types
+
+        private struct Day: Identifiable {
+            let id: Date
+            var entries: [ContextEntry]
+        }
+
+        private enum Content {
+            case sessions([ContextEpisode])
+            case entries([Day])
+
+            var isEmpty: Bool {
+                switch self {
+                case .sessions(let episodes): episodes.isEmpty
+                case .entries(let days): days.isEmpty
+                }
+            }
+        }
+
+        /// What to scroll to once it is there.
+        private enum Destination: Equatable {
+            /// An episode picked in the menu bar, which goes to the top.
+            case episode(ContextEpisode.ID)
+            /// An entry of the episode opened here, which only has to be in sight.
+            case entry(ContextEntry.ID)
+        }
+
+        private struct Request: Equatable {
+            var query = "" { didSet { pages = 1 } }
+            var filter = OrbitActivityFilter.sessions { didSet { pages = 1 } }
+            var day = Calendar.current.startOfDay(for: Date()) { didSet { pages = 1 } }
+            var pages = 1
+            var context: MemoryAccessContext
+            var revision = 0
+        }
+
+        private struct StatsRequest: Equatable {
+            let isPrivate: Bool
+            let revision: Int
+        }
+
+        // MARK: - Static Variables
+
+        /// How many entries are read at once.
+        private static let batch = 200
+
+        private static let timeFormatter: DateFormatter = {
             let formatter = DateFormatter()
             formatter.dateStyle = .none
             formatter.timeStyle = .short
@@ -185,15 +323,33 @@
 
         let watcher: OhmMenuBarWatcher
         @State private var request: Request
-        @State private var days: [Day] = []
+        /// Nil until the history was read once.
+        @State private var content: Content?
+        @State private var readRevision = 0
         @State private var hasEarlier = false
         @State private var stats = ContextHistoryStats()
-        @State private var expanded: Set<ContextEntry.ID> = []
+        @State private var openEpisode: ContextEpisode.ID?
+        @State private var openEntries: Set<ContextEntry.ID> = []
+        @State private var destination: Destination?
+        @Environment(\.accessibilityReduceMotion) private var reduceMotion
+        @Environment(\.dismiss) private var dismiss
+
+        /// A search finds entries, so it goes over everything in place of the sessions.
+        private var shownFilter: Binding<OrbitActivityFilter> {
+            Binding {
+                request.filter == .sessions && !request.query.isEmpty ? .everything : request.filter
+            } set: {
+                request.filter = $0
+            }
+        }
+
+        private var motion: Animation? { OhmMotion.resolved(OhmMotion.chrome, reduceMotion: reduceMotion) }
 
         private var emptyMessage: LocalizedStringResource? {
             if watcher.accessContext.isPrivateSpace { return "The history stays closed in a Private Space." }
-            guard days.isEmpty else { return nil }
-            return request.query.isEmpty && request.filter == .everything ? "Nothing Recorded Yet" : "No Results"
+            guard content?.isEmpty == true else { return nil }
+            if !request.query.isEmpty { return "No Results" }
+            return stats.entryCount == 0 ? "Nothing Recorded Yet" : "Nothing Recorded"
         }
 
         // MARK: - Initializers
@@ -207,90 +363,200 @@
 
         var body: some View {
             VStack(alignment: .leading, spacing: 10) {
-                OrbitSettingsSearchField(text: $request.query, accessibilityLabel: String(localized: "Search Timeline"))
-                OrbitActivityFilterBar(selection: $request.filter)
-                if watcher.preferences.isEnabled, let event = watcher.lastEvent {
-                    TimelineView(.everyMinute) { _ in ActivityEventRow(event: event, now: Date()) }
+                HStack(spacing: 8) {
+                    Text("History").font(.headline)
+                    Spacer()
+                    ActivityClearMenu(watcher: watcher).disabled(stats.entryCount == 0)
+                    if watcher.canAskHistory {
+                        Button("Ask About Your History", systemImage: "sparkles") { ask() }
+                    }
                 }
+                .controlSize(.small)
+                OrbitSettingsSearchField(
+                    text: $request.query, accessibilityLabel: String(localized: "Search your history"))
+                HStack(spacing: 8) {
+                    OrbitActivityDayPicker(selection: $request.day, retention: watcher.preferences.retentionPeriod)
+                        // A search goes over every day.
+                        .disabled(!request.query.isEmpty)
+                    OrbitActivityFilterBar(selection: shownFilter)
+                }
+                list
+                Text(verbatim: stats.entryCount > 0 ? stats.summary : " ")
+                    .font(.subheadline).foregroundStyle(.secondary).monospacedDigit()
+            }
+            .task(id: request) { await load() }
+            .task(id: StatsRequest(isPrivate: request.context.isPrivateSpace, revision: request.revision)) {
+                await loadStats()
+            }
+            .onChange(of: watcher.accessContext) { request.context = $1 }
+            .onChange(of: watcher.episodeToShow, initial: true) { if let episode = $1 { go(to: episode) } }
+            .onReceive(
+                NotificationCenter.default.publisher(for: ActivityWatcherPreferences.historyDidChangeNotification)
+            ) { _ in request.revision &+= 1 }
+        }
+
+        private var list: some View {
+            ScrollViewReader { proxy in
                 ScrollView {
                     LazyVStack(alignment: .leading, spacing: 0, pinnedViews: [.sectionHeaders]) {
-                        ForEach(days) { day in
-                            Section {
-                                ForEach(day.entries) { entry in
-                                    OrbitActivityRow(
-                                        watcher: watcher, entry: entry,
-                                        timeLabel: Self.timeFormatter.string(from: entry.lastSeenAt),
-                                        isExpanded: expanded.contains(entry.id),
-                                        toggle: { expanded.formSymmetricDifference([entry.id]) }
-                                    )
-                                    .equatable()
-                                    Divider().padding(.leading, 44)
-                                }
-                            } header: {
-                                Text(verbatim: day.title)
-                                    .font(.subheadline.weight(.medium))
-                                    .foregroundStyle(.secondary)
-                                    .frame(maxWidth: .infinity, alignment: .leading)
-                                    .padding(.horizontal, 12).padding(.vertical, 6)
-                                    .background(.bar)
-                                    .overlay(alignment: .bottom) { Divider() }
-                            }
+                        switch content {
+                        case .sessions(let episodes): sessions(episodes)
+                        case .entries(let days): entries(days)
+                        case nil: EmptyView()
                         }
                         if hasEarlier {
-                            Button("Show Earlier") { request.count += Self.page }
+                            Button("Show Earlier") { request.pages += 1 }
                                 .buttonStyle(.link)
                                 .frame(maxWidth: .infinity)
                                 .padding(.vertical, 10)
                         }
                     }
                 }
-                .orbitSettingsList(empty: emptyMessage)
-                HStack {
-                    Text(verbatim: stats.entryCount > 0 ? stats.summary : "")
-                        .font(.subheadline).foregroundStyle(.secondary).monospacedDigit()
-                    Spacer()
-                    ActivityClearMenu(watcher: watcher).disabled(stats.entryCount == 0)
+                .task(id: destination) {
+                    // The rows an episode opens are there to scroll to only after this update.
+                    guard let destination, (try? await Task.sleep(for: .milliseconds(50))) != nil else { return }
+                    switch destination {
+                    case .episode(let id): proxy.scrollTo(id, anchor: .top)
+                    case .entry(let id): withAnimation(motion) { proxy.scrollTo(id) }
+                    }
+                    self.destination = nil
                 }
             }
-            .task(id: request) { await load() }
-            .onChange(of: watcher.accessContext) { request.context = $1 }
-            .onChange(of: request.filter) { request.count = Self.page }
-            .onReceive(
-                NotificationCenter.default.publisher(for: ActivityWatcherPreferences.historyDidChangeNotification)
-            ) { _ in request.revision &+= 1 }
+            .orbitSettingsList(empty: emptyMessage)
+        }
+
+        private func sessions(_ episodes: [ContextEpisode]) -> some View {
+            ForEach(episodes) { episode in
+                let isOpen = episode.id == openEpisode
+                let isLast = episode.id == episodes.last?.id
+                ContextEpisodeRow(
+                    watcher: watcher, episode: episode, isFirst: episode.id == episodes.first?.id,
+                    isLast: isLast, isExpanded: isOpen, ask: { ask(about: episode) }
+                ) {
+                    withAnimation(motion) { openEpisode = isOpen ? nil : episode.id }
+                    if !isOpen { destination = episode.entries.prefix(2).last.map { .entry($0.id) } }
+                }
+                .equatable()
+                .id(episode.id)
+                if isOpen {
+                    ForEach(episode.entries) { entry in
+                        row(for: entry, at: episode.date(of: entry))
+                            .id(entry.id)
+                            .padding(.leading, ContextEpisodeRow.textInset - 12)
+                            .background(alignment: .leading) { if !isLast { ContextEpisodeRow.line } }
+                    }
+                    .transition(.opacity)
+                }
+            }
+        }
+
+        private func entries(_ days: [Day]) -> some View {
+            ForEach(days) { day in
+                Section {
+                    ForEach(day.entries) { entry in
+                        row(for: entry, at: entry.lastSeenAt)
+                        Divider().padding(.leading, 44)
+                    }
+                } header: {
+                    // The picker names the day of every list but a search's.
+                    if !request.query.isEmpty {
+                        Text(verbatim: OrbitActivityDayPicker.title(of: day.id))
+                            .font(.subheadline.weight(.medium))
+                            .foregroundStyle(.secondary)
+                            .frame(maxWidth: .infinity, alignment: .leading)
+                            .padding(.horizontal, 12).padding(.vertical, 6)
+                            .background(.bar)
+                            .overlay(alignment: .bottom) { Divider() }
+                    }
+                }
+            }
+        }
+
+        private func row(for entry: ContextEntry, at date: Date) -> some View {
+            OrbitActivityRow(
+                watcher: watcher, entry: entry, timeLabel: Self.timeFormatter.string(from: date),
+                isExpanded: openEntries.contains(entry.id),
+                toggle: { openEntries.formSymmetricDifference([entry.id]) }
+            )
+            .equatable()
+        }
+
+        // MARK: - Actions - Navigation
+
+        private func go(to episode: ContextEpisode) {
+            request.query = ""
+            request.filter = .sessions
+            request.day = Calendar.current.startOfDay(for: episode.start)
+            request.revision &+= 1
+        }
+
+        private func ask(about episode: ContextEpisode? = nil) {
+            dismiss()
+            watcher.askHistory(about: episode)
         }
 
         // MARK: - Actions - Data
 
         private func load() async {
-            if !request.query.isEmpty { try? await Task.sleep(for: .milliseconds(150)) }
-            guard !Task.isCancelled else { return }
-            var entries: [ContextEntry] = []
-            var mayHaveEarlier = false
-            if request.query.isEmpty {
-                repeat {
-                    let next = await watcher.entries(
-                        kinds: request.filter.kinds, limit: Self.page, before: entries.last?.lastSeenAt)
-                    entries += next
-                    mayHaveEarlier = next.count == Self.page
-                } while mayHaveEarlier && entries.count < request.count && !Task.isCancelled
-            } else {
-                entries = await watcher.entries(
-                    matching: request.query, kinds: request.filter.kinds, limit: Self.page)
+            let request = request
+            if content != nil, request.revision != readRevision {
+                try? await Task.sleep(for: ContextAwarenessPopoverView.changeDelay)
+            } else if !request.query.isEmpty {
+                try? await Task.sleep(for: .milliseconds(150))
             }
-            let current = request.context.isPrivateSpace ? ContextHistoryStats() : await watcher.stats()
+            guard !Task.isCancelled, let day = Calendar.current.dateInterval(of: .day, for: request.day) else { return }
+            let isSearch = !request.query.isEmpty
+            let limit = request.pages * request.filter.pageSize
+            var entries: [ContextEntry] = []
+            var isCut = false
+            if isSearch {
+                entries = await watcher.entries(matching: request.query, kinds: request.filter.kinds, limit: limit)
+            } else {
+                repeat {
+                    let found = await watcher.entries(
+                        kinds: request.filter.kinds, limit: Self.batch, since: day.start,
+                        before: entries.last?.lastSeenAt ?? day.end)
+                    entries += found
+                    isCut = found.count == Self.batch
+                } while isCut && entries.count < limit && !Task.isCancelled
+            }
+            var next = Content.entries(Self.days(of: entries))
+            if !isSearch, request.filter == .sessions {
+                var episodes = await ContextEpisode.makeInBackground(from: entries, day: day)
+                // The earliest may have begun before the entries read here.
+                if isCut, episodes.count > 1 { episodes.removeLast() }
+                next = .sessions(episodes)
+            }
             guard !Task.isCancelled else { return }
-            (days, hasEarlier, stats) = (Self.days(of: entries), mayHaveEarlier, current)
+            (content, hasEarlier, readRevision) = (next, isCut, request.revision)
+            arrive()
         }
 
-        @MainActor
+        /// Opens the episode picked in the menu bar, or the one it is a part of here, where the whole day is read.
+        private func arrive() {
+            guard let wanted = watcher.episodeToShow, case .sessions(let episodes) = content else { return }
+            watcher.episodeToShow = nil
+            let match =
+                episodes.first { $0.id == wanted.id }
+                ?? episodes.first { $0.start <= wanted.end && wanted.end <= $0.end }
+            openEpisode = match?.id
+            destination = match.map { .episode($0.id) }
+        }
+
+        private func loadStats() async {
+            if stats.entryCount > 0 { try? await Task.sleep(for: ContextAwarenessPopoverView.changeDelay) }
+            guard !Task.isCancelled else { return }
+            let current = request.context.isPrivateSpace ? ContextHistoryStats() : await watcher.stats()
+            if !Task.isCancelled { stats = current }
+        }
+
         private static func days(of entries: [ContextEntry]) -> [Day] {
             entries.reduce(into: []) { days, entry in
                 let day = Calendar.current.startOfDay(for: entry.lastSeenAt)
                 if days.last?.id == day {
                     days[days.count - 1].entries.append(entry)
                 } else {
-                    days.append(Day(id: day, title: dayFormatter.string(from: day), entries: [entry]))
+                    days.append(Day(id: day, entries: [entry]))
                 }
             }
         }
@@ -367,6 +633,7 @@
             Group {
                 let subject = ActivitySubject(entry)
                 Button("Copy", systemImage: "doc.on.doc") { Task { await watcher.copyText(of: entry) } }
+                OrbitActivityOpenButton(entry: entry)
                 Divider()
                 if subject.host != nil { ActivityExcludeButton(watcher: watcher, subject: subject) }
                 ActivityExcludeButton(watcher: watcher, subject: ActivitySubject(app: subject.app))
@@ -374,6 +641,17 @@
                 Button("Forget", systemImage: "trash", role: .destructive) { Task { await watcher.forget(entry) } }
             }
             .labelStyle(.titleAndIcon)
+        }
+    }
+
+    /// Opens the page an entry is of in Ohm, when it is of one.
+    private struct OrbitActivityOpenButton: View {
+        let entry: ContextEntry
+
+        var body: some View {
+            if let address = entry.webAddress {
+                Button("Open", systemImage: "arrow.up.right.square") { OrbitSettingsPlatform.openInOhm(address) }
+            }
         }
     }
 
@@ -410,9 +688,11 @@
                 HStack(spacing: 8) {
                     Button("Copy", systemImage: "doc.on.doc") { Task { await watcher.copyText(of: entry) } }
                         .disabled(text.isEmpty)
+                    OrbitActivityOpenButton(entry: entry)
+                    ActivityExcludeButton(watcher: watcher, subject: ActivitySubject(entry))
                     Button("Forget", systemImage: "trash") { Task { await watcher.forget(entry) } }
                 }
-                .controlSize(.small)
+                .controlSize(.small).lineLimit(1)
             }
             .font(.subheadline)
             // A page still open can add to its entry.
@@ -563,7 +843,7 @@
         }
     }
 
-    // MARK: - Options
+    // MARK: - Sources & Permissions
 
     private struct OrbitActivityOptions: View {
         // MARK: - Variables

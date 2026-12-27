@@ -376,7 +376,26 @@ final class BrowserMacApplication {
                 self.openSettings(in: window)
             }
         }
+        watcher.onAskHistory = { [weak self] in self?.askAboutHistory($0) }
         watcher.start()
+    }
+
+    /// Opens a new chat with `prompt` in its field, for the person to send. A draft already there stays as it is.
+    private func askAboutHistory(_ prompt: String) {
+        guard OhmAIFeatures.shared.isEnabled,
+            let windows = (NSApp.mainMenu as? BrowserMacMainMenu)?.shell?.windows
+        else { return }
+        NSApp.activate()
+        guard let context = windows.contextBringingBrowserWindowForward(), !context.browser.isPrivateBrowsing,
+            let space = context.browser.shownSpace, !spaceAccess.isLocked(space)
+        else { return }
+        let ask = ohm.activate().ask
+        ask.clearNotificationDestination(in: context.windowID)
+        ask.showNew(in: space.id)
+        if ask.draft(for: space.id).isEmpty { ask.setDraft(prompt, for: space.id) }
+        context.chrome.dismissCommandPalette()
+        openAsk(in: context.browser)
+        context.pages.select()
     }
 
     private func observeAIFeatures() {

@@ -222,4 +222,77 @@ final class MemorySessionStoreTests: XCTestCase {
         XCTAssertTrue(ActivityPrivateText.isSecretName("Show Password"))
         XCTAssertTrue(ActivityPrivateText.isSecretName("One-Time Verification Code"))
     }
+
+    // MARK: - Context Episodes
+
+    private static let day = DateInterval(start: Date(timeIntervalSince1970: 1_790_000_000), duration: 86_400)
+
+    /// An entry `minute` minutes into the day, first seen at `first` when that was earlier.
+    private func entry(
+        _ id: Int64, at minute: Double, from first: Double? = nil, _ title: String, kind: ContextCaptureKind = .webPage,
+        app: String = "Ohm", url: String? = nil, text: String = "", dwell: Double = 60
+    ) -> ContextEntry {
+        let start = Self.day.start
+        return ContextEntry(
+            id: .revision(id), app: ActivityApp(bundleID: "test.\(app)", name: app), kind: kind, title: title, url: url,
+            documentPath: nil, preview: text, capturedAt: start.addingTimeInterval((first ?? minute) * 60),
+            lastSeenAt: start.addingTimeInterval(minute * 60), seenCount: 1, dwellSeconds: dwell, sourceID: id)
+    }
+
+    private func page(_ id: Int64, at minute: Double, from first: Double? = nil, _ title: String) -> ContextEntry {
+        entry(
+            id, at: minute, from: first, "\(title) · acme/site · GitHub", url: "https://github.com/acme/site/pull/\(id)"
+        )
+    }
+
+    private func ids(_ episode: ContextEpisode) -> Set<ContextEntry.ID> { Set(episode.entries.map(\.id)) }
+
+    func testEpisodesSplitAtGapsAndMovesButKeepGlances() {
+        let chat = entry(10, at: 14, "Ana", kind: .nativeApp, app: "Messages")
+        let notes = (0..<4).map {
+            entry(20 + $0, at: 30 + Double($0) * 3, "Plan \($0)", kind: .nativeApp, app: "Notes")
+        }
+        let work = [2.0, 6, 10, 16, 20, 26].enumerated().map { page(Int64($0), at: $1, "Change \($0)") }
+        let later = page(30, at: 90, "Change 9")
+        let made = ContextEpisode.make(from: work + [chat, later] + notes, day: Self.day)
+        // A glance at Messages stays with the work around it, moving on to Notes ends that, and so does a long gap.
+        XCTAssertEqual(made.map(ids), [[later.id], Set(notes.map(\.id)), Set((work + [chat]).map(\.id))])
+        XCTAssertEqual(made.last?.title, "acme/site")
+        XCTAssertEqual(made.last?.apps.map(\.name), ["Ohm", "Messages"])
+        XCTAssertEqual(made, ContextEpisode.make(from: notes + [later, chat] + work.reversed(), day: Self.day))
+    }
+
+    func testEpisodesKeepTheirPlaceAndIdentityWhenPagesAreSeenAgain() throws {
+        let morning = [page(1, at: 60, "Morning"), page(2, at: 64, "Review")]
+        let before = try XCTUnwrap(ContextEpisode.make(from: morning, day: Self.day).first)
+        let revisited = [page(1, at: 600, from: 60, "Morning"), morning[1], page(3, at: 604, "Evening")]
+        let made = ContextEpisode.make(from: revisited, day: Self.day)
+        XCTAssertEqual(made.map(ids), [[revisited[0].id, revisited[2].id], ids(before)])
+        XCTAssertEqual(made.last?.id, before.id)
+        XCTAssertEqual(Set(made.map(\.id)).count, 2)
+        // What began the day before counts only for when it was seen on this one.
+        let old = ContextEpisode.make(from: [page(1, at: 60, from: -300, "Morning")], day: Self.day)
+        XCTAssertEqual(old.map(\.start), [Self.day.start.addingTimeInterval(3_600)])
+    }
+
+    func testEpisodesNeverSayWhatWasWrittenCopiedOrReceived() throws {
+        let secret = "MeetAtTheOldHarbor"
+        let covered = entry(5, at: 8, secret, kind: .notification, app: "Messages", text: secret)
+        let alone = entry(6, at: 300, secret, kind: .notification, app: "Messages", text: secret)
+        let made = ContextEpisode.make(
+            from: [
+                page(1, at: 2, "Fix sizing"), page(2, at: 6, "Check notes"),
+                entry(3, at: 7, "Reply", kind: .draftInput, app: "Mail", text: secret),
+                entry(4, at: 9, "", kind: .clipboard, app: "Mail", text: secret), covered, alone,
+            ], day: Self.day)
+        // A notification joins the episode it came in, and never makes one.
+        let episode = try XCTUnwrap(made.first)
+        XCTAssertEqual(made.count, 1)
+        XCTAssertTrue(ids(episode).contains(covered.id))
+        XCTAssertFalse(ids(episode).contains(alone.id))
+        for shown in [episode.title, episode.summary, episode.question, covered.discreetHeading] {
+            XCTAssertFalse(shown.contains(secret), shown)
+        }
+        XCTAssertTrue(episode.summary.contains("Fix sizing"), episode.summary)
+    }
 }
