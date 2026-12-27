@@ -1632,6 +1632,7 @@
     },
     "A space after a provider’s shortcut stays a space." : {},
     "A tab names a folder in another Space." : {},
+    "A worktree needs a folder to make it from." : {},
     "AFTER" : {},
     "AI Assistant" : {},
     "AI Assistants" : {},
@@ -5549,6 +5550,7 @@
         }
       }
     },
+    "Its chat is no longer there." : {},
     "Its chats stay, under No Folder. Nothing on the disk changes." : {},
     "Its content is still saved. Update Ohm to open it." : {},
     "Its settings and data are removed too." : {},
@@ -7161,6 +7163,7 @@
     "Open a New Tab" : {},
     "Open a regular window to do this." : {},
     "Open another app?" : {},
+    "Open approval" : {},
     "Open as Tab" : {},
     "Open browser" : {},
     "Open cross-site links from pinned and saved tabs in Peek" : {
@@ -7254,6 +7257,7 @@
     "Open new tabs in the current folder" : {},
     "Open pages keep their current engine." : {},
     "Open pop-ups?" : {},
+    "Open question" : {},
     "Open tabs cleared" : {},
     "Open the update's release notes" : {},
     "Open this “%@” link in another app?" : {},
@@ -7318,6 +7322,7 @@
     },
     "Organisation" : {},
     "Organize with folders" : {},
+    "Original chat unavailable" : {},
     "Original page" : {},
     "Other Browsers" : {},
     "Other Disks" : {},
@@ -10506,6 +10511,7 @@
     "The eye dropper is not available in Ohm yet." : {},
     "The file couldn’t be saved in its folder." : {},
     "The first matching route wins. Internal routing covers the palette and Chromium link clicks." : {},
+    "The folder %@ isn’t on this Mac." : {},
     "The folder is empty." : {},
     "The form changed before Ohm could fill it." : {},
     "The host Mac is still asking. Answer there, then try again." : {},
