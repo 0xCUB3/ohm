@@ -214,6 +214,8 @@ final class MemorySessionStoreTests: XCTestCase {
         XCTAssertFalse(googleOTP.contains("482913"))
         let verifyOTP = await ActivityPrivateText.redact("Use 482913 to verify your account.", withoutCodes: true)
         XCTAssertFalse(verifyOTP.contains("482913"))
+        let splitOTP = await ActivityPrivateText.redact("Your verification code\n482913", withoutCodes: true)
+        XCTAssertFalse(splitOTP.contains("482913"))
         let normal = await ActivityPrivateText.redact("Met 12 people in Boston on Tuesday.", withoutCodes: true)
         XCTAssertEqual(normal, "Met 12 people in Boston on Tuesday.")
 
@@ -221,6 +223,32 @@ final class MemorySessionStoreTests: XCTestCase {
         XCTAssertTrue(ActivityPrivateText.isSecretName("CVV"))
         XCTAssertTrue(ActivityPrivateText.isSecretName("Show Password"))
         XCTAssertTrue(ActivityPrivateText.isSecretName("One-Time Verification Code"))
+
+        // 5. Copying on an excluded site and switching apps attributes the copy to the leaving site and drops it.
+        let pasteboard = NSPasteboard.withUniqueName()
+        defer { pasteboard.releaseGlobally() }
+        var captured: [ContextClipboardCapture.Copy] = []
+        let capture = ContextClipboardCapture(
+            pasteboard: pasteboard,
+            permits: { app, url in
+                ActivityWatcherExclusion.match(
+                    bundleID: app.bundleID, appName: app.name, url: url,
+                    userExcludedBundleIDs: [], userExcludedDomains: []) == nil
+            },
+            record: { captured.append($0) })
+        capture.setActive(true)
+        defer { capture.setActive(false) }
+        pasteboard.clearContents()
+        pasteboard.setString("Account summary for checking", forType: .string)
+        capture.look(
+            from: ActivityApp(bundleID: "com.apple.Safari", name: "Safari"), pid: 4242,
+            url: "https://secure.chase.com/account")
+        XCTAssertTrue(captured.isEmpty, "Excluded-site copy must be rejected even before switching apps")
+        // Switching to an allowed app afterward must not pick up the already-passed-over excluded copy.
+        capture.look(
+            from: ActivityApp(bundleID: "com.apple.TextEdit", name: "TextEdit"), pid: 9999,
+            url: "file:///tmp/notes.txt")
+        XCTAssertTrue(captured.isEmpty, "Leaving excluded site must consume changeCount so next app never captures it")
     }
 
     // MARK: - Context Episodes

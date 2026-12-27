@@ -116,6 +116,7 @@ final class OhmMenuBarWatcher: NSObject {
     @ObservationIgnored private var firstChange: ContinuousClock.Instant?
     @ObservationIgnored private var lastReading: ContinuousClock.Instant?
     @ObservationIgnored private var lastSight: Sight?
+    @ObservationIgnored private var lastObservedOhmPageURL: String?
     @ObservationIgnored private var frontApp: (app: ActivityApp, pid: pid_t)?
     @ObservationIgnored private var keptDraft: KeptDraft?
     @ObservationIgnored private var meeting: Meeting?
@@ -125,8 +126,8 @@ final class OhmMenuBarWatcher: NSObject {
     } record: { [weak self] in
         await self?.save($0, from: .current)
     }
-    @ObservationIgnored private lazy var clipboard = ContextClipboardCapture { [weak self] app in
-        self?.allowsClipboard(from: app) ?? false
+    @ObservationIgnored private lazy var clipboard = ContextClipboardCapture { [weak self] app, url in
+        self?.allowsClipboard(from: app, url: url) ?? false
     } record: { [weak self] in
         self?.record($0)
     }
@@ -477,8 +478,12 @@ final class OhmMenuBarWatcher: NSObject {
     private func appDidChange() {
         let next = Self.appInFront
         if let frontApp, frontApp.pid != next?.pid {
-            // What was copied belongs to the app the person comes from.
-            clipboard.look(from: frontApp.app)
+            // Attribute any pending copy strictly to the app and page the person is leaving.
+            let leavingURL =
+                frontApp.app == .current
+                ? lastObservedOhmPageURL
+                : (lastSight?.pid == frontApp.pid ? lastSight?.url : nil)
+            clipboard.look(from: frontApp.app, pid: frontApp.pid, url: leavingURL)
             leave(frontApp.app, pid: frontApp.pid)
         }
         frontApp = next
@@ -532,6 +537,12 @@ final class OhmMenuBarWatcher: NSObject {
         guard Self.isOhmInFront else { return refresh() }
         followOhmPage()
         let page = OhmPage.inFront
+        let nextURL = page?.address?.absoluteString
+        // Attribute any pending clipboard copy to the Ohm page being left (even if that page was excluded).
+        if lastObservedOhmPageURL != nextURL {
+            clipboard.look(from: .current, pid: getpid(), url: lastObservedOhmPageURL)
+            lastObservedOhmPageURL = nextURL
+        }
         // The tab left behind is read before anything about the new one is decided.
         if let source = page?.source { webPages.leave(for: source) } else { webPages.leave() }
         if page?.isNavigating == true { webPages.navigationDidStart() }
@@ -710,30 +721,39 @@ final class OhmMenuBarWatcher: NSObject {
         }
     }
 
-    private func allowsClipboard(from app: ActivityApp) -> Bool {
+    private func allowsClipboard(from app: ActivityApp, url: String?) -> Bool {
+        if let url, !url.isEmpty {
+            return allows(app, addresses: [url])
+        }
         if app == .current {
             guard let page = OhmPage.inFront else { return allows(app) }
             return allows(app, addresses: [page.address?.absoluteString, page.source?.recordedAddress])
         }
-        return allows(app)
+        return allows(app, addresses: [lastSight?.url])
     }
 
     private func record(_ copy: ContextClipboardCapture.Copy) {
         let isOhm = copy.app == .current
         let spaceID = isOhm ? shownSpaceID : nil
-        let ohmPage = isOhm ? OhmPage.inFront : nil
-        let frontPID = NSWorkspace.shared.frontmostApplication?.processIdentifier
+        let ohmPage = isOhm && copy.sourceURL == nil ? OhmPage.inFront : nil
+        let sourcePID = copy.pid
         let isOtherBrowser = !isOhm && ActivitySnapshotReader.isWebBrowser(copy.app.bundleID)
         Task(priority: .utility) {
-            var addresses: [String?] = [ohmPage?.address?.absoluteString, ohmPage?.source?.recordedAddress]
-            var canonicalURL = ohmPage?.source?.recordedAddress ?? ohmPage?.address?.absoluteString
+            var addresses: [String?] = [
+                copy.sourceURL, ohmPage?.address?.absoluteString, ohmPage?.source?.recordedAddress,
+            ]
+            var canonicalURL = copy.sourceURL ?? ohmPage?.source?.recordedAddress ?? ohmPage?.address?.absoluteString
             if isOtherBrowser {
-                guard let frontPID else { return }
-                let window = await ActivitySnapshotReader.window(of: frontPID)
-                // Fail closed when another browser hides its address so excluded sites never slip into clipboard history.
-                guard let url = window.url, !url.isEmpty else { return }
-                addresses.append(url)
-                canonicalURL = url
+                // Always inspect the leaving browser's own PID, never the newly focused app.
+                if let knownURL = copy.sourceURL, !knownURL.isEmpty {
+                    canonicalURL = knownURL
+                } else {
+                    guard let sourcePID else { return }
+                    let window = await ActivitySnapshotReader.window(of: sourcePID)
+                    guard let url = window.url, !url.isEmpty else { return }
+                    addresses.append(url)
+                    canonicalURL = url
+                }
             }
             let permitted = await MainActor.run { self.allows(copy.app, addresses: addresses) }
             guard permitted else { return }

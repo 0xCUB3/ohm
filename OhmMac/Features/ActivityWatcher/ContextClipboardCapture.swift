@@ -11,6 +11,8 @@ final class ContextClipboardCapture {
 
     struct Copy {
         let app: ActivityApp
+        let pid: pid_t?
+        let sourceURL: String?
         let text: String
     }
 
@@ -31,8 +33,8 @@ final class ContextClipboardCapture {
     // MARK: - Variables
 
     private let pasteboard: NSPasteboard
-    /// Whether what `app` copied may be read now.
-    private let permits: @MainActor (ActivityApp) -> Bool
+    /// Whether what `app` copied at `url` may be read now.
+    private let permits: @MainActor (ActivityApp, String?) -> Bool
     private let record: @MainActor (Copy) -> Void
     private var seenChange = 0
     private var watching: Task<Void, Never>?
@@ -40,7 +42,7 @@ final class ContextClipboardCapture {
     // MARK: - Initializers
 
     init(
-        pasteboard: NSPasteboard = .general, permits: @escaping @MainActor (ActivityApp) -> Bool,
+        pasteboard: NSPasteboard = .general, permits: @escaping @MainActor (ActivityApp, String?) -> Bool,
         record: @escaping @MainActor (Copy) -> Void
     ) {
         (self.pasteboard, self.permits, self.record) = (pasteboard, permits, record)
@@ -58,7 +60,9 @@ final class ContextClipboardCapture {
             while !Task.isCancelled {
                 try? await Task.sleep(for: Self.interval, tolerance: .milliseconds(500))
                 guard !Task.isCancelled, let self else { return }
-                if let app = NSWorkspace.shared.frontmostApplication.flatMap(ActivityApp.init) { look(from: app) }
+                if let running = NSWorkspace.shared.frontmostApplication, let app = ActivityApp(running) {
+                    look(from: app, pid: running.processIdentifier)
+                }
             }
         }
     }
@@ -66,22 +70,22 @@ final class ContextClipboardCapture {
     /// Leaves out what is on the pasteboard now.
     func passOver() { seenChange = pasteboard.changeCount }
 
-    /// Keeps what was copied since the last look, when `app` was in front.
-    func look(from app: ActivityApp) {
+    /// Keeps what was copied since the last look, attributing it strictly to `app`, `pid`, and `url`.
+    func look(from app: ActivityApp, pid: pid_t? = nil, url: String? = nil) {
         guard watching != nil, pasteboard.changeCount != seenChange else { return }
         passOver()
-        guard permits(app), let types = pasteboard.types, !types.contains(.fileURL),
+        guard permits(app, url), let types = pasteboard.types, !types.contains(.fileURL),
             !types.contains(where: { type in Self.withheldTypes.contains { type.rawValue.lowercased().hasPrefix($0) } })
         else { return }
         if #available(macOS 15.4, *), pasteboard.accessBehavior != .alwaysAllow { return }
         if types.contains(Self.sourceType), let source = pasteboard.string(forType: Self.sourceType),
-            !permits(ActivityApp(bundleID: source, name: ""))
+            !permits(ActivityApp(bundleID: source, name: ""), url)
         {
             return
         }
         guard let text = pasteboard.string(forType: .string), text.utf8.count <= Self.maximumBytes,
             !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty, !ActivityPrivateText.isLoneSecret(text)
         else { return }
-        record(Copy(app: app, text: text))
+        record(Copy(app: app, pid: pid, sourceURL: url, text: text))
     }
 }

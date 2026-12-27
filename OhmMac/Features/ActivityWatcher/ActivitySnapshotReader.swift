@@ -60,9 +60,9 @@ enum ActivityPrivateText {
     private static let socialSecurity = expression(#"(?<![0-9-])[0-9]{3}-[0-9]{2}-[0-9]{4}(?![0-9-])"#)
     private static let codeAfterName = expression(
         #"(?i)(\b(?:code|otp|passcode|pin|verif(?:y|ication)|auth(?:entication)?|2fa|sign[- ]?in|log[- ]?in)\b"#
-            + #"[^0-9\n]{0,36})(?:[A-Z]-)?[0-9][0-9 -]{2,8}[0-9]\b"#)
+            + #"[^0-9]{0,36})(?:[A-Z]-)?[0-9][0-9 -]{2,8}[0-9]\b"#)
     private static let codeBeforeName = expression(
-        #"(?i)\b(?:[A-Z]-)?[0-9][0-9 -]{2,8}[0-9]\b([^0-9\n]{0,48}\b(?:code|otp|passcode|verif(?:y|ication)|"#
+        #"(?i)\b(?:[A-Z]-)?[0-9][0-9 -]{2,8}[0-9]\b([^0-9]{0,48}\b(?:code|otp|passcode|verif(?:y|ication)|"#
             + #"auth(?:entication)?|2fa|sign[- ]?in|log[- ]?in)\b)"#)
     private static let secretName = expression(
         #"(?i)pass.?(?:word|code|phrase|wd)|\bpwd\b|\botp\b|one.?time|(?:verification|security).?code|card.?number|"#
