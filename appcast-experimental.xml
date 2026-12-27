@@ -1,0 +1,19 @@
+<?xml version="1.0" encoding="utf-8"?>
+<rss version="2.0" xmlns:sparkle="http://www.andymatuschak.org/xml-namespaces/sparkle" xmlns:dc="http://purl.org/dc/elements/1.1/">
+  <channel>
+    <title>Ohm Experimental Updates</title>
+    <link>https://github.com/0xCUB3/ohm/releases/tag/experimental-0.11.165-2026-12-27-377b367c</link>
+    <description>Signed experimental builds of Ohm for macOS.</description>
+    <language>en</language>
+    <item>
+      <title>Ohm 0.11.165 (173)</title>
+      <pubDate>Sun, 27 Dec 2026 23:43:50 +0000</pubDate>
+      <sparkle:version>173</sparkle:version>
+      <sparkle:shortVersionString>0.11.165</sparkle:shortVersionString>
+      <sparkle:minimumSystemVersion>26.1</sparkle:minimumSystemVersion>
+      <sparkle:releaseNotesLink>https://github.com/0xCUB3/ohm/releases/tag/experimental-0.11.165-2026-12-27-377b367c</sparkle:releaseNotesLink>
+      <description><![CDATA[<ul><li>Sparkle automatic updates enabled on the experimental channel.</li><li>Silent background memory, redesigned Manage Memory sheet, and 6.5x context storage compaction.</li><li>Zero-token scheduled task gate scripts and built-in webhooks.</li><li>Native Git worktree and PR review UI in Agents.</li><li>Voice dictation, dual-channel meeting transcripts, live turn steering, and WebKit background energy reductions.</li></ul>]]></description>
+      <enclosure url="https://github.com/0xCUB3/ohm/releases/download/experimental-0.11.165-2026-12-27-377b367c/Ohm-0.11.165-b173-377b367c-arm64.dmg" sparkle:edSignature="Dg/bkFe50fXrL8q+pwib7EddjZjE0EHYKn7E3mq5gNSi7y2fd0Y6saOd4DYmF0YOuk6ixS8GyjJBUGJ5qP4SAA==" length="239478949" type="application/octet-stream" />
+    </item>
+  </channel>
+</rss>
