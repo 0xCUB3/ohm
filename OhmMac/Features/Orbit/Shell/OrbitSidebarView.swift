@@ -249,7 +249,7 @@ struct OrbitSidebarView: View {
     /// The Space's name, the way between its tabs and its agents, and whichever of the two shows. Only that changes, in
     /// place, as sliding is for going from Space to Space.
     private func spacePage(_ space: SpaceModel) -> some View {
-        let agents = layout.showsSidebar && model.offersAgents(in: space) ? ohm : nil
+        let agents = model.offersAgents(in: space) ? ohm : nil
         let showsAgents = agents != nil && model.isShowingAgents(in: space)
         return VStack(spacing: 6) {
             VStack(spacing: 6) {

@@ -656,8 +656,8 @@ private struct OrbitAgentPreviewCard: View {
 
 // MARK: - Sidebar Agents
 
-/// The two sides of a Space in the vertical sidebar, its tabs and its agents, in a recessed track. Which one shows
-/// follows from what the Space has selected.
+/// The two sides of a Space in the sidebar, its tabs and its agents, in a recessed track. Which one shows follows from
+/// what the Space has selected.
 struct OrbitSidebarSwitch: View {
     // MARK: - Static Variables
 
@@ -742,8 +742,7 @@ struct OrbitSidebarSwitch: View {
     }
 }
 
-/// The chats of a Space on the Agents side of the vertical sidebar. What is done to them, the full Agents tab beside
-/// it does.
+/// The chats of a Space on the Agents side of the sidebar. What is done to them, the full Agents tab beside it does.
 struct OrbitSidebarChats: View {
     let space: SpaceModel
     let model: BrowserRootModel

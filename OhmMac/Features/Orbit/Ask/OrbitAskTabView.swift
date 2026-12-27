@@ -55,7 +55,7 @@ extension BrowserAskPageContext {
 extension EnvironmentValues {
     /// Whether the window's buttons lie on the full Ask tab, which makes room for them.
     @Entry var askHoldsWindowControls = false
-    /// Whether the vertical sidebar lists the chats beside the full Ask tab, which then has no list of its own.
+    /// Whether the window's sidebar lists the chats beside the full Ask tab, whose title then opens no list.
     @Entry var sidebarListsChats = false
 }
 
@@ -140,9 +140,6 @@ extension BrowserAskThread {
 private struct OrbitAskTabContent: View, Equatable {
     // MARK: - Static Variables
 
-    /// The least leaves room for the window's buttons beside the list's own.
-    private static let historyWidths = 212.0...480.0
-    private static let defaultHistoryWidth = 270.0
     static let readingWidth: CGFloat = 736
     /// What the inspector's buttons take of the toolbar beside its title.
     private static let toolbarButtonsWidth: CGFloat = 180
@@ -170,13 +167,6 @@ private struct OrbitAskTabContent: View, Equatable {
                 && lhs.thread.hasSameHeader(as: rhs.thread)
                 && lhs.thread.turns.isSameTurns(as: rhs.thread.turns)
         }
-    }
-
-    private struct HistoryKey: Equatable {
-        let width: CGFloat?
-        let selectedThreadID: UUID?
-        let isUndoOffered: Bool
-        let spaceID: UUID?
     }
 
     private struct ConversationItemKey: Equatable {
@@ -230,7 +220,6 @@ private struct OrbitAskTabContent: View, Equatable {
         let isComposerFocused: Bool
         let focusRequest: Int
         let scrollToBottomTrigger: Int
-        let hidesHistory: Bool
         let hidesPages: Bool
         let hiddenPreviews: Set<String>
         let isWindowHidden: Bool
@@ -254,8 +243,6 @@ private struct OrbitAskTabContent: View, Equatable {
     /// What a conversation takes from the width of its pane. A pane that moves changes its width with every frame, and
     /// this hardly ever.
     private struct ConversationRoom: Equatable {
-        let canToggleHistory: Bool
-        let inlineHistory: Bool
         let hasRoom: Bool
         let showsPages: Bool
         let width: CGFloat
@@ -297,10 +284,6 @@ private struct OrbitAskTabContent: View, Equatable {
     @State private var isDrawerActive = false
     @State private var focusRequest = 0
     @State private var handledExternalFocusRequest = 0
-    @AppStorage("ohm.ask.historyWidth") private var storedHistoryWidth = OrbitAskTabContent.defaultHistoryWidth
-    @AppStorage("ohm.ask.hidesHistory") private var hidesHistory = false
-    @AppStorage(BrowserTabLayout.storageKey) private var layout = BrowserTabLayout.standard
-    @State private var liveHistoryWidth: Double?
     @AppStorage(OrbitAskPageCards.hiddenKey) private var hidesPages = false
     /// The cards the person put away, by what they show.
     @State private var hiddenPreviews: Set<String> = []
@@ -350,12 +333,6 @@ private struct OrbitAskTabContent: View, Equatable {
     private var current: BrowserAskThread? { ask.current(in: spaceID) }
     private var visualTabs: OrbitAskVisualTabs { OrbitAskVisualTabs(open: model.map { m in { m.openFile($0) } }) }
 
-    /// The chat list as wide as the person made it, with room left to read a chat.
-    private func historyWidth(in width: CGFloat) -> CGFloat {
-        let least = Self.historyWidths.lowerBound
-        return min(liveHistoryWidth ?? max(least, storedHistoryWidth), max(least, width - 460))
-    }
-
     // MARK: - Actions - Comparing
 
     nonisolated static func == (one: Self, other: Self) -> Bool {
@@ -378,34 +355,18 @@ private struct OrbitAskTabContent: View, Equatable {
         let (itemKeys, threadKey) = (items.map(Self.itemKey), thread.map(ThreadChromeKey.init))
         let workingID = thread.flatMap { ask.previewTabIDs[$0.id]?.first }
         GeometryReader { proxy in
-            // A window with vertical tabs has its chat list in that sidebar, and never a second one.
-            let canToggleHistory = !isDrawer && !layout.showsSidebar && proxy.size.width >= 720
-            let inlineHistory = canToggleHistory && !hidesHistory
-            HStack(spacing: 0) {
-                let width = inlineHistory ? historyWidth(in: proxy.size.width) : nil
-                let historyKey = HistoryKey(
-                    width: width, selectedThreadID: activeThreadID, isUndoOffered: header.recentlySettled != nil,
-                    spaceID: spaceID)
-                OrbitAskKept(key: historyKey) { if let width { history(width: width) } }.equatable().zIndex(1)
-                GeometryReader { pane in
-                    let room = room(
-                        in: pane.size.width, canToggleHistory: canToggleHistory, inlineHistory: inlineHistory,
-                        items: items)
-                    let conversationKey = ConversationKey(
-                        room: room, thread: threadKey, items: itemKeys, workingID: workingID,
-                        holdsWindowControls: holdsWindowControls,
-                        sidebarListsChats: sidebarListsChats, isDrawer: isDrawer, usesWindowToolbar: usesWindowToolbar,
-                        canMove: onMove != nil,
-                        isComposerFocused: isComposerFocused || isDrawerActive || finder.isShown,
-                        focusRequest: focusRequest,
-                        scrollToBottomTrigger: scrollToBottomTrigger, hidesHistory: hidesHistory,
-                        hidesPages: hidesPages, hiddenPreviews: hiddenPreviews, isWindowHidden: windowHidden,
-                        isDrawerPresented: isDrawerPresented)
-                    OrbitAskKept(key: conversationKey) { conversation(in: room, items: items) }.equatable()
-                }
-            }
-            .animation(OhmMotion.resolved(OhmMotion.chrome, reduceMotion: reduceMotion), value: inlineHistory)
-            .onChange(of: inlineHistory || sidebarListsChats) { _, _ in header.showsThreadList = false }
+            let room = room(in: proxy.size.width, items: items)
+            let conversationKey = ConversationKey(
+                room: room, thread: threadKey, items: itemKeys, workingID: workingID,
+                holdsWindowControls: holdsWindowControls,
+                sidebarListsChats: sidebarListsChats, isDrawer: isDrawer, usesWindowToolbar: usesWindowToolbar,
+                canMove: onMove != nil,
+                isComposerFocused: isComposerFocused || isDrawerActive || finder.isShown,
+                focusRequest: focusRequest, scrollToBottomTrigger: scrollToBottomTrigger,
+                hidesPages: hidesPages, hiddenPreviews: hiddenPreviews, isWindowHidden: windowHidden,
+                isDrawerPresented: isDrawerPresented)
+            OrbitAskKept(key: conversationKey) { conversation(in: room, items: items) }.equatable()
+                .onChange(of: sidebarListsChats) { header.showsThreadList = false }
         }
         .background {
             if isDrawer {
@@ -713,38 +674,14 @@ private struct OrbitAskTabContent: View, Equatable {
 
     // MARK: - Actions - Header & Threads
 
-    /// The chat list on the shared window ground with a crisp hairline, matching macOS's intermediary list pattern.
-    private func history(width: CGFloat) -> some View {
-        threadList(.tab { hidesHistory = true }, selected: activeThreadID)
-            .frame(width: width)
-            .background { OrbitWindowGround() }
-            .overlay(alignment: .trailing) {
-                Rectangle()
-                    .fill(Color(nsColor: .separatorColor).opacity(0.45))
-                    .frame(width: 0.5)
-                    .allowsHitTesting(false)
-            }
-            .overlay(alignment: .trailing) {
-                OrbitResizeSeam(
-                    width: $storedHistoryWidth, currentWidth: storedHistoryWidth,
-                    range: Self.historyWidths, defaultWidth: Self.defaultHistoryWidth,
-                    liveWidth: $liveHistoryWidth, accessibilityLabel: "Resize Chat List",
-                    accessibilityIdentifier: "orbit-ask-history-seam"
-                )
-                .offset(x: OrbitResizePhysics.hitWidth / 2)
-            }
-    }
-
-    private func room(
-        in width: CGFloat, canToggleHistory: Bool, inlineHistory: Bool, items: [OrbitAskPageCards.Item]
-    ) -> ConversationRoom {
+    private func room(in width: CGFloat, items: [OrbitAskPageCards.Item]) -> ConversationRoom {
         // The chat keeps the room it needs, so a narrow window has no cards.
         let hasRoom = !isDrawer && width >= OrbitAgentPreviewRail.width + 420
         let showsPages = !hidesPages && hasRoom && !items.isEmpty
         let room = showsPages ? width - OrbitAgentPreviewRail.width : width
         return ConversationRoom(
-            canToggleHistory: canToggleHistory, inlineHistory: inlineHistory, hasRoom: hasRoom,
-            showsPages: showsPages, width: isDrawer ? width : min(room, Self.readingWidth + 2 * OrbitTokens.inset))
+            hasRoom: hasRoom, showsPages: showsPages,
+            width: isDrawer ? width : min(room, Self.readingWidth + 2 * OrbitTokens.inset))
     }
 
     private func conversation(in room: ConversationRoom, items: [OrbitAskPageCards.Item]) -> some View {
@@ -752,12 +689,11 @@ private struct OrbitAskTabContent: View, Equatable {
         let showsInlineRemoteDeck =
             OhmAIFeatures.shared.isEnabled && !hidesPages && thread?.hostDeviceID != nil && !room.showsPages
         let working = (room.hasRoom || showsInlineRemoteDeck) ? nil : workingItem(in: items)
-        let clearsControls = holdsWindowControls && !room.inlineHistory
         return VStack(spacing: 0) {
             if let onCloseDrawer, !usesWindowToolbar {
                 drawerHeader(close: onCloseDrawer).zIndex(1)
             } else if !isDrawer {
-                fullTabHeader(in: room, clearsControls: clearsControls).zIndex(1)
+                fullTabHeader(in: room).zIndex(1)
             }
             if !isDrawer && (thread?.turns.isEmpty ?? true) {
                 VStack(spacing: 12) {
@@ -814,17 +750,10 @@ private struct OrbitAskTabContent: View, Equatable {
         }
     }
 
-    private func fullTabHeader(in room: ConversationRoom, clearsControls: Bool) -> some View {
-        let listsChats = room.inlineHistory || sidebarListsChats
-        return HStack(spacing: 8) {
-            // An open list hides itself, from its own header.
-            if room.canToggleHistory, !room.inlineHistory {
-                Button("Show Chat List", systemImage: "sidebar.left") { hidesHistory = false }
-                    .modifier(OrbitTabStripSurface(isShown: true, isInteractive: true))
-                    .help("Show Chat List").accessibilityIdentifier("orbit-ask-toggle-history")
-            }
-            if !listsChats {
-                titleButton()
+    private func fullTabHeader(in room: ConversationRoom) -> some View {
+        HStack(spacing: 8) {
+            if !sidebarListsChats {
+                titleButton().modifier(OrbitTabStripSurface(isShown: true, isInteractive: true))
             } else if let thread, !thread.turns.isEmpty {
                 Text(verbatim: thread.title).lineLimit(1).font(.body.weight(.medium))
             }
@@ -836,7 +765,7 @@ private struct OrbitAskTabContent: View, Equatable {
                 .modifier(OrbitTabStripSurface(isShown: true, isInteractive: true))
             }
             HStack(spacing: 0) {
-                if !listsChats { newThreadButton }
+                if !sidebarListsChats { newThreadButton }
                 if room.hasRoom, !chatItems.isEmpty {
                     let isAway = !room.showsPages
                     Button(
@@ -857,7 +786,8 @@ private struct OrbitAskTabContent: View, Equatable {
         .padding(.trailing, 8)
         .padding(
             .leading,
-            clearsControls ? OrbitTokens.windowControlsWidth + 8 : listsChats ? OrbitTokens.inset : 8
+            holdsWindowControls
+                ? OrbitTokens.windowControlsWidth + 8 : sidebarListsChats ? OrbitTokens.inset : 8
         )
         .frame(height: OrbitTokens.titlebarControlSize).padding(.top, 8)
         .padding(.bottom, holdsWindowControls ? 8 : 0)

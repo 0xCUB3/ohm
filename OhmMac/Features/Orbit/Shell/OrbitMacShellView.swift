@@ -60,7 +60,7 @@ struct OrbitMacShellView: View {
     @State private var askFocusRequest = 0
     @State private var agentBeads = OrbitAgentBeadsController()
     @State private var askDrawerChats = OrbitAskChatState()
-    /// What the full Agents tab shares with the vertical sidebar, which lists its chats.
+    /// What the full Agents tab shares with the sidebar, which lists its chats.
     @State private var agentsChats = OrbitAskChatState()
     @State private var isReaderFocusMode = false
     @State private var deferredDownloadsTask: Task<Void, Never>?
@@ -276,9 +276,9 @@ struct OrbitMacShellView: View {
             && model.browser.shownCards.first?.nativeView == .ask
     }
 
-    /// Whether the vertical sidebar is on its Agents side, with the chats of the tab beside it.
+    /// Whether the sidebar is on its Agents side, with the chats of the tab beside it.
     private var sidebarListsChats: Bool {
-        layout.showsSidebar && showsSidebar && !isReaderFocusMode
+        showsSidebar && !isReaderFocusMode
             && model.browser.shownSpace.map(model.isShowingAgents) == true
     }
 

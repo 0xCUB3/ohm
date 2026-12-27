@@ -1,7 +1,7 @@
 import AppKit
 import SwiftUI
 
-/// What the lists and menus of one Agents surface share: the vertical sidebar's chats and the full Agents tab beside
+/// What the lists and menus of one Agents surface share: the window's sidebar of chats and the full Agents tab beside
 /// them, or the inspector's title and its header.
 @Observable
 @MainActor
@@ -99,7 +99,7 @@ struct OrbitAskChatActions {
     }
 }
 
-/// Searchable conversation history shared by the vertical sidebar, Ask tabs and the inspector.
+/// Searchable conversation history shared by the window's sidebar and the menu under a chat's title.
 struct OrbitAskThreadSidebar: View {
     // MARK: - Static Variables
 
@@ -112,10 +112,8 @@ struct OrbitAskThreadSidebar: View {
 
     /// Where the list shows, which decides what is above its search.
     enum Place {
-        /// On the Agents side of the vertical sidebar.
+        /// On the Agents side of the window's sidebar.
         case sidebar
-        /// Beside the chat in the Agents tab itself, where it can be hidden.
-        case tab(hide: () -> Void)
         /// Under the chat's title.
         case popover
     }
@@ -221,23 +219,20 @@ struct OrbitAskThreadSidebar: View {
         }
     }
 
-    /// A bar over the top of the list, whose rows fade out as they go under it.
+    /// A bar above the list, whose rows fade out as they reach it. The system's own scroll edge draws a hard line there
+    /// once a sidebar that was closed opens.
     private struct TopBar<Bar: View>: ViewModifier {
         @ViewBuilder let bar: Bar
 
         func body(content: Content) -> some View {
-            if #available(macOS 26, *) {
-                content.safeAreaBar(edge: .top, spacing: 0) { bar }.scrollEdgeEffectStyle(.soft, for: .top)
-            } else {
-                VStack(spacing: 0) {
-                    bar
-                    content.orbitScrollEdgeFade(top: 8, bottom: 0)
-                }
+            VStack(spacing: 0) {
+                bar
+                content.orbitScrollEdgeFade(top: 8, bottom: 0)
             }
         }
     }
 
-    /// The vertical sidebar's lifted pill and hover fill behind chat rows, in place of the list's own highlight.
+    /// The sidebar's lifted pill and hover fill behind chat rows, in place of the list's own highlight.
     private struct RowGround: View {
         let state: OrbitRowGround.State
         @Environment(\.accessibilityReduceMotion) private var reduceMotion
@@ -296,7 +291,7 @@ struct OrbitAskThreadSidebar: View {
     private var ask: AskSessionStore { actions.ask }
     private var browser: BrowserStore? { actions.model?.browser }
     private var isUndoOffered: Bool { actions.state.header.recentlySettled != nil }
-    private var isPopover: Bool { if case .popover = place { true } else { false } }
+    private var isPopover: Bool { place == .popover }
     private var showHost: Bool { ask.hosts.count > 1 }
 
     // MARK: - Body
@@ -357,19 +352,6 @@ struct OrbitAskThreadSidebar: View {
                 .foregroundStyle(.secondary)
                 .padding(.bottom, 6)
                 .accessibilityIdentifier("orbit-ask-new-thread")
-            case .tab(let hide):
-                // At the list's own edge, away from the window's buttons, which may lie in the same band.
-                HStack(spacing: 0) {
-                    Button("New Chat", systemImage: "square.and.pencil") { actions.start() }
-                        .help("New Chat")
-                        .accessibilityIdentifier("orbit-ask-new-thread")
-                    Button("Hide Chat List", systemImage: "sidebar.left", action: hide)
-                        .help("Hide Chat List")
-                        .accessibilityIdentifier("orbit-ask-toggle-history")
-                }
-                .modifier(OrbitTabStripSurface(isShown: true, isInteractive: true))
-                .frame(maxWidth: .infinity, alignment: .trailing)
-                .frame(height: OrbitTokens.titlebarHeight)
             case .popover: Color.clear.frame(height: 8)
             }
             HStack(spacing: 8) {
