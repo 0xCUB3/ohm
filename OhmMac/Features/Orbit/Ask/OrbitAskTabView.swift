@@ -226,6 +226,8 @@ private struct OrbitAskTabContent: View, Equatable {
         let scrollToBottomTrigger: Int
         let hidesHistory: Bool
         let hidesPages: Bool
+        let hiddenPreviews: Set<String>
+        let isWindowHidden: Bool
         let isDrawerPresented: Bool
     }
 
@@ -291,9 +293,12 @@ private struct OrbitAskTabContent: View, Equatable {
     @State private var editedFolder: AskFolder?
     @AppStorage("ohm.ask.historyWidth") private var storedHistoryWidth = OrbitAskTabContent.defaultHistoryWidth
     @AppStorage("ohm.ask.hidesHistory") private var hidesHistory = false
+    @AppStorage(BrowserTabLayout.storageKey) private var layout = BrowserTabLayout.standard
     @State private var liveHistoryWidth: Double?
     @AppStorage("ohm.ask.workingShelfEnabled") private var workingShelfEnabled = true
     @AppStorage(OrbitAskPageCards.hiddenKey) private var hidesPages = false
+    /// The cards the person put away, by what they show.
+    @State private var hiddenPreviews: Set<String> = []
     @State private var approvalPicture: NSImage?
     @State private var finder = OrbitAskFinder()
     @State private var quoting = OrbitAskQuoting()
@@ -316,6 +321,18 @@ private struct OrbitAskTabContent: View, Equatable {
     }
 
     private var isDrawer: Bool { onCloseDrawer != nil }
+
+    /// Whether the window's vertical sidebar shows beside the tab. It has the recent chats itself, so the tab's own list
+    /// stays away until the person asks for it.
+    private var isBesideSidebar: Bool {
+        !isDrawer && layout.showsSidebar && model.map { $0.chrome.columnVisibility != .detailOnly } == true
+    }
+
+    private var opensHistory: Bool {
+        guard isBesideSidebar, let model else { return !hidesHistory }
+        return OrbitAgentChatList.shared.openWindows.contains(model.windowID)
+    }
+
     private var spaceID: UUID? { model?.browser.shownSpace?.id }
     private var activeThreadID: UUID? { thread?.id }
     private var visibleThreadID: UUID? {
@@ -362,13 +379,13 @@ private struct OrbitAskTabContent: View, Equatable {
     // MARK: - Body
 
     var body: some View {
-        let items = chatItems
+        let items = chatItems.filter { !hiddenPreviews.contains($0.id) }
         let (itemKeys, threadKey) = (items.map(Self.itemKey), thread.map(ThreadChromeKey.init))
         let parent = thread?.originChatID.flatMap(ask.visibleThread)
         let workingID = thread.flatMap { ask.previewTabIDs[$0.id]?.first }
         GeometryReader { proxy in
             let canToggleHistory = !isDrawer && proxy.size.width >= 720
-            let inlineHistory = canToggleHistory && !hidesHistory
+            let inlineHistory = canToggleHistory && opensHistory
             HStack(spacing: 0) {
                 let width = inlineHistory ? historyWidth(in: proxy.size.width) : nil
                 let historyKey = HistoryKey(
@@ -386,12 +403,19 @@ private struct OrbitAskTabContent: View, Equatable {
                         isComposerFocused: isComposerFocused || isDrawerActive || finder.isShown,
                         focusRequest: focusRequest,
                         scrollToBottomTrigger: scrollToBottomTrigger, hidesHistory: hidesHistory,
-                        hidesPages: hidesPages, isDrawerPresented: isDrawerPresented)
+                        hidesPages: hidesPages, hiddenPreviews: hiddenPreviews, isWindowHidden: windowHidden,
+                        isDrawerPresented: isDrawerPresented)
                     OrbitAskKept(key: conversationKey) { conversation(in: room, items: items) }.equatable()
                 }
             }
             .animation(OhmMotion.resolved(OhmMotion.chrome, reduceMotion: reduceMotion), value: inlineHistory)
             .onChange(of: inlineHistory) { _, _ in header.showsThreadList = false }
+            // Too narrow for the list beside the chat, the tab shows it over the chat.
+            .onChange(of: isBesideSidebar && opensHistory && !canToggleHistory, initial: true) { _, needsPopover in
+                guard needsPopover else { return }
+                showHistory(false)
+                header.showsThreadList = true
+            }
         }
         .background {
             if isDrawer {
@@ -437,6 +461,7 @@ private struct OrbitAskTabContent: View, Equatable {
             ask.setViewedThread(nil, forSurface: surfaceID)
             if let activeThreadID { ask.discardIfBlank(activeThreadID, leaving: surfaceID) }
             header.reset()
+            if !isDrawer, let model { OrbitAgentChatList.shared.openWindows.remove(model.windowID) }
         }
         .onChange(of: quoting.writes) { requestComposerFocus() }
         .onChange(of: quoting.losses) {
@@ -454,6 +479,8 @@ private struct OrbitAskTabContent: View, Equatable {
         .onChange(of: activeThreadID) { left, _ in
             if header.recentlySettled?.chat.id != left { header.showsThreadList = false }
             if let left { ask.discardIfBlank(left, leaving: surfaceID) }
+            // A new chat has a message field of its own in the middle of the tab, which is there only by now.
+            if !isDrawer, let thread, !thread.hasTurns { requestComposerFocus() }
         }
         .onChange(of: externalFocusRequest) { _, next in
             guard !isDrawer, next != handledExternalFocusRequest else { return }
@@ -664,12 +691,7 @@ private struct OrbitAskTabContent: View, Equatable {
 
     private var chatItems: [OrbitAskPageCards.Item] {
         guard let model, let thread else { return [] }
-        if thread.hostDeviceID != nil {
-            return ask.takeover.surfaces(
-                for: thread.id, hostDeviceID: thread.hostDeviceID, remoteSessionID: thread.remoteSessionID
-            ).map(OrbitAskPageCards.Item.remote)
-        }
-        return OrbitAskPageCards.items(of: thread, workedTabIDs: ask.previewTabIDs[thread.id] ?? [], in: model)
+        return model.agentPreviews(of: thread, in: ask)
     }
 
     /// What Ask works in now, unless it is the page the person has beside the chat.
@@ -723,9 +745,9 @@ private struct OrbitAskTabContent: View, Equatable {
         in width: CGFloat, canToggleHistory: Bool, inlineHistory: Bool, items: [OrbitAskPageCards.Item]
     ) -> ConversationRoom {
         // The chat keeps the room it needs, so a narrow window has no cards.
-        let hasRoom = !isDrawer && width >= OrbitAskPageCards.width + 420
+        let hasRoom = !isDrawer && width >= OrbitAgentPreviewRail.width + 420
         let showsPages = !hidesPages && hasRoom && !items.isEmpty
-        let room = showsPages ? width - OrbitAskPageCards.width : width
+        let room = showsPages ? width - OrbitAgentPreviewRail.width : width
         return ConversationRoom(
             canToggleHistory: canToggleHistory, inlineHistory: inlineHistory, hasRoom: hasRoom,
             showsPages: showsPages, width: isDrawer ? width : min(room, Self.readingWidth + 2 * OrbitTokens.inset))
@@ -741,7 +763,7 @@ private struct OrbitAskTabContent: View, Equatable {
             if let onCloseDrawer, !usesWindowToolbar {
                 drawerHeader(close: onCloseDrawer).zIndex(1)
             } else if !isDrawer {
-                fullTabHeader(in: room, items: items, clearsControls: clearsControls).zIndex(1)
+                fullTabHeader(in: room, clearsControls: clearsControls).zIndex(1)
             }
             if !isDrawer && (thread?.turns.isEmpty ?? true) {
                 VStack(spacing: 12) {
@@ -785,10 +807,9 @@ private struct OrbitAskTabContent: View, Equatable {
                     // The chat slides over as one piece, laid out for the room it ends up with.
                     .geometryGroup()
                     if room.showsPages, let model, let thread {
-                        OrbitAskPageCards(
-                            model: model, thread: thread, ask: ask, items: items,
-                            workingID: ask.previewTabIDs[thread.id]?.first
-                        )
+                        OrbitAgentPreviewRail(
+                            model: model, thread: thread, ask: ask, items: items, isWatched: !windowHidden
+                        ) { hiddenPreviews.insert($0) }
                         .id(thread.id).transition(.move(edge: .trailing).combined(with: .opacity))
                     }
                 }
@@ -797,15 +818,13 @@ private struct OrbitAskTabContent: View, Equatable {
         }
     }
 
-    private func fullTabHeader(in room: ConversationRoom, items: [OrbitAskPageCards.Item], clearsControls: Bool)
-        -> some View
-    {
+    private func fullTabHeader(in room: ConversationRoom, clearsControls: Bool) -> some View {
         HStack(spacing: 8) {
             // An open list hides itself, from its own header.
             if !room.canToggleHistory {
                 historyButton.modifier(OrbitTabStripSurface(isShown: true, isInteractive: true))
             } else if !room.inlineHistory {
-                Button("Show Chat List", systemImage: "sidebar.left") { hidesHistory = false }
+                Button("Show Chat List", systemImage: "sidebar.left") { showHistory(true) }
                     .modifier(OrbitTabStripSurface(isShown: true, isInteractive: true))
                     .help("Show Chat List").accessibilityIdentifier("orbit-ask-toggle-history")
             }
@@ -815,12 +834,16 @@ private struct OrbitAskTabContent: View, Equatable {
             Spacer(minLength: 0)
             HStack(spacing: 0) {
                 if !room.inlineHistory { newThreadButton }
-                if room.hasRoom, !items.isEmpty {
+                if room.hasRoom, !chatItems.isEmpty {
+                    let isAway = !room.showsPages
                     Button(
-                        hidesPages ? "Show Pages" : "Hide Pages",
-                        systemImage: hidesPages ? "rectangle.stack" : "rectangle.stack.fill"
-                    ) { hidesPages.toggle() }
-                    .help(hidesPages ? "Show this chat's pages" : "Hide this chat's pages")
+                        isAway ? "Show Pages" : "Hide Pages",
+                        systemImage: isAway ? "rectangle.stack" : "rectangle.stack.fill"
+                    ) {
+                        hidesPages = !isAway
+                        if isAway { hiddenPreviews = [] }
+                    }
+                    .help(isAway ? "Show this chat's pages" : "Hide this chat's pages")
                 }
                 moveButton
                 if thread != nil { overflowMenu }
@@ -960,6 +983,18 @@ private struct OrbitAskTabContent: View, Equatable {
         OrbitAskHeader.Part(header: header, content: content).environment(model).environment(ohm)
     }
 
+    private func showHistory(_ shows: Bool) {
+        guard isBesideSidebar, let model else {
+            hidesHistory = !shows
+            return
+        }
+        if shows {
+            OrbitAgentChatList.shared.openWindows.insert(model.windowID)
+        } else {
+            OrbitAgentChatList.shared.openWindows.remove(model.windowID)
+        }
+    }
+
     private func threadPopover(selected: UUID?) -> some View {
         threadList(inline: false, selected: selected).frame(width: 320, height: 360)
     }
@@ -979,7 +1014,7 @@ private struct OrbitAskTabContent: View, Equatable {
                 requestComposerFocus()
             },
             onReselect: inline ? nil : { header.showsThreadList = false },
-            onHide: inline ? { hidesHistory = true } : nil,
+            onHide: inline ? { showHistory(false) } : nil,
             onPrefetch: { ask.prefetchThread($0) })
     }
 

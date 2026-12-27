@@ -265,6 +265,9 @@ struct OrbitSidebarView: View {
                     favoritesGrid(pins: pins, in: space, selectedTabID: selectedTabID).padding(.vertical, 4)
                 }
                 spacePicker(space)
+                if let ohm, OhmAIFeatures.shared.isEnabled, !model.browser.isPrivateBrowsing {
+                    OrbitAgentChatsSection(space: space, model: model, ohm: ohm).padding(.bottom, 6)
+                }
                 ForEach(cached.savedItems) { item in
                     sidebarItemView(item, space: space, selectedTabID: selectedTabID, splitCards: splitCards)
                 }
