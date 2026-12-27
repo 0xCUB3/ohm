@@ -670,7 +670,8 @@ public enum AgentToolCatalog {
                 "browser_media",
                 [
                     "aroundSeconds": num("Moment in the media (default: where it is now)"),
-                    "windowSeconds": int(60, min: 10, max: 600), "includeFrame": t, "language": s,
+                    "windowSeconds": int(60, min: 10, max: 600), "includeFrame": t,
+                    "storyboardFrames": int(4, min: 1, max: 9), "language": s,
                     "maxChars": int(6_000, min: 500, max: 24_000),
                 ], additional: false, tab: true),
             schema("browser_copy", openCopy, additional: false, tab: true),
@@ -2623,13 +2624,32 @@ public actor AgentToolDispatcher {
     private func executeMedia(args: [String: Any], context: AgentPolicyContext) async throws -> String {
         let (bridge, tabID) = try await tabToUse(from: args)
         try await waitForHumanChallengeIfPresent(tabID: tabID, context: context)
-        let moment = try await bridge.mediaMoment(
-            tabID: tabID,
-            PageMediaMoment.Request(
-                around: Self.dbl("aroundSeconds", args), window: Self.dbl("windowSeconds", args),
-                language: Self.optionalNonEmpty(Self.str("language", args)).map { String($0.prefix(35)) },
-                maxChars: Self.int("maxChars", args)))
+        let around = Self.dbl("aroundSeconds", args)
+        let window = Self.dbl("windowSeconds", args)
+        let language = Self.optionalNonEmpty(Self.str("language", args)).map { String($0.prefix(35)) }
+        let maxChars = Self.int("maxChars", args)
+        let storyboardFrames = Self.int("storyboardFrames", args)
+        let request = PageMediaMoment.Request(around: around, window: window, language: language, maxChars: maxChars)
+        var moment = try await bridge.mediaMoment(tabID: tabID, request)
         try await ensureStillReadable(tabID, bridge: bridge)
+        var transcriptSource = moment.cues.isEmpty ? "none" : "captions"
+        if moment.cues.isEmpty,
+            moment.transcriptStatus == .noCaptionTracks || moment.transcriptStatus == .unreadable
+                || moment.transcriptStatus == .nothingSaidHere,
+            let fallback = try? await bridge.transcribeMediaAudioFallback(
+                tabID: tabID, aroundSeconds: request.around ?? moment.around, windowSeconds: request.window,
+                language: request.language, maxChars: request.maxChars)
+        {
+            if !fallback.cues.isEmpty {
+                transcriptSource = fallback.source
+                moment = PageMediaMoment(
+                    url: moment.url, title: moment.title, media: moment.media, around: moment.around,
+                    transcriptStatus: .available, language: fallback.language ?? moment.language,
+                    cues: fallback.cues, isTruncated: fallback.isTruncated)
+            } else if !fallback.status.isEmpty {
+                transcriptSource = fallback.status
+            }
+        }
         let redacted = moment.redacting { SecretRedactor.redact($0) }
         await recordPageRead(
             AgentPageReadResult(
@@ -2637,6 +2657,7 @@ public actor AgentToolDispatcher {
                 paragraphs: redacted.media.compactMap(\.label) + redacted.cues.map(\.text), links: []),
             in: tabID)
         var output = OhmJSON.object(redacted) as? [String: Any] ?? [:]
+        output["transcriptSource"] = transcriptSource
         output["cues"] = redacted.cues.map { ["at": Self.safeMediaSeconds($0.at), "text": $0.text] }
         if !redacted.cues.isEmpty { output["cite"] = citation(of: redacted.url, tabID: tabID, as: "t=SECONDS") }
         guard Self.flag("includeFrame", args, true) else { return Self.json(output) }
@@ -2645,12 +2666,21 @@ public actor AgentToolDispatcher {
             return Self.json(output)
         }
         do {
-            let picture = try await bridge.videoFrame(tabID: tabID)
-            let image = await ScreenshotScaler.encode(picture.data, maxDimension: Self.videoFrameSide, format: .jpeg)
+            let board = try await bridge.videoStoryboard(
+                tabID: tabID, aroundSeconds: request.around ?? moment.around, windowSeconds: request.window,
+                storyboardFrames: storyboardFrames)
+            let maxSide = board.frameCount > 1 ? max(Self.videoFrameSide, 1_024) : Self.videoFrameSide
+            let image = await ScreenshotScaler.encode(board.picture.data, maxDimension: maxSide, format: .jpeg)
             // Another format is what couldn't be read as a picture.
             let isPicture = image.format == .jpeg
             output["frameStatus"] = isPicture ? "attached" : "unavailable"
-            if isPicture { output["base64JPEG"] = image.data.base64EncodedString() }
+            if isPicture {
+                output["base64JPEG"] = image.data.base64EncodedString()
+                output["storyboardFrameCount"] = board.frameCount
+                if !board.timestamps.isEmpty {
+                    output["storyboardTimestamps"] = board.timestamps.map(Self.safeMediaSeconds)
+                }
+            }
         } catch let error where !(error is AgentDispatchError || error is CancellationError) {
             output["frameStatus"] = "unavailable"
         }

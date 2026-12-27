@@ -102,11 +102,194 @@ extension OhmOhmBrowserBridge {
                 ? "The live tab uses Chromium. A hidden WebKit copy rendered the requested color scheme." : nil)
     }
 
-    /// The main video as it plays, without waiting for the rest of the page.
+    /// The main video as it plays, without waiting for the rest of the page. When a safe direct video source with
+    /// duration > 6s is available in a non-private, unlocked Space, upgrades to a compact 4-frame timestamped
+    /// storyboard contact sheet; otherwise captures the live frame cleanly.
     func videoFrame(tabID: UUID) async throws -> BrowserPagePicture {
-        try await capturePicture(
-            of: page(tabID, reading: true), secretTabID: tabID, fullPage: false, part: PagePart.mainVideoScript,
+        try await mediaPicture(tabID: tabID, aroundSeconds: nil, windowSeconds: 60, storyboardFrames: nil).picture
+    }
+
+    func videoStoryboard(
+        tabID: UUID, aroundSeconds: Double?, windowSeconds: Double, storyboardFrames: Int?
+    ) async throws -> BrowserMediaStoryboard {
+        let captured = try await mediaPicture(
+            tabID: tabID, aroundSeconds: aroundSeconds, windowSeconds: windowSeconds,
+            storyboardFrames: storyboardFrames)
+        return BrowserMediaStoryboard(
+            picture: captured.picture,
+            frameCount: captured.storyboard?.frameCount ?? 1,
+            timestamps: captured.storyboard?.timestamps ?? [])
+    }
+
+    func transcribeMediaAudioFallback(
+        tabID: UUID, aroundSeconds: Double?, windowSeconds: Double, language: String?, maxChars: Int
+    ) async throws -> BrowserMediaAudioTranscript? {
+        let result = try await transcribeMediaAudio(
+            tabID: tabID, aroundSeconds: aroundSeconds, windowSeconds: windowSeconds,
+            language: language, maxChars: maxChars)
+        return BrowserMediaAudioTranscript(
+            status: result.status.rawValue,
+            source: result.source,
+            language: result.language,
+            cues: result.cues,
+            isTruncated: result.isTruncated)
+    }
+
+    /// Captures the main video as a compact timestamped storyboard contact sheet when a safe direct source is
+    /// available (duration > 6s or `storyboardFrames > 1`), falling back to the live DOM frame for `blob:` / MSE.
+    func mediaPicture(
+        tabID: UUID, aroundSeconds: Double?, windowSeconds: Double, storyboardFrames: Int?
+    ) async throws -> (picture: BrowserPagePicture, storyboard: OhmMediaInspector.StoryboardResult?) {
+        let targetPage = try page(tabID, reading: true)
+        let visit = targetPage.committedNavigationCount
+        let pageURL = targetPage.live.documentURL ?? targetPage.live.url.flatMap(URL.init(string:))
+        let isPrivate = targetPage.isPrivateBrowsing
+        let requestedFrames = storyboardFrames.map { min(max($0, 1), OhmMediaInspector.maxFrameCount) }
+
+        if !isPrivate, let info = await probeDirectMedia(on: targetPage), info.hasVideo {
+            let wantsStoryboard =
+                (requestedFrames ?? 0) > 1 || (requestedFrames == nil && info.shouldBuildStoryboard)
+            if wantsStoryboard, let sourceURL = info.sourceURL, !(await showsFilledSecret(tabID, on: targetPage)) {
+                let request = OhmMediaInspector.StoryboardRequest(
+                    aroundSeconds: aroundSeconds ?? info.currentTime,
+                    windowSeconds: windowSeconds,
+                    durationSeconds: info.duration,
+                    frameCount: requestedFrames ?? OhmMediaInspector.defaultFrameCount)
+                if let sheet = await OhmMediaInspector.storyboard(
+                    from: sourceURL,
+                    pageOrigin: info.pageOrigin,
+                    crossOrigin: info.crossOrigin,
+                    isPrivate: isPrivate,
+                    allowLocalFile: pageURL?.isFileURL == true,
+                    request: request),
+                    visit == targetPage.committedNavigationCount,
+                    !(await showsFilledSecret(tabID, on: targetPage))
+                {
+                    let link = pageURL.flatMap {
+                        application.browser.core.linkToCopy($0, title: targetPage.live.title).url
+                    }
+                    return (
+                        BrowserPagePicture(
+                            data: sheet.jpegData,
+                            title: targetPage.live.title,
+                            address: link?.absoluteString ?? "",
+                            engine: targetPage.corePage.state?.engine.name),
+                        sheet
+                    )
+                }
+            }
+        }
+
+        let live = try await capturePicture(
+            of: targetPage, secretTabID: tabID, fullPage: false, part: PagePart.mainVideoScript,
             isInViewOnly: true)
+        let fallbackRequest = OhmMediaInspector.StoryboardRequest(
+            aroundSeconds: aroundSeconds ?? 0,
+            windowSeconds: windowSeconds,
+            frameCount: 1)
+        let fallbackSheet = OhmMediaInspector.storyboardFromSingleFrame(
+            live.data, timestamp: aroundSeconds, request: fallbackRequest)
+        return (live, fallbackSheet)
+    }
+
+    /// Runs bounded on-device speech recognition over the page's main direct media audio track without prompting
+    /// for permission or writing temporary files. Refuses Private and locked Spaces.
+    func transcribeMediaAudio(
+        tabID: UUID, aroundSeconds: Double?, windowSeconds: Double, language: String?, maxChars: Int
+    ) async throws -> OhmMediaInspector.TranscriptionResult {
+        let targetPage = try page(tabID, reading: true)
+        guard !targetPage.isPrivateBrowsing else {
+            return .empty(.privateBlocked)
+        }
+        guard let info = await probeDirectMedia(on: targetPage), let sourceURL = info.sourceURL else {
+            return .empty(.noAudioTrack)
+        }
+        let pageURL = targetPage.live.documentURL ?? targetPage.live.url.flatMap(URL.init(string:))
+        let request = OhmMediaInspector.TranscriptionRequest(
+            aroundSeconds: aroundSeconds ?? info.currentTime,
+            windowSeconds: windowSeconds,
+            durationSeconds: info.duration,
+            language: language,
+            maxChars: maxChars)
+        let raw = await OhmMediaInspector.transcribeAudioOnDevice(
+            from: sourceURL,
+            pageOrigin: info.pageOrigin,
+            crossOrigin: info.crossOrigin,
+            isPrivate: targetPage.isPrivateBrowsing,
+            allowLocalFile: pageURL?.isFileURL == true,
+            request: request)
+        guard raw.status.hasTranscript else { return raw }
+        let known = application.vault.recentSecrets(forTab: tabID)
+        let redactedCues = raw.cues.map {
+            PageTranscript.Cue(at: $0.at, text: SecretRedactor.redact($0.text, knownSecrets: known))
+        }
+        return OhmMediaInspector.TranscriptionResult(
+            status: raw.status,
+            source: raw.source,
+            language: raw.language,
+            cues: redactedCues,
+            isTruncated: raw.isTruncated,
+            elapsedMs: raw.elapsedMs)
+    }
+
+    /// Combined media inspection upgrading missing page captions with on-device speech recognition and upgrading
+    /// eligible video frames to a timestamped storyboard contact sheet.
+    func inspectMedia(
+        tabID: UUID, request: PageMediaMoment.Request, includeFrame: Bool, storyboardFrames: Int? = nil
+    ) async throws -> OhmMediaInspector.InspectionResult {
+        var moment = try await mediaMoment(tabID: tabID, request)
+        var transcriptSource = moment.cues.isEmpty ? "none" : "captions"
+        var transcription: OhmMediaInspector.TranscriptionResult?
+
+        let missingCaptions =
+            moment.cues.isEmpty
+            && (moment.transcriptStatus == .noCaptionTracks || moment.transcriptStatus == .unreadable
+                || moment.transcriptStatus == .nothingSaidHere)
+        if missingCaptions {
+            let fallback = try await transcribeMediaAudio(
+                tabID: tabID,
+                aroundSeconds: request.around ?? moment.around,
+                windowSeconds: request.window,
+                language: request.language,
+                maxChars: request.maxChars)
+            transcription = fallback
+            if fallback.status.hasTranscript, !fallback.cues.isEmpty {
+                transcriptSource = fallback.source
+                moment = PageMediaMoment(
+                    url: moment.url,
+                    title: moment.title,
+                    media: moment.media,
+                    around: moment.around,
+                    transcriptStatus: .available,
+                    language: fallback.language ?? moment.language,
+                    cues: fallback.cues,
+                    isTruncated: fallback.isTruncated)
+            }
+        }
+
+        var picture: BrowserPagePicture?
+        var storyboard: OhmMediaInspector.StoryboardResult?
+        if includeFrame, moment.hasVideo {
+            let captured = try await mediaPicture(
+                tabID: tabID,
+                aroundSeconds: request.around ?? moment.around,
+                windowSeconds: request.window,
+                storyboardFrames: storyboardFrames)
+            picture = captured.picture
+            storyboard = captured.storyboard
+        }
+
+        return OhmMediaInspector.InspectionResult(
+            moment: moment,
+            picture: picture,
+            storyboard: storyboard,
+            transcription: transcription,
+            transcriptSource: transcriptSource)
+    }
+
+    private func probeDirectMedia(on page: BrowserPage) async -> OhmMediaInspector.DirectMediaInfo? {
+        let raw = try? await probe(page, timeout: .seconds(2)).evaluateJSON(OhmMediaInspector.probeDirectMediaScript)
+        return OhmMediaInspector.DirectMediaInfo(decoding: raw)
     }
 
     /// A picture of the part of `page` the script `part` finds, or with `isInViewOnly` of what is in view of it.

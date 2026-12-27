@@ -658,6 +658,38 @@ public struct AgentTabOutline: Sendable, Hashable {
     }
 }
 
+/// Compact timestamped storyboard contact sheet returned by `videoStoryboard`.
+public struct BrowserMediaStoryboard: Sendable {
+    public let picture: BrowserPagePicture
+    public let frameCount: Int
+    public let timestamps: [Double]
+
+    public init(picture: BrowserPagePicture, frameCount: Int, timestamps: [Double]) {
+        self.picture = picture
+        self.frameCount = frameCount
+        self.timestamps = timestamps
+    }
+}
+
+/// Bounded on-device audio transcription returned when page captions are absent.
+public struct BrowserMediaAudioTranscript: Sendable {
+    public let status: String
+    public let source: String
+    public let language: String?
+    public let cues: [PageTranscript.Cue]
+    public let isTruncated: Bool
+
+    public init(
+        status: String, source: String, language: String?, cues: [PageTranscript.Cue], isTruncated: Bool
+    ) {
+        self.status = status
+        self.source = source
+        self.language = language
+        self.cues = cues
+        self.isTruncated = isTruncated
+    }
+}
+
 // MARK: - Bridge Protocol
 
 /// Bridge protocol implemented by `Apps/OhmMac` (and test doubles) to expose live browser tabs to agents.
@@ -689,6 +721,14 @@ public protocol OhmBrowserBridge: Sendable {
     func mediaMoment(tabID: UUID, _ request: PageMediaMoment.Request) async throws -> PageMediaMoment
     /// What the tab's main video shows now, cut to it, with every secret on the page covered as in `picture`.
     func videoFrame(tabID: UUID) async throws -> BrowserPagePicture
+    /// Multi-frame timestamped storyboard contact sheet when eligible, falling back to `videoFrame`.
+    func videoStoryboard(
+        tabID: UUID, aroundSeconds: Double?, windowSeconds: Double, storyboardFrames: Int?
+    ) async throws -> BrowserMediaStoryboard
+    /// Bounded on-device speech transcription fallback when page captions are unavailable.
+    func transcribeMediaAudioFallback(
+        tabID: UUID, aroundSeconds: Double?, windowSeconds: Double, language: String?, maxChars: Int
+    ) async throws -> BrowserMediaAudioTranscript?
     func show(_ target: AgentShowTarget, tabID: UUID) async throws -> PageShowOutcome
     func openHiddenCopy(of url: URL, like source: UUID?) async throws -> AgentTabSummary
     func act(tabID: UUID, ref: String, action: String, text: String?) async throws -> AgentActResult
@@ -836,6 +876,15 @@ extension OhmBrowserBridge {
     public func videoFrame(tabID: UUID) async throws -> BrowserPagePicture {
         throw BrowserBridgeError.unsupportedAction("videoFrame")
     }
+    public func videoStoryboard(
+        tabID: UUID, aroundSeconds: Double?, windowSeconds: Double, storyboardFrames: Int?
+    ) async throws -> BrowserMediaStoryboard {
+        let frame = try await videoFrame(tabID: tabID)
+        return BrowserMediaStoryboard(picture: frame, frameCount: 1, timestamps: aroundSeconds.map { [$0] } ?? [])
+    }
+    public func transcribeMediaAudioFallback(
+        tabID: UUID, aroundSeconds: Double?, windowSeconds: Double, language: String?, maxChars: Int
+    ) async throws -> BrowserMediaAudioTranscript? { nil }
     public func show(_ target: AgentShowTarget, tabID: UUID) async throws -> PageShowOutcome {
         throw BrowserBridgeError.unsupportedAction("show")
     }
