@@ -116,7 +116,7 @@ final class OhmMenuBarWatcher: NSObject {
     @ObservationIgnored private var firstChange: ContinuousClock.Instant?
     @ObservationIgnored private var lastReading: ContinuousClock.Instant?
     @ObservationIgnored private var lastSight: Sight?
-    @ObservationIgnored private var lastObservedOhmPageURL: String?
+    @ObservationIgnored private var lastObservedOhmPage: (raw: String?, recorded: String?) = (nil, nil)
     @ObservationIgnored private var frontApp: (app: ActivityApp, pid: pid_t)?
     @ObservationIgnored private var keptDraft: KeptDraft?
     @ObservationIgnored private var meeting: Meeting?
@@ -481,12 +481,16 @@ final class OhmMenuBarWatcher: NSObject {
             // Attribute any pending copy strictly to the app and page the person is leaving.
             let leavingURL =
                 frontApp.app == .current
-                ? lastObservedOhmPageURL
+                ? lastObservedOhmPage.raw
                 : (lastSight?.pid == frontApp.pid ? lastSight?.url : nil)
-            clipboard.look(from: frontApp.app, pid: frontApp.pid, url: leavingURL)
+            let leavingRecorded = frontApp.app == .current ? lastObservedOhmPage.recorded : nil
+            clipboard.look(from: frontApp.app, pid: frontApp.pid, url: leavingURL, recordedURL: leavingRecorded)
             leave(frontApp.app, pid: frontApp.pid)
         }
         frontApp = next
+        if next?.pid == getpid(), let page = OhmPage.inFront {
+            lastObservedOhmPage = (page.address?.absoluteString, page.source?.recordedAddress)
+        }
         (follower, lastReading) = (nil, nil)
         followOhmPage()
         scheduleCapture()
@@ -537,11 +541,15 @@ final class OhmMenuBarWatcher: NSObject {
         guard Self.isOhmInFront else { return refresh() }
         followOhmPage()
         let page = OhmPage.inFront
-        let nextURL = page?.address?.absoluteString
+        let nextRaw = page?.address?.absoluteString
+        let nextRecorded = page?.source?.recordedAddress
         // Attribute any pending clipboard copy to the Ohm page being left (even if that page was excluded).
-        if lastObservedOhmPageURL != nextURL {
-            clipboard.look(from: .current, pid: getpid(), url: lastObservedOhmPageURL)
-            lastObservedOhmPageURL = nextURL
+        if lastObservedOhmPage.raw != nextRaw {
+            clipboard.look(
+                from: .current, pid: getpid(), url: lastObservedOhmPage.raw, recordedURL: lastObservedOhmPage.recorded)
+            lastObservedOhmPage = (nextRaw, nextRecorded)
+        } else if nextRecorded != nil {
+            lastObservedOhmPage.recorded = nextRecorded
         }
         // The tab left behind is read before anything about the new one is decided.
         if let source = page?.source { webPages.leave(for: source) } else { webPages.leave() }
@@ -742,17 +750,19 @@ final class OhmMenuBarWatcher: NSObject {
             var addresses: [String?] = [
                 copy.sourceURL, ohmPage?.address?.absoluteString, ohmPage?.source?.recordedAddress,
             ]
-            var canonicalURL = copy.sourceURL ?? ohmPage?.source?.recordedAddress ?? ohmPage?.address?.absoluteString
+            var canonicalURL =
+                copy.recordedURL ?? ohmPage?.source?.recordedAddress
+                ?? (copy.sourceURL ?? ohmPage?.address?.absoluteString).map(ActivityPrivateText.redact(address:))
             if isOtherBrowser {
                 // Always inspect the leaving browser's own PID, never the newly focused app.
                 if let knownURL = copy.sourceURL, !knownURL.isEmpty {
-                    canonicalURL = knownURL
+                    canonicalURL = ActivityPrivateText.redact(address: knownURL)
                 } else {
                     guard let sourcePID else { return }
                     let window = await ActivitySnapshotReader.window(of: sourcePID)
                     guard let url = window.url, !url.isEmpty else { return }
                     addresses.append(url)
-                    canonicalURL = url
+                    canonicalURL = ActivityPrivateText.redact(address: url)
                 }
             }
             let permitted = await MainActor.run { self.allows(copy.app, addresses: addresses) }

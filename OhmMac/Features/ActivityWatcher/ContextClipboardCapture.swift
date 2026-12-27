@@ -13,6 +13,7 @@ final class ContextClipboardCapture {
         let app: ActivityApp
         let pid: pid_t?
         let sourceURL: String?
+        let recordedURL: String?
         let text: String
     }
 
@@ -71,7 +72,7 @@ final class ContextClipboardCapture {
     func passOver() { seenChange = pasteboard.changeCount }
 
     /// Keeps what was copied since the last look, attributing it strictly to `app`, `pid`, and `url`.
-    func look(from app: ActivityApp, pid: pid_t? = nil, url: String? = nil) {
+    func look(from app: ActivityApp, pid: pid_t? = nil, url: String? = nil, recordedURL: String? = nil) {
         guard watching != nil, pasteboard.changeCount != seenChange else { return }
         passOver()
         guard permits(app, url), let types = pasteboard.types, !types.contains(.fileURL),
@@ -86,6 +87,6 @@ final class ContextClipboardCapture {
         guard let text = pasteboard.string(forType: .string), text.utf8.count <= Self.maximumBytes,
             !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty, !ActivityPrivateText.isLoneSecret(text)
         else { return }
-        record(Copy(app: app, pid: pid, sourceURL: url, text: text))
+        record(Copy(app: app, pid: pid, sourceURL: url, recordedURL: recordedURL, text: text))
     }
 }

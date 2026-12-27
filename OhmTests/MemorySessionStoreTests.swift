@@ -249,6 +249,15 @@ final class MemorySessionStoreTests: XCTestCase {
             from: ActivityApp(bundleID: "com.apple.TextEdit", name: "TextEdit"), pid: 9999,
             url: "file:///tmp/notes.txt")
         XCTAssertTrue(captured.isEmpty, "Leaving excluded site must consume changeCount so next app never captures it")
+
+        // 6. Secret query parameters are stripped from stored addresses on leaving-page copies.
+        let raw =
+            "https://example.org/form?q=hello&card=4111111111111111&cvv=123&ssn=123-45-6789&otp=482913&pin=9911"
+        let cleaned = ActivityPrivateText.redact(address: raw)
+        XCTAssertTrue(cleaned.contains("q=hello"))
+        for secret in ["4111111111111111", "123", "123-45-6789", "482913", "9911"] {
+            XCTAssertFalse(cleaned.contains(secret), "Stored address leaked \(secret)")
+        }
     }
 
     // MARK: - Context Episodes
