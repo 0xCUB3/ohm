@@ -677,7 +677,9 @@ struct OrbitDownloadsButton: View {
                         Text("Downloads")
                     } icon: {
                         OrbitDownloadsIcon(
-                            isLive: items.contains { $0.phase.isLive }, progress: items.notificationProgress)
+                            isLive: items.contains { $0.phase.isLive },
+                            completedCount: items.filter(\.phase.isComplete).count,
+                            progress: items.notificationProgress)
                     }
                 }
                 .labelStyle(.iconOnly)
@@ -688,9 +690,10 @@ struct OrbitDownloadsButton: View {
 }
 
 /// Safari's arrow in a circle. While something downloads the circle fills smoothly as it arrives, then settles with a
-/// brief completion pulse when the download finishes.
+/// brief completion pulse when a download succeeds.
 private struct OrbitDownloadsIcon: View {
     let isLive: Bool
+    let completedCount: Int
     let progress: Double?
 
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
@@ -701,17 +704,19 @@ private struct OrbitDownloadsIcon: View {
         ZStack {
             if isLive {
                 ZStack {
-                    Image(systemName: "arrow.down").resizable().scaledToFit().padding(5)
+                    Image(systemName: "arrow.down")
+                        .font(.system(size: 8.5, weight: .semibold))
                     Circle().stroke(.quaternary, lineWidth: 1.5)
                     Circle().trim(from: 0, to: min(max(progress ?? 0, 0), 1))
                         .stroke(.primary, style: StrokeStyle(lineWidth: 1.5, lineCap: .round))
                         .rotationEffect(.degrees(-90))
                         .animation(OhmMotion.resolved(OhmMotion.chrome, reduceMotion: reduceMotion), value: progress)
                 }
+                .frame(width: 16, height: 16)
                 .transition(.opacity)
             } else if showsDone {
                 Image(systemName: "checkmark.circle")
-                    .foregroundStyle(OhmStatusTone.positive)
+                    .foregroundStyle(OhmStatusTone.success.color)
                     .symbolEffect(.bounce, options: .nonRepeating, value: completionGeneration)
                     .transition(.opacity)
             } else {
@@ -721,13 +726,13 @@ private struct OrbitDownloadsIcon: View {
         }
         .animation(OhmMotion.resolved(OhmMotion.hoverFade, reduceMotion: reduceMotion), value: isLive)
         .animation(OhmMotion.resolved(OhmMotion.hoverFade, reduceMotion: reduceMotion), value: showsDone)
-        .onChange(of: isLive) { wasLive, nowLive in
-            if nowLive {
-                showsDone = false
-            } else if wasLive {
-                completionGeneration += 1
-                showsDone = true
-            }
+        .onChange(of: isLive) { _, nowLive in
+            if nowLive { showsDone = false }
+        }
+        .onChange(of: completedCount) { oldCount, newCount in
+            guard newCount > oldCount else { return }
+            completionGeneration += 1
+            showsDone = true
         }
         .task(id: completionGeneration) {
             guard showsDone else { return }

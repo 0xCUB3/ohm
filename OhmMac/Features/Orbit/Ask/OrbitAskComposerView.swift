@@ -469,7 +469,8 @@ struct OrbitAskComposerView: View {
                 HStack(spacing: 8) {
                     addContextMenu
                     if thread?.hostDeviceID == nil {
-                        OrbitAskPermissionMenu(ask: ask, chatID: thread?.id, folder: askFolder)
+                        OrbitAskPermissionMenu(
+                            ask: ask, chatID: thread?.id, folder: askFolder, onClose: restoreComposerFocus)
                     }
                     Spacer(minLength: 4)
                     modelControls
@@ -1295,6 +1296,9 @@ struct OrbitAskComposerView: View {
             .help(thread?.isRunning == true ? "Change model for your next message" : "Change model")
             .accessibilityLabel(Text("Model: \(shown.title)"))
             .accessibilityIdentifier("orbit-ask-model-picker")
+            .onChange(of: showsModels) { wasShown, isShown in
+                if wasShown, !isShown { restoreComposerFocus() }
+            }
             .onChange(of: resolved, initial: true) { _, resolved in remember(resolved) }
             .onChange(of: chatID) { remember(resolved) }
             if let provider = selection.provider, let model = selection.model, let activeEffort {
@@ -1311,12 +1315,19 @@ struct OrbitAskComposerView: View {
                 }
                 .help("Change effort").accessibilityLabel(Text("Effort: \(activeEffort.title)"))
                 .accessibilityIdentifier("orbit-ask-effort-picker")
+                .onChange(of: showsEffort) { wasShown, isShown in
+                    if wasShown, !isShown { restoreComposerFocus() }
+                }
             }
         }
     }
 
     private func remember(_ label: AskModelLabel?) {
         if let label { ask.rememberModelLabel(label, of: thread, in: askFolder) }
+    }
+
+    private func restoreComposerFocus() {
+        DispatchQueue.main.async { isComposerFocused = true }
     }
 
     private func choiceLabel(_ title: String) -> some View {

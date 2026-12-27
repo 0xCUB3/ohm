@@ -522,7 +522,8 @@ struct OrbitMobilePromptOptions: View {
                             providerID: provider.id, modelID: choice.id,
                             effortID: ask?.effort(for: choice, of: provider.id, on: model.askMac?.id))
                     },
-                    onOpenSettings: { _ in model.openSettings(section: .devices) },
+                    onOpenSettings: { _ in model.openSettings(section: .aiAndMemory) },
+                    onOpenDevices: { model.openSettings(section: .devices) },
                     onDismiss: { showsModels = false }
                 )
                 .task {

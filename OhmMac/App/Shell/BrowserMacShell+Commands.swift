@@ -48,7 +48,7 @@ extension BrowserMacShell {
         guard application.browser.core.state.setupCompleted != false else { return false }
         guard !isQuitting else { return true }
         if let flyout = openFlyout(for: shortcut, in: NSApp.keyWindow ?? event.window) {
-            if stage.viewSeesFirst { _ = flyout.performKeyEquivalent(with: event) }
+            if stage.viewSeesFirst { _ = (NSApp.keyWindow ?? flyout).performKeyEquivalent(with: event) }
             return true
         }
         // A focused Chromium page keeps the window-cycling key from AppKit,

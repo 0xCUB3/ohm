@@ -42,6 +42,7 @@ private struct BrowserSetupOverlayModifier: ViewModifier {
     let isOwner: @MainActor () -> Bool
 
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @Environment(\.ohmAccent) private var ohmAccent
 
     func body(content: Content) -> some View {
         let isSetup = browser.core.state.setupCompleted == false && isOwner()
@@ -125,6 +126,7 @@ struct BrowserSetupView: View {
     let onComplete: () -> Void
 
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @Environment(\.ohmAccent) private var ohmAccent
     #if os(iOS)
         @Environment(\.horizontalSizeClass) private var horizontalSizeClass
     #endif
@@ -394,7 +396,7 @@ struct BrowserSetupView: View {
                     }
                 #endif
             SpaceAccentPicker(selection: $spaceAccent)
-            OrbitSymbolGrid(selection: $spaceSymbol, fill: spaceAccent.color)
+            OrbitSymbolGrid(selection: $spaceSymbol, fill: spaceAccent.color(with: ohmAccent))
             stepButtons(back: .welcome, primary: "Continue") { advance(from: .space, to: .importData) }
         }
     }

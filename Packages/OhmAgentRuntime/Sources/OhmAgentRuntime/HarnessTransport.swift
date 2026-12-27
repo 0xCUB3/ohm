@@ -1432,17 +1432,7 @@ public struct HarnessRequest: Sendable {
     var spawnDirectory: URL { Self.spawnDirectory(for: workingDirectory, in: effectivePermissionMode) }
     var combinedSystemPrompt: String? { SubprocessLifecycle.joinedNonEmpty([systemPrompt, dynamicContextPrompt]) }
 
-    private var browserGuide: String {
-        """
-        \(pack[.math]) \(pack[.visuals]) \(pack[.web])
-        During multi-step work, send one or two plain sentences at meaningful milestones between tool calls. \
-        Tell the person what you assumed or found and what you’ll check next.
-        When asked to verify something on the web, follow the live site through to confirmation of availability, \
-        price, delivery, a promo code, booking details or form requirements. Stop before entering private details, \
-        submitting a form, booking, paying or buying. Say what remains unverified and leave the page or cart ready \
-        when helpful.
-        """
-    }
+    private var browserGuide: String { "\(pack[.math]) \(pack[.visuals]) \(pack[.web])" }
     private var fullAccessPreamble: String { "\(pack[.fullAccessAgent]) \(browserGuide)" }
     private var preamble: String {
         let agent = "\(pack[.browserAgent]) \(pack[.guardShell]) \(browserGuide)"

@@ -271,8 +271,10 @@ public enum AntigravityProfileSupport {
         let known = AskPack.current.models.acp["antigravity"] ?? []
         return order.map { id in
             let name = known.first { $0.id == id }?.name ?? names[id] ?? id
+            let modelEfforts = levels[id]?.sorted().map(\.rawValue)
             return HarnessListedModel(
-                id: id, name: name, summary: "", efforts: levels[id]?.sorted().map(\.rawValue) ?? [])
+                id: id, name: name, summary: "",
+                efforts: modelEfforts?.isEmpty == false ? modelEfforts! : [HarnessReasoningEffort.off.rawValue])
         }
     }
 

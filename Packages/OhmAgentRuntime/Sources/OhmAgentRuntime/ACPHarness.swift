@@ -306,12 +306,12 @@ public actor ACPHarness: WarmSessionHarness {
             }
             let wasInterrupted = liveTurn.wasInterrupted
             await noteTold(told, ifHeard: !wasInterrupted)
-            if updates.finalText.isEmpty, let resultText = result["text"] as? String, !resultText.isEmpty {
+            if updates.resolvedFinalText.isEmpty, let resultText = result["text"] as? String, !resultText.isEmpty {
                 updates.finalText = resultText
                 continuation.yield(.textDelta(resultText))
             }
             outcome = Self.outcome(
-                finalText: updates.finalText, stopReason: result["stopReason"] as? String,
+                finalText: updates.resolvedFinalText, stopReason: result["stopReason"] as? String,
                 agentName: displayName, in: turn)
             if request.persistSession, !Task.isCancelled || wasInterrupted, session.isRunning {
                 (session.hasInstructions, session.didFallbackFromResume, parkedSession) = (true, false, session)
@@ -637,6 +637,9 @@ public actor ACPHarness: WarmSessionHarness {
         }
 
         var finalText = ""
+        /// Preserves the most recent non-empty prose segment so a trailing cleanup tool call cannot blank the reply.
+        private var lastAnswerText = ""
+        var resolvedFinalText: String { SubprocessLifecycle.sanitizedNonEmpty(finalText) ?? lastAnswerText }
         private var calls: [String: CallState] = [:]
 
         private mutating func detailEvent(
@@ -727,7 +730,10 @@ public actor ACPHarness: WarmSessionHarness {
                 var out: [HarnessEvent] = []
                 let cachedKind: HarnessToolKind?
                 if isStart {
-                    if existing?.name == nil { finalText = "" }
+                    if existing?.name == nil {
+                        if let kept = SubprocessLifecycle.sanitizedNonEmpty(finalText) { lastAnswerText = kept }
+                        finalText = ""
+                    }
                     if hasID { calls[callID, default: CallState()].name = name }
                     out.append(.toolCallStarted(name: name, callID: callID))
                     cachedKind = existing?.kind

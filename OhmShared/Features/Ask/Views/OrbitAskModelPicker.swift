@@ -42,8 +42,10 @@ struct OrbitAskModelPicker: View {
     let selectedProviderID: String?
     let selectedModelID: String?
     let onSelect: (BrowserAskProvider, BrowserAskModel) -> Void
-    /// Opens Settings › Ask, at a provider when given. Nil where this device can't change them.
+    /// Opens Settings › Agents, at a provider when given. Nil where this device can't change them.
     var onOpenSettings: ((String?) -> Void)?
+    /// Opens Settings › Devices on iOS/iPadOS when the user taps the "Link a Mac" hint.
+    var onOpenDevices: (() -> Void)? = nil
     /// Closes only the picker popover when presented inside another sheet.
     var onDismiss: (() -> Void)?
 
@@ -240,10 +242,10 @@ struct OrbitAskModelPicker: View {
                     .font(.footnote)
                     .foregroundStyle(.secondary)
                     .fixedSize(horizontal: false, vertical: true)
-                if let onOpenSettings {
+                if let openDevices = onOpenDevices ?? onOpenSettings.map({ open in { open(nil) } }) {
                     Button("Open Settings") {
                         close()
-                        onOpenSettings(nil)
+                        openDevices()
                     }
                     .font(.footnote)
                     .buttonStyle(.borderless)

@@ -9,6 +9,7 @@ struct OrbitAskPermissionMenu: View {
     let ask: AskSessionStore
     let chatID: UUID?
     let folder: AskFolder
+    var onClose: (() -> Void)? = nil
 
     @State private var showsModes = false
 
@@ -38,6 +39,9 @@ struct OrbitAskPermissionMenu: View {
         .buttonStyle(.borderless)
         .fixedSize()
         .ohmPopover(isPresented: $showsModes, arrowEdge: .top) { modes }
+        .onChange(of: showsModes) { wasShown, isShown in
+            if wasShown, !isShown { onClose?() }
+        }
         .accessibilityValue(dial.wrappedValue.title)
         .help(dial.wrappedValue.subtitle)
         .accessibilityIdentifier("orbit-ask-permission-menu")

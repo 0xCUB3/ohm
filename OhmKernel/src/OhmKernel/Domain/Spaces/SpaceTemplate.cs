@@ -63,7 +63,7 @@ public sealed class SpaceTemplate {
     /// The one Space a first launch starts with when nothing is carried to it:
     /// Personal, wearing Ohm's own house look, with one Start Page tab. No
     /// new Space comes from it.
-    public static readonly SpaceTemplate FirstInstall = new(isPrivate: false, name: _ => "Personal", symbol: "person.fill",
+    public static readonly SpaceTemplate FirstInstall = new(isPrivate: false, name: _ => "Personal", symbol: "square.grid.2x2.fill",
         accent: _ => SpaceAccent.System, look: accent => accent.House, browsing: OrdinaryBrowsing, credentials: SavesPasswords,
         tabs: StartPage);
 
