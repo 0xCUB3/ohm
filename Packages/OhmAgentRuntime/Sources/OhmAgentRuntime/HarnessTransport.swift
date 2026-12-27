@@ -1297,6 +1297,8 @@ public struct HarnessRequest: Sendable {
     public let pack: AskPack
     public let isToolCallBusy: (@Sendable () -> Bool)?
     public let isWaitingForPerson: (@Sendable () -> Bool)?
+    /// Runs one of Ohm's tools under the turn's current policy, for a harness inside Ohm that needs no MCP socket.
+    public let runTool: (@Sendable (AgentToolCall) async -> AgentToolResult)?
 
     // MARK: - Initializers
 
@@ -1310,7 +1312,8 @@ public struct HarnessRequest: Sendable {
         mcpNonce: String? = nil, resumeSessionID: String? = nil, persistSession: Bool = false,
         command: (words: String, rest: String)? = nil, showsSuggestions: Bool = false,
         forbidsTools: Bool = false, pack: AskPack = .current,
-        isToolCallBusy: (@Sendable () -> Bool)? = nil, isWaitingForPerson: (@Sendable () -> Bool)? = nil
+        isToolCallBusy: (@Sendable () -> Bool)? = nil, isWaitingForPerson: (@Sendable () -> Bool)? = nil,
+        runTool: (@Sendable (AgentToolCall) async -> AgentToolResult)? = nil
     ) {
         let isPrivate = policyContext.isPrivateSpace
         (self.sessionID, self.prompt, self.resumeFallbackPrompt, self.systemPrompt) = (
@@ -1329,6 +1332,7 @@ public struct HarnessRequest: Sendable {
             forbidsTools
         )
         (self.pack, self.isToolCallBusy, self.isWaitingForPerson) = (pack, isToolCallBusy, isWaitingForPerson)
+        self.runTool = isPrivate || forbidsTools ? nil : runTool
     }
 
     // MARK: - Actions

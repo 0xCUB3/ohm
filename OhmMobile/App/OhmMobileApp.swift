@@ -97,11 +97,12 @@ private final class BrowserMobileApplication {
         let core = try BrowserStore.launchCore(for: launchEnvironment)
         let spaceAccess = BrowserSpaceAccessController(core: core)
         @MainActor
-        final class PageTextReaderBox {
+        final class OnDeviceAskBox {
             var read: ((BrowserAskPageContext) async -> String?)?
+            var access: ((BrowserAskTurnRequest) -> OhmFoundationModelsAskBackend.BrowserAccess?)?
         }
-        let pageTextReaderBox = PageTextReaderBox()
-        let ohm = OhmIntelligenceHost { [weak core, weak spaceAccess, pageTextReaderBox] in
+        let onDeviceAsk = OnDeviceAskBox()
+        let ohm = OhmIntelligenceHost { [weak core, weak spaceAccess, onDeviceAsk] in
             let intelligence = OhmIntelligence(
                 local: { _, _ in
                     OhmFoundationModelsAskBackend(
@@ -111,9 +112,8 @@ private final class BrowserMobileApplication {
                                 $0.kind.isPrivate && $0.spaces.model(spaceID) != nil
                             }
                         },
-                        readPageText: { page in
-                            await pageTextReaderBox.read?(page)
-                        }
+                        readPageText: { await onDeviceAsk.read?($0) },
+                        browserAccess: { onDeviceAsk.access?($0) }
                     )
                 },
                 hosting: { _, _ in nil })
@@ -188,23 +188,6 @@ private final class BrowserMobileApplication {
 
         self.browser = browser
         self.sync = sync
-        pageTextReaderBox.read = { [weak browser, weak pages, weak spaceAccess] page in
-            guard let browser, let pages, let spaceAccess, !browser.isPrivateBrowsing,
-                let tabID = page.tabID,
-                let spaceID = page.spaceID ?? browser.core.state.spaceID(forTab: tabID),
-                let space = browser.spaceModel(spaceID), !spaceAccess.isLocked(space),
-                !browser.core.state.workspaces.values.contains(where: {
-                    $0.kind.isPrivate && $0.spaces.model(spaceID) != nil
-                }),
-                let resident = pages.residentPage(ofTab: tabID),
-                resident.spaceID == spaceID,
-                resident.webView.url?.webScheme != nil
-            else { return nil }
-            let script = "(document.body ? document.body.innerText : '').slice(0, 6000)"
-            guard let raw = try? await resident.webView.evaluateJavaScript(script) as? String else { return nil }
-            let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
-            return trimmed.isEmpty ? nil : trimmed
-        }
         agentRuns = MobileAgentRuns(
             ohm: ohm, isIsolated: usesIsolatedLaunch, usesCloud: { [weak cloudSync] in cloudSync?.isEnabled == true },
             requiresUnlocking: { [weak core] spaceID in
@@ -248,6 +231,18 @@ private final class BrowserMobileApplication {
         self.permissionCenter = permissionCenter
         let pageStoreRegistry = MobileBrowserPageStoreRegistry(primary: pages)
         self.pageStoreRegistry = pageStoreRegistry
+        onDeviceAsk.read = { [weak core, weak spaceAccess, weak pageStoreRegistry] page in
+            guard let core, let spaceAccess, let pageStoreRegistry, let tabID = page.tabID,
+                let spaceID = page.spaceID ?? core.state.spaceID(forTab: tabID)
+            else { return nil }
+            return await Self.pageText(
+                ofTab: tabID, in: spaceID, core: core, spaceAccess: spaceAccess, windows: pageStoreRegistry)
+        }
+        onDeviceAsk.access = { [weak core, weak spaceAccess, weak pageStoreRegistry, weak ohm] request in
+            guard let core, let spaceAccess, let pageStoreRegistry, let ohm else { return nil }
+            return Self.browserAccess(
+                for: request, core: core, spaceAccess: spaceAccess, windows: pageStoreRegistry, ohm: ohm)
+        }
         let openWindows: @MainActor () -> [MobileBrowserPageStore] = { [weak pageStoreRegistry] in
             pageStoreRegistry?.normalStores ?? []
         }
@@ -284,6 +279,82 @@ private final class BrowserMobileApplication {
         usesEphemeralWebsiteDataStores = usesIsolatedLaunch
         memoryPressure.ohmIntelligence = { [ohm] in ohm.intelligence }
     }
+
+    // MARK: - Actions - On-Device Ask
+
+    /// Space `id`, unless it is private, locked or gone.
+    private static func openSpace(
+        _ id: UUID, core: OhmKernel, spaceAccess: BrowserSpaceAccessController
+    ) -> SpaceModel? {
+        core.state.workspaces.values.lazy.filter { !$0.kind.isPrivate }.compactMap { $0.spaces.model(id) }.first
+            .flatMap { spaceAccess.isLocked($0) ? nil : $0 }
+    }
+
+    /// The text of a tab some window has loaded.
+    private static func pageText(
+        ofTab tabID: UUID, in spaceID: UUID, core: OhmKernel, spaceAccess: BrowserSpaceAccessController,
+        windows: MobileBrowserPageStoreRegistry
+    ) async -> String? {
+        guard openSpace(spaceID, core: core, spaceAccess: spaceAccess) != nil,
+            let resident = windows.normalStores.lazy.compactMap({ $0.residentPage(ofTab: tabID) }).first,
+            resident.spaceID == spaceID, resident.webView.url?.webScheme != nil
+        else { return nil }
+        let script = "(document.body ? document.body.innerText : '').slice(0, 6000)"
+        guard let raw = try? await resident.webView.evaluateJavaScript(script) as? String,
+            openSpace(spaceID, core: core, spaceAccess: spaceAccess) != nil
+        else { return nil }
+        let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+        return trimmed.isEmpty ? nil : trimmed
+    }
+
+    /// What the on-device model may see and use for `request`: the Space its chat is in, and no other.
+    private static func browserAccess(
+        for request: BrowserAskTurnRequest, core: OhmKernel, spaceAccess: BrowserSpaceAccessController,
+        windows: MobileBrowserPageStoreRegistry, ohm: OhmIntelligenceHost
+    ) -> OhmFoundationModelsAskBackend.BrowserAccess? {
+        guard let spaceID = request.spaceID ?? request.page?.spaceID else { return nil }
+        let space = { openSpace(spaceID, core: core, spaceAccess: spaceAccess) }
+        let window = { windows.normalStores.first { $0.browser.shownSpace?.id == spaceID }?.browser }
+        let tabs = { () -> [TabStateModel] in
+            guard let space = space(), let ask = ohm.intelligence?.ask else { return [] }
+            let takenOut = ask.takenOut(of: request.threadID).tabIDs
+            let own = Set(space.tabs.models.map(\.id))
+            return (space.shownPins.filter { !own.contains($0.id) } + space.tabs.models).filter {
+                $0.nativeView == nil && $0.placement.isPersons && !takenOut.contains($0.id)
+            }
+        }
+        return .init(
+            isOpen: { OhmAIFeatures.shared.isEnabled && space() != nil },
+            trustDial: { ohm.intelligence?.ask.dial(of: request.threadID) ?? .look },
+            tabs: {
+                let active = window()?.selectedTabID(in: spaceID)
+                return tabs().map {
+                    .init(
+                        tabID: $0.id, title: $0.displayTitle, address: $0.url ?? "", isActive: $0.id == active,
+                        isPinned: $0.placement == .pinned)
+                }
+            },
+            history: { query in
+                let words = AskSessionStore.searchKeywords(for: query)
+                return (space()?.groupHistory ?? []).lazy.filter { entry in
+                    let text = (entry.title + " " + entry.url).lowercased()
+                    return URL(string: entry.url)?.webScheme != nil && words.contains { text.contains($0) }
+                }.prefix(8).map { .init(title: SecretRedactor.redact($0.title), address: $0.url) }
+            },
+            readTab: { tabID in
+                guard let tab = tabs().first(where: { $0.id == tabID }) else { return nil }
+                // A pinned tab a Sub-Space shares belongs to the Space that holds it.
+                return await pageText(
+                    ofTab: tabID, in: core.state.spaceID(forTab: tab.id) ?? spaceID, core: core,
+                    spaceAccess: spaceAccess, windows: windows)
+            },
+            openTab: { url in
+                guard space() != nil, let window = window() else { return false }
+                return window.openAddress(url, in: spaceID, placesAsNewTab: true)
+            })
+    }
+
+    // MARK: - Actions - Following
 
     /// Follows the chats of `macs`, and no longer those of any other.
     func follow(_ macs: [UUID]) {

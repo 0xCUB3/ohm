@@ -82,6 +82,7 @@ final class OhmMacAskBackend: BrowserAskBackend {
     private static let maxStopHookRetries = 3
     private static let maxOnDevicePageExcerptCharacters = 2_400
     private static let maxPeerTabs = 16
+    nonisolated private static let endedTurnPolicy = AgentPolicyContext(isPrivateSpace: true, trustDialMode: .look)
 
     private static var missingAgentMessage: String {
         String(localized: "Install Claude Code or Codex to use Agents on this Mac.")
@@ -879,7 +880,7 @@ final class OhmMacAskBackend: BrowserAskBackend {
     ) -> HarnessRequest {
         let server = session.host.server
         let personWait = session.host.dispatcher.personWait
-        let forbidsTools = session.active.transport.kind == .foundationModels
+        let isOnDevice = session.active.transport.kind == .foundationModels
         let request = HarnessRequest(
             sessionID: session.active.sessionID,
             prompt: prompt,
@@ -890,19 +891,19 @@ final class OhmMacAskBackend: BrowserAskBackend {
             // Codex answers sooner for more of the plan; Claude would charge for it.
             fastMode: transports[threadID]?.transport.kind == .codex,
             compactLimit: compactLimit,
-            workingDirectory: forbidsTools ? nil : session.folder,
+            workingDirectory: isOnDevice ? nil : session.folder,
             policyContext: policy,
-            permissionMode: forbidsTools ? .guardMode : session.mode,
-            mcpSocketPath: forbidsTools ? nil : session.mcpSocketPath,
-            mcpNonce: forbidsTools ? nil : session.mcpNonce,
+            permissionMode: isOnDevice ? .guardMode : session.mode,
+            mcpSocketPath: isOnDevice ? nil : session.mcpSocketPath,
+            mcpNonce: isOnDevice ? nil : session.mcpNonce,
             resumeSessionID: session.savedID,
             persistSession: true,
-            command: forbidsTools ? nil : command,
-            showsSuggestions: !forbidsTools,
-            forbidsTools: forbidsTools,
+            command: isOnDevice ? nil : command,
+            showsSuggestions: !isOnDevice,
             pack: session.host.dispatcher.pack,
             isToolCallBusy: { [weak server] in server?.hasActiveRequests ?? false },
-            isWaitingForPerson: { [personWait] in personWait.isWaiting })
+            isWaitingForPerson: { [personWait] in personWait.isWaiting },
+            runTool: isOnDevice ? toolRunner(of: threadID, on: session.host.dispatcher) : nil)
         guard let now = request.folderInstructions else { return request }
         guard let folder = transports[threadID]?.folder, folder.told.folder == now.folder else {
             transports[threadID]?.folder = (now, now, now)
@@ -1277,6 +1278,23 @@ final class OhmMacAskBackend: BrowserAskBackend {
         return out
     }
 
+    /// What a tool call of `threadID` may do now: as the turn it runs in, unless its Space was locked meanwhile.
+    private func toolPolicy(of threadID: UUID) -> AgentPolicyContext {
+        guard let policy = threadHosts[threadID]?.activeTurn?.policy,
+            browser.allowsMemory(policy.effectiveMemoryAccess)
+        else { return Self.endedTurnPolicy }
+        return policy
+    }
+
+    private func toolRunner(
+        of threadID: UUID, on dispatcher: AgentToolDispatcher
+    ) -> @Sendable (AgentToolCall) async -> AgentToolResult {
+        { [weak self] call in
+            let policy = await self?.toolPolicy(of: threadID) ?? Self.endedTurnPolicy
+            return await dispatcher.dispatch(call, context: policy)
+        }
+    }
+
     private func openHost(for threadID: UUID) async throws -> ThreadHost {
         if let kept = threadHosts[threadID] {
             if await kept.server.isListening { return kept }
@@ -1298,14 +1316,7 @@ final class OhmMacAskBackend: BrowserAskBackend {
             let server = OhmUnixMCPServer(
                 socketURL: directory.appending(path: "ohm.sock"), dispatcher: dispatcher, requireNonceHandshake: true,
                 policyContextProvider: { [weak self] in
-                    await MainActor.run {
-                        guard let self, let policy = self.threadHosts[threadID]?.activeTurn?.policy,
-                            self.browser.allowsMemory(policy.effectiveMemoryAccess)
-                        else {
-                            return AgentPolicyContext(isPrivateSpace: true, trustDialMode: .look)
-                        }
-                        return policy
-                    }
+                    await self?.toolPolicy(of: threadID) ?? Self.endedTurnPolicy
                 },
                 allowWorkspaceTools: true,
                 useCompactToolCatalog: true,
