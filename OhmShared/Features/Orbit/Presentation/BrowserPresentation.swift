@@ -288,7 +288,15 @@ struct BrowserPresentation: Equatable, Sendable {
     }
 
     private mutating func acceptPrompt(_ id: UUID, in threadID: UUID) {
-        if let prompt = takePrompt(id), prompt.threadID == nil { nameChat(threadID, in: prompt.spaceID) }
+        guard let prompt = takePrompt(id) else { return }
+        if prompt.threadID == nil {
+            nameChat(threadID, in: prompt.spaceID)
+        } else if prompt.threadID != threadID, var conversation = conversations[prompt.spaceID],
+            conversation.threadID == prompt.threadID
+        {
+            conversation.threadID = threadID
+            conversations[prompt.spaceID] = conversation
+        }
     }
     private mutating func nameChat(_ threadID: UUID, in spaceID: UUID) {
         guard var conversation = conversations[spaceID] ?? conversation, conversation.threadID == nil else { return }

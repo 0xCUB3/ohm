@@ -486,7 +486,11 @@ extension MobileBrowserRootModel {
             if !draft.isEmpty { send(.typedPrompt("")) }
             OrbitAskScratchpadStore.shared.clear(key)
             if key.turnID == nil { OrbitAskScratchpadStore.shared.setComposerOpen(false, for: key.chatID) }
-            if presentation.threadID != submittedID { send(.started(threadID: submittedID)) }
+            if submittedID != thread.id, let spaceID = browser.shownSpace?.id {
+                send(.openThread(.init(id: submittedID, spaceID: spaceID)))
+            } else if presentation.threadID != submittedID {
+                send(.started(threadID: submittedID))
+            }
         }
     }
 

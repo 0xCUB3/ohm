@@ -465,6 +465,14 @@ extension AskSessionStore {
     /// `summary` as its chat stands now, which goes on after an answer or another message from the person.
     func latest(_ summary: BrowserAskStep.DelegatedSummary) -> BrowserAskStep.DelegatedSummary {
         guard let child = visibleThread(summary.childThreadID), !child.turns.isEmpty else { return summary }
+        if let result = delegatedTask(summary.taskID)?.task.result, result.status == "cancelled",
+            let last = child.turns.last, !last.state.isRunning, last.startedAt <= result.finishedAt
+        {
+            var latest = summary
+            latest.status = result.status
+            latest.summary = result.summary
+            return latest
+        }
         var latest = summary
         let standing = standing(of: child)
         latest.status = standing.state.id
