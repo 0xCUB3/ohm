@@ -1867,7 +1867,7 @@ final class AskSessionStore {
 
     private func isBlank(_ thread: BrowserAskThread) -> Bool {
         !thread.hasTurns && !thread.isPinned && thread.remoteSessionID == nil
-            && (thread.workspacePath == nil || thread.workspacePath == lastFolders[thread.spaceID])
+            && thread.workspacePath == nil
             && draft(for: thread.id).allSatisfy(\.isWhitespace) && composers[thread.id]?.page == nil
             && attachedTabs(for: thread.id).isEmpty && attachments(for: thread.id).isEmpty
             && elements(for: thread.id).isEmpty && pageErrors(for: thread.id) == nil && thread.queue.isEmpty
@@ -2652,16 +2652,42 @@ final class AskSessionStore {
 
     // MARK: - Actions - Memory
 
-    func finishedTurns(in spaceID: UUID, matching query: String, limit: Int) -> [BrowserAskTurn] {
-        let words = Set(query.lowercased().split { !$0.isLetter && !$0.isNumber }.map(String.init))
+    private static let recallStopWords: Set<String> = [
+        "about", "after", "again", "all", "also", "am", "an", "and", "any", "are", "as", "at", "be", "because",
+        "been", "before", "being", "between", "both", "but", "by", "can", "could", "did", "do", "does", "doing",
+        "done", "each", "for", "from", "get", "got", "had", "has", "have", "he", "hello", "help", "here", "hey",
+        "how", "if", "in", "into", "is", "it", "its", "just", "know", "let", "like", "look", "make", "may", "me",
+        "might", "more", "most", "much", "must", "my", "need", "no", "not", "now", "of", "off", "on", "one", "only",
+        "or", "other", "our", "out", "over", "please", "pls", "really", "said", "same", "see", "she", "should", "so",
+        "some", "still", "such", "sure", "take", "tell", "than", "thank", "thanks", "that", "the", "their", "them",
+        "then", "there", "these", "they", "thing", "think", "this", "those", "through", "to", "too", "try", "up",
+        "us", "use", "using", "very", "want", "was", "way", "we", "well", "were", "what", "when", "where", "which",
+        "while", "who", "why", "will", "with", "would", "yes", "you", "your",
+    ]
+
+    /// Distinctive lowercase terms from `query` for browsing history and past-chat recall.
+    static func searchKeywords(for query: String) -> Set<String> {
+        let tokens = query.lowercased().split { !$0.isLetter && !$0.isNumber }.map(String.init)
+        let filtered = Set(tokens.filter { $0.count >= 3 && !recallStopWords.contains($0) })
+        if !filtered.isEmpty { return filtered }
+        return Set(tokens.filter { $0.count >= 2 && !recallStopWords.contains($0) })
+    }
+
+    func finishedTurns(
+        in spaceID: UUID, matching query: String, limit: Int, excludingThreadID: UUID? = nil, maxChats: Int? = nil
+    ) -> [BrowserAskTurn] {
+        let words = Self.searchKeywords(for: query)
         guard !words.isEmpty, limit > 0 else { return [] }
-        let scored = chats(in: spaceID).flatMap { chat in
+        let minimumMatches = words.count >= 4 ? 2 : 1
+        let candidates = chats(in: spaceID).filter { $0.id != excludingThreadID }
+        let scoped = maxChats.map { Array(candidates.prefix($0)) } ?? candidates
+        let scored = scoped.flatMap { chat in
             chat.isCold ? (threadArchive(for: chat.id).read()?.turns ?? chat.turns) : chat.turns
         }.compactMap { turn -> (turn: BrowserAskTurn, score: Int)? in
             guard turn.state == .done else { return nil }
             let text = (turn.prompt + " " + turn.reply).lowercased()
             let score = words.count { text.contains($0) }
-            return score > 0 ? (turn, score) : nil
+            return score >= minimumMatches ? (turn, score) : nil
         }
         return scored.sorted {
             $0.score != $1.score ? $0.score > $1.score : $0.turn.startedAt > $1.turn.startedAt
@@ -2886,7 +2912,8 @@ final class AskSessionStore {
         }
     }
 
-    func startingFolder(in spaceID: UUID?) -> String? { runsLocally ? lastFolders[spaceID] : nil }
+    /// General new chats start with no folder attached; folder-scoped chats pass their folder explicitly.
+    func startingFolder(in _: UUID?) -> String? { nil }
 
     // MARK: - Actions - Hosting
 

@@ -528,7 +528,16 @@ final class OhmMacAskBackend: BrowserAskBackend {
             ? AgentPeerTabs() : Self.peerTabs(for: request, takenOut: browser.takenOut(of: request.threadID))
         var prefetchTask: Task<PrefetchedPageExcerpt?, Never>?
         defer { prefetchTask?.cancel() }
+        let attachedAddresses = Set(
+            ([request.page?.address].compactMap { $0 }) + (request.page?.tabs.map(\.address) ?? []))
+        let allowsRecentContext = !contextIsPrivate && browser.allowsMemory(origin.access)
         async let bundleTask = memory.assembleContext(for: origin.access, query: request.prompt)
+        async let recentContextTask: String? =
+            allowsRecentContext
+            ? browser.proactiveContext(
+                for: request.prompt, access: origin.access, excludingThreadID: request.threadID,
+                excludingAddresses: attachedAddresses)
+            : nil
         async let promptTask = Self.prompt(for: request)
         var working: UUID?
         var activated = false
@@ -600,18 +609,23 @@ final class OhmMacAskBackend: BrowserAskBackend {
         else { return }
         let pageExcerpt: PrefetchedPageExcerpt?
         let bundle: MemoryBundle
+        let recentContext: String?
         var prompt: String
         if !origin.access.isPrivateSpace && isPageSpaceAllowed(), let prefetchTask {
-            (pageExcerpt, bundle, prompt) = await (prefetchTask.value, bundleTask, promptTask)
+            (pageExcerpt, bundle, recentContext, prompt) = await (
+                prefetchTask.value, bundleTask, recentContextTask, promptTask
+            )
         } else if isOnDevice, !contextIsPrivate, isPageSpaceAllowed(), let targetTabID {
             prefetchTask?.cancel()
             async let onDeviceExcerpt = host.dispatcher.prefetchPageContext(
                 tabID: targetTabID, maxChars: Self.maxOnDevicePageExcerptCharacters, context: policy)
-            (pageExcerpt, bundle, prompt) = await (onDeviceExcerpt, bundleTask, promptTask)
+            (pageExcerpt, bundle, recentContext, prompt) = await (
+                onDeviceExcerpt, bundleTask, recentContextTask, promptTask
+            )
         } else {
             prefetchTask?.cancel()
             pageExcerpt = nil
-            (bundle, prompt) = await (bundleTask, promptTask)
+            (bundle, recentContext, prompt) = await (bundleTask, recentContextTask, promptTask)
         }
         guard canContinue(threadID: request.threadID, turnID: request.turnID), browser.allowsMemory(origin.access)
         else { return }
@@ -715,13 +729,15 @@ final class OhmMacAskBackend: BrowserAskBackend {
                         },
                 isPrivateSpace: contextIsPrivate)
         } else {
-            dynamicContextPrompt = OhmContextLayer.turnContext(
+            let baseContext = OhmContextLayer.turnContext(
                 pageTitle: contextIsPrivate ? nil : (request.page?.title ?? tabMetadata.title),
                 pageAddress: contextIsPrivate ? nil : (request.page?.address ?? tabMetadata.address),
                 tabID: contextIsPrivate
                     ? nil : peerTabs.tabs.first { $0.address == request.page?.address }?.id ?? targetTabID,
                 space: browser.spaceContext(for: request), peerTabs: peerTabs.context, memory: bundle,
                 isPrivateSpace: contextIsPrivate, supportsHandwriting: request.supportsHandwriting)
+            let parts = [baseContext, contextIsPrivate ? nil : recentContext].compactMap { $0 }
+            dynamicContextPrompt = parts.isEmpty ? nil : parts.joined(separator: "\n\n")
         }
         let harnessRequest = makeHarnessRequest(
             threadID: request.threadID, session: session, prompt: prompt,

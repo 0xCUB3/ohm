@@ -2332,9 +2332,9 @@ final class BrowserAskArchiveTests: XCTestCase {
         XCTAssertTrue(emittedTurnIDs.allSatisfy { $0 == clientTurnID })
     }
 
-    /// A new chat works in the folder last used in its Space, first the one an earlier version linked to the Space. A
-    /// chat that has begun keeps what it has, and an untouched one still counts as blank.
-    func testANewChatStartsInTheFolderLastUsedInItsSpace() throws {
+    /// General new chats start with no folder attached (even if a Space previously used one); folder-scoped chats pass
+    /// their folder explicitly, and untouched folderless chats still count as blank.
+    func testNewGeneralChatsStartWithoutAFolder() throws {
         let file = dir.appending(path: "folders.json")
         let (space, other) = (UUID(), UUID())
         try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
@@ -2343,42 +2343,64 @@ final class BrowserAskArchiveTests: XCTestCase {
         let store = makeStore(local: StubEventStreamBackend(), lastFolders: folders)
         store.isSpaceLocked = { _ in false }
         store.spaceIDForTab = { _ in nil }
-        func started(in spaceID: UUID?) -> UUID {
-            store.startThread(in: spaceID, select: false, adoptsUnsavedComposer: false).id
+        func started(in spaceID: UUID?, workspacePath: String? = nil) -> UUID {
+            store.startThread(
+                in: spaceID, workspacePath: workspacePath, select: false, adoptsUnsavedComposer: false
+            ).id
         }
 
         let chat = started(in: space)
-        XCTAssertEqual(store.thread(chat)?.workspacePath, "/tmp/gone-trip")
-        store.setWorkspace(nil, for: chat)
+        XCTAssertNil(store.thread(chat)?.workspacePath)
         XCTAssertTrue(store.submit(prompt: "Hello", in: chat))
         XCTAssertNil(store.thread(chat)?.workspacePath)
+
+        // Explicit folder selection ("New Chat in This Folder") still binds that chat, without hijacking future chats.
+        let folderChat = started(in: space, workspacePath: "/tmp/gone-trip")
+        XCTAssertEqual(store.thread(folderChat)?.workspacePath, "/tmp/gone-trip")
+        store.send("Hello", in: folderChat)
         XCTAssertNil(store.thread(started(in: space))?.workspacePath)
-        let working = started(in: space)
-        store.setWorkspace("/tmp/gone-trip", for: working)
-        store.send("Hello", in: working)
-        // Going on in the chat without a folder changes nothing for new ones.
-        store.send("Go on", in: chat)
 
         let blank = started(in: space)
         XCTAssertNil(store.thread(started(in: other))?.workspacePath)
         store.discardIfBlank(blank, leaving: UUID())
         XCTAssertNil(store.thread(blank))
 
-        // From a paired device, which names the Space alone; the Mac's folder is gone, and the chat goes on.
-        func host(_ id: UUID?, path: String?) -> BrowserAskThread? {
+        // Hosted chats sent with no folder also stay folderless instead of inheriting a stale Space folder.
+        let hosted = try XCTUnwrap(
             store.hostTurn(
-                sessionID: id, prompt: "Hi", steer: false, workspacePath: path, clearWorkspace: false, page: nil,
-                spaceID: space)
-        }
-        let hosted = try XCTUnwrap(host(nil, path: nil))
+                sessionID: nil, prompt: "Hi", steer: false, workspacePath: nil, clearWorkspace: false, page: nil,
+                spaceID: space))
         XCTAssertEqual(hosted.spaceID, space)
-        XCTAssertEqual(hosted.workspacePath, "/tmp/gone-trip")
-        XCTAssertEqual(host(hosted.id, path: "/tmp/gone-trip")?.turns.count, 2)
-        XCTAssertNil(host(nil, path: "/tmp/gone-trip"))
+        XCTAssertNil(hosted.workspacePath)
+    }
 
-        folders[space] = "/tmp/elsewhere"
-        XCTAssertEqual(store.thread(hosted.id)?.workspacePath, "/tmp/gone-trip")
-        XCTAssertEqual(AskLastFolders(file: file)[space], "/tmp/elsewhere")
+    /// Recall keyword extraction drops common stop words, and finished-turn recall skips the active chat itself.
+    func testFinishedTurnsFiltersStopWordsAndExcludesCurrentChat() {
+        let space = UUID()
+        let store = makeStore(local: StubEventStreamBackend())
+        store.isSpaceLocked = { _ in false }
+        let prior = store.startThread(in: space, select: false, adoptsUnsavedComposer: false).id
+        store.update(prior, content: true) {
+            $0.turns = [
+                BrowserAskTurn(
+                    id: UUID(), prompt: "Compare cheap DeepSeek Fireworks plans",
+                    reply: "Fireworks DeepSeek V4.1 Flash is cheapest per token.", state: .done)
+            ]
+        }
+        let current = store.startThread(in: space, select: false, adoptsUnsavedComposer: false).id
+        store.update(current, content: true) {
+            $0.turns = [
+                BrowserAskTurn(
+                    id: UUID(), prompt: "Is Fireworks DeepSeek worth it?",
+                    reply: "Let me check Fireworks DeepSeek.", state: .done)
+            ]
+        }
+
+        XCTAssertTrue(AskSessionStore.searchKeywords(for: "what about my the and").isEmpty)
+        let matches = store.finishedTurns(
+            in: space, matching: "is Fireworks DeepSeek cheaper?", limit: 5, excludingThreadID: current)
+        XCTAssertEqual(matches.count, 1)
+        XCTAssertEqual(matches.first?.prompt, "Compare cheap DeepSeek Fireworks plans")
     }
 
     /// The folders to choose from are those of chats that may show, on every Mac there is, the one used last first and
