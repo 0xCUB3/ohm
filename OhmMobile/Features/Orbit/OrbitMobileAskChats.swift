@@ -1,6 +1,7 @@
 import SwiftUI
 
-/// This Space's chats, beside the chat on a wide iPad and pushed beneath it elsewhere.
+/// This Space's chats: in an iPad's sidebar or under the chat's title, beside the chat on a wide iPhone, and pushed
+/// beneath it elsewhere.
 struct OrbitMobileAskChatList: View {
     // MARK: - Types
 
@@ -31,6 +32,8 @@ struct OrbitMobileAskChatList: View {
 
     let model: MobileBrowserRootModel
     var isSearching: Binding<Bool>?
+    /// Puts away what the list is in once the person has picked a chat or a new one.
+    var onChoose: () -> Void = {}
 
     @AppStorage("ohm.ask.workingShelfEnabled") private var shelvesWorking = true
     @AppStorage("orbit.ask.settledShelfExpanded") private var showsSettled = false
@@ -43,6 +46,8 @@ struct OrbitMobileAskChatList: View {
     @State private var editedFolder: AskFolder?
 
     private var isBeside: Bool { isSearching == nil }
+    /// Whether it is an iPad's list, in the sidebar or a popover, whose rows are as wide as a tab's.
+    private var isInSidebar: Bool { isBeside && UIDevice.current.userInterfaceIdiom == .pad }
     private var folders: [AskFolderGroup] { model.askStore?.folderChoices(in: model.browser.shownSpace?.id) ?? [] }
 
     // MARK: - Body
@@ -92,7 +97,10 @@ struct OrbitMobileAskChatList: View {
             }
         }
         .scrollDismissesKeyboard(.interactively).scrollContentBackground(.hidden)
-        .modifier(OrbitMobileAskChatBar(model: model, query: $query, isSearching: isSearching, hasChats: hasChats))
+        .modifier(
+            OrbitMobileAskChatBar(
+                model: model, query: $query, isSearching: isSearching, hasChats: hasChats, onChoose: onChoose)
+        )
         .alert(
             "Rename Chat",
             isPresented: Binding(get: { dialog?.renaming != nil }, set: { if !$0 { dialog = nil } }),
@@ -132,7 +140,10 @@ struct OrbitMobileAskChatList: View {
         } header: {
             OrbitAskFolderHeader(
                 ask: ask, group: group, isExpanded: isExpanded.wrappedValue,
-                onNewChat: { model.startNewChat(in: $0) }, onEdit: { editedFolder = $0 })
+                onNewChat: {
+                    onChoose()
+                    model.startNewChat(in: $0)
+                }, onEdit: { editedFolder = $0 })
         }
     }
 
@@ -143,11 +154,13 @@ struct OrbitMobileAskChatList: View {
             let snapshot = OrbitAskSidebarRowSnapshot.from(
                 thread: chat, ask: ask, space: model.browser.otherSpace(of: chat, in: ask), group: group, now: ctx.now)
             let isShown = chatID == ctx.shownChatID
+            let ground = OrbitRowGround(state: isShown ? .selected : .idle)
             let key = RowKey(
                 snapshot: snapshot, showHost: ctx.showHost, isShown: isShown,
                 isDeleting: dialog?.deleting?.id == chatID, isBeside: isBeside)
             OrbitMobileAskKeptRow(key: key) {
                 Button {
+                    onChoose()
                     model.openChat(ask.thread(chatID) ?? chat)
                     model.send(.focusChanged(false))
                 } label: {
@@ -155,7 +168,7 @@ struct OrbitMobileAskChatList: View {
                         .contentShape(.rect)
                 }
                 .tint(.primary)
-                .listRowBackground(OrbitRowGround(state: isShown ? .selected : .idle))
+                .listRowBackground(ground)
                 .accessibilityAddTraits(isShown ? .isSelected : [])
                 .askChatSwipes(for: chat) { action, _ in perform(action, ask.thread(chatID) ?? chat) }
                 .confirmationDialog(
@@ -182,6 +195,9 @@ struct OrbitMobileAskChatList: View {
                 }
             }
             .equatable()
+            // Set inside the equatable view, neither of these reaches the list.
+            .listRowInsets(isInSidebar ? EdgeInsets(top: 8, leading: 10, bottom: 8, trailing: 10) : nil)
+            .listRowBackground(isInSidebar ? ground : nil)
         }
     }
 
@@ -202,6 +218,7 @@ private struct OrbitMobileAskChatBar: ViewModifier {
     @Binding var query: String
     let isSearching: Binding<Bool>?
     let hasChats: Bool
+    let onChoose: () -> Void
 
     func body(content: Content) -> some View {
         if let isSearching {
@@ -231,7 +248,11 @@ private struct OrbitMobileAskChatBar: ViewModifier {
             }
         } else {
             content.safeAreaBar(edge: .top, spacing: 0) {
-                OrbitMobileAskChatHeader(model: model, query: $query, hasChats: hasChats)
+                if UIDevice.current.userInterfaceIdiom == .pad {
+                    OrbitIPadAskChatHeader(model: model, query: $query, hasChats: hasChats, onChoose: onChoose)
+                } else {
+                    OrbitMobileAskChatHeader(model: model, query: $query, hasChats: hasChats)
+                }
             }
         }
     }
@@ -293,29 +314,77 @@ private struct OrbitMobileAskChatHeader: View {
             }
             .frame(minHeight: 44)
             if hasChats || !query.isEmpty {
-                HStack(spacing: 6) {
-                    Image(systemName: "magnifyingglass").foregroundStyle(.secondary)
-                    TextField("Search Chats", text: $query).autocorrectionDisabled()
-                    if !query.isEmpty {
-                        Button {
-                            query = ""
-                        } label: {
-                            Image(systemName: "xmark.circle.fill")
-                                .foregroundStyle(.secondary)
-                                .frame(width: 32, height: 36)
-                                .contentShape(.rect)
-                        }
-                        .buttonStyle(.plain)
-                        .accessibilityLabel("Clear Search")
-                    }
-                }
-                .padding(.leading, 12)
-                .padding(.trailing, query.isEmpty ? 12 : 4)
-                .frame(height: 36)
-                .background(.fill.tertiary, in: .capsule)
+                OrbitMobileAskSearchField(query: $query)
             }
         }
         .padding(.horizontal, 16).padding(.vertical, 6)
+    }
+}
+
+/// What leads an iPad's list of chats, as New Tab leads its tabs: a new chat, and a search of them.
+private struct OrbitIPadAskChatHeader: View {
+    let model: MobileBrowserRootModel
+    @Binding var query: String
+    let hasChats: Bool
+    let onChoose: () -> Void
+    @Environment(\.colorScheme) private var colorScheme
+
+    var body: some View {
+        VStack(spacing: 4) {
+            HStack(spacing: 0) {
+                OrbitIPadNewItemRow(title: "New Chat", symbol: "square.and.pencil") {
+                    onChoose()
+                    model.startNewChat()
+                }
+                Group {
+                    if let ask = model.askStore, model.pairedMacs.count > 1 {
+                        Menu(model.chatListTitle, systemImage: "desktopcomputer") {
+                            OrbitMobileAskMacPicker(ask: ask, macs: model.pairedMacs).labelStyle(.titleAndIcon)
+                        }
+                        .labelStyle(.iconOnly)
+                    }
+                    if let ask = model.askStore,
+                        case let folders = ask.folderChoices(in: model.browser.shownSpace?.id), !folders.isEmpty
+                    {
+                        OrbitAskFolderFilter(ask: ask, choices: folders)
+                    }
+                }
+                .frame(width: 44, height: 44)
+            }
+            if hasChats || !query.isEmpty {
+                OrbitMobileAskSearchField(
+                    query: $query, fill: AnyShapeStyle(OrbitMobileTokens.fieldFill(for: colorScheme)))
+            }
+        }
+        .padding(.horizontal, 12).padding(.vertical, 4)
+    }
+}
+
+private struct OrbitMobileAskSearchField: View {
+    @Binding var query: String
+    var fill = AnyShapeStyle(.fill.tertiary)
+
+    var body: some View {
+        HStack(spacing: 6) {
+            Image(systemName: "magnifyingglass").foregroundStyle(.secondary)
+            TextField("Search Chats", text: $query).autocorrectionDisabled()
+            if !query.isEmpty {
+                Button {
+                    query = ""
+                } label: {
+                    Image(systemName: "xmark.circle.fill")
+                        .foregroundStyle(.secondary)
+                        .frame(width: 32, height: 36)
+                        .contentShape(.rect)
+                }
+                .buttonStyle(.plain)
+                .accessibilityLabel("Clear Search")
+            }
+        }
+        .padding(.leading, 12)
+        .padding(.trailing, query.isEmpty ? 12 : 4)
+        .frame(height: 36)
+        .background(fill, in: .capsule)
     }
 }
 

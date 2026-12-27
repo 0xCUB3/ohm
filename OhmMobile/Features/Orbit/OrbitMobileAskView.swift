@@ -29,8 +29,10 @@ struct OrbitMobileAskView: View {
 
     var body: some View {
         GeometryReader { proxy in
+            // An iPad lists its chats in the sidebar or under the chat's title.
             let showsBeside =
-                horizontalSizeClass == .regular && proxy.size.width >= Self.besideMinimumWidth && model.canChat
+                !isIPad && horizontalSizeClass == .regular && proxy.size.width >= Self.besideMinimumWidth
+                && model.canChat
             HStack(spacing: 0) {
                 if showsBeside {
                     OrbitMobileAskChatList(model: model)
@@ -39,22 +41,25 @@ struct OrbitMobileAskView: View {
                 }
                 ZStack(alignment: .bottom) {
                     if horizontalSizeClass == .regular {
-                        OrbitMobileAskPane(model: model, showsBeside: showsBeside)
-                            .safeAreaInset(edge: .bottom, spacing: 0) {
-                                // Gone before the field's glass, which would show it behind the words.
-                                VStack(spacing: 0) {
-                                    LinearGradient(
-                                        colors: [OrbitMobileAskPane.ground.opacity(0), OrbitMobileAskPane.ground],
-                                        startPoint: .top, endPoint: .bottom
-                                    )
-                                    .frame(height: 28)
-                                    OrbitMobileAskPane.ground
-                                }
-                                .padding(.top, -20)
-                                .frame(height: composerHeight).allowsHitTesting(false)
+                        OrbitMobileAskPane(
+                            model: model, listsElsewhere: isIPad || showsBeside,
+                            switchesChats: isIPad && !(model.showsSidebar && model.showsAgentsAlone)
+                        )
+                        .safeAreaInset(edge: .bottom, spacing: 0) {
+                            // Gone before the field's glass, which would show it behind the words.
+                            VStack(spacing: 0) {
+                                LinearGradient(
+                                    colors: [OrbitMobileAskPane.ground.opacity(0), OrbitMobileAskPane.ground],
+                                    startPoint: .top, endPoint: .bottom
+                                )
+                                .frame(height: 28)
+                                OrbitMobileAskPane.ground
                             }
-                            // Around the room for the message field too, or the transcript ends in a cut above it.
-                            .clipped()
+                            .padding(.top, -20)
+                            .frame(height: composerHeight).allowsHitTesting(false)
+                        }
+                        // Around the room for the message field too, or the transcript ends in a cut above it.
+                        .clipped()
                     } else {
                         let hasChats = !model.chats().isEmpty
                         if model.openedChatID == nil, !isSearching, !showsChatList || !hasChats {
@@ -231,9 +236,8 @@ struct OrbitMobileAskView: View {
     }
 }
 
-/// Ask on iPad, which has no navigation stack for it: the split view takes one in a tab for
-/// its own, and the card under the address field opens before one is ready. Without the list beside it, the chat slides
-/// over the list as a stack's page does.
+/// Ask in a wide window, which has no navigation stack for it: the split view takes one in a tab for its own. With the
+/// chats listed nowhere else, the chat slides over their list as a stack's page does.
 struct OrbitMobileAskPane: View {
     // MARK: - Static Variables
 
@@ -243,8 +247,10 @@ struct OrbitMobileAskPane: View {
     // MARK: - Variables
 
     let model: MobileBrowserRootModel
-    /// Whether the list is beside the chat already.
-    var showsBeside = false
+    /// Whether the chats are listed beside this, in the sidebar or under the title, rather than in here.
+    let listsElsewhere: Bool
+    /// Whether the title opens the chats, where no list of them is on screen.
+    let switchesChats: Bool
 
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @State private var showsChatList = false
@@ -256,7 +262,7 @@ struct OrbitMobileAskPane: View {
         let openedChatID = shownChat.flatMap { $0.turns.isEmpty && $0.remoteSessionID == nil ? nil : $0.id }
         let hasChats = !model.chats().isEmpty
         ZStack {
-            if model.canChat, !showsBeside, openedChatID == nil, hasChats, showsChatList {
+            if model.canChat, !listsElsewhere, openedChatID == nil, hasChats, showsChatList {
                 OrbitMobileAskChatList(model: model).transition(.move(edge: .leading))
             } else {
                 OrbitMobileAskConversation(model: model, chatID: shownChat?.id)
@@ -281,7 +287,7 @@ struct OrbitMobileAskPane: View {
                                 if openedChatID != nil { model.startNewChat() }
                                 if hasChats { showsChatList = true }
                             }
-                        }, including: showsBeside ? .subviews : .all
+                        }, including: listsElsewhere ? .subviews : .all
                     )
                     .transition(.move(edge: .trailing))
             }
@@ -289,9 +295,9 @@ struct OrbitMobileAskPane: View {
         .scrollEdgeEffectStyle(.soft, for: [.top, .bottom])
         .animation(
             OhmMotion.resolved(OhmMotion.morph, reduceMotion: reduceMotion),
-            value: showsBeside ? nil : openedChatID
+            value: listsElsewhere ? nil : openedChatID
         )
-        .onChange(of: showsBeside) { _, beside in if beside { showsChatList = false } }
+        .onChange(of: listsElsewhere) { _, isElsewhere in if isElsewhere { showsChatList = false } }
         .onChange(of: openedChatID) { _, id in if id != nil { showsChatList = false } }
     }
 
@@ -300,8 +306,9 @@ struct OrbitMobileAskPane: View {
     /// The name of the chat, the way back to the list where it isn't beside, and what can be done with the chat.
     private func header(for shownChat: BrowserAskThread?, openedChatID: UUID?) -> some View {
         let returnTab = model.returnWebTab
+        let title = shownChat?.title ?? String(localized: "Agents")
         return HStack(spacing: 12) {
-            if !showsBeside {
+            if !listsElsewhere {
                 Button(
                     "Chats",
                     systemImage: openedChatID == nil ? "bubble.left.and.text.bubble.right" : "chevron.left"
@@ -314,10 +321,14 @@ struct OrbitMobileAskPane: View {
                 .contentShape(.circle)
                 .glassEffect(.regular.interactive(), in: .circle)
             }
-            Text(verbatim: shownChat?.title ?? String(localized: "Agents"))
-                .font(.headline)
-                .lineLimit(1)
-                .frame(maxWidth: .infinity, alignment: .leading)
+            Group {
+                if switchesChats {
+                    OrbitMobileAskChatSwitcher(model: model, title: title)
+                } else {
+                    Text(verbatim: title).font(.headline).lineLimit(1)
+                }
+            }
+            .frame(maxWidth: .infinity, alignment: .leading)
             if let returnTab {
                 OrbitMobileWebTabReturnChip(
                     tab: returnTab,
@@ -330,7 +341,7 @@ struct OrbitMobileAskPane: View {
             }
             if let chat = shownChat {
                 Menu {
-                    OrbitMobileAskChatMenu(model: model, chat: chat, isOpen: true, opensNext: showsBeside)
+                    OrbitMobileAskChatMenu(model: model, chat: chat, isOpen: true, opensNext: listsElsewhere)
                         .labelStyle(.titleAndIcon)
                 } label: {
                     Label("More", systemImage: "ellipsis")
@@ -346,5 +357,41 @@ struct OrbitMobileAskPane: View {
         .padding(.horizontal, 16)
         .padding(.vertical, 6)
         .animation(OhmMotion.resolved(OhmMotion.chrome, reduceMotion: reduceMotion), value: returnTab?.id)
+    }
+}
+
+/// The chat's title, which opens this Space's chats.
+private struct OrbitMobileAskChatSwitcher: View {
+    // MARK: - Variables
+
+    let model: MobileBrowserRootModel
+    let title: String
+    @State private var isPresented = false
+
+    // MARK: - Body
+
+    var body: some View {
+        Button {
+            isPresented = true
+        } label: {
+            HStack(spacing: 6) {
+                Text(verbatim: title).font(.headline).lineLimit(1)
+                Image(systemName: "chevron.down").font(.footnote.bold()).foregroundStyle(.secondary)
+            }
+            .padding(.horizontal, 16)
+            .frame(height: 44)
+            .contentShape(.capsule)
+        }
+        .glassEffect(.regular.interactive(), in: .capsule)
+        .accessibilityLabel(Text("Chats"))
+        .accessibilityValue(Text(verbatim: title))
+        .overlay(alignment: .trailing) {
+            OrbitMobileAgentsDot(model: model, isForOtherChats: true).padding(.trailing, 6).allowsHitTesting(false)
+        }
+        .ohmPopover(isPresented: $isPresented, arrowEdge: .top) {
+            OrbitMobileAskChatList(model: model) { isPresented = false }
+                .padding(.top, 8)
+                .frame(width: 340, height: 480)
+        }
     }
 }

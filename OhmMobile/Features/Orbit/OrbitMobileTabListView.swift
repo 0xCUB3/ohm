@@ -411,6 +411,110 @@ private struct OrbitMobileFolderIcon: View {
     }
 }
 
+/// A Space's tabs or its agents' chats in the iPad sidebar. The tab it shows decides which, so any way to a tab or a chat
+/// moves the switch along.
+struct OrbitIPadSpaceList: View {
+    // MARK: - Types
+
+    private enum Side { case tabs, agents }
+
+    // MARK: - Variables
+
+    let model: MobileBrowserRootModel
+    let space: SpaceModel
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+
+    private var side: Binding<Side> {
+        Binding(
+            get: { model.showsAgentsAlone ? .agents : .tabs },
+            set: { if $0 == .agents { model.showAgents() } else { model.showLastPage() } })
+    }
+
+    // MARK: - Body
+
+    var body: some View {
+        let showsAgents = model.showsAgentsAlone
+        VStack(spacing: 0) {
+            if model.switchesToAgents { sideSwitch }
+            ZStack {
+                if showsAgents {
+                    OrbitMobileAskChatList(model: model).transition(.opacity)
+                } else {
+                    OrbitUnboxedTabListView(model: model, space: space).transition(.opacity)
+                }
+            }
+            .animation(OhmMotion.resolved(OhmMotion.hoverFade, reduceMotion: reduceMotion), value: showsAgents)
+        }
+    }
+
+    // MARK: - Actions - Subviews
+
+    private var sideSwitch: some View {
+        Picker("Sidebar", selection: side) {
+            Text("Tabs").tag(Side.tabs)
+            Text("Agents").tag(Side.agents)
+        }
+        .pickerStyle(.segmented).labelsHidden()
+        .overlay {
+            // A segment holds only words, so the dot lies beside a copy of them.
+            HStack(spacing: 0) {
+                Color.clear
+                Text("Agents").font(.footnote.weight(.semibold)).hidden()
+                    .overlay(alignment: .trailing) { OrbitMobileAgentsDot(model: model).offset(x: 11) }
+                    .frame(maxWidth: .infinity)
+            }
+            .allowsHitTesting(false)
+        }
+        .padding(.horizontal, 12).padding(.vertical, 6)
+    }
+}
+
+/// A dot while chats of the shown Space work or need the person. It reads the chats' states rather than the chats, so
+/// a streamed reply never draws it again.
+struct OrbitMobileAgentsDot: View {
+    // MARK: - Variables
+
+    let model: MobileBrowserRootModel
+    /// Whether it leaves out the open chat and those only at work.
+    var isForOtherChats = false
+    @Environment(\.ohmAccent) private var ohmAccent
+
+    /// The most pressing state there is to tell of. A failure the person saw is no news.
+    private var state: BrowserAskLifecycleState? {
+        guard model.switchesToAgents, let space = model.browser.shownSpace else { return nil }
+        return model.askStore?.shellStatusSummaries(in: space.id).first {
+            guard isForOtherChats else { return $0.lifecycleState != .failed || $0.hasUnread }
+            return $0.id != model.presentation.threadID && ($0.lifecycleState == .needsInput || $0.hasUnread)
+        }?.lifecycleState
+    }
+
+    // MARK: - Body
+
+    var body: some View {
+        if let state {
+            Circle().fill(ohmAccent).frame(width: 6, height: 6).accessibilityLabel(Text(verbatim: state.title))
+        }
+    }
+}
+
+/// The row that starts a new tab or a new chat, over a list of them.
+struct OrbitIPadNewItemRow: View {
+    let title: LocalizedStringKey
+    let symbol: String
+    let action: () -> Void
+
+    var body: some View {
+        Button(action: action) {
+            HStack(spacing: OrbitMobileTabListRow.iconTitleSpacing) {
+                Image(systemName: symbol).font(.subheadline.weight(.medium)).foregroundStyle(.secondary)
+                    .frame(width: OrbitMobileTabListRow.iconColumnWidth)
+                Text(title).font(.subheadline.weight(.medium)).foregroundStyle(.secondary).lineLimit(1)
+                Spacer(minLength: 0)
+            }.orbitListRowFrame(leading: OrbitMobileTabListRow.horizontalPadding)
+        }.buttonStyle(.plain).tint(.primary)
+    }
+}
+
 /// A Space's tabs as a native list, in the iPad sidebar.
 struct OrbitUnboxedTabListView: View {
     let model: MobileBrowserRootModel
@@ -419,20 +523,30 @@ struct OrbitUnboxedTabListView: View {
     // MARK: - Body
 
     var body: some View {
-        let savedEntries = Self.savedEntries(in: space)
-        let currentEntries = Self.entries(in: space.sidebar.section(.current).rows, space: space)
+        let savedEntries = listed(Self.savedEntries(in: space))
+        let currentEntries = listed(Self.entries(in: space.sidebar.section(.current).rows, space: space))
         let selectedTabID = model.browser.shownTab?.id
-        List {
-            if !space.shownPins.isEmpty, !model.spaceAccess.isLocked(space) {
-                OrbitFavoritesGridView(model: model, onSelect: model.selectTab)
-                    .modifier(OrbitMobileBareRow(top: 4, bottom: 6))
-            }
-            ForEach(savedEntries) { row($0, selectedTabID: selectedTabID) }
-            if !savedEntries.isEmpty { sectionSeparatorRow }
-            newTabRow.modifier(OrbitMobileBareRow())
-            ForEach(currentEntries) { row($0, selectedTabID: selectedTabID) }
-        }.listStyle(.plain).listSectionSpacing(0).scrollContentBackground(.hidden)
-            .environment(\.defaultMinListRowHeight, 0)
+        ScrollViewReader { scroll in
+            List {
+                if !space.shownPins.isEmpty, !model.spaceAccess.isLocked(space) {
+                    OrbitFavoritesGridView(model: model, onSelect: model.selectTab)
+                        .modifier(OrbitMobileBareRow(top: 4, bottom: 6))
+                }
+                ForEach(savedEntries) { row($0, selectedTabID: selectedTabID) }
+                if !savedEntries.isEmpty { sectionSeparatorRow }
+                OrbitIPadNewItemRow(title: "New Tab", symbol: "plus", action: model.openNewTabAndSearch)
+                    .modifier(OrbitMobileBareRow())
+                ForEach(currentEntries) { row($0, selectedTabID: selectedTabID) }
+            }.listStyle(.plain).listSectionSpacing(0).scrollContentBackground(.hidden)
+                .environment(\.defaultMinListRowHeight, 0)
+                .onAppear {
+                    // Back from the chats, the list starts over at its top.
+                    guard model.switchesToAgents,
+                        let shown = (savedEntries + currentEntries).first(where: { $0.holds(selectedTabID) })
+                    else { return }
+                    scroll.scrollTo(shown.id)
+                }
+        }
     }
 
     // MARK: - Actions - Ordering
@@ -490,30 +604,28 @@ struct OrbitUnboxedTabListView: View {
         }
     }
 
+    /// `entries` without the Agents tab where the switch over the list opens it. One split with a page stays with it.
+    private func listed(_ entries: [OrbitMobileTabListRow.Entry]) -> [OrbitMobileTabListRow.Entry] {
+        guard model.switchesToAgents else { return entries }
+        return entries.filter { entry in
+            guard !entry.row.kind.opensList else { return true }
+            let tabs = Self.visibleTabs(from: [entry.row], in: space)
+            return tabs.isEmpty || tabs.contains { $0.nativeView != .ask }
+        }
+    }
+
     // MARK: - Actions - Subviews
 
     private func row(_ entry: OrbitMobileTabListRow.Entry, selectedTabID: UUID?) -> some View {
-        let activeTabID = selectedTabID.flatMap { id in
-            entry.row.id == id || entry.row.members.contains(id) ? id : nil
-        }
-        return OrbitMobileTabListRow(
-            entry: entry, model: model, space: space, selectedTabID: activeTabID, onSelectTab: model.selectTab
+        OrbitMobileTabListRow(
+            entry: entry, model: model, space: space, selectedTabID: entry.holds(selectedTabID) ? selectedTabID : nil,
+            onSelectTab: model.selectTab
         ).equatable().modifier(OrbitMobileBareRow())
     }
     private var sectionSeparatorRow: some View {
         Rectangle().fill(Color(uiColor: .separator)).frame(height: 0.5)
             .padding(.horizontal, OrbitMobileTabListRow.horizontalPadding)
             .allowsHitTesting(false).accessibilityHidden(true).modifier(OrbitMobileBareRow(top: 6, bottom: 6))
-    }
-    private var newTabRow: some View {
-        Button(action: model.openNewTabAndSearch) {
-            HStack(spacing: OrbitMobileTabListRow.iconTitleSpacing) {
-                Image(systemName: "plus").font(.subheadline.weight(.medium)).foregroundStyle(.secondary)
-                    .frame(width: OrbitMobileTabListRow.iconColumnWidth)
-                Text("New Tab").font(.subheadline.weight(.medium)).foregroundStyle(.secondary).lineLimit(1)
-                Spacer(minLength: 0)
-            }.orbitListRowFrame(leading: OrbitMobileTabListRow.horizontalPadding)
-        }.buttonStyle(.plain).tint(.primary)
     }
 }
 
@@ -525,6 +637,8 @@ struct OrbitMobileTabListRow: View, Equatable {
         let row: SidebarRow
         let depth: Int
         var id: UUID { row.id }
+
+        func holds(_ tabID: UUID?) -> Bool { tabID.map { row.id == $0 || row.members.contains($0) } == true }
     }
 
     // MARK: - Static Variables
@@ -702,6 +816,42 @@ struct OrbitMobileTabListRow: View, Equatable {
 }
 
 extension MobileBrowserRootModel {
+    // MARK: - Variables
+
+    /// Whether an iPad's sidebar can show this Space's agents in place of its tabs. A wide iPhone keeps their tab.
+    var switchesToAgents: Bool {
+        UIDevice.current.userInterfaceIdiom == .pad && OhmAIFeatures.shared.isEnabled && !browser.isPrivateBrowsing
+            && !selectedSpaceIsLocked
+    }
+
+    /// Whether the Space shows its Agents tab, and no page beside it.
+    var showsAgentsAlone: Bool {
+        switchesToAgents && browser.shownTab?.nativeView == .ask && presentedSplitMembers.count < 2
+    }
+
+    // MARK: - Actions - Tabs and Agents
+
+    /// Shows the Space's Agents tab by itself.
+    func showAgents() {
+        openAskTab()
+        guard presentedSplitMembers.count > 1, let tab = browser.shownTab, tab.nativeView == .ask else { return }
+        separateSplit(containing: tab.id)
+    }
+
+    /// Goes from the Agents tab back to the page this window came from, or else the Space's latest, or a new tab.
+    func showLastPage() {
+        guard let space = browser.shownSpace, !selectedSpaceIsLocked else { return }
+        let origin = askPageReturn.flatMap { $0.spaceID == space.id ? space.shownTab($0.tabID) : nil }
+        let latest = space.tabs.models
+            .filter { $0.placement != .agent && ($0.surface == .webPage || OrbitMobileTokens.isStartSurface($0)) }
+            .max { $0.lastActivatedAt < $1.lastActivatedAt }
+        guard let tab = origin ?? latest else { return openNewTab() }
+        selectTab(tab.id)
+        followSelection()
+        // The switch is the way back to the chat.
+        chatTabReturn = nil
+    }
+
     // MARK: - Actions - Moving Tabs
 
     /// The open Spaces that `tab`, which the shown one holds, can move to.

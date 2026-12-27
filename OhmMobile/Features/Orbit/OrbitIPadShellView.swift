@@ -27,6 +27,7 @@ struct OrbitIPadShellView: View {
 
     private var browser: BrowserStore { model.browser }
     private var overview: OrbitMobileOverviewTransition { model.overview }
+    private var isIPad: Bool { UIDevice.current.userInterfaceIdiom == .pad }
     private var isSpaceLocked: Bool { model.selectedSpaceIsLocked }
     private var canUseAsk: Bool { OhmAIFeatures.shared.isEnabled && !browser.isPrivateBrowsing && !isSpaceLocked }
     private var openSpace: SpaceModel? { isSpaceLocked ? nil : browser.shownSpace }
@@ -197,8 +198,9 @@ struct OrbitIPadShellView: View {
         VStack(spacing: 0) {
             OrbitIPadLocationField(model: model, isComposing: isComposing)
                 .padding(.horizontal, 12).padding(.vertical, 8)
+            if isIPad { spaceBar }
             if let openSpace {
-                OrbitUnboxedTabListView(model: model, space: openSpace)
+                OrbitIPadSpaceList(model: model, space: openSpace)
                     .frame(maxHeight: .infinity)
             } else if let space = browser.shownSpace {
                 ContentUnavailableView {
@@ -211,28 +213,33 @@ struct OrbitIPadShellView: View {
             } else {
                 Spacer(minLength: 0)
             }
-            HStack(spacing: 8) {
-                OrbitSpacePickerButton(model: model, privateBrowsing: privateBrowsing)
-                    .labelStyle(.titleAndIcon)
-                    .lineLimit(1)
-                    .buttonStyle(OrbitSidebarBarButtonStyle(horizontalPadding: 14))
-                Spacer(minLength: 0)
-                Group {
-                    if hasActiveDownloads {
-                        Button("Downloads", systemImage: "arrow.down.circle", action: model.presentDownloads)
-                    }
-                    if canUseAsk {
-                        OrbitMobileAgentBeadsPill(model: model)
-                        Button("Agents", systemImage: "sparkles", action: model.startAsking)
-                    }
-                }
-                .labelStyle(.iconOnly)
-            }
-            .buttonStyle(OrbitSidebarBarButtonStyle()).menuStyle(.button)
-            .padding(.horizontal, 12).padding(.vertical, 8)
+            if !isIPad { spaceBar }
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
         .ignoresSafeArea(.keyboard, edges: .bottom)
+    }
+
+    /// The Space, over its lists on an iPad and under its tabs on a wide iPhone.
+    private var spaceBar: some View {
+        HStack(spacing: 8) {
+            OrbitSpacePickerButton(model: model, privateBrowsing: privateBrowsing)
+                .labelStyle(.titleAndIcon)
+                .lineLimit(1)
+                .buttonStyle(OrbitSidebarBarButtonStyle(horizontalPadding: 14))
+            Spacer(minLength: 0)
+            Group {
+                if hasActiveDownloads {
+                    Button("Downloads", systemImage: "arrow.down.circle", action: model.presentDownloads)
+                }
+                if canUseAsk {
+                    OrbitMobileAgentBeadsPill(model: model)
+                    if !isIPad { Button("Agents", systemImage: "sparkles", action: model.startAsking) }
+                }
+            }
+            .labelStyle(.iconOnly)
+        }
+        .buttonStyle(OrbitSidebarBarButtonStyle()).menuStyle(.button)
+        .padding(.horizontal, 12).padding(.top, isIPad ? 0 : 8).padding(.bottom, isIPad ? 4 : 8)
     }
 
     private var contentStage: some View {
