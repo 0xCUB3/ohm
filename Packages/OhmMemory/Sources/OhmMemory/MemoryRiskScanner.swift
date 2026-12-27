@@ -122,6 +122,11 @@ public enum MemoryRiskScanner {
                 "$1 [REDACTED:sudo_password]$2"
             ),
             (
+                "spoken_secret",
+                #"(?i)\b((?:password|passphrase|passcode|api[ _-]?key|access[ _-]?token|verification code|recovery phrase|seed phrase)\s+(?:is|was)\s+)(?!\[REDACTED:)[^\r\n]+"#,
+                "$1[REDACTED:secret]"
+            ),
+            (
                 "assigned_secret",
                 #"(?i)(?:\b|(?<=%[0-9a-f]{2}))(aws_secret_access_key|api[_-]?key|apikey|client[_-]?secret|secret(?:[_-]?key)?|access[_-]?token|refresh[_-]?token|auth[_-]?token|private[_-]?key|token|password|passwd)(\\?["']?)\s*([:=]|%3[ad])\s*(?!\[REDACTED:)(?:"(?:[^"\\\r\n]|\\.)*"|'(?:[^'\\\r\n]|\\.)*'|\\"(?:[^"\\\r\n]|\\[^"\r\n])*\\"|(?![$<{]|(?:string|number|boolean|bool|int|str|null|nil|none|true|false|undefined)\b|[A-Za-z_]+(?:\.[A-Za-z_]+)+(?:[\s,;)]|$))[^\s"'`,;&()\[\]{}<>]{4,}(?![(.\[\w]))"#,
                 "$1$2$3 [REDACTED:secret]"

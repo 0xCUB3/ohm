@@ -292,6 +292,40 @@ extension MemorySearchIndex {
             }
         }
     }
+    /// Earlier indexes lack normalized keys. Backfill once, without re-reading Markdown.
+    func addContentKeys(_ handle: OpaquePointer) throws {
+        let version = try queryRows(handle, "PRAGMA user_version", bind: { _ in }, row: { sqlite3_column_int($0, 0) })
+        guard version.first == 0 else { return }
+        let rows = try queryRows(
+            handle, "SELECT owner, id, excerpt FROM blocks", bind: { _ in },
+            row: {
+                (textColumn($0, 0), textColumn($0, 1), textColumn($0, 2))
+            })
+        for (owner, id, excerpt) in rows {
+            try write(handle, "INSERT INTO routes(owner, kind, key, block_id) VALUES (?, 'content', ?, ?)") {
+                bindText($0, 1, owner)
+                bindText($0, 2, MemoryExtractor.key(excerpt))
+                bindText($0, 3, id)
+            }
+        }
+        try exec(handle, "PRAGMA user_version=1")
+    }
+
+    func matchingNote(key: String, owners: [MemoryOwner]) throws -> String? {
+        let handle = try openIfNeeded()
+        for owner in owners {
+            let ids = try queryRows(
+                handle,
+                "SELECT block_id FROM routes WHERE owner = ? AND kind = 'content' AND key = ? LIMIT 1",
+                bind: {
+                    bindText($0, 1, owner.rawValue)
+                    bindText($0, 2, key)
+                }, row: { textColumn($0, 0) })
+            if let id = ids.first { return id }
+        }
+        return nil
+    }
+
     /// The file holding `id`, if the block belongs to one of `owners` (`nil` means any owner).
     func blockFile(id: String, owners: [MemoryOwner]?) throws -> String? {
         guard owners?.isEmpty != true else { return nil }

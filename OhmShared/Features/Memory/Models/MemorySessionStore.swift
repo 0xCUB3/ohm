@@ -13,6 +13,7 @@ struct BrowserMemoryAccess: Hashable, Sendable {
     var isPrivate: Bool
     /// Other unlocked Spaces whose waiting notes are reviewed here too, so none waits unseen.
     var reviewedSpaceIDs: Set<UUID> = []
+    var isRemote = false
 }
 
 /// Which notes a listing holds: the shared ones, or the Space's own.
@@ -22,7 +23,7 @@ enum BrowserMemoryScope: Hashable, Sendable {
 }
 
 /// One note in the vault, as a listing shows it.
-struct BrowserMemoryBlockRow: Identifiable, Hashable, Sendable {
+struct BrowserMemoryBlockRow: Codable, Identifiable, Hashable, Sendable {
     /// The note's block ID.
     let id: String
     let title: String
@@ -50,7 +51,7 @@ struct BrowserMemoryBlockRow: Identifiable, Hashable, Sendable {
 
 /// A note waiting for the person's review: one an agent proposed, an
 /// imported rule, or a note edited outside Ohm.
-struct BrowserMemoryProposal: Identifiable, Hashable, Sendable {
+struct BrowserMemoryProposal: Codable, Identifiable, Hashable, Sendable {
     /// The note's block ID.
     let id: String
     let title: String
@@ -71,7 +72,7 @@ struct BrowserMemoryProposal: Identifiable, Hashable, Sendable {
 }
 
 /// One change the vault can still undo.
-struct BrowserMemoryJournalEntry: Identifiable, Hashable, Sendable {
+struct BrowserMemoryJournalEntry: Codable, Identifiable, Hashable, Sendable {
     let id: String
     let label: String
     let createdAt: Date
@@ -79,9 +80,12 @@ struct BrowserMemoryJournalEntry: Identifiable, Hashable, Sendable {
 }
 
 /// The vault at a glance, as Settings › Memory shows it.
-struct BrowserMemorySummary: Hashable, Sendable {
+struct BrowserMemorySummary: Codable, Hashable, Sendable {
     static let empty = BrowserMemorySummary()
 
+    var proactiveEnabled = false
+    var enabled = false
+    var spaces: [UUID: String] = [:]
     var vaultURL: URL?
     var sharedNotes = 0
     var spaceNotes = 0
@@ -105,6 +109,7 @@ struct BrowserMemoryFailure: LocalizedError, Hashable, Sendable {
 /// takes the access it acts for, and a private one reads and writes nothing.
 @MainActor
 protocol BrowserMemoryBackend: AnyObject {
+    func setProactive(_ enabled: Bool, for access: BrowserMemoryAccess) async throws
     func summary(for access: BrowserMemoryAccess) async throws -> BrowserMemorySummary
     func blocks(matching query: String, scope: BrowserMemoryScope?, for access: BrowserMemoryAccess) async throws
         -> [BrowserMemoryBlockRow]
@@ -120,6 +125,10 @@ protocol BrowserMemoryBackend: AnyObject {
 }
 
 extension BrowserMemoryBackend {
+    func setProactive(_: Bool, for _: BrowserMemoryAccess) async throws {
+        throw BrowserMemoryFailure(errorDescription: String(localized: "Memory isn’t available right now."))
+    }
+
     func remember(_: String, scope _: BrowserMemoryScope, for _: BrowserMemoryAccess) async throws {
         throw BrowserMemoryFailure(errorDescription: String(localized: "Memory isn’t available right now."))
     }
@@ -149,6 +158,7 @@ final class MemorySessionStore {
 
     /// The vault at a glance, once `refresh()` read it.
     private(set) var summary: BrowserMemorySummary?
+    var revision: UInt64 = 0
     /// Why the last action didn't happen, or nil when it did.
     private(set) var failure: String?
 
@@ -167,6 +177,13 @@ final class MemorySessionStore {
     }
 
     // MARK: - Actions - Reading
+
+    /// An event may signal a newly locked Space. Hide cached proposals immediately.
+    func invalidateRemoteSummary() {
+        guard access.isRemote else { return }
+        accessGeneration &+= 1
+        summary = nil
+    }
 
     /// Reads the vault's counts, sizes, review queue and undoable changes.
     func refresh() async {
@@ -190,6 +207,10 @@ final class MemorySessionStore {
     }
 
     // MARK: - Actions - Notes
+
+    func setProactive(_ enabled: Bool) async {
+        await perform { access, _ in try await backend.setProactive(enabled, for: access) }
+    }
 
     /// Keeps what the person wrote, which needs no review. Answers whether it was kept.
     func remember(_ text: String, scope: BrowserMemoryScope) async -> Bool {
@@ -262,7 +283,9 @@ final class MemorySessionStore {
                 summary = updated
             }
         } catch {
-            guard !Task.isCancelled, !(error is CancellationError), generation == accessGeneration else { return }
+            guard !Task.isCancelled, generation == accessGeneration else { return }
+            if capturedAccess.isRemote { summary = nil }
+            guard !(error is CancellationError) else { return }
             failure = error.localizedDescription
         }
     }

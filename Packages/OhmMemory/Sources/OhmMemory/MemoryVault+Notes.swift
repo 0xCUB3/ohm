@@ -73,6 +73,32 @@ extension MemoryVault {
             extraFields: extraFields, approve: false)
     }
 
+    /// Both agent writes and background extraction use this gate. A match never changes
+    /// an existing note's approval, provenance, or undo history.
+    public func learnNote(
+        _ text: String, kind: MemoryBlockMetadata.Kind, scope: MemoryBlockMetadata.Scope,
+        context: MemoryAccessContext, sourceRef: String? = nil
+    ) async throws -> (record: MemoryNoteRecord, inserted: Bool)? {
+        guard let owner = context.writeOwner else { return nil }
+        let body = Self.cleanNoteText(text)
+        guard !body.isEmpty else { throw MemoryNoteError.refusedContent }
+        let key = MemoryExtractor.key(body)
+        if let id = try await indexValue({ try await $0.matchingNote(key: key, owners: context.visibleOwners) }),
+            let existing = try await readNote(blockID: id, context: context), MemoryExtractor.key(existing.body) == key
+        {
+            return (existing, false)
+        }
+        try Task.checkCancellation()
+        let id = "learned-" + Self.sha256Hex(Data((owner.rawValue + "/" + key).utf8))
+        let approve = MemoryWriteGate().approves(isRule: kind == .rule, flagged: !MemoryRiskScanner.scan(text).isEmpty)
+        let record =
+            approve
+            ? try await rememberNote(
+                body, kind: kind, scope: scope, context: context, id: id, source: .observed, sourceRef: sourceRef)
+            : try await proposeNote(body, kind: kind, scope: scope, context: context, id: id, sourceRef: sourceRef)
+        return record.map { ($0, true) }
+    }
+
     // MARK: - Reading
 
     public func readNote(blockID: String, context: MemoryAccessContext) async throws -> MemoryNoteRecord? {
@@ -183,22 +209,31 @@ extension MemoryVault {
         return result.transactionID
     }
     /// Reverts a journaled transaction. Paths edited since are left alone and reported as `undoConflict`.
-    public func undo(transactionID: MemoryTransactionID, context: MemoryAccessContext) async throws {
+    @discardableResult
+    public func undo(transactionID: MemoryTransactionID, context: MemoryAccessContext) async throws -> [String] {
         guard !context.isPrivateSpace else { throw MemoryNoteError.privateSpace }
         guard let transaction = try journal.transactions().first(where: { $0.id == transactionID }) else {
             throw MemoryNoteError.transactionNotFound(transactionID.rawValue)
         }
+        var restored: [String] = []
         for entry in transaction.entries {
+            guard let path = MemoryNotePath(relativePath: entry.relativePath),
+                context.visibleOwners.contains(path.owner)
+            else { throw MemoryNoteError.notVisible(entry.relativePath) }
             let current = try loadNoteFile(entry.relativePath).map { Self.sha256Hex($0.data) }
             guard current == nil || current == entry.beforeDigest else {
                 throw MemoryNoteError.undoConflict(entry.relativePath)
             }
-            if current == nil {
+            restored.append(MemoryNoteFile(path: path, data: Data(entry.before.utf8)).metadata.id)
+        }
+        for entry in transaction.entries {
+            if !io.fileExists(at: rootDirectory.appendingPathComponent(entry.relativePath)) {
                 try io.writeData(Data(entry.before.utf8), to: rootDirectory.appendingPathComponent(entry.relativePath))
             }
         }
         try journal.remove(transactionID)
         try await indexNotePaths(transaction.entries.map(\.relativePath))
+        return restored
     }
     /// Drops the cached approval ledger and external notes; both reload lazily.
     public func relieveMemoryPressure() { (approvalLedger, externalIndex) = (nil, nil) }
@@ -454,6 +489,7 @@ extension MemoryVault {
         }
         let changes = removals + upserts
         try await indexValue { [changes] in try await $0.applyNoteChanges(changes, isPrivateSpace: false) }
+        onNotesChanged()
     }
     private func indexChange(path: String, data: Data, stamp: MemoryFileStamp) throws -> (
         change: NoteIndexChange, note: IndexedNote?
@@ -474,7 +510,7 @@ extension MemoryVault {
 
     private func indexedNote(_ file: MemoryNoteFile) throws -> IndexedNote {
         let metadata = file.metadata
-        var routes: [MemoryRouteKey] = []
+        var routes = [MemoryRouteKey(kind: "content", key: MemoryExtractor.key(file.body))]
         switch metadata.scope {
         case .site(let origin, let host):
             if let origin { routes.append(.init(kind: "origin", key: origin)) }

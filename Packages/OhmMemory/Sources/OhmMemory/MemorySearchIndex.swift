@@ -119,8 +119,9 @@ public actor MemorySearchIndex {
                 CREATE VIRTUAL TABLE IF NOT EXISTS doc_fts USING fts5(
                     path, section, block_id, content, tokenize='porter unicode61 remove_diacritics 2');
                 \(Self.noteSchema)
-                COMMIT;
                 """)
+            try addContentKeys(handle)
+            try exec(handle, "COMMIT;")
         } catch {
             sqlite3_close_v2(handle)
             throw error

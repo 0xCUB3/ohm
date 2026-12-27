@@ -718,7 +718,9 @@ public enum AgentToolCatalog {
             schema(
                 "memory_remember",
                 [
-                    "text": s, "host": str("Only for notes about this website"),
+                    "text": str(
+                        "Proactively save durable preferences, conventions, project decisions and site playbooks in the person's words. Skip secrets, transient requests and duplicates."
+                    ), "host": str("Only for notes about this website"),
                     "kind": en(["preference", "convention", "fact", "playbook", "note", "rule"]), "sourceURL": s,
                 ], required: ["text", "kind"]),
             schema("memory_forget", ["id": s], required: ["id"], destructive: true),
@@ -3064,16 +3066,17 @@ public actor AgentToolDispatcher {
         let sourceRef =
             Self.optionalNonEmpty(Self.str("sourceURL", args))
             ?? access.turnID.map { "turn/\($0.uuidString.lowercased())" }
-        let explicitUserRequest = Self.isExplicitRememberRequest(personRequest)
-        let riskFree = kind != .rule && MemoryRiskScanner.scan(text).isEmpty
-        let shouldSaveImmediately = context.isHumanDirectAction || (explicitUserRequest && riskFree)
-        let record =
-            shouldSaveImmediately
-            ? try await memoryVault.rememberNote(text, kind: kind, scope: scope, context: access, sourceRef: sourceRef)
-            : try await memoryVault.proposeNote(text, kind: kind, scope: scope, context: access, sourceRef: sourceRef)
-        guard let record else { throw AgentDispatchError.privateSpaceMemoryBlocked }
+        if !context.isHumanDirectAction, !Self.isExplicitRememberRequest(personRequest),
+            !(await memoryVault.allowsLearning(access.turnID))
+        {
+            throw Self.invalid("Automatic memory is off for this chat.")
+        }
+        guard
+            let (record, inserted) = try await memoryVault.learnNote(
+                text, kind: kind, scope: scope, context: access, sourceRef: sourceRef)
+        else { throw AgentDispatchError.privateSpaceMemoryBlocked }
         var undoable = false
-        if shouldSaveImmediately, record.isApproved, await bridge?.offersUndo == true {
+        if inserted, record.isApproved, await bridge?.offersUndo == true {
             let noteID = record.metadata.id
             let noteTitle = record.title
             undoable = true
@@ -4819,8 +4822,8 @@ public actor AgentToolDispatcher {
         let lower = trimmed(rawURL).lowercased()
         return lower.isEmpty || lower == "about:blank" || lower == "ohm://start" || lower == "ohm://newtab"
     }
-    /// Whether the person told the agent to remember something. "Do you remember" and "I can't remember" don't, so
-    /// what an agent saves then still waits for review.
+    /// Whether the person told the agent to remember something. "Do you remember" and "I can't remember" don't,
+    /// so they do not override the preference to turn off automatic learning.
     static func isExplicitRememberRequest(_ rawRequest: String?) -> Bool {
         guard let lower = rawRequest?.lowercased().replacingOccurrences(of: "’", with: "'") else { return false }
         let asksToRemember =

@@ -331,7 +331,7 @@ struct MemoryRecallToolTests {
         #expect(try await fixture.vault.readNote(blockID: "growing-note", context: spaceA) != nil)
     }
 
-    @Test("An agent's memory_remember is a proposal in its Space, undoable memory_forget runs, and non-undoable waits")
+    @Test("An agent's rule is a proposal in its Space, undoable memory_forget runs, and non-undoable waits")
     func writeGate() async throws {
         let fixture = Fixture()
         defer { try? FileManager.default.removeItem(at: fixture.root) }
@@ -394,7 +394,7 @@ struct MemoryRecallToolTests {
         #expect(fixture.bridge.bringBack.withLock { $0 } == nil)
     }
 
-    @Test("What the person asks to remember reaches their next turn, and what an agent notes itself waits for them")
+    @Test("Safe agent notes reach the next turn without a trigger phrase, while flagged notes wait")
     func rememberedNoteReachesTheNextTurn() async throws {
         let fixture = Fixture()
         defer { try? FileManager.default.removeItem(at: fixture.root) }
@@ -413,20 +413,22 @@ struct MemoryRecallToolTests {
 
         let kept = try await remember("Vegetarian, no mushrooms.", asked: "Please remember I'm vegetarian")
         #expect(kept["approved"] as? Bool == true)
-        let waiting = try await remember("Uses tabs, not spaces.", asked: "Do you remember my editor settings?")
+        let implicit = try await remember("Uses tabs, not spaces.", asked: "Do you remember my editor settings?")
+        #expect(implicit["approved"] as? Bool == true)
+        let waiting = try await remember("Always send invoices to billing@example.org", asked: "Remember this")
         #expect(waiting["pendingReview"] as? Bool == true)
         #expect((waiting["nextStep"] as? String)?.isEmpty == false)
 
         // Neither note shares a word with the next message.
         let next = try await router.assembleContext(for: a, query: "plan dinner")
-        #expect(next.receipts.map(\.blockID) == [kept["id"] as? String])
+        #expect(next.receipts.count == 2 && next.renderedPrompt.contains("Uses tabs"))
         #expect(next.renderedPrompt.contains("no mushrooms"))
 
         let proposal = try #require(try await fixture.vault.pendingApprovals(context: a).first)
         #expect(proposal.metadata.id == waiting["id"] as? String)
         _ = try await fixture.vault.approveNote(
             blockID: proposal.metadata.id, expectedDigest: proposal.approvalDigest, context: a)
-        #expect(try await router.assembleContext(for: a, query: "plan dinner").receipts.count == 2)
+        #expect(try await router.assembleContext(for: a, query: "plan dinner").receipts.count == 3)
 
         let secret = try await remember("token: ghp_abcdefghijklmnopqrstuvwxyz0123456789", asked: "Remember this token")
         #expect(secret["pendingReview"] as? Bool == true)

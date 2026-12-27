@@ -190,19 +190,29 @@ final class OhmMacDeviceLinkHost: BrowserDeviceLinkHosting {
         if !connected.isEmpty { continuation.yield() }
         chatsTask = Task { [weak self] in
             var told: RemoteChatList?
+            var memoryRevision: UInt64?
+            var visibleSpaces: [UUID: String]?
             for await _ in changes {
                 do { try await Task.sleep(for: .milliseconds(250)) } catch { break }
                 guard !Task.isCancelled, let self, self.isHosting else { break }
                 guard !self.connected.isEmpty else {
                     told = nil
+                    visibleSpaces = nil
                     continue
                 }
-                let normalized = withObservationTracking {
-                    self.chats()
+                let (chats, revision, spaces) = withObservationTracking {
+                    (self.chats(), self.bridge.localMemoryStore?.revision, self.visibleMemorySpaces())
                 } onChange: {
                     continuation.yield()
                 }
-                .normalizedForChangeBroadcast()
+                if visibleSpaces != nil && (revision != memoryRevision || spaces != visibleSpaces) {
+                    let event = LinkStreamEvent(
+                        capability: MemoryLinkCapability.capabilityID, sessionID: UUID(), kind: "changed")
+                    await server.broadcastEvent(event, requiredScope: .approve)
+                }
+                memoryRevision = revision
+                visibleSpaces = spaces
+                let normalized = chats.normalizedForChangeBroadcast()
                 guard normalized != told else { continue }
                 told = normalized
                 await server.broadcastChatsChanged()
@@ -337,6 +347,11 @@ final class OhmMacDeviceLinkHost: BrowserDeviceLinkHosting {
                 onRunRemoteAsk: { [weak self] req, _ in
                     await self?.run(req) ?? .init(accepted: false, threadLabel: "", summary: "Agents are unavailable")
                 }))
+        await server.register(
+            MemoryLinkCapability { [weak self] request, peer in
+                guard let self else { throw CancellationError() }
+                return try await self.serveMemory(request, peer: peer)
+            })
         await server.register(ApprovalsLinkCapability { [weak self] dec, _ in await self?.answer(dec) ?? false })
         await server.register(takeover.attach(server: server))
         await server.register(screenShare.attach(server: server))
@@ -387,6 +402,40 @@ final class OhmMacDeviceLinkHost: BrowserDeviceLinkHosting {
         linkRequestPanel.show(request) { [weak self] connects in
             Task { await self?.server?.answerLinkRequest(id, connects: connects) }
         }
+    }
+
+    // MARK: - Actions - Memory
+
+    private func memorySpaces(for peer: PeerContext) async throws -> [UUID: String] {
+        guard ask() != nil, peer.effectiveScope >= .approve,
+            await server?.isSessionCurrent(fingerprint: peer.publicKeyFingerprint, sessionID: peer.sessionID) == true,
+            let device = bridge.device(fingerprint: peer.publicKeyFingerprint), device.id == peer.peerID,
+            device.grantedScope >= .approve
+        else { throw CancellationError() }
+        return visibleMemorySpaces(canApprove: device.grantedScope >= .approve)
+    }
+
+    private func visibleMemorySpaces(canApprove: Bool = true) -> [UUID: String] {
+        var spaces: [UUID: String] = [:]
+        for workspace in application.browser.core.state.workspaces.values {
+            for space in workspace.spaces.models
+            where MemoryLinkVisibility().permits(
+                canApprove: canApprove, known: workspace.kind.keepsAppPreferences,
+                privateSpace: workspace.kind.isPrivate, locked: application.spaceAccess.isLocked(space))
+            {
+                spaces[space.id] = space.settings.name
+            }
+        }
+        return spaces
+    }
+
+    private func serveMemory(_ request: MemoryLinkRequest, peer: PeerContext) async throws -> Data {
+        let spaces = try await memorySpaces(for: peer)
+        let data = try await bridge.serveMemory(request, spaces: spaces)
+        // The vault suspends for disk access. A lock or revocation during that time
+        // must also withhold the reply.
+        guard try await memorySpaces(for: peer) == spaces else { throw CancellationError() }
+        return data
     }
 
     // MARK: - Actions - Tabs

@@ -191,6 +191,7 @@ final class AskSessionStore {
     @ObservationIgnored var homeSpaceID: ((UUID?) -> UUID?)?
     @ObservationIgnored var followed: (macs: [UUID], task: Task<Void, Never>)?
     @ObservationIgnored var openLink: ((URL, BrowserAskReadPage?) -> Bool)?
+    @ObservationIgnored weak var memoryLearner: OhmLocalMemoryBackend?
     @ObservationIgnored var onThreadOver: ((UUID) -> Void)?
 
     @ObservationIgnored private var _threads: [BrowserAskThread] = []
@@ -1566,6 +1567,7 @@ final class AskSessionStore {
 
     private func settle(at index: Int, now: Date) {
         let id = _threads[index].id
+        memoryLearner?.flushLearning(in: id)
         restartLedger?.remove(id)
         withMutation(keyPath: \.threads) {
             _threads[index].settledAt = now
@@ -1789,6 +1791,7 @@ final class AskSessionStore {
 
     func deleteThread(_ id: UUID) {
         let existing = thread(id)
+        memoryLearner?.discardLearning(in: id)
         restartLedger?.remove(id)
         tellMac(of: id) { $0.isDeleted = true }
         let runningRemoteStop: (turnID: UUID, sessionID: UUID?, hostID: UUID)?
@@ -2630,6 +2633,7 @@ final class AskSessionStore {
 
     func shutdown() async {
         suspendForRestart()
+        await memoryLearner?.finishLearning()
         deviceLink.bridge.publishPresence(leaving: true)
         notificationDestination = nil
         notificationWindowID = nil
@@ -3569,8 +3573,10 @@ final class AskSessionStore {
         if content { hydrateInPlace(id, evict: false, waitForPendingWrite: true) }
         guard let index = threadIndex(id) else { return }
         if content && _threads[index].isCold { return }
+        let wasArchived = _threads[index].isArchived
         withMutation(keyPath: \.threads) {
             change(&_threads[index])
+            if !wasArchived, _threads[index].isArchived { memoryLearner?.flushLearning(in: id) }
             if touch {
                 _threads[index].updatedAt = Date()
                 if index != 0 { _threads.insert(_threads.remove(at: index), at: 0) }
@@ -3602,6 +3608,9 @@ final class AskSessionStore {
         }
         let isAsking = !_threads[index].turns[turn].pendingApprovals.isEmpty
         if wasRunning, !_threads[index].turns[turn].state.isRunning {
+            if _threads[index].turns[turn].state == .done {
+                memoryLearner?.completedTurn(at: turn, in: _threads[index])
+            }
             turnEnded(turnID, in: id)
         } else if wasRunning, isAsking != wasAsking {
             restartLedger?.note(id, isAwaitingApproval: isAsking)

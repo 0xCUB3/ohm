@@ -62,7 +62,7 @@ extension MemoryVault {
     /// Read-only notes from the folders the person added that match `query`. Zero I/O in a Private Space.
     func externalCandidates(context: MemoryAccessContext, query: String, limit: Int) async -> [MemoryRouteCandidate] {
         guard let (index, folders) = externalNotes(for: context) else { return [] }
-        return await index.candidates(in: folders, query: query, limit: limit)
+        return await index.candidates(in: folders, query: query, limit: limit, pins: usesSessionPins ? [:] : nil)
     }
     /// Those notes as a listing shows them: matches of `query` best first, or all of them, newest first.
     public func externalNoteSummaries(
@@ -70,7 +70,9 @@ extension MemoryVault {
     ) async -> [MemoryNoteSummary] {
         guard let (index, folders) = externalNotes(for: context) else { return [] }
         let found =
-            if let query { await index.candidates(in: folders, query: query, limit: limit) } else {
+            if let query {
+                await index.candidates(in: folders, query: query, limit: limit, pins: usesSessionPins ? [:] : nil)
+            } else {
                 await index.notes(in: folders, limit: limit)
             }
         return found.map {

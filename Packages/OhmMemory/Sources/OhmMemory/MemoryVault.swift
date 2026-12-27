@@ -109,6 +109,9 @@ public actor MemoryVault {
     var isRebuildingIndex = false
     /// Approval ledger, loaded on first v2 use and dropped by `relieveMemoryPressure()`.
     var approvalLedger: MemoryApprovalLedger?
+    public nonisolated let allowsLearning: @Sendable (UUID?) async -> Bool
+    let onNotesChanged: @Sendable () -> Void
+    let usesSessionPins: Bool
     let externalFoldersProvider: @Sendable () -> [String]
     /// The added notes folders' index, made on first use and dropped with the last folder or under memory pressure.
     var externalIndex: ExternalMemoryIndex?
@@ -128,6 +131,8 @@ public actor MemoryVault {
         io: any MemoryVaultIO = DiskMemoryVaultIO(),
         searchIndex: MemorySearchIndex? = nil,
         externalFoldersProvider: (@Sendable () -> [String])? = nil,
+        onNotesChanged: @escaping @Sendable () -> Void = {},
+        allowsLearning: @escaping @Sendable (UUID?) async -> Bool = { _ in true },
         nowProvider: @escaping @Sendable () -> Date = { Date() }
     ) {
         let stdRoot = rootDirectory.standardizedFileURL
@@ -137,6 +142,9 @@ public actor MemoryVault {
             ?? io
         self.searchIndex = searchIndex
         let isPersonsOwn = stdRoot == MemoryVault.defaultRootDirectory.standardizedFileURL
+        self.onNotesChanged = onNotesChanged
+        self.allowsLearning = allowsLearning
+        usesSessionPins = !isPersonsOwn
         self.externalFoldersProvider =
             externalFoldersProvider ?? { isPersonsOwn ? ExternalMemoryPreferences.load() : [] }
         self.nowProvider = nowProvider

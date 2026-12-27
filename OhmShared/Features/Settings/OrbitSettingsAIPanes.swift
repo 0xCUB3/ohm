@@ -1,6 +1,7 @@
 import OhmCore
 import OhmMemory
 import SwiftUI
+
 #if os(macOS)
     import AudioToolbox
     import OhmAgentRuntime
@@ -13,9 +14,11 @@ struct OrbitAIMemorySettingsPane: View {
     // MARK: - Types
 
     private struct MemoryTaskKey: Equatable {
+        let target: ProviderSettingsScope?
         let access: BrowserMemoryAccess
         let query: String
         let generation: UInt64
+        let revision: UInt64
     }
 
     private enum ChatNews { case all, needed, none }
@@ -36,7 +39,8 @@ struct OrbitAIMemorySettingsPane: View {
         @AppStorage("ohm.ask.completionSound") private var completionSound = false
         @AppStorage(AskFollowUpBehavior.storageKey) private var followUpBehavior = AskFollowUpBehavior.standard
         @AppStorage(AskCompactionLimit.storageKey) private var compactTokens = 0
-        @State private var externalFolders = ExternalMemoryPreferences.load()
+        @State private var externalFolders =
+            OhmLocalMemoryBackend.canUseExternalFolders ? ExternalMemoryPreferences.load() : []
         @State private var choosesNotesFolder = false
         @State private var chosenScope = ProviderSettingsScope.thisMac
     #else
@@ -45,6 +49,10 @@ struct OrbitAIMemorySettingsPane: View {
         @AppStorage("ohm.ask.attachesPage") private var attachesPageByDefault = true
         @AppStorage(OrbitGeneralSettingsPane.workingShelfKey) private var workingShelfEnabled = true
     #endif
+    @State private var loadedTarget: ProviderSettingsScope?
+    @State private var linkedMemory: MemorySessionStore?
+    @State private var linkedSpace: UUID?
+    @State private var onlyShared = false
     @State private var memoryQuery = ""
     @State private var memoryNotes: [BrowserMemoryBlockRow] = []
     @State private var memoryGeneration: UInt64 = 0
@@ -54,8 +62,32 @@ struct OrbitAIMemorySettingsPane: View {
     @State private var scopeWarning: String?
     @State private var isMatching = false
 
+    private var memoryTarget: ProviderSettingsScope? {
+        guard let intel = ohm?.intelligence else { return nil }
+        let macs = intel.deviceLink.pairedMacs
+        #if os(macOS)
+            let target = macScope(intel.ask, macs: macs, chosen: chosenScope, fallback: .thisMac, baseID: nil).scope
+        #else
+            guard let mac = intel.ask.macForNewChat(in: browser.selectedSpaceID) else { return .thisMac }
+            let target = macScope(
+                intel.ask, macs: macs, chosen: chosenScope ?? .linkedMac(mac.id),
+                fallback: .linkedMac(mac.id), baseID: mac.id
+            ).scope
+        #endif
+        if case .linkedMac(let id) = target, !macs.contains(where: { $0.id == id && $0.isReachable }) { return nil }
+        return target == .allMacs ? nil : target
+    }
+
+    private var displayedMemory: MemorySessionStore? {
+        guard let target = memoryTarget, loadedTarget == target, !memoryAccess.isPrivate else { return nil }
+        let store = target == .thisMac ? ohm?.intelligence?.memory : linkedMemory
+        return store?.access == memoryAccess ? store : nil
+    }
+
     private var memoryTaskKey: MemoryTaskKey {
-        .init(access: memoryAccess, query: memoryQuery, generation: memoryGeneration)
+        .init(
+            target: memoryTarget, access: memoryAccess, query: memoryQuery, generation: memoryGeneration,
+            revision: memoryTarget == .thisMac ? ohm?.intelligence?.memory.revision ?? 0 : 0)
     }
 
     /// The Space on screen, unless it is locked, and every other unlocked Space for review alone.
@@ -63,8 +95,12 @@ struct OrbitAIMemorySettingsPane: View {
         guard !browser.isPrivateBrowsing else { return .init(spaceID: nil, isPrivate: true) }
         let unlocked = Set(unlockedSpaces.map(\.id))
         let shown = browser.selectedSpaceID
-        return .init(
-            spaceID: unlocked.contains(shown) ? shown : nil, isPrivate: false, reviewedSpaceIDs: unlocked)
+        guard unlocked.contains(shown) else { return .init(spaceID: nil, isPrivate: true) }
+        if case .linkedMac = memoryTarget {
+            let id = loadedTarget == memoryTarget ? (onlyShared ? nil : linkedSpace ?? shown) : shown
+            return .init(spaceID: id, isPrivate: false, isRemote: true)
+        }
+        return .init(spaceID: shown, isPrivate: false, reviewedSpaceIDs: unlocked)
     }
 
     private var unlockedSpaces: [SpaceModel] {
@@ -75,7 +111,20 @@ struct OrbitAIMemorySettingsPane: View {
 
     // MARK: - Body
 
-    var body: some View { content.task(id: memoryTaskKey) { await loadMemory(for: memoryTaskKey) } }
+    var body: some View {
+        content.task(id: memoryTaskKey) { await loadMemory(for: memoryTaskKey) }
+            .task(id: memoryTarget) {
+                guard case .linkedMac(let id) = memoryTarget,
+                    let changes = await ohm?.intelligence?.deviceLink.bridge.memoryChanges(on: id)
+                else { return }
+                for await _ in changes {
+                    guard !Task.isCancelled, memoryTarget == .linkedMac(id) else { return }
+                    memoryNotes = []
+                    linkedMemory?.invalidateRemoteSummary()
+                    memoryGeneration &+= 1
+                }
+            }
+    }
 
     #if os(macOS)
         @ViewBuilder
@@ -93,13 +142,13 @@ struct OrbitAIMemorySettingsPane: View {
                         chatRows(macs)
                     }
                     .id(macs.scope)
-                    if macs.scope == .thisMac { managementRows }
+                    if macs.scope != .allMacs { managementRows }
                 }
                 .onChange(of: macs.scope) { scopeWarning = nil }
                 .onChange(of: focusedProviderID) { _, id in if id != nil { chosenScope = .thisMac } }
                 .task(id: scheduleVisibilityKey) { refreshSchedules() }
                 .sheet(isPresented: $showsMemory) {
-                    if let memory = ohm?.intelligence?.memory { memorySheet(memory) }
+                    if let memory = displayedMemory { memorySheet(memory) }
                 }
                 .sheet(isPresented: $showsSchedules) { schedulesSheet }
                 .sheet(isPresented: $showsActivityWatcher) {
@@ -221,27 +270,37 @@ struct OrbitAIMemorySettingsPane: View {
         /// What Ask keeps on this Mac. It lies under the list, whose height is fixed, so the window grows to show it.
         private var managementRows: some View {
             Form {
-                if let memory = ohm?.intelligence?.memory {
+                if let memory = displayedMemory {
                     OrbitSettingsRow("Memory") {
-                        Button("Manage Memory…") {
-                            memoryGeneration &+= 1
-                            showsMemory = true
+                        HStack(spacing: 8) {
+                            if let summary = memory.summary {
+                                Text("\(summary.sharedNotes) shared · \(summary.spaceNotes) in space")
+                                    .font(.subheadline).foregroundStyle(.secondary)
+                            }
+                            Button("Manage Memory…") {
+                                memoryGeneration &+= 1
+                                showsMemory = true
+                            }
                         }
                     }
+                    automaticLearning(memory)
+                    OrbitSettingsCaption(failure: memory.failure)
                     if let waiting = memory.summary?.proposals.count, waiting > 0 {
                         OrbitSettingsCaption(Text("\(waiting) to review"))
                     }
                 }
-                OrbitSettingsRow("Scheduled Tasks") {
-                    HStack(spacing: 8) {
-                        Text(verbatim: scheduleCountLabel).font(.subheadline).foregroundStyle(.secondary)
-                        Button("Manage…") {
-                            refreshSchedules()
-                            showsSchedules = true
+                if memoryTarget == .thisMac {
+                    OrbitSettingsRow("Scheduled Tasks") {
+                        HStack(spacing: 8) {
+                            Text(verbatim: scheduleCountLabel).font(.subheadline).foregroundStyle(.secondary)
+                            Button("Manage…") {
+                                refreshSchedules()
+                                showsSchedules = true
+                            }
                         }
                     }
+                    OrbitSettingsRow("Context Awareness") { Button("Manage…") { showsActivityWatcher = true } }
                 }
-                OrbitSettingsRow("Activity Watcher") { Button("Manage…") { showsActivityWatcher = true } }
             }
             .formStyle(.columns).fixedSize().padding(.bottom, OrbitSettingsMetrics.margin)
         }
@@ -249,6 +308,7 @@ struct OrbitAIMemorySettingsPane: View {
         private func memorySheet(_ memory: MemorySessionStore) -> some View {
             let isEmpty = (memory.summary?.proposals ?? []).isEmpty && memoryNotes.isEmpty && forgotten == nil
             return OrbitSettingsSheet(closesOnReturn: false) {
+                remoteSpacePicker(memory)
                 OrbitSettingsSearchField(text: $memoryQuery)
                 OrbitSettingsCaption(failure: memory.failure.flatMap { $0.isEmpty ? nil : $0 })
                 List {
@@ -261,7 +321,7 @@ struct OrbitAIMemorySettingsPane: View {
                     newNoteScopePicker.fixedSize()
                     addNoteButton(memory).keyboardShortcut(.defaultAction)
                 }
-                if !externalFolders.isEmpty {
+                if !memory.access.isRemote, !externalFolders.isEmpty {
                     VStack(alignment: .leading, spacing: 4) {
                         ForEach(externalFolders, id: \.self) { folder in
                             HStack {
@@ -279,7 +339,9 @@ struct OrbitAIMemorySettingsPane: View {
                 if let url = memory.summary?.vaultURL {
                     Button("Show in Finder") { OrbitSettingsPlatform.revealInFinder(url) }
                 }
-                Button("Add Notes Folder…") { choosesNotesFolder = true }
+                if !memory.access.isRemote, OhmLocalMemoryBackend.canUseExternalFolders {
+                    Button("Add Notes Folder…") { choosesNotesFolder = true }
+                }
                 if let summary = memory.summary {
                     OrbitSettingsCaption(Text("\(summary.sharedNotes) shared · \(summary.spaceNotes) in space"))
                 }
@@ -291,6 +353,7 @@ struct OrbitAIMemorySettingsPane: View {
         }
 
         private func saveExternalFolders(_ folders: [String]) {
+            guard OhmLocalMemoryBackend.canUseExternalFolders else { return }
             ExternalMemoryPreferences.save(folders)
             externalFolders = ExternalMemoryPreferences.load()
             memoryGeneration &+= 1
@@ -474,7 +537,7 @@ struct OrbitAIMemorySettingsPane: View {
                 } else {
                     Section("Agents") { OrbitSettingsProgressRow("Starting Ohm intelligence…") }
                 }
-                if let memory = ohm?.intelligence?.memory { memorySections(memory) }
+                if let memory = displayedMemory { memorySections(memory) }
             }
             .formStyle(.grouped)
         }
@@ -552,9 +615,11 @@ struct OrbitAIMemorySettingsPane: View {
     /// The note's title, with its Space's name when that isn't the one on screen.
     private func proposalTitle(_ proposal: BrowserMemoryProposal) -> String {
         guard let id = proposal.spaceID, id != memoryAccess.spaceID,
-            let space = unlockedSpaces.first(where: { $0.id == id })
+            let name = memoryAccess.isRemote
+                ? displayedMemory?.summary?.spaces[id]
+                : unlockedSpaces.first(where: { $0.id == id })?.settings.name
         else { return proposal.title }
-        return "\(proposal.title) · \(space.settings.name)"
+        return "\(proposal.title) · \(name)"
     }
 
     @ViewBuilder
@@ -645,7 +710,12 @@ struct OrbitAIMemorySettingsPane: View {
     }
 
     private func forget(_ note: BrowserMemoryBlockRow, in memory: MemorySessionStore) {
-        mutate(memory) { forgotten = await memory.forget(blockID: note.id).map { (note.title, $0) } }
+        let access = memory.access
+        mutate(memory) {
+            let change = await memory.forget(blockID: note.id)
+            guard memory === displayedMemory, access == memory.access else { return }
+            forgotten = change.map { (note.title, $0) }
+        }
     }
 
     // MARK: - Actions - Scope & Data
@@ -662,28 +732,81 @@ struct OrbitAIMemorySettingsPane: View {
         }
     }
 
+    @ViewBuilder
+    private func automaticLearning(_ memory: MemorySessionStore) -> some View {
+        if let summary = memory.summary, summary.enabled {
+            Toggle(
+                "Learn from chats automatically",
+                isOn: Binding(
+                    get: { summary.proactiveEnabled },
+                    set: { enabled in mutate(memory) { await memory.setProactive(enabled) } }))
+        }
+    }
+
+    @ViewBuilder
+    private func remoteSpacePicker(_ memory: MemorySessionStore) -> some View {
+        if let spaces = memory.summary?.spaces, !spaces.isEmpty {
+            Picker("Space", selection: Binding(get: { memoryAccess.spaceID }, set: { linkedSpace = $0 })) {
+                ForEach(spaces.keys.sorted { spaces[$0, default: ""] < spaces[$1, default: ""] }, id: \.self) { id in
+                    Text(verbatim: spaces[id, default: ""]).tag(Optional(id))
+                }
+            }
+        }
+    }
+
     private func loadMemory(for key: MemoryTaskKey) async {
         guard let intel = ohm?.activate() else { return }
-        if intel.memory.access != key.access {
+        if loadedTarget != key.target {
             memoryNotes = []
             forgotten = nil
+            newNote = ""
+            newNoteScope = .shared
+            onlyShared = false
+            linkedMemory = nil
+            linkedSpace = nil
+            loadedTarget = key.target
+            memoryQuery = ""
+            if case .linkedMac(let id) = key.target {
+                linkedMemory = MemorySessionStore(
+                    backend: OhmLinkedMemoryBackend(bridge: intel.deviceLink.bridge, host: id))
+            }
         }
-        intel.memory.access = key.access
-        await intel.memory.refresh()
+        guard let target = key.target else { return }
+        guard let memory = target == .thisMac ? intel.memory : linkedMemory else { return }
+        if memory.access != key.access {
+            memoryNotes = []
+            forgotten = nil
+            newNote = ""
+            newNoteScope = .shared
+            memory.access = key.access
+        }
+        guard !key.access.isPrivate, key == memoryTaskKey else { return }
+        if !key.query.isEmpty {
+            do { try await Task.sleep(for: .milliseconds(180)) } catch { return }
+        }
+        await memory.refresh()
         guard !Task.isCancelled, key == memoryTaskKey else { return }
-        let results = await intel.memory.blocks(matching: key.query)
+        guard let summary = memory.summary, memory.failure == nil else {
+            memoryNotes = []
+            forgotten = nil
+            return
+        }
+        if key.access.isRemote, key.access.spaceID.flatMap({ summary.spaces[$0] }) == nil {
+            onlyShared = summary.spaces.isEmpty
+            linkedSpace = summary.spaces.keys.min { summary.spaces[$0, default: ""] < summary.spaces[$1, default: ""] }
+            guard key == memoryTaskKey else { return }
+        }
+        let results = await memory.blocks(matching: key.query)
         guard !Task.isCancelled, key == memoryTaskKey else { return }
-        // The ones that wait for review already show above, with their buttons.
         memoryNotes = results.filter { !$0.isPendingApproval }
     }
 
     private func mutate(_ memory: MemorySessionStore, _ action: @escaping @MainActor () async -> Void) {
         let expected = memoryAccess
         Task {
-            // Forgetting a note in a chat points the store at that chat's Space.
-            memory.access = expected
+            guard memory === displayedMemory, memory.access == expected else { return }
             await action()
-            guard memory.access == expected, memory.failure == nil else { return }
+            guard memory === displayedMemory, memory.access == expected, memory.failure == nil else { return }
             memoryGeneration &+= 1
         }
     }
@@ -796,13 +919,14 @@ struct OrbitAIMemorySettingsPane: View {
         @ViewBuilder
         private func memorySections(_ memory: MemorySessionStore) -> some View {
             proposalsSection(memory)
-            Section("Memory") {
+            Section("Manage Memory") {
+                automaticLearning(memory)
+                remoteSpacePicker(memory)
                 if let failure = memory.failure, !failure.isEmpty {
                     Text(failure).font(.caption).foregroundStyle(OhmStatusTone.danger.color)
                 }
                 if let summary = memory.summary {
-                    LabeledContent("Notes for Every Space", value: "\(summary.sharedNotes)")
-                    LabeledContent("Notes for One Space", value: "\(summary.spaceNotes)")
+                    Text("\(summary.sharedNotes) shared · \(summary.spaceNotes) in space")
                 }
                 TextField("New Note", text: $newNote, axis: .vertical)
                 newNoteScopePicker

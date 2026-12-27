@@ -112,6 +112,8 @@ final class OhmDeviceLinkBridge {
     // MARK: - Variables
 
     weak var ask: AskSessionStore?
+    weak var localMemory: OhmLocalMemoryBackend?
+    weak var localMemoryStore: MemorySessionStore?
     var localPresence: (() -> (awake: Bool, unlocked: Bool, foreground: Bool, idle: TimeInterval))?
     var receiveNotification: ((AgentRun) async -> Bool)?
     var dismissNotification: ((AgentRun) async -> Void)?
@@ -1291,4 +1293,105 @@ final class OhmDeviceLinkBridge {
         if identityTask?.id == entry.id { identityTask = nil }
         return loaded
     }
+}
+
+// MARK: - Memory
+
+extension OhmDeviceLinkBridge {
+    func memoryChanges(on id: UUID) async -> AsyncStream<Void>? {
+        guard let link = await connectedLink(for: id) else { return nil }
+        return await DeviceLinkClient(session: link.session).subscribeMemoryChanged()
+    }
+
+    /// Only the hosting Mac supplies this allowlist. Nothing on the wire grants access.
+    func serveMemory(_ request: MemoryLinkRequest, spaces: [UUID: String]) async throws -> Data {
+        guard let memory = localMemory else { throw CancellationError() }
+        let selected = request.spaceID.flatMap { spaces[$0] == nil ? nil : $0 }
+        let access = BrowserMemoryAccess(
+            spaceID: selected, isPrivate: false, reviewedSpaceIDs: Set(spaces.keys), isRemote: true)
+        if !request.action.isRead, selected != request.spaceID { throw CancellationError() }
+        switch request.action {
+        case .summary:
+            var summary = try await memory.summary(for: access)
+            summary.vaultURL = nil
+            summary.spaces = spaces
+            return try DeviceLinkCodec.encode(summary)
+        case .blocks(let query, let shared):
+            let scope = shared.map { $0 ? BrowserMemoryScope.shared : .space }
+            let rows = try await memory.blocks(matching: query, scope: scope, for: access)
+            return try DeviceLinkCodec.encode(rows)
+        case .remember(let text, let shared):
+            try await memory.remember(text, scope: shared ? .shared : .space, for: access)
+        case .forget(let id):
+            let change = try await memory.forget(id, for: access)
+            ask?.concealMemory(id)
+            return try DeviceLinkCodec.encode(change)
+        case .undo(let transaction):
+            try await memory.undo(transaction, for: access)
+        case .approve(let id, let digest):
+            try await memory.approve(id, expectedDigest: digest, for: access)
+        case .reject(let id, let digest):
+            try await memory.reject(id, expectedDigest: digest, for: access)
+        case .setProactive(let enabled):
+            try await memory.setProactive(enabled, for: access)
+        }
+        return try DeviceLinkCodec.encode(true)
+    }
+}
+
+/// One Settings selection owns one backend. Switching Macs can't redirect an
+/// in-flight mutation or let a stale reply replace another Mac's notes.
+@MainActor
+final class OhmLinkedMemoryBackend: BrowserMemoryBackend {
+    private let bridge: OhmDeviceLinkBridge
+    let host: UUID
+
+    init(bridge: OhmDeviceLinkBridge, host: UUID) {
+        self.bridge = bridge
+        self.host = host
+    }
+
+    private func send<T: Decodable & Sendable>(_ action: MemoryLinkRequest.Action, for access: BrowserMemoryAccess)
+        async throws -> T
+    {
+        guard !access.isPrivate else { throw CancellationError() }
+        let request = MemoryLinkRequest(spaceID: access.spaceID, action: action)
+        return try await bridge.call(host, retryOnTransportError: action.isRead) { try await $0.memory(request) }
+    }
+
+    func summary(for access: BrowserMemoryAccess) async throws -> BrowserMemorySummary {
+        try await send(.summary, for: access)
+    }
+
+    func blocks(matching query: String, scope: BrowserMemoryScope?, for access: BrowserMemoryAccess) async throws
+        -> [BrowserMemoryBlockRow]
+    {
+        try await send(.blocks(query: query, shared: scope.map { $0 == .shared }), for: access)
+    }
+
+    func remember(_ text: String, scope: BrowserMemoryScope, for access: BrowserMemoryAccess) async throws {
+        let _: Bool = try await send(.remember(text: text, shared: scope == .shared), for: access)
+    }
+
+    func forget(_ blockID: String, for access: BrowserMemoryAccess) async throws -> String? {
+        try await send(.forget(id: blockID), for: access)
+    }
+
+    func undo(_ transactionID: String, for access: BrowserMemoryAccess) async throws {
+        let _: Bool = try await send(.undo(transaction: transactionID), for: access)
+    }
+
+    func approve(_ blockID: String, expectedDigest: String, for access: BrowserMemoryAccess) async throws {
+        let _: Bool = try await send(.approve(id: blockID, digest: expectedDigest), for: access)
+    }
+
+    func reject(_ blockID: String, expectedDigest: String, for access: BrowserMemoryAccess) async throws {
+        let _: Bool = try await send(.reject(id: blockID, digest: expectedDigest), for: access)
+    }
+
+    func setProactive(_ enabled: Bool, for access: BrowserMemoryAccess) async throws {
+        let _: Bool = try await send(.setProactive(enabled), for: access)
+    }
+
+    func relieveMemoryPressure() async {}
 }
