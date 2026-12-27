@@ -156,7 +156,8 @@ struct OrbitIPhoneShellView: View {
                 coordinator: transientBrowsing,
                 spaceAccess: spaceAccess,
                 supportsSplit: false,
-                onPromoted: { model.pages.select() }
+                onPromoted: { model.pages.select() },
+                onAsk: { model.startAsking(attachingPage: true) }
             )
             .zIndex(20)
         }

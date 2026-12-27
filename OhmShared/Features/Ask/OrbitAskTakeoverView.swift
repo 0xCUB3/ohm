@@ -242,6 +242,7 @@ struct OrbitAskTakeoverView: View {
     @Environment(\.accessibilityVoiceOverEnabled) private var voiceOver
     @Environment(\.horizontalSizeClass) private var horizontalSizeClass
     @Environment(\.scenePhase) private var scenePhase
+    @Environment(\.ohmAccent) private var ohmAccent
     @State private var wantsKeyboard = false
     @State private var zoomMode = OrbitLiveCanvas.ZoomMode.fit
     @State private var isPillShown = true
@@ -490,7 +491,7 @@ struct OrbitAskTakeoverView: View {
         Group {
             if isConfirmingSignIn {
                 Button("Done") { finish(personDone: true) }
-                    .tint(.accentColor)
+                    .tint(ohmAccent)
                     .accessibilityIdentifier("orbit-takeover-done")
             } else if offersResume {
                 Button("Resume", action: resume).accessibilityIdentifier("orbit-takeover-resume")

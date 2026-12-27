@@ -19,6 +19,7 @@ struct OhmIconPicker: View {
     // MARK: - Variables
 
     @Binding var selection: OhmIconBackground
+    @Environment(\.ohmAccent) private var ohmAccent
     #if os(macOS)
         @State private var well = OhmIconColorWell()
     #endif
@@ -59,7 +60,7 @@ struct OhmIconPicker: View {
 
     private func ring(isShown: Bool) -> some View {
         RoundedRectangle(cornerRadius: Self.side * 0.24, style: .continuous)
-            .strokeBorder(Color.accentColor, lineWidth: isShown ? 2 : 0)
+            .strokeBorder(ohmAccent, lineWidth: isShown ? 2 : 0)
     }
 
     #if os(macOS)

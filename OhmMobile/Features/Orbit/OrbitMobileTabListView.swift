@@ -324,13 +324,8 @@ struct OrbitFavoritesGridView: View {
                 ForEach(favorites) { tab in
                     let isSelected = tab.id == model.browser.shownTab?.id
                     Button(action: { onSelect(tab.id) }) {
-                        OrbitMobileTabFavicon(
-                            tab: tab, favicons: model.browser.core.state.favicons, size: 20, cornerRadius: 4
-                        ).orbitSidebarFavoriteTileChrome(
-                            cornerRadius: OrbitMobileTokens.ipadFavoriteTileRadius,
-                            height: max(44, OrbitMobileTokens.ipadFavoriteTileHeight),
-                            fill: Color(uiColor: isSelected ? .secondarySystemFill : .tertiarySystemFill),
-                            activeRim: isSelected ? Color(uiColor: .separator) : nil)
+                        OrbitMobileFavoriteTile(
+                            tab: tab, favicons: model.browser.core.state.favicons, isSelected: isSelected)
                     }.buttonStyle(OrbitFavoriteTileButtonStyle(pressedScale: 0.97))
                         .contextMenu {
                             Button("Unpin", systemImage: "pin.slash") {
@@ -343,6 +338,74 @@ struct OrbitFavoritesGridView: View {
             .frame(maxWidth: maxGridWidth)
             .frame(maxWidth: .infinity, alignment: .center)
         }
+    }
+}
+
+/// One favorite, on the ground a selected row has, and a quieter fill of its own otherwise.
+private struct OrbitMobileFavoriteTile: View {
+    // MARK: - Variables
+
+    let tab: TabStateModel
+    let favicons: FaviconAssets
+    let isSelected: Bool
+    @State private var isHovered = false
+
+    // MARK: - Body
+
+    var body: some View {
+        OrbitMobileTabFavicon(tab: tab, favicons: favicons, size: 20, cornerRadius: 4)
+            .orbitSidebarFavoriteTileChrome(
+                cornerRadius: OrbitMobileTokens.ipadFavoriteTileRadius,
+                height: max(44, OrbitMobileTokens.ipadFavoriteTileHeight),
+                fill: isSelected ? .clear : .primary.opacity(isHovered ? 0.10 : 0.06)
+            )
+            .background {
+                OrbitRowGround(
+                    state: isSelected ? .selected : .idle, radius: OrbitMobileTokens.ipadFavoriteTileRadius)
+            }
+            .onHover { isHovered = $0 }
+    }
+}
+
+/// A folder's own symbol in its own color, or the Space's where it has none, as the Mac's sidebar shows it.
+private struct OrbitMobileFolderIcon: View {
+    // MARK: - Variables
+
+    let folder: FolderStateModel
+    let space: SpaceModel
+    @Environment(\.self) private var environment
+
+    private var symbol: String {
+        folder.symbol.flatMap { $0.isEmpty ? nil : $0 } ?? (folder.isCollapsed ? "folder" : "folder.fill")
+    }
+
+    private var tint: Color {
+        guard let color = folder.color, !color.matches(.folderDefault) else { return space.settings.accent.color }
+        return Color(.sRGB, red: color.red, green: color.green, blue: color.blue, opacity: color.alpha)
+    }
+
+    // MARK: - Body
+
+    var body: some View {
+        Image(systemName: symbol)
+            .foregroundStyle(
+                environment.colorScheme == .dark ? Self.lifted(tint.resolve(in: environment)) : tint)
+    }
+
+    // MARK: - Actions
+
+    /// `color` as it reads on a dark sidebar: brighter in its own hue, and lighter once that is at its brightest.
+    private static func lifted(_ color: Color.Resolved) -> Color {
+        let least: Float = 0.24
+        let luminance = 0.2126 * color.linearRed + 0.7152 * color.linearGreen + 0.0722 * color.linearBlue
+        guard luminance < least else { return Color(color) }
+        let brightest = max(color.linearRed, color.linearGreen, color.linearBlue)
+        let gain = brightest > 0 ? min(least / luminance, 1 / brightest) : 1
+        let white = max(0, (least - luminance * gain) / (1 - luminance * gain))
+        func channel(_ value: Float) -> Double { Double(value * gain * (1 - white) + white) }
+        return Color(
+            .sRGBLinear, red: channel(color.linearRed), green: channel(color.linearGreen),
+            blue: channel(color.linearBlue), opacity: Double(color.opacity))
     }
 }
 
@@ -470,7 +533,7 @@ struct OrbitMobileTabListRow: View, Equatable {
     fileprivate static let height: CGFloat = 44
     private static let trailingColumnWidth: CGFloat = 18
     private static let nestingIndent: CGFloat = 14
-    private static let selectedCornerRadius: CGFloat = 8
+    private static let selectedCornerRadius: CGFloat = 10
 
     // MARK: - Variables
 
@@ -543,8 +606,8 @@ struct OrbitMobileTabListRow: View, Equatable {
             }
         }) {
             HStack(spacing: Self.iconTitleSpacing) {
-                Image(systemName: folder.isCollapsed ? "folder" : "folder.fill")
-                    .font(.subheadline.weight(.medium)).foregroundStyle(.secondary).frame(width: Self.iconColumnWidth)
+                OrbitMobileFolderIcon(folder: folder, space: space)
+                    .font(.subheadline.weight(.medium)).frame(width: Self.iconColumnWidth)
                 Text(folder.title.isEmpty ? String(localized: "Folder") : folder.title)
                     .font(.subheadline.weight(.semibold)).foregroundStyle(.primary).lineLimit(1)
                 Spacer(minLength: 4)
@@ -580,14 +643,14 @@ struct OrbitMobileTabListRow: View, Equatable {
                     tabContent(member, minSpacing: 0).orbitListRowFrame(
                         leading: idx == 0 ? leadingPadding(depth) : 8,
                         trailing: idx == members.count - 1 ? Self.horizontalPadding : 8
-                    ).background(selectionShape(isFocused ? .secondarySystemFill : nil, radiusOffset: -2))
+                    ).background(ground(isFocused ? .selected : .idle, radiusOffset: -2))
                 }.buttonStyle(.plain).accessibilityAddTraits(isFocused ? [.isButton, .isSelected] : .isButton)
                     .contextMenu { tabContextMenu(for: member) }
                 if idx < members.count - 1 {
                     Rectangle().fill(Color(uiColor: .separator)).frame(width: 0.5, height: Self.height * 0.55)
                 }
             }
-        }.background(selectionShape(isGroupActive ? .tertiarySystemFill : nil))
+        }.background(ground(isGroupActive ? .hovered : .idle))
     }
     private func tabRow(_ tab: TabStateModel, depth: Int) -> some View {
         let isActive = tab.id == selectedTabID
@@ -605,7 +668,7 @@ struct OrbitMobileTabListRow: View, Equatable {
                         .frame(width: Self.height, height: Self.height).contentShape(Rectangle())
                 }.buttonStyle(.plain).accessibilityLabel(Text("Close \(title)"))
             }
-        }.background(selectionShape(isActive ? .secondarySystemFill : nil))
+        }.background(ground(isActive ? .selected : .idle))
             .contextMenu { tabContextMenu(for: tab) }
             .swipeActions(edge: .trailing, allowsFullSwipe: canClose) {
                 if canClose { Button("Close", systemImage: "xmark", role: .destructive) { model.closeTab(tab.id) } }
@@ -623,9 +686,8 @@ struct OrbitMobileTabListRow: View, Equatable {
             Spacer(minLength: minSpacing)
         }
     }
-    private func selectionShape(_ color: UIColor?, radiusOffset: CGFloat = 0) -> some View {
-        RoundedRectangle(cornerRadius: Self.selectedCornerRadius + radiusOffset, style: .continuous)
-            .fill(color.map(Color.init(uiColor:)) ?? .clear)
+    private func ground(_ state: OrbitRowGround.State, radiusOffset: CGFloat = 0) -> some View {
+        OrbitRowGround(state: state, radius: Self.selectedCornerRadius + radiusOffset)
     }
     private func leadingPadding(_ depth: Int) -> CGFloat {
         Self.horizontalPadding + CGFloat(depth) * Self.nestingIndent

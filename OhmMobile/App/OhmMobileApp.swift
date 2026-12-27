@@ -27,6 +27,7 @@ struct OhmMobileApp: App {
                 }
             }
             .tint(accentColor.tintColor)
+            .environment(\.ohmAccent, accentColor.tintColor ?? .accentColor)
         } defaultValue: {
             MobileWindowRequest()
         }

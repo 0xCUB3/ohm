@@ -96,7 +96,8 @@ struct OrbitIPadShellView: View {
         .overlay {
             OrbitMobilePeekOverlay(
                 browser: browser, pages: model.pages, coordinator: transientBrowsing,
-                spaceAccess: model.spaceAccess, supportsSplit: true, onPromoted: { model.pages.select() }
+                spaceAccess: model.spaceAccess, supportsSplit: true, onPromoted: { model.pages.select() },
+                onAsk: { model.startAsking(attachingPage: true) }
             ).zIndex(20)
         }
         .onChange(of: model.presentedSplitMembers.map(\.id), initial: true) { _, ids in
@@ -209,11 +210,12 @@ struct OrbitIPadShellView: View {
             } else {
                 Spacer(minLength: 0)
             }
-            HStack(spacing: 4) {
+            HStack(spacing: 8) {
                 OrbitSpacePickerButton(model: model, privateBrowsing: privateBrowsing)
                     .labelStyle(.titleAndIcon)
                     .lineLimit(1)
-                Spacer(minLength: 4)
+                    .buttonStyle(OrbitSidebarBarButtonStyle(horizontalPadding: 14))
+                Spacer(minLength: 0)
                 Group {
                     if hasActiveDownloads {
                         Button("Downloads", systemImage: "arrow.down.circle", action: model.presentDownloads)
@@ -226,7 +228,7 @@ struct OrbitIPadShellView: View {
                 .labelStyle(.iconOnly)
             }
             .buttonStyle(OrbitSidebarBarButtonStyle()).menuStyle(.button)
-            .padding(.horizontal, 10).frame(height: 48)
+            .padding(.horizontal, 12).padding(.vertical, 8)
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
         .ignoresSafeArea(.keyboard, edges: .bottom)
@@ -543,7 +545,7 @@ private struct OrbitIPadExtensionButton: View {
                 if !action.badge.isEmpty {
                     Text(verbatim: action.badge).font(.system(size: 9, weight: .bold)).foregroundStyle(.white)
                         .padding(.horizontal, 3.5).frame(minWidth: 14, minHeight: 13)
-                        .background(.red, in: .capsule).offset(x: 4, y: 3)
+                        .background(OhmStatusTone.danger.color, in: .capsule).offset(x: 4, y: 3)
                 }
             }
         }
@@ -576,6 +578,7 @@ private struct OrbitIPadLocationField: View {
     let isComposing: Bool
     var width: CGFloat?
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @Environment(\.colorScheme) private var colorScheme
 
     var body: some View {
         let inSidebar = model.showsSidebar
@@ -618,7 +621,17 @@ private struct OrbitIPadLocationField: View {
         }
         .buttonStyle(.plain).font(.body).foregroundStyle(.primary).disabled(isLocked).frame(width: width)
         .overlay(alignment: .bottom) { if let page { OrbitMobileLoadingProgress(page: page, height: 2) } }
-        .clipShape(.capsule).glassEffect(.regular.interactive(), in: .capsule)
+        .clipShape(.capsule)
+        .background {
+            if inSidebar {
+                Capsule().fill(OrbitMobileTokens.fieldFill(for: colorScheme))
+                    .overlay {
+                        Capsule().strokeBorder(OrbitMobileTokens.fieldLine(for: colorScheme), lineWidth: 0.5)
+                    }
+            }
+        }
+        // The sidebar is glass already, and a field recessed in it wears none.
+        .glassEffect(inSidebar ? .identity : .regular.interactive(), in: .capsule)
         .modifier(OrbitMobileFieldHandover(progress: !inSidebar && isComposing ? 1 : 0))
         .animation(reduceMotion ? OhmMotion.hoverFade : OhmMotion.tabs, value: isComposing)
         .background { if !inSidebar { OrbitMobileBarFieldAnchor(model: model) } }
@@ -928,12 +941,9 @@ private struct OrbitIPadFolderTab: View {
 
 /// The raised capsule behind the shown tab; kept mounted on every tab to avoid reallocating on switch.
 private struct OrbitIPadRaisedTab: View {
-    private static let fill = Color(
-        uiColor: UIColor { $0.userInterfaceStyle == .dark ? .systemGray2 : .systemBackground })
     let isActive: Bool
     var body: some View {
-        Capsule().fill(Self.fill)
-            .overlay { Capsule().strokeBorder(.separator, lineWidth: 0.5) }.opacity(isActive ? 1 : 0)
+        OrbitRowGround(state: .selected, radius: OrbitMobileTokens.ipadTabHeight / 2).opacity(isActive ? 1 : 0)
     }
 }
 
@@ -950,12 +960,15 @@ private struct OrbitMobileStripShift: GeometryEffect {
     }
 }
 
-/// A plain, full-size button in the bar under the sidebar's tabs.
+/// A glass button in the bar under the sidebar's tabs: a circle for a symbol, and a capsule with room for a name.
 private struct OrbitSidebarBarButtonStyle: ButtonStyle {
+    var horizontalPadding: CGFloat = 0
+
     func makeBody(configuration: Configuration) -> some View {
-        configuration.label.font(.title3).foregroundStyle(.primary)
-            .frame(minWidth: 44, minHeight: 44).contentShape(.rect)
-            .opacity(configuration.isPressed ? 0.5 : 1).hoverEffect(.highlight)
+        configuration.label.font(.body.weight(.medium)).foregroundStyle(.primary)
+            .padding(.horizontal, horizontalPadding)
+            .frame(minWidth: 44, minHeight: 44).contentShape(.capsule)
+            .glassEffect(.regular.interactive(), in: .capsule)
     }
 }
 

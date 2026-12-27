@@ -209,10 +209,10 @@ struct BrowserStartPage<Favorites: View>: View {
         #if os(macOS)
             return button.ohmPopover(isPresented: $editing, arrowEdge: .top) { content.frame(width: 260) }
         #else
-            return button.popover(isPresented: $editing) {
+            return button.ohmPopover(isPresented: $editing, arrowEdge: .bottom) {
+                // The arrow lies on the popover's own edge here, so this opens up, clear of the bar at the bottom.
                 // The symbols differ in width, and the titles start at one place.
-                content.labelReservedIconWidth(28).frame(width: 340).presentationCompactAdaptation(.popover)
-                    .presentationBackground(BrowserStartPageCard.surface)
+                content.labelReservedIconWidth(28).frame(width: 340)
             }
         #endif
     }
@@ -298,10 +298,10 @@ struct BrowserStartPageCard: ViewModifier {
 
     static let gridColumns = (1...3).map { Array(repeating: GridItem(.flexible()), count: $0) }
     #if os(macOS)
-        /// The page itself: the system's in the light, and the brand's warm near-black in the dark.
-        static let ground = color(light: .underPageBackgroundColor, dark: (24, 22, 18))
-        /// What is raised on it, charcoal in the dark.
-        static let surface = color(light: .controlBackgroundColor, dark: (40, 37, 31))
+        /// The page itself: the system's in the light, and a neutral charcoal in the dark.
+        static let ground = color(light: .underPageBackgroundColor, dark: (30, 30, 30))
+        /// What is raised on it, a lighter charcoal in the dark.
+        static let surface = color(light: .controlBackgroundColor, dark: (43, 43, 43))
     #else
         static let ground = Color(uiColor: OrbitMobileTokens.canvas)
         static let surface = Color(uiColor: OrbitMobileTokens.cardSurface)

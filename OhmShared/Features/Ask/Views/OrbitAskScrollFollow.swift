@@ -708,6 +708,7 @@ struct OrbitAskTranscriptScrollView<Content: View>: View {
     @ViewBuilder let content: Content
 
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @Environment(\.ohmAccent) private var ohmAccent
     @State private var place = Place.latest
     @State private var keeper = OrbitAskScrollKeeper()
 
@@ -808,7 +809,7 @@ struct OrbitAskTranscriptScrollView<Content: View>: View {
             Image(systemName: "arrow.down").font(.system(size: 12.5, weight: .semibold))
                 .foregroundStyle(.primary).frame(maxWidth: .infinity, maxHeight: .infinity)
             if place == .aboveUpdates {
-                Circle().fill(Color.accentColor).frame(width: 6, height: 6).padding(4)
+                Circle().fill(ohmAccent).frame(width: 6, height: 6).padding(4)
             }
         }
         let button = Button(action: action) {

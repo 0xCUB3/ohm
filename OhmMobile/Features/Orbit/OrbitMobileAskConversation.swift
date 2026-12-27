@@ -358,7 +358,7 @@ struct OrbitMobileAskConversation: View {
                     }
                 }
             } footer: {
-                OrbitMobileRemoteSurfaceSlot(thread: chat, ask: ask)
+                OrbitMobileRemoteSurfaceSlot(model: model, thread: chat, ask: ask)
                 if chat.hasPendingSecretPrompt, chat.hostDeviceID != nil {
                     let macName = ask.hostName(for: chat.hostDeviceID)
                     Label {
@@ -495,6 +495,7 @@ private struct OrbitMobileAskPairingPrompt: View {
 private struct OrbitMobileRemoteSurfaceSlot: View {
     // MARK: - Variables
 
+    let model: MobileBrowserRootModel
     let thread: BrowserAskThread
     let ask: AskSessionStore
 
@@ -513,7 +514,8 @@ private struct OrbitMobileRemoteSurfaceSlot: View {
                     thread: thread,
                     ask: ask,
                     hostName: ask.hostName(for: thread.hostDeviceID),
-                    hostSymbol: ask.hosts.first { $0.id == thread.hostDeviceID }?.symbol ?? "desktopcomputer"
+                    hostSymbol: ask.hosts.first { $0.id == thread.hostDeviceID }?.symbol ?? "desktopcomputer",
+                    openHere: { model.openLink($0, from: nil) }
                 )
             }
         }

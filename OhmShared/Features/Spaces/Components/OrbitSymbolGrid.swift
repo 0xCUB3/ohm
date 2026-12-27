@@ -30,12 +30,13 @@ struct OrbitSymbolGrid: View {
     // MARK: - Variables
 
     @Binding var selection: String
-    /// What the chosen icon lies on.
-    var fill: Color = .accentColor
+    /// What the chosen icon lies on, or the accent color without one.
+    var fill: Color?
 
     /// The icon the Space came with when it is none of ours, which stays offered while the person tries others.
     @State private var original: String
     @FocusState private var isFocused: Bool
+    @Environment(\.ohmAccent) private var ohmAccent
     @Environment(\.layoutDirection) private var layoutDirection
 
     private var choices: [Choice] {
@@ -49,7 +50,7 @@ struct OrbitSymbolGrid: View {
 
     // MARK: - Initializers
 
-    init(selection: Binding<String>, fill: Color = .accentColor) {
+    init(selection: Binding<String>, fill: Color? = nil) {
         _selection = selection
         self.fill = fill
         _original = State(initialValue: Self.canonical(selection.wrappedValue))
@@ -72,7 +73,9 @@ struct OrbitSymbolGrid: View {
                 } label: {
                     Image(systemName: choice.id).frame(maxWidth: .infinity, minHeight: Self.height)
                 }
-                .buttonStyle(OrbitSymbolButtonStyle(fill: isChosen ? fill : nil, showsFocus: isChosen && isFocused))
+                .buttonStyle(
+                    OrbitSymbolButtonStyle(fill: isChosen ? fill ?? ohmAccent : nil, showsFocus: isChosen && isFocused)
+                )
                 #if os(macOS)
                     // The grid is one stop for the Tab key, and the arrow keys go through it.
                     .focusable(false)

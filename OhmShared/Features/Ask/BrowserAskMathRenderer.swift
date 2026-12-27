@@ -982,6 +982,7 @@ struct BrowserAskRichParagraph: View {
     var font: Font = .system(size: 13.5)
     var mathFontSize: CGFloat = 14
     var isMuted: Bool = false
+    @Environment(\.ohmAccent) private var ohmAccent
 
     // MARK: - Actions
 
@@ -1021,7 +1022,7 @@ struct BrowserAskRichParagraph: View {
                 .fixedSize(horizontal: false, vertical: true)
         } else if runs.count == 1, case .math(let latex, let raw, let url?) = runs[0] {
             Link(destination: url) {
-                mathText(latex: latex, raw: raw).modifier(BrowserAskInlineMathOverlay(color: .accentColor))
+                mathText(latex: latex, raw: raw).modifier(BrowserAskInlineMathOverlay(color: ohmAccent))
             }
             .font(font).fixedSize(horizontal: false, vertical: true)
         } else {

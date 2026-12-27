@@ -14,13 +14,21 @@ struct OrbitAskRemoteSurfaceDeck: View {
     let ask: AskSessionStore
     let hostName: String
     let hostSymbol: String
+    /// Opens a page's address on this device. Without one, the chat's own way of opening links does.
+    var openHere: ((URL) -> Bool)? = nil
 
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @Environment(\.ohmAccent) private var ohmAccent
     @State private var selectedID: UUID?
     @State private var lastWorkingIDs: Set<UUID> = []
 
+    /// What there is still a reason to show. A page is done with once the chat is, unless the person took it over and
+    /// needs the way back. Apps and simulators stay, as only the Mac has them.
     private var orderedSurfaces: [AskRemoteSurface] {
-        surfaces.filter(\.isWorking) + surfaces.filter { !$0.isWorking }
+        let shown = surfaces.filter {
+            $0.kind != .tab || thread.isRunning || $0.isWorking || thread.leaseHeldByUser
+        }
+        return shown.filter(\.isWorking) + shown.filter { !$0.isWorking }
     }
 
     private var selectedSurface: AskRemoteSurface? {
@@ -58,7 +66,8 @@ struct OrbitAskRemoteSurfaceDeck: View {
                         thread: thread,
                         ask: ask,
                         hostName: hostName,
-                        hostSymbol: hostSymbol
+                        hostSymbol: hostSymbol,
+                        openHere: openHere
                     )
                 }
                 .transition(reduceMotion ? .opacity : OhmMotion.inPlaceTransition)
@@ -125,7 +134,7 @@ struct OrbitAskRemoteSurfaceDeck: View {
                     .buttonStyle(.bordered)
                     .buttonBorderShape(.capsule)
                     .controlSize(.small)
-                    .tint(isSelected ? .accentColor : .secondary)
+                    .tint(isSelected ? ohmAccent : .secondary)
                     .accessibilityAddTraits(isSelected ? .isSelected : [])
                 }
             }
@@ -151,12 +160,15 @@ struct OrbitAskRemoteSurfaceInlineCard: View {
     let ask: AskSessionStore
     let hostName: String
     let hostSymbol: String
+    var openHere: ((URL) -> Bool)? = nil
 
+    @Environment(\.ohmAccent) private var ohmAccent
+    @Environment(\.self) private var environment
     @State private var isPreviewHovered = false
 
     private var openTitle: LocalizedStringKey {
         switch surface.kind {
-        case .tab: "Open Page"
+        case .tab: "View on Mac"
         case .app: "Open Window"
         case .device: "Open \(surface.title)"
         }
@@ -168,6 +180,15 @@ struct OrbitAskRemoteSurfaceInlineCard: View {
 
     private var openSymbol: String { surface.kind == .device ? surface.symbol : "macwindow" }
 
+    /// The page's address where it can be opened on this device. A local server is only there on the Mac.
+    private var addressHere: URL? {
+        guard surface.kind == .tab, let url = surface.urlString.flatMap(URL.init(string:)),
+            ExternalWebLink.accepts(url), let host = url.host()?.lowercased(),
+            host != "localhost", host != "127.0.0.1"
+        else { return nil }
+        return url
+    }
+
     private var isLiveExpanded: Bool {
         thread.isRunning || surface.isWorking
     }
@@ -176,10 +197,11 @@ struct OrbitAskRemoteSurfaceInlineCard: View {
 
     var body: some View {
         Group {
-            if isLiveExpanded {
+            if isLiveExpanded || surface.kind == .tab {
                 VStack(alignment: .leading, spacing: 10) {
                     headerRow
-                    previewViewport
+                    if isLiveExpanded { previewViewport }
+                    if surface.kind == .tab { pageButtons }
                 }
             } else {
                 HStack(spacing: 10) {
@@ -195,6 +217,9 @@ struct OrbitAskRemoteSurfaceInlineCard: View {
         .background(.fill.quaternary, in: Self.cardShape)
         .contextMenu {
             Group {
+                if let addressHere {
+                    Button("Open Here", systemImage: "arrow.up.right.square") { open(addressHere) }
+                }
                 Button(openTitle, systemImage: openSymbol) { openSurface() }
                 if surface.canClose {
                     Divider()
@@ -262,6 +287,29 @@ struct OrbitAskRemoteSurfaceInlineCard: View {
         }
     }
 
+    /// Opening the page on this device, and seeing it where it is: side by side where both fit, as large text may not.
+    private var pageButtons: some View {
+        ViewThatFits(in: .horizontal) {
+            HStack(spacing: 8) { pageActions }
+            VStack(alignment: .leading, spacing: 8) { pageActions }
+        }
+        .labelStyle(.titleAndIcon)
+        .controlSize(.small)
+    }
+
+    @ViewBuilder
+    private var pageActions: some View {
+        if let addressHere {
+            Button("Open Here", systemImage: "arrow.up.right.square") { open(addressHere) }
+                .buttonStyle(.borderedProminent)
+                .tint(ohmAccent)
+                .foregroundStyle(ohmAccent.resolve(in: environment).glyph)
+                .accessibilityIdentifier("orbit-ask-remote-surface-open-here")
+        }
+        Button(openTitle, systemImage: openSymbol, action: openSurface)
+            .buttonStyle(.bordered)
+    }
+
     private var previewViewport: some View {
         Button {
             openSurface()
@@ -290,6 +338,10 @@ struct OrbitAskRemoteSurfaceInlineCard: View {
     }
 
     // MARK: - Actions - Commands
+
+    private func open(_ url: URL) {
+        if let openHere { _ = openHere(url) } else { _ = ask.openLink?(url, nil) }
+    }
 
     private func openSurface() {
         ask.openRemoteTakeover(for: surface, in: thread)

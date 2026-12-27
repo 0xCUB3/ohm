@@ -169,7 +169,12 @@ struct OrbitMobileAddressView: View {
         ZStack(alignment: .bottom) {
             compactStack(offer)
             if !isFindingChat {
-                compactBar(offer).onGeometryChange(for: CGFloat.self, of: \.size.height) { compactBarHeight = $0 }
+                compactBar(offer).onGeometryChange(for: CGFloat.self, of: \.size.height) { height in
+                    // The transcript moves along with a prompt that grows.
+                    withAnimation(
+                        isAsking && isOpen ? OhmMotion.resolved(OhmMotion.micro, reduceMotion: reduceMotion) : nil
+                    ) { compactBarHeight = height }
+                }
             }
         }
         .background {
@@ -420,17 +425,20 @@ struct OrbitMobileAddressView: View {
 
     // MARK: - Actions - Field
 
-    /// Laid out at its full width throughout so text stays put while the glass opens around it.
+    /// Laid out at its full width throughout so text stays put while the glass opens around it. One line makes a
+    /// capsule, and a prompt of several a card with the same corners.
     private func handoverField(
         _ offer: Offer, openWidth: CGFloat, frameWidth: CGFloat, minHeight: CGFloat,
         titlePadding: CGFloat, titleFont: Font? = nil
     ) -> some View {
-        field(offer).frame(width: openWidth).frame(minHeight: minHeight).opacity(isOpen ? 1 : 0)
+        field(offer).frame(width: openWidth)
+            .modifier(OrbitMobileGrowingField(minHeight: minHeight, grows: isAsking && isOpen))
+            .opacity(isOpen ? 1 : 0)
             .overlay {
                 Text(verbatim: model.addressTitle).font(titleFont).lineLimit(1).padding(.horizontal, titlePadding)
                     .modifier(OrbitMobileFieldHandover(progress: isOpen ? 1 : 0)).accessibilityHidden(true)
             }
-            .frame(height: minHeight).frame(width: frameWidth).clipShape(.rect(cornerRadius: minHeight / 2))
+            .frame(width: frameWidth).clipShape(.rect(cornerRadius: minHeight / 2))
             .glassEffect(
                 isCompact ? OrbitMobileTokens.barGlass(for: colorScheme) : .regular.interactive(),
                 in: .rect(cornerRadius: minHeight / 2)

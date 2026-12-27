@@ -76,6 +76,35 @@ struct OrbitMobilePromptField: View {
     }
 }
 
+/// Grows with what it holds while `grows`, and is `minHeight` tall otherwise, so a saved draft never swells a closed bar.
+struct OrbitMobileGrowingField: ViewModifier {
+    // MARK: - Variables
+
+    var minHeight: CGFloat = 0
+    var grows = true
+    /// The room the content asks for, or 0 until it was first measured.
+    @State private var needed: CGFloat = 0
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+
+    private var height: CGFloat? {
+        guard grows else { return minHeight }
+        return needed > 0 ? max(minHeight, needed) : nil
+    }
+
+    // MARK: - Body
+
+    func body(content: Content) -> some View {
+        content
+            .fixedSize(horizontal: false, vertical: true)
+            .onGeometryChange(for: CGFloat.self, of: \.size.height) { height in
+                withAnimation(needed > 0 ? OhmMotion.resolved(OhmMotion.micro, reduceMotion: reduceMotion) : nil) {
+                    needed = height
+                }
+            }
+            .frame(height: height, alignment: .bottom)
+    }
+}
+
 /// Send, or Stop while a reply is running and nothing is typed.
 struct OrbitMobilePromptButton: View {
     // MARK: - Variables
@@ -152,6 +181,7 @@ struct OrbitMobilePromptOptions: View {
     @Environment(\.horizontalSizeClass) private var horizontalSizeClass
     @Environment(\.scenePhase) private var scenePhase
     @State private var showsModels = false
+    @State private var showsEfforts = false
     @State private var editedFolder: AskFolder?
     @State private var browsedMac: BrowserAskHost?
     @State private var isPairingMac = false
@@ -258,13 +288,13 @@ struct OrbitMobilePromptOptions: View {
             }
         case .model:
             if let selection {
-                modelMenu(selection)
+                modelButton(selection)
             }
         case .effort:
             if let selection, let chosen = selection.model, chosen.efforts.count > 1,
                 let effort = chosen.efforts.first(where: { $0.id == selection.effortID }) ?? chosen.efforts.first
             {
-                effortMenu(chosen, provider: selection.provider, effort: effort)
+                effortButton(chosen, provider: selection.provider, effort: effort)
             }
         }
     }
@@ -480,49 +510,20 @@ struct OrbitMobilePromptOptions: View {
         }
     }
 
-    private func modelMenu(_ selection: ModelSelection) -> some View {
+    private func modelButton(_ selection: ModelSelection) -> some View {
         Button(action: { showsModels = true }, label: { modelLabel(selection) })
             .disabled(isRunning || !isTargetReachable)
-            .popover(isPresented: $showsModels) {
-                VStack(spacing: 0) {
-                    OrbitAskModelPicker(
-                        providers: providers, selectedProviderID: selection.provider.id,
-                        selectedModelID: selection.model?.id,
-                        onSelect: { provider, choice in
-                            let kept = model.shownChat?.effortID.flatMap { id in choice.efforts.first { $0.id == id } }
-                            model.chooseModel(
-                                providerID: provider.id, modelID: choice.id,
-                                effortID: kept?.id ?? choice.defaultEffortID)
-                        },
-                        onDismiss: { showsModels = false }
-                    )
-                    if isCompact, let chosen = selection.model, chosen.efforts.count > 1 {
-                        let currentEffortID = selection.effortID ?? chosen.defaultEffortID ?? chosen.efforts.first?.id
-                        Divider()
-                        HStack(spacing: 8) {
-                            Label("Effort", systemImage: "gauge.with.dots.needle.50percent")
-                                .font(.caption.weight(.medium))
-                                .foregroundStyle(.secondary)
-                            Picker(
-                                "Reasoning effort",
-                                selection: Binding(
-                                    get: { currentEffortID ?? "" },
-                                    set: { next in
-                                        model.chooseModel(
-                                            providerID: selection.provider.id, modelID: chosen.id, effortID: next)
-                                    })
-                            ) {
-                                ForEach(chosen.efforts) { level in
-                                    Text(verbatim: level.title).tag(level.id)
-                                }
-                            }
-                            .pickerStyle(.segmented)
-                        }
-                        .padding(.horizontal, 12)
-                        .padding(.vertical, 8)
-                    }
-                }
-                .presentationCompactAdaptation(.popover)
+            .ohmPopover(isPresented: $showsModels, arrowEdge: .bottom) {
+                OrbitAskModelPicker(
+                    providers: providers, selectedProviderID: selection.provider.id,
+                    selectedModelID: selection.model?.id,
+                    onSelect: { provider, choice in
+                        model.chooseModel(
+                            providerID: provider.id, modelID: choice.id,
+                            effortID: ask?.effort(for: choice, of: provider.id, on: model.askMac?.id))
+                    },
+                    onDismiss: { showsModels = false }
+                )
                 .task {
                     if let macID = model.askMac?.id {
                         await ask?.refreshRemoteProviders(for: macID)
@@ -535,31 +536,37 @@ struct OrbitMobilePromptOptions: View {
             .accessibilityValue(Text(verbatim: selection.model?.title ?? selection.provider.title))
     }
 
-    private func effortMenu(
+    private func effortButton(
         _ chosen: BrowserAskModel, provider: BrowserAskProvider, effort: BrowserAskEffort
     ) -> some View {
-        Menu {
-            ForEach(chosen.efforts) { level in
-                Button(
-                    level.title,
-                    systemImage: level.id == effort.id ? "checkmark" : "gauge.with.dots.needle.50percent"
-                ) {
-                    model.chooseModel(providerID: provider.id, modelID: chosen.id, effortID: level.id)
-                }
-            }
-            .labelStyle(.titleAndIcon)
+        Button {
+            showsEfforts = true
         } label: {
-            Label(effort.title, systemImage: "gauge.with.dots.needle.50percent")
+            Label(effort.title, systemImage: Self.gauge(of: effort, among: chosen.efforts))
         }
         .disabled(isRunning || !isTargetReachable)
+        .ohmPopover(isPresented: $showsEfforts, arrowEdge: .bottom) {
+            OrbitAskEffortPicker(
+                efforts: chosen.efforts, selectedEffortID: effort.id,
+                onSelect: { model.chooseModel(providerID: provider.id, modelID: chosen.id, effortID: $0.id) },
+                onDismiss: { showsEfforts = false })
+        }
         .accessibilityLabel(Text("Reasoning effort"))
         .accessibilityValue(Text(verbatim: effort.title))
+    }
+
+    /// The gauge nearest to where `effort` lies among the levels its model has.
+    private static func gauge(of effort: BrowserAskEffort, among efforts: [BrowserAskEffort]) -> String {
+        let index = efforts.firstIndex { $0.id == effort.id } ?? 0
+        let share = Double(index) / Double(max(1, efforts.count - 1)) * 100
+        let level = [0, 33, 50, 67, 100].min { abs(Double($0) - share) < abs(Double($1) - share) } ?? 50
+        return "gauge.with.dots.needle.\(level)percent"
     }
 
     // MARK: - Actions - Options
 
     private func visibleOptions(selection: ModelSelection?, permissions: AskPermissions?) -> [OptionKind] {
-        let base: [OptionKind] = isCompact ? [.page, .folder, .model] : OptionKind.allCases
+        let base: [OptionKind] = isCompact ? [.page, .folder, .model, .effort] : OptionKind.allCases
         return base.filter { kind in
             switch kind {
             case .page: model.askPageContext != nil

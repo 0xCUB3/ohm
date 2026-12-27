@@ -17,7 +17,7 @@ enum OrbitMobileTokens {
     static let ipadFavoriteTileHeight: CGFloat = 42
     static let ipadFavoriteTileRadius: CGFloat = 10
     static let ipadSplitGap: CGFloat = 5
-    static let ipadPeekButtonSize: CGFloat = 32
+    static let peekBarHeight: CGFloat = 44
     static let grabberFill = Color.secondary.opacity(0.45)
 
     // MARK: - iOS Geometry (Native iOS 26 Safari Sizing)
@@ -32,11 +32,18 @@ enum OrbitMobileTokens {
 
     // MARK: - Colors
 
-    private static let darkCardSurface = UIColor(red: 40 / 255, green: 37 / 255, blue: 31 / 255, alpha: 1)
     private static let darkGlassTint = Color(red: 0.08, green: 0.08, blue: 0.09).opacity(0.55)
     static let canvas: UIColor = .systemGroupedBackground
-    static let cardSurface = UIColor {
-        $0.userInterfaceStyle == .dark ? darkCardSurface : .secondarySystemGroupedBackground
+    static let cardSurface: UIColor = .secondarySystemGroupedBackground
+
+    /// Quiet recessed fill for an address inside the sidebar, as the Mac's `OrbitTokens` has it.
+    static func fieldFill(for colorScheme: ColorScheme) -> Color {
+        colorScheme == .dark ? .white.opacity(0.06) : .black.opacity(0.05)
+    }
+
+    /// The one hairline around that fill.
+    static func fieldLine(for colorScheme: ColorScheme) -> Color {
+        colorScheme == .dark ? .white.opacity(0.05) : .black.opacity(0.05)
     }
 
     /// Readable Liquid Glass style for chrome floating over webpages.
@@ -255,24 +262,6 @@ struct OrbitMobileLockedSpaceView: View {
     }
 }
 
-struct OrbitMobileCircleIconButton: View {
-    // MARK: - Variables
-
-    let systemImage: String
-    let label: String
-    let action: () -> Void
-
-    // MARK: - Body
-
-    var body: some View {
-        let size = OrbitMobileTokens.ipadPeekButtonSize - 8
-        Button(action: action) {
-            Image(systemName: systemImage).font(.system(size: 13, weight: .semibold)).frame(width: size, height: size)
-        }
-        .buttonStyle(.glass).buttonBorderShape(.circle).accessibilityLabel(Text(label))
-    }
-}
-
 /// Hugs short content tightly while truncating labels wider than `maxWidth`.
 private struct OrbitChipWidthCap: Layout {
     let maxWidth: CGFloat
@@ -302,7 +291,7 @@ struct OrbitMobileChatReturnChip: View {
     let onReturn: () -> Void
     let onDismiss: () -> Void
     @Environment(\.colorScheme) private var colorScheme
-    @AppStorage(OhmMobileAccentColor.storageKey) private var accentColor = OhmMobileAccentColor.ohm
+    @Environment(\.ohmAccent) private var ohmAccent
     @State private var hapticCount = 0
 
     private var namedTitle: String? {
@@ -324,7 +313,7 @@ struct OrbitMobileChatReturnChip: View {
                     HStack(spacing: 6) {
                         Image(systemName: "sparkles")
                             .font(.caption.weight(.semibold))
-                            .foregroundStyle(accentColor.tintColor ?? .accentColor)
+                            .foregroundStyle(ohmAccent)
                         Text(verbatim: title)
                             .font(.subheadline.weight(.medium))
                             .foregroundStyle(.primary)
@@ -435,6 +424,8 @@ struct OrbitMobilePeekOverlay: View {
     let spaceAccess: BrowserSpaceAccessController
     let supportsSplit: Bool
     let onPromoted: () -> Void
+    /// Asks about the page once it is a tab.
+    let onAsk: () -> Void
     @Environment(\.colorScheme) private var colorScheme
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @State private var activeLease: MobileBrowserTransientPageLease?
@@ -458,29 +449,23 @@ struct OrbitMobilePeekOverlay: View {
                         let isCompact = proxy.size.width < 600
                         let width = isCompact ? proxy.size.width - 24 : min(proxy.size.width * 0.85, 920)
                         let height = proxy.size.height * (isCompact ? 0.82 : 0.88)
-                        HStack(alignment: .top, spacing: 10) {
-                            peekCard(request: request, space: space).frame(width: width, height: height)
-                                .clipShape(.rect(cornerRadius: 12, style: .continuous))
-                                .background {
-                                    RoundedRectangle(cornerRadius: 12, style: .continuous)
-                                        .fill(Color(uiColor: .systemBackground))
-                                        .shadow(
-                                            color: .black.opacity(colorScheme == .dark ? 0.48 : 0.16),
-                                            radius: 24, x: 0, y: 12)
-                                }
-                                .offset(y: peekDragOffset * 0.85)
-                                .animation(
-                                    OhmMotion.resolved(
-                                        OhmMotion.tabs, reduceMotion: reduceMotion || peekDragOffset != 0),
-                                    value: peekDragOffset)
-                            if !isCompact {
-                                peekControls(request: request, space: space, isCompact: false).padding(.top, 4)
+                        peekCard(request: request, space: space, isCompact: isCompact)
+                            .frame(width: width, height: height)
+                            .clipShape(.rect(cornerRadius: 14, style: .continuous))
+                            .background {
+                                RoundedRectangle(cornerRadius: 14, style: .continuous)
+                                    .fill(Color(uiColor: .systemBackground))
+                                    .shadow(
+                                        color: .black.opacity(colorScheme == .dark ? 0.48 : 0.16),
+                                        radius: 24, x: 0, y: 12)
                             }
-                        }
-                        .overlay(alignment: .topTrailing) {
-                            if isCompact { peekControls(request: request, space: space, isCompact: true).padding(10) }
-                        }
-                        .frame(maxWidth: .infinity, maxHeight: .infinity)
+                            .offset(y: peekDragOffset * 0.85)
+                            .animation(
+                                OhmMotion.resolved(
+                                    OhmMotion.tabs, reduceMotion: reduceMotion || peekDragOffset != 0),
+                                value: peekDragOffset
+                            )
+                            .frame(maxWidth: .infinity, maxHeight: .infinity)
                     }
                 }
                 .transition(OhmMotion.inPlaceTransition)
@@ -495,53 +480,139 @@ struct OrbitMobilePeekOverlay: View {
 
     // MARK: - Helpers
 
-    private func peekControls(request: BrowserPeekRequest, space: SpaceModel, isCompact: Bool) -> some View {
+    /// The bar over the page, in the order the Mac's has: leaving, moving, where it is, what to do with it, keeping it.
+    /// A phone has what doesn't fit in the menu.
+    private func peekBar(request: BrowserPeekRequest, space: SpaceModel, isCompact: Bool) -> some View {
+        let page = activeLease?.page
         let url = currentURL(for: request)
         let copiedLink = url.map { browser.core.linkToCopy($0) }
-        let otherSpaces = browser.availableTabMoveDestinationSpaces(
-            from: BrowserSpaceRuntimeAssignment(space: space), accessController: spaceAccess)
-        let close = OrbitMobileCircleIconButton(systemImage: "xmark", label: "Close Peek") { dismiss(request) }
-            .keyboardShortcut(.cancelAction)
-        let expand = OrbitMobileCircleIconButton(
-            systemImage: "arrow.up.left.and.arrow.down.right", label: isCompact ? "Open as Tab" : "Expand to Tab"
-        ) { promote(request, in: space, split: false, haptic: true) }
-        .keyboardShortcut(.return, modifiers: .command)
-        let hasLinkActions = url != nil || copiedLink?.url != nil
-        return GlassEffectContainer(spacing: 8) {
-            if isCompact {
-                HStack(spacing: 8) {
-                    if hasLinkActions {
-                        peekMoreMenu(
-                            request: request, space: space, url: url, copiedLink: copiedLink, otherSpaces: otherSpaces)
-                    }
-                    expand
-                    close
+        return HStack(spacing: 0) {
+            peekButton("Close Peek", symbol: "xmark") { dismiss(request) }.keyboardShortcut(.cancelAction)
+            if page?.live.canGoBack == true { peekButton("Back", symbol: "chevron.left") { page?.goBack() } }
+            if page?.live.canGoForward == true {
+                peekButton("Forward", symbol: "chevron.right") { page?.goForward() }
+            }
+            HStack(spacing: 0) {
+                peekShield(url: url, page: page, space: space)
+                // The end of a host says whose it is, so a long one loses its start.
+                Text(verbatim: OrbitMobileTokens.displayHost(for: url) ?? "")
+                    .font(.footnote.weight(.medium)).lineLimit(1).truncationMode(.head)
+            }
+            .frame(maxWidth: .infinity)
+            if !isCompact {
+                if let copiedLink, copiedLink.url != nil {
+                    peekButton("Copy Link", symbol: "link") { copy(copiedLink) }
                 }
-            } else {
-                VStack(spacing: 8) {
-                    close
-                    expand
-                    if supportsSplit {
-                        OrbitMobileCircleIconButton(systemImage: "rectangle.split.2x1", label: "Open in Split") {
-                            promote(request, in: space, split: true)
-                        }
-                    }
-                    if hasLinkActions {
-                        peekMoreMenu(
-                            request: request, space: space, url: url, copiedLink: copiedLink, otherSpaces: otherSpaces)
+                if canAsk { peekButton("Ask about Page", symbol: "sparkles") { ask(about: request, in: space) } }
+                if let clean = copiedLink?.url {
+                    peekButton("Share…", symbol: "square.and.arrow.up") { share(clean) }
+                }
+                if supportsSplit {
+                    peekButton("Open in Split", symbol: "rectangle.split.2x1") {
+                        promote(request, in: space, split: true)
                     }
                 }
             }
+            if url != nil {
+                peekMoreMenu(request: request, space: space, url: url, copiedLink: copiedLink, isCompact: isCompact)
+            }
+            peekOpenButton(request: request, space: space, isCompact: isCompact)
+        }
+        .foregroundStyle(.primary)
+        .dynamicTypeSize(OrbitMobileTokens.barTextLimit)
+        .padding(.horizontal, 4)
+        .frame(height: OrbitMobileTokens.peekBarHeight)
+        .background(OrbitGround.raised(for: colorScheme))
+        .overlay(alignment: .top) {
+            Capsule().fill(OrbitMobileTokens.grabberFill).frame(width: 36, height: 4).padding(.top, 4)
+                .allowsHitTesting(false).accessibilityHidden(true)
+        }
+        .overlay(alignment: .bottom) {
+            if let page {
+                OrbitMobileLoadingProgress(page: page, height: 2)
+            }
+        }
+        .contentShape(.rect)
+        .gesture(peekDrag(request: request, space: space))
+        .accessibilityElement(children: .contain)
+    }
+
+    private var canAsk: Bool { OhmAIFeatures.shared.isEnabled && !browser.isPrivateBrowsing }
+
+    private func peekButton(
+        _ title: LocalizedStringKey, symbol: String, action: @escaping () -> Void
+    ) -> some View {
+        Button(action: action) { peekIcon(symbol) }
+            .buttonStyle(.plain).hoverEffect(.highlight).accessibilityLabel(Text(title))
+    }
+
+    private func peekIcon(_ symbol: String) -> some View {
+        Image(systemName: symbol).font(.system(size: 15, weight: .medium))
+            .frame(width: 40, height: OrbitMobileTokens.peekBarHeight).contentShape(.rect)
+    }
+
+    /// Whether the Space blocks ads on the site, and the way to change that.
+    @ViewBuilder
+    private func peekShield(url: URL?, page: MobileBrowserPage?, space: SpaceModel) -> some View {
+        if let blocking = SiteContentBlockingSwitch(core: browser.core, spaceID: space.id, url: url) {
+            Menu {
+                Button(blocking.menuTitle, systemImage: blocking.menuSystemImage) {
+                    guard (try? browser.core.send(blocking.intent)) != nil else { return }
+                    Task {
+                        await pages.reconcileContentBlocking()
+                        page?.reload()
+                    }
+                }
+                .labelStyle(.titleAndIcon)
+            } label: {
+                Image(systemName: blocking.blocks ? "shield.lefthalf.filled" : "shield.slash")
+                    .font(.system(size: 13, weight: .medium)).foregroundStyle(.secondary)
+                    .frame(width: 32, height: OrbitMobileTokens.peekBarHeight).contentShape(.rect)
+            }
+            .buttonStyle(.plain).accessibilityLabel(Text("Ad Blocker"))
+        }
+    }
+
+    private func peekOpenButton(request: BrowserPeekRequest, space: SpaceModel, isCompact: Bool) -> some View {
+        let open = { promote(request, in: space, split: false, haptic: true) }
+        return Button(action: open) {
+            Label("Open in \(space.settings.name)", systemImage: "arrow.up.left.and.arrow.down.right")
+                .labelStyle(OrbitPeekOpenLabelStyle(showsTitle: !isCompact))
+                .font(.footnote.weight(.semibold)).lineLimit(1)
+                .padding(.horizontal, 10).frame(minWidth: 40, minHeight: 32)
+                .glassEffect(.regular.interactive(), in: .capsule)
+                .frame(height: OrbitMobileTokens.peekBarHeight).contentShape(.rect)
+        }
+        .buttonStyle(.plain)
+        .accessibilityLabel(Text("Open in \(space.settings.name)"))
+        .frame(maxWidth: isCompact ? nil : 200).fixedSize(horizontal: true, vertical: false)
+        .padding(.horizontal, 4)
+        .keyboardShortcut("o", modifiers: .command)
+        .background {
+            Button("Expand to Tab", action: open).keyboardShortcut(.return, modifiers: .command)
+                .opacity(0).accessibilityHidden(true)
         }
     }
 
     private func peekMoreMenu(
-        request: BrowserPeekRequest, space: SpaceModel, url: URL?, copiedLink: BrowserCopiedLink?,
-        otherSpaces: [SpaceModel]
+        request: BrowserPeekRequest, space: SpaceModel, url: URL?, copiedLink: BrowserCopiedLink?, isCompact: Bool
     ) -> some View {
-        let size = OrbitMobileTokens.ipadPeekButtonSize - 8
+        let otherSpaces = browser.availableTabMoveDestinationSpaces(
+            from: BrowserSpaceRuntimeAssignment(space: space), accessController: spaceAccess)
         return Menu {
             Group {
+                if isCompact {
+                    if let copiedLink, copiedLink.url != nil {
+                        Button("Copy Link", systemImage: "link") { copy(copiedLink) }
+                    }
+                    if canAsk {
+                        Button("Ask about Page", systemImage: "sparkles") { ask(about: request, in: space) }
+                    }
+                    if let clean = copiedLink?.url {
+                        Button("Share…", systemImage: "square.and.arrow.up") { share(clean) }
+                    }
+                    Divider()
+                }
                 if let url {
                     Button("Open in Background Tab", systemImage: "plus.square.on.square") {
                         openInBackgroundTab(url, request: request, in: space)
@@ -560,22 +631,26 @@ struct OrbitMobilePeekOverlay: View {
                         }
                     }
                 }
-                if let copiedLink, let cleanedURL = copiedLink.url {
-                    if url != nil { Divider() }
-                    Button("Copy Link", systemImage: "doc.on.doc") {
-                        if BrowserPageLinkClipboard.copy(copiedLink) { pages.notices.show(.urlCopied) }
-                    }
-                    Button("Share…", systemImage: "square.and.arrow.up") {
-                        MobileBrowserDialogPresenter.present(
-                            UIActivityViewController(activityItems: [cleanedURL], applicationActivities: nil))
-                    }
-                }
             }
             .labelStyle(.titleAndIcon)
         } label: {
-            Image(systemName: "ellipsis").font(.system(size: 13, weight: .semibold)).frame(width: size, height: size)
+            peekIcon("ellipsis")
         }
-        .buttonStyle(.glass).buttonBorderShape(.circle).accessibilityLabel(Text("More Actions"))
+        .buttonStyle(.plain).hoverEffect(.highlight).accessibilityLabel(Text("More Actions"))
+    }
+
+    private func copy(_ link: BrowserCopiedLink) {
+        if BrowserPageLinkClipboard.copy(link) { pages.notices.show(.urlCopied) }
+    }
+
+    private func share(_ cleanURL: URL) {
+        MobileBrowserDialogPresenter.present(
+            UIActivityViewController(activityItems: [cleanURL], applicationActivities: nil))
+    }
+
+    private func ask(about request: BrowserPeekRequest, in space: SpaceModel) {
+        promote(request, in: space, split: false)
+        onAsk()
     }
 
     private func currentURL(for request: BrowserPeekRequest) -> URL? {
@@ -608,36 +683,37 @@ struct OrbitMobilePeekOverlay: View {
                 systemImage: OrbitSpacePicker.symbolName(for: destination, isLocked: false)))
     }
 
-    private func peekCard(request: BrowserPeekRequest, space: SpaceModel) -> some View {
-        ZStack {
-            Color(uiColor: activeLease?.page?.underPageColor ?? .systemBackground)
-            if let page = activeLease?.page {
-                OrbitMobileWebHostRepresentable(page: page).modifier(BrowserSitePermissionHost(page: page))
-                    .id(page.tabID)
-            } else {
-                ProgressView()
+    private func peekCard(request: BrowserPeekRequest, space: SpaceModel, isCompact: Bool) -> some View {
+        VStack(spacing: 0) {
+            peekBar(request: request, space: space, isCompact: isCompact)
+            ZStack {
+                Color(uiColor: activeLease?.page?.underPageColor ?? .systemBackground)
+                if let page = activeLease?.page {
+                    OrbitMobileWebHostRepresentable(page: page).modifier(BrowserSitePermissionHost(page: page))
+                        .id(page.tabID)
+                } else {
+                    ProgressView()
+                }
             }
         }
-        .overlay(alignment: .top) {
-            Capsule().fill(OrbitMobileTokens.grabberFill).frame(width: 36, height: 5).frame(width: 60, height: 28)
-                .contentShape(Rectangle())
-                .gesture(
-                    DragGesture(minimumDistance: 12)
-                        .updating($peekDragOffset) { value, state, _ in
-                            if Self.isVertical(value) { state = value.translation.height }
-                        }
-                        .onEnded { value in
-                            guard Self.isVertical(value) else { return }
-                            let (dy, vy) = (value.translation.height, value.velocity.height)
-                            if dy > 80 || vy > 600 {
-                                dismiss(request)
-                            } else if dy < -72 || vy < -600 {
-                                promote(request, in: space, split: false, haptic: true)
-                            }
-                        }
-                )
-                .accessibilityHidden(true)
-        }
+    }
+
+    /// Down closes the Peek and up keeps it as a tab.
+    private func peekDrag(request: BrowserPeekRequest, space: SpaceModel) -> some Gesture {
+        // The bar moves with the finger, so the drag is measured from what doesn't.
+        DragGesture(minimumDistance: 12, coordinateSpace: .global)
+            .updating($peekDragOffset) { value, state, _ in
+                if Self.isVertical(value) { state = value.translation.height }
+            }
+            .onEnded { value in
+                guard Self.isVertical(value) else { return }
+                let (dy, vy) = (value.translation.height, value.velocity.height)
+                if dy > 80 || vy > 600 {
+                    dismiss(request)
+                } else if dy < -72 || vy < -600 {
+                    promote(request, in: space, split: false, haptic: true)
+                }
+            }
     }
 
     private static func isVertical(_ value: DragGesture.Value) -> Bool {
@@ -691,6 +767,18 @@ struct OrbitMobilePeekOverlay: View {
             kept.adopt(tabID: tabID, tab: BrowserPageTab(tab, images: browser.core.state.favicons))
             pages.host.retain(kept, for: tabID)
             return true
+        }
+    }
+}
+
+/// A Space's name beside the symbol where there is room for it.
+private struct OrbitPeekOpenLabelStyle: LabelStyle {
+    let showsTitle: Bool
+
+    func makeBody(configuration: Configuration) -> some View {
+        HStack(spacing: 6) {
+            configuration.icon
+            if showsTitle { configuration.title }
         }
     }
 }

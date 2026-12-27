@@ -75,7 +75,7 @@ struct OrbitMobileAskTabs: View {
 
     let model: MobileBrowserRootModel
 
-    @AppStorage(OhmMobileAccentColor.storageKey) private var accentColor = OhmMobileAccentColor.ohm
+    @Environment(\.ohmAccent) private var ohmAccent
 
     private var favicons: FaviconAssets { model.browser.core.state.favicons }
 
@@ -108,7 +108,7 @@ struct OrbitMobileAskTabs: View {
                         .padding(.horizontal, 14)
                         .frame(minHeight: 44)
                         .background(
-                            isSelected ? (accentColor.tintColor ?? .accentColor).opacity(0.15) : .clear,
+                            isSelected ? ohmAccent.opacity(0.15) : .clear,
                             in: .rect(cornerRadius: 16)
                         )
                         .contentShape(.rect)
@@ -164,8 +164,8 @@ struct OrbitMobileAskTabs: View {
         }
         .buttonStyle(.plain)
         .glassEffect(.regular.interactive(), in: .capsule)
-        .popover(isPresented: quoting.isCommenting(on: quote.id)) {
-            OrbitAskQuoteCommentView(quoting: quoting).presentationCompactAdaptation(.popover)
+        .ohmPopover(isPresented: quoting.isCommenting(on: quote.id), arrowEdge: .bottom) {
+            OrbitAskQuoteCommentView(quoting: quoting)
         }
     }
 

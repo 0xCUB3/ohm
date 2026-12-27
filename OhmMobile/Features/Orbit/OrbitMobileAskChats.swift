@@ -155,7 +155,7 @@ struct OrbitMobileAskChatList: View {
                         .contentShape(.rect)
                 }
                 .tint(.primary)
-                .listRowBackground(RoundedRectangle(cornerRadius: 12).fill(.fill.secondary.opacity(isShown ? 1 : 0)))
+                .listRowBackground(OrbitRowGround(state: isShown ? .selected : .idle))
                 .accessibilityAddTraits(isShown ? .isSelected : [])
                 .askChatSwipes(for: chat) { action, _ in perform(action, ask.thread(chatID) ?? chat) }
                 .confirmationDialog(

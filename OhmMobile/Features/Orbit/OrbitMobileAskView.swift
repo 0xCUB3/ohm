@@ -68,8 +68,12 @@ struct OrbitMobileAskView: View {
                     if showsComposer {
                         composer.onGeometryChange(for: CGFloat.self) {
                             $0.size.height
-                        } action: {
-                            composerHeight = $0
+                        } action: { height in
+                            // The transcript moves along with a prompt that grows.
+                            withAnimation(
+                                composerHeight > 0
+                                    ? OhmMotion.resolved(OhmMotion.micro, reduceMotion: reduceMotion) : nil
+                            ) { composerHeight = height }
                         }
                         .transition(.opacity.combined(with: .move(edge: .bottom)))
                     }
@@ -138,7 +142,8 @@ struct OrbitMobileAskView: View {
                 }
                 .padding(.leading, 16)
                 .padding(.trailing, 9)
-                .frame(minHeight: OrbitMobileTokens.iphoneCapsuleHeight)
+                .modifier(OrbitMobileGrowingField(minHeight: OrbitMobileTokens.iphoneCapsuleHeight))
+                .clipShape(.rect(cornerRadius: OrbitMobileTokens.iphoneCapsuleHeight / 2))
                 .glassEffect(.regular.interactive(), in: .rect(cornerRadius: OrbitMobileTokens.iphoneCapsuleHeight / 2))
             }
         }
@@ -194,6 +199,8 @@ struct OrbitMobileAskView: View {
                 .padding(.top, 16)
                 .contentShape(.rect)
                 .simultaneousGesture(TapGesture().onEnded { onComposerFocus?() })
+                .modifier(OrbitMobileGrowingField())
+                .clipped()
             HStack(spacing: 8) {
                 OrbitMobilePromptOptions(model: model, isInCard: true)
                 if isIPad { padButton }
@@ -248,6 +255,7 @@ struct OrbitMobileAskPane: View {
                     .transition(.move(edge: .trailing))
             }
         }
+        .scrollEdgeEffectStyle(.soft, for: [.top, .bottom])
         .clipped()
         .animation(
             OhmMotion.resolved(OhmMotion.morph, reduceMotion: reduceMotion),

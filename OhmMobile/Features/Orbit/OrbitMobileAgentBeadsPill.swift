@@ -223,9 +223,10 @@ private struct OrbitMobileAgentRow: View {
             .alignmentGuide(.listRowSeparatorLeading) { _ in 40 }
             .swipeActions(edge: .trailing, allowsFullSwipe: false) {
                 if thread.isRunning {
-                    Button("Stop", systemImage: "stop.fill") { ask.stop(thread.id) }.tint(.red)
+                    Button("Stop", systemImage: "stop.fill") { ask.stop(thread.id) }.tint(OhmStatusTone.danger.color)
                 } else if ask.canCancelPendingWork(in: thread) {
-                    Button("Cancel", systemImage: "stop.fill") { ask.cancelAllPendingWork(in: thread.id) }.tint(.red)
+                    Button("Cancel", systemImage: "stop.fill") { ask.cancelAllPendingWork(in: thread.id) }.tint(
+                        OhmStatusTone.danger.color)
                 }
             }
         }

@@ -216,7 +216,9 @@ private struct OrbitMobileShellSheets: ViewModifier {
     func body(content: Content) -> some View {
         content
             .sheet(item: sheet, onDismiss: { hasSheet = model.presentation.sheet != nil }) {
-                sheetContent(for: $0).tint(accentColor.tintColor)
+                sheetContent(for: $0)
+                    .tint(accentColor.tintColor)
+                    .environment(\.ohmAccent, accentColor.tintColor ?? .accentColor)
             }
             .fullScreenCover(item: liveSession) { session in
                 if let ask {
@@ -225,6 +227,7 @@ private struct OrbitMobileShellSheets: ViewModifier {
                         spaceAccess: spaceAccess
                     ) { ask.dismiss(session) }
                     .tint(accentColor.tintColor)
+                    .environment(\.ohmAccent, accentColor.tintColor ?? .accentColor)
                     .statusBarHidden()
                     .persistentSystemOverlays(.hidden)
                 }
@@ -420,7 +423,7 @@ private struct OrbitMobileChatObservers: ViewModifier {
 
 struct OrbitMobileNoticeToastView: View {
     let notice: BrowserNotice
-    @AppStorage(OhmMobileAccentColor.storageKey) private var accentColor = OhmMobileAccentColor.ohm
+    @Environment(\.ohmAccent) private var ohmAccent
 
     var body: some View {
         HStack(spacing: 8) {
@@ -436,7 +439,7 @@ struct OrbitMobileNoticeToastView: View {
                 Button(action.title, action: action.perform)
                     .font(.system(size: 12.5, weight: .semibold))
                     .buttonStyle(.plain)
-                    .foregroundStyle(accentColor.tintColor ?? .accentColor)
+                    .foregroundStyle(ohmAccent)
             }
         }
         .padding(.horizontal, 14)

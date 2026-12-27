@@ -123,7 +123,7 @@ struct OrbitIPadToolbarSheet: View {
             HStack(spacing: 12) {
                 Image(systemName: "plus.circle.fill")
                     .font(.title3)
-                    .foregroundStyle(.green)
+                    .foregroundStyle(OhmStatusTone.success.color)
                 itemLabel(title: title, symbol: symbol, icon: icon)
             }
             .frame(maxWidth: .infinity, alignment: .leading)

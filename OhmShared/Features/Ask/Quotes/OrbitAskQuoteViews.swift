@@ -8,6 +8,7 @@ struct OrbitAskQuoteCard: View {
     let quote: ChatQuote
     let go: () -> Void
 
+    @Environment(\.ohmAccent) private var ohmAccent
     @State private var isHovered = false
 
     private var shape: RoundedRectangle { RoundedRectangle(cornerRadius: 8, style: .continuous) }
@@ -18,7 +19,7 @@ struct OrbitAskQuoteCard: View {
             return text
         }
         var words = AttributedString(quote.text.split(whereSeparator: \.isWhitespace).joined(separator: " "))
-        words.backgroundColor = .accentColor.opacity(0.22)
+        words.backgroundColor = ohmAccent.opacity(0.22)
         return (quote.before.isEmpty ? "" : around("…" + quote.before)) + words
             + (quote.after.isEmpty ? "" : around(quote.after + "…"))
     }

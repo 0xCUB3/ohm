@@ -72,7 +72,7 @@ struct OrbitPasswordsList: View {
                     .swipeActions {
                         Button("Delete", systemImage: "trash", role: .destructive) { model.deleting = [item] }
                     }
-                    .swipeActions(edge: .leading) { copyAction(for: item).tint(.accentColor) }
+                    .modifier(OrbitPasswordCopySwipe { copyAction(for: item) })
             }
             .listStyle(.plain)
         }
@@ -212,3 +212,19 @@ private struct OrbitPasswordItemMenu: View {
         .labelStyle(.titleAndIcon)
     }
 }
+
+#if !os(macOS)
+    /// Copies from a row with a swipe, in the accent the person chose.
+    private struct OrbitPasswordCopySwipe<Actions: View>: ViewModifier {
+        // MARK: - Variables
+
+        @ViewBuilder let actions: () -> Actions
+        @Environment(\.ohmAccent) private var ohmAccent
+
+        // MARK: - Body
+
+        func body(content: Content) -> some View {
+            content.swipeActions(edge: .leading) { actions().tint(ohmAccent) }
+        }
+    }
+#endif

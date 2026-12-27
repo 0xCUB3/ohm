@@ -394,6 +394,7 @@ struct OrbitAskFilePreviewSheet: View {
 
     @Environment(\.dismiss) private var dismiss
     @Environment(\.colorScheme) private var colorScheme
+    @Environment(\.ohmAccent) private var ohmAccent
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @FocusState private var isSearchFocused: Bool
     @State private var loadState = LoadState.loading
@@ -531,10 +532,10 @@ struct OrbitAskFilePreviewSheet: View {
                         } label: {
                             Text(verbatim: "#\(rangeLabel)")
                                 .font(.caption2.weight(.medium).monospaced())
-                                .foregroundStyle(Color.accentColor)
+                                .foregroundStyle(ohmAccent)
                                 .padding(.horizontal, 6)
                                 .padding(.vertical, 2)
-                                .background(Color.accentColor.opacity(0.12), in: Capsule())
+                                .background(ohmAccent.opacity(0.12), in: Capsule())
                         }
                         .buttonStyle(.plain)
                         .accessibilityLabel(String(localized: "Jump to \(rangeLabel)"))
@@ -799,13 +800,13 @@ struct OrbitAskFilePreviewSheet: View {
         HStack(alignment: .firstTextBaseline, spacing: 0) {
             Text(verbatim: String(line.number))
                 .font(.system(size: 11.5, design: .monospaced).monospacedDigit())
-                .foregroundStyle(isHighlighted ? Color.accentColor : Color.secondary.opacity(0.6))
+                .foregroundStyle(isHighlighted ? ohmAccent : Color.secondary.opacity(0.6))
                 .frame(width: gutterWidth, alignment: .trailing)
                 .padding(.trailing, 10)
                 .overlay(alignment: .leading) {
                     if isHighlighted {
                         Rectangle()
-                            .fill(Color.accentColor)
+                            .fill(ohmAccent)
                             .frame(width: 2.5)
                     }
                 }
@@ -829,13 +830,13 @@ struct OrbitAskFilePreviewSheet: View {
 
     private func rowBackground(isHighlighted: Bool, isMatch: Bool, isActiveMatch: Bool) -> Color {
         if isActiveMatch {
-            return Color.accentColor.opacity(colorScheme == .dark ? 0.28 : 0.20)
+            return ohmAccent.opacity(colorScheme == .dark ? 0.28 : 0.20)
         }
         if isMatch {
             return Color.yellow.opacity(colorScheme == .dark ? 0.16 : 0.22)
         }
         if isHighlighted {
-            return Color.accentColor.opacity(colorScheme == .dark ? 0.14 : 0.09)
+            return ohmAccent.opacity(colorScheme == .dark ? 0.14 : 0.09)
         }
         return .clear
     }

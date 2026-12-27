@@ -204,6 +204,7 @@ struct OrbitSettingsView: View {
         @State private var splitSelection: SectionID?
         @Environment(\.horizontalSizeClass) private var horizontalSizeClass
         @Environment(\.colorScheme) private var colorScheme
+        @Environment(\.self) private var environment
         var onDismiss: (() -> Void)? = nil
     #endif
     @State private var searchCatalog: BrowserSearchCatalog
@@ -283,11 +284,7 @@ struct OrbitSettingsView: View {
                     }
                     if offersWhatsNew { Section { whatsNewButton } }
                 }
-                .tint(
-                    accentColor == .ohm
-                        ? (colorScheme == .dark ? Self.darkSelectionTint : nil)
-                        : accentColor.tintColor
-                )
+                .tint(selectionTint)
                 .overlay {
                     if filteredGroups.isEmpty, !offersWhatsNew { ContentUnavailableView.search(text: searchQuery) }
                 }
@@ -320,6 +317,24 @@ struct OrbitSettingsView: View {
     }
 
     // MARK: - Actions - Platform Layout
+
+    #if !os(macOS)
+        /// The accent as the fill of the selected row, darkened in its own hue until the system's white text keeps
+        /// 4.5:1 on it. Green and Orange have half that as they are.
+        private var selectionTint: Color? {
+            guard let accent = accentColor.tintColor else {
+                return colorScheme == .dark ? Self.darkSelectionTint : nil
+            }
+            let color = accent.resolve(in: environment)
+            let luminance = 0.2126 * color.linearRed + 0.7152 * color.linearGreen + 0.0722 * color.linearBlue
+            let most: Float = 1.05 / 4.5 - 0.05
+            guard luminance > most else { return accent }
+            let share = most / luminance
+            return Color(
+                .sRGBLinear, red: Double(color.linearRed * share), green: Double(color.linearGreen * share),
+                blue: Double(color.linearBlue * share))
+        }
+    #endif
 
     private var whatsNewButton: some View {
         Button("What’s New", systemImage: "gift") { showsWhatsNew = true }

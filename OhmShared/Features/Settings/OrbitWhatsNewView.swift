@@ -77,9 +77,6 @@ private struct WhatsNewCardPlacement: ViewModifier, Animatable {
     let forward: CGFloat
     @Environment(\.colorScheme) private var colorScheme
 
-    /// Charcoal as neutral as the Settings around it in the dark.
-    private var surface: Color { colorScheme == .dark ? Color(white: 0.17) : BrowserStartPageCard.surface }
-
     nonisolated var animatableData: CGFloat {
         get { depth }
         set { depth = newValue }
@@ -96,7 +93,7 @@ private struct WhatsNewCardPlacement: ViewModifier, Animatable {
     func body(content: Content) -> some View {
         let shape = RoundedRectangle(cornerRadius: 24, style: .continuous)
         content
-            .background(surface, in: shape)
+            .background(OrbitGround.raised(for: colorScheme), in: shape)
             .overlay { shape.fill(.black.opacity(0.07 * behind)) }
             .overlay { shape.strokeBorder(.separator, lineWidth: 0.5) }
             .clipShape(shape)
@@ -326,6 +323,15 @@ struct OrbitWhatsNewView: View {
 
 /// Shows the deck over the blurred Settings window on the Mac, and in a sheet on iPhone and iPad.
 private struct OrbitWhatsNewPresentation: ViewModifier {
+    #if !os(macOS)
+        /// The ground of a page, not of a sheet, which the system lifts in the dark to the very color of the cards.
+        private static let ground = Color(
+            uiColor: UIColor {
+                OrbitMobileTokens.canvas.resolvedColor(
+                    with: $0.modifyingTraits { $0.userInterfaceLevel = .base })
+            })
+    #endif
+
     @Binding var isPresented: Bool
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
@@ -371,7 +377,7 @@ private struct OrbitWhatsNewPresentation: ViewModifier {
                 }
                 .presentationDetents([.height(OrbitWhatsNewView.sheetHeight), .large])
                 // On glass, the cards' text would fade into it.
-                .presentationBackground(BrowserStartPageCard.ground)
+                .presentationBackground(Self.ground)
             }
         #endif
     }

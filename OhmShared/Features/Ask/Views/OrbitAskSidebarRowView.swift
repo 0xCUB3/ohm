@@ -3,13 +3,23 @@ import SwiftUI
 
 extension BrowserAskLifecycleState.Tone {
     /// Single status ink across chat lists, the toolbar, the Agents popover, and iOS.
-    var color: Color {
-        switch self {
+    var color: OrbitAskToneStyle { OrbitAskToneStyle(tone: self) }
+}
+
+/// A state's ink, which takes the accent the person chose where it is drawn.
+struct OrbitAskToneStyle: ShapeStyle {
+    // MARK: - Variables
+
+    let tone: BrowserAskLifecycleState.Tone
+
+    // MARK: - Actions
+
+    func resolve(in environment: EnvironmentValues) -> Color {
+        switch tone {
         case .neutral: .secondary
-        case .working: Color.accentColor
-        case .warning: Color.orange
-        case .danger: Color.red
-        case .positive: Color.accentColor
+        case .working, .positive: environment.ohmAccent
+        case .warning: OhmStatusTone.warning.color
+        case .danger: OhmStatusTone.danger.color
         }
     }
 }
@@ -174,6 +184,7 @@ struct OrbitAskSidebarRowContent: View {
     /// What the chat came to, for a card that says that instead of where it works.
     var summary: String?
     var onPrefetch: (() -> Void)? = nil
+    @Environment(\.ohmAccent) private var ohmAccent
     @Environment(\.backgroundProminence) private var backgroundProminence
 
     private var showsUnread: Bool { snapshot.status == .unreadDone && !isSelected }
@@ -213,7 +224,7 @@ struct OrbitAskSidebarRowContent: View {
     private var mark: some View {
         if showsUnread {
             Circle()
-                .fill(backgroundProminence == .increased ? AnyShapeStyle(.primary) : AnyShapeStyle(Color.accentColor))
+                .fill(backgroundProminence == .increased ? AnyShapeStyle(.primary) : AnyShapeStyle(ohmAccent))
                 .frame(width: 8, height: 8)
                 .accessibilityLabel(snapshot.status.title)
         } else if snapshot.stateTitle != nil {

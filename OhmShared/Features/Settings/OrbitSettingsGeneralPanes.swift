@@ -349,6 +349,8 @@ struct OrbitSpacesSettingsPane: View {
     #if os(macOS)
         @State private var selectedSpaceID: UUID?
         @State private var renameError: String?
+    #else
+        @Environment(\.ohmAccent) private var ohmAccent
     #endif
     @State private var editedSpace: SpaceSheet.Subject?
     @State private var deletion: Deletion?
@@ -467,11 +469,12 @@ struct OrbitSpacesSettingsPane: View {
                         .contextMenu { spaceActionMenuItems(for: space) }
                         .swipeActions(edge: .trailing, allowsFullSwipe: false) {
                             if canDelete(space) {
-                                Button("Delete", systemImage: "trash") { askToDelete(space) }.tint(.red)
+                                Button("Delete", systemImage: "trash") { askToDelete(space) }
+                                    .tint(OhmStatusTone.danger.color)
                             }
                             if !isLocked {
                                 Button("Edit", systemImage: "pencil") { editedSpace = .edit(space.id) }
-                                    .tint(.accentColor)
+                                    .tint(ohmAccent)
                             }
                         }
                     }
