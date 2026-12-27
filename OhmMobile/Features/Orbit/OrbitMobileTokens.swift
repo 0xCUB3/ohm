@@ -174,8 +174,6 @@ struct OrbitMobilePageCardView: View {
     var systemSafeAreaBottom: CGFloat = 0
     var onFocusTap: (() -> Void)? = nil
 
-    @Environment(\.accessibilityReduceMotion) private var reduceMotion
-
     // MARK: - Body
 
     var body: some View {
@@ -192,7 +190,6 @@ struct OrbitMobilePageCardView: View {
                             model: model, bottomOverlayInset: bottomOverlayInset + systemSafeAreaBottom,
                             onComposerFocus: onFocusTap
                         )
-                        .transition(.opacity)
                     case .settings?:
                         OrbitMobileEmptyView(
                             model: model, bottomOverlayInset: bottomOverlayInset + systemSafeAreaBottom,
@@ -206,10 +203,6 @@ struct OrbitMobilePageCardView: View {
                 .simultaneousGesture(focusTap, including: onFocusTap == nil ? .subviews : .all)
             }
         }
-        .animation(
-            OhmMotion.resolved(OrbitMobileTokens.contentMotion, reduceMotion: reduceMotion),
-            value: tab?.nativeView == .ask && OhmAIFeatures.shared.isEnabled
-        )
         .clipShape(.rect(cornerRadius: cornerRadius, style: .continuous))
     }
 

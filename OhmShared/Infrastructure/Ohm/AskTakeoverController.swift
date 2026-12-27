@@ -813,16 +813,20 @@ final class AskTakeoverController {
     }
 
     func closeSurface(_ surfaceID: UUID, in threadID: UUID, remoteSessionID: UUID, hostDeviceID: UUID) async {
-        guard
-            (try? await bridge.closeRemoteSurface(chatID: remoteSessionID, surfaceID: surfaceID, on: hostDeviceID))
-                == true
-        else { return }
         _ = nextRefreshGeneration(for: threadID)
-        guard var state = surfaceStateByThread[threadID],
+        if var state = surfaceStateByThread[threadID],
             state.hostDeviceID == hostDeviceID, state.remoteSessionID == remoteSessionID
-        else { return }
-        state.surfaces.removeAll { $0.id == surfaceID }
-        surfaceStateByThread[threadID] = state.surfaces.isEmpty ? nil : state
+        {
+            state.surfaces.removeAll { $0.id == surfaceID }
+            surfaceStateByThread[threadID] = state.surfaces.isEmpty ? nil : state
+        }
+        let closed =
+            (try? await bridge.closeRemoteSurface(chatID: remoteSessionID, surfaceID: surfaceID, on: hostDeviceID))
+            ?? false
+        if !closed {
+            _ = await refreshSurfaces(
+                for: threadID, remoteSessionID: remoteSessionID, hostDeviceID: hostDeviceID, includePreviews: false)
+        }
     }
 
     func clearSurfaces(for threadID: UUID) {

@@ -149,6 +149,7 @@ extension MobileBrowserRootModel {
     func openChat(_ thread: BrowserAskThread) {
         guard let askStore, askStore.isVisible(thread), let spaceID = askStore.spaceID(of: thread) else { return }
         ensureLocalProvidersLoaded()
+        askStore.hydrateInPlace(thread.id, evict: false, waitForPendingWrite: true)
         if let target = askStore.notificationDestination, askStore.chat(for: target)?.id != thread.id {
             askStore.notificationDestination = nil
         }
@@ -345,37 +346,24 @@ extension MobileBrowserRootModel {
     func returnToChat() {
         guard let chat = returnChat, let origin = chatTabReturn else { return }
         let currentWebTabID = browser.shownTab?.id
-        let motion = OhmMotion.resolved(
-            OrbitMobileTokens.tabMotion, reduceMotion: UIAccessibility.isReduceMotionEnabled)
-        withAnimation(motion) {
-            chatTabReturn = nil
-            if let currentWebTabID {
-                askPageReturn = MobileAskPageReturn(tabID: currentWebTabID, spaceID: origin.spaceID, chatID: chat.id)
-            }
-            if let originTabID = origin.originTabID,
-                browser.shownSpace?.shownTab(originTabID)?.nativeView == .ask
-            {
-                selectTab(originTabID)
-                if shownChat?.id != chat.id {
-                    send(.openThread(.init(id: chat.id, spaceID: origin.spaceID)))
-                    send(.attachPage(attachesPageByDefault))
-                    askStore?.show(chat.id)
-                }
-                send(.focusChanged(false))
-            } else if isWide {
-                send(.openThread(.init(id: chat.id, spaceID: origin.spaceID)))
-                send(.attachPage(attachesPageByDefault))
-                askStore?.show(chat.id)
-                openAskTab()
-                send(.focusChanged(false))
-            } else {
-                send(.openThread(.init(id: chat.id, spaceID: origin.spaceID)))
-                send(.attachPage(attachesPageByDefault))
-                askStore?.show(chat.id)
-                send(.ask(attachingPage: nil))
-                send(.focusChanged(false))
-            }
+        chatTabReturn = nil
+        if let currentWebTabID {
+            askPageReturn = MobileAskPageReturn(tabID: currentWebTabID, spaceID: origin.spaceID, chatID: chat.id)
         }
+        askStore?.hydrateInPlace(chat.id, evict: false, waitForPendingWrite: true)
+        send(.openThread(.init(id: chat.id, spaceID: origin.spaceID)))
+        send(.attachPage(attachesPageByDefault))
+        askStore?.show(chat.id)
+        if let originTabID = origin.originTabID,
+            browser.shownSpace?.shownTab(originTabID)?.nativeView == .ask
+        {
+            selectTab(originTabID)
+        } else if isWide {
+            openAskTab()
+        } else {
+            send(.ask(attachingPage: nil))
+        }
+        send(.focusChanged(false))
     }
 
     func returnToWebTab(_ tabID: UUID) {

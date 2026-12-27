@@ -114,6 +114,7 @@ extension MobileBrowserRootModel {
             switch event {
             case .typedPrompt(let text): askStore?.setDraft(text, for: askDraftKey)
             case .accepted(_, let threadID):
+                if let previousKey, previousKey != threadID { askStore?.setDraft("", for: previousKey) }
                 askStore?.setDraft("", for: threadID)
                 if let spaceID = browser.shownSpace?.id { askStore?.setDraft("", for: spaceID) }
             case .ask, .openThread: restoreDraft()
