@@ -247,9 +247,27 @@
         @Binding var selection: Date
         let retention: ActivityRetentionPeriod
 
-        private var days: [Date] {
+        private var recentDays: [Date] {
             let today = Calendar.current.startOfDay(for: Date())
-            return (0...retention.days).compactMap { Calendar.current.date(byAdding: .day, value: -$0, to: today) }
+            let directLimit = min(retention.days, 30)
+            return (0...directLimit).compactMap { Calendar.current.date(byAdding: .day, value: -$0, to: today) }
+        }
+
+        private var olderMonths: [(title: String, days: [Date])] {
+            guard retention.days > 30 else { return [] }
+            let calendar = Calendar.current
+            let today = calendar.startOfDay(for: Date())
+            var groups: [(key: DateComponents, title: String, days: [Date])] = []
+            for offset in 31...retention.days {
+                guard let day = calendar.date(byAdding: .day, value: -offset, to: today) else { continue }
+                let key = calendar.dateComponents([.year, .month], from: day)
+                if let last = groups.last, last.key == key {
+                    groups[groups.count - 1].days.append(day)
+                } else {
+                    groups.append((key, day.formatted(.dateTime.month(.wide).year()), [day]))
+                }
+            }
+            return groups.map { ($0.title, $0.days) }
         }
 
         // MARK: - Body
@@ -257,9 +275,23 @@
         var body: some View {
             Menu(Self.title(of: selection)) {
                 Picker("Day", selection: $selection) {
-                    ForEach(days, id: \.self) { Label(Self.title(of: $0), systemImage: "calendar").tag($0) }
+                    ForEach(recentDays, id: \.self) { Label(Self.title(of: $0), systemImage: "calendar").tag($0) }
                 }
                 .pickerStyle(.inline).labelsHidden().labelStyle(.titleAndIcon)
+                let months = olderMonths
+                if !months.isEmpty {
+                    Divider()
+                    ForEach(months, id: \.title) { month in
+                        Menu(month.title) {
+                            Picker(month.title, selection: $selection) {
+                                ForEach(month.days, id: \.self) {
+                                    Label(Self.title(of: $0), systemImage: "calendar").tag($0)
+                                }
+                            }
+                            .pickerStyle(.inline).labelsHidden().labelStyle(.titleAndIcon)
+                        }
+                    }
+                }
             }
             .controlSize(.small)
             .fixedSize()

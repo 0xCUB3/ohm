@@ -540,7 +540,7 @@ public actor ContextBlockStore {
     // MARK: - Actions - Retrieval
 
     private func cutoff(days: Int) -> Double {
-        now().timeIntervalSince1970 - Double(min(30, max(1, days))) * 86_400
+        now().timeIntervalSince1970 - Double(min(365, max(1, days))) * 86_400
     }
 
     private func window(

@@ -609,11 +609,20 @@ private final class StoreOrchestrationHost: AgentOrchestrationHost, AgentThreadL
     }
 
     func capabilities(search: String?) async throws -> AgentOrchestratorCapabilities {
-        try await withStore { [parentThreadID] in $0.orchestratorCapabilities(for: parentThreadID, search: search) }
+        guard let store else { throw AgentDelegationError.unavailable }
+        if await store.runsLocally, await store.providers.isEmpty {
+            await store.refreshProviders()
+        }
+        return try await withStore { [parentThreadID] in
+            $0.orchestratorCapabilities(for: parentThreadID, search: search)
+        }
     }
 
     func delegateTask(_ request: AgentDelegateTaskRequest) async throws -> AgentDelegatedTaskStatus {
         guard let store else { throw AgentDelegationError.unavailable }
+        if await store.runsLocally, await store.providers.isEmpty {
+            await store.refreshProviders()
+        }
         return try await store.delegateTask(request, from: parentThreadID, turn: parentTurnID)
     }
 

@@ -8,6 +8,8 @@ public enum ActivityRetentionPeriod: Int, CaseIterable, Identifiable, Sendable, 
     case threeDays = 3
     case sevenDays = 7
     case thirtyDays = 30
+    case ninetyDays = 90
+    case oneYear = 365
 
     public var id: Int { rawValue }
     public var days: Int { rawValue }
@@ -18,6 +20,8 @@ public enum ActivityRetentionPeriod: Int, CaseIterable, Identifiable, Sendable, 
         case .threeDays: String(localized: "3 Days")
         case .sevenDays: String(localized: "7 Days")
         case .thirtyDays: String(localized: "30 Days")
+        case .ninetyDays: String(localized: "90 Days")
+        case .oneYear: String(localized: "1 Year")
         }
     }
 }
