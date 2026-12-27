@@ -69,6 +69,21 @@ enum OrbitTokens {
     static func webCardShadow(for colorScheme: ColorScheme) -> Color {
         colorScheme == .dark ? Color.black.opacity(0.30) : Color.black.opacity(0.10)
     }
+
+    /// Quiet recessed fill for sidebar and sheet search/address pills.
+    static func fieldFill(for colorScheme: ColorScheme) -> Color {
+        colorScheme == .dark ? Color.white.opacity(0.06) : Color.black.opacity(0.05)
+    }
+
+    /// Hovered recessed fill for sidebar and sheet search/address pills.
+    static func fieldHover(for colorScheme: ColorScheme) -> Color {
+        colorScheme == .dark ? Color.white.opacity(0.09) : Color.black.opacity(0.08)
+    }
+
+    /// Quiet single hairline stroke for recessed search/address pills.
+    static func fieldLine(for colorScheme: ColorScheme) -> Color {
+        colorScheme == .dark ? Color.white.opacity(0.05) : Color.black.opacity(0.05)
+    }
 }
 
 // MARK: - Transitions & Elevation
