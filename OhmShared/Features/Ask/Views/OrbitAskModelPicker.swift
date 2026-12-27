@@ -54,6 +54,8 @@ struct OrbitAskModelPicker: View {
     @State private var query = ""
     @State private var highlightedID: String?
     @State private var hoveredID: String?
+    /// Return was pressed in the search field, which keeps the action it had before the arrows moved.
+    @State private var isSubmitting = false
     @FocusState private var isSearching: Bool
 
     private var favorites: [String] { favoriteIDs.split(separator: "\n").map(String.init) }
@@ -100,7 +102,7 @@ struct OrbitAskModelPicker: View {
                     #endif
                     .padding(.horizontal, 12)
                     .frame(height: OrbitFlyout.rowHeight + 8)
-                    .onSubmit { if let highlighted { choose(highlighted) } }
+                    .onSubmit { isSubmitting = true }
                     .onKeyPress(.downArrow) { highlight(1, in: choices) }
                     .onKeyPress(.upArrow) { highlight(-1, in: choices) }
                     .onKeyPress(.leftArrow) { changeShelf(by: -1) }
@@ -109,12 +111,21 @@ struct OrbitAskModelPicker: View {
                 list(choices, highlighted: highlighted?.id)
             }
         }
-        .frame(width: 340, height: 330)
         .onChange(of: query) { highlightedID = nil }
+        .onChange(of: isSubmitting) {
+            guard isSubmitting else { return }
+            isSubmitting = false
+            if let highlighted { choose(highlighted) }
+        }
         #if os(macOS)
+            .frame(width: 340, height: 330)
             .onAppear { isSearching = true }
             .onExitCommand { close() }
         #else
+            // Shorter where a tall message field leaves less room over it, so the search and favorites stay in sight.
+            .frame(
+                minWidth: 280, idealWidth: 340, maxWidth: 340, minHeight: 180, idealHeight: 330, maxHeight: 330
+            )
             .onKeyPress(.escape) {
                 close()
                 return .handled

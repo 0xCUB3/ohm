@@ -47,6 +47,8 @@ extension BrowserMacShell {
         }
         guard application.browser.core.state.setupCompleted != false else { return false }
         guard !isQuitting else { return true }
+        // A focused page has no flyout open, and the window has had what reaches the menu bar.
+        if stage == .beforeOhmView, openFlyoutTakes(event, shortcut: shortcut) { return true }
         // A focused Chromium page keeps the window-cycling key from AppKit,
         // so it cycles here for every page.
         if BrowserMacWindowCycling.cycle(for: event) { return true }
@@ -78,6 +80,16 @@ extension BrowserMacShell {
         // as an extension's shortcut expects.
         guard let page = pageActions?.commandPage else { return false }
         return application.browser.core.engines.macExtensions?.performShortcut(for: event, page: page) == true
+    }
+
+    /// Whether a flyout open over the key window has a row for `event`'s ⌘ number, which picks that row rather than a
+    /// tab. A popover leaves the window under it key, and SwiftUI has that window answer for the popover's shortcuts.
+    private func openFlyoutTakes(_ event: NSEvent, shortcut: BrowserShortcut) -> Bool {
+        guard shortcut.modifiers == .command, case .character("1"..."9") = shortcut.key,
+            let window = NSApp.keyWindow,
+            window.childWindows?.contains(where: { $0.isVisible && !($0 is BrowserMacWindow) }) == true
+        else { return false }
+        return window.performKeyEquivalent(with: event)
     }
 
     /// Whether `command` runs before the focused page sees `event`, a press of

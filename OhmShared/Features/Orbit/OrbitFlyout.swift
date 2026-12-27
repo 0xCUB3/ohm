@@ -25,7 +25,8 @@ enum OrbitFlyout {
     }
 }
 
-/// One choice or action row inside an Orbit flyout popover.
+/// One choice or action row inside an Orbit flyout popover. Only the choice in use has the accent, and the row the
+/// arrows or pointer reached has a neutral fill, which its picker moves with both.
 struct OrbitFlyoutRow<Leading: View, Trailing: View>: View {
     // MARK: - Variables
 
@@ -37,20 +38,14 @@ struct OrbitFlyoutRow<Leading: View, Trailing: View>: View {
     @ViewBuilder let trailing: () -> Trailing
 
     @Environment(\.ohmAccent) private var ohmAccent
-    @State private var isHovered = false
 
     private var rowShape: RoundedRectangle {
         RoundedRectangle(cornerRadius: OrbitFlyout.rowRadius, style: .continuous)
     }
 
-    private var backgroundStyle: AnyShapeStyle {
-        if !isAction, isSelected || isHighlighted {
-            return AnyShapeStyle(OrbitFlyout.selectionFill(accent: ohmAccent))
-        }
-        if isHovered || (isAction && isHighlighted) {
-            return AnyShapeStyle(OrbitFlyout.hoverFill)
-        }
-        return AnyShapeStyle(.clear)
+    private var fill: Color {
+        if !isAction, isSelected { return OrbitFlyout.selectionFill(accent: ohmAccent) }
+        return isHighlighted ? OrbitFlyout.hoverFill : .clear
     }
 
     // MARK: - Body
@@ -70,11 +65,10 @@ struct OrbitFlyoutRow<Leading: View, Trailing: View>: View {
             .padding(.horizontal, 10)
             .frame(minHeight: OrbitFlyout.rowHeight)
             .frame(maxWidth: .infinity, alignment: .leading)
-            .background(backgroundStyle, in: rowShape)
+            .background(fill, in: rowShape)
             .contentShape(rowShape)
         }
         .buttonStyle(.plain)
-        .onHover { isHovered = $0 }
         .accessibilityAddTraits(isSelected ? .isSelected : [])
     }
 }

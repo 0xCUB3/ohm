@@ -63,6 +63,53 @@ struct OrbitAskThreadSidebar: View {
         let showsHost: Bool
     }
 
+    /// The search over the chats, in the address field's recessed capsule, which stays quieter than the selected chat.
+    private struct SearchField: View {
+        @Binding var text: String
+        /// Escape in an empty field.
+        let onExit: () -> Void
+        @Environment(\.colorScheme) private var colorScheme
+        @Environment(\.accessibilityReduceMotion) private var reduceMotion
+        @FocusState private var isFocused: Bool
+        @State private var isHovered = false
+
+        var body: some View {
+            let shape = Capsule()
+            HStack(spacing: 6) {
+                Image(systemName: "magnifyingglass").foregroundStyle(.secondary).accessibilityHidden(true)
+                TextField("Search", text: $text)
+                    .textFieldStyle(.plain)
+                    .focused($isFocused)
+                    .onExitCommand { if text.isEmpty { onExit() } else { text = "" } }
+                    .accessibilityLabel("Search Chats")
+                if !text.isEmpty {
+                    Button("Clear Search", systemImage: "xmark.circle.fill") { text = "" }
+                        .buttonStyle(BrowserFieldButtonStyle())
+                        .help("Clear Search")
+                }
+            }
+            .padding(.leading, 12)
+            .padding(.trailing, 6)
+            .frame(height: OrbitSidebarMetrics.fieldHeight)
+            .background(
+                isHovered ? OrbitTokens.fieldHover(for: colorScheme) : OrbitTokens.fieldFill(for: colorScheme),
+                in: shape
+            )
+            .overlay {
+                shape
+                    .strokeBorder(OrbitTokens.fieldLine(for: colorScheme), lineWidth: 0.5)
+                    .allowsHitTesting(false)
+            }
+            .contentShape(shape)
+            .onTapGesture { isFocused = true }
+            .onHover { hovering in
+                withAnimation(OhmMotion.resolved(OhmMotion.hoverFade, reduceMotion: reduceMotion)) {
+                    isHovered = hovering
+                }
+            }
+        }
+    }
+
     /// A bar over the top of the list, whose rows fade out as they go under it.
     private struct TopBar<Bar: View>: ViewModifier {
         @ViewBuilder let bar: Bar
@@ -157,17 +204,19 @@ struct OrbitAskThreadSidebar: View {
         let currentBuckets = ask.triageBuckets(
             in: browser?.shownSpace?.id, workingShelfEnabled: workingShelfEnabled, query: searchText)
         let folders = ask.folderChoices(in: browser?.shownSpace?.id)
-        Group {
-            if !currentBuckets.isEmpty {
-                OrbitAskKept(key: key(of: currentBuckets, folders: folders)) {
-                    list(of: currentBuckets, folders: folders)
+        OrbitAskKept(key: key(of: currentBuckets, folders: folders)) {
+            list(of: currentBuckets, folders: folders)
+        }
+        .equatable()
+        // Over the list rather than in its place, so that the search keeps the keyboard as its matches run out.
+        .overlay {
+            if currentBuckets.isEmpty {
+                if searchText.isEmpty {
+                    ContentUnavailableView("No Chats", systemImage: "bubble.left.and.text.bubble.right")
+                        .controlSize(.small)
+                } else {
+                    ContentUnavailableView.search(text: searchText).controlSize(.small)
                 }
-                .equatable()
-            } else if searchText.isEmpty {
-                ContentUnavailableView("No Chats", systemImage: "bubble.left.and.text.bubble.right")
-                    .controlSize(.small)
-            } else {
-                ContentUnavailableView.search(text: searchText).controlSize(.small)
             }
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity)
@@ -207,12 +256,7 @@ struct OrbitAskThreadSidebar: View {
                 .frame(height: OrbitTokens.titlebarHeight)
             }
             HStack(spacing: 8) {
-                // ⌘F finds in the chat.
-                OrbitSettingsSearchField(
-                    text: $searchText, accessibilityLabel: String(localized: "Search Chats"), takesFind: false,
-                    onExit: onExitSearch
-                )
-                .controlSize(.large)
+                SearchField(text: $searchText, onExit: onExitSearch)
                 if !folders.isEmpty && (showsNewThread || folders.count > 1) {
                     HStack(spacing: 0) { OrbitAskFolderFilter(ask: ask, choices: folders).menuStyle(.button) }
                         .modifier(OrbitTabStripSurface(isShown: true, isInteractive: true))

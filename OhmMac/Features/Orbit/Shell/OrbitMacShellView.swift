@@ -484,6 +484,7 @@ struct OrbitMacShellView: View {
                     OrbitSidebarView(model: model, paletteController: paletteController)
                     if layout.showsSidebar { sidebarActions() }
                 }
+                .modifier(SidebarInk())
                 .ignoresSafeArea(.container, edges: layout.showsSidebar ? .top : [])
                 .frame(minWidth: currentMinimumSidebarWidth)
                 .background {
@@ -538,7 +539,8 @@ struct OrbitMacShellView: View {
         EdgePeekHost(
             edge: .leading, peek: $sidebarPeek, isAvailable: canPeekSidebar, width: clampedSidebarWidth,
             // The window's buttons have the corner.
-            topInset: OrbitTokens.titlebarHeight, paletteController: paletteController
+            topInset: OrbitTokens.titlebarHeight, paletteController: paletteController,
+            lightGround: SidebarPageCard.lightGround
         ) { margin in
             sidebarNavigation(margin: margin)
             OrbitSidebarView(model: model, paletteController: paletteController)
@@ -585,8 +587,8 @@ struct OrbitMacShellView: View {
         .frame(height: OrbitTokens.titlebarHeight)
     }
 
-    /// The row beside the window's buttons, which stay where they are when the sidebar floats `margin` from the
-    /// window's edges.
+    /// The row beside the window's buttons, which come down with it when the sidebar floats `margin` from the window's
+    /// edges.
     private func sidebarNavigation(margin: CGFloat = 0) -> some View {
         HStack(spacing: 0) {
             let reservesButtons = !isWindowFullScreen || windowButtonsRevealed
@@ -606,7 +608,8 @@ struct OrbitMacShellView: View {
         }
         .padding(.trailing, 8)
         .frame(height: OrbitTokens.titlebarHeight)
-        .padding(.top, -margin)
+        // Only where it floats, as two of these would each have the buttons their own way.
+        .background { if margin > 0, !isWindowFullScreen { WindowButtonsDrop(distance: margin) } }
         .onReceive(NotificationCenter.default.publisher(for: NSWindow.didUpdateNotification)) { note in
             guard isWindowFullScreen,
                 let window = note.object as? BrowserMacWindow, window.windowID == model.windowID
@@ -2188,6 +2191,8 @@ private struct TitlebarAppearance: NSViewRepresentable {
 /// Beside a vertical sidebar the page is a card on the sidebar's own ground.
 private struct SidebarPageCard: ViewModifier {
     static let margin: CGFloat = 8
+    /// The light sidebar's own tone, gray enough for the selected tab's white pill to stand out on it.
+    static let lightGround = Color(white: 0.933)
 
     /// What looks like the sidebar beside it. From macOS 26 that is glass over the window's own background, which
     /// `.sidebar`, showing the desktop, is lighter or darker than.
@@ -2222,6 +2227,84 @@ private struct SidebarPageCard: ViewModifier {
     }
 }
 
+/// The sidebar's quieter words and symbols, the same in its place and over the page. The system's own are under 4.5 to 1
+/// in the light, on any ground.
+private struct SidebarInk: ViewModifier {
+    @Environment(\.colorScheme) private var colorScheme
+
+    func body(content: Content) -> some View {
+        let isLight = colorScheme == .light
+        content
+            .foregroundStyle(
+                .primary,
+                isLight ? AnyShapeStyle(Color.primary.opacity(0.65)) : AnyShapeStyle(.secondary),
+                isLight ? AnyShapeStyle(Color.primary.opacity(0.45)) : AnyShapeStyle(.tertiary)
+            )
+            // Three styles would otherwise color a symbol's layers apart.
+            .symbolRenderingMode(.monochrome)
+    }
+}
+
+extension NSWindow {
+    /// The close, minimize and zoom buttons, those the window has.
+    fileprivate var windowButtons: [NSButton] {
+        [ButtonType.closeButton, .miniaturizeButton, .zoomButton].compactMap { standardWindowButton($0) }
+    }
+}
+
+/// Lowers the window's buttons by `distance` while it is in a window, so that they stay centered in a row that floats
+/// that far from the window's top edge. AppKit places them anew with each size and toolbar of the window.
+private struct WindowButtonsDrop: NSViewRepresentable {
+    let distance: CGFloat
+
+    func makeNSView(context: Context) -> DropView { DropView() }
+    func updateNSView(_ view: DropView, context: Context) { view.distance = distance }
+    static func dismantleNSView(_ view: DropView, coordinator: ()) { view.distance = 0 }
+
+    final class DropView: NSView {
+        var distance: CGFloat = 0 { didSet { if distance != oldValue { lower() } } }
+        /// Where AppKit last put the buttons, and where they went from there.
+        private var place: (own: CGFloat, lowered: CGFloat)?
+
+        override func hitTest(_ point: NSPoint) -> NSView? { nil }
+
+        override func viewDidMoveToWindow() {
+            super.viewDidMoveToWindow()
+            let center = NotificationCenter.default
+            center.removeObserver(self, name: NSView.frameDidChangeNotification, object: nil)
+            for button in window?.windowButtons ?? [] {
+                button.postsFrameChangedNotifications = true
+                center.addObserver(
+                    self, selector: #selector(buttonMoved), name: NSView.frameDidChangeNotification, object: button)
+            }
+            lower()
+        }
+
+        /// AppKit places the buttons one after another, and the last can still be on its way.
+        @objc private func buttonMoved(_ note: Notification) {
+            lower()
+            Task { lower() }
+        }
+
+        private func lower() {
+            let buttons = window?.windowButtons ?? []
+            guard let close = buttons.first, let bar = close.superview else { return }
+            let y = close.frame.minY
+            let own = place.flatMap { $0.lowered == y ? $0.own : nil } ?? y
+            let lowered = own + (bar.isFlipped ? distance : -distance)
+            place = (own, lowered)
+            for button in buttons where button.frame.minY != lowered {
+                button.setFrameOrigin(NSPoint(x: button.frame.minX, y: lowered))
+            }
+        }
+
+        override func viewWillMove(toWindow newWindow: NSWindow?) {
+            if window != nil, newWindow !== window { distance = 0 }
+            super.viewWillMove(toWindow: newWindow)
+        }
+    }
+}
+
 /// Where a hidden pane is while the pointer can bring it over the page.
 private enum EdgePeek {
     case away
@@ -2247,6 +2330,8 @@ private struct EdgePeekHost<Panel: View>: View {
     /// How much of the edge, from the top, brings nothing.
     var topInset: CGFloat = 0
     let paletteController: OrbitCommandPaletteController
+    /// What the panel lies on in the light.
+    var lightGround = Color(nsColor: .controlBackgroundColor)
     /// Whether a click outside the panel, at a point in the window, puts it away at once.
     var closesOnClick: (NSPoint) -> Bool = { _ in false }
     /// The pane's rows, given how far the panel is from the window's edges.
@@ -2270,23 +2355,16 @@ private struct EdgePeekHost<Panel: View>: View {
                 // It goes to the pane's own place as that one opens, and fades once nothing moves between them.
                 let margin = isShown ? SidebarPageCard.margin : 0
                 let shape = RoundedRectangle(cornerRadius: isShown ? 16 : 0, style: .continuous)
-                let isLight = colorScheme == .light
+                let ground = colorScheme == .light ? lightGround : Color(nsColor: .controlBackgroundColor)
                 VStack(spacing: 0) { panel(margin) }
-                    // The system's own secondary words are under 4.5 to 1 in the light, on any ground.
-                    .foregroundStyle(
-                        .primary,
-                        isLight ? AnyShapeStyle(Color.primary.opacity(0.8)) : AnyShapeStyle(.secondary),
-                        isLight ? AnyShapeStyle(Color.primary.opacity(0.45)) : AnyShapeStyle(.tertiary)
-                    )
-                    // Three styles would otherwise color a symbol's layers apart.
-                    .symbolRenderingMode(.monochrome)
+                    .modifier(SidebarInk())
                     .frame(maxWidth: width)
                     .frame(maxHeight: .infinity)
                     .clipShape(shape)
                     .background {
                         // The controls are glass, so what they lie on isn't.
                         OrbitVisualEffectRepresentable(material: .popover, blendingMode: .withinWindow)
-                            .overlay { Color(nsColor: .controlBackgroundColor).opacity(groundOpacity) }
+                            .overlay { ground.opacity(groundOpacity) }
                             .clipShape(shape)
                             .orbitElevation(.popover)
                     }
@@ -2480,6 +2558,15 @@ private struct CollapsedSidebarControls: View {
 
             override func viewDidMoveToWindow() {
                 super.viewDidMoveToWindow()
+                // The Agents tab's own of these can still go once this one is there, and shows the buttons as it does.
+                visibility = (window?.windowButtons ?? []).map { button in
+                    button.observe(\.isHidden) { [weak self] button, _ in
+                        MainActor.assumeIsolated {
+                            guard let self, !button.isHidden, self.hidesButtons, !self.isFading else { return }
+                            self.updateButtons()
+                        }
+                    }
+                }
                 updateButtons()
             }
 
@@ -2508,6 +2595,7 @@ private struct CollapsedSidebarControls: View {
             override func mouseExited(with event: NSEvent) { revealed?.wrappedValue = false }
 
             private var hiddenButtons: [NSButton] = []
+            private var visibility: [NSKeyValueObservation] = []
             private var isFading = false
 
             private func updateButtons() {
@@ -2515,9 +2603,7 @@ private struct CollapsedSidebarControls: View {
                     restoreButtons(fading: !hidesButtons && window != nil)
                     return
                 }
-                let shown = [NSWindow.ButtonType.closeButton, .miniaturizeButton, .zoomButton]
-                    .compactMap(window.standardWindowButton)
-                    .filter { !$0.isHidden && !hiddenButtons.contains($0) }
+                let shown = window.windowButtons.filter { !$0.isHidden && !hiddenButtons.contains($0) }
                 hiddenButtons += shown
                 guard !shown.isEmpty else {
                     // One that AppKit brought back goes again at once.

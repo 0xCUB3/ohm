@@ -84,34 +84,24 @@ struct OrbitFlyoutPicker<Value: Hashable>: View {
                 .padding(.horizontal, 10)
                 .padding(.vertical, 5)
                 .accessibilityAddTraits(.isHeader)
-            ForEach(Array(choices.enumerated()), id: \.element.id) { index, choice in
-                let isSelected = choice.value == selection
-                OrbitFlyoutRow(isSelected: isSelected, isHighlighted: index == highlighted) {
-                    pick(index)
-                } leading: {
-                    label(choice.title, symbol: choice.symbol)
-                } trailing: {
-                    OrbitFlyoutShortcutLabel(index: index)
-                    if !isSelected { OrbitFlyoutCheckmarkSpace() }
+            #if os(macOS)
+                rows
+            #else
+                // A tall message field can leave less room over it than the rows need, so they scroll under the heading.
+                ScrollViewReader { proxy in
+                    ScrollView { VStack(alignment: .leading, spacing: 0) { rows } }
+                        .scrollBounceBehavior(.basedOnSize)
+                        .onChange(of: highlighted, initial: true) { _, index in proxy.scrollTo(index) }
                 }
-                .keyboardShortcut(OrbitFlyoutShortcutLabel.shortcut(at: index))
-                .onHover { if $0 { reached = index } }
-            }
-            if onReset != nil {
-                Divider().padding(.horizontal, 10).padding(.vertical, 4)
-                OrbitFlyoutRow(isSelected: false, isHighlighted: choices.count == highlighted, isAction: true) {
-                    pick(choices.count)
-                } leading: {
-                    label(String(localized: "Reset to Default"), symbol: "arrow.uturn.backward")
-                } trailing: {
-                    EmptyView()
-                }
-                .onHover { if $0 { reached = choices.count } }
-            }
+            #endif
         }
         .padding(OrbitFlyout.inset)
         .frame(minWidth: Self.minWidth)
-        .fixedSize()
+        #if os(macOS)
+            .fixedSize()
+        #else
+            .fixedSize(horizontal: true, vertical: false)
+        #endif
         .focusable()
         .focusEffectDisabled()
         .focused($isFocused)
@@ -128,6 +118,35 @@ struct OrbitFlyoutPicker<Value: Hashable>: View {
         .onKeyPress(.escape) {
             close()
             return .handled
+        }
+    }
+
+    @ViewBuilder
+    private var rows: some View {
+        ForEach(Array(choices.enumerated()), id: \.offset) { index, choice in
+            let isSelected = choice.value == selection
+            OrbitFlyoutRow(isSelected: isSelected, isHighlighted: index == highlighted) {
+                pick(index)
+            } leading: {
+                label(choice.title, symbol: choice.symbol)
+            } trailing: {
+                OrbitFlyoutShortcutLabel(index: index)
+                if !isSelected { OrbitFlyoutCheckmarkSpace() }
+            }
+            .keyboardShortcut(OrbitFlyoutShortcutLabel.shortcut(at: index))
+            .onHover { if $0 { reached = index } }
+        }
+        if onReset != nil {
+            Divider().padding(.horizontal, 10).padding(.vertical, 4)
+            OrbitFlyoutRow(isSelected: false, isHighlighted: choices.count == highlighted, isAction: true) {
+                pick(choices.count)
+            } leading: {
+                label(String(localized: "Reset to Default"), symbol: "arrow.uturn.backward")
+            } trailing: {
+                EmptyView()
+            }
+            .id(choices.count)
+            .onHover { if $0 { reached = choices.count } }
         }
     }
 
