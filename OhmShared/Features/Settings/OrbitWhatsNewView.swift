@@ -372,6 +372,7 @@ private struct OrbitWhatsNewPresentation: ViewModifier {
                         .toolbar {
                             ToolbarItem(placement: .cancellationAction) {
                                 Button(role: .close) { isPresented = false }
+                                    .tint(.primary)
                             }
                         }
                 }

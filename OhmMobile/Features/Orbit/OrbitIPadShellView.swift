@@ -78,6 +78,7 @@ struct OrbitIPadShellView: View {
                 .toolbar {
                     ToolbarItemGroup(placement: .topBarLeading) {
                         historyButtons
+                            .tint(.primary)
                             .accessibilityHidden(overview.phase.hidesPage || isComposing)
                     }
                 }
@@ -283,32 +284,35 @@ struct OrbitIPadShellView: View {
     @ToolbarContentBuilder
     private func trailingToolbarItems(_ layout: OrbitIPadToolbarArrangement.Layout) -> some ToolbarContent {
         ToolbarItemGroup(placement: .topBarTrailing) {
-            // Only mount the agent beads slot while agents are live so Liquid Glass leaves no empty slot beside Share.
-            if canUseAsk && hasLiveAgents {
-                OrbitMobileAgentBeadsPill(model: model)
-                    .onGeometryChange(for: CGFloat.self, of: \.size.width) { agentWidth = $0 }
-                    .onDisappear { agentWidth = 0 }
-            }
-            ForEach(layout.shown, id: \.self) { toolbarItem($0) }
-            if layout.historyInOverflow || !layout.overflow.isEmpty {
-                Menu {
-                    Group {
-                        if layout.historyInOverflow {
-                            historyButtons
-                            Divider()
-                        }
-                        ForEach(layout.overflow, id: \.self) { toolbarItem($0, isInMenu: true) }
-                        Divider()
-                        OrbitIPadCustomizeToolbarButton(model: model)
-                    }
-                    .labelStyle(.titleAndIcon)
-                } label: {
-                    Label("More", systemImage: "ellipsis")
+            Group {
+                // Only mount the agent beads slot while agents are live so Liquid Glass leaves no empty slot beside Share.
+                if canUseAsk && hasLiveAgents {
+                    OrbitMobileAgentBeadsPill(model: model)
+                        .onGeometryChange(for: CGFloat.self, of: \.size.width) { agentWidth = $0 }
+                        .onDisappear { agentWidth = 0 }
                 }
-                .accessibilityLabel(Text("More Toolbar Items"))
+                ForEach(layout.shown, id: \.self) { toolbarItem($0) }
+                if layout.historyInOverflow || !layout.overflow.isEmpty {
+                    Menu {
+                        Group {
+                            if layout.historyInOverflow {
+                                historyButtons
+                                Divider()
+                            }
+                            ForEach(layout.overflow, id: \.self) { toolbarItem($0, isInMenu: true) }
+                            Divider()
+                            OrbitIPadCustomizeToolbarButton(model: model)
+                        }
+                        .labelStyle(.titleAndIcon)
+                    } label: {
+                        Label("More", systemImage: "ellipsis")
+                    }
+                    .accessibilityLabel(Text("More Toolbar Items"))
+                }
+                Button("Tab Overview", systemImage: "square.on.square") { overview.open() }
+                    .disabled(isSpaceLocked).accessibilityLabel(Text("Tab Overview"))
             }
-            Button("Tab Overview", systemImage: "square.on.square") { overview.open() }
-                .disabled(isSpaceLocked).accessibilityLabel(Text("Tab Overview"))
+            .tint(.primary)
         }
     }
 
@@ -318,7 +322,7 @@ struct OrbitIPadShellView: View {
     ) -> some ToolbarContent {
         let layout = toolbarLayout(isInline: isInline)
         if !layout.historyInOverflow {
-            ToolbarItemGroup(placement: .topBarLeading) { historyButtons }
+            ToolbarItemGroup(placement: .topBarLeading) { historyButtons.tint(.primary) }
         }
         ToolbarItem(placement: .principal) {
             if isInline, layout.principalWidth >= Self.minimumInlineWidth {
