@@ -40,6 +40,21 @@ struct OrbitBrowserImportSheet: View {
     @State private var isLoadingProfiles = false
     @State private var needsFullDiskAccess = false
     @State private var failure: String?
+    /// The Web Store extensions the selected profile offers, each once.
+    @State private var foundExtensions: [ImportExtension] = []
+    @State private var includesExtensions = true
+    @State private var extensionImport: BrowserExtensionImport?
+
+    /// What Import reads as the sheet stands.
+    private var selectedImport: ReadInstalledImport? {
+        guard let selectedSource, let selectedProfile else { return nil }
+        return ReadInstalledImport(source: selectedSource, profileID: selectedProfile.id)
+    }
+
+    /// Whether an engine here runs extensions, which WebKit does from macOS 15.4.
+    private var runsExtensions: Bool {
+        browser.core.engines.macExtensions?.places.isEmpty == false
+    }
 
     private var selectedProfile: InstalledImportProfile? {
         profiles.first { $0.id == selectedProfileID }
@@ -95,6 +110,8 @@ struct OrbitBrowserImportSheet: View {
             }
         }
         .task { await loadSources() }
+        .task(id: selectedImport) { await findExtensions() }
+        .onDisappear { extensionImport?.reportsByNotice = true }
         .onReceive(NotificationCenter.default.publisher(for: NSApplication.didBecomeActiveNotification)) { _ in
             recheckIfNeeded()
         }
@@ -140,6 +157,13 @@ struct OrbitBrowserImportSheet: View {
                 OrbitSettingsCaption(
                     Text("Ready to import \(profile.name) from \(selectedSource.title) in one click.")
                 )
+            }
+
+            if !foundExtensions.isEmpty {
+                Toggle("Extensions (\(foundExtensions.count))", isOn: $includesExtensions)
+                    .toggleStyle(.checkbox)
+                    .help(Text(verbatim: foundExtensions.map(\.name).formatted(.list(type: .and))))
+                    .disabled(phase == .importing)
             }
         }
     }
@@ -192,6 +216,12 @@ struct OrbitBrowserImportSheet: View {
                     Text(verbatim: detail)
                         .font(.subheadline)
                         .foregroundStyle(.secondary)
+                }
+                if let extensionImport {
+                    Text(verbatim: extensionImport.status)
+                        .font(.subheadline)
+                        .foregroundStyle(.secondary)
+                        .fixedSize(horizontal: false, vertical: true)
                 }
             }
             Spacer()
@@ -349,6 +379,19 @@ struct OrbitBrowserImportSheet: View {
         }
     }
 
+    /// Finds the extensions the selected profile offers. A profile that can't
+    /// be read offers none here, and Import says why.
+    private func findExtensions() async {
+        foundExtensions = []
+        guard runsExtensions, let query = selectedImport else { return }
+        let core = browser.core
+        let found = await Task.detached(priority: .utility) {
+            (try? core.query(query))?.extensionInstalls.map(\.offer) ?? []
+        }.value
+        guard !Task.isCancelled else { return }
+        foundExtensions = found
+    }
+
     // MARK: - Actions - Importing
 
     private func startImport() {
@@ -358,6 +401,7 @@ struct OrbitBrowserImportSheet: View {
         let core = browser.core
         let workspaceID = browser.family.workspaceID
         let windowID = browser.windowID
+        let addsExtensions = runsExtensions && includesExtensions
         Task {
             let read = await Task.detached(priority: .userInitiated) {
                 Result { try core.query(ReadInstalledImport(source: source, profileID: profile.id)) }
@@ -389,6 +433,11 @@ struct OrbitBrowserImportSheet: View {
                         spaceCount: imported.spaces.count,
                         sourceTitle: source.title
                     )
+                    if addsExtensions, !imported.extensions.isEmpty {
+                        let extensions = BrowserExtensionImport(imported.extensionInstalls, core: core)
+                        extensionImport = extensions
+                        Task { await extensions.run() }
+                    }
                     phase = .completed(summary)
                     onImported?(summary.tabCount, summary.spaceCount, summary.sourceTitle)
                 } catch {
@@ -460,6 +509,118 @@ struct OrbitBrowserImportSheet: View {
 
     private static func errorMessage(_ error: any Error) -> String {
         (error as? Rejection)?.explanation ?? error.localizedDescription
+    }
+}
+
+/// Adds the extensions an import brought to its new Spaces, one at a time, after
+/// the Spaces are in. It goes on once the sheet closes, and one the Web Store no
+/// longer serves leaves the others to go.
+@Observable
+@MainActor
+private final class BrowserExtensionImport {
+    // MARK: - Types
+
+    /// One extension and the Spaces it goes to.
+    struct Install {
+        let offer: ImportExtension
+        var spaceIDs: [UUID]
+    }
+
+    // MARK: - Static Variables
+
+    private static let checkInterval = Duration.milliseconds(250)
+    /// The most extensions the outcome names before it only counts them.
+    private static let maximumNamedFailures = 3
+
+    // MARK: - Variables
+
+    /// Whether the sheet is gone, so a notice says how the import ended.
+    @ObservationIgnored var reportsByNotice = false
+    @ObservationIgnored private let installs: [Install]
+    @ObservationIgnored private let core: OhmKernel
+    private var addedCount = 0
+    private var failedNames: [String] = []
+
+    private var endedCount: Int { addedCount + failedNames.count }
+
+    /// How the import stands: how far it is, then what it added and what it couldn't.
+    var status: String {
+        guard endedCount == installs.count else {
+            return String(localized: "Adding extension \(endedCount + 1) of \(installs.count)…")
+        }
+        var parts: [String] = []
+        if addedCount > 0 {
+            parts.append(
+                addedCount == 1
+                    ? String(localized: "Added 1 extension")
+                    : String(localized: "Added \(addedCount) extensions")
+            )
+        }
+        if !failedNames.isEmpty {
+            parts.append(
+                failedNames.count > Self.maximumNamedFailures
+                    ? String(localized: "Couldn’t add \(failedNames.count) extensions")
+                    : String(localized: "Couldn’t add \(failedNames.formatted(.list(type: .and)))")
+            )
+        }
+        return parts.joined(separator: " · ")
+    }
+
+    // MARK: - Initializers
+
+    init(_ installs: [Install], core: OhmKernel) {
+        self.installs = installs
+        self.core = core
+    }
+
+    // MARK: - Actions - Installing
+
+    func run() async {
+        for install in installs {
+            if await adds(install) {
+                addedCount += 1
+            } else {
+                failedNames.append(install.offer.name)
+            }
+        }
+        guard reportsByNotice else { return }
+        BrowserNoticeCenter.shared.post(BrowserNotice(message: status, systemImage: "puzzlepiece.extension"))
+    }
+
+    /// Installs one extension in each of its Spaces and answers whether it went in.
+    /// Choosing it for the import was the person's consent, so the core doesn't ask again.
+    private func adds(_ install: Install) async -> Bool {
+        guard let first = install.spaceIDs.first else { return false }
+        let installID = UUID()
+        let intent = InstallExtension(
+            installID: installID, spaceID: first, extensionID: install.offer.extensionID,
+            copySpaceIDs: Array(install.spaceIDs.dropFirst()), preApproved: true)
+        guard (try? core.send(intent)) != nil else { return false }
+        while let state = core.state.extensionInstalls[installID] {
+            if state.stage.hasEnded { return state.stage.hasInstalled }
+            try? await Task.sleep(for: Self.checkInterval)
+        }
+        return false
+    }
+}
+
+extension ImportedSpaces {
+    /// Each extension the Spaces offer, once, in the order they first offer it,
+    /// with every Space it goes to.
+    fileprivate var extensionInstalls: [BrowserExtensionImport.Install] {
+        var installs: [BrowserExtensionImport.Install] = []
+        var places: [String: Int] = [:]
+        for space in extensions {
+            for offer in space.extensions {
+                if let place = places[offer.extensionID] {
+                    installs[place].spaceIDs.append(space.spaceID)
+                } else {
+                    places[offer.extensionID] = installs.count
+                    installs.append(BrowserExtensionImport.Install(offer: offer, spaceIDs: [space.spaceID]))
+                }
+            }
+        }
+        return installs
     }
 }
 
