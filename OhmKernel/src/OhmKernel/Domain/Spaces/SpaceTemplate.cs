@@ -40,7 +40,7 @@ public sealed class SpaceTemplate {
         AlsoOffersSaveToSystemPasswords: false, NeverSavedSites: []);
 
     public static readonly SpaceTemplate Ordinary = new(isPrivate: false, name: number => $"Space {number}",
-        symbol: "square.grid.2x2.fill", accent: number => SpaceAccent.All[(number - 1) % SpaceAccent.All.Count],
+        symbol: "square.grid.2x2.fill", accent: SpaceAccent.DefaultFor,
         look: accent => accent.House, browsing: OrdinaryBrowsing, credentials: SavesPasswords, tabs: StartPage);
 
     public static readonly SpaceTemplate Private = new(isPrivate: true, name: number => number == 1 ? "Private" : $"Private {number}",
@@ -64,7 +64,7 @@ public sealed class SpaceTemplate {
     /// Personal, wearing Ohm's own house look, with one Start Page tab. No
     /// new Space comes from it.
     public static readonly SpaceTemplate FirstInstall = new(isPrivate: false, name: _ => "Personal", symbol: "person.fill",
-        accent: _ => SpaceAccent.Indigo, look: accent => accent.House, browsing: OrdinaryBrowsing, credentials: SavesPasswords,
+        accent: _ => SpaceAccent.System, look: accent => accent.House, browsing: OrdinaryBrowsing, credentials: SavesPasswords,
         tabs: StartPage);
 
     #endregion

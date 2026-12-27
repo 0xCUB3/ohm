@@ -39962,11 +39962,25 @@ struct SpaceAccent: Hashable, Sendable {
     var legacyColors: [BrandColor] { facts.legacyColors }
     var house: SpaceBranding { facts.house }
     var swatch: BrandColor { facts.swatch }
+    var followsSystemAccent: Bool { facts.followsSystemAccent }
     private let facts: Facts
 
-    private init(tag: Int, name: String, legacyColors: [BrandColor], house: SpaceBranding, swatch: BrandColor) {
+    private init(
+        tag: Int,
+        name: String,
+        legacyColors: [BrandColor],
+        house: SpaceBranding,
+        swatch: BrandColor,
+        followsSystemAccent: Bool
+    ) {
         self.tag = tag
-        facts = Facts(name: name, legacyColors: legacyColors, house: house, swatch: swatch)
+        facts = Facts(
+            name: name,
+            legacyColors: legacyColors,
+            house: house,
+            swatch: swatch,
+            followsSystemAccent: followsSystemAccent
+        )
     }
 
     static let indigo = SpaceAccent(
@@ -40047,7 +40061,8 @@ struct SpaceAccent: Hashable, Sendable {
                 ]
             )
         ),
-        swatch: BrandColor(red: 0.29, green: 0.25, blue: 0.58, alpha: 1)
+        swatch: BrandColor(red: 0.29, green: 0.25, blue: 0.58, alpha: 1),
+        followsSystemAccent: false
     )
     static let orange = SpaceAccent(
         tag: 1,
@@ -40127,7 +40142,8 @@ struct SpaceAccent: Hashable, Sendable {
                 ]
             )
         ),
-        swatch: BrandColor(red: 0.85, green: 0.27, blue: 0.2, alpha: 1)
+        swatch: BrandColor(red: 0.85, green: 0.27, blue: 0.2, alpha: 1),
+        followsSystemAccent: false
     )
     static let teal = SpaceAccent(
         tag: 2,
@@ -40202,7 +40218,8 @@ struct SpaceAccent: Hashable, Sendable {
                 ]
             )
         ),
-        swatch: BrandColor(red: 0.12, green: 0.49, blue: 0.52, alpha: 1)
+        swatch: BrandColor(red: 0.12, green: 0.49, blue: 0.52, alpha: 1),
+        followsSystemAccent: false
     )
     static let rose = SpaceAccent(
         tag: 3,
@@ -40282,10 +40299,464 @@ struct SpaceAccent: Hashable, Sendable {
                 ]
             )
         ),
-        swatch: BrandColor(red: 0.72, green: 0.25, blue: 0.42, alpha: 1)
+        swatch: BrandColor(red: 0.72, green: 0.25, blue: 0.42, alpha: 1),
+        followsSystemAccent: false
+    )
+    static let blue = SpaceAccent(
+        tag: 4,
+        name: "blue",
+        legacyColors: [
+            BrandColor(red: 0, green: 0.33, blue: 0.579, alpha: 1),
+            BrandColor(red: 0.149, green: 0.446, blue: 0.716, alpha: 1),
+            BrandColor(red: 0.859, green: 0.921, blue: 0.952, alpha: 1)
+        ],
+        house: SpaceBranding(
+            colors: ColorPalette(
+                colors: [
+                    BrandColor(red: 0, green: 0.33, blue: 0.579, alpha: 1),
+                    BrandColor(red: 0.859, green: 0.921, blue: 0.952, alpha: 1),
+                    BrandColor(red: 0.149, green: 0.446, blue: 0.716, alpha: 1)
+                ]
+            ),
+            bannerPattern: SpaceBannerPattern.solid,
+            bannerStrength: 1,
+            readabilityFade: 0.45,
+            keepsControlsReadable: true,
+            themeMode: SpaceThemeMode.banner,
+            gradientAngle: 0,
+            textureStrength: 0,
+            iconStyle: SpaceIconStyle.layeredOhm,
+            symbolColor: nil,
+            ohm: SpaceOhm(
+                backplate: OhmBackplate.banner,
+                fieldDivision: OhmFieldDivision.barry,
+                ordinary: OhmOrdinary.none,
+                trim: OhmTrim.line,
+                symbol: OhmSymbol.fish,
+                chargeLayout: OhmChargeLayout.single,
+                backplateColorIndex: 2,
+                secondaryFieldColorIndex: 0,
+                ordinaryColorIndex: 1,
+                trimColorIndex: 1,
+                symbolColorIndex: 1,
+                startingPresetID: nil,
+                edgeColorIndex: 0,
+                palette: nil,
+                charge: nil,
+                plateScale: 1,
+                edgeWidth: 0.2,
+                divisionCount: 6,
+                finish: OhmFinish.flat,
+                ordinaryWidth: 1,
+                trimWeight: 0.75,
+                trimDetail: 12,
+                chargeScale: 1.2,
+                chargeOffset: 0,
+                chargeWeight: OhmChargeWeight.bold,
+                sheenAngle: 45,
+                sealTeeth: 12,
+                showsOutline: false,
+                depth: OhmDepth.soft,
+                paletteGradients: nil
+            ),
+            renderingVersion: 5,
+            folderColorIntensity: 0,
+            textColorMode: SpaceTextColorMode.automatic,
+            hasCustomAppearance: false,
+            gradientKind: nil,
+            symbolGradient: nil,
+            colorGradients: PaletteGradients(
+                slots: [
+                    BrandGradient(
+                        colors: ColorPalette(colors: [BrandColor(red: 0, green: 0.51, blue: 0.61, alpha: 1)]),
+                        kind: nil,
+                        angle: 90
+                    )
+                ]
+            )
+        ),
+        swatch: BrandColor(red: 0.149, green: 0.446, blue: 0.716, alpha: 1),
+        followsSystemAccent: false
+    )
+    static let green = SpaceAccent(
+        tag: 5,
+        name: "green",
+        legacyColors: [
+            BrandColor(red: 0.118, green: 0.169, blue: 0.133, alpha: 1),
+            BrandColor(red: 0.243, green: 0.361, blue: 0.263, alpha: 1),
+            BrandColor(red: 0.553, green: 0.749, blue: 0.604, alpha: 1)
+        ],
+        house: SpaceBranding(
+            colors: ColorPalette(
+                colors: [
+                    BrandColor(red: 0.118, green: 0.169, blue: 0.133, alpha: 1),
+                    BrandColor(red: 0.984, green: 0.961, blue: 0.902, alpha: 1),
+                    BrandColor(red: 0.553, green: 0.749, blue: 0.604, alpha: 1)
+                ]
+            ),
+            bannerPattern: SpaceBannerPattern.solid,
+            bannerStrength: 1,
+            readabilityFade: 0.45,
+            keepsControlsReadable: true,
+            themeMode: SpaceThemeMode.banner,
+            gradientAngle: 0,
+            textureStrength: 0,
+            iconStyle: SpaceIconStyle.layeredOhm,
+            symbolColor: nil,
+            ohm: SpaceOhm(
+                backplate: OhmBackplate.softShield,
+                fieldDivision: OhmFieldDivision.plain,
+                ordinary: OhmOrdinary.none,
+                trim: OhmTrim.none,
+                symbol: OhmSymbol.sprout,
+                chargeLayout: OhmChargeLayout.single,
+                backplateColorIndex: 2,
+                secondaryFieldColorIndex: 0,
+                ordinaryColorIndex: 1,
+                trimColorIndex: 1,
+                symbolColorIndex: 1,
+                startingPresetID: nil,
+                edgeColorIndex: 0,
+                palette: nil,
+                charge: nil,
+                plateScale: 1,
+                edgeWidth: 0,
+                divisionCount: 4,
+                finish: OhmFinish.flat,
+                ordinaryWidth: 1,
+                trimWeight: 0.75,
+                trimDetail: 12,
+                chargeScale: 1.21,
+                chargeOffset: 0,
+                chargeWeight: OhmChargeWeight.bold,
+                sheenAngle: 45,
+                sealTeeth: 12,
+                showsOutline: false,
+                depth: OhmDepth.figure,
+                paletteGradients: nil
+            ),
+            renderingVersion: 6,
+            folderColorIntensity: 0,
+            textColorMode: SpaceTextColorMode.automatic,
+            hasCustomAppearance: false,
+            gradientKind: nil,
+            symbolGradient: nil,
+            colorGradients: PaletteGradients(
+                slots: [
+                    BrandGradient(
+                        colors: ColorPalette(colors: [BrandColor(red: 0.243, green: 0.361, blue: 0.263, alpha: 1)]),
+                        kind: nil,
+                        angle: 90
+                    )
+                ]
+            )
+        ),
+        swatch: BrandColor(red: 0.238, green: 0.469, blue: 0.308, alpha: 1),
+        followsSystemAccent: false
+    )
+    static let pink = SpaceAccent(
+        tag: 6,
+        name: "pink",
+        legacyColors: [
+            BrandColor(red: 0.72, green: 0.25, blue: 0.42, alpha: 1),
+            BrandColor(red: 0.914, green: 0.376, blue: 0.294, alpha: 1),
+            BrandColor(red: 0.984, green: 0.961, blue: 0.902, alpha: 1)
+        ],
+        house: SpaceBranding(
+            colors: ColorPalette(
+                colors: [
+                    BrandColor(red: 0.165, green: 0.118, blue: 0.227, alpha: 1),
+                    BrandColor(red: 0.949, green: 0.757, blue: 0.306, alpha: 1),
+                    BrandColor(red: 0.914, green: 0.376, blue: 0.294, alpha: 1)
+                ]
+            ),
+            bannerPattern: SpaceBannerPattern.solid,
+            bannerStrength: 1,
+            readabilityFade: 0.45,
+            keepsControlsReadable: true,
+            themeMode: SpaceThemeMode.banner,
+            gradientAngle: 0,
+            textureStrength: 0,
+            iconStyle: SpaceIconStyle.layeredOhm,
+            symbolColor: nil,
+            ohm: SpaceOhm(
+                backplate: OhmBackplate.circle,
+                fieldDivision: OhmFieldDivision.plain,
+                ordinary: OhmOrdinary.none,
+                trim: OhmTrim.none,
+                symbol: OhmSymbol.spark,
+                chargeLayout: OhmChargeLayout.single,
+                backplateColorIndex: 2,
+                secondaryFieldColorIndex: 0,
+                ordinaryColorIndex: 1,
+                trimColorIndex: 1,
+                symbolColorIndex: 1,
+                startingPresetID: nil,
+                edgeColorIndex: 0,
+                palette: nil,
+                charge: nil,
+                plateScale: 1,
+                edgeWidth: 0,
+                divisionCount: 4,
+                finish: OhmFinish.flat,
+                ordinaryWidth: 1,
+                trimWeight: 0.75,
+                trimDetail: 12,
+                chargeScale: 1.21,
+                chargeOffset: 0,
+                chargeWeight: OhmChargeWeight.bold,
+                sheenAngle: 45,
+                sealTeeth: 12,
+                showsOutline: false,
+                depth: OhmDepth.figure,
+                paletteGradients: nil
+            ),
+            renderingVersion: 6,
+            folderColorIntensity: 0,
+            textColorMode: SpaceTextColorMode.automatic,
+            hasCustomAppearance: false,
+            gradientKind: nil,
+            symbolGradient: nil,
+            colorGradients: PaletteGradients(
+                slots: [
+                    BrandGradient(
+                        colors: ColorPalette(colors: [BrandColor(red: 0.349, green: 0.188, blue: 0.31, alpha: 1)]),
+                        kind: nil,
+                        angle: 90
+                    )
+                ]
+            )
+        ),
+        swatch: BrandColor(red: 0.84, green: 0.33, blue: 0.57, alpha: 1),
+        followsSystemAccent: false
+    )
+    static let purple = SpaceAccent(
+        tag: 7,
+        name: "purple",
+        legacyColors: [
+            BrandColor(red: 0.165, green: 0.118, blue: 0.227, alpha: 1),
+            BrandColor(red: 0.349, green: 0.188, blue: 0.31, alpha: 1),
+            BrandColor(red: 0.949, green: 0.757, blue: 0.306, alpha: 1)
+        ],
+        house: SpaceBranding(
+            colors: ColorPalette(
+                colors: [
+                    BrandColor(red: 0.165, green: 0.118, blue: 0.227, alpha: 1),
+                    BrandColor(red: 0.949, green: 0.757, blue: 0.306, alpha: 1),
+                    BrandColor(red: 0.914, green: 0.376, blue: 0.294, alpha: 1)
+                ]
+            ),
+            bannerPattern: SpaceBannerPattern.solid,
+            bannerStrength: 1,
+            readabilityFade: 0.45,
+            keepsControlsReadable: true,
+            themeMode: SpaceThemeMode.banner,
+            gradientAngle: 0,
+            textureStrength: 0,
+            iconStyle: SpaceIconStyle.layeredOhm,
+            symbolColor: nil,
+            ohm: SpaceOhm(
+                backplate: OhmBackplate.circle,
+                fieldDivision: OhmFieldDivision.plain,
+                ordinary: OhmOrdinary.none,
+                trim: OhmTrim.none,
+                symbol: OhmSymbol.spark,
+                chargeLayout: OhmChargeLayout.single,
+                backplateColorIndex: 2,
+                secondaryFieldColorIndex: 0,
+                ordinaryColorIndex: 1,
+                trimColorIndex: 1,
+                symbolColorIndex: 1,
+                startingPresetID: nil,
+                edgeColorIndex: 0,
+                palette: nil,
+                charge: nil,
+                plateScale: 1,
+                edgeWidth: 0,
+                divisionCount: 4,
+                finish: OhmFinish.flat,
+                ordinaryWidth: 1,
+                trimWeight: 0.75,
+                trimDetail: 12,
+                chargeScale: 1.21,
+                chargeOffset: 0,
+                chargeWeight: OhmChargeWeight.bold,
+                sheenAngle: 45,
+                sealTeeth: 12,
+                showsOutline: false,
+                depth: OhmDepth.figure,
+                paletteGradients: nil
+            ),
+            renderingVersion: 6,
+            folderColorIntensity: 0,
+            textColorMode: SpaceTextColorMode.automatic,
+            hasCustomAppearance: false,
+            gradientKind: nil,
+            symbolGradient: nil,
+            colorGradients: PaletteGradients(
+                slots: [
+                    BrandGradient(
+                        colors: ColorPalette(colors: [BrandColor(red: 0.349, green: 0.188, blue: 0.31, alpha: 1)]),
+                        kind: nil,
+                        angle: 90
+                    )
+                ]
+            )
+        ),
+        swatch: BrandColor(red: 0.54, green: 0.3, blue: 0.74, alpha: 1),
+        followsSystemAccent: false
+    )
+    static let graphite = SpaceAccent(
+        tag: 8,
+        name: "graphite",
+        legacyColors: [
+            BrandColor(red: 0.091, green: 0.095, blue: 0.106, alpha: 1),
+            BrandColor(red: 0.184, green: 0.189, blue: 0.202, alpha: 1),
+            BrandColor(red: 0.482, green: 0.514, blue: 0.549, alpha: 1)
+        ],
+        house: SpaceBranding(
+            colors: ColorPalette(
+                colors: [
+                    BrandColor(red: 0.091, green: 0.095, blue: 0.106, alpha: 1),
+                    BrandColor(red: 0.894, green: 0.868, blue: 0.814, alpha: 1),
+                    BrandColor(red: 0.184, green: 0.189, blue: 0.202, alpha: 1)
+                ]
+            ),
+            bannerPattern: SpaceBannerPattern.solid,
+            bannerStrength: 1,
+            readabilityFade: 0.45,
+            keepsControlsReadable: true,
+            themeMode: SpaceThemeMode.banner,
+            gradientAngle: 0,
+            textureStrength: 0.3,
+            iconStyle: SpaceIconStyle.layeredOhm,
+            symbolColor: nil,
+            ohm: SpaceOhm(
+                backplate: OhmBackplate.seal,
+                fieldDivision: OhmFieldDivision.plain,
+                ordinary: OhmOrdinary.none,
+                trim: OhmTrim.doubleRing,
+                symbol: OhmSymbol.raven,
+                chargeLayout: OhmChargeLayout.single,
+                backplateColorIndex: 2,
+                secondaryFieldColorIndex: 0,
+                ordinaryColorIndex: 1,
+                trimColorIndex: 1,
+                symbolColorIndex: 1,
+                startingPresetID: nil,
+                edgeColorIndex: 0,
+                palette: nil,
+                charge: nil,
+                plateScale: 1,
+                edgeWidth: 0.45,
+                divisionCount: 4,
+                finish: OhmFinish.flat,
+                ordinaryWidth: 1,
+                trimWeight: 0.9,
+                trimDetail: 12,
+                chargeScale: 1.2,
+                chargeOffset: 0,
+                chargeWeight: OhmChargeWeight.bold,
+                sheenAngle: 45,
+                sealTeeth: 12,
+                showsOutline: false,
+                depth: OhmDepth.none,
+                paletteGradients: nil
+            ),
+            renderingVersion: 5,
+            folderColorIntensity: 0,
+            textColorMode: SpaceTextColorMode.automatic,
+            hasCustomAppearance: false,
+            gradientKind: nil,
+            symbolGradient: nil,
+            colorGradients: nil
+        ),
+        swatch: BrandColor(red: 0.44, green: 0.46, blue: 0.5, alpha: 1),
+        followsSystemAccent: false
+    )
+    static let system = SpaceAccent(
+        tag: 9,
+        name: "system",
+        legacyColors: [
+            BrandColor(red: 0.08, green: 0.15, blue: 0.23, alpha: 1),
+            BrandColor(red: 0.22, green: 0.42, blue: 0.64, alpha: 1),
+            BrandColor(red: 0.88, green: 0.67, blue: 0.25, alpha: 1)
+        ],
+        house: SpaceBranding(
+            colors: ColorPalette(
+                colors: [
+                    BrandColor(red: 0.09, green: 0.133, blue: 0.22, alpha: 1),
+                    BrandColor(red: 0.949, green: 0.757, blue: 0.306, alpha: 1),
+                    BrandColor(red: 0.914, green: 0.376, blue: 0.294, alpha: 1)
+                ]
+            ),
+            bannerPattern: SpaceBannerPattern.solid,
+            bannerStrength: 1,
+            readabilityFade: 0.45,
+            keepsControlsReadable: true,
+            themeMode: SpaceThemeMode.banner,
+            gradientAngle: 0,
+            textureStrength: 0,
+            iconStyle: SpaceIconStyle.layeredOhm,
+            symbolColor: nil,
+            ohm: SpaceOhm(
+                backplate: OhmBackplate.softShield,
+                fieldDivision: OhmFieldDivision.plain,
+                ordinary: OhmOrdinary.none,
+                trim: OhmTrim.none,
+                symbol: OhmSymbol.brightStar,
+                chargeLayout: OhmChargeLayout.single,
+                backplateColorIndex: 2,
+                secondaryFieldColorIndex: 0,
+                ordinaryColorIndex: 1,
+                trimColorIndex: 1,
+                symbolColorIndex: 1,
+                startingPresetID: nil,
+                edgeColorIndex: 0,
+                palette: nil,
+                charge: nil,
+                plateScale: 1,
+                edgeWidth: 0,
+                divisionCount: 4,
+                finish: OhmFinish.flat,
+                ordinaryWidth: 1,
+                trimWeight: 0.75,
+                trimDetail: 12,
+                chargeScale: 1.21,
+                chargeOffset: 0,
+                chargeWeight: OhmChargeWeight.bold,
+                sheenAngle: 45,
+                sealTeeth: 12,
+                showsOutline: false,
+                depth: OhmDepth.figure,
+                paletteGradients: nil
+            ),
+            renderingVersion: 6,
+            folderColorIntensity: 0,
+            textColorMode: SpaceTextColorMode.automatic,
+            hasCustomAppearance: false,
+            gradientKind: nil,
+            symbolGradient: nil,
+            colorGradients: PaletteGradients(
+                slots: [
+                    BrandGradient(
+                        colors: ColorPalette(
+                            colors: [
+                                BrandColor(red: 0.18, green: 0.294, blue: 0.408, alpha: 1),
+                                BrandColor(red: 0.353, green: 0.608, blue: 0.784, alpha: 1)
+                            ]
+                        ),
+                        kind: nil,
+                        angle: 75
+                    )
+                ]
+            )
+        ),
+        swatch: BrandColor(red: 0.22, green: 0.42, blue: 0.64, alpha: 1),
+        followsSystemAccent: true
     )
 
-    static let all: [SpaceAccent] = [indigo, orange, teal, rose]
+    static let all: [SpaceAccent] = [indigo, orange, teal, rose, blue, green, pink, purple, graphite, system]
 
     static func named(_ name: String?) -> SpaceAccent? {
         all.first { $0.name == name }
@@ -40304,12 +40775,20 @@ struct SpaceAccent: Hashable, Sendable {
         let legacyColors: [BrandColor]
         let house: SpaceBranding
         let swatch: BrandColor
+        let followsSystemAccent: Bool
 
-        init(name: String, legacyColors: [BrandColor], house: SpaceBranding, swatch: BrandColor) {
+        init(
+            name: String,
+            legacyColors: [BrandColor],
+            house: SpaceBranding,
+            swatch: BrandColor,
+            followsSystemAccent: Bool
+        ) {
             self.name = name
             self.legacyColors = legacyColors
             self.house = house
             self.swatch = swatch
+            self.followsSystemAccent = followsSystemAccent
         }
     }
 }

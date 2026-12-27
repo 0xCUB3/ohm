@@ -132,7 +132,7 @@ internal sealed class SessionRepair(IIdSource ids, DateTimeOffset now) {
 
     /// The Space an empty session starts with when the native caller supplies none.
     private static SpaceState BlankSpace() => new(Guid.Empty, Guid.Empty,
-        new(BlankSpaceName, BlankSpaceSymbol, SpaceAccent.Indigo, null, StoredSessionCodec.DefaultBrowsingPreferences,
+        new(BlankSpaceName, BlankSpaceSymbol, SpaceAccent.System, null, StoredSessionCodec.DefaultBrowsingPreferences,
             StoredSessionCodec.DefaultCredentialPreferences, SpaceAccessPolicy.Open, true, null), [], [], [], [], []);
 
     #endregion

@@ -205,7 +205,7 @@ public sealed partial class BrowserContractsTests {
     [InlineData("tab", "placement", "\"sideways\"")]
     [InlineData("tab", "lastActivatedAt", "\"soon\"")]
     [InlineData("tab", "title", "\"\"")]
-    [InlineData("space", "accent", "\"purple\"")]
+    [InlineData("space", "accent", "\"chartreuse\"")]
     [InlineData("space", "accessPolicy", "\"future\"")]
     [InlineData("space", "isSavedTabsExpanded", "1")]
     [InlineData("folder", "location", "\"pinned\"")]

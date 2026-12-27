@@ -12,6 +12,7 @@ struct OrbitSymbolGrid: View {
     // MARK: - Static Variables
 
     private static let choices = [
+        Choice(id: "square.grid.2x2", label: "Default"),
         Choice(id: "house", label: "Home"), Choice(id: "briefcase", label: "Work"),
         Choice(id: "book", label: "Reading"), Choice(id: "graduationcap", label: "School"),
         Choice(id: "airplane", label: "Travel"), Choice(id: "cart", label: "Shopping"),
@@ -156,28 +157,54 @@ private struct OrbitSymbolButtonStyle: ButtonStyle {
     }
 }
 
-/// The accents a Space can wear, as a row of swatches.
+/// The accents a Space can wear, laid out in a responsive row or grid of swatches.
 struct SpaceAccentPicker: View {
     // MARK: - Static Variables
 
-    private static let diameter: CGFloat = 28
+    #if os(macOS)
+        private static let diameter: CGFloat = 26
+        private static let columns = 10
+        private static let spacing: CGFloat = 8
+    #else
+        private static let diameter: CGFloat = 28
+        private static let columns = 5
+        private static let spacing: CGFloat = 8
+    #endif
+
+    private static let systemRing = AngularGradient(
+        colors: [
+            SpaceAccent.indigo.color, SpaceAccent.blue.color, SpaceAccent.teal.color,
+            SpaceAccent.green.color, SpaceAccent.orange.color, SpaceAccent.rose.color,
+            SpaceAccent.pink.color, SpaceAccent.purple.color, SpaceAccent.indigo.color,
+        ],
+        center: .center)
 
     // MARK: - Variables
 
     @Binding var selection: SpaceAccent
 
+    @Environment(\.ohmAccent) private var ohmAccent
+
     // MARK: - Body
 
     var body: some View {
-        HStack(spacing: 12) {
-            ForEach(SpaceAccent.all, id: \.self) { accent in
+        LazyVGrid(
+            columns: Array(repeating: GridItem(.flexible(), spacing: Self.spacing), count: Self.columns),
+            spacing: Self.spacing
+        ) {
+            ForEach(SpaceAccent.pickerOrder, id: \.self) { accent in
                 let isSelected = accent == selection
                 Button {
                     selection = accent
                 } label: {
                     Circle()
-                        .fill(accent.color)
+                        .fill(accent.color(with: ohmAccent))
                         .frame(width: Self.diameter, height: Self.diameter)
+                        .overlay {
+                            if accent.followsSystemAccent {
+                                Circle().strokeBorder(Self.systemRing, lineWidth: 2.5)
+                            }
+                        }
                         .overlay {
                             if isSelected { Circle().stroke(.primary, lineWidth: 2.5).padding(-3) }
                         }
@@ -198,8 +225,18 @@ struct SpaceAccentPicker: View {
 }
 
 extension SpaceAccent {
+    /// Display order in pickers: System first, then a balanced spectrum ending with Graphite.
+    static let pickerOrder: [SpaceAccent] = [
+        .system, .indigo, .blue, .teal, .green, .orange, .rose, .pink, .purple, .graphite,
+    ]
+
     /// The one color that stands for the accent.
     var color: Color { Color(.sRGB, red: swatch.red, green: swatch.green, blue: swatch.blue) }
+
+    /// The color that stands for the accent, resolving to `systemAccent` when it follows the device accent.
+    func color(with systemAccent: Color) -> Color {
+        followsSystemAccent ? systemAccent : color
+    }
 }
 
 extension Color.Resolved {
@@ -219,11 +256,12 @@ struct SpaceAccentIcon: View {
     var size: CGFloat = 18
 
     @Environment(\.self) private var environment
+    @Environment(\.ohmAccent) private var ohmAccent
 
     // MARK: - Body
 
     var body: some View {
-        let fill = space.settings.accent.color
+        let fill = space.settings.accent.color(with: ohmAccent)
         let symbol = space.settings.symbol
         Image(systemName: isLocked ? "lock.fill" : symbol.isEmpty ? "circle.grid.2x2" : symbol)
             .resizable()

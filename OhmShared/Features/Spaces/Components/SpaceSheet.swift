@@ -48,6 +48,7 @@ struct SpaceSheet: View {
     private let partner: SpaceModel?
 
     @Environment(\.dismiss) private var dismiss
+    @Environment(\.ohmAccent) private var ohmAccent
     @State private var name: String
     @State private var symbol: String
     @State private var accent: SpaceAccent
@@ -78,7 +79,7 @@ struct SpaceSheet: View {
             partner = browser.isPrivateBrowsing ? nil : browser.shownSpace.flatMap { access.isLocked($0) ? nil : $0 }
         }
         _name = State(initialValue: edited?.settings.name ?? "")
-        _symbol = State(initialValue: edited?.settings.symbol ?? "circle")
+        _symbol = State(initialValue: edited?.settings.symbol ?? "square.grid.2x2")
         _accent = State(initialValue: edited?.settings.accent ?? Self.leastWorn(in: browser))
         _isShared = State(initialValue: partner != nil)
     }
@@ -149,11 +150,10 @@ struct SpaceSheet: View {
                     .submitLabel(.done)
                     .onSubmit(save)
                 #endif
-            OrbitSymbolGrid(selection: $symbol, fill: accent.color)
-            HStack {
+            OrbitSymbolGrid(selection: $symbol, fill: accent.color(with: ohmAccent))
+            VStack(alignment: .leading, spacing: 10) {
                 // The swatches are named already.
                 Text("Color").accessibilityHidden(true)
-                Spacer()
                 SpaceAccentPicker(selection: $accent)
             }
         } footer: {
@@ -244,8 +244,9 @@ struct SpaceSheet: View {
     /// The first color the fewest Spaces wear, which a new one starts with.
     private static func leastWorn(in browser: BrowserStore) -> SpaceAccent {
         let worn = browser.availableSpaces.map(\.settings.accent)
-        return SpaceAccent.all.min { first, second in
+        if worn.isEmpty { return .system }
+        return SpaceAccent.pickerOrder.min { first, second in
             worn.count { $0 == first } < worn.count { $0 == second }
-        } ?? .indigo
+        } ?? .system
     }
 }
