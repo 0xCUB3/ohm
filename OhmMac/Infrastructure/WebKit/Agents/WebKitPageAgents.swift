@@ -190,7 +190,7 @@ final class WebKitPageAgents {
     private var loopbackScripts: [UUID: WKUserScript] = [:]
     private var loopbackHandlers: [UUID: WebKitAgentActivityHandler] = [:]
     private var urlObservations: [UUID: NSKeyValueObservation] = [:]
-    var adHocStageIdleTimeout: Duration = .seconds(10)
+    var adHocStageIdleTimeout: Duration = .seconds(4)
     private var stages: [UUID: WebKitAgentStage] = [:]
     private var explicitStageHoldIDs: Set<UUID> = []
     /// Pages whose hold was let go while input was under way, which keep their stage until it ends.

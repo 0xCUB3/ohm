@@ -55,7 +55,7 @@ final class OhmOhmBrowserBridge: OhmBrowserBridge {
     private static let customScriptTimeout: Duration = .seconds(3600)
     private static let loadTimeout: Duration = .seconds(8)
     private static let inputTimeout: Duration = .seconds(10)
-    static var renderingHoldIdleTimeout: Duration = .seconds(15)
+    static var renderingHoldIdleTimeout: Duration = .seconds(6)
     private static let patience: Duration = .seconds(8)
     private static let noticeInterval: Duration = .seconds(6)
     private static let maxWarmAgentTabs = 6

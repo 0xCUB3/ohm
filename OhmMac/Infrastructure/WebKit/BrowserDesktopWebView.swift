@@ -86,6 +86,8 @@ final class BrowserDesktopWebView: WKWebView {
     private var backSwipeWindowResignObserver: NSObjectProtocol?
     private var pendingExternalLinkDrag: (url: URL, label: String?)?
     private var pendingExternalLinkDragTime: TimeInterval = 0
+    private var backgroundMediaSuspendTask: Task<Void, Never>?
+    private var hasSuspendedBackgroundMedia = false
 
     /// The person's click or key press the page may still be answering.
     var personInput: BrowserPersonInput? { lastPersonInput.flatMap { $0.isRecent ? $0 : nil } }
@@ -705,20 +707,69 @@ extension BrowserDesktopWebView: BrowserNativePageSurfaceLifecycle {
     }
 
     func didAttach(to host: BrowserWebHostView) {
-        if host.presentation == .presented { linkHover?.attach(to: host) }
+        if host.presentation == .presented {
+            linkHover?.attach(to: host)
+            resumeBackgroundMediaIfNeeded()
+        } else {
+            scheduleBackgroundMediaSuspensionIfEligible()
+        }
     }
 
     func willDetach(from host: BrowserWebHostView) {
         linkHover?.detach(from: host)
         cancelBackSwipe()
+        scheduleBackgroundMediaSuspensionIfEligible()
     }
 
     func presentationDidChange(in host: BrowserWebHostView) {
         if host.presentation == .presented {
             linkHover?.attach(to: host)
+            resumeBackgroundMediaIfNeeded()
         } else {
             linkHover?.detach(from: host)
             cancelBackSwipe()
+            scheduleBackgroundMediaSuspensionIfEligible()
+        }
+    }
+
+    private func resumeBackgroundMediaIfNeeded() {
+        backgroundMediaSuspendTask?.cancel()
+        backgroundMediaSuspendTask = nil
+        guard hasSuspendedBackgroundMedia else { return }
+        hasSuspendedBackgroundMedia = false
+        setAllMediaPlaybackSuspended(false)
+    }
+
+    /// Suspends silent or muted media decoding in off-screen tabs so hidden players and muted autoplay feeds
+    /// stop waking WebKit.GPU, while leaving unmuted background audio, PiP, capture, and staged agent pages active.
+    private func scheduleBackgroundMediaSuspensionIfEligible() {
+        backgroundMediaSuspendTask?.cancel()
+        backgroundMediaSuspendTask = Task { @MainActor [weak self] in
+            try? await Task.sleep(for: .milliseconds(300))
+            guard let self, !Task.isCancelled else { return }
+            self.backgroundMediaSuspendTask = nil
+            let isPresented =
+                (self.superview as? BrowserWebHostView)?.presentation == .presented
+                && self.window != nil
+            guard !isPresented, self.onWindowChange == nil,
+                self.cameraCaptureState == .none, self.microphoneCaptureState == .none,
+                self.menuHost?.pictureInPicture?.protectsPageResidency != true
+            else { return }
+            self.requestMediaPlaybackState { [weak self] state in
+                Task { @MainActor [weak self] in
+                    guard let self else { return }
+                    let stillHidden =
+                        !((self.superview as? BrowserWebHostView)?.presentation == .presented && self.window != nil)
+                    guard stillHidden, self.onWindowChange == nil,
+                        self.cameraCaptureState == .none, self.microphoneCaptureState == .none,
+                        self.menuHost?.pictureInPicture?.protectsPageResidency != true
+                    else { return }
+                    if state != .playing {
+                        self.hasSuspendedBackgroundMedia = true
+                        self.setAllMediaPlaybackSuspended(true)
+                    }
+                }
+            }
         }
     }
 }

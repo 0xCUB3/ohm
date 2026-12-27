@@ -20,8 +20,8 @@ final class OhmHiddenCopies {
     // MARK: - Static Variables
 
     private static let maximumCopies = 3
-    private static let idleLifetime: TimeInterval = 5 * 60
-    private static let expiryCheckInterval: Duration = .seconds(60)
+    private static let idleLifetime: TimeInterval = 90
+    private static let expiryCheckInterval: Duration = .seconds(30)
     private static let liveInstances = NSHashTable<OhmHiddenCopies>.weakObjects()
     private static var pressureSource: (any DispatchSourceMemoryPressure)?
 
