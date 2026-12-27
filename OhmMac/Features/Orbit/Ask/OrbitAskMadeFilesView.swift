@@ -14,6 +14,7 @@ struct OrbitAskMadeFilesView: View {
     let workspacePath: String?
 
     @Environment(\.orbitAskVisualTabs) private var tabs
+    @Environment(\.orbitAskGit) private var git
     @State private var files: [URL] = []
     @State private var previewed: URL?
 
@@ -50,7 +51,32 @@ struct OrbitAskMadeFilesView: View {
     @State private var icons: [String: NSImage] = [:]
 
     /// A tab opens what it can show and the preview the rest, so a script an agent wrote never runs from here.
+    /// One that isn't committed yet has its changes beside it.
     private func row(_ file: URL) -> some View {
+        let change = git?.change(at: file)
+        return HStack(spacing: 6) {
+            pill(file, change: change)
+            if let git, let change {
+                Button {
+                    git.show(change)
+                } label: {
+                    HStack(spacing: 5) {
+                        if let added = change.additions, let removed = change.deletions, added + removed > 0 {
+                            OrbitAskLineCounts(lines: .init(added: added, removed: removed))
+                        }
+                        Image(systemName: "chevron.right").font(.system(size: 9, weight: .semibold))
+                            .foregroundStyle(.secondary)
+                    }
+                    .padding(.horizontal, 8).frame(height: 30)
+                }
+                .buttonStyle(OrbitPressButtonStyle(cornerRadius: 8, showsHoverFill: true))
+                .help("Show Changes").accessibilityLabel("Show Changes")
+                .accessibilityIdentifier("orbit-ask-made-file-changes")
+            }
+        }
+    }
+
+    private func pill(_ file: URL, change: GitChangedFile?) -> some View {
         Button {
             if file.opensAsPage, let open = tabs.open { open(file) } else { previewed = file }
         } label: {
@@ -88,6 +114,9 @@ struct OrbitAskMadeFilesView: View {
         .contextMenu {
             Group {
                 Button("Quick Look", systemImage: "eye") { previewed = file }
+                if let git, let change {
+                    Button("Show Changes", systemImage: "plus.forwardslash.minus") { git.show(change) }
+                }
                 Button("Show in Finder", systemImage: "folder") {
                     NSWorkspace.shared.activateFileViewerSelecting([file])
                 }

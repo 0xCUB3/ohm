@@ -651,6 +651,31 @@
         "mac",
         "ios"
       ]
+    },
+    {
+      "id": "zero-token-scheduled-gates-and-push-webhooks",
+      "category": "new",
+      "message": "Scheduled tasks now support zero-token shell gate checks, skip-when-busy guards, and built-in push webhooks with HMAC signatures, payload filters, coalescing deduplication, and optional Tailscale Funnel public URLs.",
+      "platforms": [
+        "mac"
+      ]
+    },
+    {
+      "id": "agents-git-worktree-and-pr-review-inspector",
+      "category": "new",
+      "message": "Agents chats bound to a Git folder now show a branch, diff, and pull request pill in the header that opens a native Changes diff viewer, Worktrees manager, and Pull Request checks inspector.",
+      "platforms": [
+        "mac"
+      ]
+    },
+    {
+      "id": "live-steering-direct-youtube-transcripts-and-energy-cuts",
+      "category": "improved",
+      "message": "Steering a running Codex reply injects your follow-up directly into the live turn, YouTube transcripts read directly without opening a separate copy, background WebKit tabs suspend silent media to save battery, Context Awareness supports 90-day and 1-year retention and captures chat sender names, Used memory folds into the work timeline, and Search, Tabs, Agents, and Advanced settings expose all missing controls.",
+      "platforms": [
+        "mac",
+        "ios"
+      ]
     }
   ]
 }

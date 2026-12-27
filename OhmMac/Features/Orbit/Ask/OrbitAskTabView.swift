@@ -1,4 +1,5 @@
 import AppKit
+import OhmAgentRuntime
 import OhmCore
 import OhmMemory
 import SwiftUI
@@ -269,6 +270,15 @@ private struct OrbitAskTabContent: View, Equatable {
         let width: CGFloat
     }
 
+    /// What the chat's folder is read again for: another folder, another step in it, or a look at the window.
+    private struct GitKey: Equatable {
+        let folder: String?
+        let turnID: UUID?
+        let stepCount: Int
+        let isRunning: Bool
+        let isActive: Bool
+    }
+
     private struct RemoteSurfaceLoadKey: Equatable {
         let threadID: UUID
         let hostID: UUID
@@ -418,7 +428,12 @@ private struct OrbitAskTabContent: View, Equatable {
             }
         }
         .environment(\.orbitAskVisualTabs, visualTabs).environment(\.orbitAskFileOpener, fileOpener)
+        .environment(\.orbitAskGit, header.git)
         .task(id: remoteSurfaceLoadKey) { await followRemoteSurfaces() }
+        .task(id: gitKey) { await followFolder() }
+        .sheet(isPresented: Binding(get: { header.git.tab != nil }, set: { if !$0 { header.git.tab = nil } })) {
+            OrbitAskGitReviewSheet(git: header.git, actions: gitActions)
+        }
         .sheet(item: $previewedFile) { item in
             OrbitAskFilePreviewSheet(
                 file: item,
@@ -689,6 +704,61 @@ private struct OrbitAskTabContent: View, Equatable {
         fetchedSettledRemoteKeys.insert(sessionKey)
     }
 
+    // MARK: - Actions - Repository
+
+    private var gitKey: GitKey {
+        let last = thread?.turns.last
+        let isShown = visibleThreadID != nil && model?.browser.isPrivateBrowsing != true
+        return GitKey(
+            folder: isShown && thread?.hostDeviceID == nil ? thread?.workspacePath : nil, turnID: last?.id,
+            stepCount: last?.steps.count { $0.isFinished } ?? 0, isRunning: thread?.isRunning == true,
+            isActive: appearsActive)
+    }
+
+    /// Reads the chat's folder, once its agent paused for a moment: one that works takes many steps a second.
+    private func followFolder() async {
+        let key = gitKey
+        if key.folder != nil, key.isRunning, key.stepCount > 0 {
+            do { try await Task.sleep(for: .milliseconds(400)) } catch { return }
+        }
+        header.git.follow(key.folder)
+    }
+
+    private var gitActions: OrbitAskGitReviewSheet.Actions {
+        let folder = { (path: String) in AskFolder(path: path) }
+        return OrbitAskGitReviewSheet.Actions(
+            write: { prompt in
+                let id = current?.id ?? spaceID
+                let draft = ask.draft(for: id)
+                ask.setDraft(draft.isEmpty ? prompt : draft + "\n\n" + prompt, for: id)
+                requestComposerFocus()
+            },
+            openPage: { _ = ask.openLink?($0, nil) },
+            switchFolder: thread?.isRunning == true
+                ? nil
+                : { path in
+                    guard let chat = current, !chat.isRunning else { return }
+                    Task {
+                        let approved = await OhmWorkspaceService().approveUserSelectedFolder(path) ?? path
+                        ask.setFolder(folder(approved), for: chat.id)
+                    }
+                },
+            startChat: { path in
+                Task {
+                    let approved = await OhmWorkspaceService().approveUserSelectedFolder(path) ?? path
+                    actions.start(in: folder(approved))
+                }
+            },
+            isBusy: { path in
+                ask.threads.contains { chat in
+                    chat.isRunning && chat.hostDeviceID == nil
+                        && chat.workspacePath.map { AgentWorktreeManager.isInsideOrEqual($0, root: path) } == true
+                }
+            })
+    }
+
+    // MARK: - Actions - Pages
+
     private var chatItems: [OrbitAskPageCards.Item] {
         guard let model, let thread else { return [] }
         return model.agentPreviews(of: thread, in: ask)
@@ -773,6 +843,11 @@ private struct OrbitAskTabContent: View, Equatable {
             } else if !isDrawer {
                 fullTabHeader(in: room).zIndex(1)
             }
+            if isDrawer {
+                // The window's toolbar has no room beside the title.
+                OrbitAskGitPill(git: header.git, height: 26).padding(.horizontal, 8).padding(.bottom, 6)
+                    .frame(maxWidth: .infinity, alignment: .leading).zIndex(1)
+            }
             if !isDrawer && (thread?.turns.isEmpty ?? true) {
                 VStack(spacing: 12) {
                     if let contextLabel = thread?.workspaceName {
@@ -846,6 +921,7 @@ private struct OrbitAskTabContent: View, Equatable {
             } else if let thread, !thread.turns.isEmpty {
                 Text(verbatim: thread.title).lineLimit(1).font(.body.weight(.medium))
             }
+            OrbitAskGitPill(git: header.git)
             Spacer(minLength: 0)
             if !room.hasRoom, let model, let thread, !chatItems.isEmpty {
                 OrbitAgentPreviewsButton(
