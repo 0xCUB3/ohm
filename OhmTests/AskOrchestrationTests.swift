@@ -8,10 +8,22 @@ import XCTest
 
 @MainActor
 final class AskOrchestrationTests: XCTestCase {
+    private let effortKey = "ohm.ask.modelEfforts"
     private let dir = FileManager.default.temporaryDirectory.appending(path: "ohm-orch-\(UUID().uuidString)")
     private lazy var archive = OhmLocalArchive<[BrowserAskThread]>(url: dir.appending(path: "threads.json"))
+    private var keptModelEfforts: Any?
+
+    override func setUp() async throws {
+        keptModelEfforts = UserDefaults.standard.object(forKey: effortKey)
+        UserDefaults.standard.removeObject(forKey: effortKey)
+    }
 
     override func tearDown() async throws {
+        if let keptModelEfforts {
+            UserDefaults.standard.set(keptModelEfforts, forKey: effortKey)
+        } else {
+            UserDefaults.standard.removeObject(forKey: effortKey)
+        }
         try? FileManager.default.removeItem(at: dir)
     }
 

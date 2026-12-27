@@ -16,15 +16,15 @@ final class BrowserMacExternalOpening {
         self.windows = windows
     }
 
-    func open(_ urls: [URL], handoff: PageReference? = nil) async {
+    func open(_ urls: [URL], handoff: PageReference? = nil, isHandoff: Bool = false) async {
         let documents = urls.filter(\.isFileURL)
         if !documents.isEmpty { await openDocuments(documents) }
-        for url in urls where !url.isFileURL { await openLink(url, handoff: handoff) }
+        for url in urls where !url.isFileURL { await openLink(url, handoff: handoff, isHandoff: isHandoff) }
     }
 
     @discardableResult
-    func openLink(_ url: URL, handoff: PageReference? = nil) async -> Bool {
-        if handoff == nil, BrowserAppPreferenceStore.shared.opensExternalLinksInMiniWindow,
+    func openLink(_ url: URL, handoff: PageReference? = nil, isHandoff: Bool = false) async -> Bool {
+        if !isHandoff, handoff == nil, BrowserAppPreferenceStore.shared.opensExternalLinksInMiniWindow,
             let (placement, space) = await space(for: url)
         {
             let source = placement.windowID.flatMap(application.windowCoordinator.existingModel)?.pages

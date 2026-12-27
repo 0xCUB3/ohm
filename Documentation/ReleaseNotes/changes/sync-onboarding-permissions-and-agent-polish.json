@@ -485,6 +485,29 @@
         "mac",
         "ios"
       ]
+    },
+    {
+      "id": "unified-hover-sidebar-and-agent-pickers",
+      "category": "improved",
+      "message": "The Mac hover sidebar and Agents panel now match the pinned sidebar buttons, glass controls, and recessed address field, and the model, effort, and permissions pickers share one style across platforms while remembering your effort choice for each model.",
+      "platforms": [
+        "mac",
+        "ios"
+      ]
+    },
+    {
+      "id": "mini-window-and-shift-click-peek",
+      "category": "improved",
+      "message": "Quick Window is now Mini Window with a compact bar shared with Shift-click Peek, live promotion to a Space tab without reloading, and a Tabs setting to open links from other apps in a Mini Window."
+    },
+    {
+      "id": "mobile-multiline-ask-idle-tabs-and-neutral-dark-parity",
+      "category": "improved",
+      "message": "The Ask bar on iPhone and iPad now grows up to six lines as you type, finished Mac browser tabs no longer linger in mobile chats while live tabs open in Ohm, and dark mode uses neutral charcoal with your chosen Accent Color across Mac, iPhone, and iPad.",
+      "platforms": [
+        "mac",
+        "ios"
+      ]
     }
   ]
 }

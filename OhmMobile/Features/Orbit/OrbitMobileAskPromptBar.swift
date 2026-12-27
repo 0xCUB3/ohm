@@ -542,7 +542,7 @@ struct OrbitMobilePromptOptions: View {
         Button {
             showsEfforts = true
         } label: {
-            Label(effort.title, systemImage: Self.gauge(of: effort, among: chosen.efforts))
+            Label(effort.title, systemImage: effort.gauge(in: chosen.efforts))
         }
         .disabled(isRunning || !isTargetReachable)
         .ohmPopover(isPresented: $showsEfforts, arrowEdge: .bottom) {
@@ -553,14 +553,6 @@ struct OrbitMobilePromptOptions: View {
         }
         .accessibilityLabel(Text("Reasoning effort"))
         .accessibilityValue(Text(verbatim: effort.title))
-    }
-
-    /// The gauge nearest to where `effort` lies among the levels its model has.
-    private static func gauge(of effort: BrowserAskEffort, among efforts: [BrowserAskEffort]) -> String {
-        let index = efforts.firstIndex { $0.id == effort.id } ?? 0
-        let share = Double(index) / Double(max(1, efforts.count - 1)) * 100
-        let level = [0, 33, 50, 67, 100].min { abs(Double($0) - share) < abs(Double($1) - share) } ?? 50
-        return "gauge.with.dots.needle.\(level)percent"
     }
 
     // MARK: - Actions - Options

@@ -28,6 +28,7 @@ final class BrowserMacShell {
     private struct PendingOpen {
         let urls: [URL]
         let handoff: PageReference?
+        let isHandoff: Bool
     }
 
     private struct PendingSignIn {
@@ -164,7 +165,9 @@ final class BrowserMacShell {
         pendingCredentialExchangeTokens = []
         if let running, !opens.isEmpty {
             Task { @MainActor in
-                for open in opens { await running.externalOpening.open(open.urls, handoff: open.handoff) }
+                for open in opens {
+                    await running.externalOpening.open(open.urls, handoff: open.handoff, isHandoff: open.isHandoff)
+                }
             }
         }
         for signIn in signIns {
@@ -231,16 +234,18 @@ final class BrowserMacShell {
         return running.dockMenu.menu()
     }
 
-    func openExternal(_ urls: [URL], handoff: PageReference? = nil) -> Bool {
+    func openExternal(_ urls: [URL], handoff: PageReference? = nil, isHandoff: Bool = false) -> Bool {
         let accepted = urls.filter {
             $0.isFileURL ? ExternalLocalDocument.accepts($0) : ExternalWebLink.accepts($0)
         }
         guard !accepted.isEmpty else { return true }
         guard let running else {
-            pendingOpens.append(PendingOpen(urls: accepted, handoff: handoff))
+            pendingOpens.append(PendingOpen(urls: accepted, handoff: handoff, isHandoff: isHandoff))
             return true
         }
-        Task { @MainActor in await running.externalOpening.open(accepted, handoff: handoff) }
+        Task { @MainActor in
+            await running.externalOpening.open(accepted, handoff: handoff, isHandoff: isHandoff)
+        }
         return true
     }
 
@@ -255,7 +260,7 @@ final class BrowserMacShell {
             return false
         }
         let reference = PageReference(handoff: url)
-        return openExternal([reference?.page ?? url], handoff: reference)
+        return openExternal([reference?.page ?? url], handoff: reference, isHandoff: true)
     }
 
     private func handleCredentialExchange(token: UUID) {

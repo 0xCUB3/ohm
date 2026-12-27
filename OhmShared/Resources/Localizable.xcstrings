@@ -5996,6 +5996,9 @@
     "Microphone Access Is Off for Ohm" : {},
     "Middle name" : {},
     "Midnight" : {},
+    "Mini Window" : {},
+    "Mini Window and Peek" : {},
+    "Mini Windows" : {},
     "Minimize" : {},
     "Mint" : {},
     "Mir" : {
@@ -6252,6 +6255,7 @@
       }
     },
     "New Group" : {},
+    "New Mini Window" : {},
     "New Nested Folder" : {
       "localizations" : {
         "ar" : {
@@ -7013,6 +7017,7 @@
     "Open Agents in Tab" : {},
     "Open Ask" : {},
     "Open Ask in Tab" : {},
+    "Open Audio in New Mini Window" : {},
     "Open Audio in New Quick Window" : {},
     "Open Audio in New Tab" : {},
     "Open Chat" : {},
@@ -7034,6 +7039,8 @@
     "Open Frame in New Tab" : {},
     "Open Full Disk Access Settings" : {},
     "Open GitHub Issue" : {},
+    "Open Here" : {},
+    "Open Image in New Mini Window" : {},
     "Open Image in New Quick Window" : {},
     "Open Image in New Tab" : {},
     "Open Last Active Tab" : {},
@@ -7047,6 +7054,7 @@
         }
       }
     },
+    "Open Link in Mini Window" : {},
     "Open Link in New Quick Window" : {},
     "Open Link in New Tab" : {},
     "Open Link in Peek" : {},
@@ -7138,6 +7146,7 @@
     },
     "Open This Page in %@" : {},
     "Open This Page in Another Space" : {},
+    "Open Video in New Mini Window" : {},
     "Open Video in New Quick Window" : {},
     "Open Video in New Tab" : {},
     "Open Website" : {},
@@ -7212,6 +7221,7 @@
     "Open in Background" : {},
     "Open in Background Tab" : {},
     "Open in Current Space" : {},
+    "Open in Mini Window" : {},
     "Open in New Tab" : {},
     "Open in Other Space" : {},
     "Open in Private Browsing" : {},
@@ -7232,6 +7242,7 @@
         }
       }
     },
+    "Open links from other apps in a Mini Window" : {},
     "Open new tabs at" : {},
     "Open new tabs in the current folder" : {},
     "Open pages keep their current engine." : {},
@@ -7809,6 +7820,7 @@
     "Press %@ Again to %@" : {},
     "Press %@ again to %@" : {},
     "Press Tab to %@" : {},
+    "Press ⇧⌘ as you click a link to do the opposite." : {},
     "Preview" : {},
     "Preview hover" : {},
     "Preview of %@ in a Ohm window" : {},
@@ -11535,6 +11547,7 @@
     "View Screen" : {},
     "View Source" : {},
     "View on Chrome Web Store" : {},
+    "View on Mac" : {},
     "View pages side by side, change focus, and rearrange cards." : {},
     "View the Roadmap" : {},
     "View your Mac’s desktop, a window, or a tab from your other devices." : {},
@@ -12040,6 +12053,7 @@
     "extensions add-ons Chrome Web Store install remove" : {},
     "extensions permissions Chromium Chrome Web Store install copies Spaces" : {},
     "extensions popup menu cycle pinned toolbar" : {},
+    "external apps Mini Window Quick Window Peek pinned saved routing open" : {},
     "external apps Quick Window Peek pinned saved routing open" : {
       "localizations" : {
         "ar" : {
@@ -12196,6 +12210,7 @@
         }
       }
     },
+    "little arc quick window lookup" : {},
     "look and feel theme accent color transparency page zoom percentage sidebar left right borderless window fullscreen layout interface animation motion page cards folder groups highlights counts borders preview density spacing padding scale icons space size fit automatic" : {},
     "looked through tabs" : {},
     "macOS blocked access. Check System Settings > Privacy & Security (Files & Folders or Full Disk Access), then try again." : {},
