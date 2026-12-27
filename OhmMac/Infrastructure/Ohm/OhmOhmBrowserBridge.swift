@@ -1067,7 +1067,12 @@ final class OhmOhmBrowserBridge: OhmBrowserBridge {
 
         if let ask = application.intelligence?.ask {
             let turns = ask.finishedTurns(
-                in: space.id, matching: query, limit: 2, excludingThreadID: excludingThreadID, maxChats: 40)
+                in: space.id, matching: query, limit: 4, excludingThreadID: excludingThreadID, maxChats: 40
+            ).filter { turn in
+                // Skip turns where either side contained a detected secret so echoed passwords never cross chats.
+                MemoryRiskScanner.scrubSecrets(turn.prompt).detectedKinds.isEmpty
+                    && MemoryRiskScanner.scrubSecrets(turn.reply).detectedKinds.isEmpty
+            }.prefix(2)
             if !turns.isEmpty {
                 lines.append("Related earlier chats in this Space:")
                 for turn in turns {

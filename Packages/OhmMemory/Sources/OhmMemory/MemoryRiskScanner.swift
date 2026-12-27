@@ -128,7 +128,7 @@ public enum MemoryRiskScanner {
             ),
             (
                 "spoken_secret",
-                #"(?i)\b((?:use|uses|used|enter|type|set|keep)\s+(?:the\s+|my\s+|our\s+)?(?:password|passphrase|passcode)\s+)(?!\[REDACTED:|(?:manager|managers|field|fields|prompt|prompts|dialog|setting|settings|policy|policies|sharing|reset|autofill|entry|entries|check|checks)\b)[^\s"'`,;()\[\]{}<>]{4,}"#,
+                #"(?i)\b((?:(?:use|uses|used|using|with|enter|type|set|keep)\s+(?:(?:the|my|our|this|a)\s+)?(?:[A-Za-z0-9_-]+\s+)?|the\s+[A-Za-z0-9_-]+\s+)(?:password|passphrase|passcode)\s+)(?!\[REDACTED:|(?:manager|managers|generator|generators|field|fields|prompt|prompts|dialog|setting|settings|policy|policies|sharing|reset|autofill|entry|entries|check|checks|store|vault|sync|list|history|hint|rule|rules|strength|length|change|recovery|rotation|export|import|format|form|screen|page|step|flow|for|to|on|in|at|of|with|from|that|this|works|failed|error)\b)(?:"[^"\r\n]{4,}"|'[^'\r\n]{4,}'|`[^`\r\n]{4,}`|[^\s"'`,;()\[\]{}<>]{4,})"#,
                 "$1[REDACTED:secret]"
             ),
             (
