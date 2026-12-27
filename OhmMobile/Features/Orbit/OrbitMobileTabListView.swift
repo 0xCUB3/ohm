@@ -380,7 +380,9 @@ private struct OrbitMobileFolderIcon: View {
     }
 
     private var tint: Color {
-        guard let color = folder.color, !color.matches(.folderDefault) else { return space.settings.accent.color }
+        guard let color = folder.color, !color.matches(.folderDefault) else {
+            return space.settings.accent.color(with: environment.ohmAccent)
+        }
         return Color(.sRGB, red: color.red, green: color.green, blue: color.blue, opacity: color.alpha)
     }
 

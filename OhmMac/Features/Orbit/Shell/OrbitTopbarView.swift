@@ -687,25 +687,53 @@ struct OrbitDownloadsButton: View {
     }
 }
 
-/// Safari's arrow in a circle. While something downloads the circle is a track that fills as it arrives.
+/// Safari's arrow in a circle. While something downloads the circle fills smoothly as it arrives, then settles with a
+/// brief completion pulse when the download finishes.
 private struct OrbitDownloadsIcon: View {
     let isLive: Bool
     let progress: Double?
 
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @State private var showsDone = false
+    @State private var completionGeneration = 0
+
     var body: some View {
-        Image(systemName: "arrow.down.circle")
-            .opacity(isLive ? 0 : 1)
-            .overlay {
-                if isLive {
-                    ZStack {
-                        Image(systemName: "arrow.down").resizable().scaledToFit().padding(5)
-                        Circle().stroke(.quaternary, lineWidth: 1.5)
-                        Circle().trim(from: 0, to: min(max(progress ?? 0, 0), 1))
-                            .stroke(.primary, style: StrokeStyle(lineWidth: 1.5, lineCap: .round))
-                            .rotationEffect(.degrees(-90))
-                    }
+        ZStack {
+            if isLive {
+                ZStack {
+                    Image(systemName: "arrow.down").resizable().scaledToFit().padding(5)
+                    Circle().stroke(.quaternary, lineWidth: 1.5)
+                    Circle().trim(from: 0, to: min(max(progress ?? 0, 0), 1))
+                        .stroke(.primary, style: StrokeStyle(lineWidth: 1.5, lineCap: .round))
+                        .rotationEffect(.degrees(-90))
+                        .animation(OhmMotion.resolved(OhmMotion.chrome, reduceMotion: reduceMotion), value: progress)
                 }
+                .transition(.opacity)
+            } else if showsDone {
+                Image(systemName: "checkmark.circle")
+                    .foregroundStyle(OhmStatusTone.positive)
+                    .symbolEffect(.bounce, options: .nonRepeating, value: completionGeneration)
+                    .transition(.opacity)
+            } else {
+                Image(systemName: "arrow.down.circle")
+                    .transition(.opacity)
             }
+        }
+        .animation(OhmMotion.resolved(OhmMotion.hoverFade, reduceMotion: reduceMotion), value: isLive)
+        .animation(OhmMotion.resolved(OhmMotion.hoverFade, reduceMotion: reduceMotion), value: showsDone)
+        .onChange(of: isLive) { wasLive, nowLive in
+            if nowLive {
+                showsDone = false
+            } else if wasLive {
+                completionGeneration += 1
+                showsDone = true
+            }
+        }
+        .task(id: completionGeneration) {
+            guard showsDone else { return }
+            try? await Task.sleep(for: .seconds(2.4))
+            if !Task.isCancelled { showsDone = false }
+        }
     }
 }
 

@@ -1772,6 +1772,9 @@
       }
     },
     "Add “%@”?" : {},
+    "Added %lld extensions" : {},
+    "Added 1 extension" : {},
+    "Adding extension %lld of %lld…" : {},
     "Address" : {
       "localizations" : {
         "ar" : {
@@ -3551,6 +3554,8 @@
     "Couldn’t Open Device" : {},
     "Couldn’t Open Ohm" : {},
     "Couldn’t Sync" : {},
+    "Couldn’t add %@" : {},
+    "Couldn’t add %lld extensions" : {},
     "Couldn’t change the default browser. %@" : {},
     "Couldn’t change the lock on “%@”" : {},
     "Couldn’t clear everything" : {},
@@ -4575,6 +4580,7 @@
         }
       }
     },
+    "Extensions (%lld)" : {},
     "Extensions active" : {},
     "Extensions aren’t available on this device." : {},
     "Extensions can’t be changed in a private window." : {},
@@ -5753,6 +5759,7 @@
     "Link Broken" : {},
     "Link Colors" : {},
     "Link a Mac in Settings anytime to use local AI providers." : {},
+    "Link a Mac in Settings › Devices to use Claude, Codex, Antigravity, and other models." : {},
     "Link destination" : {},
     "Linked" : {},
     "Linked Devices" : {},
@@ -11531,6 +11538,7 @@
         }
       }
     },
+    "View All" : {},
     "View Original" : {},
     "View Page" : {},
     "View Password" : {

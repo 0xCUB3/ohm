@@ -508,6 +508,28 @@
         "mac",
         "ios"
       ]
+    },
+    {
+      "id": "live-agent-milestones-helium-discovery-and-tab-cards",
+      "category": "improved",
+      "message": "Agents across Claude, Codex, Antigravity, and Pi now stream brief milestone updates between folded tool steps, discover live Antigravity models including Gemini Helium, show live preview cards with click indicators for local agent tabs, and keep composer focus on New Chat.",
+      "platforms": [
+        "mac",
+        "ios"
+      ]
+    },
+    {
+      "id": "concentric-radii-shared-window-ground-and-downloads-animation",
+      "category": "improved",
+      "message": "Mac popovers, flyouts, and the Command Bar now use concentric corner radii with a Tab hint for switching between Search and Ask, both sidebars and the light Start Page share one translucent window ground, Agents avoids showing two sidebars in vertical mode, and the Downloads button uses an outlined arrow that animates for progress and completion.",
+      "platforms": [
+        "mac"
+      ]
+    },
+    {
+      "id": "passwords-export-extension-import-read-aloud-and-space-palette",
+      "category": "fixed",
+      "message": "Fixed Apple Passwords export authorization error 1004 on Mac, brought Chrome Web Store extensions along when importing Chromium browsers, fixed Read Aloud on iPhone and iPad in Silent Mode, moved paired device permissions inline in Settings, and added the default 4-squares icon and 10 colors with a System accent default to Edit Space."
     }
   ]
 }

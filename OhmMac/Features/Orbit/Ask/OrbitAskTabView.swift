@@ -718,17 +718,16 @@ private struct OrbitAskTabContent: View, Equatable {
 
     // MARK: - Actions - Header & Threads
 
-    /// The chat list on the vertical sidebar's ground, which sets it apart without a line, and the seam that resizes
-    /// it.
+    /// The chat list on the shared window ground with a crisp hairline, matching macOS's intermediary list pattern.
     private func history(width: CGFloat) -> some View {
         threadList(inline: true, selected: activeThreadID)
             .frame(width: width)
-            .background {
-                if #available(macOS 26, *) {
-                    OrbitVisualEffectRepresentable(material: .popover, blendingMode: .withinWindow)
-                } else {
-                    OrbitVisualEffectRepresentable(material: .sidebar, blendingMode: .behindWindow)
-                }
+            .background { OrbitWindowGround() }
+            .overlay(alignment: .trailing) {
+                Rectangle()
+                    .fill(Color(nsColor: .separatorColor).opacity(0.45))
+                    .frame(width: 0.5)
+                    .allowsHitTesting(false)
             }
             .overlay(alignment: .trailing) {
                 OrbitResizeSeam(

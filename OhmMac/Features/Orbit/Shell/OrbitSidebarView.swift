@@ -693,7 +693,7 @@ private struct OrbitSidebarFolderRow: View {
         if let color = folder.color, !color.matches(.folderDefault) {
             return Color(.sRGB, red: color.red, green: color.green, blue: color.blue, opacity: color.alpha)
         }
-        return space.settings.accent.color
+        return space.settings.accent.color(with: environment.ohmAccent)
     }
 
     /// `color` as it reads on a dark sidebar: brighter in its own hue, and lighter once that is at its brightest.
