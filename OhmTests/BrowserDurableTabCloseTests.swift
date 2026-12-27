@@ -69,6 +69,52 @@ final class BrowserDurableTabCloseTests: XCTestCase {
         XCTAssertEqual(closedWindows, 1)
     }
 
+    /// With no window left, New Window reopens the Space that just lost its
+    /// last tab. The app's own selection may still show that URL elsewhere.
+    func testNewWindowAfterClosingLastTabReopensTheEmptiedSpace() throws {
+        let key = "OHM_ISOLATED_PERSISTENCE_ID"
+        let previous = ProcessInfo.processInfo.environment[key]
+        let profile = UUID().uuidString.lowercased()
+        setenv(key, profile, 1)
+        defer {
+            if let previous { setenv(key, previous, 1) } else { unsetenv(key) }
+            UserDefaults.standard.removePersistentDomain(
+                forName: BrowserLaunchEnvironment.isolatedDefaultsSuiteName(isolationID: profile))
+        }
+        let environment = BrowserLaunchEnvironment.current
+        guard environment.requiresIsolation, environment.persistentIsolationID == profile else {
+            return XCTFail("Expected a fresh isolated session")
+        }
+        let directory = try XCTUnwrap(BrowserStore.sessionDirectory(for: environment))
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let app = try BrowserMacApplication()
+        let host = WebKitShellHost()
+        let windows = BrowserMacWindows(application: app, engineHost: host)
+        defer {
+            withExtendedLifetime(host) { windows.activeBrowserWindow?.close() }
+        }
+        let address = try XCTUnwrap(URL(string: "https://example.org/"))
+        let other = try XCTUnwrap(app.browser.openNewTab(url: address))
+        let coordinator = app.windowCoordinator
+        let request = BrowserMacWindowRequest.normal(sourceWindowID: nil)
+        let browser = try XCTUnwrap(coordinator.model(for: request)?.browser)
+        try browser.addSpace()
+        let space = browser.selectedSpaceID
+        XCTAssertTrue(browser.openAddress(address, in: space))
+        let last = try XCTUnwrap(browser.shownTab?.id)
+        browser.closesWithLastTab = { [weak coordinator] in coordinator?.closeWindow(request.id) }
+
+        XCTAssertTrue(browser.closeTab(last))
+        XCTAssertNil(coordinator.existingModel(for: request.id))
+        try XCTUnwrap(BrowserMacCommand.newWindow.withoutWindow).run(windows)
+
+        let reopened = try XCTUnwrap(coordinator.existingModel(for: request.id)?.browser)
+        XCTAssertEqual(reopened.selectedSpaceID, space)
+        XCTAssertNil(reopened.shownTab?.url)
+        XCTAssertTrue(try XCTUnwrap(reopened.shownSpace).archive.contains(tabID: last))
+        XCTAssertEqual(app.browser.shownTab?.id, other)
+    }
+
     /// Clear Other Tabs archives the shown Space's open tabs however recently
     /// they were used, but the shown one, keeps its pinned and saved tabs, and
     /// leaves other Spaces alone, even a tab there past its cleanup lifetime.

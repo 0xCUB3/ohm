@@ -7,7 +7,7 @@ struct BrowserMacCommand {
     // MARK: - Static Variables
 
     static let newWindow = cmd(
-        .newWindow, withoutWindow: .always { $0.open(.normal(sourceWindowID: nil), activation: .key) }
+        .newWindow, withoutWindow: .always { $0.openNewWindow(beside: nil) }
     ) { $0.openNewWindow() }
     static let newBlankWindow = cmd(.newBlankWindow) { $0.openBlankWindow() }
     static let newQuickWindow = cmd(.newQuickWindow, withoutWindow: .always { $0.openNewQuickWindow() }) {
