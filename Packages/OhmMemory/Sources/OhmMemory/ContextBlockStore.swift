@@ -456,7 +456,7 @@ public actor ContextBlockStore {
     }
 
     private func index(_ id: Int64, body: String?) throws {
-        let text = try body ?? readBlocks(id, offset: 0, end: Int.max)
+        let text = try body ?? readBlocks(id, offset: 0, end: Int.max).text
         try execute(
             "UPDATE context_revision SET preview_text=? WHERE id=?",
             [.text(String(text.prefix(320))), .number(id)])
@@ -574,15 +574,15 @@ public actor ContextBlockStore {
                 offset <= total
             else { return nil }
             let end = offset + min(maxChars, total - offset)
-            let text = try readBlocks(id, offset: offset, end: end)
-            guard text.count == end - offset else { throw Failure.corruptData }
+            let (text, pieceChars) = try readBlocks(id, offset: offset, end: end)
+            guard pieceChars == end - offset else { throw Failure.corruptData }
             return ContextRevisionText(
                 revisionId: id, text: text, offset: offset, nextOffset: end < total ? end : nil,
                 totalChars: total, hasMore: end < total)
         }
     }
 
-    private func readBlocks(_ id: Int64, offset: Int, end: Int) throws -> String {
+    private func readBlocks(_ id: Int64, offset: Int, end: Int) throws -> (text: String, pieceChars: Int) {
         let pieces = try rows(
             """
             SELECT b.zbody,b.raw_len,ref.char_start FROM context_block_ref ref
@@ -603,7 +603,8 @@ public actor ContextBlockStore {
             let start = Int(sqlite3_column_int64(row, 2))
             return body.prefix(end - start).dropFirst(max(0, offset - start))
         }
-        return pieces.joined()
+        let pieceChars = pieces.reduce(0) { $0 + $1.count }
+        return (pieces.joined(), pieceChars)
     }
 
     public func overview(
@@ -652,6 +653,7 @@ public actor ContextBlockStore {
 
     public func forgetRevision(id: Int64) throws {
         guard exists else { return }
+        var deleted = false
         try transaction {
             guard
                 let key = try rows(
@@ -664,32 +666,96 @@ public actor ContextBlockStore {
                 "INSERT OR REPLACE INTO context_tombstone VALUES(?,?)",
                 [.text(key), .real(now().timeIntervalSince1970)])
             try execute("DELETE FROM context_revision WHERE id=?", [.number(id)])
+            deleted = true
         }
+        if deleted { try compactAndScrubDisk(wipeAllFTS: false) }
     }
 
     public func forgetSource(id: Int64) throws {
         guard exists else { return }
+        var deleted = false
         try transaction {
+            let before = try scalar("SELECT count(*) FROM context_revision")
             try execute(
                 """
                 INSERT OR REPLACE INTO context_tombstone SELECT source_key,? FROM context_source WHERE id=?
                 """, [.real(now().timeIntervalSince1970), .number(id)])
             try execute("DELETE FROM context_revision WHERE source_id=?", [.number(id)])
+            deleted = (try scalar("SELECT count(*) FROM context_revision")) < before
         }
+        if deleted { try compactAndScrubDisk(wipeAllFTS: false) }
     }
 
-    /// Explicitly clearing all history also resets forgotten-source suppression.
+    /// Removes every captured revision, source, and orphan block belonging to `spaceID` and scrubs FTS5/WAL residue.
+    public func delete(spaceID: UUID) throws {
+        guard exists else { return }
+        var deleted = false
+        try transaction {
+            let before = try scalar("SELECT count(*) FROM context_revision")
+            try execute(
+                """
+                DELETE FROM context_revision WHERE source_id IN
+                    (SELECT id FROM context_source WHERE space_key=?)
+                """, [.text(spaceID.uuidString)])
+            try execute("DELETE FROM context_source WHERE space_key=?", [.text(spaceID.uuidString)])
+            deleted = (try scalar("SELECT count(*) FROM context_revision")) < before
+        }
+        if deleted { try compactAndScrubDisk(wipeAllFTS: false) }
+    }
+
+    /// Removes revisions last seen before `cutoff`, returning the count removed, and scrubs FTS5/WAL residue.
+    @discardableResult
+    public func delete(olderThan cutoff: Date) throws -> Int {
+        guard exists else { return 0 }
+        var removed = 0
+        try transaction {
+            let before = try scalar("SELECT count(*) FROM context_revision")
+            try execute("DELETE FROM context_revision WHERE last_seen_at<?", [.real(cutoff.timeIntervalSince1970)])
+            removed = Int(before - (try scalar("SELECT count(*) FROM context_revision")))
+        }
+        if removed > 0 { try compactAndScrubDisk(wipeAllFTS: false) }
+        return removed
+    }
+
+    /// Removes revisions older than the configured retention window, even when capture is paused or turned off.
+    @discardableResult
+    public func pruneExpired(retentionDays: Int? = nil) throws -> Int {
+        guard exists else { return 0 }
+        let days = max(1, retentionDays ?? preferences().retentionPeriod.days)
+        let cutoff = now().addingTimeInterval(-Double(days) * 86_400)
+        return try delete(olderThan: cutoff)
+    }
+
+    /// Explicitly clearing all history also resets forgotten-source suppression and scrubs FTS5/WAL residue on disk.
     public func delete(since: Date?) throws {
         guard exists else { return }
+        var removed = false
         try transaction {
             if let since {
+                let before = try scalar("SELECT count(*) FROM context_revision")
                 try execute("DELETE FROM context_revision WHERE last_seen_at>=?", [.real(since.timeIntervalSince1970)])
+                removed = (try scalar("SELECT count(*) FROM context_revision")) < before
             } else {
                 try execute("DELETE FROM context_revision")
                 try execute("DELETE FROM context_tombstone")
+                removed = true
             }
         }
-        if since == nil { try exec("VACUUM") }
+        if since == nil {
+            try compactAndScrubDisk(wipeAllFTS: true)
+        } else if removed {
+            try compactAndScrubDisk(wipeAllFTS: false)
+        }
+    }
+
+    /// Purges FTS5 deleted-term segments and freed SQLite/WAL pages so cleared or forgotten words cannot linger on disk.
+    private func compactAndScrubDisk(wipeAllFTS: Bool) throws {
+        if wipeAllFTS {
+            try exec("INSERT INTO context_fts(context_fts) VALUES('delete-all')")
+        } else {
+            try exec("INSERT INTO context_fts(context_fts) VALUES('optimize')")
+        }
+        try exec("VACUUM")
         try exec("PRAGMA wal_checkpoint(TRUNCATE)")
     }
 

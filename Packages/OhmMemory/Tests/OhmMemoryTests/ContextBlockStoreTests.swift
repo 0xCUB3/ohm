@@ -222,4 +222,79 @@ struct ContextBlockStoreTests {
         #expect(ActivityWatcherExclusion.isExcluded(bundleID: "com.duosecurity.helper", appName: nil))
         #expect(await !store.isOpen)
     }
+
+    @Test func clearedAndForgottenWordsAreScrubbedFromDisk() async throws {
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let store = store()
+        func rawDiskContains(_ needle: String) -> Bool {
+            let targets = [Data(needle.utf8), Data(needle.lowercased().utf8)]
+            for suffix in ["", "-wal", "-shm"] {
+                let path = store.databaseURL.path + suffix
+                if let data = try? Data(contentsOf: URL(fileURLWithPath: path)),
+                    targets.contains(where: { data.range(of: $0) != nil })
+                {
+                    return true
+                }
+            }
+            return false
+        }
+        let forgot = try #require(try await store.record(capture("FORGOT_SENTINEL_ALPHA unique word")))
+        #expect(rawDiskContains("FORGOT_SENTINEL_ALPHA"))
+        try await store.forgetRevision(id: forgot.id)
+        #expect(!rawDiskContains("FORGOT_SENTINEL_ALPHA"))
+
+        let recent = try #require(try await store.record(capture("RECENT_SENTINEL_BETA unique word")))
+        #expect(recent.id > 0 && rawDiskContains("RECENT_SENTINEL_BETA"))
+        try await store.delete(since: Date().addingTimeInterval(-60))
+        #expect(!rawDiskContains("RECENT_SENTINEL_BETA"))
+
+        _ = try #require(try await store.record(capture("ALL_SENTINEL_GAMMA unique word")))
+        #expect(rawDiskContains("ALL_SENTINEL_GAMMA"))
+        try await store.delete(since: nil)
+        #expect(!rawDiskContains("ALL_SENTINEL_GAMMA"))
+    }
+
+    @Test func boundaryGraphemeClustersReadCleanly() async throws {
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let store = store()
+        let first = try #require(
+            try await store.record(
+                ContextCapture(
+                    spaceID: space, kind: .webPage, bundleID: "test", appName: "Test",
+                    canonicalURL: "https://example.org/doc", title: "Doc", text: "Line one\r",
+                    trigger: .scroll, coverage: .partial)))
+        let appended = try #require(
+            try await store.record(
+                ContextCapture(
+                    spaceID: space, kind: .webPage, bundleID: "test", appName: "Test",
+                    canonicalURL: "https://example.org/doc", title: "Doc", text: "\nLine two e",
+                    trigger: .scroll, coverage: .partial)))
+        #expect(appended.id == first.id)
+        let accented = try #require(
+            try await store.record(
+                ContextCapture(
+                    spaceID: space, kind: .webPage, bundleID: "test", appName: "Test",
+                    canonicalURL: "https://example.org/doc", title: "Doc", text: "\u{0301} end",
+                    trigger: .scroll, coverage: .partial)))
+        let read = try #require(try await store.readRevision(id: accented.id, context: context))
+        #expect(read.text == "Line one\r\nLine two e\u{0301} end")
+    }
+
+    @Test func deleteBySpaceAndPruneExpired() async throws {
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let store = store()
+        let spaceA = UUID()
+        let spaceB = UUID()
+        let ctxA = MemoryAccessContext(spaceID: spaceA.uuidString, isPrivateSpace: false)
+        let ctxB = MemoryAccessContext(spaceID: spaceB.uuidString, isPrivateSpace: false)
+        _ = try #require(try await store.record(capture("SPACE_A_ONLY", spaceID: spaceA)))
+        _ = try #require(try await store.record(capture("SPACE_B_KEEP", spaceID: spaceB)))
+        _ = try #require(try await store.record(capture("EXPIRED_OLD", age: 10 * 86_400), retentionDays: 30))
+        try await store.delete(spaceID: spaceA)
+        #expect(try await store.recent(spaceID: spaceA, includeMacWide: false, context: ctxA).isEmpty)
+        #expect(try await store.recent(spaceID: spaceB, includeMacWide: false, context: ctxB).count == 1)
+        let pruned = try await store.pruneExpired(retentionDays: 7)
+        #expect(pruned == 1)
+        #expect(try await store.search(query: "EXPIRED_OLD", context: context).isEmpty)
+    }
 }

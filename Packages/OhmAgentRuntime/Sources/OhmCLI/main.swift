@@ -1531,7 +1531,14 @@ struct OhmCLI {
                 guard parsed.has("--yes") else {
                     fail("Usage: ohm activity clear [--older-than-hours H] --yes", code: 2)
                 }
-                print("Cleared \(try await store.clear(olderThan: olderThan)) activity rows.")
+                let legacyCleared = try await store.clear(olderThan: olderThan)
+                if let olderThan {
+                    let contextCleared = try await ContextBlockStore.shared.delete(olderThan: olderThan)
+                    print("Cleared \(legacyCleared + contextCleared) activity rows.")
+                } else {
+                    try await ContextBlockStore.shared.delete(since: nil)
+                    print("Cleared \(legacyCleared) legacy activity rows and all context revisions.")
+                }
             default: fail(usage, code: 2)
             }
         } catch { fail("ohm activity: \(error)") }

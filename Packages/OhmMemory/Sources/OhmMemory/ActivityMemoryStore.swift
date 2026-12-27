@@ -436,14 +436,20 @@ public actor ActivityMemoryStore {
     public func clear(since cutoff: Date) throws -> Int {
         try deleteMatching(Self.deleteSinceSQL, cutoff: cutoff, checkpoint: true)
     }
-    /// Removes one row and its search entry.
+    /// Removes one row and its search entry, compacting FTS5/WAL residue on disk.
     @discardableResult
     public func delete(id: Int64) throws -> Bool {
         guard databaseFileExists() else { return false }
         let handle = try openIfNeeded()
         spy?.recordIndexOperation("activity:clear")
         try write(handle, Self.deleteOneSQL) { sqlite3_bind_int64($0, 1, id) }
-        return sqlite3_changes(handle) > 0
+        let removed = sqlite3_changes(handle) > 0
+        if removed {
+            try? exec(handle, "INSERT INTO activity_fts(activity_fts) VALUES('optimize');")
+            try? exec(handle, "VACUUM;")
+            try? exec(handle, "PRAGMA wal_checkpoint(TRUNCATE);")
+        }
+        return removed
     }
     private func deleteMatching(_ sql: String, cutoff: Date?, checkpoint: Bool) throws -> Int {
         guard databaseFileExists() else { return 0 }
@@ -458,9 +464,17 @@ public actor ActivityMemoryStore {
             }
             deleted = Int(sqlite3_changes(handle))
         }
-        // Clearing everything gives the space back, so the size shown is what is left.
-        if cutoff == nil { try? exec(handle, "VACUUM;") }
-        if checkpoint { try? exec(handle, "PRAGMA wal_checkpoint(TRUNCATE);") }
+        if cutoff == nil {
+            try? exec(handle, "INSERT INTO activity_fts(activity_fts) VALUES('delete-all');")
+            try? exec(handle, "VACUUM;")
+            try? exec(handle, "PRAGMA wal_checkpoint(TRUNCATE);")
+        } else if deleted > 0 {
+            try? exec(handle, "INSERT INTO activity_fts(activity_fts) VALUES('optimize');")
+            try? exec(handle, "VACUUM;")
+            try? exec(handle, "PRAGMA wal_checkpoint(TRUNCATE);")
+        } else if checkpoint {
+            try? exec(handle, "PRAGMA wal_checkpoint(TRUNCATE);")
+        }
         return deleted
     }
     /// Returns row count, time bounds, and on-disk size without creating a database if none exists.

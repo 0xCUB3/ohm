@@ -1,6 +1,7 @@
 import AppKit
 import Foundation
 import OhmAgentRuntime
+import OhmMemory
 
 extension OhmIntelligenceHost {
     /// The Mac's Ohm: Ask runs here on the person's agents and drives the
@@ -26,6 +27,7 @@ extension OhmIntelligenceHost {
                     await MainActor.run { browser.reapIdleAgentTabs(aggressively: true) }
                     await localBackend?.relieveMemoryPressure()
                     await OhmMenuBarWatcher.shared.relieveMemoryPressure()
+                    await ContextBlockStore.shared.relieveMemoryPressure()
                 })
             localBackend?.makeOrchestrationHost = { [weak ask = intelligence.ask] threadID, turnID in
                 ask?.orchestrationHost(for: threadID, turnID: turnID)
