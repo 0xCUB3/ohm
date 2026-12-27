@@ -1,7 +1,62 @@
 import Foundation
 import Observation
+import OhmDeviceLink
+import OhmMemory
 
 // MARK: - Types
+
+/// The review sheet keeps evidence local. Only the selected facts are submitted to the vault for verification.
+struct PastChatMemoryCandidate: Sendable {
+    let change: DistilledMemoryChange
+    let userText: String
+}
+
+/// A listing never sends file paths, conversation identifiers or source quotes to a paired device.
+struct ManagedMemoryNote: Codable, Identifiable, Sendable {
+    let id: String
+    let body: String
+    let category: MemoryCategory
+    let source: MemorySourceKind
+    let updated: Date
+    let shared: Bool
+    let pinned: Bool
+    let locked: Bool
+    let muted: Bool
+    let replaces: String?
+    let superseded: Bool
+
+    init(_ note: MemoryNoteRecord) {
+        let metadata = note.metadata
+        id = note.id
+        body = note.body
+        category = metadata.category
+        source = metadata.sourceKind
+        updated = metadata.updatedAt
+        shared = note.owner == .shared
+        pinned = metadata.pinned
+        locked = metadata.locked
+        muted = metadata.muted
+        replaces = metadata.replacesID
+        superseded = metadata.status == .superseded
+    }
+}
+
+struct MemoryLearningOptions: Codable, Sendable {
+    var chats: Bool
+    var activity: Bool
+    var separate: Bool
+    var categories: Set<MemoryCategory>
+    var model: MemoryDistillationModel
+    var cadence: MemoryLearningCadence
+    let activityEnabled: Bool
+}
+
+enum MemoryManagementReply: Codable, Sendable {
+    case notes([ManagedMemoryNote], separate: Bool)
+    case changes([MemoryChangeEntry])
+    case options(MemoryLearningOptions)
+    case saved
+}
 
 /// Whose memory Settings › Memory shows and changes: the shared notes, and
 /// the notes of the Space `spaceID` when it names one. A private Space sees
@@ -152,11 +207,16 @@ final class MemorySessionStore {
             guard access != oldValue else { return }
             accessGeneration &+= 1
             summary = nil
+            managedNotes = []
+            separateSpace = nil
             failure = nil
         }
     }
 
-    /// The vault at a glance, once `refresh()` read it.
+    /// Nil until the host has resolved which scopes the current Space may use.
+    private(set) var separateSpace: Bool?
+    private(set) var managedNotes: [ManagedMemoryNote] = []
+    var onLearnPastChats: (@MainActor (BrowserMemoryAccess) async throws -> [PastChatMemoryCandidate])?
     private(set) var summary: BrowserMemorySummary?
     var revision: UInt64 = 0
     /// Why the last action didn't happen, or nil when it did.
@@ -167,12 +227,14 @@ final class MemorySessionStore {
     @ObservationIgnored var onForget: (@MainActor (String) -> Void)?
     @ObservationIgnored var onBringBack: (@MainActor (String) -> Void)?
 
+    @ObservationIgnored private let linkedBridge: OhmDeviceLinkBridge?
     @ObservationIgnored private let backend: any BrowserMemoryBackend
     @ObservationIgnored private var accessGeneration: UInt64 = 0
 
     // MARK: - Initializers
 
-    init(backend: any BrowserMemoryBackend) {
+    init(backend: any BrowserMemoryBackend, linkedBridge: OhmDeviceLinkBridge? = nil) {
+        self.linkedBridge = linkedBridge
         self.backend = backend
     }
 
@@ -183,6 +245,8 @@ final class MemorySessionStore {
         guard access.isRemote else { return }
         accessGeneration &+= 1
         summary = nil
+        managedNotes = []
+        separateSpace = nil
     }
 
     /// Reads the vault's counts, sizes, review queue and undoable changes.
@@ -204,6 +268,93 @@ final class MemorySessionStore {
             rows = loaded
         }
         return rows
+    }
+
+    // MARK: - Actions - Management
+
+    private func request(_ action: MemoryManagementRequest.Action, access: BrowserMemoryAccess)
+        async throws -> MemoryManagementReply
+    {
+        guard !access.isPrivate else { throw CancellationError() }
+        let generation = accessGeneration
+        let result: MemoryManagementReply
+        if let local = backend as? OhmLocalMemoryBackend, !access.isRemote {
+            result = try await local.manageMemory(action, for: access) {
+                guard generation == self.accessGeneration else { throw CancellationError() }
+            }
+        } else if let linked = backend as? OhmLinkedMemoryBackend, let linkedBridge, access.isRemote {
+            let request = MemoryManagementRequest(spaceID: access.spaceID, action: action)
+            result = try await linkedBridge.call(linked.host, retryOnTransportError: action.isRead) {
+                try await $0.manageMemory(request)
+            }
+        } else {
+            throw MemoryNoteError.indexUnavailable
+        }
+        // Host change events invalidate reads immediately, including events sent for our own writes.
+        guard !Task.isCancelled, self.access == access, generation == accessGeneration || !action.isRead
+        else { throw CancellationError() }
+        return result
+    }
+
+    func loadManagedNotes() async {
+        await perform(refreshing: false) { access, _ in
+            guard case .notes(let notes, let separate) = try await request(.managedNotes, access: access)
+            else { throw MemoryNoteError.indexUnavailable }
+            managedNotes = notes
+            separateSpace = separate
+        }
+    }
+
+    func learningOptions() async throws -> MemoryLearningOptions {
+        guard case .options(let options) = try await request(.learningOptions, access: access)
+        else { throw MemoryNoteError.indexUnavailable }
+        return options
+    }
+
+    func recentChanges() async throws -> [MemoryChangeEntry] {
+        guard case .changes(let changes) = try await request(.recentChanges, access: access)
+        else { throw MemoryNoteError.indexUnavailable }
+        return changes
+    }
+
+    func manage(_ action: MemoryManagementRequest.Action) async throws {
+        guard case .saved = try await request(action, access: access) else { throw MemoryNoteError.indexUnavailable }
+        revision &+= 1
+    }
+
+    func learnPastChats() async throws -> [PastChatMemoryCandidate] {
+        guard !access.isPrivate, !access.isRemote, let onLearnPastChats else { throw CancellationError() }
+        let generation = accessGeneration
+        let candidates = try await onLearnPastChats(access)
+        guard generation == accessGeneration, !Task.isCancelled else { throw CancellationError() }
+        return candidates.filter { $0.change.sourceKind == .chat }
+    }
+
+    func saveReviewed(_ candidates: [PastChatMemoryCandidate]) async throws {
+        guard let local = backend as? OhmLocalMemoryBackend, !access.isPrivate, !access.isRemote
+        else { throw CancellationError() }
+        let generation = accessGeneration
+        for candidate in candidates {
+            guard generation == accessGeneration, !Task.isCancelled, candidate.change.sourceKind == .chat
+            else { throw CancellationError() }
+            let report = try await local.vault.applyDistilledChanges(
+                [candidate.change], verifiedAgainstUserText: candidate.userText, spaceID: access.spaceID,
+                isPrivateSpace: access.isPrivate, isLockedSpace: false, preferences: .load())
+            guard report.rejected == 0 else { throw MemoryNoteError.refusedContent }
+        }
+        revision &+= 1
+    }
+
+    func clearNotes(_ notes: [ManagedMemoryNote]) async throws {
+        let expected = access
+        defer { revision &+= 1 }
+        for note in notes {
+            guard !access.isPrivate, access == expected, !Task.isCancelled else {
+                throw CancellationError()
+            }
+            _ = try await backend.forget(note.id, for: access)
+            onForget?(note.id)
+        }
     }
 
     // MARK: - Actions - Notes
@@ -284,9 +435,106 @@ final class MemorySessionStore {
             }
         } catch {
             guard !Task.isCancelled, generation == accessGeneration else { return }
-            if capturedAccess.isRemote { summary = nil }
+            if capturedAccess.isRemote {
+                summary = nil
+                managedNotes = []
+                separateSpace = nil
+            }
             guard !(error is CancellationError) else { return }
             failure = error.localizedDescription
         }
+    }
+}
+
+// MARK: - Local and paired memory management
+
+extension OhmLocalMemoryBackend {
+    /// Check ownership before calling the vault's ID-only editing methods. Recheck the session after
+    /// suspending for disk access, before making an edit or returning any data to a device.
+    func manageMemory(
+        _ action: MemoryManagementRequest.Action, for access: BrowserMemoryAccess,
+        authorize: @MainActor () async throws -> Void
+    ) async throws -> MemoryManagementReply {
+        guard !access.isPrivate else { throw CancellationError() }
+        let context = MemoryAccessContext(spaceID: access.spaceID?.uuidString, isPrivateSpace: false)
+        let owners = context.visibleOwners
+        func authorizeNote(_ id: String) async throws {
+            guard let note = try await vault.readNote(blockID: id, context: context),
+                owners.contains(note.owner), note.isApproved, note.metadata.status == .current
+            else { throw CancellationError() }
+            try await authorize()
+        }
+        switch action {
+        case .managedNotes:
+            let notes = try await vault.listManagedNotes(spaceID: access.spaceID, includeSuperseded: true)
+            return .notes(
+                notes.filter {
+                    $0.isApproved && ($0.metadata.status == .current || $0.metadata.status == .superseded)
+                }.map(ManagedMemoryNote.init), separate: !owners.contains(.shared))
+        case .edit(let id, let text, let rawCategory):
+            guard let category = MemoryCategory(rawValue: rawCategory) else { throw MemoryNoteError.refusedContent }
+            try await authorizeNote(id)
+            try await vault.editNote(id: id, newText: text, category: category)
+        case .pin(let id, let enabled):
+            try await authorizeNote(id)
+            try await vault.setPinned(enabled, id: id)
+        case .lock(let id, let enabled):
+            try await authorizeNote(id)
+            try await vault.setLocked(enabled, id: id)
+        case .mute(let id, let enabled):
+            try await authorizeNote(id)
+            try await vault.setMuted(enabled, id: id)
+        case .setScope(let id, let shared):
+            guard let space = access.spaceID else { throw CancellationError() }
+            let target = shared ? MemoryOwner.shared : .space(space)
+            guard owners.contains(target) else { throw CancellationError() }
+            try await authorizeNote(id)
+            try await vault.setScope(target, id: id)
+        case .recentChanges:
+            let changes = try await vault.recentChanges(limit: 256)
+            return .changes(changes.filter { owners.contains($0.owner) })
+        case .undoChange(let id):
+            guard let entry = try await vault.recentChanges(limit: 256).first(where: { $0.id == id }),
+                owners.contains(entry.owner)
+            else { throw CancellationError() }
+            try await authorize()
+            try await vault.undoChange(id: id)
+            if entry.kind != .confirm { ask?.concealMemory(entry.noteID) }
+            if let restored = entry.replacedID { ask?.revealMemory(restored) }
+        case .learningOptions:
+            let prefs = MemoryLearningPreferences.load()
+            let summary = try await summary(for: access)
+            return .options(
+                MemoryLearningOptions(
+                    chats: prefs.learnFromChats && summary.proactiveEnabled, activity: prefs.learnFromActivity,
+                    separate: access.spaceID.map { prefs.separateMemorySpaceIDs.contains($0) } ?? false,
+                    categories: prefs.enabledCategories, model: prefs.distillationModel, cadence: prefs.cadence,
+                    activityEnabled: ActivityWatcherPreferences.load().isEnabled))
+        case .configure(let data):
+            let options = try DeviceLinkCodec.decode(MemoryLearningOptions.self, from: data)
+            let summary = try await summary(for: access)
+            try await authorize()
+            var prefs = MemoryLearningPreferences.load()
+            guard !options.activity || prefs.learnFromActivity || ActivityWatcherPreferences.load().isEnabled
+            else { throw MemoryNoteError.refusedContent }
+            if summary.proactiveEnabled != options.chats {
+                try await setProactive(options.chats, for: access)
+            }
+            prefs.learnFromChats = options.chats
+            prefs.learnFromActivity = options.activity
+            prefs.enabledCategories = options.categories
+            prefs.distillationModel = options.model
+            prefs.cadence = options.cadence
+            if let space = access.spaceID {
+                if options.separate {
+                    prefs.separateMemorySpaceIDs.insert(space)
+                } else {
+                    prefs.separateMemorySpaceIDs.remove(space)
+                }
+            }
+            prefs.save()
+            onChange?()
+        }
+        return .saved
     }
 }

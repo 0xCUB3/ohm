@@ -71,6 +71,7 @@ struct OrbitAskWorkTimelineView: View, Equatable {
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @Environment(\.orbitAskHoldPlace) private var holdPlace
     @Environment(\.orbitAskQuoting) private var quoting
+    @Environment(\.orbitAskLinks) private var links
     @Environment(\.orbitAskPlaces) private var places
     #if os(iOS)
         @Environment(\.horizontalSizeClass) private var horizontalSizeClass
@@ -145,6 +146,18 @@ struct OrbitAskWorkTimelineView: View, Equatable {
 
     // MARK: - Actions - Order
 
+    /// The folded summary drops silent steps before passing us the turn. Recover only their narration
+    /// offsets from the matching transcript so the agent's words stay messages when expanded.
+    private var narratedTurn: BrowserAskTurn {
+        guard !turn.reasoning.isEmpty, let links, links.turn.id == turn.id,
+            let original = links.ask.threadMetadata(links.threadID)?.turns.last(where: { $0.id == turn.id }),
+            original.steps.count > turn.steps.count, original.reasoning == turn.reasoning,
+            original.steps.contains(where: { $0.narrationStart != nil && OrbitAskWorkSummary.isSilent($0) }),
+            OrbitAskWorkSummary.withoutSilentSteps(original).steps == turn.steps
+        else { return turn }
+        return original
+    }
+
     /// The turn's work in order. Thoughts and steps between two things the agent said make one section, named for
     /// what came first in it, so one that is open stays open as more comes in.
     static func sections(of turn: BrowserAskTurn) -> [Section] {
@@ -206,7 +219,9 @@ struct OrbitAskWorkTimelineView: View, Equatable {
         if !hasPlaces { think(reasoning[...], at: 0) }
         let hasTasks = turn.steps.contains { $0.delegated != nil }
         for step in turn.steps {
+            // Consume the narration range above even when its save has no visible row.
             if hasPlaces, let end = step.reasoningOffset { tell(to: end) }
+            if OrbitAskWorkSummary.isSilent(step) { continue }
             let isTaskCall =
                 step.delegated == nil && OrbitAskWorkSummary.normalizedToolName(step.toolName) == "delegate_task"
             if isTaskCall, hasTasks, !step.isError { continue }
@@ -276,7 +291,7 @@ struct OrbitAskWorkTimelineView: View, Equatable {
     private var content: some View {
         let isRunning = turn.state.isRunning
         let showBody = isRunning || isExpanded
-        let sections = showBody ? Self.sections(of: turn) : []
+        let sections = showBody ? Self.sections(of: narratedTurn) : []
         let lastSectionID = sections.last?.id
         let workSectionCount = sections.count(where: \.isWork)
         let tasks = showBody ? [] : turn.steps.filter(showsFolded)
@@ -398,7 +413,7 @@ struct OrbitAskWorkTimelineView: View, Equatable {
         return showsCollapsedDelegatedRows || (actions.ask?.latest(task) ?? task).state.hasEnded
     }
     private func open(to quote: ChatQuote) {
-        for section in Self.sections(of: turn) {
+        for section in Self.sections(of: narratedTurn) {
             guard case .work(let entries) = section else { continue }
             let isIn = entries.contains {
                 switch $0 {

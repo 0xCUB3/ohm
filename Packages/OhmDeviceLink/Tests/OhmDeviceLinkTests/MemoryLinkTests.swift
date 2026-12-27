@@ -15,7 +15,10 @@ struct MemoryLinkTests {
         let (server, client) = try await (first, second)
         let host = LinkSession(channel: server, grantedScope: scope)
         let link = LinkSession(channel: client, grantedScope: scope)
-        await host.register(MemoryLinkCapability { request, _ in try DeviceLinkCodec.encode(request) })
+        await host.register(
+            MemoryLinkCapability(
+                perform: { request, _ in try DeviceLinkCodec.encode(request) },
+                manage: { request, _ in try DeviceLinkCodec.encode(request) }))
         await host.start()
         await link.start()
         let space = UUID()
@@ -29,6 +32,21 @@ struct MemoryLinkTests {
             let reply: MemoryLinkRequest? = try? await DeviceLinkClient(session: link).memory(request)
             #expect(reply == (scope == .approve ? request : nil))
         }
+        let management: [MemoryManagementRequest.Action] = [
+            .managedNotes, .edit(id: "note", text: "Updated", category: "project"),
+            .pin(id: "note", enabled: true), .lock(id: "note", enabled: true), .mute(id: "note", enabled: false),
+            .setScope(id: "note", shared: false), .recentChanges, .undoChange(id: UUID()), .learningOptions,
+            .configure(Data([1])),
+        ]
+        for action in management {
+            let request = MemoryManagementRequest(spaceID: space, action: action)
+            let reply: MemoryManagementRequest? = try? await DeviceLinkClient(session: link).manageMemory(request)
+            #expect(reply == (scope == .approve ? request : nil))
+        }
+        let mismatched = try await link.invoke(
+            capability: "memory", method: "recentChanges",
+            payload: DeviceLinkCodec.encode(MemoryManagementRequest(spaceID: space, action: .undoChange(id: UUID()))))
+        #expect(!mismatched.ok)
         let forged = try await link.invoke(
             capability: "memory", method: "summary",
             payload: DeviceLinkCodec.encode(MemoryLinkRequest(spaceID: space, action: .forget(id: "a"))))

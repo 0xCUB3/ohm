@@ -1,5 +1,6 @@
 import Darwin
 import Foundation
+import SQLite3
 import Synchronization
 import Testing
 
@@ -50,7 +51,7 @@ struct ContextBlockStoreTests {
         let paragraph = String(repeating: "A line with whitespace, café 👩🏽‍🚀 and punctuation.  ", count: 65)
         let original = (0..<300).map { "\($0) \(paragraph)\r\n\n" }.joined() + "Tailmarker"
         #expect(original.utf8.count > 1_000_000)
-        let first = try #require(try await store.record(capture(original, spaceID: space)))
+        let first = try #require(try await store.record(capture(original, spaceID: space, age: 310)))
         let stats = try await store.stats()
         #expect(stats.blockCount > 200)
         #expect(stats.compressedBytes < original.utf8.count)
@@ -84,6 +85,114 @@ struct ContextBlockStoreTests {
         try await store.forgetRevision(id: first.id)
         #expect(try await store.stats().blockCount == stats.blockCount)
         #expect(try await store.search(query: "Tailmarker", context: context).map(\.revision.id) == [second.id])
+    }
+
+    @Test func typingBurstAndClearedDraft() async throws {
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let store = store()
+        var text = "The first paragraph"
+        for pause in 0..<10 {
+            text += " draftword\(pause)"
+            let seen = try #require(try await store.record(capture(text, age: Double(10 - pause) * 10)))
+            #expect(seen.seenCount == pause + 1)
+        }
+        let draft = try #require(try await store.recent(context: context).first)
+        let stats = try await store.stats()
+        #expect(stats.revisionCount == 1 && stats.blockCount == 1)
+        #expect(stats.compressedBytes == (try (Data(text.utf8) as NSData).compressed(using: .zlib)).length)
+        #expect(draft.dwellSeconds >= 90 && draft.previewText == text && draft.totalChars == text.count)
+        let revised = text.replacingOccurrences(of: "draftword9", with: "finalmarker")
+        #expect(try await store.record(capture(revised))?.id == draft.id)
+        #expect(try await store.search(query: "draftword9", context: context).isEmpty)
+        #expect(try await store.search(query: "finalmarker", context: context).first?.revision.id == draft.id)
+        #expect(try await store.record(capture("")) == nil)
+        let short = try #require(try await store.record(capture("The first")))
+        #expect(short.id != draft.id)
+        #expect(try await store.readRevision(id: draft.id, context: context)?.text == revised)
+        #expect(try await store.readRevision(id: short.id, context: context)?.text == "The first")
+    }
+
+    @Test func pageRefinementsReuseOnlyTheCurrentRevision() async throws {
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let store = store()
+        func page(_ body: String, trigger: ContextCaptureTrigger) -> ContextCapture {
+            ContextCapture(
+                spaceID: space, kind: .webPage, bundleID: "test.reader", appName: "Reader",
+                canonicalURL: "https://example.org/doc", title: "Doc", text: body, trigger: trigger)
+        }
+        let prefix = String(repeating: "The first section of the document.\n", count: 260)
+        let first = try #require(try await store.record(page(prefix + "firstmarker", trigger: .navigation)))
+        let next = try #require(try await store.record(page(prefix + "secondmarker", trigger: .navigation)))
+        let edited = try #require(try await store.record(page(prefix + "thirdmarker", trigger: .typingIdle)))
+        #expect(first.id != next.id && next.id == edited.id)
+        #expect(try await store.search(query: "secondmarker", context: context).isEmpty)
+        #expect(
+            try await store.readRevision(id: first.id, maxChars: Int.max, context: context)?.text == prefix
+                + "firstmarker")
+        #expect(
+            try await store.readRevision(id: edited.id, maxChars: Int.max, context: context)?.text == prefix
+                + "thirdmarker")
+    }
+
+    @Test func nativeClockTicksKeepVerbatimSnapshot() async throws {
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let store = store()
+        func native(_ text: String, age: Double) -> ContextCapture {
+            ContextCapture(
+                capturedAt: Date().addingTimeInterval(-age), kind: .nativeApp, bundleID: "test.timer",
+                appName: "Timer", title: "Work", text: text, coverage: .visible)
+        }
+        let original = "Meet at 4:55 PM\n4:55 PM\n12:03:45\nWorking for 3s\nJust now"
+        let next = "Meet at 4:55 PM\n5:02 PM\n12:10:45\nWorking for 7m 3s\n2m ago"
+        let first = try #require(try await store.record(native(original, age: 900)))
+        #expect(try await store.record(native(next, age: 450))?.id == first.id)
+        let edited = next.replacingOccurrences(of: "Meet at 4:55", with: "Meet at 5:30")
+        let second = try #require(try await store.record(native(edited, age: 0)))
+        #expect(second.id != first.id)
+        #expect(try await store.readRevision(id: first.id, context: context)?.text == original)
+        #expect(try await store.readRevision(id: second.id, context: context)?.text == edited)
+    }
+
+    @Test func migratesStoredBodiesWithoutLosingRevisions() async throws {
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let store = store()
+        let paragraph = String(repeating: "Engineering considerations for incremental document updates. ", count: 1000)
+        var revisions: [ContextRevision] = []
+        for n in 1...12 {
+            let revision = try #require(
+                try await store.record(capture(paragraph + "marker\(n)", age: Double(13 - n) * 400)))
+            revisions.append(revision)
+        }
+        await store.relieveMemoryPressure()
+        let url = store.databaseURL
+        func installLegacyIndex() throws {
+            var db: OpaquePointer?
+            try #require(sqlite3_open(url.path, &db) == SQLITE_OK)
+            defer { sqlite3_close(db) }
+            let legacy = """
+                DROP TABLE context_fts;
+                CREATE VIRTUAL TABLE context_fts USING fts5(title,app_name,canonical_url,preview_text,body,
+                    tokenize='porter unicode61 remove_diacritics 2');
+                INSERT INTO context_fts(rowid,title,app_name,canonical_url,preview_text,body)
+                    SELECT r.id,s.title,s.app_name,s.canonical_url,r.preview_text,'\(paragraph)marker'||r.id
+                    FROM context_revision r JOIN context_source s ON r.source_id=s.id;
+                INSERT INTO context_fts(context_fts) VALUES('optimize');
+                VACUUM;
+                """
+            try #require(sqlite3_exec(db, legacy, nil, nil, nil) == SQLITE_OK)
+        }
+        try installLegacyIndex()
+        let before = try Data(contentsOf: url).count
+        for (index, revision) in revisions.enumerated() {
+            let term = "marker\(index+1)"
+            #expect(try await store.search(query: term, context: context).first?.revision == revision)
+            let page = try await store.readRevision(id: revision.id, maxChars: Int.max, context: context)
+            #expect(page?.text == paragraph + term)
+        }
+        await store.relieveMemoryPressure()
+        let after = try Data(contentsOf: url).count
+        print("[bench] 12 revisions, stored FTS bodies \(before) bytes, contentless \(after) bytes")
+        #expect(after * 2 < before)
     }
 
     @Test func scopeAndAccess() async throws {
@@ -238,20 +347,30 @@ struct ContextBlockStoreTests {
             }
             return false
         }
-        let forgot = try #require(try await store.record(capture("FORGOT_SENTINEL_ALPHA unique word")))
-        #expect(rawDiskContains("FORGOT_SENTINEL_ALPHA"))
+        _ = try #require(try await store.record(capture("stillhere", title: "Retained")))
+        let expired = try #require(
+            try await store.record(capture("zzexpiredmarker", title: "Past", age: 100000), retentionDays: 7))
+        #expect(try await store.pruneExpired(retentionDays: 1) == 1)
+        #expect(!rawDiskContains(expired.previewText))
+        let body = "zzforgotmarker " + String(repeating: "word ", count: 100) + "zzbodymarker"
+        let forgot = try #require(try await store.record(capture(body)))
+        #expect(try await store.search(query: "zzbodymarker", context: context).count == 1)
+        #expect(rawDiskContains("zzforgotmarker"))
         try await store.forgetRevision(id: forgot.id)
-        #expect(!rawDiskContains("FORGOT_SENTINEL_ALPHA"))
+        #expect(!rawDiskContains("zzforgotmarker") && !rawDiskContains("zzbodymarker"))
+        #expect(try await store.search(query: "zzbodymarker", context: context).isEmpty)
+        #expect(try await store.search(query: "stillhere", context: context).count == 1)
 
-        let recent = try #require(try await store.record(capture("RECENT_SENTINEL_BETA unique word")))
-        #expect(recent.id > 0 && rawDiskContains("RECENT_SENTINEL_BETA"))
+        let recent = try #require(try await store.record(capture("zzrecentmarker unique word")))
+        #expect(recent.id > 0 && rawDiskContains("zzrecentmarker"))
         try await store.delete(since: Date().addingTimeInterval(-60))
-        #expect(!rawDiskContains("RECENT_SENTINEL_BETA"))
+        #expect(!rawDiskContains("zzrecentmarker"))
 
-        _ = try #require(try await store.record(capture("ALL_SENTINEL_GAMMA unique word")))
-        #expect(rawDiskContains("ALL_SENTINEL_GAMMA"))
-        try await store.delete(since: nil)
-        #expect(!rawDiskContains("ALL_SENTINEL_GAMMA"))
+        _ = try #require(try await store.record(capture("zzclearmarker unique word")))
+        #expect(rawDiskContains("zzclearmarker"))
+        try await store.clearAll()
+        #expect(!rawDiskContains("zzclearmarker"))
+        #expect(try await store.stats().compressedBytes == 0)
     }
 
     @Test func boundaryGraphemeClustersReadCleanly() async throws {

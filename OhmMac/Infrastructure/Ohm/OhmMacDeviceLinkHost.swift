@@ -356,10 +356,15 @@ final class OhmMacDeviceLinkHost: BrowserDeviceLinkHosting {
                     await self?.run(req) ?? .init(accepted: false, threadLabel: "", summary: "Agents are unavailable")
                 }))
         await server.register(
-            MemoryLinkCapability { [weak self] request, peer in
-                guard let self else { throw CancellationError() }
-                return try await self.serveMemory(request, peer: peer)
-            })
+            MemoryLinkCapability(
+                perform: { [weak self] request, peer in
+                    guard let self else { throw CancellationError() }
+                    return try await self.serveMemory(request, peer: peer)
+                },
+                manage: { [weak self] request, peer in
+                    guard let self else { throw CancellationError() }
+                    return try await self.manageMemory(request, peer: peer)
+                }))
         await server.register(ApprovalsLinkCapability { [weak self] dec, _ in await self?.answer(dec) ?? false })
         await server.register(takeover.attach(server: server))
         await server.register(screenShare.attach(server: server))
@@ -435,6 +440,18 @@ final class OhmMacDeviceLinkHost: BrowserDeviceLinkHosting {
             }
         }
         return spaces
+    }
+
+    private func manageMemory(_ request: MemoryManagementRequest, peer: PeerContext) async throws -> Data {
+        let spaces = try await memorySpaces(for: peer)
+        guard let backend = bridge.localMemory, request.spaceID.map({ spaces[$0] != nil }) ?? true
+        else { throw CancellationError() }
+        let access = BrowserMemoryAccess(spaceID: request.spaceID, isPrivate: false, isRemote: true)
+        let result = try await backend.manageMemory(request.action, for: access) {
+            guard try await self.memorySpaces(for: peer) == spaces else { throw CancellationError() }
+        }
+        guard try await memorySpaces(for: peer) == spaces else { throw CancellationError() }
+        return try DeviceLinkCodec.encode(result)
     }
 
     private func serveMemory(_ request: MemoryLinkRequest, peer: PeerContext) async throws -> Data {

@@ -130,6 +130,12 @@ struct ContextAccess: Sendable {
         return enabled && sourceEnabled && !paused && !excluded && (!browser || scoped)
     }
 
+    // gdp: law Only recent edits of the same document coalesce: result implies (recent && editable && related)
+    // gdp: law Truncation preserves the previous draft: !retained implies !result
+    func coalesces(recent: Bool, editable: Bool, retained: Bool, related: Bool) -> Bool {
+        return recent && editable && retained && related
+    }
+
     // gdp: law Forgotten content stays forgotten: (source || snapshot) implies !result
     // gdp: law New snapshots remain eligible: (!source && !snapshot) implies result
     func accepts(source: Bool, snapshot: Bool) -> Bool {
@@ -159,6 +165,11 @@ public actor ContextBlockStore {
         """
     private static let columns = metadataColumns + ",r.preview_text,r.total_chars"
     private static let joined = "context_revision r JOIN context_source s ON s.id=r.source_id"
+    private static let searchSchema = """
+        CREATE VIRTUAL TABLE IF NOT EXISTS context_fts USING fts5(
+            title,app_name,canonical_url,preview_text,body,content='',contentless_delete=1,
+            tokenize='porter unicode61 remove_diacritics 2');
+        """
     private static let schema = """
         PRAGMA journal_mode=WAL;
         PRAGMA synchronous=NORMAL;
@@ -197,9 +208,7 @@ public actor ContextBlockStore {
             char_start INTEGER NOT NULL, PRIMARY KEY(revision_id,ordinal)) WITHOUT ROWID;
         CREATE INDEX IF NOT EXISTS context_refs ON context_block_ref(space_hash);
         CREATE INDEX IF NOT EXISTS context_offsets ON context_block_ref(revision_id,char_start);
-        CREATE VIRTUAL TABLE IF NOT EXISTS context_fts USING fts5(
-            title,app_name,canonical_url,preview_text,body,content='',contentless_delete=1,
-            tokenize='porter unicode61 remove_diacritics 2');
+        \(searchSchema)
         CREATE TABLE IF NOT EXISTS context_tombstone(source_key_hash TEXT PRIMARY KEY, forgotten_at REAL NOT NULL);
         CREATE TRIGGER IF NOT EXISTS context_remove_ref AFTER DELETE ON context_block_ref BEGIN
             DELETE FROM context_block WHERE space_hash=old.space_hash
@@ -307,13 +316,13 @@ public actor ContextBlockStore {
             try execute("DELETE FROM context_revision WHERE last_seen_at < ?", [.real(cutoff)])
             let previous = try rows(
                 """
-                SELECT r.id,r.block_hashes_json,r.total_chars,r.coverage FROM \(Self.joined)
+                SELECT r.id,r.block_hashes_json,r.total_chars,r.coverage,r.last_seen_at FROM \(Self.joined)
                 WHERE s.source_key=? ORDER BY r.last_seen_at DESC,r.id DESC LIMIT 1
                 """, [.text(sourceKey)]
             ) { row in
                 (
                     id: sqlite3_column_int64(row, 0), json: string(row, 1), chars: Int(sqlite3_column_int64(row, 2)),
-                    coverage: string(row, 3)
+                    coverage: string(row, 3), lastSeen: sqlite3_column_double(row, 4)
                 )
             }.first
             let append = previous != nil && capture.coverage == .partial
@@ -324,7 +333,7 @@ public actor ContextBlockStore {
                 var seen = Set(hashes)
                 additions = blocks.filter { seen.insert($0.hash).inserted }
             }
-            let first = hashes.count
+            var first = hashes.count
             hashes.append(contentsOf: additions.map(\.hash))
             let json = String(decoding: try JSONEncoder().encode(hashes), as: UTF8.self)
             let snapshot = Self.snapshotKey(sourceKey, json)
@@ -338,9 +347,30 @@ public actor ContextBlockStore {
             }
 
             let id: Int64
-            let same = previous?.json == json
+            var same = previous?.json == json
+            var replace = false
+            if let previous, !same, !append, previous.coverage == capture.coverage.rawValue,
+                [.draftInput, .webPage, .nativeApp].contains(capture.kind)
+            {
+                let recent = (0...300).contains(timestamp - previous.lastSeen)
+                if recent || capture.kind == .nativeApp {
+                    let before = try readBlocks(previous.id, offset: 0, end: Int.max).text
+                    let after = blocks.map(\.text).joined()
+                    let native = capture.kind == .nativeApp
+                    let old = native ? Self.withoutTimers(before) : before
+                    let new = native ? Self.withoutTimers(after) : after
+                    // Ignore ticking chrome only for comparison. Keep the original bytes and their hashes together.
+                    same = native && old == new
+                    if !same && recent {
+                        replace = access.coalesces(
+                            recent: recent, editable: capture.trigger != .navigation,
+                            retained: new.count >= Int(Double(old.count) * 0.65),
+                            related: Self.isRefinement(of: old, by: new))
+                    }
+                }
+            }
             if !same { try exec("SAVEPOINT snapshot") }
-            if let previous, same || append {
+            if let previous, same || append || replace {
                 id = previous.id
                 try execute(
                     """
@@ -349,7 +379,7 @@ public actor ContextBlockStore {
                         coverage=?3 WHERE id=?4
                     """,
                     [
-                        .real(timestamp), .text(json),
+                        .real(timestamp), .text(same ? previous.json : json),
                         .text(
                             same && capture.coverage != .full
                                 ? previous.coverage : capture.coverage.rawValue), .number(id),
@@ -377,8 +407,18 @@ public actor ContextBlockStore {
                 id = sqlite3_last_insert_rowid(try open())
             }
             if !same {
+                if replace, let previous {
+                    // Keep the unchanged prefix in place. The last-reference trigger refunds only orphan blocks.
+                    let prior = try JSONDecoder().decode([String].self, from: Data(previous.json.utf8))
+                    first = zip(prior, hashes).prefix { $0 == $1 }.count
+                    try execute(
+                        "DELETE FROM context_block_ref WHERE revision_id=? AND ordinal>=?",
+                        [.number(id), .number(Int64(first))])
+                    additions.removeFirst(first)
+                }
                 try store(
-                    additions, startingAt: first, offset: append ? previous?.chars ?? 0 : 0,
+                    additions, startingAt: first,
+                    offset: append ? previous?.chars ?? 0 : blocks.prefix(first).reduce(0) { $0 + $1.text.count },
                     revision: id, space: space)
                 // If this document alone cannot fit, keep earlier revisions instead of evicting
                 // the entire history and then removing the new document too.
@@ -397,11 +437,38 @@ public actor ContextBlockStore {
                     }
                 }
                 try exec("RELEASE snapshot")
-                try index(id, body: append ? nil : additions.map(\.text).joined())
+                try index(id, body: append ? nil : blocks.map(\.text).joined())
             }
             try prune()
             return try rows("SELECT \(Self.columns) FROM \(Self.joined) WHERE r.id=?", [.number(id)], summary).first
         }
+    }
+
+    private static func withoutTimers(_ text: String) -> String {
+        text.split(omittingEmptySubsequences: false, whereSeparator: \.isNewline).filter { line in
+            guard line.count < 64 else { return true }
+            return line.wholeMatch(
+                of:
+                    /\h*(?:\d{1,2}:\d{2}(?::\d{2})?(?:\h*[ap]m)?|working for (?:\d+[hms]\h*)+|\d+[smhd] ago|just now)\h*/
+                    .ignoresCase()
+            ) == nil
+        }.joined(separator: "\n")
+    }
+
+    /// Size alone cannot distinguish editing from switching to another document in the same window.
+    private static func isRefinement(of old: String, by new: String) -> Bool {
+        guard !old.isEmpty, !new.isEmpty else { return false }
+        if new.hasPrefix(old) || old.hasPrefix(new) { return true }
+        let minimum = (max(old.count, new.count) + 1) / 2
+        let prefix = old.commonPrefix(with: new).count
+        if prefix >= minimum { return true }
+        var matching = prefix
+        for (left, right) in zip(old.reversed(), new.reversed()) {
+            if left != right { break }
+            matching += 1
+            if matching >= minimum { return true }
+        }
+        return false
     }
 
     private static func scrub(_ text: String) -> String {
@@ -787,6 +854,14 @@ public actor ContextBlockStore {
 
     /// Purges FTS5 deleted-term segments and freed SQLite/WAL pages so cleared or forgotten words cannot linger on disk.
     private func compactAndScrubDisk(wipeAllFTS: Bool) throws {
+        try transaction {
+            try exec(
+                """
+                DELETE FROM context_block WHERE NOT EXISTS(
+                    SELECT 1 FROM context_block_ref WHERE space_hash=context_block.space_hash);
+                UPDATE context_usage SET bytes=(SELECT coalesce(sum(length(zbody)),0) FROM context_block);
+                """)
+        }
         if wipeAllFTS {
             try exec("INSERT INTO context_fts(context_fts) VALUES('delete-all')")
         } else {
@@ -883,11 +958,31 @@ public actor ContextBlockStore {
         sqlite3_busy_timeout(pointer, 5000)
         do {
             try exec(Self.schema)
+            try migrateSearchIndex()
             return pointer
         } catch {
             handle.close()
             throw error
         }
+    }
+
+    /// Earlier indexes kept a second, uncompressed copy of each revision in the FTS content table.
+    /// Rebuild from the canonical blocks in one transaction, including revisions missing from the old index.
+    private func migrateSearchIndex() throws {
+        guard try scalar("SELECT count(*) FROM sqlite_schema WHERE name='context_fts_content'") != 0 else { return }
+        try transaction {
+            try exec("DROP TABLE context_fts")
+            try exec(Self.searchSchema)
+            let revisions = try rows("SELECT id,total_chars FROM context_revision", []) {
+                (sqlite3_column_int64($0, 0), Int(sqlite3_column_int64($0, 1)))
+            }
+            for (id, chars) in revisions {
+                let body = try readBlocks(id, offset: 0, end: Int.max)
+                guard body.pieceChars == chars else { throw Failure.corruptData }
+                try index(id, body: body.text)
+            }
+        }
+        try compactAndScrubDisk(wipeAllFTS: false)
     }
 
     private func transaction<T>(immediate: Bool = true, _ body: () throws -> T) throws -> T {
