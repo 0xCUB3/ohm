@@ -1,5 +1,6 @@
-<?xml version="1.0" encoding="utf-8"?>
-<rss version="2.0" xmlns:sparkle="http://www.andymatuschak.org/xml-namespaces/sparkle" xmlns:dc="http://purl.org/dc/elements/1.1/">
+<?xml version="1.0" encoding="utf-8" standalone="yes"?><!-- sparkle-sign-warning:
+IMPORTANT: This file was signed by Sparkle. Any modifications to this file requires re-signing this file with generate_appcast or sign_update! The signed signature will be embedded at the end of this file.
+--><rss xmlns:sparkle="http://www.andymatuschak.org/xml-namespaces/sparkle" xmlns:dc="http://purl.org/dc/elements/1.1/" version="2.0">
   <channel>
     <title>Ohm Experimental Updates</title>
     <link>https://github.com/0xCUB3/ohm/releases/tag/experimental-0.11.165-2026-12-27-377b367c</link>
@@ -13,7 +14,10 @@
       <sparkle:minimumSystemVersion>26.1</sparkle:minimumSystemVersion>
       <sparkle:releaseNotesLink>https://github.com/0xCUB3/ohm/releases/tag/experimental-0.11.165-2026-12-27-377b367c</sparkle:releaseNotesLink>
       <description><![CDATA[<ul><li>Sparkle automatic updates enabled on the experimental channel.</li><li>Silent background memory, redesigned Manage Memory sheet, and 6.5x context storage compaction.</li><li>Zero-token scheduled task gate scripts and built-in webhooks.</li><li>Native Git worktree and PR review UI in Agents.</li><li>Voice dictation, dual-channel meeting transcripts, live turn steering, and WebKit background energy reductions.</li></ul>]]></description>
-      <enclosure url="https://github.com/0xCUB3/ohm/releases/download/experimental-0.11.165-2026-12-27-377b367c/Ohm-0.11.165-b173-377b367c-arm64.dmg" sparkle:edSignature="Dg/bkFe50fXrL8q+pwib7EddjZjE0EHYKn7E3mq5gNSi7y2fd0Y6saOd4DYmF0YOuk6ixS8GyjJBUGJ5qP4SAA==" length="239478949" type="application/octet-stream" />
+      <enclosure url="https://github.com/0xCUB3/ohm/releases/download/experimental-0.11.165-2026-12-27-377b367c/Ohm-0.11.165-b173-377b367c-arm64.dmg" sparkle:edSignature="Dg/bkFe50fXrL8q+pwib7EddjZjE0EHYKn7E3mq5gNSi7y2fd0Y6saOd4DYmF0YOuk6ixS8GyjJBUGJ5qP4SAA==" length="239478949" type="application/octet-stream"></enclosure>
     </item>
   </channel>
-</rss>
+</rss><!-- sparkle-signatures:
+edSignature: b1SQpVQW1JjGeTVLOFGFKNnyOGafeDvg+aqFLSFMDSgXl1YmSkNwsWSx2gonEr7sXFHKEZkDcvPiOhi8qdMKDg==
+length: 1957
+-->
