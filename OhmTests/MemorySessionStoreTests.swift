@@ -187,4 +187,39 @@ final class MemorySessionStoreTests: XCTestCase {
             XCTFail("A proposal in a locked Space was approved using a previously visible ID")
         } catch is BrowserMemoryFailure {}
     }
+
+    func testContextAwarenessPrivacyGuards() async {
+        // 1. Notification app resolution maps display name to bundle ID and fails closed when unknown.
+        let candidates = [
+            ActivityApp(bundleID: "com.apple.MobileSMS", name: "Messages"),
+            ActivityApp(bundleID: "com.apple.Notes", name: "Notes"),
+        ]
+        let messages = OhmMenuBarWatcher.resolveNotificationApp(named: "Messages", among: candidates)
+        XCTAssertEqual(messages?.bundleID, "com.apple.MobileSMS")
+        XCTAssertNil(OhmMenuBarWatcher.resolveNotificationApp(named: "Unknown App", among: candidates))
+        XCTAssertNotNil(
+            ActivityWatcherExclusion.match(
+                bundleID: messages?.bundleID, appName: messages?.name, url: nil,
+                userExcludedBundleIDs: ["com.apple.MobileSMS"], userExcludedDomains: []))
+
+        // 2. Excluded website URL blocks clipboard capture even from Ohm itself.
+        XCTAssertNotNil(
+            ActivityWatcherExclusion.match(
+                bundleID: Bundle.main.bundleIdentifier, appName: "Ohm", url: "https://secure.chase.com/dashboard",
+                userExcludedBundleIDs: [], userExcludedDomains: []))
+
+        // 3. Common OTP messages are redacted without corrupting unrelated prose.
+        let googleOTP = await ActivityPrivateText.redact(
+            "G-482913 is your Google verification code.", withoutCodes: true)
+        XCTAssertFalse(googleOTP.contains("482913"))
+        let verifyOTP = await ActivityPrivateText.redact("Use 482913 to verify your account.", withoutCodes: true)
+        XCTAssertFalse(verifyOTP.contains("482913"))
+        let normal = await ActivityPrivateText.redact("Met 12 people in Boston on Tuesday.", withoutCodes: true)
+        XCTAssertEqual(normal, "Met 12 people in Boston on Tuesday.")
+
+        // 4. Secret field names (CVV, revealed password, one-time code) are recognized.
+        XCTAssertTrue(ActivityPrivateText.isSecretName("CVV"))
+        XCTAssertTrue(ActivityPrivateText.isSecretName("Show Password"))
+        XCTAssertTrue(ActivityPrivateText.isSecretName("One-Time Verification Code"))
+    }
 }

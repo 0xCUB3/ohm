@@ -188,9 +188,19 @@ final class ContextMeetingAudioCapture {
         (transcript, recognizer, phase) = ([:], nil, .idle)
     }
 
-    /// Forgets what was said so far, once the person deleted it from the history.
+    /// Forgets what was said so far, once the person deleted it from the history, and rotates the active
+    /// recognizer stretch so buffered audio from before the clear cannot restore cleared speech.
     func forgetTranscript() {
-        for index in transcript.keys { transcript[index] = Stretch() }
+        for task in unfinished.values { task.cancel() }
+        unfinished.removeAll()
+        transcript.removeAll()
+        if isRecording {
+            stretch += 1
+            keptCount = stretch
+            beginStretch()
+        } else {
+            keptCount = stretch + 1
+        }
     }
 
     private func listen() throws(Failure) {
@@ -202,9 +212,12 @@ final class ContextMeetingAudioCapture {
         engine.prepare()
         do { try engine.start() } catch { throw .noMicrophone }
         self.engine = engine
+        // Dispatch asynchronously off the notification thread so tearing down AVAudioEngine never deadlocks.
         routeChange = NotificationCenter.default.addObserver(
-            forName: .AVAudioEngineConfigurationChange, object: engine, queue: .main
-        ) { [weak self] _ in MainActor.assumeIsolated { self?.microphoneDidChange() } }
+            forName: .AVAudioEngineConfigurationChange, object: engine, queue: nil
+        ) { [weak self] _ in
+            Task { @MainActor [weak self] in self?.microphoneDidChange() }
+        }
     }
 
     /// Off the main actor, since the buffers arrive on the audio thread.
@@ -284,6 +297,7 @@ final class ContextMeetingAudioCapture {
     }
 
     private func hear(_ text: String?, in index: Int, isFinal: Bool) {
+        guard transcript[index] != nil else { return }
         if let text { transcript[index]?.hear(text) }
         guard isFinal else { return }
         unfinished[index] = nil

@@ -121,8 +121,8 @@ final class OhmMenuBarWatcher: NSObject {
     } record: { [weak self] in
         await self?.save($0, from: .current)
     }
-    @ObservationIgnored private lazy var clipboard = ContextClipboardCapture { [weak self] in
-        self?.allows($0) ?? false
+    @ObservationIgnored private lazy var clipboard = ContextClipboardCapture { [weak self] app in
+        self?.allowsClipboard(from: app) ?? false
     } record: { [weak self] in
         self?.record($0)
     }
@@ -694,9 +694,33 @@ final class OhmMenuBarWatcher: NSObject {
         }
     }
 
+    private func allowsClipboard(from app: ActivityApp) -> Bool {
+        if app == .current {
+            guard let page = OhmPage.inFront else { return allows(app) }
+            return allows(app, addresses: [page.address?.absoluteString, page.source?.recordedAddress])
+        }
+        return allows(app)
+    }
+
     private func record(_ copy: ContextClipboardCapture.Copy) {
-        let spaceID = copy.app == .current ? shownSpaceID : nil
+        let isOhm = copy.app == .current
+        let spaceID = isOhm ? shownSpaceID : nil
+        let ohmPage = isOhm ? OhmPage.inFront : nil
+        let frontPID = NSWorkspace.shared.frontmostApplication?.processIdentifier
+        let isOtherBrowser = !isOhm && ActivitySnapshotReader.isWebBrowser(copy.app.bundleID)
         Task(priority: .utility) {
+            var addresses: [String?] = [ohmPage?.address?.absoluteString, ohmPage?.source?.recordedAddress]
+            var canonicalURL = ohmPage?.source?.recordedAddress ?? ohmPage?.address?.absoluteString
+            if isOtherBrowser {
+                guard let frontPID else { return }
+                let window = await ActivitySnapshotReader.window(of: frontPID)
+                // Fail closed when another browser hides its address so excluded sites never slip into clipboard history.
+                guard let url = window.url, !url.isEmpty else { return }
+                addresses.append(url)
+                canonicalURL = url
+            }
+            let permitted = await MainActor.run { self.allows(copy.app, addresses: addresses) }
+            guard permitted else { return }
             let text = await ActivityPrivateText.redact(copy.text, withoutCodes: true)
             // A copied card number leaves nothing else to keep.
             guard text.trimmingCharacters(in: .whitespacesAndNewlines) != ActivityPrivateText.placeholder else {
@@ -704,20 +728,40 @@ final class OhmMenuBarWatcher: NSObject {
             }
             await save(
                 ContextCapture(
-                    spaceID: spaceID, kind: .clipboard, bundleID: copy.app.bundleID, appName: copy.app.name, title: "",
-                    text: text, trigger: .clipboard),
+                    spaceID: spaceID, kind: .clipboard, bundleID: copy.app.bundleID, appName: copy.app.name,
+                    canonicalURL: canonicalURL, title: "", text: text, trigger: .clipboard),
                 from: copy.app)
         }
     }
 
+    /// Resolves a Notification Center display name to a real app bundle ID,
+    /// returning nil if unknown so exclusions fail closed.
+    static func resolveNotificationApp(named appName: String, among candidates: [ActivityApp]) -> ActivityApp? {
+        let needle = appName.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !needle.isEmpty else { return nil }
+        let matched = candidates.first {
+            !$0.bundleID.isEmpty
+                && $0.name.compare(needle, options: [.caseInsensitive, .diacriticInsensitive]) == .orderedSame
+        }
+        return matched.map { ActivityApp(bundleID: $0.bundleID, name: needle) }
+    }
+
     private func record(_ notice: ContextNotificationCapture.Notice) {
-        let app = ActivityApp(bundleID: "", name: notice.appName)
-        guard allows(app) else { return }
+        let running = NSWorkspace.shared.runningApplications.compactMap(ActivityApp.init)
         Task(priority: .utility) {
+            let candidates: [ActivityApp]
+            if let resolved = Self.resolveNotificationApp(named: notice.appName, among: running) {
+                candidates = [resolved]
+            } else {
+                candidates = await ActivityApp.installed()
+            }
+            guard let app = Self.resolveNotificationApp(named: notice.appName, among: candidates) else { return }
+            let permitted = await MainActor.run { self.allows(app) }
+            guard permitted else { return }
             let text = [notice.title, notice.body].filter { !$0.isEmpty }.joined(separator: "\n")
             await save(
                 ContextCapture(
-                    kind: .notification, bundleID: "", appName: notice.appName,
+                    kind: .notification, bundleID: app.bundleID, appName: app.name,
                     title: await ActivityPrivateText.redact(notice.title, withoutCodes: true),
                     text: await ActivityPrivateText.redact(text, withoutCodes: true), trigger: .notification),
                 from: app)
@@ -1017,14 +1061,30 @@ struct ActivityApp: Hashable, Identifiable, Sendable {
     var id: String { bundleID.isEmpty ? name : bundleID }
 
     @MainActor var icon: NSImage {
-        if bundleID == Bundle.main.bundleIdentifier { return NSApp.applicationIconImage }
-        if let icon = Self.icons.object(forKey: id as NSString) { return icon }
-        let icon =
-            NSWorkspace.shared.urlForApplication(withBundleIdentifier: bundleID).map {
-                NSWorkspace.shared.icon(forFile: $0.path)
-            } ?? NSWorkspace.shared.icon(for: .applicationBundle)
-        Self.icons.setObject(icon, forKey: id as NSString)
-        return icon
+        if let cached = Self.icons.object(forKey: id as NSString) { return cached }
+        let raw: NSImage
+        if bundleID == Bundle.main.bundleIdentifier {
+            raw = NSApp.applicationIconImage
+        } else {
+            raw =
+                NSWorkspace.shared.urlForApplication(withBundleIdentifier: bundleID).map {
+                    NSWorkspace.shared.icon(forFile: $0.path)
+                } ?? NSWorkspace.shared.icon(for: .applicationBundle)
+        }
+        let sized = Self.rasterizeIcon(raw, points: 24)
+        Self.icons.setObject(sized, forKey: id as NSString)
+        return sized
+    }
+
+    /// Pre-rasterizes app icons at 2x so scrolling lists never resample 1024 px multi-rep NSImages on the main thread.
+    @MainActor private static func rasterizeIcon(_ source: NSImage, points: CGFloat) -> NSImage {
+        let size = NSSize(width: points, height: points)
+        let image = NSImage(size: size, flipped: false) { rect in
+            source.draw(in: rect, from: .zero, operation: .sourceOver, fraction: 1)
+            return true
+        }
+        image.isTemplate = source.isTemplate
+        return image
     }
 
     // MARK: - Initializers

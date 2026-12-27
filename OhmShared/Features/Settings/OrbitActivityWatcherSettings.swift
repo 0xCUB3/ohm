@@ -151,13 +151,8 @@
 
         private struct Day: Identifiable {
             let id: Date
+            let title: String
             var entries: [ContextEntry]
-
-            var title: String {
-                let formatter = DateFormatter()
-                (formatter.dateStyle, formatter.doesRelativeDateFormatting) = (.medium, true)
-                return formatter.string(from: id)
-            }
         }
 
         private struct Request: Equatable {
@@ -171,6 +166,20 @@
         // MARK: - Static Variables
 
         private nonisolated static let page = 200
+
+        @MainActor private static let dayFormatter: DateFormatter = {
+            let formatter = DateFormatter()
+            formatter.dateStyle = .medium
+            formatter.doesRelativeDateFormatting = true
+            return formatter
+        }()
+
+        @MainActor private static let timeFormatter: DateFormatter = {
+            let formatter = DateFormatter()
+            formatter.dateStyle = .none
+            formatter.timeStyle = .short
+            return formatter
+        }()
 
         // MARK: - Variables
 
@@ -203,18 +212,36 @@
                 if watcher.preferences.isEnabled, let event = watcher.lastEvent {
                     TimelineView(.everyMinute) { _ in ActivityEventRow(event: event, now: Date()) }
                 }
-                List {
-                    ForEach(days) { day in
-                        Section(day.title) {
-                            ForEach(day.entries) { entry in
-                                OrbitActivityRow(
-                                    watcher: watcher, entry: entry, isExpanded: expanded.contains(entry.id)
-                                ) { expanded.formSymmetricDifference([entry.id]) }
+                ScrollView {
+                    LazyVStack(alignment: .leading, spacing: 0, pinnedViews: [.sectionHeaders]) {
+                        ForEach(days) { day in
+                            Section {
+                                ForEach(day.entries) { entry in
+                                    OrbitActivityRow(
+                                        watcher: watcher, entry: entry,
+                                        timeLabel: Self.timeFormatter.string(from: entry.lastSeenAt),
+                                        isExpanded: expanded.contains(entry.id),
+                                        toggle: { expanded.formSymmetricDifference([entry.id]) }
+                                    )
+                                    .equatable()
+                                    Divider().padding(.leading, 44)
+                                }
+                            } header: {
+                                Text(verbatim: day.title)
+                                    .font(.subheadline.weight(.medium))
+                                    .foregroundStyle(.secondary)
+                                    .frame(maxWidth: .infinity, alignment: .leading)
+                                    .padding(.horizontal, 12).padding(.vertical, 6)
+                                    .background(.bar)
+                                    .overlay(alignment: .bottom) { Divider() }
                             }
                         }
-                    }
-                    if hasEarlier {
-                        Button("Show Earlier") { request.count += Self.page }.buttonStyle(.link)
+                        if hasEarlier {
+                            Button("Show Earlier") { request.count += Self.page }
+                                .buttonStyle(.link)
+                                .frame(maxWidth: .infinity)
+                                .padding(.vertical, 10)
+                        }
                     }
                 }
                 .orbitSettingsList(empty: emptyMessage)
@@ -256,26 +283,32 @@
             (days, hasEarlier, stats) = (Self.days(of: entries), mayHaveEarlier, current)
         }
 
+        @MainActor
         private static func days(of entries: [ContextEntry]) -> [Day] {
             entries.reduce(into: []) { days, entry in
                 let day = Calendar.current.startOfDay(for: entry.lastSeenAt)
                 if days.last?.id == day {
                     days[days.count - 1].entries.append(entry)
                 } else {
-                    days.append(Day(id: day, entries: [entry]))
+                    days.append(Day(id: day, title: dayFormatter.string(from: day), entries: [entry]))
                 }
             }
         }
     }
 
     /// One page, draft, app or copy, with every word kept of it once opened.
-    private struct OrbitActivityRow: View {
+    private struct OrbitActivityRow: View, Equatable {
         // MARK: - Variables
 
         let watcher: OhmMenuBarWatcher
         let entry: ContextEntry
+        let timeLabel: String
         let isExpanded: Bool
         let toggle: () -> Void
+
+        nonisolated static func == (lhs: Self, rhs: Self) -> Bool {
+            lhs.entry == rhs.entry && lhs.timeLabel == rhs.timeLabel && lhs.isExpanded == rhs.isExpanded
+        }
 
         // MARK: - Body
 
@@ -285,16 +318,20 @@
                     Button(action: toggle) { heading.contentShape(Rectangle()) }
                         .buttonStyle(.plain)
                         .accessibilityHint(isExpanded ? "Hides the text" : "Shows the text")
-                    Menu {
-                        actions
+                    Button {
+                        presentActionMenu()
                     } label: {
-                        Label("Actions", systemImage: "ellipsis.circle").labelStyle(.iconOnly)
+                        Image(systemName: "ellipsis.circle")
+                            .foregroundStyle(.secondary)
+                            .frame(width: 24, height: 24)
+                            .contentShape(Rectangle())
                     }
-                    .menuStyle(.borderlessButton).menuIndicator(.hidden).fixedSize()
+                    .buttonStyle(.plain)
+                    .accessibilityLabel("Actions")
                 }
                 if isExpanded { OrbitActivityText(watcher: watcher, entry: entry).padding(.leading, 32) }
             }
-            .padding(.vertical, 3)
+            .padding(.horizontal, 12).padding(.vertical, 7)
             .contextMenu { actions }
         }
 
@@ -309,10 +346,20 @@
                 }
                 Spacer(minLength: 8)
                 VStack(alignment: .trailing, spacing: 1) {
-                    Text(entry.lastSeenAt, format: .dateTime.hour().minute())
+                    Text(verbatim: timeLabel)
                     if entry.seenCount > 1 { Text("Seen \(entry.seenCount) times") }
                 }
                 .font(.subheadline).foregroundStyle(.secondary).monospacedDigit()
+            }
+        }
+
+        @MainActor
+        private func presentActionMenu() {
+            let menu = NSHostingMenu(rootView: actions)
+            if let event = NSApp.currentEvent, let view = event.window?.contentView {
+                NSMenu.popUpContextMenu(menu, with: event, for: view)
+            } else {
+                menu.popUp(positioning: nil, at: NSEvent.mouseLocation, in: nil)
             }
         }
 

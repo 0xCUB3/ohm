@@ -73,7 +73,7 @@ final class ContextClipboardCapture {
         guard permits(app), let types = pasteboard.types, !types.contains(.fileURL),
             !types.contains(where: { type in Self.withheldTypes.contains { type.rawValue.lowercased().hasPrefix($0) } })
         else { return }
-        if #available(macOS 15.4, *), pasteboard.accessBehavior == .alwaysDeny { return }
+        if #available(macOS 15.4, *), pasteboard.accessBehavior != .alwaysAllow { return }
         if types.contains(Self.sourceType), let source = pasteboard.string(forType: Self.sourceType),
             !permits(ActivityApp(bundleID: source, name: ""))
         {
