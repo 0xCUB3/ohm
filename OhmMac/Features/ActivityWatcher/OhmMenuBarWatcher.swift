@@ -59,6 +59,16 @@ final class OhmMenuBarWatcher: NSObject {
         var revisionID: ContextRevision.ID?
     }
 
+    /// What became of the summary of the last meeting.
+    enum MeetingSummary: Equatable {
+        case none
+        case writing
+        case written(String)
+        case failed
+
+        var text: String? { if case .written(let text) = self { text } else { nil } }
+    }
+
     /// A draft in another app when it was last kept.
     private struct KeptDraft: Equatable {
         let key: String
@@ -106,7 +116,17 @@ final class OhmMenuBarWatcher: NSObject {
         await self?.recordMeeting($0, isWhole: $1)
     }
 
+    /// Types what the person says into any app, on its own switch.
+    @ObservationIgnored private(set) lazy var dictation = OhmVoiceDictationController(
+        watcher: self, defaults: voiceDefaults)
+    /// Shows dictations and meetings over the app in front.
+    @ObservationIgnored private(set) lazy var voiceOverlay = OhmVoiceOverlayPanel(watcher: self)
+    private(set) var showsMeetingOverlay = false
+    private(set) var meetingSummary = MeetingSummary.none
+
     @ObservationIgnored private let defaults: UserDefaults
+    @ObservationIgnored private let voiceDefaults: UserDefaults
+    @ObservationIgnored private var summarizing: Task<Void, Never>?
     @ObservationIgnored private var statusItem: NSStatusItem?
     @ObservationIgnored private var popover: NSPopover?
     @ObservationIgnored private var outsideClicks: Any?
@@ -156,10 +176,15 @@ final class OhmMenuBarWatcher: NSObject {
 
     var canRecordMeetings: Bool { status.isWatching && preferences.meetingAudioCaptureEnabled }
 
-    /// Whether everything the person turned on has the permission it needs.
+    /// Whether the apps the person lets this read have the permissions that takes.
     var hasNeededPermissions: Bool {
-        (!preferences.nativeAppCaptureEnabled || hasAccessibility && !needsScreenRecording)
-            && (!preferences.meetingAudioCaptureEnabled || hasMicrophone && hasSpeechRecognition)
+        !preferences.nativeAppCaptureEnabled || hasAccessibility && !needsScreenRecording
+    }
+
+    /// Whether dictation and meetings, as far as the person turned them on, have the permissions they need.
+    var hasNeededVoicePermissions: Bool {
+        !dictation.preferences.isDictationEnabled && !preferences.meetingAudioCaptureEnabled
+            || hasMicrophone && hasSpeechRecognition
     }
 
     var canAskHistory: Bool {
@@ -181,11 +206,13 @@ final class OhmMenuBarWatcher: NSObject {
 
     init(
         store: ContextBlockStore = .shared, legacyStore: ActivityMemoryStore = .shared,
-        defaults: UserDefaults = ActivityWatcherPreferences.sharedDefaults
+        defaults: UserDefaults = ActivityWatcherPreferences.sharedDefaults,
+        voiceDefaults: UserDefaults = ExternalMemoryPreferences.sharedDefaults
     ) {
         self.store = store
         self.legacyStore = legacyStore
         self.defaults = defaults
+        self.voiceDefaults = voiceDefaults
         preferences = ActivityWatcherPreferences.load(from: defaults)
         super.init()
         applyPreferences()
@@ -202,11 +229,14 @@ final class OhmMenuBarWatcher: NSObject {
             observe(DistributedNotificationCenter.default(), changed) { $0.reloadPreferences() },
         ]
         reloadPreferences()
+        dictation.start()
         scheduleCapture()
     }
 
     func stop() {
         isStarted = false
+        dictation.stop()
+        hideMeetingOverlay()
         resumeTask?.cancel()
         stopWatching()
         removeObservers(&preferenceObservers)
@@ -256,7 +286,7 @@ final class OhmMenuBarWatcher: NSObject {
         clipboard.setActive(isOpen && preferences.clipboardCaptureEnabled)
         notifications.setActive(isOpen && preferences.notificationsCaptureEnabled)
         if !isOpen || !preferences.webPageCaptureEnabled { webPages.stop() }
-        if !isOpen || !preferences.meetingAudioCaptureEnabled, meetingAudio.isRecording || meetingAudio.isBusy {
+        if !isOpen || !preferences.meetingAudioCaptureEnabled, meetingAudio.isActive || meetingAudio.isBusy {
             stopMeeting()
         }
     }
@@ -294,11 +324,26 @@ final class OhmMenuBarWatcher: NSObject {
         applyPreferences()
         guard isStarted else { return }
         resumeWhenPauseEnds()
-        if preferences.isEnabled || preferences.showsMenuBarItem { installStatusItem() } else { removeStatusItem() }
+        followStatusItem()
         if preferences.isEnabled { startWatching() } else { stopWatching() }
         refresh()
         // What was refused may be allowed now, or the other way around.
         if preferences != previous, gate.enabled { scheduleCapture() }
+    }
+
+    private func followStatusItem() {
+        if preferences.isEnabled || preferences.showsMenuBarItem || dictation.preferences.isDictationEnabled {
+            installStatusItem()
+        } else {
+            removeStatusItem()
+        }
+    }
+
+    /// Follows the switch and the shortcut that the person changed for dictation.
+    func dictationDidChange() {
+        guard isStarted else { return }
+        followStatusItem()
+        updateStatusIcon()
     }
 
     private func applyPreferences() {
@@ -369,7 +414,7 @@ final class OhmMenuBarWatcher: NSObject {
 
     /// Clears both stores.
     func clearHistory(_ range: ActivityClearRange) async {
-        meetingAudio.forgetTranscript()
+        forgetMeeting()
         try? await range.clear(legacyStore)
         if case .captured = lastEvent?.outcome { lastEvent = nil }
         historyDidChange()
@@ -379,12 +424,19 @@ final class OhmMenuBarWatcher: NSObject {
     func forget(_ entry: ContextEntry) async {
         switch entry.id {
         case .revision(let id):
-            if id == meeting?.revisionID { meetingAudio.forgetTranscript() }
+            if id == meeting?.revisionID { forgetMeeting() }
             try? await store.forgetRevision(id: id)
         case .legacy(let id): _ = try? await legacyStore.delete(id: id)
         }
         if case .captured(entry, _) = lastEvent?.outcome { lastEvent = nil }
         historyDidChange()
+    }
+
+    /// Forgets the meeting where it is not in the history: what is being said, what was, and its summary.
+    private func forgetMeeting() {
+        summarizing?.cancel()
+        meetingSummary = .none
+        meetingAudio.forgetTranscript()
     }
 
     /// Nothing is added to the earlier store any more, so its old entries go here.
@@ -880,7 +932,9 @@ final class OhmMenuBarWatcher: NSObject {
     /// Starts to turn what the microphone hears into text. Only the person's own click leads here.
     func recordMeeting() {
         refresh()
-        guard canRecordMeetings, !meetingAudio.isRecording, !meetingAudio.isBusy else { return }
+        guard canRecordMeetings, !meetingAudio.isActive, !meetingAudio.isBusy else { return }
+        summarizing?.cancel()
+        meetingSummary = .none
         // The meeting belongs to the app it is held in: a page's to its Space, and any other to this Mac.
         let front = frontApp?.app
         let isInOhm = front == nil || front == .current
@@ -890,7 +944,7 @@ final class OhmMenuBarWatcher: NSObject {
         meeting = Meeting(
             app: app, spaceID: isInOhm && isNamed ? shownSpaceID : nil, title: String(localized: "Meeting on \(date)"))
         Task {
-            await meetingAudio.start()
+            await meetingAudio.start(with: dictation.preferences)
             updateStatusIcon()
             // A pause or a Private Space may have come while macOS asked for the microphone.
             refresh()
@@ -901,6 +955,63 @@ final class OhmMenuBarWatcher: NSObject {
         Task {
             await meetingAudio.stop()
             updateStatusIcon()
+        }
+    }
+
+    func pauseMeeting() {
+        meetingAudio.pause()
+        updateStatusIcon()
+    }
+
+    func resumeMeeting() {
+        meetingAudio.resume()
+        updateStatusIcon()
+    }
+
+    func showMeetingOverlay() {
+        popover?.close()
+        showsMeetingOverlay = true
+        voiceOverlay.update()
+    }
+
+    func hideMeetingOverlay() {
+        showsMeetingOverlay = false
+        voiceOverlay.update()
+    }
+
+    func copyMeeting() {
+        guard let text = meetingSummary.text ?? meetingAudio.finished?.text else { return }
+        OrbitAskMarkdownView.copyString(text)
+        clipboard.passOver()
+    }
+
+    /// Whether there is a finished meeting, and Apple Intelligence or a chat to summarize it.
+    var canSummarizeMeeting: Bool {
+        meetingAudio.finished != nil
+            && (dictation.preferences.engine == .appleIntelligence || canAskHistory)
+    }
+
+    /// Summarizes the last meeting on this Mac when the person writes with Apple Intelligence. Otherwise it goes into
+    /// a new chat, which sends nothing until the person does.
+    func summarizeMeeting() {
+        guard let transcript = meetingAudio.finished?.text, meetingSummary != .writing else { return }
+        summarize(transcript)
+    }
+
+    private func summarize(_ transcript: String) {
+        guard dictation.preferences.engine == .appleIntelligence else {
+            guard canAskHistory else { return }
+            popover?.close()
+            onAskHistory?(OhmVoiceFormatter.summaryQuestion(about: transcript))
+            return
+        }
+        meetingSummary = .writing
+        showMeetingOverlay()
+        let formatter = dictation.formatter()
+        summarizing = Task {
+            let summary = await formatter.summary(of: transcript)
+            guard !Task.isCancelled else { return }
+            meetingSummary = summary.map(MeetingSummary.written) ?? .failed
         }
     }
 
@@ -920,6 +1031,84 @@ final class OhmMenuBarWatcher: NSObject {
         }
         self.meeting?.revisionID = revision.id
     }
+
+    // MARK: - Actions - Dictation
+
+    /// Starts to dictate into the app in front, from the menu bar.
+    func dictate() {
+        popover?.close()
+        dictation.begin()
+    }
+
+    /// Where dictated words are about to go. A Private Space, a Locked Space and whatever the person excluded say
+    /// nothing about themselves.
+    func voiceContext(readsSelection: Bool = false) async -> OhmVoiceContext {
+        refresh()
+        guard let running = NSWorkspace.shared.frontmostApplication, let app = ActivityApp(running) else {
+            return OhmVoiceContext(isClosed: true)
+        }
+        let pid = running.processIdentifier
+        let closed = OhmVoiceContext(app: app, pid: pid, isClosed: true)
+        guard pid != getpid() else {
+            guard !gate.isPrivateSpace, !gate.isLockedSpace else { return closed }
+            guard let page = OhmPage.inFront else { return OhmVoiceContext(app: app, pid: pid) }
+            guard !page.isPrivate, !page.isLocked,
+                decide(app, addresses: [page.address?.absoluteString, page.source?.recordedAddress]).match == nil
+            else { return closed }
+            var context = OhmVoiceContext(
+                app: app, pid: pid, title: await ActivityPrivateText.redact(page.title),
+                address: page.source?.recordedAddress ?? page.address?.absoluteString)
+            if readsSelection, let source = page.source, source.isReadable, let shown = source.page,
+                let selection = try? await OrbitPageSelection.read(in: shown)
+            {
+                context.selection = await ActivityPrivateText.redact(selection.text)
+            }
+            return context
+        }
+        guard decide(app, addresses: []).match == nil else { return closed }
+        let window = await ActivitySnapshotReader.window(of: pid)
+        guard decide(app, addresses: [window.url]).match == nil else { return closed }
+        var context = OhmVoiceContext(
+            app: app, pid: pid, title: await ActivityPrivateText.redact(window.title), address: window.webAddress)
+        if readsSelection, mayReadText(of: window, in: app), ActivitySnapshotReader.hasAccessibilityPermission(),
+            let field = ActivitySnapshotReader.focusedElement(of: ActivitySnapshotReader.application(pid))
+        {
+            context.selection = await ActivitySnapshotReader.selection(in: ActivityElement(element: field))
+            if let selection = context.selection { context.selection = await ActivityPrivateText.redact(selection) }
+        }
+        return context
+    }
+
+    /// Adds what the person dictated to the history, when the history keeps voice and may keep that place.
+    @discardableResult
+    func keepDictation(_ text: String, in context: OhmVoiceContext) async -> ContextRevision? {
+        refresh()
+        guard !context.isClosed, preferences.meetingAudioCaptureEnabled, !context.app.id.isEmpty,
+            allows(context.app, addresses: [context.address])
+        else { return nil }
+        return await save(
+            ContextCapture(
+                spaceID: context.app == .current ? shownSpaceID : nil, kind: .meetingAudio,
+                bundleID: context.app.bundleID, appName: context.app.name, canonicalURL: context.address,
+                title: context.title.isEmpty ? String(localized: "Dictation") : context.title,
+                text: await ActivityPrivateText.redact(text, withoutCodes: true), trigger: .manual,
+                coverage: .full, sourceKey: UUID().uuidString),
+            from: context.app)
+    }
+
+    /// Writes what `entry` holds again as `mode` wants it, and copies that.
+    func rewrite(_ entry: ContextEntry, as mode: OhmVoiceMode) async {
+        guard let whole = await text(of: entry, length: .max), !whole.text.isEmpty else { return }
+        dictation.copy(await dictation.formatter().write(whole.text, as: mode))
+    }
+
+    func summarize(_ entry: ContextEntry) async {
+        guard let whole = await text(of: entry, length: .max), !whole.text.isEmpty else { return }
+        summarize(whole.text)
+    }
+
+    /// Leaves out of the history what Ohm itself put on the clipboard.
+    func passOverClipboard() { clipboard.passOver() }
 
     // MARK: - Actions - Menu Bar
 
@@ -942,14 +1131,15 @@ final class OhmMenuBarWatcher: NSObject {
     private func updateStatusIcon() {
         guard let button = statusItem?.button else { return }
         let status = status
-        let isRecording = meetingAudio.isRecording
+        let isRecording = meetingAudio.isActive
         let state = isRecording ? meetingAudio.liveStatus ?? "" : status.title(at: Date())
+        let recordingSymbol = meetingAudio.isPaused ? "pause.circle" : "record.circle"
         let title = "\(String(localized: "Context Awareness")) · \(state)"
         let image = NSImage(
-            systemSymbolName: isRecording ? "record.circle" : status.menuBarSymbol, accessibilityDescription: title)
+            systemSymbolName: isRecording ? recordingSymbol : status.menuBarSymbol, accessibilityDescription: title)
         image?.isTemplate = true
         button.image = image
-        button.appearsDisabled = !status.isWatching
+        button.appearsDisabled = !status.isWatching && !dictation.preferences.isDictationEnabled
         button.toolTip = title
     }
 
@@ -1339,6 +1529,8 @@ struct ContextEntry: Identifiable, Equatable, Sendable {
     let dwellSeconds: Double
     /// The page, field or window it comes from, which other entries can share. Earlier versions kept none.
     let sourceID: Int64?
+    /// Whether the person dictated it into an app, where it counts as written there and not as a meeting.
+    var isDictation = false
 
     /// Its address, when that is a website.
     var webAddress: URL? { url.flatMap(URL.init(string:)).flatMap { $0.webScheme == nil ? nil : $0 } }
@@ -1360,7 +1552,9 @@ struct ContextEntry: Identifiable, Equatable, Sendable {
 
     func place(beside heading: String) -> String {
         let subject = ActivitySubject(self)
-        return [kind.title, subject.app.name, subject.host].compactMap(\.self).filter { $0 != heading }
+        return [isDictation ? String(localized: "Dictation") : kind.title, subject.app.name, subject.host].compactMap(
+            \.self
+        ).filter { $0 != heading }
             .joined(separator: " · ")
     }
 }
@@ -1372,7 +1566,9 @@ extension ContextEntry {
         id = .revision(revision.id)
         app = ActivityApp(
             bundleID: revision.bundleID, name: revision.appName.isEmpty ? revision.bundleID : revision.appName)
-        (kind, title, url) = (revision.kind, revision.title, revision.canonicalURL)
+        isDictation = revision.kind == .meetingAudio && revision.trigger != .meetingChunk
+        (title, url) = (revision.title, revision.canonicalURL)
+        kind = isDictation ? .draftInput : revision.kind
         (documentPath, sourceID, preview) = (revision.documentPath, revision.sourceID, revision.previewText)
         (capturedAt, lastSeenAt) = (revision.capturedAt, revision.lastSeenAt)
         (seenCount, dwellSeconds) = (revision.seenCount, revision.dwellSeconds)
@@ -1766,6 +1962,7 @@ struct ContextAwarenessPopoverView: View {
                 if !episodes.isEmpty { today }
                 actions
             }
+            if watcher.dictation.preferences.isDictationEnabled { ContextDictationControl(watcher: watcher) }
             Divider()
             HStack {
                 ContextAwarenessPauseMenu(watcher: watcher)
@@ -1906,11 +2103,22 @@ private struct ContextAwarenessActionRow<Content: View>: View {
         OrbitFlyoutRow(isSelected: false, isHighlighted: isHovered, isAction: true, action: action, leading: label) {
             EmptyView()
         }
+        .labelStyle(ContextAwarenessActionLabel())
         .onHover { isHovered = $0 }
     }
 }
 
-/// Records a meeting, and says so for as long as it does.
+/// Lines the titles up under each other, whatever the width of their symbols.
+private struct ContextAwarenessActionLabel: LabelStyle {
+    func makeBody(configuration: Configuration) -> some View {
+        HStack(spacing: 8) {
+            configuration.icon.frame(width: 18)
+            configuration.title
+        }
+    }
+}
+
+/// Records a meeting, and holds what can be done with it while it lasts and once it ended.
 private struct ContextMeetingControl: View {
     // MARK: - Variables
 
@@ -1921,27 +2129,84 @@ private struct ContextMeetingControl: View {
     var body: some View {
         let audio = watcher.meetingAudio
         ContextAwarenessActionRow {
-            if audio.isRecording { watcher.stopMeeting() } else { watcher.recordMeeting() }
+            if audio.isActive { watcher.stopMeeting() } else { watcher.recordMeeting() }
         } label: {
             Label {
-                if let start = audio.startedAt {
-                    HStack(spacing: 6) {
+                HStack(spacing: 6) {
+                    if audio.isActive {
                         Text("Stop Meeting")
-                        Text(start, style: .timer).monospacedDigit().foregroundStyle(.secondary)
+                        if let start = audio.startedAt {
+                            Text(start, style: .timer).monospacedDigit().foregroundStyle(.secondary)
+                            OhmVoiceLevelBars(isActive: true, label: "Microphone level") { audio.microphoneLevel }
+                        }
+                    } else {
+                        Text(verbatim: audio.isBusy ? audio.liveStatus ?? "" : String(localized: "Record Meeting"))
                     }
-                } else {
-                    Text(verbatim: audio.isBusy ? audio.liveStatus ?? "" : String(localized: "Record Meeting"))
                 }
             } icon: {
-                Image(systemName: audio.isRecording ? "stop.fill" : "record.circle")
+                Image(systemName: audio.isActive ? "stop.fill" : "record.circle")
                     .foregroundStyle(OhmStatusTone.danger.color)
             }
         }
         .disabled(audio.isBusy)
+        if audio.isActive {
+            ContextAwarenessActionRow {
+                if audio.isPaused { watcher.resumeMeeting() } else { watcher.pauseMeeting() }
+            } label: {
+                Label(
+                    audio.isPaused ? "Resume Meeting" : "Pause Meeting",
+                    systemImage: audio.isPaused ? "play.fill" : "pause.fill")
+            }
+        }
+        if audio.isActive || audio.finished != nil {
+            ContextAwarenessActionRow {
+                watcher.showMeetingOverlay()
+            } label: {
+                Label("Show Transcript", systemImage: "text.bubble")
+            }
+        }
+        if watcher.canSummarizeMeeting {
+            ContextAwarenessActionRow {
+                watcher.summarizeMeeting()
+            } label: {
+                Label("Summarize Meeting", systemImage: "list.bullet.clipboard")
+            }
+        }
+        if audio.isActive { OhmVoiceSystemAudioHint(watcher: watcher).padding(.horizontal, 10) }
         if let message = audio.errorMessage {
             Text(verbatim: message).font(.subheadline).foregroundStyle(OhmStatusTone.warning.color)
                 .padding(.horizontal, 10)
         }
+    }
+}
+
+/// Starts a dictation, with the mode it begins in and the shortcut that does the same.
+private struct ContextDictationControl: View {
+    // MARK: - Variables
+
+    let watcher: OhmMenuBarWatcher
+
+    // MARK: - Body
+
+    var body: some View {
+        let dictation = watcher.dictation
+        HStack(spacing: 8) {
+            ContextAwarenessActionRow {
+                watcher.dictate()
+            } label: {
+                Label {
+                    HStack(spacing: 6) {
+                        Text("Dictate")
+                        Text(verbatim: dictation.preferences.shortcut.title).foregroundStyle(.secondary)
+                    }
+                } icon: {
+                    Image(systemName: "mic")
+                }
+            }
+            .disabled(dictation.phase.isLive)
+            OhmVoiceModeMenu(dictation: dictation)
+        }
+        .padding(.leading, -10)
     }
 }
 

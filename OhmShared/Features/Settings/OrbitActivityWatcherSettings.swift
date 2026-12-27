@@ -8,12 +8,13 @@
 
         /// What the sheet goes to and comes back from.
         private enum Page {
-            case exclusions, sources
+            case exclusions, sources, voice
 
             var title: LocalizedStringKey {
                 switch self {
                 case .exclusions: "Exclusions"
                 case .sources: "Sources & Permissions"
+                case .voice: "Voice & Meetings"
                 }
             }
         }
@@ -52,6 +53,7 @@
                         switch page {
                         case .exclusions: OrbitActivityExclusions(watcher: watcher)
                         case .sources: OrbitActivityOptions(watcher: watcher)
+                        case .voice: OhmVoiceSettings(watcher: watcher)
                         }
                     }
                     .frame(maxHeight: .infinity, alignment: .top)
@@ -95,6 +97,17 @@
                         Divider()
                         row(to: .sources) {
                             Text(watcher.hasNeededPermissions ? "All allowed" : "Needs setup")
+                        }
+                        Divider()
+                        row(to: .voice) {
+                            let dictation = watcher.dictation.preferences
+                            if !watcher.hasNeededVoicePermissions {
+                                Text("Needs setup")
+                            } else if dictation.isDictationEnabled {
+                                Text(verbatim: dictation.shortcut.title)
+                            } else {
+                                Text(watcher.preferences.meetingAudioCaptureEnabled ? "Meetings" : "Off")
+                            }
                         }
                     }
                     .padding(.bottom, -4)
@@ -165,7 +178,7 @@
             OrbitActivityFilter(id: "apps", title: "Apps", kinds: [.nativeApp, .selection]),
             OrbitActivityFilter(id: "clipboard", title: "Clipboard", kinds: [.clipboard]),
             OrbitActivityFilter(id: "notifications", title: "Notifications", kinds: [.notification]),
-            OrbitActivityFilter(id: "meetings", title: "Meetings", kinds: [.meetingAudio]),
+            OrbitActivityFilter(id: "meetings", title: "Voice", kinds: [.meetingAudio]),
         ]
 
         // MARK: - Variables
@@ -634,6 +647,9 @@
                 let subject = ActivitySubject(entry)
                 Button("Copy", systemImage: "doc.on.doc") { Task { await watcher.copyText(of: entry) } }
                 OrbitActivityOpenButton(entry: entry)
+                if entry.isDictation || entry.kind == .meetingAudio {
+                    OhmVoiceEntryActions(watcher: watcher, entry: entry)
+                }
                 Divider()
                 if subject.host != nil { ActivityExcludeButton(watcher: watcher, subject: subject) }
                 ActivityExcludeButton(watcher: watcher, subject: ActivitySubject(app: subject.app))
@@ -806,7 +822,7 @@
     }
 
     /// The apps on this Mac, to pick one from by its icon and name.
-    private struct OrbitActivityAppPicker: View {
+    struct OrbitActivityAppPicker: View {
         // MARK: - Variables
 
         let pick: (ActivityApp) -> Void
@@ -903,53 +919,13 @@
                 .disabled(!watcher.preferences.nativeAppCaptureEnabled)
                 Toggle("Clipboard", isOn: binding(\.clipboardCaptureEnabled))
                 Toggle("Notifications", isOn: binding(\.notificationsCaptureEnabled))
-                VStack(alignment: .leading, spacing: 4) {
-                    Toggle("Meeting audio transcripts", isOn: binding(\.meetingAudioCaptureEnabled))
-                    OrbitSettingsCaption(
-                        Text(
-                            "Adds Record Meeting to the menu bar. Your microphone is turned into text on this Mac, and no audio is kept."
-                        ),
-                        underCheckbox: true)
-                }
             }
         }
 
         private var permissions: some View {
             VStack(alignment: .leading, spacing: 8) {
-                permission(.accessibility, isAllowed: watcher.hasAccessibility)
-                permission(.screenRecording, isAllowed: watcher.hasScreenRecording)
-                if watcher.preferences.meetingAudioCaptureEnabled {
-                    permission(
-                        String(localized: "Microphone"), isAllowed: watcher.hasMicrophone,
-                        canAsk: ContextMeetingAudioCapture.canAskForMicrophone
-                    ) { watcher.allowMicrophone() }
-                    permission(
-                        String(localized: "Speech Recognition"), isAllowed: watcher.hasSpeechRecognition,
-                        canAsk: ContextMeetingAudioCapture.canAskForSpeechRecognition
-                    ) { watcher.allowSpeechRecognition() }
-                }
-            }
-        }
-
-        private func permission(_ permission: BrowserPermissionGuide.Permission, isAllowed: Bool) -> some View {
-            self.permission(permission.title, isAllowed: isAllowed, canAsk: false) {
-                watcher.openSystemSettings(for: permission)
-            }
-        }
-
-        private func permission(
-            _ title: String, isAllowed: Bool, canAsk: Bool, allow: @escaping () -> Void
-        ) -> some View {
-            HStack(spacing: 8) {
-                Image(systemName: isAllowed ? "checkmark.circle" : "exclamationmark.triangle")
-                    .foregroundStyle(isAllowed ? OhmStatusTone.success.color : OhmStatusTone.warning.color)
-                Text(verbatim: title)
-                Spacer()
-                if isAllowed {
-                    Text("Allowed").foregroundStyle(.secondary)
-                } else {
-                    Button(canAsk ? "Allow" : "Open System Settings", action: allow)
-                }
+                OrbitActivityPermissionRow(.accessibility, isAllowed: watcher.hasAccessibility, watcher: watcher)
+                OrbitActivityPermissionRow(.screenRecording, isAllowed: watcher.hasScreenRecording, watcher: watcher)
             }
         }
 
@@ -960,6 +936,44 @@
                 watcher.preferences[keyPath: keyPath]
             } set: { value in
                 watcher.update { $0[keyPath: keyPath] = value }
+            }
+        }
+    }
+
+    /// One thing macOS has to allow, and the way to allow it.
+    struct OrbitActivityPermissionRow: View {
+        // MARK: - Variables
+
+        let title: String
+        let isAllowed: Bool
+        let canAsk: Bool
+        let allow: () -> Void
+
+        // MARK: - Initializers
+
+        init(_ title: String, isAllowed: Bool, canAsk: Bool, allow: @escaping () -> Void) {
+            (self.title, self.isAllowed, self.canAsk, self.allow) = (title, isAllowed, canAsk, allow)
+        }
+
+        init(_ permission: BrowserPermissionGuide.Permission, isAllowed: Bool, watcher: OhmMenuBarWatcher) {
+            self.init(permission.title, isAllowed: isAllowed, canAsk: false) {
+                watcher.openSystemSettings(for: permission)
+            }
+        }
+
+        // MARK: - Body
+
+        var body: some View {
+            HStack(spacing: 8) {
+                Image(systemName: isAllowed ? "checkmark.circle" : "exclamationmark.triangle")
+                    .foregroundStyle(isAllowed ? OhmStatusTone.success.color : OhmStatusTone.warning.color)
+                Text(verbatim: title)
+                Spacer()
+                if isAllowed {
+                    Text("Allowed").foregroundStyle(.secondary)
+                } else {
+                    Button(canAsk ? "Allow" : "Open System Settings", action: allow)
+                }
             }
         }
     }

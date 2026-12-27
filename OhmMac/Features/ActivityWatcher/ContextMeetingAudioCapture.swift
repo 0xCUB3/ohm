@@ -1,10 +1,9 @@
 import AVFoundation
-import OhmMemory
+import Foundation
 import Speech
-import Synchronization
 
-/// Turns what the microphone hears into text on this Mac, from the moment a person presses Record Meeting until they
-/// stop, for Context Awareness.
+/// Turns a meeting into text on this Mac, from the moment a person presses Record Meeting until they stop, for Context
+/// Awareness: what they say into the microphone, and what the others say through this Mac's sound.
 ///
 /// No sound is ever written to disk or sent anywhere. Each half minute of speech is finished on its own, so what was
 /// said is kept as the meeting goes on and the recognizer never holds a long recording.
@@ -29,91 +28,77 @@ final class ContextMeetingAudioCapture {
         }
     }
 
+    /// Whether the others in a meeting are heard. The microphone is, whatever this says.
+    enum SystemAudio {
+        case off
+        case on
+        case notAllowed
+        case failed
+    }
+
     private enum Phase {
         case idle
         case starting
         case recording(since: Date)
+        case paused(after: TimeInterval)
         case finishing
         case failed(Failure)
-    }
-
-    /// Hands the microphone's buffers, which arrive on the audio thread, to whichever request listens now.
-    private final class Relay: Sendable {
-        private struct Listener: @unchecked Sendable { let request: SFSpeechAudioBufferRecognitionRequest }
-
-        private let listener = Mutex<Listener?>(nil)
-
-        func listen(with request: SFSpeechAudioBufferRecognitionRequest?) {
-            let next = request.map(Listener.init)
-            let previous = listener.withLock { current in
-                defer { current = next }
-                return current
-            }
-            previous?.request.endAudio()
-        }
-
-        func hear(_ buffer: AVAudioPCMBuffer) { listener.withLock { $0 }?.request.append(buffer) }
-    }
-
-    /// One stretch of speech. After a pause the recognizer starts its text over, so what it had by then is put aside.
-    private struct Stretch {
-        private var finished: [String] = []
-        private var latest = ""
-
-        var text: String { (finished + [latest]).filter { !$0.isEmpty }.joined(separator: " ") }
-
-        mutating func hear(_ text: String) {
-            guard !text.isEmpty else { return }
-            let startsOver =
-                text.count < latest.count / 2 && text.prefix(8).lowercased() != latest.prefix(8).lowercased()
-            if startsOver { finished.append(latest) }
-            latest = text
-        }
     }
 
     // MARK: - Static Variables
 
     private static let stretchLength: Duration = .seconds(30)
-    /// How long the recognizer gets to finish a stretch once its sound ended.
-    private static let finishingLimit: Duration = .seconds(5)
-    /// How long to wait before listening again after the recognizer gave up at once.
-    private static let retryDelay: Duration = .seconds(2)
+    /// How much of a long meeting is put together again for every word that comes in.
+    private static let shownStretches = 20
 
     // MARK: - Variables
 
     private var phase = Phase.idle
-    /// Everything said so far, by stretch, so the finished meeting can be kept whole.
-    @ObservationIgnored private var transcript: [Int: Stretch] = [:]
-    @ObservationIgnored private var keptCount = 0
-    @ObservationIgnored private var stretch = 0
-    @ObservationIgnored private var stretchStart = ContinuousClock.now
-    @ObservationIgnored private var unfinished: [Int: SFSpeechRecognitionTask] = [:]
-    @ObservationIgnored private var recognizer: SFSpeechRecognizer?
-    @ObservationIgnored private var engine: AVAudioEngine?
-    @ObservationIgnored private var relay = Relay()
+    private(set) var systemAudio = SystemAudio.off
+    /// The last meeting's transcript, in memory, until the next one or until the person forgets it.
+    private(set) var finished: OhmVoiceTranscript?
+    /// Counts what the recognizers said, so a view that shows the transcript reads it again.
+    private var heardCount = 0
+    /// Everyone who is heard, each with a recognizer of their own.
+    @ObservationIgnored private var channels: [OhmVoiceChannel] = []
+    @ObservationIgnored private var microphone: OhmVoiceMicrophone?
+    @ObservationIgnored private var systemTap: OhmSystemAudioTap?
+    @ObservationIgnored private var preferences = OhmVoicePreferences()
     @ObservationIgnored private var turning: Task<Void, Never>?
-    @ObservationIgnored private var routeChange: (any NSObjectProtocol)?
     /// Keeps a stretch, or with `isWhole` the finished meeting in place of its stretches.
     @ObservationIgnored private let record: @MainActor (_ text: String, _ isWhole: Bool) async -> Void
 
+    /// When the meeting began, as if it had never been paused. Nil while it isn't being recorded.
     var startedAt: Date? { if case .recording(let since) = phase { since } else { nil } }
     var isRecording: Bool { startedAt != nil }
+    var isPaused: Bool { if case .paused = phase { true } else { false } }
+    /// Whether there is a meeting to stop, paused or not.
+    var isActive: Bool { isRecording || isPaused }
     var isBusy: Bool {
         switch phase {
         case .starting, .finishing: true
-        case .idle, .recording, .failed: false
+        case .idle, .recording, .paused, .failed: false
         }
     }
-    var elapsed: TimeInterval { startedAt.map { Date().timeIntervalSince($0) } ?? 0 }
     var errorMessage: String? { if case .failed(let failure) = phase { failure.message } else { nil } }
     var liveStatus: String? {
         switch phase {
         case .idle: nil
         case .starting: String(localized: "Starting…")
         case .recording: String(localized: "Recording Meeting")
+        case .paused: String(localized: "Meeting Paused")
         case .finishing: String(localized: "Saving Transcript…")
         case .failed(let failure): failure.message
         }
+    }
+
+    var microphoneLevel: Float { level(of: .you) }
+    var systemLevel: Float { level(of: .other) }
+
+    /// What was said in the last minutes, or in all of the last meeting once it ended.
+    var transcript: OhmVoiceTranscript {
+        _ = heardCount
+        return finished ?? transcript(of: channels.flatMap { $0.recent(Self.shownStretches) })
     }
 
     static var hasMicrophone: Bool { AVCaptureDevice.authorizationStatus(for: .audio) == .authorized }
@@ -128,6 +113,12 @@ final class ContextMeetingAudioCapture {
     init(record: @escaping @MainActor (_ text: String, _ isWhole: Bool) async -> Void) { self.record = record }
 
     // MARK: - Actions - Permissions
+
+    /// Asks for what listening needs, which macOS does once each. Only a person's own click or keys lead here.
+    static func authorize() async throws(Failure) {
+        guard await requestMicrophone() else { throw .microphoneOff }
+        guard await requestSpeechRecognition() else { throw .speechRecognitionOff }
+    }
 
     /// Asks for the microphone, which macOS does once. Only a person's own click leads here.
     static func requestMicrophone() async -> Bool {
@@ -154,103 +145,113 @@ final class ContextMeetingAudioCapture {
 
     // MARK: - Actions - Recording
 
-    func start() async {
-        guard !isRecording, !isBusy else { return }
+    func start(with preferences: OhmVoicePreferences) async {
+        guard !isActive, !isBusy else { return }
         phase = .starting
         do throws(Failure) {
-            guard await Self.requestMicrophone() else { throw .microphoneOff }
-            guard await Self.requestSpeechRecognition() else { throw .speechRecognitionOff }
+            try await Self.authorize()
             // Stopped while macOS asked.
             guard case .starting = phase else { return }
-            guard let recognizer = SFSpeechRecognizer(), recognizer.supportsOnDeviceRecognition,
-                recognizer.isAvailable
-            else { throw .languageUnavailable }
-            (self.recognizer, transcript, stretch, keptCount) = (recognizer, [:], 0, 0)
+            (self.preferences, finished, channels) = (preferences, nil, [])
+            systemAudio = !preferences.capturesSystemAudio ? .off : OhmSystemAudioTap.isAllowed ? .on : .notAllowed
+            let you = try channel(for: .you)
+            microphone = OhmVoiceMicrophone(relay: you.relay) { [weak self] in self?.microphoneWasLost() }
+            if systemAudio == .on {
+                let others = try channel(for: .other)
+                systemTap = OhmSystemAudioTap(relay: others.relay) { [weak self] in self?.systemAudio = .failed }
+            }
             try listen()
-            beginStretch()
             phase = .recording(since: Date())
-            turnStretches()
         } catch {
             silence()
-            phase = .failed(error)
+            (channels, microphone, systemTap, phase) = ([], nil, nil, .failed(error))
+        }
+    }
+
+    func pause() {
+        guard case .recording(let since) = phase else { return }
+        silence()
+        phase = .paused(after: Date().timeIntervalSince(since))
+        Task {
+            await finishStretches()
+            await keepFinished()
+        }
+    }
+
+    func resume() {
+        guard case .paused(let elapsed) = phase else { return }
+        do throws(Failure) {
+            try listen()
+            phase = .recording(since: Date().addingTimeInterval(-elapsed))
+        } catch {
+            fail(error)
         }
     }
 
     /// Stops listening at once, then keeps the whole transcript.
     func stop() async {
         if case .starting = phase { phase = .idle }
-        guard isRecording else { return }
+        guard isActive else { return }
         phase = .finishing
         silence()
         await finishStretches()
-        let whole = (0...stretch).compactMap { transcript[$0]?.text }.filter { !$0.isEmpty }
-        if !whole.isEmpty { await record(whole.joined(separator: "\n"), true) }
-        (transcript, recognizer, phase) = ([:], nil, .idle)
+        let whole = transcript(of: channels.flatMap(\.utterances))
+        if !whole.isEmpty {
+            finished = whole
+            await record(whole.text, true)
+        }
+        (channels, microphone, systemTap, phase) = ([], nil, nil, .idle)
     }
 
-    /// Forgets what was said so far, once the person deleted it from the history, and rotates the active
-    /// recognizer stretch so buffered audio from before the clear cannot restore cleared speech.
+    /// Forgets what was said so far, once the person deleted it from the history. Sound from before then can't bring
+    /// it back.
     func forgetTranscript() {
-        for task in unfinished.values { task.cancel() }
-        unfinished.removeAll()
-        transcript.removeAll()
-        if isRecording {
-            stretch += 1
-            keptCount = stretch
-            beginStretch()
-        } else {
-            keptCount = stretch + 1
-        }
+        finished = nil
+        for channel in channels { channel.forget() }
+        heardCount += 1
+    }
+
+    private func channel(for speaker: OhmVoiceSpeaker) throws(Failure) -> OhmVoiceChannel {
+        guard
+            let channel = OhmVoiceChannel(
+                speaker: speaker, vocabulary: preferences.contextualStrings,
+                changed: { [weak self] in self?.heardCount += 1 })
+        else { throw .languageUnavailable }
+        channels.append(channel)
+        return channel
     }
 
     private func listen() throws(Failure) {
-        let engine = AVAudioEngine()
-        let format = engine.inputNode.outputFormat(forBus: 0)
-        // Installing a tap without a device to listen to raises an exception that Swift can't catch.
-        guard format.sampleRate > 0, format.channelCount > 0 else { throw .noMicrophone }
-        Self.tap(engine.inputNode, format: format, into: relay)
-        engine.prepare()
-        do { try engine.start() } catch { throw .noMicrophone }
-        self.engine = engine
-        // Dispatch asynchronously off the notification thread so tearing down AVAudioEngine never deadlocks.
-        routeChange = NotificationCenter.default.addObserver(
-            forName: .AVAudioEngineConfigurationChange, object: engine, queue: nil
-        ) { [weak self] _ in
-            Task { @MainActor [weak self] in self?.microphoneDidChange() }
+        for channel in channels { channel.listen() }
+        do { try microphone?.start() } catch { throw .noMicrophone }
+        if let systemTap {
+            systemAudio = .on
+            // The meeting goes on with the microphone alone when macOS has no sound to give.
+            Task { do { try await systemTap.start() } catch { systemAudio = .failed } }
         }
+        turnStretches()
     }
 
-    /// Off the main actor, since the buffers arrive on the audio thread.
-    private nonisolated static func tap(_ input: AVAudioInputNode, format: AVAudioFormat, into relay: Relay) {
-        input.installTap(onBus: 0, bufferSize: 4_096, format: format) { buffer, _ in relay.hear(buffer) }
-    }
+    private func microphoneWasLost() { fail(.noMicrophone) }
 
-    /// Listens to the new device after the person changed it, or saves what there is when none is left.
-    private func microphoneDidChange() {
-        guard isRecording else { return }
-        stopEngine()
-        do throws(Failure) {
-            try listen()
-        } catch {
-            Task {
-                await stop()
-                phase = .failed(error)
-            }
+    /// Saves what there is and says why the meeting ended.
+    private func fail(_ failure: Failure) {
+        Task {
+            await stop()
+            phase = .failed(failure)
         }
-    }
-
-    private func stopEngine() {
-        if let routeChange { NotificationCenter.default.removeObserver(routeChange) }
-        engine?.inputNode.removeTap(onBus: 0)
-        engine?.stop()
-        (engine, routeChange) = (nil, nil)
     }
 
     private func silence() {
         turning?.cancel()
         turning = nil
-        stopEngine()
-        relay.listen(with: nil)
+        microphone?.stop()
+        systemTap?.stop()
+        for channel in channels { channel.rest() }
+    }
+
+    private func level(of speaker: OhmVoiceSpeaker) -> Float {
+        channels.first { $0.speaker == speaker }?.relay.level ?? 0
     }
 
     // MARK: - Actions - Transcribing
@@ -261,71 +262,28 @@ final class ContextMeetingAudioCapture {
             while !Task.isCancelled {
                 try? await Task.sleep(for: Self.stretchLength)
                 guard !Task.isCancelled, let self else { return }
-                let ended = stretch
-                stretch += 1
-                beginStretch()
-                await finish(through: ended)
+                for channel in channels { channel.listen() }
+                await finishStretches()
                 guard !Task.isCancelled else { return }
-                await keepFinished(through: ended)
+                await keepFinished()
             }
         }
     }
 
-    private func beginStretch() {
-        guard let recognizer else { return }
-        let request = SFSpeechAudioBufferRecognitionRequest()
-        request.requiresOnDeviceRecognition = true
-        request.shouldReportPartialResults = true
-        request.addsPunctuation = true
-        let index = stretch
-        stretchStart = .now
-        transcript[index] = Stretch()
-        unfinished[index] = Self.recognize(request, with: recognizer) { [weak self] text, isFinal in
-            Task { @MainActor in self?.hear(text, in: index, isFinal: isFinal) }
-        }
-        relay.listen(with: request)
+    private func finishStretches() async { for channel in channels { await channel.finish() } }
+
+    private func keepFinished() async {
+        let part = transcript(of: channels.flatMap { $0.takeFinished() })
+        if !part.isEmpty { await record(part.text, false) }
     }
 
-    /// Off the main actor, so the recognizer may answer on any queue.
-    private nonisolated static func recognize(
-        _ request: SFSpeechAudioBufferRecognitionRequest, with recognizer: SFSpeechRecognizer,
-        heard: @escaping @Sendable (_ text: String?, _ isFinal: Bool) -> Void
-    ) -> SFSpeechRecognitionTask {
-        recognizer.recognitionTask(with: request) { result, error in
-            heard(result?.bestTranscription.formattedString, error != nil || result?.isFinal == true)
-        }
-    }
-
-    private func hear(_ text: String?, in index: Int, isFinal: Bool) {
-        guard transcript[index] != nil else { return }
-        if let text { transcript[index]?.hear(text) }
-        guard isFinal else { return }
-        unfinished[index] = nil
-        // The recognizer ends a stretch itself after a long silence, while the meeting goes on.
-        guard isRecording, index == stretch else { return }
-        Task {
-            if stretchStart.duration(to: .now) < Self.retryDelay { try? await Task.sleep(for: Self.retryDelay) }
-            guard isRecording, index == stretch else { return }
-            stretch += 1
-            beginStretch()
-        }
-    }
-
-    private func finishStretches() async { await finish(through: stretch) }
-
-    private func finish(through index: Int) async {
-        let limit = ContinuousClock.now + Self.finishingLimit
-        while unfinished.keys.contains(where: { $0 <= index }), ContinuousClock.now < limit {
-            try? await Task.sleep(for: .milliseconds(100))
-            if Task.isCancelled { return }
-        }
-        for late in unfinished.keys.filter({ $0 <= index }) { unfinished.removeValue(forKey: late)?.cancel() }
-    }
-
-    private func keepFinished(through index: Int) async {
-        guard keptCount <= index else { return }
-        let text = (keptCount...index).compactMap { transcript[$0]?.text }.filter { !$0.isEmpty }
-        keptCount = index + 1
-        if !text.isEmpty { await record(text.joined(separator: "\n"), false) }
+    /// What everyone said in order, in the person's own spellings.
+    private func transcript(of utterances: [OhmVoiceUtterance]) -> OhmVoiceTranscript {
+        let formatter = OhmVoiceFormatter(replacements: preferences.replacements)
+        return OhmVoiceTranscript(
+            utterances.map { utterance in
+                OhmVoiceUtterance(
+                    speaker: utterance.speaker, start: utterance.start, text: formatter.replace(in: utterance.text))
+            })
     }
 }
