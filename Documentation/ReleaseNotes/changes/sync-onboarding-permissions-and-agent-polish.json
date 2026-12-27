@@ -548,6 +548,41 @@
         "mac",
         "ios"
       ]
+    },
+    {
+      "id": "context-awareness-popover-and-timeline",
+      "category": "improved",
+      "message": "Replaced Activity Watcher with Context Awareness, which opens a popover from a subtle menu bar icon showing what was captured or skipped with one-click exclusions, pause presets, and a searchable day-by-day timeline with storage stats in Settings.",
+      "platforms": [
+        "mac"
+      ]
+    },
+    {
+      "id": "proactive-memory-cross-mac-vault-and-turn-one-recall",
+      "category": "new",
+      "message": "Memory now automatically picks up preferences and conventions when a chat finishes and lets you manage a paired Mac's vault over Device Link. On the first message, it also automatically recalls relevant Space browsing history, previous chats, and Context Awareness.",
+      "platforms": [
+        "mac",
+        "ios"
+      ]
+    },
+    {
+      "id": "cross-mac-signed-in-tab-handoff-and-clean-takeover",
+      "category": "improved",
+      "message": "Attaching a tab to an Ask chat on another Mac now sends a redacted snapshot and points live browser tools back to that tab in your signed-in session. Start Pages no longer show up as blank Live Page cards, and stale remote surface cards dismiss as soon as they are closed.",
+      "platforms": [
+        "mac",
+        "ios"
+      ]
+    },
+    {
+      "id": "unified-background-jobs-mobile-glass-and-window-reopen-fixes",
+      "category": "fixed",
+      "message": "Native background jobs now land in Waiting for Claude, Codex, Antigravity, and Pi with Stop controls and automatic wakeups. Command-N after closing the last tab no longer reopens a tab from another Space, new general chats default to No Folder, mobile /btw side chats and chat opening work smoothly, and the iPhone return pill floats cleanly over the page.",
+      "platforms": [
+        "mac",
+        "ios"
+      ]
     }
   ]
 }

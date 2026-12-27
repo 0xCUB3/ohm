@@ -1443,15 +1443,12 @@ final class OhmMacAskBackend: BrowserAskBackend {
         return created.snapshot().hooks.isEmpty ? nil : created
     }
 
-    /// Ohm no longer keeps a `processWatchesURL`, which only a test still names.
     nonisolated static func hasPersistedBackgroundWork(
         scheduledTasksURL: URL = OhmScheduledTaskStore.defaultStoreURL,
         prWatchesURL: URL = OhmPullRequestWatcher.defaultStoreURL,
-        processWatchesURL: URL? = nil,
         restartLedgerURL: URL = AskRestartLedger.defaultStoreURL
     ) -> Bool {
-        [scheduledTasksURL, prWatchesURL, processWatchesURL, restartLedgerURL].compactMap(\.self)
-            .contains(where: hasNonEmptyStore)
+        [scheduledTasksURL, prWatchesURL, restartLedgerURL].contains(where: hasNonEmptyStore)
     }
 
     nonisolated private static func hasNonEmptyStore(at url: URL) -> Bool {

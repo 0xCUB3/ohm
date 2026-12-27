@@ -63,6 +63,8 @@
     "%@ (Busy)" : {},
     "%@ (Missing)" : {},
     "%@ (Offline)" : {},
+    "%@ (excluded)" : {},
+    "%@ (password manager)" : {},
     "%@ Archive" : {
       "localizations" : {
         "ar" : {
@@ -1015,6 +1017,7 @@
         }
       }
     },
+    "%lld entries" : {},
     "%lld failed" : {},
     "%lld folders" : {},
     "%lld hidden by you" : {},
@@ -1564,7 +1567,9 @@
     "1 Year" : {},
     "1 active agent" : {},
     "1 day" : {},
+    "1 entry" : {},
     "1 folder" : {},
+    "1 hour" : {},
     "1 line" : {},
     "1 list couldn’t update." : {},
     "1 observation" : {},
@@ -1577,8 +1582,10 @@
     "1 tab" : {},
     "1 week" : {},
     "1 year" : {},
+    "15 min" : {},
     "30 Days" : {},
     "30 days" : {},
+    "30 min" : {},
     "90 Days" : {},
     "90 days" : {},
     "@ Filters" : {},
@@ -1710,6 +1717,7 @@
     "Add Accent Color" : {},
     "Add Address" : {},
     "Add App" : {},
+    "Add App…" : {},
     "Add Background Color" : {
       "localizations" : {
         "ar" : {
@@ -1751,6 +1759,7 @@
     },
     "Add Split Pane" : {},
     "Add Sub-Space" : {},
+    "Add Website" : {},
     "Add a Sub-Space to %@" : {},
     "Add a comment…" : {},
     "Add folder" : {},
@@ -3456,6 +3465,7 @@
         }
       }
     },
+    "Context Awareness" : {},
     "Continue" : {},
     "Continue a page or video on another Apple device right where you left off." : {},
     "Continue with %@" : {},
@@ -3579,6 +3589,7 @@
     "Couldn’t save simulator screenshot." : {},
     "Couldn’t save the key. Try again." : {},
     "Couldn’t save the password." : {},
+    "Couldn’t save to the history on this Mac" : {},
     "Couldn’t sign out. Try again." : {},
     "Couldn’t start screen capture." : {},
     "Couldn’t switch to that Space." : {},
@@ -3840,6 +3851,7 @@
     "Delete Card…" : {},
     "Delete Chat" : {},
     "Delete Chat?" : {},
+    "Delete Entry" : {},
     "Delete Folder" : {
       "localizations" : {
         "ar" : {
@@ -5564,6 +5576,7 @@
     "Jump to %@" : {},
     "Jump to Selection" : {},
     "Jumps to a message" : {},
+    "Just now" : {},
     "Keep" : {},
     "Keep Browsing" : {},
     "Keep Download" : {},
@@ -5590,6 +5603,7 @@
     "Keep current password" : {},
     "Keep download list" : {},
     "Keep history" : {},
+    "Keep history for" : {},
     "Keep in %@" : {},
     "Keep saved tabs after unloading" : {},
     "Keep “%@”?" : {},
@@ -5643,6 +5657,7 @@
     "Last 30 days" : {},
     "Last 4 Weeks" : {},
     "Last 7 Days" : {},
+    "Last Captured" : {},
     "Last Changed" : {},
     "Last Hour" : {},
     "Last Used" : {},
@@ -5672,6 +5687,7 @@
         }
       }
     },
+    "Learn from chats automatically" : {},
     "Learn from my choices" : {},
     "Learned choices stay on this device." : {},
     "Leave Page" : {},
@@ -5911,6 +5927,7 @@
     "Manage Extensions" : {},
     "Manage Extensions…" : {},
     "Manage Extension…" : {},
+    "Manage Memory" : {},
     "Manage Memory…" : {},
     "Manage Paused Sites…" : {},
     "Manage Spaces…" : {},
@@ -6215,6 +6232,7 @@
       }
     },
     "Needs Edit" : {},
+    "Needs Screen Recording" : {},
     "Needs approval" : {},
     "Needs approval · %@" : {},
     "Needs attention" : {
@@ -6561,6 +6579,7 @@
     "No saved permissions" : {},
     "No scheduled tasks" : {},
     "No supported page text was found. Editable fields, embedded pages, and images are excluded." : {},
+    "No text recorded" : {},
     "No trackers blocked" : {},
     "No trackers blocked on this page" : {},
     "No trackers blocked yet" : {},
@@ -7155,6 +7174,7 @@
     },
     "Open This Page in %@" : {},
     "Open This Page in Another Space" : {},
+    "Open Timeline & Settings…" : {},
     "Open Video in New Mini Window" : {},
     "Open Video in New Quick Window" : {},
     "Open Video in New Tab" : {},
@@ -7424,7 +7444,9 @@
       }
     },
     "Password AutoFill" : {},
+    "Password entry" : {},
     "Password import finished: %lld imported, %lld skipped, %lld rejected" : {},
+    "Password prompt" : {},
     "Password to keep" : {},
     "Password value shown visually" : {},
     "Passwords" : {
@@ -7522,6 +7544,9 @@
     "Paused" : {},
     "Paused Sites" : {},
     "Paused sites" : {},
+    "Paused until %@" : {},
+    "Paused until tomorrow" : {},
+    "Paused · %lldm left" : {},
     "Paw" : {
       "localizations" : {
         "ar" : {
@@ -8116,6 +8141,7 @@
     "Read memory" : {},
     "Read page" : {},
     "Read skill" : {},
+    "Read visible text" : {},
     "Read visible text on screen" : {},
     "Read your browsing history" : {},
     "Readability fade" : {
@@ -8171,6 +8197,7 @@
     "Reading skill" : {},
     "Reading…" : {},
     "Reads like instructions to an agent" : {},
+    "Reads the text an app shares, and recognizes it on screen only when an app shares none. No pictures are kept." : {},
     "Ready" : {},
     "Ready for %@" : {},
     "Ready for websites" : {
@@ -8200,6 +8227,7 @@
     "Rearrange cards" : {},
     "Reasoning effort" : {},
     "Recall read-only notes and context alongside Ohm memory" : {},
+    "Recent" : {},
     "Recent Activity: %lld observations" : {},
     "Recent Activity: 1 observation" : {},
     "Recent Chats" : {},
@@ -8298,6 +8326,7 @@
         }
       }
     },
+    "Remember your recent apps, windows, and pages locally on this Mac." : {},
     "Remote Mac" : {},
     "Remove" : {
       "localizations" : {
@@ -8650,6 +8679,7 @@
     "Resume" : {},
     "Resume Ad Blocker on %@" : {},
     "Resume Download" : {},
+    "Resume Now" : {},
     "Resume last location" : {},
     "Retries the failed address" : {
       "localizations" : {
@@ -9053,6 +9083,7 @@
     "Screen Sharing is off on %@" : {},
     "Screen Sharing timed out" : {},
     "Screen Sharing was turned off there, or what you were viewing closed." : {},
+    "Screen locked" : {},
     "Screenshot attached" : {},
     "Screenshot copied. Paste it into the issue." : {},
     "Scroll to latest" : {},
@@ -9082,6 +9113,7 @@
       "comment" : "A palette row that searches a search engine or website."
     },
     "Search %@…" : {},
+    "Search Apps" : {},
     "Search Archive" : {},
     "Search Archive…" : {
       "localizations" : {
@@ -9121,6 +9153,7 @@
     "Search Sites" : {},
     "Search Suggestions" : {},
     "Search Tabs" : {},
+    "Search Timeline" : {},
     "Search URL" : {},
     "Search Websites" : {},
     "Search addresses" : {},
@@ -9213,6 +9246,7 @@
       }
     },
     "See the requests those sites make" : {},
+    "Seen %lld times" : {},
     "Seen on websites" : {},
     "Select" : {},
     "Select All" : {},
@@ -9547,6 +9581,7 @@
         }
       }
     },
+    "Show Earlier" : {},
     "Show Excluded Websites…" : {},
     "Show Full History" : {},
     "Show Hidden Elements" : {},
@@ -9622,6 +9657,7 @@
       }
     },
     "Show in menu bar" : {},
+    "Show in menu bar when off" : {},
     "Show in toolbar" : {},
     "Show match reasons" : {},
     "Show more tabs" : {},
@@ -9784,6 +9820,7 @@
     "Skip the AI Answer" : {},
     "Skip this account" : {},
     "Skipped folder access" : {},
+    "Skipped · %@" : {},
     "Skipped: %@" : {},
     "Sky" : {},
     "Slate" : {},
@@ -10417,6 +10454,8 @@
     "Text" : {},
     "Text Replacement" : {},
     "Text Size" : {},
+    "Text skipped · Screen Recording off" : {},
+    "Text skipped · Website address unknown" : {},
     "Texture" : {
       "localizations" : {
         "ar" : {
@@ -10514,6 +10553,8 @@
     "The folder %@ isn’t on this Mac." : {},
     "The folder is empty." : {},
     "The form changed before Ohm could fill it." : {},
+    "The history is kept on this Mac with passwords and keys removed, and agents can look things up in it. Password managers, Private Spaces, Locked Spaces, and password entry are never recorded." : {},
+    "The history stays closed in a Private Space." : {},
     "The host Mac is still asking. Answer there, then try again." : {},
     "The iCloud account changed during the download." : {},
     "The note changed since then, so the change can’t be undone." : {},
@@ -10603,6 +10644,7 @@
     "There isn’t enough disk space to save the file." : {},
     "There’s nothing to export." : {},
     "There’s nothing to remember in that text." : {},
+    "These apps and websites are never recorded." : {},
     "These filters are too long to keep." : {},
     "They also share history and the lock." : {},
     "Thick" : {},
@@ -11134,6 +11176,7 @@
         }
       }
     },
+    "Turn Context Awareness on or off" : {},
     "Turn Off" : {},
     "Turn Off Blocking on %@" : {},
     "Turn Off Blocking on This Site" : {},
@@ -11367,6 +11410,7 @@
       }
     },
     "Unsave Tab" : {},
+    "Until Tomorrow" : {},
     "Untitled" : {},
     "Untitled Space" : {},
     "Untitled media" : {},
@@ -12554,6 +12598,7 @@
         }
       }
     },
+    "· Seen %lld times" : {},
     "×" : {},
     "“%@” Added" : {},
     "“%@” Changed" : {},
