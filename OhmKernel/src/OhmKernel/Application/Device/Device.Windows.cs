@@ -130,6 +130,27 @@ internal sealed partial class Device {
         }
     }
 
+    /// The tab Close Tab closes in `window`: the one it shows, or with none
+    /// shown, the first open tab of its unlocked Space that no window shows.
+    /// Closing a tab never loads another, so a window can show none while tabs
+    /// stay open, and closing it then would bring them back once it reopens.
+    /// Null when only the window is left to close. Called without the device
+    /// lock, since it reads whether the Space is locked.
+    internal TabState? TabToClose(Window window) {
+        var workspace = Workspace(window.WorkspaceId);
+        var session = workspace.Current;
+        Guid spaceId;
+        Guid? shown;
+        lock (gate) (spaceId, shown) = (window.ShownSpaceId, window.Tab(window.ShownSpaceId));
+        if (Available(session, spaceId) is not { } space) return null;
+        var tab = space.Tabs.FirstOrDefault(candidate => candidate.Id == shown);
+        if (tab is null && !workspace.IsLocked(space)) {
+            var onScreen = OnScreen(window.WorkspaceId, session);
+            tab = space.Tabs.FirstOrDefault(open => open.Placement == TabPlacement.Current && !open.IsStartPage && !onScreen.Contains(open.Id));
+        }
+        return tab is null || TabDismissalAction.Of(tab.Placement, tab.IsStartPage, space.Tabs.Count).ClosesWindow ? null : tab;
+    }
+
     /// Where the open window stands in `spaceId`, or in the Space it shows
     /// when that is null: its workspace, that Space, and the tab it shows
     /// there, if any. Null for a window that is not open.

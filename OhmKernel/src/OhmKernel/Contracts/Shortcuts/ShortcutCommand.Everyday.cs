@@ -120,13 +120,11 @@ public sealed partial class ShortcutCommand {
 
     #region Actions - Everyday
 
-    /// Closes the shown tab as its section closes one, or requests
-    /// `CloseHostWindow` when `TabDismissalAction` says only the window is left
-    /// or no Space or tab is shown.
+    /// Closes the tab `Device.TabToClose` names as its section closes one, or
+    /// requests `CloseHostWindow` when only the window is left to close.
     private static void CloseShownTabOrWindow(CommandExecution run) {
         if (run.Window is not { } window || run.Workspace is not { } workspace || run.ShownSpace is not { } space
-            || run.ShownTab is not { } tab
-            || TabDismissalAction.Of(tab.Placement, tab.IsStartPage, space.Tabs.Count).ClosesWindow) {
+            || run.App.Device.TabToClose(window) is not { } tab) {
             run.Request(new CloseHostWindow());
             return;
         }

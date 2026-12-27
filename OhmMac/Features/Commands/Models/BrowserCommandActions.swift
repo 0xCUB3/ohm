@@ -138,18 +138,13 @@ struct BrowserCommandActions: BrowserNumberedSelectionPerformer {
             if !inline { return }
         }
         if pages.closePeek() { return }
-        guard let selectedTab = browser.shownTab, let space = browser.shownSpace,
-            !browser.closingLeavesOnlyTheWindow(selectedTab.id, in: space.id)
-        else { return closeKeyWindow() }
-        if selectedTab.placement.isDurable {
+        guard let space = browser.shownSpace, let tab = browser.tabToClose else { return closeKeyWindow() }
+        if tab.placement.isDurable {
             selectPages(
                 BrowserDurableTabCloseAction(browser: browser, spaceAccess: spaceAccess).perform(
-                    BrowserTabRuntimeAssignment(tabID: selectedTab.id, spaceID: space.id, profileID: space.profileID)))
-        } else if selectedTab.surface == .startPage {
-            browser.closeTab(selectedTab.id)
-            reconcileAndSelect(true)
+                    BrowserTabRuntimeAssignment(tabID: tab.id, spaceID: space.id, profileID: space.profileID)))
         } else {
-            archiveSelectedTab()
+            reconcileAndSelect(browser.closeTab(tab.id, in: space.id))
         }
     }
 

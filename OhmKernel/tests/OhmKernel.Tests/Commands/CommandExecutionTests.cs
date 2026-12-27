@@ -194,6 +194,41 @@ public sealed partial class BrowserContractsTests {
         Assert.Single(device.Authority.Current.Space(spaceId)!.Tabs);
     }
 
+    /// Closing the shown tab never loads another, so a window can show none
+    /// while tabs stay open. Close Tab then takes those before the window, or
+    /// they would be back once it reopens, but never one another window shows.
+    [Fact]
+    public void CloseTabOrWindowClosesUnloadedOpenTabsBeforeTheWindow() {
+        var session = SavedSession().Document["session"]!;
+        using var device = new TestDevice(session);
+        var spaceId = SpaceId(session["spaces"]![0]!);
+        var window = device.Open(spaceId, (spaceId, TabId(session["spaces"]![0]!, 0)));
+        Guid[] opened = [Guid.NewGuid(), Guid.NewGuid(), Guid.NewGuid()];
+        foreach (var id in opened)
+            device.Send(new OpenTab(device.Workspace, window, spaceId, id,
+                new TabContent("https://unloaded.example/", null, "Unloaded"), TabPlacement.Current,
+                AfterTabId: null, Shows: false, PlacesAsNewTab: false, SavesInSavedFolder: false));
+        var elsewhere = opened[1];
+        device.Open(spaceId, (spaceId, elsewhere));
+        Guid[] Open() => [.. device.Authority.Current.Space(spaceId)!.Tabs
+            .Where(tab => tab.Placement == TabPlacement.Current && !tab.IsStartPage).Select(tab => tab.Id)];
+        IReadOnlyList<PlatformAction> Close() =>
+            PlatformActionsIn(device.Send(new PerformCommand(ShortcutCommand.CloseTabOrWindow, ContextFor(window))));
+        device.Send(new ShowStartPage(device.Workspace, window, spaceId, Guid.NewGuid(), OutsideSplits: true));
+        Assert.Empty(Close());
+        Assert.Null(device.Tab(window, spaceId));
+
+        foreach (var next in Open().Where(tab => tab != elsewhere).ToArray()) {
+            Assert.Empty(Close());
+            Assert.DoesNotContain(next, Open());
+            Assert.Contains(device.Authority.Current.Space(spaceId)!.ArchivedTabs, archived => archived.Tab.Id == next);
+        }
+
+        Assert.Equal([elsewhere], Open());
+        Assert.Equal([new CloseHostWindow()], Close());
+        Assert.Equal([elsewhere], Open());
+    }
+
     /// Saving moves an open tab into Saved Tabs, unsaving returns it to Current
     /// Tabs, and a Start Page is left untouched (from
     /// `BrowserCommandActions.toggleSelectedTabSaved`).

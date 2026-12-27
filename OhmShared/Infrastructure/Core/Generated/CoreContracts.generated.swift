@@ -4084,6 +4084,10 @@ struct CloseWorkspace: Intent, WorkspaceIntent, Equatable, Sendable {
     let workspaceID: UUID
 }
 
+struct ClosingTab: Equatable, Sendable {
+    let tabID: UUID?
+}
+
 struct CloudAccountChecked: Intent, CloudSyncControlIntent, Equatable, Sendable {
     let attempt: Int64
     let state: CloudAccountState
@@ -11779,6 +11783,12 @@ struct TabState: Equatable, Sendable, Identifiable {
             agentID: agentID
         )
     }
+}
+
+struct TabToClose: Query, Equatable, Sendable {
+    typealias Answer = ClosingTab
+
+    let windowID: UUID
 }
 
 struct TabToFolderChoice: Equatable, Sendable {

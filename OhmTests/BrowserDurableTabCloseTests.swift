@@ -69,6 +69,37 @@ final class BrowserDurableTabCloseTests: XCTestCase {
         XCTAssertEqual(closedWindows, 1)
     }
 
+    /// Closing a tab never loads another, so a window can show none while its bar still lists unloaded ones. Close Tab
+    /// archives those too and only the last takes the window, or they would be back once it reopens.
+    func testCloseTabWithNoneShownClosesTheUnloadedTabsBeforeTheWindow() throws {
+        let address = try XCTUnwrap(URL(string: "https://example.com"))
+        let first = TabState.Seed(title: "First", url: address, placement: .current)
+        let second = TabState.Seed(title: "Second", url: address, placement: .current)
+        let pinned = TabState.Seed(title: "Pinned", url: address, placement: .pinned)
+        let start = TabState.Seed.startPage()
+        let space = SpaceState.Seed(
+            name: "Shown", symbol: "circle", accent: .indigo, folders: [], tabs: [pinned, first, second, start])
+        let browser = BrowserStore(
+            seed: SessionState.Seed(spaces: [space]), showing: space.id, tabs: [space.id: start.id])
+        var closedWindows = 0
+        browser.closesWithLastTab = { closedWindows += 1 }
+        let actions = BrowserCommandActions(
+            browser: browser, pages: BrowserPagePool(browser: browser), chrome: BrowserChromeState(), windows: nil,
+            spaceAccess: BrowserSpaceAccessController(core: browser.core))
+
+        actions.perform(.closeTabOrWindow)
+        XCTAssertNil(browser.shownTab)
+
+        for (tab, closes) in [(first, 0), (second, 1)] {
+            actions.perform(.closeTabOrWindow)
+            let shown = try XCTUnwrap(browser.spaceModel(space.id))
+            XCTAssertFalse(shown.tabs.contains(tab.id))
+            XCTAssertTrue(shown.archive.contains(tabID: tab.id))
+            XCTAssertEqual(closedWindows, closes)
+        }
+        XCTAssertEqual(browser.shownSpace?.tabs.models.map(\.id), [pinned.id])
+    }
+
     /// With no window left, New Window reopens the Space that just lost its
     /// last tab. The app's own selection may still show that URL elsewhere.
     func testNewWindowAfterClosingLastTabReopensTheEmptiedSpace() throws {

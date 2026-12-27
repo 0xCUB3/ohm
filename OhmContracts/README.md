@@ -217,8 +217,9 @@ engine-created browser window's tabs go. Showing a tab records its
 session attached to the device publishes `WorkspaceOpened`, what every
 accepted state changed, and `WorkspaceClosed`, keyed by workspace, and an
 intent answers the pending batch before its own changes. The
-`CanTearOff` query decides whether a dragged tab may leave its window, and
-`FallbackTab` answers the tab a draft Space shows first. Setup is device
+`CanTearOff` query decides whether a dragged tab may leave its window,
+`FallbackTab` answers the tab a draft Space shows first, and `TabToClose` the
+tab Close Tab closes in a window. Setup is device
 state as well: the `SetupFlowIntent`s, such as `StartSetup`, `ReviewImport`
 and `FinishSetup`, move it along and publish `SetupFlowChanged`, and the
 `SetupDraftIntent`s edit the manual setup within the Space limit and publish

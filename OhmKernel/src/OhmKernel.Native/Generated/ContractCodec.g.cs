@@ -12,7 +12,7 @@ namespace OhmKernel.Native;
 public static class ContractCodec {
     /// SHA-256 of the canonical contract schema.
     public static ReadOnlySpan<byte> Fingerprint => [
-        0x2e, 0x91, 0x7c, 0x85, 0x31, 0x07, 0xaa, 0xeb, 0x23, 0x93, 0x06, 0xa7, 0x11, 0x86, 0x02, 0x6f, 0x6d, 0xaf, 0x56, 0x90, 0x31, 0x41, 0xec, 0x83, 0x89, 0x6d, 0x43, 0x27, 0xba, 0x13, 0xa3, 0x5d
+        0xa2, 0xf7, 0x5d, 0x56, 0x70, 0x9a, 0x62, 0xdc, 0xff, 0x34, 0x7c, 0x5f, 0x8f, 0xc4, 0xa1, 0xe6, 0x2f, 0x98, 0x37, 0x1a, 0x57, 0xdb, 0xda, 0x31, 0xdb, 0xe4, 0xbc, 0x4c, 0xc0, 0x34, 0x92, 0x78
     ];
 
     /// SHA-256 of the engine contract alone, which an engine binding registers with.
@@ -3501,24 +3501,25 @@ public static class ContractCodec {
             case 190: return ReadSyncJournalManifest(reader);
             case 191: return ReadSyncPartsKeptHere(reader);
             case 192: return ReadTabContextMenu(reader);
-            case 193: return ReadTabsOnOtherDevices(reader);
-            case 194: return ReadTaskbarCommands(reader);
-            case 195: return ReadTaskbarDownloads(reader);
-            case 196: return ReadTranslationChoice(reader);
-            case 197: return ReadUnavailableFeatureNotice(reader);
-            case 198: return ReadUpdateChannels(reader);
-            case 199: return ReadUpdateIsNewer(reader);
-            case 200: return ReadUtilityFilterMenu(reader);
-            case 201: return ReadUtilityList(reader);
-            case 202: return ReadUtilitySurfaceMenu(reader);
-            case 203: return ReadWearHouseOhm(reader);
-            case 204: return ReadWebsiteDataMenu(reader);
-            case 205: return ReadWebsiteDataRemoval(reader);
-            case 206: return ReadWindowCatchUp(reader);
-            case 207: return ReadWindowCloseQuits(reader);
-            case 208: return ReadWindowPromptQueue(reader);
-            case 209: return ReadWindowToReopen(reader);
-            case 210: return ReadWorkspaceAllowsProtectedExport(reader);
+            case 193: return ReadTabToClose(reader);
+            case 194: return ReadTabsOnOtherDevices(reader);
+            case 195: return ReadTaskbarCommands(reader);
+            case 196: return ReadTaskbarDownloads(reader);
+            case 197: return ReadTranslationChoice(reader);
+            case 198: return ReadUnavailableFeatureNotice(reader);
+            case 199: return ReadUpdateChannels(reader);
+            case 200: return ReadUpdateIsNewer(reader);
+            case 201: return ReadUtilityFilterMenu(reader);
+            case 202: return ReadUtilityList(reader);
+            case 203: return ReadUtilitySurfaceMenu(reader);
+            case 204: return ReadWearHouseOhm(reader);
+            case 205: return ReadWebsiteDataMenu(reader);
+            case 206: return ReadWebsiteDataRemoval(reader);
+            case 207: return ReadWindowCatchUp(reader);
+            case 208: return ReadWindowCloseQuits(reader);
+            case 209: return ReadWindowPromptQueue(reader);
+            case 210: return ReadWindowToReopen(reader);
+            case 211: return ReadWorkspaceAllowsProtectedExport(reader);
             default: throw new WireFormatException($"Unknown Query tag {tag}.");
         }
     }
@@ -4299,76 +4300,80 @@ public static class ContractCodec {
                 writer.WriteTag(192);
                 WriteTabContextMenu(writer, member);
                 break;
-            case TabsOnOtherDevices member:
+            case TabToClose member:
                 writer.WriteTag(193);
+                WriteTabToClose(writer, member);
+                break;
+            case TabsOnOtherDevices member:
+                writer.WriteTag(194);
                 WriteTabsOnOtherDevices(writer, member);
                 break;
             case TaskbarCommands member:
-                writer.WriteTag(194);
+                writer.WriteTag(195);
                 WriteTaskbarCommands(writer, member);
                 break;
             case TaskbarDownloads member:
-                writer.WriteTag(195);
+                writer.WriteTag(196);
                 WriteTaskbarDownloads(writer, member);
                 break;
             case TranslationChoice member:
-                writer.WriteTag(196);
+                writer.WriteTag(197);
                 WriteTranslationChoice(writer, member);
                 break;
             case UnavailableFeatureNotice member:
-                writer.WriteTag(197);
+                writer.WriteTag(198);
                 WriteUnavailableFeatureNotice(writer, member);
                 break;
             case UpdateChannels member:
-                writer.WriteTag(198);
+                writer.WriteTag(199);
                 WriteUpdateChannels(writer, member);
                 break;
             case UpdateIsNewer member:
-                writer.WriteTag(199);
+                writer.WriteTag(200);
                 WriteUpdateIsNewer(writer, member);
                 break;
             case UtilityFilterMenu member:
-                writer.WriteTag(200);
+                writer.WriteTag(201);
                 WriteUtilityFilterMenu(writer, member);
                 break;
             case UtilityList member:
-                writer.WriteTag(201);
+                writer.WriteTag(202);
                 WriteUtilityList(writer, member);
                 break;
             case UtilitySurfaceMenu member:
-                writer.WriteTag(202);
+                writer.WriteTag(203);
                 WriteUtilitySurfaceMenu(writer, member);
                 break;
             case WearHouseOhm member:
-                writer.WriteTag(203);
+                writer.WriteTag(204);
                 WriteWearHouseOhm(writer, member);
                 break;
             case WebsiteDataMenu member:
-                writer.WriteTag(204);
+                writer.WriteTag(205);
                 WriteWebsiteDataMenu(writer, member);
                 break;
             case WebsiteDataRemoval member:
-                writer.WriteTag(205);
+                writer.WriteTag(206);
                 WriteWebsiteDataRemoval(writer, member);
                 break;
             case WindowCatchUp member:
-                writer.WriteTag(206);
+                writer.WriteTag(207);
                 WriteWindowCatchUp(writer, member);
                 break;
             case WindowCloseQuits member:
-                writer.WriteTag(207);
+                writer.WriteTag(208);
                 WriteWindowCloseQuits(writer, member);
                 break;
             case WindowPromptQueue member:
-                writer.WriteTag(208);
+                writer.WriteTag(209);
                 WriteWindowPromptQueue(writer, member);
                 break;
             case WindowToReopen member:
-                writer.WriteTag(209);
+                writer.WriteTag(210);
                 WriteWindowToReopen(writer, member);
                 break;
             case WorkspaceAllowsProtectedExport member:
-                writer.WriteTag(210);
+                writer.WriteTag(211);
                 WriteWorkspaceAllowsProtectedExport(writer, member);
                 break;
             default: throw new ArgumentOutOfRangeException(nameof(value), value.GetType().Name, "Not a contract Query.");
@@ -7808,80 +7813,84 @@ public static class ContractCodec {
                 var answer192 = answers.Query(question);
                 WriteMenuAnswer(writer, answer192);
                 break;
-            case TabsOnOtherDevices question:
+            case TabToClose question:
                 var answer193 = answers.Query(question);
-                WriteDeviceTabsList(writer, answer193);
+                WriteClosingTab(writer, answer193);
+                break;
+            case TabsOnOtherDevices question:
+                var answer194 = answers.Query(question);
+                WriteDeviceTabsList(writer, answer194);
                 break;
             case TaskbarCommands question:
-                var answer194 = answers.Query(question);
-                writer.WriteCount(answer194.Count);
-                foreach (var itemAnswer194 in answer194) {
-                    WriteDockMenuCommand(writer, itemAnswer194);
+                var answer195 = answers.Query(question);
+                writer.WriteCount(answer195.Count);
+                foreach (var itemAnswer195 in answer195) {
+                    WriteDockMenuCommand(writer, itemAnswer195);
                 }
                 break;
             case TaskbarDownloads question:
-                var answer195 = answers.Query(question);
-                WriteTaskbarDownloadProgress(writer, answer195);
+                var answer196 = answers.Query(question);
+                WriteTaskbarDownloadProgress(writer, answer196);
                 break;
             case TranslationChoice question:
-                var answer196 = answers.Query(question);
-                WriteTranslationDecision(writer, answer196);
+                var answer197 = answers.Query(question);
+                WriteTranslationDecision(writer, answer197);
                 break;
             case UnavailableFeatureNotice question:
-                var answer197 = answers.Query(question);
-                WriteChosenNotice(writer, answer197);
+                var answer198 = answers.Query(question);
+                WriteChosenNotice(writer, answer198);
                 break;
             case UpdateChannels question:
-                var answer198 = answers.Query(question);
-                WriteUpdateChannelSelection(writer, answer198);
+                var answer199 = answers.Query(question);
+                WriteUpdateChannelSelection(writer, answer199);
                 break;
             case UpdateIsNewer question:
-                var answer199 = answers.Query(question);
-                writer.WriteBool(answer199);
+                var answer200 = answers.Query(question);
+                writer.WriteBool(answer200);
                 break;
             case UtilityFilterMenu question:
-                var answer200 = answers.Query(question);
-                WriteMenuAnswer(writer, answer200);
+                var answer201 = answers.Query(question);
+                WriteMenuAnswer(writer, answer201);
                 break;
             case UtilityList question:
-                var answer201 = answers.Query(question);
-                WriteUtilityListAnswer(writer, answer201);
+                var answer202 = answers.Query(question);
+                WriteUtilityListAnswer(writer, answer202);
                 break;
             case UtilitySurfaceMenu question:
-                var answer202 = answers.Query(question);
-                WriteMenuAnswer(writer, answer202);
+                var answer203 = answers.Query(question);
+                WriteMenuAnswer(writer, answer203);
                 break;
             case WearHouseOhm question:
-                var answer203 = answers.Query(question);
-                WriteNormalizedBranding(writer, answer203);
+                var answer204 = answers.Query(question);
+                WriteNormalizedBranding(writer, answer204);
                 break;
             case WebsiteDataMenu question:
-                var answer204 = answers.Query(question);
-                WriteMenuAnswer(writer, answer204);
+                var answer205 = answers.Query(question);
+                WriteMenuAnswer(writer, answer205);
                 break;
             case WebsiteDataRemoval question:
-                var answer205 = answers.Query(question);
-                WriteSettingsConfirmedCommit(writer, answer205);
+                var answer206 = answers.Query(question);
+                WriteSettingsConfirmedCommit(writer, answer206);
                 break;
             case WindowCatchUp question:
-                var answer206 = answers.Query(question);
-                WriteCaughtUp(writer, answer206);
+                var answer207 = answers.Query(question);
+                WriteCaughtUp(writer, answer207);
                 break;
             case WindowCloseQuits question:
-                var answer207 = answers.Query(question);
-                writer.WriteBool(answer207);
+                var answer208 = answers.Query(question);
+                writer.WriteBool(answer208);
                 break;
             case WindowPromptQueue question:
-                var answer208 = answers.Query(question);
-                WriteWindowPromptAnswer(writer, answer208);
+                var answer209 = answers.Query(question);
+                WriteWindowPromptAnswer(writer, answer209);
                 break;
             case WindowToReopen question:
-                var answer209 = answers.Query(question);
-                WriteReopenedWindow(writer, answer209);
+                var answer210 = answers.Query(question);
+                WriteReopenedWindow(writer, answer210);
                 break;
             case WorkspaceAllowsProtectedExport question:
-                var answer210 = answers.Query(question);
-                writer.WriteBool(answer210);
+                var answer211 = answers.Query(question);
+                writer.WriteBool(answer211);
                 break;
             default: throw new ArgumentOutOfRangeException(nameof(query), query.GetType().Name, "Not a contract Query.");
         }
@@ -11456,6 +11465,23 @@ public static class ContractCodec {
         ArgumentNullException.ThrowIfNull(writer);
         ArgumentNullException.ThrowIfNull(value);
         writer.WriteGuid(value.WorkspaceId);
+    }
+
+    public static ClosingTab ReadClosingTab(WireReader reader) {
+        ArgumentNullException.ThrowIfNull(reader);
+        return new ClosingTab(
+            reader.ReadPresence() ? (Guid?)reader.ReadGuid() : null);
+    }
+
+    public static void WriteClosingTab(WireWriter writer, ClosingTab value) {
+        ArgumentNullException.ThrowIfNull(writer);
+        ArgumentNullException.ThrowIfNull(value);
+        if (value.TabId is { } presentTabId) {
+            writer.WritePresence(true);
+            writer.WriteGuid(presentTabId);
+        } else {
+            writer.WritePresence(false);
+        }
     }
 
     public static CloudAccountChecked ReadCloudAccountChecked(WireReader reader) {
@@ -36059,6 +36085,18 @@ public static class ContractCodec {
         } else {
             writer.WritePresence(false);
         }
+    }
+
+    public static TabToClose ReadTabToClose(WireReader reader) {
+        ArgumentNullException.ThrowIfNull(reader);
+        return new TabToClose(
+            reader.ReadGuid());
+    }
+
+    public static void WriteTabToClose(WireWriter writer, TabToClose value) {
+        ArgumentNullException.ThrowIfNull(writer);
+        ArgumentNullException.ThrowIfNull(value);
+        writer.WriteGuid(value.WindowId);
     }
 
     public static TabToFolderChoice ReadTabToFolderChoice(WireReader reader) {

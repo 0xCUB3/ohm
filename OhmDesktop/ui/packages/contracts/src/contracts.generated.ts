@@ -6,7 +6,7 @@ import { WireReader, WireWriter } from "./wire";
 import { type PluralForms, TextFormat } from "./TextFormat";
 
 /** SHA-256 of the canonical contract schema, which the core refuses any other than. */
-export const fingerprint = Uint8Array.of(0x2e, 0x91, 0x7c, 0x85, 0x31, 0x07, 0xaa, 0xeb, 0x23, 0x93, 0x06, 0xa7, 0x11, 0x86, 0x02, 0x6f, 0x6d, 0xaf, 0x56, 0x90, 0x31, 0x41, 0xec, 0x83, 0x89, 0x6d, 0x43, 0x27, 0xba, 0x13, 0xa3, 0x5d);
+export const fingerprint = Uint8Array.of(0xa2, 0xf7, 0x5d, 0x56, 0x70, 0x9a, 0x62, 0xdc, 0xff, 0x34, 0x7c, 0x5f, 0x8f, 0xc4, 0xa1, 0xe6, 0x2f, 0x98, 0x37, 0x1a, 0x57, 0xdb, 0xda, 0x31, 0xdb, 0xe4, 0xbc, 0x4c, 0xc0, 0x34, 0x92, 0x78);
 /** SHA-256 of the engine contract alone, which an engine binding registers with. */
 export const engineFingerprint = Uint8Array.of(0xad, 0x9b, 0x95, 0x7b, 0x68, 0x21, 0x6a, 0x30, 0xe3, 0x40, 0x74, 0x51, 0x68, 0xdf, 0xcc, 0x2c, 0x2b, 0x3e, 0xa5, 0xf3, 0xde, 0xd0, 0x77, 0x5e, 0x73, 0xc4, 0x4a, 0x41, 0xd2, 0x54, 0x3d, 0x19);
 
@@ -14163,6 +14163,10 @@ export function CloseWorkspace(fields: Omit<CloseWorkspace, "$kind">): CloseWork
     return { $kind: "CloseWorkspace", ...fields };
 }
 
+export interface ClosingTab {
+    readonly tabId: string | null;
+}
+
 export interface CloudAccountChecked {
     readonly $kind: "CloudAccountChecked";
     readonly attempt: bigint;
@@ -26314,6 +26318,14 @@ export interface TabStateSeed {
     readonly agentId: string | null;
 }
 
+export interface TabToClose {
+    readonly $kind: "TabToClose";
+    readonly windowId: string;
+}
+export function TabToClose(fields: Omit<TabToClose, "$kind">): TabToClose {
+    return { $kind: "TabToClose", ...fields };
+}
+
 export interface TabToFolderChoice {
     readonly $kind: "TabToFolderChoice";
     readonly workspaceId: string;
@@ -28927,6 +28939,7 @@ export type Query =
     | SyncJournalManifest
     | SyncPartsKeptHere
     | TabContextMenu
+    | TabToClose
     | TabsOnOtherDevices
     | TaskbarCommands
     | TaskbarDownloads
@@ -29140,6 +29153,7 @@ export interface QueryAnswers {
     SyncJournalManifest: SyncManifest;
     SyncPartsKeptHere: SyncPartList;
     TabContextMenu: MenuAnswer;
+    TabToClose: ClosingTab;
     TabsOnOtherDevices: DeviceTabsList;
     TaskbarCommands: readonly DockMenuCommand[];
     TaskbarDownloads: TaskbarDownloadProgress;
@@ -29357,6 +29371,7 @@ const queryRefreshedBy: Readonly<Record<Query["$kind"], Readonly<Partial<Record<
     SyncJournalManifest: null,
     SyncPartsKeptHere: null,
     TabContextMenu: null,
+    TabToClose: null,
     TabsOnOtherDevices: null,
     TaskbarCommands: null,
     TaskbarDownloads: Object.freeze({ DownloadUpdated: true, DownloadsRemoved: true }),
@@ -32725,24 +32740,25 @@ export function readQuery(reader: WireReader): Query {
         case 190: return readSyncJournalManifest(reader);
         case 191: return readSyncPartsKeptHere(reader);
         case 192: return readTabContextMenu(reader);
-        case 193: return readTabsOnOtherDevices(reader);
-        case 194: return readTaskbarCommands(reader);
-        case 195: return readTaskbarDownloads(reader);
-        case 196: return readTranslationChoice(reader);
-        case 197: return readUnavailableFeatureNotice(reader);
-        case 198: return readUpdateChannels(reader);
-        case 199: return readUpdateIsNewer(reader);
-        case 200: return readUtilityFilterMenu(reader);
-        case 201: return readUtilityList(reader);
-        case 202: return readUtilitySurfaceMenu(reader);
-        case 203: return readWearHouseOhm(reader);
-        case 204: return readWebsiteDataMenu(reader);
-        case 205: return readWebsiteDataRemoval(reader);
-        case 206: return readWindowCatchUp(reader);
-        case 207: return readWindowCloseQuits(reader);
-        case 208: return readWindowPromptQueue(reader);
-        case 209: return readWindowToReopen(reader);
-        case 210: return readWorkspaceAllowsProtectedExport(reader);
+        case 193: return readTabToClose(reader);
+        case 194: return readTabsOnOtherDevices(reader);
+        case 195: return readTaskbarCommands(reader);
+        case 196: return readTaskbarDownloads(reader);
+        case 197: return readTranslationChoice(reader);
+        case 198: return readUnavailableFeatureNotice(reader);
+        case 199: return readUpdateChannels(reader);
+        case 200: return readUpdateIsNewer(reader);
+        case 201: return readUtilityFilterMenu(reader);
+        case 202: return readUtilityList(reader);
+        case 203: return readUtilitySurfaceMenu(reader);
+        case 204: return readWearHouseOhm(reader);
+        case 205: return readWebsiteDataMenu(reader);
+        case 206: return readWebsiteDataRemoval(reader);
+        case 207: return readWindowCatchUp(reader);
+        case 208: return readWindowCloseQuits(reader);
+        case 209: return readWindowPromptQueue(reader);
+        case 210: return readWindowToReopen(reader);
+        case 211: return readWorkspaceAllowsProtectedExport(reader);
         default: throw new Error(`Unknown Query tag ${tag}.`);
     }
 }
@@ -32942,24 +32958,25 @@ export function writeQuery(writer: WireWriter, value: Query): void {
         case "SyncJournalManifest": writer.writeTag(190); writeSyncJournalManifest(writer, value); break;
         case "SyncPartsKeptHere": writer.writeTag(191); writeSyncPartsKeptHere(writer, value); break;
         case "TabContextMenu": writer.writeTag(192); writeTabContextMenu(writer, value); break;
-        case "TabsOnOtherDevices": writer.writeTag(193); writeTabsOnOtherDevices(writer, value); break;
-        case "TaskbarCommands": writer.writeTag(194); writeTaskbarCommands(writer, value); break;
-        case "TaskbarDownloads": writer.writeTag(195); writeTaskbarDownloads(writer, value); break;
-        case "TranslationChoice": writer.writeTag(196); writeTranslationChoice(writer, value); break;
-        case "UnavailableFeatureNotice": writer.writeTag(197); writeUnavailableFeatureNotice(writer, value); break;
-        case "UpdateChannels": writer.writeTag(198); writeUpdateChannels(writer, value); break;
-        case "UpdateIsNewer": writer.writeTag(199); writeUpdateIsNewer(writer, value); break;
-        case "UtilityFilterMenu": writer.writeTag(200); writeUtilityFilterMenu(writer, value); break;
-        case "UtilityList": writer.writeTag(201); writeUtilityList(writer, value); break;
-        case "UtilitySurfaceMenu": writer.writeTag(202); writeUtilitySurfaceMenu(writer, value); break;
-        case "WearHouseOhm": writer.writeTag(203); writeWearHouseOhm(writer, value); break;
-        case "WebsiteDataMenu": writer.writeTag(204); writeWebsiteDataMenu(writer, value); break;
-        case "WebsiteDataRemoval": writer.writeTag(205); writeWebsiteDataRemoval(writer, value); break;
-        case "WindowCatchUp": writer.writeTag(206); writeWindowCatchUp(writer, value); break;
-        case "WindowCloseQuits": writer.writeTag(207); writeWindowCloseQuits(writer, value); break;
-        case "WindowPromptQueue": writer.writeTag(208); writeWindowPromptQueue(writer, value); break;
-        case "WindowToReopen": writer.writeTag(209); writeWindowToReopen(writer, value); break;
-        case "WorkspaceAllowsProtectedExport": writer.writeTag(210); writeWorkspaceAllowsProtectedExport(writer, value); break;
+        case "TabToClose": writer.writeTag(193); writeTabToClose(writer, value); break;
+        case "TabsOnOtherDevices": writer.writeTag(194); writeTabsOnOtherDevices(writer, value); break;
+        case "TaskbarCommands": writer.writeTag(195); writeTaskbarCommands(writer, value); break;
+        case "TaskbarDownloads": writer.writeTag(196); writeTaskbarDownloads(writer, value); break;
+        case "TranslationChoice": writer.writeTag(197); writeTranslationChoice(writer, value); break;
+        case "UnavailableFeatureNotice": writer.writeTag(198); writeUnavailableFeatureNotice(writer, value); break;
+        case "UpdateChannels": writer.writeTag(199); writeUpdateChannels(writer, value); break;
+        case "UpdateIsNewer": writer.writeTag(200); writeUpdateIsNewer(writer, value); break;
+        case "UtilityFilterMenu": writer.writeTag(201); writeUtilityFilterMenu(writer, value); break;
+        case "UtilityList": writer.writeTag(202); writeUtilityList(writer, value); break;
+        case "UtilitySurfaceMenu": writer.writeTag(203); writeUtilitySurfaceMenu(writer, value); break;
+        case "WearHouseOhm": writer.writeTag(204); writeWearHouseOhm(writer, value); break;
+        case "WebsiteDataMenu": writer.writeTag(205); writeWebsiteDataMenu(writer, value); break;
+        case "WebsiteDataRemoval": writer.writeTag(206); writeWebsiteDataRemoval(writer, value); break;
+        case "WindowCatchUp": writer.writeTag(207); writeWindowCatchUp(writer, value); break;
+        case "WindowCloseQuits": writer.writeTag(208); writeWindowCloseQuits(writer, value); break;
+        case "WindowPromptQueue": writer.writeTag(209); writeWindowPromptQueue(writer, value); break;
+        case "WindowToReopen": writer.writeTag(210); writeWindowToReopen(writer, value); break;
+        case "WorkspaceAllowsProtectedExport": writer.writeTag(211); writeWorkspaceAllowsProtectedExport(writer, value); break;
         default: throw new Error(`Not a contract Query: ${(value as { $kind: string }).$kind}.`);
     }
 }
@@ -33160,6 +33177,7 @@ export function readQueryAnswer<Q extends Query>(question: Q, reader: WireReader
         case "SyncJournalManifest": return (readSyncManifest(reader)) as unknown as AnswerOfQuery<Q>;
         case "SyncPartsKeptHere": return (readSyncPartList(reader)) as unknown as AnswerOfQuery<Q>;
         case "TabContextMenu": return (readMenuAnswer(reader)) as unknown as AnswerOfQuery<Q>;
+        case "TabToClose": return (readClosingTab(reader)) as unknown as AnswerOfQuery<Q>;
         case "TabsOnOtherDevices": return (readDeviceTabsList(reader)) as unknown as AnswerOfQuery<Q>;
         case "TaskbarCommands": return (reader.readList(() => readDockMenuCommand(reader))) as unknown as AnswerOfQuery<Q>;
         case "TaskbarDownloads": return (readTaskbarDownloadProgress(reader)) as unknown as AnswerOfQuery<Q>;
@@ -34087,6 +34105,11 @@ export function writeQueryAnswer<Q extends Query>(question: Q, writer: WireWrite
         }
         case "TabContextMenu": {
             throw new Error("TabContextMenu answer is receive-only and cannot be written.");
+        }
+        case "TabToClose": {
+            const answer = value as QueryAnswers["TabToClose"];
+            writeClosingTab(writer, answer);
+            break;
         }
         case "TabsOnOtherDevices": {
             const answer = value as QueryAnswers["TabsOnOtherDevices"];
@@ -38834,6 +38857,19 @@ export function readCloseWorkspace(reader: WireReader): CloseWorkspace {
 }
 export function writeCloseWorkspace(writer: WireWriter, value: CloseWorkspace): void {
     writer.writeGuid(value.workspaceId);
+}
+
+export function readClosingTab(reader: WireReader): ClosingTab {
+    const tabId = (reader.readPresence() ? reader.readGuid() : null);
+    return { tabId };
+}
+export function writeClosingTab(writer: WireWriter, value: ClosingTab): void {
+    if (value.tabId !== null && value.tabId !== undefined) {
+        writer.writePresence(true);
+        writer.writeGuid(value.tabId);
+    } else {
+        writer.writePresence(false);
+    }
 }
 
 export function readCloudAccountChecked(reader: WireReader): CloudAccountChecked {
@@ -57864,6 +57900,14 @@ export function writeTabStateSeed(writer: WireWriter, value: TabStateSeed): void
     } else {
         writer.writePresence(false);
     }
+}
+
+export function readTabToClose(reader: WireReader): TabToClose {
+    const windowId = reader.readGuid();
+    return { $kind: "TabToClose", windowId };
+}
+export function writeTabToClose(writer: WireWriter, value: TabToClose): void {
+    writer.writeGuid(value.windowId);
 }
 
 export function readTabToFolderChoice(reader: WireReader): TabToFolderChoice {
