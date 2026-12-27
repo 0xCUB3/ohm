@@ -874,7 +874,12 @@ final class AskOrchestrationTests: XCTestCase {
 
         emit([
             .reasoningDelta("Plan it."), .stepStarted(id: "a", toolName: "browser_read"),
-            .stepStarted(id: "b", toolName: "browser_read"), .textDelta("Handing it over."),
+            .stepStarted(id: "b", toolName: "browser_read"), .textDelta("Handing "),
+        ])
+        // The first chunk must reach the live reply before any later tool or terminal event.
+        try await waitUntil { store.thread(chat.id)?.turns.first?.reply == "Handing " }
+        emit([
+            .textDelta("it over."),
             .stepStarted(id: "bare", toolName: "mcp__ohm__delegate_task"), .textDelta("Now the rest."),
             .stepStarted(id: "c", toolName: "browser_read"), .reasoningDelta("\n\nAlmost there."),
             .stepStarted(id: "d", toolName: "browser_read"),

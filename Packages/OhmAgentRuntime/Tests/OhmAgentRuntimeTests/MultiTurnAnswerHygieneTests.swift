@@ -63,7 +63,7 @@ struct MultiTurnAnswerHygieneTests {
     @Test("Claude Code: partial deltas before a tool_use reset, so the final answer streams once and completes clean")
     func claudePartialDeltasBeforeToolUse() async throws {
         let events = try await runFakeCLI([
-            claudeDelta("Refs shifted; "), claudeDelta("check table."),
+            claudeDelta("Refs shifted; "),
             claudeAssistant(text: "Refs shifted; check table.", toolUseID: "toolu_1"),
             claudeToolResult("toolu_1"),
             claudeDelta("Jensen first, "), claudeDelta("Jackson last"),
@@ -97,21 +97,41 @@ struct MultiTurnAnswerHygieneTests {
         #expect(events.last == .completed(finalText: "42"))
     }
 
+    @Test("Pi streams partial messages and finishes each one before the next tool")
+    func piPartialMessages() {
+        var turn = PiHarness.TurnOutput()
+        let partial = turn.events(from: [
+            "type": "message_update", "assistantMessageEvent": ["type": "text_delta", "delta": "First"],
+        ])
+        #expect(partial == [.textDelta("First")])
+        func end(_ text: String) -> [HarnessEvent] {
+            turn.events(from: [
+                "type": "message_end",
+                "message": ["role": "assistant", "content": [["type": "text", "text": text]]],
+            ])
+        }
+        #expect(end("First check.") == [.textDelta(" check.")])
+        _ = turn.events(from: ["type": "tool_execution_start", "toolCallId": "a", "toolName": "read"])
+        #expect(end("Done.") == [.textDelta("Done.")])
+        #expect(turn.outcome == .completed(finalText: "Done."))
+    }
+
     @Test("Codex: commentary before a tool call is dropped from the final answer")
     func codexCommentaryBetweenToolCalls() async throws {
         let events = try await runFakeCLI([
-            #"{"type":"item.completed","item":{"id":"i0","type":"agent_message","text":"Let me check the table."}}"#,
+            #"{"type":"item.updated","item":{"id":"i0","type":"agent_message","phase":"commentary","text":"Let me "}}"#,
+            #"{"type":"item.completed","item":{"id":"i0","type":"agent_message","phase":"commentary","text":"Let me check the table."}}"#,
             #"{"type":"item.started","item":{"id":"i1","type":"mcp_tool_call","tool":"browser_read","status":"in_progress"}}"#,
             #"{"type":"item.completed","item":{"id":"i1","type":"mcp_tool_call","tool":"browser_read","status":"completed"}}"#,
             #"{"type":"item.completed","item":{"id":"i2","type":"agent_message","text":"Jensen first, Jackson last"}}"#,
             #"{"type":"turn.completed","usage":{"input_tokens":1,"output_tokens":2}}"#,
         ]) { CodexHarness(executablePath: $0) }
-        #expect(deltas(events) == ["Let me check the table.", "Jensen first, Jackson last"])
+        #expect(deltas(events) == ["Let me ", "check the table.", "Jensen first, Jackson last"])
         #expect(events.last == .completed(finalText: "Jensen first, Jackson last"))
     }
 
-    @Test("Codex app-server: commentary routes to reasoningDelta and stays out of final answer")
-    func codexAppServerCommentaryRoutesToReasoning() {
+    @Test("Codex app-server: commentary streams as prose and stays out of the final answer")
+    func codexAppServerCommentaryStreamsAsProse() {
         var state = CodexHarness.AppServerTurnState()
         let started = state.processNotification(
             method: "item/started",
@@ -121,7 +141,7 @@ struct MultiTurnAnswerHygieneTests {
         let delta = state.processNotification(
             method: "item/agentMessage/delta",
             params: ["itemId": "c1", "delta": "Checking the table first."])
-        #expect(delta == [.reasoningDelta("Checking the table first.")])
+        #expect(delta == [.textDelta("Checking the table first.")])
 
         let completed = state.processNotification(
             method: "item/completed",
@@ -133,6 +153,8 @@ struct MultiTurnAnswerHygieneTests {
         #expect(completed.isEmpty)
         #expect(state.finalText.isEmpty)
 
+        _ = state.processNotification(
+            method: "item/started", params: ["item": ["type": "commandExecution", "id": "tool", "command": "ls"]])
         let finalCompleted = state.processNotification(
             method: "item/completed",
             params: ["item": ["id": "f1", "type": "agentMessage", "phase": "final_answer", "text": "42"]])
@@ -180,14 +202,14 @@ struct MultiTurnAnswerHygieneTests {
         let partial = state.processNotification(
             method: "item/agentMessage/delta",
             params: ["itemId": "c1", "delta": "Checking "])
-        #expect(partial == [.reasoningDelta("\n\nChecking ")])
+        #expect(partial == [.textDelta("Checking ")])
 
         let completed = state.processNotification(
             method: "item/completed",
             params: [
                 "item": ["id": "c1", "type": "agentMessage", "phase": "commentary", "text": "Checking the table."]
             ])
-        #expect(completed == [.reasoningDelta("the table.")])
+        #expect(completed == [.textDelta("the table.")])
         #expect(state.finalText.isEmpty)
     }
 
@@ -196,9 +218,6 @@ struct MultiTurnAnswerHygieneTests {
     )
     func codexAppServerCommentaryMissingStartPhaseNoDuplicate() {
         var state = CodexHarness.AppServerTurnState()
-        _ = state.processNotification(
-            method: "item/started",
-            params: ["item": ["id": "c2", "type": "agentMessage"]])
         let streamed = state.processNotification(
             method: "item/agentMessage/delta",
             params: ["itemId": "c2", "delta": "Checking "])
@@ -211,7 +230,7 @@ struct MultiTurnAnswerHygieneTests {
                 "item": ["id": "c2", "type": "agentMessage", "phase": "commentary", "text": "Checking the table."]
             ])
         #expect(completed == [.textDelta("the table.")])
-        #expect(state.finalText == "Checking the table.")
+        #expect(state.finalText.isEmpty)
 
         // Re-sending completion emits nothing further.
         let repeatCompleted = state.processNotification(
@@ -220,7 +239,7 @@ struct MultiTurnAnswerHygieneTests {
                 "item": ["id": "c2", "type": "agentMessage", "phase": "commentary", "text": "Checking the table."]
             ])
         #expect(repeatCompleted.isEmpty)
-        #expect(state.finalText == "Checking the table.")
+        #expect(state.finalText.isEmpty)
     }
 }
 

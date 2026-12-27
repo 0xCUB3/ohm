@@ -229,6 +229,11 @@ struct UnifiedGrammarTests {
                 .reasoningDelta("Analyzing page structure")
             ])
 
+        func say(_ text: String) -> [HarnessEvent] {
+            updates.events(update: ["sessionUpdate": "agent_message_chunk", "content": ["type": "text", "text": text]])
+        }
+        #expect(say("First check.") == [.textDelta("First check.")])
+
         let readCallObj: [String: Any] = [
             "sessionUpdate": "tool_call",
             "toolCallId": "acp_1",
@@ -241,6 +246,9 @@ struct UnifiedGrammarTests {
                 .toolCallStarted(name: "read", callID: "acp_1"),
                 .toolCallDetail(callID: "acp_1", kind: .read, target: "Sources/Router.swift", count: nil),
             ])
+
+        #expect(say("Done.") == [.textDelta("Done.")])
+        #expect(updates.finalText == "Done.")
 
         let execUpdateObj: [String: Any] = [
             "sessionUpdate": "tool_call_update",

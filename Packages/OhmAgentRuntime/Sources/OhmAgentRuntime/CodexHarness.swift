@@ -311,7 +311,7 @@ public actor CodexHarness: WarmSessionHarness {
             return
         }
         await recordSpawn(pid: pid)
-        var (turnState, work, hasThought, sawFailure) = (AppServerTurnState(), AgentWorkReader(), false, false)
+        var (turnState, work, sawFailure) = (AppServerTurnState(), AgentWorkReader(), false)
         var (threadID, rawTail): (String?, String) = (nil, "")
         let clock = ActivityClock()
         let watchdog = clock.watchTurn(request, pid: pid, timeoutSeconds: idleTimeoutSeconds)
@@ -332,12 +332,7 @@ public actor CodexHarness: WarmSessionHarness {
                 if let id = Self.threadID(from: obj) { threadID = id }
                 for event in Self.events(from: obj, state: &turnState) + work.codexExec(obj) {
                     if case .failed = event { sawFailure = true }
-                    if case .reasoningDelta(let thought) = event {
-                        continuation.yield(.reasoningDelta(hasThought ? "\n\n" + thought : thought))
-                        hasThought = true
-                    } else {
-                        continuation.yield(event)
-                    }
+                    continuation.yield(event)
                 }
                 return (obj["type"] as? String) == "turn.completed"
             })
@@ -835,23 +830,16 @@ public actor CodexHarness: WarmSessionHarness {
 
     struct AppServerTurnState {
         private struct ItemState {
-            enum Role {
-                case pending
-                case commentary
-                case streamable
-            }
-            var role = Role.pending
-            var didStreamAnswer = false
+            var isCommentary = false
             var streamedReasoning = false
-            var streamedAnswer = ""
-            var streamedCommentary = ""
-            var buffered = ""
+            var streamedText = ""
             var lastSummaryIndex: Int?
         }
 
         var finalText = ""
         private var pictures: [String] = []
         private var items: [String: ItemState] = [:]
+        private var hasProse = false
         private var hasEmittedReasoning = false
         private var reasoningEndsWithNewline = false
 
@@ -862,42 +850,38 @@ public actor CodexHarness: WarmSessionHarness {
             return parts.joined(separator: "\n\n")
         }
 
-        fileprivate mutating func resetItemsForLine() { items.removeAll(keepingCapacity: true) }
-
-        private mutating func emitReasoning(_ text: String, itemID: String = "", needsBreak: Bool = false)
+        private mutating func emitReasoning(_ text: String, needsBreak: Bool = false)
             -> [HarnessEvent]
         {
             guard !text.isEmpty else { return [] }
             let out = needsBreak && !text.hasPrefix("\n") ? "\n\n\(text)" : text
-            if !itemID.isEmpty { items[itemID, default: ItemState()].streamedReasoning = true }
             (hasEmittedReasoning, reasoningEndsWithNewline) = (true, out.hasSuffix("\n"))
             return [.reasoningDelta(out)]
         }
 
-        private mutating func emitCommentary(_ text: String, itemID: String) -> [HarnessEvent] {
-            guard !text.isEmpty else { return [] }
-            let isFirst = items[itemID]?.streamedCommentary.isEmpty ?? true
-            items[itemID, default: ItemState()].streamedCommentary.append(text)
-            return emitReasoning(
-                text, itemID: itemID, needsBreak: isFirst && hasEmittedReasoning && !reasoningEndsWithNewline)
-        }
-
-        private mutating func emitAnswer(_ text: String, itemID: String, checkJoin: Bool) -> [HarnessEvent] {
-            guard !text.isEmpty else { return [] }
-            let out =
-                checkJoin && !finalText.isEmpty && !finalText.hasSuffix("\n") && !text.hasPrefix("\n")
-                ? "\n\n\(text)" : text
-            if !itemID.isEmpty {
-                items[itemID, default: ItemState()].didStreamAnswer = true
-                items[itemID, default: ItemState()].streamedAnswer.append(text)
+        /// A message is public even when the agent supplies its phase only at completion.
+        /// Keep the answer separate so the terminal snapshot never repeats a progress note.
+        private mutating func message(_ text: String, id: String, commentary: Bool = false, snapshot: Bool = false)
+            -> [HarnessEvent]
+        {
+            var item = items.removeValue(forKey: id) ?? ItemState()
+            if commentary && !item.isCommentary {
+                if !item.streamedText.isEmpty, finalText.hasSuffix(item.streamedText) {
+                    finalText.removeLast(item.streamedText.count)
+                    if finalText.hasSuffix("\n\n") { finalText.removeLast(2) }
+                }
+                item.isCommentary = true
             }
-            finalText.append(out)
-            return [.textDelta(out)]
-        }
-
-        private func unseenSuffix(of text: String, after prefix: String) -> String? {
-            guard !text.isEmpty, text.hasPrefix(prefix), text.count > prefix.count else { return nil }
-            return String(text.dropFirst(prefix.count))
+            defer { if !id.isEmpty { items[id] = item } }
+            let chunk = snapshot ? HarnessEvent.unseenSuffix(of: text, after: item.streamedText) : text
+            guard let chunk, !chunk.isEmpty else { return [] }
+            let starts = item.streamedText.isEmpty && (snapshot || !id.isEmpty)
+            let separate = starts && !chunk.hasPrefix("\n") && !finalText.hasSuffix("\n")
+            let delta = separate && (hasProse || !finalText.isEmpty) ? "\n\n" + chunk : chunk
+            if !item.isCommentary { finalText += finalText.isEmpty ? chunk : delta }
+            item.streamedText += chunk
+            hasProse = true
+            return [.textDelta(delta)]
         }
 
         mutating func processNotification(method: String, params: [String: Any]?) -> [HarnessEvent] {
@@ -907,21 +891,13 @@ public actor CodexHarness: WarmSessionHarness {
                 let (itemType, itemID) = ((item["type"] as? String) ?? "", (item["id"] as? String) ?? UUID().uuidString)
                 if let detail = CodexHarness.codexToolDetail(itemType: itemType, item: item) {
                     finalText = ""
-                    for id in items.keys { items[id]?.buffered = "" }
+                    hasProse = false
                     return CodexHarness.toolEvents(started: true, callID: itemID, detail: detail, item: item)
                 }
-                guard itemType == "agentMessage" else { return [] }
-                let phase = item["phase"] as? String
-                let isCommentary = phase == "commentary"
-                guard isCommentary || phase == nil || phase == "final_answer" || phase == "partial_answer" else {
-                    return []
-                }
-                var entry = items[itemID] ?? ItemState()
-                let buf = entry.buffered
-                (entry.role, entry.buffered) = (isCommentary ? .commentary : .streamable, "")
-                items[itemID] = entry
-                return isCommentary
-                    ? emitCommentary(buf, itemID: itemID) : emitAnswer(buf, itemID: itemID, checkJoin: true)
+                guard ["agentMessage", "agent_message", "message"].contains(itemType) else { return [] }
+                return message(
+                    item["text"] as? String ?? "", id: itemID, commentary: item["phase"] as? String == "commentary",
+                    snapshot: true)
 
             case "item/reasoning/summaryTextDelta", "item/reasoning/textDelta":
                 guard let delta = params?["delta"] as? String, !delta.isEmpty else { return [] }
@@ -942,14 +918,7 @@ public actor CodexHarness: WarmSessionHarness {
             case "item/agentMessage/delta":
                 guard let delta = params?["delta"] as? String, !delta.isEmpty else { return [] }
                 let itemID = (params?["itemId"] as? String) ?? ""
-                guard !itemID.isEmpty else { return emitAnswer(delta, itemID: "", checkJoin: false) }
-                let entry = items[itemID]
-                if entry?.role == .commentary { return emitCommentary(delta, itemID: itemID) }
-                guard entry?.role == .streamable else {
-                    items[itemID, default: ItemState()].buffered.append(delta)
-                    return []
-                }
-                return emitAnswer(delta, itemID: itemID, checkJoin: entry?.didStreamAnswer != true)
+                return message(delta, id: itemID, commentary: params?["phase"] as? String == "commentary")
 
             case "item/completed":
                 guard let item = params?["item"] as? [String: Any] else { return [] }
@@ -971,26 +940,9 @@ public actor CodexHarness: WarmSessionHarness {
                     return emitReasoning(thought, needsBreak: hasEmittedReasoning && !reasoningEndsWithNewline)
                 }
                 guard ["agentMessage", "agent_message", "message"].contains(itemType) else { return [] }
-                let entry = items[itemID]
-                if entry != nil { items[itemID]?.buffered = "" }
-                let text = (item["text"] as? String).flatMap { $0.isEmpty ? nil : $0 } ?? entry?.buffered ?? ""
-                if (item["phase"] as? String) == "commentary" || entry?.role == .commentary {
-                    if !itemID.isEmpty, let streamed = entry?.streamedAnswer, !streamed.isEmpty {
-                        guard let suffix = unseenSuffix(of: text, after: streamed) else { return [] }
-                        items[itemID, default: ItemState()].streamedAnswer = text
-                        finalText.append(suffix)
-                        return [.textDelta(suffix)]
-                    }
-                    let streamed = entry?.streamedCommentary ?? ""
-                    return streamed.isEmpty
-                        ? emitCommentary(text, itemID: itemID)
-                        : unseenSuffix(of: text, after: streamed).map { emitCommentary($0, itemID: itemID) } ?? []
-                }
-                guard entry?.didStreamAnswer != true, !text.isEmpty else { return [] }
-                let delta = CodexHarness.joinParagraph(finalText, text)
-                finalText.append(delta)
-                if !itemID.isEmpty { items[itemID, default: ItemState()].streamedAnswer = text }
-                return [.textDelta(delta)]
+                return message(
+                    item["text"] as? String ?? "", id: itemID, commentary: item["phase"] as? String == "commentary",
+                    snapshot: true)
 
             default: return []
             }
@@ -1366,14 +1318,14 @@ public actor CodexHarness: WarmSessionHarness {
             if type == "item.updated" {
                 let itemType = (item["type"] as? String) ?? ""
                 let status = ((item["status"] as? String) ?? "").lowercased()
-                guard itemType == "agent_message" || itemType == "message" || status == "completed" || itemFailed(item)
+                guard
+                    ["agentMessage", "agent_message", "message"].contains(itemType)
+                        || status == "completed" || itemFailed(item)
                 else { return [] }
             }
-            state.resetItemsForLine()
             return state.processNotification(
                 method: type == "item.started" ? "item/started" : "item/completed", params: ["item": item])
         case "item/reasoning/summaryTextDelta", "item/reasoning/textDelta", "item/agentMessage/delta":
-            state.resetItemsForLine()
             return state.processNotification(method: type, params: obj["params"] as? [String: Any])
         case "turn.completed":
             guard let usage = obj["usage"] as? [String: Any] else { return [] }

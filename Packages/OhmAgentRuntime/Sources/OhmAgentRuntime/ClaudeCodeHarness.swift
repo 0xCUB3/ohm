@@ -147,9 +147,9 @@ public actor ClaudeCodeHarness: WarmSessionHarness {
                 // Text that didn't stream is told before the tools it leads up to.
                 let sawToolUse = content.contains { $0["type"] as? String == "tool_use" && $0["name"] is String }
                 let text = content.compactMap { $0["type"] as? String == "text" ? $0["text"] as? String : nil }.joined()
-                if finalText.isEmpty, !text.isEmpty, !(sawToolUse && isSubagent) {
+                if !(sawToolUse && isSubagent), let suffix = HarnessEvent.unseenSuffix(of: text, after: finalText) {
                     finalText = text
-                    out.append(.textDelta(text))
+                    out.append(.textDelta(suffix))
                 }
                 for item in content {
                     guard (item["type"] as? String) == "tool_use", let name = item["name"] as? String else { continue }

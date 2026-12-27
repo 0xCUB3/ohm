@@ -727,6 +727,7 @@ public actor ACPHarness: WarmSessionHarness {
                 var out: [HarnessEvent] = []
                 let cachedKind: HarnessToolKind?
                 if isStart {
+                    if existing?.name == nil { finalText = "" }
                     if hasID { calls[callID, default: CallState()].name = name }
                     out.append(.toolCallStarted(name: name, callID: callID))
                     cachedKind = existing?.kind

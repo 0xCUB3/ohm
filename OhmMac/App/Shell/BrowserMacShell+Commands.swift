@@ -47,8 +47,10 @@ extension BrowserMacShell {
         }
         guard application.browser.core.state.setupCompleted != false else { return false }
         guard !isQuitting else { return true }
-        // A focused page has no flyout open, and the window has had what reaches the menu bar.
-        if stage == .beforeOhmView, openFlyoutTakes(event, shortcut: shortcut) { return true }
+        if let flyout = openFlyout(for: shortcut, in: NSApp.keyWindow ?? event.window) {
+            if stage.viewSeesFirst { _ = flyout.performKeyEquivalent(with: event) }
+            return true
+        }
         // A focused Chromium page keeps the window-cycling key from AppKit,
         // so it cycles here for every page.
         if BrowserMacWindowCycling.cycle(for: event) { return true }
@@ -82,14 +84,12 @@ extension BrowserMacShell {
         return application.browser.core.engines.macExtensions?.performShortcut(for: event, page: page) == true
     }
 
-    /// Whether a flyout open over the key window has a row for `event`'s ⌘ number, which picks that row rather than a
-    /// tab. A popover leaves the window under it key, and SwiftUI has that window answer for the popover's shortcuts.
-    private func openFlyoutTakes(_ event: NSEvent, shortcut: BrowserShortcut) -> Bool {
-        guard shortcut.modifiers == .command, case .character("1"..."9") = shortcut.key,
-            let window = NSApp.keyWindow,
-            window.childWindows?.contains(where: { $0.isVisible && !($0 is BrowserMacWindow) }) == true
-        else { return false }
-        return window.performKeyEquivalent(with: event)
+    /// The flyout owns the whole ⌘1–9 range, even when it has fewer rows. SwiftUI can leave the
+    /// presenting window key or move focus into the popover itself.
+    private func openFlyout(for shortcut: BrowserShortcut, in window: NSWindow?) -> NSWindow? {
+        guard shortcut.modifiers == .command, case .character("1"..."9") = shortcut.key, let window else { return nil }
+        if window.accessibilityRole() == .popover { return window }
+        return window.childWindows?.last { $0.isVisible && $0.accessibilityRole() == .popover }
     }
 
     /// Whether `command` runs before the focused page sees `event`, a press of
@@ -115,8 +115,11 @@ extension BrowserMacShell {
     /// command otherwise, wherever its menu sits.
     func menuBarReceives(_ event: NSEvent, editMenu: NSMenu?) -> Bool {
         if pageKeptShortcut.pageLetGo(event) { return true }
-        guard let application, event.type == .keyDown, let shortcut = BrowserShortcut(event: event),
-            let command = application.shortcuts.command(for: shortcut, isEnabled: canPerform),
+        guard let application, event.type == .keyDown, let shortcut = BrowserShortcut(event: event) else {
+            return false
+        }
+        if openFlyout(for: shortcut, in: NSApp.keyWindow ?? event.window) != nil { return true }
+        guard let command = application.shortcuts.command(for: shortcut, isEnabled: canPerform),
             application.shortcuts.yieldsToTextEditing(command)
         else { return false }
         if (NSApp.keyWindow?.firstResponder as? NSView)?.inputContext != nil, let editMenu,

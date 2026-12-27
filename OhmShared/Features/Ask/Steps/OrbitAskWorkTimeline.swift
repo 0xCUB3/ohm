@@ -332,7 +332,9 @@ struct OrbitAskWorkTimelineView: View, Equatable {
         switch section {
         case .message(_, let text): OrbitAskMarkdownView(text: text, fontSize: bodyFontSize).padding(.vertical, 4)
         case .work(let entries):
-            if isAlone || entries.count == 1 {
+            // Even one finished step folds when the agent starts speaking.
+            let isSingleLive = entries.count == 1 && isLatest && !Self.live(in: entries, hasReply: hasReply).isEmpty
+            if isAlone || isSingleLive {
                 let images = Self.viewedImages(in: entries.compactMap(\.step), folder: actions.folder)
                 let hidesSingleOpen =
                     entries.count == 1 && entries[0].step.map { places?.isOpen($0.id, of: turn.id) == true } == true

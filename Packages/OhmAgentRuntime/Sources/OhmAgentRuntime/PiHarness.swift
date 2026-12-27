@@ -573,10 +573,11 @@ public actor PiHarness: WarmSessionHarness {
                 tokens.cost += (usage?["cost"] as? [String: Any])?["total"] as? Double ?? 0
                 let blocks = message?["content"] as? [[String: Any]] ?? []
                 let text = blocks.compactMap { $0["type"] as? String == "text" ? $0["text"] as? String : nil }.joined()
-                guard finalText.isEmpty, !text.isEmpty else { break }
+                guard let suffix = HarnessEvent.unseenSuffix(of: text, after: finalText) else { break }
                 finalText = text
-                return [.textDelta(text)]
+                return [.textDelta(suffix)]
             case "tool_execution_start":
+                finalText = ""
                 let (name, callID) = call(in: record)
                 let input = record["args"] as? [String: Any]
                 let detail = PiHarness.toolDetail(name: name, input: input)

@@ -3035,7 +3035,12 @@ final class AskSessionStore {
             setTurn(turnID, in: id, syncsShell: false) { ($0.reasoning, $0.steps) = (reasoning, steps) }
             let kept = Set(steps.compactMap(\.workID))
             if own.steps.contains(where: { $0.workID.map { !kept.contains($0) } == true }) { forgetWorks(of: [own]) }
-        case .modelResolved(let title): setTurn(turnID, in: id, syncsShell: false) { $0.modelTitle = title }
+        case .modelResolved(let title):
+            setTurn(turnID, in: id, syncsShell: false) { turn in
+                // A model known only to the live catalog can arrive here as its raw ID.
+                let models = provider(turn.providerID, for: turn.host?.deviceID)?.models
+                turn.modelTitle = models?.first { $0.id == title }?.title ?? title
+            }
         case .stepStarted(let callID, let toolName):
             setTurn(turnID, in: id, syncsShell: false) { turn in
                 if let index = turn.steps.firstIndex(where: { $0.id == callID }) {

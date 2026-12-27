@@ -244,6 +244,38 @@ public enum AntigravityProfileSupport {
         return env
     }
 
+    /// The CLI lists a row per effort. ACP selects a base model and a separate thought level.
+    /// Only strip a suffix when the display name confirms it, preserving names like Orchestrator (Neon).
+    static func listedModels(from output: String) -> [HarnessListedModel] {
+        var order: [String] = []
+        var names: [String: String] = [:]
+        var levels: [String: Set<HarnessReasoningEffort>] = [:]
+        for line in output.split(whereSeparator: \.isNewline) {
+            let fields = line.split(separator: "\t", maxSplits: 1)
+            guard fields.count == 2, !fields[0].contains(where: \.isWhitespace),
+                var name = trimmedNonEmpty(String(fields[1]))
+            else { continue }
+            var id = String(fields[0])
+            if let dash = id.lastIndex(of: "-"),
+                let effort = HarnessReasoningEffort(rawValue: String(id[id.index(after: dash)...])),
+                name.lowercased().hasSuffix(" (\(effort.rawValue))")
+            {
+                id = String(id[..<dash])
+                name.removeLast(effort.rawValue.count + 3)
+                levels[id, default: []].insert(effort)
+            }
+            guard !id.isEmpty, !name.isEmpty, names[id] == nil else { continue }
+            names[id] = name
+            order.append(id)
+        }
+        let known = AskPack.current.models.acp["antigravity"] ?? []
+        return order.map { id in
+            let name = known.first { $0.id == id }?.name ?? names[id] ?? id
+            return HarnessListedModel(
+                id: id, name: name, summary: "", efforts: levels[id]?.sorted().map(\.rawValue) ?? [])
+        }
+    }
+
     public static func probeAuth(
         profileDir: URL, authMethod: String? = nil, gcpProject: String? = nil, gcpLocation: String? = nil,
         hasAPIKey: Bool = false, userHomeDirectory: URL = FileManager.default.homeDirectoryForCurrentUser
@@ -1073,7 +1105,8 @@ public enum HarnessDiscovery {
                 let stamp = allowsDiskCache ? BinaryStamp(path: item.path) : nil
                 if useCache, allowsDiskCache, let stamp,
                     let cached = diskCacheState.withLock({ $0.cache.entries[key] }),
-                    stamp.matches(cached), cached.harness.authStatus.isAnswer, cached.harness.authStatus != .broken
+                    stamp.matches(cached), cached.harness.authStatus.isAnswer, cached.harness.authStatus != .broken,
+                    !cached.harness.isAntigravity || !cached.harness.listedModels.isEmpty
                 {
                     lastKnown.withLock { $0[key] = cached.harness }
                     results.withLock { $0[item.index] = cached.harness }
@@ -1190,6 +1223,14 @@ public enum HarnessDiscovery {
                 input: ClaudeCodeHarness.listModelsInput, timeoutSeconds: answerTimeout)
             models = result.map { ClaudeCodeHarness.listedModels(from: $0.output) } ?? []
         case .codex: models = CodexHarness.listedModels()
+        case .acp where item.descriptor.id == "antigravity":
+            // The model list is independent of the sign-in for Ohm's isolated ACP profile.
+            guard
+                let result = try? probe(
+                    executable: item.path, arguments: ["models"], environment: environment(pathEntries: pathEntries),
+                    timeoutSeconds: answerTimeout), result.exitCode == 0
+            else { return nil }
+            models = AntigravityProfileSupport.listedModels(from: result.output)
         case .acp, .pi, .foundationModels, .swiftLite: models = []
         }
         return models.isEmpty ? nil : models

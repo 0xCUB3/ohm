@@ -128,7 +128,9 @@ struct OrbitAskComposerTextView: NSViewRepresentable {
         var isApplyingProgrammatic = false
         init(parent: OrbitAskComposerTextView) {
             self.parent = parent
-            self.lastFocusRequest = parent.focusRequest
+            // New Chat can replace the editor in the same update that requests focus.
+            // Only a visible editor that still wants focus should replay that request on attachment.
+            self.lastFocusRequest = parent.isVisible && parent.isFocused ? 0 : parent.focusRequest
         }
         func textDidChange(_ notification: Notification) {
             guard !isApplyingProgrammatic, let textView else { return }
