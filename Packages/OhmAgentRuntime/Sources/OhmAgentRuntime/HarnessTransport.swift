@@ -151,7 +151,6 @@ public enum SubprocessLifecycle {
 
     private static let trackedPIDs = Mutex<Set<pid_t>>([])
     private static let reapedPIDs = Mutex<Set<pid_t>>([])
-    private static let protectedWatchedPIDs = Mutex<[pid_t: Int]>([:])
     private static let trackedSocketDirs = Mutex<Set<URL>>([])
     private static let responsiblePIDLookup: (@convention(c) (pid_t) -> pid_t)? = dlsym(
         UnsafeMutableRawPointer(bitPattern: -2), "responsibility_get_pid_responsible_for_pid"
@@ -168,30 +167,6 @@ public enum SubprocessLifecycle {
     static func unregisterTrackedPID(_ pid: pid_t) {
         guard pid > 0 else { return }
         trackedPIDs.withLock { _ = $0.remove(pid) }
-    }
-
-    /// Marks `pid` as an active watched background job whose process group must not be group-killed during session teardown.
-    static func retainProtectedWatchedPID(_ pid: pid_t) {
-        guard pid > 0 else { return }
-        protectedWatchedPIDs.withLock { $0[pid, default: 0] += 1 }
-    }
-
-    static func releaseProtectedWatchedPID(_ pid: pid_t) {
-        guard pid > 0 else { return }
-        protectedWatchedPIDs.withLock { counts in
-            guard let count = counts[pid] else { return }
-            if count <= 1 { counts.removeValue(forKey: pid) } else { counts[pid] = count - 1 }
-        }
-    }
-
-    static func hasProtectedProcess(inProcessGroup pgid: pid_t) -> Bool {
-        guard pgid > 0 else { return false }
-        let watched = protectedWatchedPIDs.withLock { Array($0.keys) }
-        for pid in watched where pid > 0 && pid != pgid {
-            guard kill(pid, 0) == 0 else { continue }
-            if getpgid(pid) == pgid { return true }
-        }
-        return false
     }
 
     /// Whether process `pid` came from an agent this app started, however many shells down.
@@ -237,13 +212,12 @@ public enum SubprocessLifecycle {
     }
 
     /// Synchronously terminates every tracked subprocess group in parallel and removes tracked ephemeral socket directories on shutdown.
-    /// With `preservingWatchedJobs`, background jobs an agent asked to watch outlive the quit, to be taken up on relaunch.
-    public static func terminateAllTrackedProcessGroupsSynchronously(preservingWatchedJobs: Bool = false) {
+    public static func terminateAllTrackedProcessGroupsSynchronously() {
         let pids = trackedPIDs.withLock { set -> [pid_t] in
             defer { set.removeAll() }
             return Array(set)
         }
-        terminateProcessGroups(pids: pids, preserveWatchedJobs: preservingWatchedJobs)
+        terminateProcessGroups(pids: pids)
         let dirs = trackedSocketDirs.withLock { set -> [URL] in
             defer { set.removeAll() }
             return Array(set)
@@ -258,45 +232,40 @@ public enum SubprocessLifecycle {
         return res
     }
 
-    /// SIGTERMs `pid`'s whole process group (or only `pid` itself when a watched background job shares its group),
-    /// then SIGKILLs whatever is left after ~100 ms.
+    /// SIGTERMs `pid`'s whole process group, then SIGKILLs whatever is left after ~100 ms.
     static func terminateProcessGroup(pid: pid_t) { terminateProcessGroups(pids: [pid]) }
 
     /// SIGTERMs all `pids`' process groups together, waits up to ~100 ms total, then SIGKILLs survivors.
-    /// When `preserveWatchedJobs` is true, any group containing a live watched background job only signals its leader `pid`.
-    static func terminateProcessGroups(pids: [pid_t], preserveWatchedJobs: Bool = true) {
+    private static func terminateProcessGroups(pids: [pid_t]) {
         guard !pids.isEmpty else { return }
         let reaped = reapedPIDs.withLock { $0 }
-        var remaining: [(pid: pid_t, signalTarget: pid_t)] = []
-        remaining.reserveCapacity(pids.count)
-        func isGone(pid: pid_t, target: pid_t) -> Bool {
+        var remaining: [pid_t] = []
+        func isGone(_ pid: pid_t) -> Bool {
             _ = waitPID(pid, blocking: false)
-            return kill(target, 0) != 0 && errno == ESRCH
+            return kill(-pid, 0) != 0 && errno == ESRCH
         }
         for pid in pids where pid > 0 && !reaped.contains(pid) {
-            let signalTarget: pid_t =
-                preserveWatchedJobs && hasProtectedProcess(inProcessGroup: pid) ? pid : -pid
-            if isGone(pid: pid, target: signalTarget) {
+            if isGone(pid) {
                 markExited(pid)
             } else {
-                _ = kill(signalTarget, SIGTERM)
-                remaining.append((pid, signalTarget))
+                _ = kill(-pid, SIGTERM)
+                remaining.append(pid)
             }
         }
         guard !remaining.isEmpty else { return }
         for _ in 0..<10 {
             usleep(10_000)
-            remaining.removeAll { item in
-                guard isGone(pid: item.pid, target: item.signalTarget) else { return false }
-                markExited(item.pid)
+            remaining.removeAll { pid in
+                guard isGone(pid) else { return false }
+                markExited(pid)
                 return true
             }
             if remaining.isEmpty { return }
         }
-        for item in remaining { _ = kill(item.signalTarget, SIGKILL) }
-        for item in remaining {
-            _ = waitPID(item.pid, blocking: true)
-            markExited(item.pid)
+        for pid in remaining { _ = kill(-pid, SIGKILL) }
+        for pid in remaining {
+            _ = waitPID(pid, blocking: true)
+            markExited(pid)
         }
     }
 
@@ -908,11 +877,14 @@ final class ActivityClock: Sendable {
         return await body()
     }
 
-    func watchTurn(_ request: HarnessRequest, pid: pid_t, timeoutSeconds: TimeInterval) -> Task<Void, Never> {
+    func watchTurn(
+        _ request: HarnessRequest, pid: pid_t, timeoutSeconds: TimeInterval,
+        isRunningCommand: @escaping @Sendable () -> Bool = { false }
+    ) -> Task<Void, Never> {
         startWatchdog(
             timeoutSeconds: timeoutSeconds, isBusy: request.isToolCallBusy,
-            isWaitingForPerson: request.isWaitingForPerson
-        ) { SubprocessLifecycle.terminateProcessGroup(pid: pid) }
+            isWaitingForPerson: { request.isWaitingForPerson?() == true || isRunningCommand() },
+            onTimeout: { SubprocessLifecycle.terminateProcessGroup(pid: pid) })
     }
 
     func startWatchdog(
@@ -1018,7 +990,7 @@ public enum HarnessToolKind: String, Sendable, Codable, Equatable, Hashable {
         "browser_", "vault_", "memory_", "workspace_", "thread_", "orchestrator_", "device_", "activity_",
     ]
     private static let exactOhmToolNames: Set<String> = [
-        "computer", "delegate_task", "task_status", "task_cancel", "watch_job", "watch_pull_request",
+        "computer", "delegate_task", "task_status", "task_cancel", "watch_pull_request",
         "schedule_task", "request_secret", "worktree_handoff", "tool_search", "tool_call",
     ]
     private static let shellNames: Set<String> = ["sh", "bash", "zsh", "fish", "dash", "ksh"]
@@ -1533,7 +1505,8 @@ public protocol HarnessTransport: AnyObject, Sendable {
     /// The jobs the agent runs on past its turns. These calls answer at once, so a list on screen can ask them.
     var pendingBackgroundTasks: [HarnessPendingBackgroundTask] { get }
     func setBackgroundTaskObserver(_ observer: HarnessBackgroundTaskObserver?)
-    /// Ends job `id`, which then wakes nobody. False when the agent runs no such job.
+    /// Ends job `id`, which then wakes nobody. An agent that can only stop them all ends the others with it. False when
+    /// the agent runs no such job.
     @discardableResult
     func stopBackgroundTask(id: String) -> Bool
     func stopAllBackgroundTasks()

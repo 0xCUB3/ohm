@@ -786,15 +786,6 @@ public enum AgentToolCatalog {
                 "thread_send", ["threadId": s, "message": s, "mode": en(["auto", "queue", "steer"], "auto")],
                 required: ["threadId", "message"]),
             schema(
-                "watch_job",
-                [
-                    "action": watch, "id": str("Watched job UUID (for unwatch)"),
-                    "pid": int(min: 1, "Process ID (for watch)"), "label": str("Short job label"),
-                    "logFilePath": str("Optional log file path"),
-                    "awaited": bool(true, "Hold completion until exit or timeout"),
-                    "timeoutSeconds": num("Optional timeout in seconds"),
-                ], required: ["action"]),
-            schema(
                 "watch_pull_request",
                 [
                     "action": watch, "id": str("PR watch UUID (for unwatch)"), "repository": str("owner/repo"),
@@ -872,7 +863,7 @@ public enum AgentToolCatalog {
     public static let orchestrationToolNames: Set<String> = [
         "orchestrator_capabilities", "delegate_task", "task_status", "task_cancel",
         "thread_list", "thread_read", "thread_launch", "thread_send",
-        "watch_job", "watch_pull_request", "schedule_task", "thread_fork", "thread_merge_back", "worktree_handoff",
+        "watch_pull_request", "schedule_task", "thread_fork", "thread_merge_back", "worktree_handoff",
     ]
     public static let askMCPToolNames: Set<String> = Set(allTools.map(\.name))
     public static let askMCPTools: [AgentToolDefinition] = allTools
@@ -884,8 +875,8 @@ public enum AgentToolCatalog {
         "browser_tabs", "browser_open", "browser_close", "browser_copy", "browser_snapshot", "browser_act",
         "browser_batch", "browser_read", "browser_screenshot", "browser_navigate", "browser_inspect",
         "browser_sign_in", "browser_fetch", "browser_search", "browser_repl", "orchestrator_capabilities",
-        "delegate_task", "task_status", "task_cancel", "thread_read", "watch_job", "watch_pull_request",
-        "schedule_task", "memory_recall", "memory_remember", "tool_search", "tool_call",
+        "delegate_task", "task_status", "task_cancel", "thread_read", "watch_pull_request", "schedule_task",
+        "memory_recall", "memory_remember", "tool_search", "tool_call",
     ]
     /// Accepted keys for strict `browser_*` argument validation (including internal/legacy aliases).
     fileprivate static let validBrowserArguments: [String: Set<String>] = {
@@ -976,7 +967,6 @@ public actor AgentToolDispatcher {
     private var ownedScheduledTaskStore: OhmScheduledTaskStore?
     private var scheduledTaskStoreProvider: (@Sendable () async -> OhmScheduledTaskStore?)?
     private var watcherThreadID: UUID?
-    private var processWatcherProvider: (@Sendable () async -> OhmProcessWatcher?)?
     private var pullRequestWatcherProvider: (@Sendable () async -> OhmPullRequestWatcher?)?
     private var onDeviceOpened: (@Sendable (String) async -> Void)?
     private var isTabOwnedByOtherAgent: (@Sendable (UUID) async -> Bool)?
@@ -1031,13 +1021,8 @@ public actor AgentToolDispatcher {
         scheduledTaskStoreProvider = provider
     }
     public func setReactiveWatcherProviders(
-        threadID: UUID, processWatcher: (@Sendable () async -> OhmProcessWatcher?)?,
-        pullRequestWatcher: (@Sendable () async -> OhmPullRequestWatcher?)?
-    ) {
-        (watcherThreadID, processWatcherProvider, pullRequestWatcherProvider) = (
-            threadID, processWatcher, pullRequestWatcher
-        )
-    }
+        threadID: UUID, pullRequestWatcher: (@Sendable () async -> OhmPullRequestWatcher?)?
+    ) { (watcherThreadID, pullRequestWatcherProvider) = (threadID, pullRequestWatcher) }
     private func resolvedDeviceController() -> OhmDeviceController { ownedDeviceController ?? .shared }
     private func resolvedScheduledTaskStore() async -> OhmScheduledTaskStore {
         if let existing = ownedScheduledTaskStore { return existing }
@@ -1514,7 +1499,6 @@ public actor AgentToolDispatcher {
                 threadId: try Self.uuid("threadId", args), message: try Self.req("message", args),
                 mode: (Self.str("mode", args)).flatMap(AgentThreadSendMode.init(rawValue:)) ?? .auto)
             return try encodeCodable(try await requireOrchestrationHost(context: context).threadSend(req))
-        case "watch_job": return try await executeWatchJob(args: args, context: context)
         case "watch_pull_request": return try await executeWatchPullRequest(args: args, context: context)
         case "thread_fork":
             let host = try requireThreadLifecycleHost(context: context)
@@ -1808,53 +1792,6 @@ public actor AgentToolDispatcher {
         }
         return lifecycle
     }
-    private func executeWatchJob(args: [String: Any], context: AgentPolicyContext) async throws -> String {
-        let (threadID, watcher) = try await requireWatcher(processWatcherProvider, context: context)
-        let action = try Self.req("action", args)
-        switch action {
-        case "list": return try encodeCodable(watcher.pendingJobs(forThread: threadID))
-        case "watch":
-            guard let rawPID = Self.int("pid", args), rawPID > 0, let pid = pid_t(exactly: rawPID) else {
-                throw Self.invalid("watch_job watch requires a valid positive 32-bit integer 'pid'")
-            }
-            let authorizedWorkspacePath = await workspaceService.boundWorkspaceURL?.path
-            let logPath = try await validateWatchedLogPath(Self.str("logFilePath", args))
-            let label = Self.optionalTrimmed(Self.str("label", args)) ?? "job-\(pid)"
-            let job = OhmWatchedJob(
-                threadID: threadID, pid: pid, label: label, logFilePath: logPath,
-                awaited: Self.flag("awaited", args, true), timeoutSeconds: Self.dbl("timeoutSeconds", args),
-                authorizedWorkspacePath: authorizedWorkspacePath)
-            watcher.watch(job)
-            return try encodeCodable(job)
-        case "unwatch":
-            let id = try Self.uuid("id", args)
-            return Self.json(["ok": watcher.unwatch(id: id), "id": id.uuidString])
-        default: throw Self.invalid("Unknown watch_job action '\(action)'")
-        }
-    }
-    private func validateWatchedLogPath(_ raw: String?) async throws -> String? {
-        let trimmed = Self.trimmed(raw)
-        guard !trimmed.isEmpty else { return nil }
-        guard !trimmed.contains("\0") else { throw Self.invalid("Invalid watch_job logFilePath.") }
-        guard let rootURL = await workspaceService.boundWorkspaceURL,
-            let root = OhmWorkspaceService.canonicalPath(rootURL.path)
-        else { throw Self.blocked("watch_job logFilePath requires an authorized workspace folder.") }
-        let expanded = SubprocessLifecycle.expandingTilde(
-            trimmed, home: FileManager.default.homeDirectoryForCurrentUser.path)
-        let candidate = expanded.hasPrefix("/") ? expanded : root + "/" + expanded
-        let fileURL = URL(fileURLWithPath: candidate)
-        let leaf = fileURL.lastPathComponent
-        guard !leaf.isEmpty, leaf != ".", leaf != ".." else {
-            throw Self.invalid("watch_job logFilePath must name a file inside the workspace.")
-        }
-        let canonical =
-            OhmWorkspaceService.canonicalPath(candidate)
-            ?? OhmWorkspaceService.canonicalPath(fileURL.deletingLastPathComponent().path).map { $0 + "/" + leaf }
-        guard let canonical, OhmWorkspaceService.isInside(canonical, root: root) else {
-            throw Self.blocked("watch_job logFilePath must be inside the authorized workspace folder.")
-        }
-        return canonical
-    }
     private func executeWatchPullRequest(args: [String: Any], context: AgentPolicyContext) async throws -> String {
         let (threadID, watcher) = try await requireWatcher(pullRequestWatcherProvider, context: context)
         let action = try Self.req("action", args)
@@ -1968,11 +1905,11 @@ public actor AgentToolDispatcher {
         ),
         (
             ["cron", "timer", "remind", "reminder", "recurring", "schedule", "watcher", "poll", "later"],
-            ["schedule_task", "watch_job", "watch_pull_request"]
+            ["schedule_task", "watch_pull_request"]
         ),
         (
-            ["watch", "job", "jobs", "pid", "process", "background", "exit", "monitor"],
-            ["watch_job", "watch_pull_request"]
+            ["watch", "job", "jobs", "background", "monitor"],
+            ["watch_pull_request", "schedule_task"]
         ), (["pr", "pull", "github", "ci", "checks", "review", "reviews"], ["watch_pull_request"]),
         (
             ["fork", "clone", "branch", "merge", "worktree", "handoff"],
@@ -3669,7 +3606,7 @@ public actor AgentToolDispatcher {
         "activity_search",
         "workspace_locate", "workspace_list", "workspace_read",
         "orchestrator_capabilities", "delegate_task", "task_status", "thread_list", "thread_read",
-        "watch_job", "watch_pull_request",
+        "watch_pull_request",
         "device_list", "device_snapshot", "tool_search", "tool_call",
     ]
 

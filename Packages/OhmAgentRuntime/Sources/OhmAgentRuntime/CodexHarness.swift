@@ -92,6 +92,9 @@ public actor CodexHarness: WarmSessionHarness {
         "item/commandExecution/requestApproval",
         "item/fileChange/requestApproval",
     ]
+    /// The items that may go on past their turn.
+    private static let jobItemTypes: Set<String> = ["commandExecution", "collabAgentToolCall", "dynamicToolCall"]
+    private static let terminalsRequestID = "ohm-terminals"
     private static let unsupportedAppServerPatterns = [
         "unrecognized subcommand", "unknown subcommand", "unknown command", "invalid choice", "invalid subcommand",
         "no such subcommand", "unexpected argument",
@@ -134,6 +137,7 @@ public actor CodexHarness: WarmSessionHarness {
 
     public nonisolated let kind: HarnessKind = .codex
     public nonisolated let offers = HarnessOffers()
+    nonisolated let backgroundTasks = HarnessBackgroundTasks()
     private let executablePath: String
     private let nativePackageRoot: String?
     private let mode: CodexTransportMode
@@ -584,6 +588,85 @@ public actor CodexHarness: WarmSessionHarness {
         }
     }
 
+    /// Without a turn out, whatever Codex tells of its threads belongs to no later one.
+    nonisolated func hearsWhileParked(_ message: [String: Any], in session: WarmSession) -> Bool {
+        if hears(message, in: session) || hearsJob(in: message, ofThread: session.threadID) { return true }
+        guard let method = message["method"] as? String else { return message["id"] is String }
+        let params = message["params"] as? [String: Any]
+        if method == "turn/started", let turnID = Self.turnID(in: params) {
+            backgroundTasks.beganUnaskedTurn(interrupt: Self.interruptRequest(turnID, inThread: session.threadID))
+        }
+        return message["id"] == nil
+    }
+
+    /// Notes what `message` says of the commands and subagents thread `threadID` runs, and answers whether it says
+    /// nothing else to a turn of that thread. A subagent has a thread of its own, which the same Codex tells of.
+    private nonisolated func hearsJob(in message: [String: Any], ofThread threadID: String) -> Bool {
+        if message["id"] as? String == Self.terminalsRequestID {
+            let list = message["result"] as? [String: Any]
+            if let terminals = list?["data"] as? [[String: Any]], !(list?["nextCursor"] is String) {
+                let live = Set(terminals.compactMap { $0["itemId"] as? String })
+                backgroundTasks.forget { $0.kind == "commandExecution" && !live.contains($0.id) }
+            }
+            return true
+        }
+        guard message["id"] == nil, let params = message["params"] as? [String: Any] else { return false }
+        let thread = params["threadId"] as? String ?? threadID
+        let item = params["item"] as? [String: Any]
+        switch (message["method"] as? String, thread == threadID) {
+        case ("turn/started", false):
+            backgroundTasks.callBegan(
+                HarnessBackgroundJob(
+                    id: thread, title: "Subagent", kind: "subagent",
+                    stop: Self.turnID(in: params).map { Self.interruptRequest($0, inThread: thread) }))
+            return true
+        case ("turn/completed", false):
+            let turn = params["turn"] as? [String: Any]
+            let answer = (turn?["items"] as? [[String: Any]])?.last { $0["type"] as? String == "agentMessage" }
+            backgroundTasks.ended(
+                thread, outcome: turn?["status"] as? String ?? "completed", summary: answer?["text"] as? String)
+            return true
+        case ("item/started", true):
+            if let job = item.flatMap({ Self.job(from: $0, inThread: threadID) }) { backgroundTasks.callBegan(job) }
+            return false
+        case ("item/completed", true):
+            guard let item, let id = item["id"] as? String else { return false }
+            return backgroundTasks.ended(
+                id, outcome: item["status"] as? String ?? "completed", exitCode: item["exitCode"] as? Int,
+                output: item["aggregatedOutput"] as? String)
+        default: return false
+        }
+    }
+
+    private static func job(from item: [String: Any], inThread threadID: String) -> HarnessBackgroundJob? {
+        guard let id = item["id"] as? String, let type = item["type"] as? String else { return nil }
+        if type == "subAgentActivity", item["kind"] as? String == "started",
+            let thread = item["agentThreadId"] as? String
+        {
+            let name = (item["agentPath"] as? String)?.split(separator: "/").last.map(String.init)
+            return HarnessBackgroundJob(id: thread, title: name ?? "Subagent", kind: "subagent", stop: nil)
+        }
+        guard jobItemTypes.contains(type), item["status"] as? String ?? "inProgress" == "inProgress" else { return nil }
+        let title =
+            (item["command"] as? String).map { HarnessToolKind.readableCommandTitle($0) }
+            ?? codexToolDetail(itemType: type, item: item)?.target ?? item["tool"] as? String
+        let stop = (item["processId"] as? String).map {
+            rpc(
+                "ohm-stop", method: "thread/backgroundTerminals/terminate",
+                params: ["threadId": threadID, "processId": $0])
+        }
+        return HarnessBackgroundJob(id: id, title: title, kind: type, stop: stop)
+    }
+
+    private static func turnID(in params: [String: Any]?) -> String? {
+        SubprocessLifecycle.sanitizedNonEmpty(
+            (params?["turn"] as? [String: Any])?["id"] as? String ?? params?["turnId"] as? String)
+    }
+
+    private static func interruptRequest(_ turnID: String, inThread threadID: String) -> [String: Any] {
+        rpc("ohm-interrupt", method: "turn/interrupt", params: ["threadId": threadID, "turnId": turnID])
+    }
+
     static func desiredApprovalPolicy(for request: HarnessRequest) -> String {
         let mode = request.effectivePermissionMode
         let asks =
@@ -685,8 +768,7 @@ public actor CodexHarness: WarmSessionHarness {
         warm.nextRPCID += 2
         let turnParams = Self.appServerTurnStartParams(threadID: warm.threadID, request: request)
         guard !Task.isCancelled,
-            SubprocessLifecycle.writeJSONLine(
-                Self.rpc(rpcID, method: "turn/start", params: turnParams), to: warm.child.inWriteFD)
+            writePrompt(Self.rpc(rpcID, method: "turn/start", params: turnParams), to: warm.child)
         else { return (false, false, false) }
 
         var emittedModel = (request.model?.isEmpty == false ? request.model : nil) ?? warm.resolvedModel
@@ -714,7 +796,7 @@ public actor CodexHarness: WarmSessionHarness {
         }
 
         while !Task.isCancelled, let line = warm.readBuffer.next(from: warm.child.outReadFD, clock: clock) {
-            guard let obj = Self.parseJSONObject(line), !hears(obj, from: warm.child, in: warm.key.permissionMode)
+            guard let obj = Self.parseJSONObject(line), !hears(obj, in: warm), !hearsJob(in: obj, ofThread: threadID)
             else { continue }
 
             if let reqMethod = obj["method"] as? String, let reqID = obj["id"] {
@@ -756,12 +838,20 @@ public actor CodexHarness: WarmSessionHarness {
 
             let method = (obj["method"] as? String) ?? ""
             let params = obj["params"] as? [String: Any]
+            if let item = params?["item"] as? [String: Any], let id = item["id"] as? String {
+                fileChanges[id] = method == "item/started" ? item["changes"] : nil
+            }
+            if let thread = params?["threadId"] as? String, thread != threadID {
+                // A subagent's calls show here, but its words are no part of this answer.
+                for event in Self.callEvents(method: method, params: params) + work.codex(method, params) {
+                    continuation.yield(event)
+                }
+                continue
+            }
             switch method {
             case "turn/started", "model/rerouted":
                 let reported = params?["turn"] as? [String: Any]
-                if method == "turn/started" {
-                    noteTurnID((reported?["id"] as? String) ?? (params?["turnId"] as? String))
-                }
+                if method == "turn/started" { noteTurnID(Self.turnID(in: params)) }
                 let rawModel =
                     (params?["toModel"] as? String) ?? (reported?["model"] as? String) ?? (params?["model"] as? String)
                 if let model = SubprocessLifecycle.sanitizedNonEmpty(rawModel), model != emittedModel {
@@ -770,9 +860,6 @@ public actor CodexHarness: WarmSessionHarness {
                 }
             case "item/started", "item/reasoning/summaryTextDelta", "item/reasoning/textDelta",
                 "item/agentMessage/delta", "item/completed", "item/commandExecution/outputDelta", "turn/plan/updated":
-                if let item = params?["item"] as? [String: Any], let id = item["id"] as? String {
-                    fileChanges[id] = method == "item/started" ? item["changes"] : nil
-                }
                 for event in turnState.processNotification(method: method, params: params) + work.codex(method, params)
                 {
                     continuation.yield(event)
@@ -785,6 +872,8 @@ public actor CodexHarness: WarmSessionHarness {
                         outputTokens: (counted["outputTokens"] as? Int) ?? 0, costMicros: 0)
                 }
             case "turn/completed":
+                // One Codex began unasked before this may only end now.
+                if let ended = Self.turnID(in: params), ended != turnID { continue }
                 sawTurnCompleted = true
                 if let turn = params?["turn"] as? [String: Any], let status = turn["status"] as? String,
                     status == "failed" || status == "interrupted"
@@ -804,6 +893,13 @@ public actor CodexHarness: WarmSessionHarness {
             if sawTurnCompleted { break }
         }
 
+        if sawTurnCompleted, backgroundTasks.hasCallOut {
+            // Codex may never tell that a command cut short with its turn has ended.
+            _ = SubprocessLifecycle.writeJSONLine(
+                Self.rpc(
+                    Self.terminalsRequestID, method: "thread/backgroundTerminals/list", params: ["threadId": threadID]),
+                to: warm.child.inWriteFD)
+        }
         if let usage { continuation.yield(usage) }
         if Task.isCancelled { return (true, false, sawTurnCompleted) }
         if sawFailure {
@@ -1285,6 +1381,14 @@ public actor CodexHarness: WarmSessionHarness {
         let exitCode = (item["exitCode"] as? Int) ?? (item["exit_code"] as? Int) ?? 0
         return status == "failed" || exitCode != 0 || (item["error"] as? [String: Any]) != nil
             || (item["error"] as? String)?.isEmpty == false
+    }
+
+    private static func callEvents(method: String, params: [String: Any]?) -> [HarnessEvent] {
+        guard ["item/started", "item/completed"].contains(method), let item = params?["item"] as? [String: Any],
+            let id = item["id"] as? String,
+            let detail = codexToolDetail(itemType: item["type"] as? String ?? "", item: item)
+        else { return [] }
+        return toolEvents(started: method == "item/started", callID: id, detail: detail, item: item)
     }
 
     static func toolEvents(started: Bool, callID: String, detail: ToolDetail, item: [String: Any]) -> [HarnessEvent] {

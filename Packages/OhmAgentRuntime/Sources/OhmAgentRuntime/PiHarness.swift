@@ -71,6 +71,7 @@ public actor PiHarness: WarmSessionHarness {
 
     // MARK: - Static Variables
 
+    private static var abortCommand: [String: Any] { ["type": "abort"] }
     static let serverName = "ohm_ask"
     static let toolPrefix = "mcp__\(serverName)__"
     static let listModelsArguments = ["--mode", "rpc", "--no-session", "--offline"]
@@ -163,6 +164,7 @@ public actor PiHarness: WarmSessionHarness {
 
     public nonisolated let kind: HarnessKind = .pi
     public nonisolated let offers = HarnessOffers()
+    nonisolated let backgroundTasks = HarnessBackgroundTasks(stopsTogether: true)
     private let executablePath: String
     private let ohmBinaryPath: String
     private let ohmMCPBaseArgs: [String]
@@ -262,7 +264,7 @@ public actor PiHarness: WarmSessionHarness {
             }
             let answer = try await call(
                 "prompt", ["message": message], on: &session, for: request, clock: clock, onEvent: handle)
-            turn.allowInterrupt(["type": "abort"])
+            turn.allowInterrupt(Self.abortCommand)
             if answer["disposition"] as? String != "handled" {
                 while !output.isSettled { handle(try await next(from: &session, for: request, clock: clock)) }
             }
@@ -424,14 +426,47 @@ public actor PiHarness: WarmSessionHarness {
         return .commands(from: (message["data"] as? [String: Any])?["commands"] as? [[String: Any]] ?? [])
     }
 
+    /// Without a prompt out, what Pi tells of a run belongs to no later one.
+    nonisolated func hearsWhileParked(_ record: [String: Any], in session: WarmSession) -> Bool {
+        if hears(record, in: session) { return true }
+        let type = record["type"] as? String ?? ""
+        if type == "agent_start" { backgroundTasks.beganUnaskedTurn(interrupt: Self.abortCommand) }
+        return hearsJob(in: record) || !["response", "extension_ui_request"].contains(type)
+    }
+
+    /// Notes what `record` says of Pi's tools, and answers whether it is about one of an earlier turn.
+    private nonisolated func hearsJob(in record: [String: Any]) -> Bool {
+        guard let id = record["toolCallId"] as? String, !id.isEmpty else { return false }
+        switch record["type"] as? String {
+        // A call within another one ends with it.
+        case "tool_execution_start" where record["parentToolCallId"] as? String == nil:
+            let name = Self.plainToolName(record["toolName"] as? String ?? "tool")
+            let command = (record["args"] as? [String: Any])?["command"] as? String
+            backgroundTasks.callBegan(
+                HarnessBackgroundJob(
+                    id: id, title: command.map { HarnessToolKind.readableCommandTitle($0) } ?? name, kind: name,
+                    stop: Self.abortCommand))
+            return false
+        case "tool_execution_end":
+            let blocks = (record["result"] as? [String: Any])?["content"] as? [[String: Any]] ?? []
+            return backgroundTasks.ended(
+                id, outcome: record["isError"] as? Bool == true ? "failed" : "completed",
+                output: blocks.compactMap { $0["text"] as? String }.joined(separator: "\n"))
+        default: return pendingBackgroundTasks.contains { $0.id == id }
+        }
+    }
+
     private nonisolated func call(
         _ command: String, _ fields: [String: Any] = [:], on session: inout WarmSession, for request: HarnessRequest,
         clock: ActivityClock, onEvent: ([String: Any]) -> Void = { _ in }
     ) async throws(CallError) -> [String: Any] {
         let id = "ohm-\(session.nextCommandID)"
         session.nextCommandID += 1
-        _ = SubprocessLifecycle.writeJSONLine(
-            fields.merging(["id": id, "type": command]) { $1 }, to: session.child.inWriteFD)
+        let message = fields.merging(["id": id, "type": command]) { $1 }
+        _ =
+            command == "prompt"
+            ? writePrompt(message, to: session.child)
+            : SubprocessLifecycle.writeJSONLine(message, to: session.child.inWriteFD)
         while true {
             let record = try await next(from: &session, for: request, clock: clock)
             guard record["type"] as? String == "response", record["id"] as? String == id else {
@@ -450,7 +485,7 @@ public actor PiHarness: WarmSessionHarness {
     ) async throws(CallError) -> [String: Any] {
         while !Task.isCancelled, let line = session.readBuffer.next(from: session.child.outReadFD, clock: clock) {
             guard let record = Self.parseJSONObject(line) else { continue }
-            if hears(record, from: session.child, in: session.key.permissionMode) { continue }
+            if hears(record, in: session) || hearsJob(in: record) { continue }
             guard record["type"] as? String == "extension_ui_request" else { return record }
             if let id = record["id"], record["title"] as? String == Self.questionTitle {
                 let isAllowed = await request.allows(

@@ -6,11 +6,6 @@ import Testing
 
 @testable import OhmAgentRuntime
 
-extension Process {
-    /// Unlike `waitUntilExit()`, never waits on a run loop, which may have missed the exit once a test has awaited.
-    fileprivate func waitForExit() { while isRunning { usleep(2_000) } }
-}
-
 @Suite("OhmReactiveWatchers")
 struct OhmReactiveWatchersTests {
     // MARK: - Helpers
@@ -21,15 +16,6 @@ struct OhmReactiveWatchersTests {
         try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
         defer { try? FileManager.default.removeItem(at: dir) }
         try await body(dir)
-    }
-
-    private func withProcessWatcher(
-        _ body: (OhmProcessWatcher, EventLog<OhmWatchedJobEvent>) async throws -> Void
-    ) async throws {
-        let captured = EventLog<OhmWatchedJobEvent>()
-        let watcher = OhmProcessWatcher { event in captured.append(event) }
-        defer { watcher.stop() }
-        try await body(watcher, captured)
     }
 
     private func withPRWatcher(
@@ -68,301 +54,7 @@ struct OhmReactiveWatchersTests {
             comments: comments)
     }
 
-    private func runShell(_ command: String) throws -> Process {
-        let proc = Process()
-        proc.executableURL = URL(fileURLWithPath: "/bin/sh")
-        proc.arguments = ["-c", command]
-        try proc.run()
-        return proc
-    }
-
-    // MARK: - Process Watcher Tests
-
-    @Test("kqueue EVFILT_PROC reports exit code 0 with bounded log tail and exit code 7")
-    func processWatcherReportsExitCodesAndLogTail() async throws {
-        try await withTempDir { dir in
-            try await withProcessWatcher { watcher, captured in
-                let logURL = dir.appendingPathComponent("job.log")
-                let threadID = UUID()
-                let procZero = try runShell(
-                    "echo 'hi Bearer sk-live1234567890abcdef' > '\(logURL.path)'; sleep 0.05; exit 0")
-                let procSeven = try runShell("exit 7")
-                defer {
-                    procZero.waitForExit()
-                    procSeven.waitForExit()
-                }
-
-                let jobZero = OhmWatchedJob(
-                    threadID: threadID, pid: procZero.processIdentifier, label: "ok",
-                    logFilePath: logURL.path, awaited: true, authorizedWorkspacePath: dir.path)
-                let jobSeven = OhmWatchedJob(
-                    threadID: threadID, pid: procSeven.processIdentifier, label: "fail", awaited: false)
-                watcher.watch(jobZero)
-                watcher.watch(jobSeven)
-                #expect(watcher.pendingJobs(forThread: threadID).count == 2)
-                #expect(watcher.holdsCompletion(forThread: threadID) && !watcher.hasArmedTimer)
-
-                #expect(await waitForEvent { captured.items.count == 2 })
-                let events = captured.items
-                let zeroEvent = try #require(events.first { $0.job.id == jobZero.id })
-                let sevenEvent = try #require(events.first { $0.job.id == jobSeven.id })
-
-                if case .completed(_, let exitCode, let logTail, _) = zeroEvent {
-                    let tail = try #require(logTail)
-                    #expect(exitCode == 0 && tail.contains("hi") && tail.contains("<untrusted-job-output>"))
-                    #expect(!tail.contains("sk-live1234567890abcdef"))
-                } else {
-                    Issue.record("Expected completed event for exit 0")
-                }
-                if case .completed(_, let exitCode, _, _) = sevenEvent {
-                    #expect(exitCode == 7)
-                } else {
-                    Issue.record("Expected completed event for exit 7")
-                }
-                #expect(
-                    watcher.pendingJobs(forThread: threadID).isEmpty && !watcher.holdsCompletion(forThread: threadID))
-            }
-        }
-    }
-
-    @Test("Already exited process fires immediately with already exited note")
-    func processWatcherHandlesAlreadyExitedPID() async throws {
-        try await withProcessWatcher { watcher, captured in
-            let job = OhmWatchedJob(threadID: UUID(), pid: 999_999, label: "gone", awaited: false)
-            #expect(!job.holdsCompletion)
-            watcher.watch(job)
-            let events = captured.items
-            #expect(events.count == 1 && watcher.activeJobCount == 0)
-            if case .completed(_, let exitCode, _, let note) = events[0] {
-                #expect(exitCode == nil && note == "already exited")
-            } else {
-                Issue.record("Expected completed event for already exited PID")
-            }
-        }
-    }
-
-    @Test("Timeout fires once and unwatch cancels timer cleanly")
-    func processWatcherTimeoutAndUnwatch() async throws {
-        try await withProcessWatcher { watcher, captured in
-            let proc = try runShell("sleep 5")
-            defer {
-                if proc.isRunning { proc.terminate() }
-                proc.waitForExit()
-            }
-            let threadID = UUID()
-            let cancelled = OhmWatchedJob(
-                threadID: threadID, pid: proc.processIdentifier, label: "cancelled", awaited: true, timeoutSeconds: 10)
-            watcher.watch(cancelled)
-            #expect(watcher.hasArmedTimer && watcher.unwatch(id: cancelled.id))
-            #expect(!watcher.hasArmedTimer && !watcher.holdsCompletion(forThread: threadID))
-
-            let timed = OhmWatchedJob(
-                threadID: threadID, pid: proc.processIdentifier, label: "slow", awaited: true, timeoutSeconds: 0.08)
-            watcher.watch(timed)
-            #expect(watcher.hasArmedTimer)
-            #expect(await waitForEvent { captured.items.count == 1 })
-            #expect(!watcher.hasArmedTimer)
-            if case .timedOut(let job, _) = captured.items[0] {
-                #expect(job.id == timed.id)
-            } else {
-                Issue.record("Expected timedOut event")
-            }
-        }
-    }
-
-    @Test("Watched jobs survive a restart, and one whose PID was reused counts as finished")
-    func processWatcherResumesPersistedJobs() async throws {
-        try await withTempDir { dir in
-            let storeURL = dir.appendingPathComponent("Ask/process-watches.json")
-            let logURL = dir.appendingPathComponent("job.log")
-            try "all done".write(to: logURL, atomically: true, encoding: .utf8)
-            let threadID = UUID()
-            let alive = try runShell("sleep 30")
-            let ended = try runShell("sleep 30")
-            let reused = try runShell("sleep 30")
-            let late = try runShell("sleep 30")
-            let processes = [alive, ended, reused, late]
-            defer {
-                for process in processes {
-                    if process.isRunning { process.terminate() }
-                    process.waitForExit()
-                }
-            }
-            func job(_ process: Process, _ label: String, timeout: TimeInterval? = nil) -> OhmWatchedJob {
-                OhmWatchedJob(
-                    threadID: threadID, pid: process.processIdentifier, label: label, logFilePath: logURL.path,
-                    timeoutSeconds: timeout, authorizedWorkspacePath: dir.path)
-            }
-
-            let before = EventLog<OhmWatchedJobEvent>()
-            let first = OhmProcessWatcher(storeURL: storeURL) { before.append($0) }
-            #expect(first.loadIfNeeded().isEmpty && !FileManager.default.fileExists(atPath: storeURL.path))
-            for watched in [
-                job(alive, "alive", timeout: 600), job(ended, "ended"), job(reused, "reused"),
-                job(late, "late", timeout: 60),
-            ] { first.watch(watched) }
-            let permissions = try FileManager.default.attributesOfItem(atPath: storeURL.path)[.posixPermissions]
-            #expect((permissions as? NSNumber)?.intValue == 0o600)
-            #expect(first.pendingJobs(forThread: threadID).allSatisfy { $0.processStartTimeSec != nil })
-            first.stop()
-            #expect(FileManager.default.fileExists(atPath: storeURL.path), "Quitting forgets no job.")
-
-            // While Ohm is closed one job ends, and another's PID goes to a process that started at another time.
-            ended.terminate()
-            ended.waitForExit()
-            var saved = try #require(
-                JSONSerialization.jsonObject(with: Data(contentsOf: storeURL)) as? [[String: Any]])
-            for index in saved.indices {
-                var savedJob = try #require(saved[index]["job"] as? [String: Any])
-                guard savedJob["label"] as? String == "reused" else { continue }
-                savedJob["processStartTimeSec"] = 1
-                saved[index]["job"] = savedJob
-            }
-            try JSONSerialization.data(withJSONObject: saved).write(to: storeURL)
-
-            let after = EventLog<OhmWatchedJobEvent>()
-            let second = OhmProcessWatcher(storeURL: storeURL, now: { Date().addingTimeInterval(120) }) {
-                after.append($0)
-            }
-            defer { second.stop() }
-            #expect(second.loadIfNeeded().count == 4)
-            #expect(before.items.isEmpty && after.items.count == 3)
-            #expect(second.pendingJobs(forThread: threadID).map(\.label) == ["alive"] && second.hasArmedTimer)
-            for event in after.items {
-                switch event {
-                case .completed(let job, let exitCode, let logTail, let note):
-                    #expect(["ended", "reused"].contains(job.label) && exitCode == nil)
-                    #expect(note == "finished while Ohm was closed" && logTail?.contains("all done") == true)
-                case .timedOut(let job, _): #expect(job.label == "late")
-                }
-            }
-
-            // The job taken up again still reports its end, once, and leaves nothing behind.
-            #expect(second.loadIfNeeded().isEmpty)
-            alive.terminate()
-            #expect(await waitForEvent { after.items.count == 4 })
-            #expect(after.items.last?.job.label == "alive")
-            #expect(!FileManager.default.fileExists(atPath: storeURL.path))
-        }
-    }
-
-    @Test("Rejects unauthorized logFilePath outside workspace and validates PID safely")
-    func processWatcherRejectsOutsideLogAndInvalidPID() async throws {
-        try await withTempDir { ws in
-            try await withTempDir { other in
-                let secretLog = other.appendingPathComponent("secret.log")
-                try "SECRET_DATA".write(to: secretLog, atomically: true, encoding: .utf8)
-                for invalid in [0, -5, Int.max, Int(pid_t.max)] {
-                    #expect(OhmWatchedJob.validatedPID(invalid) == nil)
-                }
-                #expect(OhmWatchedJob.validatedPID(1234) == 1234)
-
-                try await withProcessWatcher { watcher, captured in
-                    watcher.watch(
-                        OhmWatchedJob(
-                            threadID: UUID(), pid: 999_999, label: "escape", logFilePath: secretLog.path,
-                            awaited: false, authorizedWorkspacePath: ws.path))
-                    let events = captured.items
-                    #expect(events.count == 1)
-                    if case .completed(_, _, let logTail, let note) = events[0] {
-                        #expect(logTail == nil && note == "log path outside workspace")
-                    } else {
-                        Issue.record("Expected completed event rejecting unauthorized log path")
-                    }
-                }
-            }
-        }
-    }
-
-    @Test("Rejects log read when workspace root directory is swapped or replaced with a symlink")
-    func processWatcherRejectsSwappedWorkspaceRoot() async throws {
-        try await withTempDir { parent in
-            let ws = parent.appendingPathComponent("ws", isDirectory: true)
-            let movedWS = parent.appendingPathComponent("ws-moved", isDirectory: true)
-            let decoyWS = parent.appendingPathComponent("decoy", isDirectory: true)
-            try FileManager.default.createDirectory(at: ws, withIntermediateDirectories: true)
-            try FileManager.default.createDirectory(at: decoyWS, withIntermediateDirectories: true)
-            let logURL = ws.appendingPathComponent("job.log")
-            let decoyLog = decoyWS.appendingPathComponent("job.log")
-            try "SECRET_DECOY".write(to: decoyLog, atomically: true, encoding: .utf8)
-
-            // Replace workspace root with a symlink to decoy directory.
-            try await withProcessWatcher { watcher, captured in
-                let proc = try runShell("sleep 0.15; exit 0")
-                defer { proc.waitForExit() }
-                watcher.watch(
-                    OhmWatchedJob(
-                        threadID: UUID(), pid: proc.processIdentifier, label: "symlink-swap",
-                        logFilePath: logURL.path, awaited: true, authorizedWorkspacePath: ws.path))
-                try FileManager.default.moveItem(at: ws, to: movedWS)
-                try FileManager.default.createSymbolicLink(atPath: ws.path, withDestinationPath: decoyWS.path)
-                #expect(await waitForEvent { captured.items.count == 1 })
-                if case .completed(_, _, let logTail, let note) = captured.items[0] {
-                    #expect(logTail == nil && (note?.contains("workspace root changed") == true))
-                } else {
-                    Issue.record("Expected completed event rejecting symlinked workspace root")
-                }
-            }
-
-            // Replace workspace root with a brand-new real directory (different inode).
-            try FileManager.default.removeItem(at: ws)
-            try FileManager.default.createDirectory(at: ws, withIntermediateDirectories: true)
-            let replacedLog = ws.appendingPathComponent("job.log")
-            try await withProcessWatcher { watcher, captured in
-                let proc = try runShell("sleep 0.15; exit 0")
-                defer { proc.waitForExit() }
-                watcher.watch(
-                    OhmWatchedJob(
-                        threadID: UUID(), pid: proc.processIdentifier, label: "dir-swap",
-                        logFilePath: replacedLog.path, awaited: true, authorizedWorkspacePath: ws.path))
-                try FileManager.default.removeItem(at: ws)
-                try FileManager.default.createDirectory(at: ws, withIntermediateDirectories: true)
-                try "NEW_DIR_SECRET".write(to: replacedLog, atomically: true, encoding: .utf8)
-                #expect(await waitForEvent { captured.items.count == 1 })
-                if case .completed(_, _, let logTail, let note) = captured.items[0] {
-                    #expect(logTail == nil && (note?.contains("workspace root changed") == true))
-                } else {
-                    Issue.record("Expected completed event rejecting replaced workspace directory")
-                }
-            }
-        }
-    }
-
-    @Test("Rejects intermediate symlink directory and parent traversal inside workspace")
-    func processWatcherRejectsIntermediateSymlinkAndTraversal() async throws {
-        try await withTempDir { parent in
-            let ws = parent.appendingPathComponent("ws", isDirectory: true)
-            let outside = parent.appendingPathComponent("outside", isDirectory: true)
-            try FileManager.default.createDirectory(at: ws, withIntermediateDirectories: true)
-            try FileManager.default.createDirectory(at: outside, withIntermediateDirectories: true)
-            let secret = outside.appendingPathComponent("secret.log")
-            try "TOP_SECRET".write(to: secret, atomically: true, encoding: .utf8)
-            let linkDir = ws.appendingPathComponent("linkdir")
-            try FileManager.default.createSymbolicLink(atPath: linkDir.path, withDestinationPath: outside.path)
-
-            try await withProcessWatcher { watcher, captured in
-                watcher.watch(
-                    OhmWatchedJob(
-                        threadID: UUID(), pid: 999_999, label: "mid-symlink",
-                        logFilePath: linkDir.appendingPathComponent("secret.log").path,
-                        awaited: false, authorizedWorkspacePath: ws.path))
-                watcher.watch(
-                    OhmWatchedJob(
-                        threadID: UUID(), pid: 999_999, label: "dotdot",
-                        logFilePath: ws.path + "/../outside/secret.log",
-                        awaited: false, authorizedWorkspacePath: ws.path))
-                let events = captured.items
-                #expect(events.count == 2)
-                for event in events {
-                    if case .completed(_, _, let logTail, let note) = event {
-                        #expect(logTail == nil && note == "log path outside workspace")
-                    } else {
-                        Issue.record("Expected completed event rejecting escape path")
-                    }
-                }
-            }
-        }
-    }
+    // MARK: - Worktree Tests
 
     @Test("AgentWorktreeManager refuses parent repo climb and removes cancelled worktrees cleanly")
     func worktreeManagerBoundsAndCleanup() async throws {
@@ -395,28 +87,6 @@ struct OhmReactiveWatchersTests {
             let branches = try await git.runAsync(["branch", "--list", created.branch])
             #expect(branches.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
         }
-    }
-
-    @Test("Process watcher says when its jobs change, a finished one only after its event")
-    func processWatcherReportsChanges() async throws {
-        let threadID = UUID()
-        let log = EventLog<String>()
-        let watcher = OhmProcessWatcher { _ in log.append("event") }
-        defer { watcher.stop() }
-        watcher.setChangeHandler { [weak watcher] in log.append("\(watcher?.activeJobCount ?? -1) left") }
-        let long = try runShell("sleep 30")
-        let short = try runShell("sleep 30")
-        defer {
-            for process in [long, short] where process.isRunning { process.terminate() }
-        }
-        let job = OhmWatchedJob(threadID: threadID, pid: long.processIdentifier, label: "long")
-        watcher.watch(job)
-        watcher.watch(OhmWatchedJob(threadID: threadID, pid: short.processIdentifier, label: "short"))
-        short.terminate()
-        #expect(await waitForEvent { log.items.count == 4 })
-        #expect(watcher.unwatch(id: job.id) && !watcher.unwatch(id: job.id))
-        #expect(watcher.unwatchAll(forThread: threadID) == 0)
-        #expect(log.items == ["1 left", "2 left", "event", "1 left", "0 left"])
     }
 
     // MARK: - PR Watcher Tests
@@ -656,58 +326,6 @@ struct OhmReactiveWatchersTests {
             })
     }
 
-    @Test("watch_job passes bound workspace path and rejects symlink escape via fd check")
-    func watchJobAuthorizesBoundWorkspaceLog() async throws {
-        try await withTempDir { home in
-            try await withTempDir { outside in
-                let ws = home.appendingPathComponent("repo", isDirectory: true)
-                try FileManager.default.createDirectory(at: ws, withIntermediateDirectories: true)
-                let logURL = ws.appendingPathComponent("build.log")
-                let secretURL = outside.appendingPathComponent("secret.log")
-                try "SECRET".write(to: secretURL, atomically: true, encoding: .utf8)
-                let linkURL = ws.appendingPathComponent("escape.log")
-                try FileManager.default.createSymbolicLink(atPath: linkURL.path, withDestinationPath: secretURL.path)
-
-                let workspace = OhmWorkspaceService(
-                    projectsRoot: home.appendingPathComponent("Ohm/Workspaces", isDirectory: true),
-                    searchRoots: [home], approvalStore: InMemoryWorkspaceApprovalStore(), homeDirectory: home)
-                let approved = try #require(await workspace.approveUserSelectedFolder(ws.path))
-                #expect(await workspace.setPreboundWorkspace(approved) != nil)
-
-                let captured = EventLog<OhmWatchedJobEvent>()
-                let processWatcher = OhmProcessWatcher { event in captured.append(event) }
-                defer { processWatcher.stop() }
-                let dispatcher = AgentToolDispatcher(artifactsDirectory: ws, workspaceService: workspace)
-                await dispatcher.setReactiveWatcherProviders(
-                    threadID: UUID(), processWatcher: { processWatcher }, pullRequestWatcher: nil)
-
-                let proc = try runShell("echo 'workspace ok' > '\(logURL.path)'; sleep 0.05; exit 0")
-                defer { proc.waitForExit() }
-                let res = await dispatcher.dispatch(
-                    AgentToolCall(
-                        name: "watch_job",
-                        argumentsJSON:
-                            #"{"action":"watch","pid":\#(proc.processIdentifier),"label":"ws-build","logFilePath":"\#(logURL.path)"}"#
-                    ))
-                #expect(!res.isError)
-                #expect(await waitForEvent { captured.items.count == 1 })
-                let event = try #require(captured.items.first)
-                if case .completed(_, let exitCode, let logTail, _) = event {
-                    #expect(exitCode == 0 && (logTail?.contains("workspace ok") == true))
-                } else {
-                    Issue.record("Expected completed event with workspace log tail")
-                }
-
-                let escapeRes = await dispatcher.dispatch(
-                    AgentToolCall(
-                        name: "watch_job",
-                        argumentsJSON:
-                            #"{"action":"watch","pid":999999,"label":"escape","logFilePath":"\#(linkURL.path)"}"#))
-                #expect(escapeRes.isError)
-            }
-        }
-    }
-
     @Test("Enforces Look-mode guards, schedule_task fail-closed ownership, and device numeric bounds")
     func runtimePolicyAndNumericGuards() async throws {
         try await withTempDir { dir in
@@ -760,8 +378,6 @@ struct OhmReactiveWatchersTests {
     func toolWiringAndCompactCatalog() async throws {
         try await withTempDir { dir in
             let threadID = UUID()
-            let processWatcher = OhmProcessWatcher { _ in }
-            defer { processWatcher.stop() }
             let prWatcher = OhmPullRequestWatcher(
                 storeURL: dir.appendingPathComponent("pr-watches.json"), runner: { _, _ in makeSnapshot() },
                 onEvent: { _ in })
@@ -771,9 +387,9 @@ struct OhmReactiveWatchersTests {
             let dispatcher = AgentToolDispatcher(artifactsDirectory: dir)
             await dispatcher.setOrchestrationHost(lifecycle)
             await dispatcher.setReactiveWatcherProviders(
-                threadID: threadID, processWatcher: { processWatcher }, pullRequestWatcher: { prWatcher })
+                threadID: threadID, pullRequestWatcher: { prWatcher })
 
-            let coreWatchers = ["watch_job", "watch_pull_request", "schedule_task"]
+            let coreWatchers = ["watch_pull_request", "schedule_task"]
             let secondary = ["thread_fork", "thread_merge_back", "worktree_handoff"]
             for tool in coreWatchers {
                 #expect(AgentToolCatalog.coreToolNames.contains(tool))
@@ -786,8 +402,8 @@ struct OhmReactiveWatchersTests {
                 #expect(!AgentToolCatalog.mcpToolNames.contains(tool))
             }
             for (query, expected) in [
-                ("watch", "watch_job"), ("pr", "watch_pull_request"), ("job", "watch_job"),
-                ("background", "watch_job"), ("fork", "thread_fork"), ("merge", "thread_merge_back"),
+                ("watch", "watch_pull_request"), ("pr", "watch_pull_request"), ("timer", "schedule_task"),
+                ("background", "schedule_task"), ("fork", "thread_fork"), ("merge", "thread_merge_back"),
                 ("worktree", "worktree_handoff"),
             ] {
                 let res = await dispatcher.dispatch(
@@ -801,24 +417,8 @@ struct OhmReactiveWatchersTests {
             for tool in coreWatchers + secondary { #expect(!privateSearch.contentJSON.contains("\"\(tool)\"")) }
             #expect(
                 await dispatcher.dispatch(
-                    AgentToolCall(name: "watch_job", argumentsJSON: #"{"action":"list"}"#), context: privateCtx
+                    AgentToolCall(name: "watch_pull_request", argumentsJSON: #"{"action":"list"}"#), context: privateCtx
                 ).isError)
-
-            let proc = try runShell("sleep 5")
-            defer {
-                if proc.isRunning { proc.terminate() }
-                proc.waitForExit()
-            }
-            let watchRes = await dispatcher.dispatch(
-                AgentToolCall(
-                    name: "watch_job",
-                    argumentsJSON: #"{"action":"watch","pid":\#(proc.processIdentifier),"label":"build"}"#))
-            let jobID = try #require(OhmJSON.parseObject(watchRes.contentJSON)?["id"] as? String)
-            #expect(!watchRes.isError)
-            #expect(processWatcher.pendingJobs(forThread: threadID).map(\.id.uuidString) == [jobID])
-            let unwatchRes = await dispatcher.dispatch(
-                AgentToolCall(name: "watch_job", argumentsJSON: #"{"action":"unwatch","id":"\#(jobID)"}"#))
-            #expect(!unwatchRes.isError && processWatcher.activeJobCount == 0)
 
             let prRes = await dispatcher.dispatch(
                 AgentToolCall(
@@ -880,12 +480,10 @@ struct OhmReactiveWatchersTests {
         }
     }
 
-    @Test("Allows watch_job and watch_pull_request in Look mode while blocking Private Spaces")
-    func reactiveWatchersAllowedInLookModeAndBlockedInPrivateSpace() async throws {
+    @Test("Allows watch_pull_request in Look mode while blocking Private Spaces")
+    func pullRequestWatcherAllowedInLookModeAndBlockedInPrivateSpace() async throws {
         try await withTempDir { dir in
             let threadID = UUID()
-            let processWatcher = OhmProcessWatcher { _ in }
-            defer { processWatcher.stop() }
             let prWatcher = OhmPullRequestWatcher(
                 storeURL: dir.appendingPathComponent("pr-watches.json"), runner: { _, _ in makeSnapshot() },
                 onEvent: { _ in })
@@ -893,31 +491,10 @@ struct OhmReactiveWatchersTests {
 
             let dispatcher = AgentToolDispatcher(artifactsDirectory: dir)
             await dispatcher.setReactiveWatcherProviders(
-                threadID: threadID, processWatcher: { processWatcher }, pullRequestWatcher: { prWatcher })
+                threadID: threadID, pullRequestWatcher: { prWatcher })
 
             let lookCtx = AgentPolicyContext(trustDialMode: .look)
             let privateLookCtx = AgentPolicyContext(isPrivateSpace: true, trustDialMode: .look)
-
-            let listJobs = await dispatcher.dispatch(
-                AgentToolCall(name: "watch_job", argumentsJSON: #"{"action":"list"}"#), context: lookCtx)
-            #expect(!listJobs.isError)
-
-            let proc = try runShell("sleep 5")
-            defer {
-                if proc.isRunning { proc.terminate() }
-                proc.waitForExit()
-            }
-            let watchJob = await dispatcher.dispatch(
-                AgentToolCall(
-                    name: "watch_job",
-                    argumentsJSON: #"{"action":"watch","pid":\#(proc.processIdentifier),"label":"look-watch"}"#),
-                context: lookCtx)
-            #expect(!watchJob.isError)
-            let jobID = try #require(OhmJSON.parseObject(watchJob.contentJSON)?["id"] as? String)
-            let unwatchJob = await dispatcher.dispatch(
-                AgentToolCall(name: "watch_job", argumentsJSON: #"{"action":"unwatch","id":"\#(jobID)"}"#),
-                context: lookCtx)
-            #expect(!unwatchJob.isError)
 
             let watchPR = await dispatcher.dispatch(
                 AgentToolCall(
@@ -926,16 +503,10 @@ struct OhmReactiveWatchersTests {
                 context: lookCtx)
             #expect(!watchPR.isError && prWatcher.activeWatchCount == 1)
 
-            // Private Spaces still block both watchers even in Look mode.
+            // Private Spaces still block it even in Look mode.
             #expect(
                 await dispatcher.dispatch(
-                    AgentToolCall(name: "watch_job", argumentsJSON: #"{"action":"list"}"#), context: privateLookCtx
-                ).isError)
-            #expect(
-                await dispatcher.dispatch(
-                    AgentToolCall(
-                        name: "watch_job",
-                        argumentsJSON: #"{"action":"watch","pid":\#(proc.processIdentifier),"label":"private"}"#),
+                    AgentToolCall(name: "watch_pull_request", argumentsJSON: #"{"action":"list"}"#),
                     context: privateLookCtx
                 ).isError)
             #expect(
@@ -955,44 +526,6 @@ struct OhmReactiveWatchersTests {
         }
     }
 
-    @Test("Terminating an agent process group preserves watched background child jobs")
-    func terminateProcessGroupPreservesWatchedBackgroundChild() async throws {
-        try await withTempDir { dir in
-            let pidFile = dir.appendingPathComponent("grandchild.pid")
-            let script = "sleep 30 & echo $! > \"\(pidFile.path)\"; exec sleep 30"
-            let parent = try SubprocessLifecycle.spawnPersistentChild(
-                arguments: ["/bin/sh", "-c", script], environment: [:], workingDirectory: dir
-            ).get()
-            var grandchildPID: pid_t = 0
-            defer {
-                if grandchildPID > 0 { _ = kill(grandchildPID, SIGKILL) }
-                SubprocessLifecycle.terminateProcessGroups(pids: [parent.pid], preserveWatchedJobs: false)
-                SubprocessLifecycle.closeAndReap(parent)
-            }
-            for _ in 0..<40 {
-                if let text = try? String(contentsOf: pidFile, encoding: .utf8)
-                    .trimmingCharacters(in: .whitespacesAndNewlines),
-                    let parsed = pid_t(text), parsed > 0
-                {
-                    grandchildPID = parsed
-                    break
-                }
-                try await Task.sleep(for: .milliseconds(25))
-            }
-            try #require(grandchildPID > 0)
-            #expect(getpgid(grandchildPID) == parent.pid)
-
-            let watcher = OhmProcessWatcher { _ in }
-            defer { watcher.stop() }
-            watcher.watch(OhmWatchedJob(threadID: UUID(), pid: grandchildPID, label: "Background build"))
-            #expect(SubprocessLifecycle.hasProtectedProcess(inProcessGroup: parent.pid))
-
-            // Tearing down the warm session leader must terminate only the leader and keep the watched child alive.
-            SubprocessLifecycle.closeAndReap(parent)
-            #expect(kill(parent.pid, 0) != 0)
-            #expect(kill(grandchildPID, 0) == 0)
-        }
-    }
 }
 
 private final class EventLog<T: Sendable>: Sendable {

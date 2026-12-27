@@ -127,6 +127,8 @@ public actor ACPHarness: WarmSessionHarness {
         "writing ", "wrote ", "write ", "listing ", "listed ", "list ", "running ", "ran ", "run ",
         "searching ", "searched ", "search ", "calling ", "called ", "call ",
     ]
+    /// The titles of Antigravity's timers, which fire after the turn that set them.
+    private static let timerTitles: Set<String> = ["run schedule", "running schedule"]
     private static let titleNouns = ["files ", "file ", "directory ", "folder "]
     private static let mcpTargetKeys = [
         "query", "url", "urls", "file_path", "path", "Path", "AbsolutePath", "target_file", "pattern", "command", "cmd",
@@ -155,6 +157,7 @@ public actor ACPHarness: WarmSessionHarness {
 
     public nonisolated let kind: HarnessKind = .acp
     public nonisolated let offers = HarnessOffers()
+    nonisolated let backgroundTasks = HarnessBackgroundTasks(stopsTogether: true)
     public nonisolated let displayName: String
     private let executablePath: String
     private let arguments: [String]
@@ -265,7 +268,10 @@ public actor ACPHarness: WarmSessionHarness {
         continuation: AsyncStream<HarnessEvent>.Continuation
     ) async {
         let turn = TurnContext(request: request)
-        let watchdog = turn.clock.watchTurn(request, pid: child.pid, timeoutSeconds: idleTimeoutSeconds)
+        // Antigravity keeps a turn open, and may say nothing, until the commands it left running end.
+        let watchdog = turn.clock.watchTurn(
+            request, pid: child.pid, timeoutSeconds: idleTimeoutSeconds,
+            isRunningCommand: { [backgroundTasks] in backgroundTasks.hasCallOut })
         var parkedSession: WarmSession?
         var outcome: HarnessEvent?
         do throws(CallError) {
@@ -273,9 +279,7 @@ public actor ACPHarness: WarmSessionHarness {
                 if let resumed { resumed } else {
                     try await prepareSession(on: Connection(child: child), key: key, resumeID: resumeID, in: turn)
                 }
-            liveTurn.allowInterrupt([
-                "jsonrpc": "2.0", "method": "session/cancel", "params": ["sessionId": session.sessionID],
-            ])
+            liveTurn.allowInterrupt(Self.cancelNotice(for: session.sessionID))
             await record(session, for: request)
             try await applyModelAndEffort(to: &session, in: turn)
             if let resolvedModelID = session.resolvedModelID, !resolvedModelID.isEmpty {
@@ -543,6 +547,58 @@ public actor ACPHarness: WarmSessionHarness {
             return .suggestion(from: texts.first { !$0.contains(nil) }?.compactMap(\.self).joined())
         default: return nil
         }
+    }
+
+    private static func cancelNotice(for sessionID: String) -> [String: Any] {
+        ["jsonrpc": "2.0", "method": "session/cancel", "params": ["sessionId": sessionID]]
+    }
+
+    /// Without a prompt out, what the agent tells of its session belongs to no later one.
+    nonisolated func hearsWhileParked(_ message: [String: Any], in session: WarmSession) -> Bool {
+        if hears(message, in: session) { return true }
+        let update = (message["params"] as? [String: Any])?["update"] as? [String: Any]
+        if let kind = update?["sessionUpdate"] as? String,
+            ["agent_message_chunk", "agent_thought_chunk", "tool_call"].contains(kind)
+        {
+            backgroundTasks.beganUnaskedTurn(interrupt: Self.cancelNotice(for: session.sessionID))
+        }
+        return hearsJob(in: message) || message["method"] != nil && message["id"] == nil
+    }
+
+    /// Notes what `message` says of the agent's commands, and answers whether it is about one of an earlier turn.
+    private nonisolated func hearsJob(in message: [String: Any]) -> Bool {
+        guard message["method"] as? String == "session/update", let params = message["params"] as? [String: Any],
+            let update = params["update"] as? [String: Any],
+            ["tool_call", "tool_call_update"].contains(update["sessionUpdate"] as? String),
+            let id = update["toolCallId"] as? String, !id.isEmpty
+        else { return false }
+        let status = Self.normalizedLower(update["status"])
+        if ["completed", "failed", "cancelled", "canceled"].contains(status) {
+            let raw = update["rawOutput"] as? [String: Any]
+            let blocks = (update["content"] as? [[String: Any]] ?? []).compactMap {
+                ($0["content"] as? [String: Any])?["text"] as? String
+            }
+            return backgroundTasks.ended(
+                id, outcome: status, exitCode: (raw?["exit_code"] ?? raw?["exitCode"]) as? Int,
+                output: update["rawOutput"] as? String ?? raw?["output"] as? String ?? blocks.joined(separator: "\n"))
+        }
+        if Self.canOutliveTurn(update) {
+            let title = update["title"] as? String ?? update["name"] as? String ?? ""
+            let kind = Self.normalizedLower(update["kind"])
+            backgroundTasks.callBegan(
+                HarnessBackgroundJob(
+                    id: id, title: Self.cleanACPTitle(title, rawKind: kind) ?? title, kind: kind,
+                    stop: (params["sessionId"] as? String).map(Self.cancelNotice(for:))))
+        }
+        return pendingBackgroundTasks.contains { $0.id == id }
+    }
+
+    /// Whether a call can go on once its turn ends: a command, a subagent or a timer, but no server left to run.
+    private static func canOutliveTurn(_ call: [String: Any]) -> Bool {
+        if timerTitles.contains(normalizedLower(call["title"])) { return true }
+        let input = call["rawInput"] as? [String: Any] ?? call["args"] as? [String: Any]
+        guard input?["IsDaemon"] as? Bool != true else { return false }
+        return [.command, .agent].contains(toolDetail(from: call, name: call["name"] as? String ?? "").kind)
     }
 
     static func childEnvironment(
@@ -910,7 +966,10 @@ public actor ACPHarness: WarmSessionHarness {
         let id = connection.nextRPCID
         connection.nextRPCID += 1
         let child = connection.child
-        guard SubprocessLifecycle.writeJSONLine(Self.rpc(id, method: method, params: params), to: child.inWriteFD)
+        let message = Self.rpc(id, method: method, params: params)
+        guard
+            method == "session/prompt"
+                ? writePrompt(message, to: child) : SubprocessLifecycle.writeJSONLine(message, to: child.inWriteFD)
         else { throw CallError(message: "\(displayName) failed writing \(method) request") }
         while !Task.isCancelled {
             guard let line = connection.readBuffer.next(from: child.outReadFD, clock: turn.clock) else {
@@ -927,7 +986,7 @@ public actor ACPHarness: WarmSessionHarness {
                         for: turn.request, clock: turn.clock)
                     if reply.deniedPermission { turn.deniedPermission = true }
                     _ = SubprocessLifecycle.writeJSONLine(reply.payload, to: child.inWriteFD)
-                } else if !hears(obj, from: child, in: Self.effectiveACPMode(for: turn.request)) {
+                } else if !hears(obj, from: child, in: Self.effectiveACPMode(for: turn.request)), !hearsJob(in: obj) {
                     onNotification(obj)
                 }
             } else if Self.matchesRPCID(obj["id"], expected: id) {

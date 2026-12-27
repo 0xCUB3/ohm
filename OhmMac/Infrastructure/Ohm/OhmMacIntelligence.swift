@@ -99,15 +99,6 @@ extension OhmIntelligenceHost {
                         },
                         cancelAll: { [weak localBackend] in localBackend?.cancelAllTrackedBackgroundTasks(in: $0) }))
             }
-            followWatches("process-watches") { [weak localBackend] threadID in
-                // A job its agent doesn't await still wakes the chat, which meanwhile isn't held up by it.
-                (localBackend?.liveProcessWatcher?.pendingJobs(forThread: threadID) ?? [])
-                    .filter(\.holdsCompletion)
-                    .map {
-                        AskPendingBackgroundTask(
-                            id: $0.id.uuidString, source: .backgroundTask, title: $0.label, startedAt: $0.startedAt)
-                    }
-            }
             followWatches("pr-watches") { [weak localBackend] threadID in
                 (localBackend?.livePullRequestWatcher?.watches(forThread: threadID) ?? []).map {
                     let repository = $0.repository.split(separator: "/").last.map(String.init) ?? $0.repository
@@ -213,11 +204,11 @@ extension BrowserMacApplication {
 
     /// Ends every agent process Ask started and its socket at once, as the
     /// app quits; nothing waits for the agents to finish. Their turns are saved for the next launch first, before an
-    /// agent's end can look like a failure, and the jobs they watch go on.
+    /// agent's end can look like a failure.
     func stopOhm() {
         guard let intelligence else { return }
         intelligence.ask.suspendForRestart()
-        SubprocessLifecycle.terminateAllTrackedProcessGroupsSynchronously(preservingWatchedJobs: true)
+        SubprocessLifecycle.terminateAllTrackedProcessGroupsSynchronously()
         Task { await ohm.shutdown() }
     }
 }

@@ -965,8 +965,7 @@ struct OhmDeviceControllerTests {
                 return self.output()
             })
         let dispatcher = AgentToolDispatcher(artifactsDirectory: dir, deviceController: devices)
-        await dispatcher.setReactiveWatcherProviders(
-            threadID: threadID, processWatcher: nil, pullRequestWatcher: nil)
+        await dispatcher.setReactiveWatcherProviders(threadID: threadID, pullRequestWatcher: nil)
 
         let opened = await dispatcher.dispatch(
             AgentToolCall(
@@ -1163,7 +1162,7 @@ struct OhmDeviceControllerTests {
             artifactsDirectory: dir,
             deviceController: makeController(dir: dir, runner: { _, _, _ in self.output(exitCode: 1) }),
             scheduledTaskStore: OhmScheduledTaskStore(storeURL: dir.appendingPathComponent("tasks.json")))
-        await dispatcher.setReactiveWatcherProviders(threadID: UUID(), processWatcher: nil, pullRequestWatcher: nil)
+        await dispatcher.setReactiveWatcherProviders(threadID: UUID(), pullRequestWatcher: nil)
 
         let devList = await dispatcher.dispatch(AgentToolCall(id: "d1", name: "device_list", argumentsJSON: "{}"))
         #expect(!devList.isError && devList.contentJSON.contains("\"devices\""))
