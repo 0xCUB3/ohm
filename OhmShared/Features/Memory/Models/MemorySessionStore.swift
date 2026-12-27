@@ -5,12 +5,6 @@ import OhmMemory
 
 // MARK: - Types
 
-/// The review sheet keeps evidence local. Only the selected facts are submitted to the vault for verification.
-struct PastChatMemoryCandidate: Sendable {
-    let change: DistilledMemoryChange
-    let userText: String
-}
-
 /// A listing never sends file paths, conversation identifiers or source quotes to a paired device.
 struct ManagedMemoryNote: Codable, Identifiable, Sendable {
     let id: String
@@ -334,13 +328,18 @@ final class MemorySessionStore {
         guard let local = backend as? OhmLocalMemoryBackend, !access.isPrivate, !access.isRemote
         else { throw CancellationError() }
         let generation = accessGeneration
-        for candidate in candidates {
-            guard generation == accessGeneration, !Task.isCancelled, candidate.change.sourceKind == .chat
-            else { throw CancellationError() }
-            let report = try await local.vault.applyDistilledChanges(
-                [candidate.change], verifiedAgainstUserText: candidate.userText, spaceID: access.spaceID,
-                isPrivateSpace: access.isPrivate, isLockedSpace: false, preferences: .load())
-            guard report.rejected == 0 else { throw MemoryNoteError.refusedContent }
+        let eligible = candidates.filter { $0.change.sourceKind == .chat }
+        guard generation == accessGeneration, !Task.isCancelled else { throw CancellationError() }
+        if let distiller = local.distiller {
+            _ = await distiller.approve(eligible)
+        } else {
+            for candidate in eligible {
+                guard generation == accessGeneration, !Task.isCancelled else { throw CancellationError() }
+                let report = try await local.vault.applyDistilledChanges(
+                    [candidate.change], verifiedAgainstUserText: candidate.change.quote, spaceID: access.spaceID,
+                    isPrivateSpace: access.isPrivate, isLockedSpace: false, preferences: .load())
+                guard report.rejected == 0 else { throw MemoryNoteError.refusedContent }
+            }
         }
         revision &+= 1
     }

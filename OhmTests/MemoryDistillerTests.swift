@@ -206,6 +206,9 @@ final class MemoryDistillerTests: XCTestCase {
         XCTAssertNil(OhmMacAskBackend.steerCue(for: request("Thanks", steer: false)))
 
         let kept = OhmMacAskBackend.keepingInterrupted(cut, in: steer)
+        XCTAssertTrue(
+            OhmMacAskBackend.steerCue(for: kept)?.contains("Compare the three flats") == true,
+            "Fallback steer cue preserves the interrupted original prompt.")
         XCTAssertEqual(
             OhmMacAskBackend.handoffTurns(from: kept.priorTurns).map(\.text), ["Compare the three flats"])
         XCTAssertEqual(OhmMacAskBackend.keepingInterrupted(cut, in: kept).priorTurns.count, 1)

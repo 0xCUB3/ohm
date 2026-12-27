@@ -72,6 +72,9 @@ extension ComputerHand {
     /// An explicit foreground request belongs only to the current command, including its nested actions.
     public func withFrontRequested<Result>(_ requested: Bool, work: () throws -> Result) throws -> Result {
         guard requested else { return try work() }
+        let prior = explicitFront
+        explicitFront = true
+        defer { explicitFront = prior }
         return try inOneGo {
             try comeForward(for: nil)
             return try work()
@@ -104,8 +107,10 @@ extension ComputerHand {
                     if kind == .press, let element, screen.read(element) == nil { return outcome(taken.method) }
                     if isKnown || !mayRepeat() { break }
                 }
+                let mayComeForward = allowsAutoForeground || explicitFront
+                if !mayComeForward, standing < .front, way.stance == .front { continue }
                 // A completely covered app may not draw until it comes forward. Check before repeating there.
-                if standing < .front, way.stance == .front || (taken != nil && !inSight) {
+                if mayComeForward, standing < .front, way.stance == .front || (taken != nil && !inSight) {
                     try comeForward(for: element)
                     if let taken {
                         if isShown(within: 1.5) { return outcome(taken.method) }

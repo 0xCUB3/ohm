@@ -43,8 +43,34 @@ extension WarmAgentSession {
     }
 }
 
-/// A turn an interrupt can reach: its process, and what to write there once the agent has named the turn.
+/// Routes events from one live transport turn to whichever stream currently owns it (for example after `turn/steer`).
+final class SteerableEventSink: Sendable {
+    private let current: Mutex<AsyncStream<HarnessEvent>.Continuation>
+    init(_ continuation: AsyncStream<HarnessEvent>.Continuation) { current = Mutex(continuation) }
+    func yield(_ event: HarnessEvent) { current.withLock { _ = $0.yield(event) } }
+    func swap(to next: AsyncStream<HarnessEvent>.Continuation) {
+        let previous = current.withLock { state -> AsyncStream<HarnessEvent>.Continuation in
+            let old = state
+            state = next
+            return old
+        }
+        previous.finish()
+    }
+    func finish() { current.withLock { $0.finish() } }
+}
+
+/// A turn an interrupt or live steer can reach: its process, and what to write there once the agent has named the turn.
 final class InterruptibleTurn: Sendable {
+    private struct SteerTarget {
+        let threadID: String
+        let turnID: String
+        let sink: SteerableEventSink
+    }
+    private struct PendingSteer {
+        var seq: Int = 0
+        var target: SteerTarget?
+        var waiting: [String: CheckedContinuation<Bool, Never>] = [:]
+    }
     private enum State {
         case starting
         case running(stop: Data)
@@ -56,15 +82,70 @@ final class InterruptibleTurn: Sendable {
             case .starting, .running, .settled(wasInterrupted: false): false
             }
         }
+        var isRunning: Bool {
+            if case .running = self { true } else { false }
+        }
     }
     private let inWriteFD: Int32
     private let state = Mutex(State.starting)
+    private let steerState = Mutex(PendingSteer())
     init(child: SubprocessLifecycle.PersistentChild) { inWriteFD = child.inWriteFD }
     var isReadyOrSettled: Bool { state.withLock { if case .starting = $0 { false } else { true } } }
     var wasInterrupted: Bool { state.withLock(\.wasInterrupted) }
     func allowInterrupt(_ message: [String: Any]) {
         guard let line = SubprocessLifecycle.jsonLine(message) else { return }
         state.withLock { if case .starting = $0 { $0 = .running(stop: line) } }
+    }
+    func allowSteer(threadID: String, turnID: String, sink: SteerableEventSink) {
+        steerState.withLock { $0.target = SteerTarget(threadID: threadID, turnID: turnID, sink: sink) }
+    }
+    func resolveSteer(id: String, accepted: Bool) -> Bool {
+        let continuation = steerState.withLock { $0.waiting.removeValue(forKey: id) }
+        guard let continuation else { return false }
+        continuation.resume(returning: accepted)
+        return true
+    }
+    func steer(prompt: String) async -> AsyncStream<HarnessEvent>? {
+        let trimmed = prompt.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty, state.withLock(\.isRunning) else { return nil }
+        let prepared: (id: String, target: SteerTarget, line: Data)? = steerState.withLock { steer in
+            guard let target = steer.target else { return nil }
+            steer.seq &+= 1
+            let id = "ohm-steer-\(steer.seq)"
+            let payload: [String: Any] = [
+                "jsonrpc": "2.0", "id": id, "method": "turn/steer",
+                "params": [
+                    "threadId": target.threadID,
+                    "expectedTurnId": target.turnID,
+                    "input": [["type": "text", "text": trimmed]],
+                ],
+            ]
+            guard let line = SubprocessLifecycle.jsonLine(payload) else { return nil }
+            return (id, target, line)
+        }
+        guard let prepared else { return nil }
+        let timeoutTask = Task { [weak self] in
+            try? await Task.sleep(for: .seconds(2))
+            _ = self?.resolveSteer(id: prepared.id, accepted: false)
+        }
+        let accepted = await withCheckedContinuation { (continuation: CheckedContinuation<Bool, Never>) in
+            let canSend = state.withLock(\.isRunning)
+            guard canSend else {
+                continuation.resume(returning: false)
+                return
+            }
+            steerState.withLock { $0.waiting[prepared.id] = continuation }
+            if !PrivateFile.writeAll(prepared.line, to: inWriteFD) {
+                _ = resolveSteer(id: prepared.id, accepted: false)
+            }
+        }
+        timeoutTask.cancel()
+        guard accepted, state.withLock(\.isRunning) else { return nil }
+        var nextContinuation: AsyncStream<HarnessEvent>.Continuation?
+        let stream = AsyncStream<HarnessEvent> { nextContinuation = $0 }
+        guard let nextContinuation else { return nil }
+        prepared.target.sink.swap(to: nextContinuation)
+        return stream
     }
     func interrupt() -> Bool {
         let line = state.withLock { state -> Data? in
@@ -75,9 +156,24 @@ final class InterruptibleTurn: Sendable {
             case .starting, .settled: return nil
             }
         }
+        let pending = steerState.withLock { steer -> [CheckedContinuation<Bool, Never>] in
+            let waiting = Array(steer.waiting.values)
+            steer.waiting.removeAll()
+            return waiting
+        }
+        for continuation in pending { continuation.resume(returning: false) }
         return line.map { PrivateFile.writeAll($0, to: inWriteFD) } ?? false
     }
-    func settle() { state.withLock { $0 = .settled(wasInterrupted: $0.wasInterrupted) } }
+    func settle() {
+        state.withLock { $0 = .settled(wasInterrupted: $0.wasInterrupted) }
+        let pending = steerState.withLock { steer -> [CheckedContinuation<Bool, Never>] in
+            let waiting = Array(steer.waiting.values)
+            steer.waiting.removeAll()
+            steer.target = nil
+            return waiting
+        }
+        for continuation in pending { continuation.resume(returning: false) }
+    }
 }
 
 /// A job of an agent's, and what to write to the agent to end it.
@@ -402,6 +498,14 @@ extension WarmSessionHarness {
     }
 
     // MARK: - Actions - Turns
+
+    public func steer(prompt: String) async -> AsyncStream<HarnessEvent>? {
+        guard warm.streamTask != nil, let turn = warm.turn else { return nil }
+        let clock = ContinuousClock()
+        let readyDeadline = clock.now.advanced(by: .milliseconds(300))
+        while !turn.isReadyOrSettled && clock.now < readyDeadline { try? await Task.sleep(for: .milliseconds(15)) }
+        return await turn.steer(prompt: prompt)
+    }
 
     public func interrupt() async -> Bool {
         guard let stream = warm.streamTask, let turn = warm.turn else { return false }

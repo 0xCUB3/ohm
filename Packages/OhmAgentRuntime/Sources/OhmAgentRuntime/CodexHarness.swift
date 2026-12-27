@@ -260,17 +260,19 @@ public actor CodexHarness: WarmSessionHarness {
     ) async {
         var session = kept
         session.didFallbackFromResume = false
+        let sink = SteerableEventSink(continuation)
         let turn = InterruptibleTurn(child: session.child)
         await setTurn(turn, pid: session.child.pid)
         await setLastSessionID(session.threadID)
-        let result = await runAppServerTurn(in: &session, request: request, turn: turn, continuation: continuation)
+        let result = await runAppServerTurn(in: &session, request: request, turn: turn, sink: sink)
         guard result.didDispatch else {
             let message = session.child.stderr.annotate("Codex app-server exited before starting the turn")
             await parkOrEnd(session, turn: turn, canPark: false)
             await setLastSessionID(nil)
-            return await finishTurn(
-                generation: generation, with: .failed(message: Self.formatAppServerFailureMessage(message)),
-                on: continuation)
+            sink.yield(.failed(message: Self.formatAppServerFailureMessage(message)))
+            await clearStreamTask(generation: generation)
+            sink.finish()
+            return
         }
         await saveThread(session.threadID, for: request)
         let canPark =
@@ -278,7 +280,7 @@ public actor CodexHarness: WarmSessionHarness {
             && !Task.isCancelled && request.persistSession
         await parkOrEnd(session, turn: turn, canPark: canPark)
         await clearStreamTask(generation: generation)
-        continuation.finish()
+        sink.finish()
     }
 
     /// Runs the turn in a `codex exec` process that ends with it.
@@ -761,7 +763,7 @@ public actor CodexHarness: WarmSessionHarness {
     /// Runs one `app-server` turn off the actor so `stop()` / Kill Switch never blocks behind `read()`.
     private nonisolated func runAppServerTurn(
         in warm: inout WarmSession, request: HarnessRequest, turn: InterruptibleTurn,
-        continuation: AsyncStream<HarnessEvent>.Continuation
+        sink: SteerableEventSink
     ) async -> (didDispatch: Bool, succeeded: Bool, sawTurnCompleted: Bool) {
         let rpcID = warm.nextRPCID
         // Reserve rpcID + 1 for a potential turn/interrupt request.
@@ -772,7 +774,7 @@ public actor CodexHarness: WarmSessionHarness {
         else { return (false, false, false) }
 
         var emittedModel = (request.model?.isEmpty == false ? request.model : nil) ?? warm.resolvedModel
-        if let emittedModel, !emittedModel.isEmpty { continuation.yield(.modelResolved(emittedModel)) }
+        if let emittedModel, !emittedModel.isEmpty { sink.yield(.modelResolved(emittedModel)) }
 
         var turnState = AppServerTurnState()
         var fileChanges: [String: Any] = [:]
@@ -791,6 +793,7 @@ public actor CodexHarness: WarmSessionHarness {
         func noteTurnID(_ raw: String?) {
             guard let id = SubprocessLifecycle.sanitizedNonEmpty(raw) else { return }
             turnID = id
+            turn.allowSteer(threadID: threadID, turnID: id, sink: sink)
             turn.allowInterrupt(
                 Self.rpc(rpcID + 1, method: "turn/interrupt", params: ["threadId": threadID, "turnId": id]))
         }
@@ -826,9 +829,16 @@ public actor CodexHarness: WarmSessionHarness {
                 _ = SubprocessLifecycle.writeJSONLine(reply, to: warm.child.inWriteFD)
                 continue
             }
+            if let steerID = obj["id"] as? String, steerID.hasPrefix("ohm-steer-") {
+                let accepted = obj["error"] == nil
+                if turn.resolveSteer(id: steerID, accepted: accepted), accepted {
+                    turnState.noteSteered()
+                }
+                continue
+            }
             if let id = obj["id"] as? Int, id == rpcID {
                 if let err = obj["error"] as? [String: Any] {
-                    continuation.yield(
+                    sink.yield(
                         .failed(message: (err["message"] as? String) ?? "codex app-server turn/start failed"))
                     return (true, false, false)
                 }
@@ -844,7 +854,7 @@ public actor CodexHarness: WarmSessionHarness {
             if let thread = params?["threadId"] as? String, thread != threadID {
                 // A subagent's calls show here, but its words are no part of this answer.
                 for event in Self.callEvents(method: method, params: params) + work.codex(method, params) {
-                    continuation.yield(event)
+                    sink.yield(event)
                 }
                 continue
             }
@@ -856,13 +866,13 @@ public actor CodexHarness: WarmSessionHarness {
                     (params?["toModel"] as? String) ?? (reported?["model"] as? String) ?? (params?["model"] as? String)
                 if let model = SubprocessLifecycle.sanitizedNonEmpty(rawModel), model != emittedModel {
                     emittedModel = model
-                    continuation.yield(.modelResolved(model))
+                    sink.yield(.modelResolved(model))
                 }
             case "item/started", "item/reasoning/summaryTextDelta", "item/reasoning/textDelta",
                 "item/agentMessage/delta", "item/completed", "item/commandExecution/outputDelta", "turn/plan/updated":
                 for event in turnState.processNotification(method: method, params: params) + work.codex(method, params)
                 {
-                    continuation.yield(event)
+                    sink.yield(event)
                 }
             case "thread/tokenUsage/updated":
                 let tokenUsage = params?["tokenUsage"] as? [String: Any]
@@ -900,17 +910,17 @@ public actor CodexHarness: WarmSessionHarness {
                     Self.terminalsRequestID, method: "thread/backgroundTerminals/list", params: ["threadId": threadID]),
                 to: warm.child.inWriteFD)
         }
-        if let usage { continuation.yield(usage) }
+        if let usage { sink.yield(usage) }
         if Task.isCancelled { return (true, false, sawTurnCompleted) }
         if sawFailure {
-            continuation.yield(.failed(message: turnErrorMessage ?? "codex turn failed"))
+            sink.yield(.failed(message: turnErrorMessage ?? "codex turn failed"))
             return (true, false, sawTurnCompleted)
         }
         guard sawTurnCompleted else {
             let message =
                 clock.timeoutMessage(agentName: "Codex")
                 ?? warm.child.stderr.annotate("codex app-server exited before turn.completed")
-            continuation.yield(.failed(message: message))
+            sink.yield(.failed(message: message))
             return (true, false, false)
         }
         if request.asksForSuggestion, let turnID {
@@ -920,7 +930,7 @@ public actor CodexHarness: WarmSessionHarness {
                     params: ["threadId": threadID, "sourceTurnId": turnID]),
                 to: warm.child.inWriteFD)
         }
-        continuation.yield(.completed(finalText: turnState.answer))
+        sink.yield(.completed(finalText: turnState.answer))
         return (true, true, true)
     }
 
@@ -938,6 +948,13 @@ public actor CodexHarness: WarmSessionHarness {
         private var hasProse = false
         private var hasEmittedReasoning = false
         private var reasoningEndsWithNewline = false
+
+        /// Clears text emitted before a mid-turn `turn/steer` so the steered turn's final answer starts clean.
+        mutating func noteSteered() {
+            finalText = ""
+            hasProse = false
+            pictures.removeAll()
+        }
 
         /// The whole answer. What was said before a later call is no part of it, but every picture is.
         var answer: String {

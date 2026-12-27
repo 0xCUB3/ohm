@@ -34,7 +34,6 @@ struct OrbitAskTurnView: View, Equatable {
     @State private var isActionCopied = false
     @State private var isHostCommandCopied = false
     @State private var accessRequestNote: String?
-    @State private var showsMemory = false
 
     private var turn: BrowserAskTurn { latest }
     private var isRemoteHost: Bool { thread.hostDeviceID != nil }
@@ -91,7 +90,7 @@ struct OrbitAskTurnView: View, Equatable {
         let hasReply = pace?.hasReply(turn) ?? !turn.reply.isEmpty
         // A reply that took no steps takes the place of its "Working" line, rather than losing it from above as it ends.
         let work = OrbitAskWorkSummary.withoutSilentSteps(turn)
-        let showsTimeline = work.hasWorkLog || (turn.state.isRunning && !hasReply)
+        let showsTimeline = work.hasWorkLog || !turn.memoryReceipts.isEmpty || (turn.state.isRunning && !hasReply)
         VStack(alignment: .leading, spacing: 14) {
             if let wake = turn.wakeNotification {
                 OrbitAskSystemWakeRow(wake: wake, startedAt: turn.startedAt)
@@ -200,6 +199,8 @@ struct OrbitAskTurnView: View, Equatable {
             },
             openLink: { _ = openLink?($0, nil) },
             revealPath: isRemoteTurn ? nil : onRevealPath,
+            revealMemoryPath: isRemoteTurn ? nil : onRevealMemoryPath,
+            forgetMemory: isRemoteTurn ? nil : onForgetMemory,
             ask: ask, openChat: onOpenChat)
     }
 
@@ -238,7 +239,6 @@ struct OrbitAskTurnView: View, Equatable {
             #else
                 moreReplyActions
             #endif
-            if !turn.memoryReceipts.isEmpty { moreMenu }
             Spacer(minLength: 0)
         }
         .padding(.top, 2)
@@ -283,21 +283,6 @@ struct OrbitAskTurnView: View, Equatable {
             .help(
                 [turn.modelTitle, end.formatted(date: .abbreviated, time: .standard)].compactMap(\.self)
                     .joined(separator: " · "))
-    }
-
-    private var moreMenu: some View {
-        Menu {
-            Toggle(isOn: $showsMemory) { Label("Used memory", systemImage: "brain.head.profile") }
-                .labelStyle(.titleAndIcon)
-        } label: {
-            actionSymbol("ellipsis")
-        }
-        .menuStyle(.button)
-        .buttonStyle(.plain)
-        .menuIndicator(.hidden)
-        .fixedSize()
-        .help("More")
-        .accessibilityLabel("More")
     }
 
     private func actionSymbol(_ name: String) -> some View {
@@ -389,15 +374,6 @@ struct OrbitAskTurnView: View, Equatable {
                     .font(.orbitAsk(11.5, iOS: .caption))
                     .foregroundStyle(.tertiary)
             }
-        }
-
-        if showsMemory, !turn.memoryReceipts.isEmpty {
-            OrbitAskMemoryRow(
-                turn: turn,
-                isShown: $showsMemory,
-                onRevealPath: isRemoteTurn ? nil : onRevealMemoryPath,
-                onForgetMemory: onForgetMemory
-            )
         }
     }
 }
@@ -970,81 +946,6 @@ struct OrbitAskReceiptRow: View {
             }
         }
         .padding(.vertical, 2)
-    }
-}
-
-// MARK: - Memory Row
-
-/// The memory notes supplied to a turn, shown from its More menu until folded, with optional Forget and Show in Finder
-/// actions.
-struct OrbitAskMemoryRow: View {
-    // MARK: - Variables
-
-    let turn: BrowserAskTurn
-    @Binding var isShown: Bool
-    var onRevealPath: ((String) -> Void)? = nil
-    var onForgetMemory: ((String) -> Void)? = nil
-
-    // MARK: - Body
-
-    var body: some View {
-        DisclosureGroup("Used memory", isExpanded: $isShown) {
-            VStack(alignment: .leading, spacing: 8) {
-                ForEach(turn.memoryReceipts) { receipt in
-                    VStack(alignment: .leading, spacing: 3) {
-                        Text(verbatim: receipt.title)
-                            .font(.orbitAsk(12, weight: .medium, iOS: .caption))
-                            .foregroundStyle(.primary)
-                        Text(
-                            verbatim: receipt.scopeLabel.isEmpty
-                                ? receipt.matchReason : "\(receipt.scopeLabel) · \(receipt.matchReason)"
-                        )
-                        .font(.orbitAsk(11, iOS: .caption2))
-                        .foregroundStyle(.secondary)
-
-                        if let excerpt = receipt.excerpt, !excerpt.isEmpty {
-                            Text(verbatim: excerpt)
-                                .font(.orbitAsk(11.5, iOS: .caption))
-                                .foregroundStyle(.secondary)
-                                .lineLimit(4)
-                                .textSelection(.enabled)
-
-                            if onRevealPath != nil || (turn.remoteMessageID == nil && onForgetMemory != nil) {
-                                HStack(spacing: 10) {
-                                    if let onRevealPath, !receipt.filePath.isEmpty {
-                                        Button("Show in Finder") {
-                                            onRevealPath(receipt.filePath)
-                                        }
-                                        .buttonStyle(.plain)
-                                        .font(.orbitAsk(11, weight: .medium, iOS: .caption2))
-                                        .foregroundStyle(.secondary)
-                                    }
-                                    if turn.remoteMessageID == nil, onForgetMemory != nil {
-                                        Button("Forget") {
-                                            onForgetMemory?(receipt.id)
-                                        }
-                                        .buttonStyle(.plain)
-                                        .font(.orbitAsk(11, weight: .medium, iOS: .caption2))
-                                        .foregroundStyle(OhmStatusTone.danger.color)
-                                    }
-                                }
-                                .padding(.top, 2)
-                            }
-                        } else {
-                            Text(receipt.excerpt == nil ? "Stored on your Mac" : "Forgotten")
-                                .font(.orbitAsk(11, iOS: .caption2))
-                                .foregroundStyle(.tertiary)
-                        }
-                    }
-                    if receipt.id != turn.memoryReceipts.last?.id {
-                        Divider()
-                    }
-                }
-            }
-            .padding(.top, 6)
-        }
-        .font(.orbitAsk(11.5, iOS: .caption))
-        .foregroundStyle(.secondary)
     }
 }
 

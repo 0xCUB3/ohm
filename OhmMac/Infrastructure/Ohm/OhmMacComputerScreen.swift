@@ -1056,6 +1056,11 @@ struct OhmMacComputerScreen: ComputerScreen {
 
     func show(_ gesture: ComputerGesture, at frame: CGRect) {
         let window = displayWindow
+        if gesture == .type, let window,
+            frame.width >= window.bounds.width * 0.85, frame.height >= window.bounds.height * 0.85
+        {
+            return
+        }
         let agentID = self.agentID
         DispatchQueue.main.async { OhmUsedApps.shared.show(gesture, at: frame, in: window, by: agentID) }
         if window?.isOnScreen == true, earlier.pointed.map({ .now - $0 > .seconds(1) }) ?? true {

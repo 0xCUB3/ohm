@@ -322,30 +322,63 @@ final class OhmMacAskBackend: BrowserAskBackend {
             id: request.turnID, prompt: request.prompt, state: .redirected, attachedPage: request.page,
             spaceID: request.spaceID)
         let prior = turnTasks[request.threadID]
-        if let prior, !prior.sawTerminal { prior.task.cancel() }
+        let canAttemptLiveSteer: Bool = {
+            guard request.steer, let prior, !prior.sawTerminal,
+                request.attachments.isEmpty, request.command == nil,
+                let cached = self.transports[request.threadID]
+            else { return false }
+            let requestedProvider = request.providerID ?? self.preferredProviderID()
+            return requestedProvider == nil || cached.providerID == requestedProvider
+        }()
+        if let prior, !prior.sawTerminal, !canAttemptLiveSteer { prior.task.cancel() }
         return AsyncStream { continuation in
             let task = Task { @MainActor in
-                if let prior {
-                    if prior.sawTerminal {
-                        prior.task.cancel()
-                        await prior.task.value
+                var handledByLiveSteer = false
+                if canAttemptLiveSteer, let prior, !prior.sawTerminal,
+                    let cached = self.transports[request.threadID]
+                {
+                    let origin = self.browser.memoryOrigin(for: request)
+                    let policy = self.approvals.policy(
+                        threadID: request.threadID, turnID: request.turnID, access: origin.access,
+                        events: continuation)
+                    let host = self.threadHosts[request.threadID]
+                    let previousActiveTurn = host?.activeTurn
+                    host?.activeTurn = (request.turnID, policy)
+                    if let steeredStream = await cached.transport.steer(prompt: request.prompt) {
+                        handledByLiveSteer = true
+                        await self.runSteered(
+                            request, stream: steeredStream, active: cached, origin: origin,
+                            continuation: continuation)
                     } else {
-                        await self.threadHosts[request.threadID]?.server.cancelAllInFlightRequests()
-                        if let oldTransport = self.transports[request.threadID]?.transport {
-                            let interrupted = await oldTransport.interrupt()
-                            if !interrupted {
-                                await self.stopCachedTransport(for: request.threadID, matching: oldTransport)
-                            }
-                            await prior.task.value
-                            if !interrupted, let lateTransport = self.transports[request.threadID]?.transport {
-                                await self.stopCachedTransport(for: request.threadID, matching: lateTransport)
-                            }
-                        } else {
-                            await prior.task.value
+                        if host?.activeTurn?.turnID == request.turnID {
+                            host?.activeTurn = previousActiveTurn
                         }
+                        prior.task.cancel()
                     }
                 }
-                await self.run(request, continuation)
+                if !handledByLiveSteer {
+                    if let prior {
+                        if prior.sawTerminal {
+                            prior.task.cancel()
+                            await prior.task.value
+                        } else {
+                            await self.threadHosts[request.threadID]?.server.cancelAllInFlightRequests()
+                            if let oldTransport = self.transports[request.threadID]?.transport {
+                                let interrupted = await oldTransport.interrupt()
+                                if !interrupted {
+                                    await self.stopCachedTransport(for: request.threadID, matching: oldTransport)
+                                }
+                                await prior.task.value
+                                if !interrupted, let lateTransport = self.transports[request.threadID]?.transport {
+                                    await self.stopCachedTransport(for: request.threadID, matching: lateTransport)
+                                }
+                            } else {
+                                await prior.task.value
+                            }
+                        }
+                    }
+                    await self.run(request, continuation)
+                }
                 if self.turnTasks[request.threadID]?.turnID == request.turnID {
                     // One whose agent still runs jobs goes before the next turn instead.
                     if self.harnessBackgroundTasks(in: request.threadID).isEmpty,
@@ -501,6 +534,80 @@ final class OhmMacAskBackend: BrowserAskBackend {
             && (active
                 ? turns.isActive(threadID: threadID, turnID: turnID)
                 : turns.isLatest(threadID: threadID, turnID: turnID))
+    }
+
+    /// Pumps events from an in-flight steered turn (such as Codex `turn/steer`) without restarting the agent turn.
+    private func runSteered(
+        _ request: BrowserAskTurnRequest,
+        stream: AsyncStream<HarnessEvent>,
+        active: ThreadTransport,
+        origin: (spaceID: UUID?, access: MemoryAccessContext),
+        continuation: AsyncStream<BrowserAskEvent>.Continuation
+    ) async {
+        var sawTerminal = false
+        defer {
+            if !sawTerminal && !Task.isCancelled { continuation.yield(.stopped) }
+            finish(threadID: request.threadID, turnID: request.turnID, cleanupSecrets: true)
+        }
+        guard canContinue(threadID: request.threadID, turnID: request.turnID, active: false),
+            turns.activate(threadID: request.threadID, turnID: request.turnID)
+        else { return }
+        var working: UUID?
+        if let host = threadHosts[request.threadID] {
+            if !origin.access.isPrivateSpace {
+                host.hand.onWork = { tabID in
+                    guard tabID != working else { return }
+                    working = tabID
+                    continuation.yield(.previewTabs([tabID]))
+                }
+            }
+            await host.dispatcher.setOrchestrationHost(makeOrchestrationHost?(request.threadID, request.turnID))
+        }
+        var pageSteps: [String: UUID?] = [:]
+        for await event in stream {
+            guard canContinue(threadID: request.threadID, turnID: request.turnID) else { break }
+            switch event {
+            case .textDelta(let text): continuation.yield(.textDelta(text))
+            case .reasoningDelta(let text): continuation.yield(.reasoningDelta(text))
+            case .modelResolved(let model): continuation.yield(.modelResolved(catalog.displayName(for: model)))
+            case .toolCallStarted(let name, let callID):
+                continuation.yield(.stepStarted(id: callID, toolName: name))
+            case .toolCallDetail(let callID, let kind, let target, _, let intent):
+                continuation.yield(
+                    .stepDetail(
+                        id: callID, detail: target, kind: BrowserAskStepKind(rawValue: kind.rawValue), intent: intent))
+                if kind == .browser, pageSteps[callID] == nil { pageSteps[callID] = .some(nil) }
+            case .toolCallFinished(_, let callID, let isError, let failure):
+                continuation.yield(.stepFinished(id: callID, isError: isError, failure: failure))
+                if !origin.access.isPrivateSpace, let named = pageSteps.removeValue(forKey: callID),
+                    let page = browser.stepPage(ofTab: named ?? working, in: origin.spaceID)
+                {
+                    continuation.yield(.stepWork(id: callID, AgentStepWork(page: page)))
+                }
+            case .toolCallWork(let callID, let work):
+                if let tabID = work.page?.tabID { pageSteps[callID] = tabID }
+                continuation.yield(.stepWork(id: callID, work))
+            case .toolCallOutput(let callID, let chunk):
+                continuation.yield(.stepOutput(id: callID, chunk))
+            case .approvalRequired(let approval):
+                continuation.yield(.approval(OhmAskApprovalRouter.approval(approval)))
+            case .usage: break
+            case .completed(let text):
+                sawTerminal = true
+                if turnTasks[request.threadID]?.turnID == request.turnID {
+                    turnTasks[request.threadID]?.sawTerminal = true
+                }
+                let isSaved = await saveSession(
+                    for: request.threadID, providerID: active.providerID,
+                    spawnDirectoryPath: active.spawnDirectoryPath, transport: active.transport,
+                    sessionID: active.sessionID, isPrivateSpace: origin.access.isPrivateSpace)
+                if !isSaved { removeSavedSession(for: request.threadID) }
+                continuation.yield(.completed(text))
+            case .failed(let message):
+                sawTerminal = true
+                continuation.yield(.failed(message))
+            }
+        }
     }
 
     private func run(_ request: BrowserAskTurnRequest, _ continuation: AsyncStream<BrowserAskEvent>.Continuation) async
@@ -983,9 +1090,14 @@ final class OhmMacAskBackend: BrowserAskBackend {
     /// What an agent hears beside a message that cut its work short. The chat never shows it.
     static func steerCue(for request: BrowserAskTurnRequest) -> String? {
         guard request.steer else { return nil }
-        return "The user sent this message while you were still working on the previous request. Address their message "
-            + "first; unless they asked you to stop, cancel, or change direction, immediately continue and finish the "
-            + "interrupted task without waiting to be asked."
+        let base =
+            "The user sent this follow-up while you were still working on their previous request. Treat it as a "
+            + "clarification, side question, or scope update to that in-progress task: address their message first, "
+            + "then immediately continue and finish the interrupted task without waiting to be asked (unless they "
+            + "explicitly told you to stop, cancel, or pivot to something else)."
+        let interrupted = request.priorTurns.last?.prompt.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard let interrupted, !interrupted.isEmpty else { return base }
+        return "\(base)\nOriginal request still in progress: \(String(interrupted.prefix(500)))"
     }
 
     /// `request` with the turn it cut short in its history, which a session that starts afresh goes on from.
@@ -1487,9 +1599,9 @@ final class OhmMacAskBackend: BrowserAskBackend {
                 await host.dispatcher.setOrchestrationHost(nil)
                 await host.server.cancelAllInFlightRequests()
                 if cleanupSecrets { await host.dispatcher.cleanupSecrets() }
+                await host.dispatcher.closeHiddenCopies()
+                await host.dispatcher.endComputerUse()
             }
-            await host.dispatcher.closeHiddenCopies()
-            await host.dispatcher.endComputerUse()
         }
     }
 

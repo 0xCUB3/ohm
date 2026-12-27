@@ -147,20 +147,24 @@
 	<key>NSLocationUsageDescription</key>
 	<string>Websites can request your location when you choose to share it.</string>
 	<key>NSMicrophoneUsageDescription</key>
-	<string>Websites can request microphone access for calls and other browser features, and Ohm listens while you record a meeting.</string>
+	<string>Websites can request microphone access for calls and other browser features, and Ohm listens while you dictate or record a meeting.</string>
 	<key>NSPrincipalClass</key>
 	<string>NSApplication</string>
 	<key>NSSpeechRecognitionUsageDescription</key>
-	<string>Ohm turns a meeting you record into text on this Mac.</string>
+	<string>Ohm turns your dictation and recorded meetings into text on this Mac.</string>
 	<key>NSUserActivityTypes</key>
 	<array>
 		<string>NSUserActivityTypeBrowsingWeb</string>
 		<string>ASCredentialExchangeActivity</string>
 	</array>
 	<key>SUAutomaticallyUpdate</key>
-	<false/>
+	<true/>
 	<key>SUEnableAutomaticChecks</key>
-	<false/>
+	<true/>
+	<key>SUFeedURL</key>
+	<string>https://raw.githubusercontent.com/0xCUB3/ohm/updates/appcast-experimental.xml</string>
+	<key>SUPublicEDKey</key>
+	<string>LF4tgLwFomWuKfM3GRavVHwCkfug+ABSgBG+STNS16E=</string>
 	<key>SURequireSignedFeed</key>
 	<true/>
 	<key>SUScheduledCheckInterval</key>

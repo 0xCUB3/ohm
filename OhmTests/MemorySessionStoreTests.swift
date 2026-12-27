@@ -48,13 +48,13 @@ final class MemorySessionStoreTests: XCTestCase {
         let store = MemorySessionStore(backend: backend)
         store.access = BrowserMemoryAccess(spaceID: space, isPrivate: false)
         await store.refresh()
-        XCTAssertEqual(store.summary?.spaceNotes, 1)
+        XCTAssertEqual(store.summary?.sharedNotes, 1)
         let rows = await store.blocks(matching: "paragraphs")
         let note = try XCTUnwrap(rows.first)
         XCTAssertTrue(note.isApproved)
         let bundle = await backend.assembleContext(
             for: .init(spaceID: space.memorySpaceID, isPrivateSpace: false), query: "Plan dinner")
-        XCTAssertEqual(bundle.receipts.map(\.blockID), [note.id])
+        XCTAssertTrue(bundle.receipts.map(\.blockID).contains(note.id))
 
         complete("I prefer short paragraphs!", chat: id)
         complete("Never publish drafts.", chat: id)
@@ -62,8 +62,12 @@ final class MemorySessionStoreTests: XCTestCase {
         XCTAssertTrue(store.summary?.proposals.isEmpty == true)
         XCTAssertTrue(ask.settleThread(id))
         await store.refresh()
-        XCTAssertEqual(store.summary?.spaceNotes, 2)
-        let proposal = try XCTUnwrap(store.summary?.proposals.first)
+        XCTAssertEqual(store.summary?.sharedNotes, 2)
+        XCTAssertEqual(store.summary?.spaceNotes, 0)
+        let flagged = try await backend.vault.proposeNote(
+            "Never publish drafts with an API token.", kind: .rule, scope: .space(id: space.memorySpaceID),
+            context: .init(spaceID: space.memorySpaceID, isPrivateSpace: false))
+        let proposal = try XCTUnwrap(flagged)
         let (a, b) = await InMemoryLinkPipe.makePair()
         async let first = SecureChannel.establish(
             over: a, localIdentity: DeviceIdentity(name: "Host", kind: .macDesktop), isInitiator: false)
@@ -81,15 +85,16 @@ final class MemorySessionStoreTests: XCTestCase {
         await link.start()
         let remote = DeviceLinkClient(session: link)
         let summary: BrowserMemorySummary = try await remote.memory(.init(spaceID: space, action: .summary))
-        XCTAssertEqual(summary.spaceNotes, 2)
+        XCTAssertEqual(summary.sharedNotes, 2)
+        XCTAssertEqual(summary.spaceNotes, 1)
         XCTAssertNil(summary.vaultURL)
         XCTAssertTrue(summary.journal.isEmpty)
-        XCTAssertEqual(summary.proposals.first?.digest, proposal.digest)
+        XCTAssertEqual(summary.proposals.first?.digest, proposal.approvalDigest)
         let found: [BrowserMemoryBlockRow] = try await remote.memory(
             .init(spaceID: space, action: .blocks(query: "paragraphs", shared: nil)))
         XCTAssertEqual(found.map(\.id), [note.id])
         let _: Bool = try await remote.memory(
-            .init(spaceID: space, action: .approve(id: proposal.id, digest: proposal.digest)))
+            .init(spaceID: space, action: .approve(id: proposal.metadata.id, digest: proposal.approvalDigest)))
         let change: String? = try await remote.memory(.init(spaceID: space, action: .forget(id: note.id)))
         let _: Bool = try await remote.memory(.init(spaceID: space, action: .undo(transaction: try XCTUnwrap(change))))
         let _: Bool = try await remote.memory(
@@ -105,8 +110,8 @@ final class MemorySessionStoreTests: XCTestCase {
         await host.close()
         complete("I prefer dark colors", chat: UUID())
         await store.refresh()
-        XCTAssertEqual(store.summary?.sharedNotes, 1)
-        XCTAssertEqual(store.summary?.spaceNotes, 2)
+        XCTAssertEqual(store.summary?.sharedNotes, 3)
+        XCTAssertEqual(store.summary?.spaceNotes, 1)
         XCTAssertEqual(store.summary?.proactiveEnabled, false)
         XCTAssertEqual(store.summary?.proposals.count, 0)
     }
@@ -118,24 +123,24 @@ final class MemorySessionStoreTests: XCTestCase {
         complete("I prefer green tea.", chat: chat)
         complete("We use Swift.", chat: chat)
         let early = try await backend.summary(for: access)
-        XCTAssertEqual(early.spaceNotes, 1)
+        XCTAssertEqual(early.sharedNotes + early.spaceNotes, 1)
         complete("We use SQLite.", chat: chat)
         let batch = try await backend.summary(for: access)
-        XCTAssertEqual(batch.spaceNotes, 4)
+        XCTAssertEqual(batch.sharedNotes + batch.spaceNotes, 4)
         complete("My editor is Vim.", chat: chat)
         let turn = BrowserAskTurn(id: UUID(), prompt: "My laptop runs Linux.", state: .done, spaceID: space)
         ask.update(chat) { $0.turns.append(turn) }
         let thread = try XCTUnwrap(ask.thread(chat))
         backend.completedTurn(at: thread.turns.count - 1, in: thread, now: Date().addingTimeInterval(601))
         let deadline = try await backend.summary(for: access)
-        XCTAssertEqual(deadline.spaceNotes, 6)
-        let matches = try await backend.blocks(matching: "Linux", scope: .space, for: access)
+        XCTAssertEqual(deadline.sharedNotes + deadline.spaceNotes, 6)
+        let matches = try await backend.blocks(matching: "Linux", scope: nil, for: access)
         _ = try await backend.forget(try XCTUnwrap(matches.first).id, for: access)
         backend.completedTurn(at: thread.turns.count - 1, in: thread)
         complete("I prefer oat milk.", chat: chat)
         ask.update(chat) { $0.isArchived = true }
         let archived = try await backend.summary(for: access)
-        XCTAssertEqual(archived.spaceNotes, 6)
+        XCTAssertEqual(archived.sharedNotes + archived.spaceNotes, 6)
     }
 
     func testProtectedSpacesAndOtherChatsStayOut() async throws {

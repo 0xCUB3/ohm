@@ -10,6 +10,8 @@ struct OrbitAskStepActions {
     var openPage: (AgentStepWork.Page) -> Void = { _ in }
     var openLink: (URL) -> Void = { _ in }
     var revealPath: ((String) -> Void)?
+    var revealMemoryPath: ((String) -> Void)?
+    var forgetMemory: ((String) -> Void)?
     var ask: AskSessionStore?
     var openChat: ((UUID) -> Void)?
 

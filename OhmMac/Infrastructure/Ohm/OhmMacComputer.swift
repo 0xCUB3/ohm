@@ -251,7 +251,9 @@ final class OhmMacComputer: Sendable {
                 return (existing.hand, state.tidying == nil)
             }
             let screen = OhmMacComputerScreen(app, targetWindowID: key.windowID, agentID: key.agentID)
-            let created = ComputerHand(screen: screen, name: app.localizedName ?? "", pid: key.pid) { [weak self] in
+            let created = ComputerHand(
+                screen: screen, name: app.localizedName ?? "", pid: key.pid, allowsAutoForeground: false
+            ) { [weak self] in
                 self?.newRef() ?? "c0"
             }
             state.hands[key] = Kept(hand: created, lastUse: .now)

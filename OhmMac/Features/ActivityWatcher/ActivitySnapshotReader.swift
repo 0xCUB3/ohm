@@ -182,8 +182,12 @@ enum ActivitySnapshotReader {
     private static let queue = DispatchQueue(label: "app.ohm.activity-watcher.read", qos: .utility)
     /// Parts of a window that hold controls and not what the person reads.
     private static let skippedRoles: Set<String> = [
-        kAXMenuBarRole, kAXMenuRole, kAXToolbarRole, kAXScrollBarRole, kAXButtonRole, kAXPopUpButtonRole,
+        kAXMenuBarRole, kAXMenuRole, kAXToolbarRole, kAXScrollBarRole, kAXPopUpButtonRole,
         kAXImageRole, kAXSliderRole, kAXCheckBoxRole, kAXRadioButtonRole,
+    ]
+    private static let skippedButtonSubroles: Set<String> = [
+        kAXCloseButtonSubrole, kAXMinimizeButtonSubrole, kAXZoomButtonSubrole, kAXFullScreenButtonSubrole,
+        kAXToolbarButtonSubrole,
     ]
     private static let textEntryRoles: Set<String> = [kAXTextAreaRole, kAXTextFieldRole, kAXComboBoxRole]
 
@@ -298,32 +302,71 @@ enum ActivitySnapshotReader {
         var documentLength = 0
         var isCutShort = false
         var waiting = [window]
+        func appendLine(_ raw: String) {
+            let text = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+            guard !text.isEmpty else { return }
+            if let last = lines.last, text == last || last.localizedCaseInsensitiveContains(text) { return }
+            if text.count > room { isCutShort = true }
+            lines.append(String(text.prefix(room)))
+            room -= min(text.count, room) + 1
+        }
+        let batchAttributes = [
+            kAXRoleAttribute, kAXSubroleAttribute, "AXFrame", kAXTitleAttribute, kAXDescriptionAttribute,
+            kAXValueAttribute,
+        ]
         while let element = waiting.popLast() {
             guard room > 0, visited < maxElements, prepare(element, until: deadline) else {
                 isCutShort = true
                 break
             }
             visited += 1
-            let values = attributes(element, [kAXRoleAttribute, kAXSubroleAttribute, "AXFrame"])
+            let values = attributes(element, batchAttributes)
             let role = values[0] as? String ?? ""
-            if skippedRoles.contains(role) || values[1] as? String == kAXSecureTextFieldSubrole { continue }
+            let subrole = values[1] as? String
+            if skippedRoles.contains(role) || subrole == kAXSecureTextFieldSubrole { continue }
+            if role == kAXButtonRole, let subrole, skippedButtonSubroles.contains(subrole) { continue }
             if let bounds, let place = frame(values[2]), !place.isEmpty, !place.intersects(bounds) { continue }
             let isEntry = textEntryRoles.contains(role)
             if isEntry, holdsSecret(element) { continue }
-            guard isEntry || role == kAXStaticTextRole else {
+            let label = [values[3], values[4], values[5]]
+                .compactMap { ($0 as? String)?.trimmingCharacters(in: .whitespacesAndNewlines) }
+                .first { !$0.isEmpty }
+            if isEntry {
+                let found = documentText(of: element, room: room, until: deadline)
+                let text = found.text.trimmingCharacters(in: .whitespacesAndNewlines)
+                isCutShort = isCutShort || found.coverage != .full || text.count > room
+                guard !text.isEmpty, text != lines.last else { continue }
+                lines.append(String(text.prefix(room)))
+                room -= min(text.count, room) + 1
+                documentLength += text.count
+                continue
+            }
+            if role == kAXStaticTextRole {
+                let value = (values[5] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines)
+                appendLine((value?.isEmpty == false ? value : label) ?? "")
+                continue
+            }
+            if role == "AXHeading" {
+                if let label { appendLine(label) }
                 waiting.append(contentsOf: children(of: element, role: role, until: deadline).reversed())
                 continue
             }
-            let found =
-                isEntry
-                ? documentText(of: element, room: room, until: deadline)
-                : ActivityText(text: string(element, kAXValueAttribute) ?? "", coverage: .full)
-            let text = found.text.trimmingCharacters(in: .whitespacesAndNewlines)
-            isCutShort = isCutShort || found.coverage != .full || text.count > room
-            guard !text.isEmpty, text != lines.last else { continue }
-            lines.append(String(text.prefix(room)))
-            room -= text.count + 1
-            if isEntry { documentLength += text.count }
+            if role == kAXButtonRole || role == "AXLink" {
+                // Capture content buttons and links such as chat author names (e.g. Sunbird/Discord/Slack)
+                // while skipping bare 1-character icon glyphs.
+                if let label, label.count >= 2 {
+                    appendLine(label)
+                } else {
+                    waiting.append(contentsOf: children(of: element, role: role, until: deadline).reversed())
+                }
+                continue
+            }
+            let kids = children(of: element, role: role, until: deadline)
+            if kids.isEmpty {
+                if role == kAXGroupRole, let label, label.count >= 2 { appendLine(label) }
+            } else {
+                waiting.append(contentsOf: kids.reversed())
+            }
         }
         // A window that is mostly one document was read whole. Any other was read as far as it shows.
         let isDocument = documentLength * 2 > maxTextLength - room

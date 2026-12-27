@@ -4,6 +4,7 @@ import CoreMedia
 import CoreText
 import Foundation
 import ImageIO
+import OhmAgentRuntime
 import OhmPageProbe
 import Speech
 import Synchronization

@@ -1517,6 +1517,9 @@ public protocol HarnessTransport: AnyObject, Sendable {
     func canResumeSession(sessionID: UUID) async -> Bool
     func prewarm(request: HarnessRequest) async
     func interrupt() async -> Bool
+    /// Injects `prompt` directly into the active turn (such as Codex `turn/steer`), returning the stream of
+    /// subsequent events for that live turn, or `nil` when the transport must interrupt and start a new turn.
+    func steer(prompt: String) async -> AsyncStream<HarnessEvent>?
     func start(request: HarnessRequest) async -> AsyncStream<HarnessEvent>
     func stop() async
 }
@@ -1532,4 +1535,5 @@ extension HarnessTransport {
     public func canResumeSession(sessionID: UUID) async -> Bool { false }
     public func prewarm(request: HarnessRequest) async {}
     public func interrupt() async -> Bool { false }
+    public func steer(prompt: String) async -> AsyncStream<HarnessEvent>? { nil }
 }

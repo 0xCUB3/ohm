@@ -41,6 +41,9 @@ extension OhmIntelligenceHost {
                     await ContextBlockStore.shared.relieveMemoryPressure()
                 })
             consolidation?.start()
+            intelligence.memory.onLearnPastChats = { [weak distiller = consolidation?.distiller] access in
+                await distiller?.distillPastChatsPreview(limit: 25, spaceID: access.spaceID) ?? []
+            }
             application.vault.isInFullAccess = { [weak ask = intelligence.ask] in
                 OhmAskTrust.saved.dial == .handsFree || ask.map(hasFullAccessFolder) == true
             }

@@ -39,6 +39,7 @@ public final class ComputerHand<Screen: ComputerScreen> {
 
     public let screen: Screen
     let name: String
+    let allowsAutoForeground: Bool
     private let pid: Int32
     private let nextRef: () -> String
     private var elements: [String: Element] = [:]
@@ -48,6 +49,7 @@ public final class ComputerHand<Screen: ComputerScreen> {
     private var shown = ""
     public private(set) var isDescribedFully = false
     var stance = Stance.behind
+    var explicitFront = false
     var works: [Skill: Stance] = [:]
     var opened: ContinuousClock.Instant?
     private var chosen: Element?
@@ -56,8 +58,12 @@ public final class ComputerHand<Screen: ComputerScreen> {
     // MARK: - Initializers
 
     /// `nextRef` gives a name no control had before, so an old ref can't come to mean another control.
-    public init(screen: Screen, name: String, pid: Int32, nextRef: @escaping () -> String) {
-        (self.screen, self.name, self.pid, self.nextRef) = (screen, name, pid, nextRef)
+    public init(
+        screen: Screen, name: String, pid: Int32, allowsAutoForeground: Bool = true, nextRef: @escaping () -> String
+    ) {
+        (self.screen, self.name, self.pid, self.allowsAutoForeground, self.nextRef) = (
+            screen, name, pid, allowsAutoForeground, nextRef
+        )
     }
 
     // MARK: - Actions - Reading

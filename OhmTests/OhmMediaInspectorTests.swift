@@ -149,12 +149,17 @@ final class OhmMediaInspectorTests: XCTestCase {
         ]
         let colors = centers.compactMap { sampleRGB(image, at: $0) }
         XCTAssertEqual(colors.count, 4)
-        // Verify each tile reflects a distinct segment color (red, green, blue, yellow).
-        XCTAssertGreaterThan(colors[0].r, 180)
-        XCTAssertGreaterThan(colors[1].g, 180)
-        XCTAssertGreaterThan(colors[2].b, 180)
-        XCTAssertGreaterThan(colors[3].r, 180)
-        XCTAssertGreaterThan(colors[3].g, 180)
+        // Verify each tile reflects a distinct segment color (red, green #008000, blue, yellow).
+        XCTAssertGreaterThan(colors[0].r, 150)
+        XCTAssertGreaterThan(colors[0].r, colors[0].g)
+        XCTAssertGreaterThan(colors[1].g, 100)
+        XCTAssertGreaterThan(colors[1].g, colors[1].r)
+        XCTAssertGreaterThan(colors[1].g, colors[1].b)
+        XCTAssertGreaterThan(colors[2].b, 120)
+        XCTAssertGreaterThan(colors[2].b, colors[2].r)
+        XCTAssertGreaterThan(colors[2].b, colors[2].g)
+        XCTAssertGreaterThan(colors[3].r, 150)
+        XCTAssertGreaterThan(colors[3].g, 150)
 
         let fallback = OhmMediaInspector.storyboardFromSingleFrame(
             sheet.jpegData, timestamp: 4.0, request: OhmMediaInspector.StoryboardRequest(frameCount: 1))

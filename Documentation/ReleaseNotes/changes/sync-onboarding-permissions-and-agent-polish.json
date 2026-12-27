@@ -625,6 +625,32 @@
       "platforms": [
         "mac"
       ]
+    },
+    {
+      "id": "silent-background-memory-and-inspectable-vault",
+      "category": "new",
+      "message": "Memory now learns quietly in the background from finished chats and optional daily activity, updates facts when you correct them, injects a compact briefing into new chats, and gives you an inspectable Manage Memory sheet with categories, pinning, locking, undo, and a one-time past-chat scan.",
+      "platforms": [
+        "mac",
+        "ios"
+      ]
+    },
+    {
+      "id": "voice-dictation-and-dual-channel-meetings",
+      "category": "new",
+      "message": "Dictate into any Mac app with a global shortcut, auto-paste, custom vocabulary, text replacements, and context-aware Modes, and transcribe both sides of a meeting on-device with speaker labels and a floating Liquid Glass transcript.",
+      "platforms": [
+        "mac"
+      ]
+    },
+    {
+      "id": "media-storyboards-compact-context-and-full-access-fixes",
+      "category": "improved",
+      "message": "Agents can inspect web videos with multi-frame storyboards and on-device audio transcription, Context Awareness uses up to 6x less disk space without dropping drafts, Full Access no longer prompts for custom scripts or saved site logins, interrupted turns continue automatically after side questions, Turn 1 recalls frequent Space sites, and Agents Settings scrolls cleanly.",
+      "platforms": [
+        "mac",
+        "ios"
+      ]
     }
   ]
 }

@@ -1100,6 +1100,31 @@ final class OhmOhmBrowserBridge: OhmBrowserBridge {
                         captured.append("- \(app) · \(title) [revisionId \(revision.id)]: \(snippet)")
                     }
                     lines.insert(contentsOf: captured, at: 0)
+                } else if includesFrequentSites,
+                    let recentRevs = try? await ContextBlockStore.shared.recent(
+                        limit: 8, since: Date().addingTimeInterval(-86_400), spaceID: space.id, context: access)
+                {
+                    var seenApps: Set<String> = []
+                    var pointers: [String] = []
+                    for rev in recentRevs {
+                        if let url = rev.canonicalURL, excludingAddresses.contains(url) { continue }
+                        if let owner = rev.spaceID, owner != space.id { continue }
+                        if rev.spaceID == nil, rev.bundleID == ownBundleID || rev.appName == ProductIdentity.name {
+                            continue
+                        }
+                        let app = Self.safeContextText(rev.appName, limit: 32)
+                        let title = Self.safeContextText(rev.title, limit: 64)
+                        let key = "\(app)|\(title)".lowercased()
+                        guard !title.isEmpty, seenApps.insert(key).inserted else { continue }
+                        pointers.append("\(app) · \(title)")
+                        if pointers.count == 4 { break }
+                    }
+                    if !pointers.isEmpty {
+                        lines.insert(
+                            "Recent screen activity (use activity_recent / activity_search for details): "
+                                + pointers.joined(separator: "; "),
+                            at: 0)
+                    }
                 }
             }
             guard !frontmostWindowIsPrivate, allowsMemory(access) else { return nil }
