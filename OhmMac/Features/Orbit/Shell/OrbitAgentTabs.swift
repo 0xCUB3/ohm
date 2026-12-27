@@ -95,11 +95,14 @@ struct OrbitAgentTabRow: View {
                 Spacer(minLength: isHovered ? 48 : 0)
             }
             .padding(.horizontal, OrbitSidebarMetrics.rowInset)
-            .frame(maxWidth: .infinity, minHeight: 30, alignment: .leading)
+            .frame(maxWidth: .infinity, minHeight: OrbitSidebarMetrics.rowHeight, alignment: .leading)
             .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
-        .background(.primary.opacity(isSelected ? 0.12 : isHovered ? 0.07 : 0), in: OrbitSidebarMetrics.rowShape)
+        .background {
+            OrbitRowGround(
+                state: isSelected ? .selected : isHovered ? .hovered : .idle, radius: OrbitSidebarMetrics.rowRadius)
+        }
         .overlay(alignment: .trailing) {
             if isHovered {
                 HStack(spacing: 2) {

@@ -9,6 +9,7 @@ enum OrbitSidebarMetrics {
     static let rowInset: CGFloat = 10
     static let rowHeight: CGFloat = 34
     static let rowSpacing: CGFloat = 2
+    static let fieldHeight: CGFloat = 36
     static let rowRadius: CGFloat = 10
     static let folderIndent: CGFloat = 14
     static let titleFont = Font.system(size: 13, weight: .regular)
@@ -368,52 +369,55 @@ private struct OrbitSpacePagerScrollLock: ViewModifier {
     func body(content: Content) -> some View { content.scrollDisabled(paletteController?.isPresented == true) }
 }
 
-/// The address field's capsule glass surface, as the window toolbar draws it.
+/// The address field's recessed capsule, quieter than the selected tab below it.
 private struct SidebarFieldSurface: ViewModifier {
     @Environment(\.colorScheme) private var colorScheme
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @State private var isHovered = false
 
     func body(content: Content) -> some View {
-        let isDark = colorScheme == .dark
         let shape = Capsule()
-        let border = isDark ? Color.white.opacity(0.12) : Color.black.opacity(0.08)
-        let insetContent = content.padding(.horizontal, 4)
-        if #available(macOS 26, *) {
-            insetContent
-                .frame(minHeight: OrbitTokens.titlebarControlSize)
-                .contentShape(shape)
-                .clipShape(shape)
-                .modifier(OrbitTabStripSurface(isShown: true))
-                .overlay {
-                    shape
-                        .strokeBorder(border, lineWidth: 0.5)
-                        .allowsHitTesting(false)
+        content.padding(.horizontal, 4)
+            .frame(minHeight: OrbitSidebarMetrics.fieldHeight)
+            .background(
+                isHovered ? OrbitTokens.fieldHover(for: colorScheme) : OrbitTokens.fieldFill(for: colorScheme),
+                in: shape
+            )
+            .overlay {
+                shape
+                    .strokeBorder(OrbitTokens.fieldLine(for: colorScheme), lineWidth: 0.5)
+                    .allowsHitTesting(false)
+            }
+            .clipShape(shape)
+            .contentShape(shape)
+            .onHover { hovering in
+                withAnimation(OhmMotion.resolved(OhmMotion.hoverFade, reduceMotion: reduceMotion)) {
+                    isHovered = hovering
                 }
-        } else {
-            insetContent
-                .frame(minHeight: OrbitSidebarMetrics.rowHeight)
-                .background(OrbitTokens.hoverFill(for: colorScheme), in: shape)
-                .overlay {
-                    shape
-                        .strokeBorder(border, lineWidth: 0.5)
-                        .allowsHitTesting(false)
-                }
-                .clipShape(shape)
-        }
+            }
     }
 }
 
 // MARK: - Action Style & Space Indicators
 
 struct SidebarActionStyle: ButtonStyle {
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @State private var hovered = false
 
     func makeBody(configuration: Configuration) -> some View {
         configuration.label
-            .background(
-                .primary.opacity(configuration.isPressed ? 0.12 : hovered ? 0.07 : 0),
-                in: OrbitSidebarMetrics.rowShape
-            )
-            .onHover { hovered = $0 }
+            .background {
+                if configuration.isPressed {
+                    OrbitSidebarMetrics.rowShape.fill(.primary.opacity(0.12))
+                } else {
+                    OrbitRowGround(state: hovered ? .hovered : .idle, radius: OrbitSidebarMetrics.rowRadius)
+                }
+            }
+            .onHover { hovering in
+                withAnimation(OhmMotion.resolved(OhmMotion.hoverFade, reduceMotion: reduceMotion)) {
+                    hovered = hovering
+                }
+            }
     }
 }
 
@@ -479,12 +483,6 @@ private struct OrbitFavoriteTile: View {
         return model.pages.residentPage(matching: assignment)?.showsLoading == true
     }
 
-    private var tileFill: Color {
-        if isActive { return .white.opacity(colorScheme == .dark ? 0.18 : 0.72) }
-        if isHovered { return .white.opacity(colorScheme == .dark ? 0.14 : 0.50) }
-        return OrbitTokens.hoverFill(for: colorScheme)
-    }
-
     // MARK: - Body
 
     var body: some View {
@@ -499,10 +497,11 @@ private struct OrbitFavoriteTile: View {
                 cornerRadius: 4, isLoading: isLoading
             )
             .orbitSidebarFavoriteTileChrome(
-                cornerRadius: cornerRadius, height: height, fill: tileFill,
-                activeRim: isActive
-                    ? (colorScheme == .dark ? Color.white.opacity(0.18) : Color.black.opacity(0.09))
-                    : (colorScheme == .dark ? Color.white.opacity(0.07) : Color.black.opacity(0.05)))
+                cornerRadius: cornerRadius, height: height,
+                fill: isActive ? .clear : .primary.opacity(isHovered ? 0.1 : 0.06),
+                activeRim: isActive ? nil : OrbitTokens.fieldLine(for: colorScheme)
+            )
+            .background { OrbitRowGround(state: isActive ? .selected : .idle, radius: cornerRadius) }
         }
         .buttonStyle(OrbitFavoriteTileButtonStyle(pressedScale: 0.97))
         .onGeometryChange(for: CGFloat.self) {

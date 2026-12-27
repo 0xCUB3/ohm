@@ -387,7 +387,6 @@ struct OrbitTabRowView: View {
         case sidebar
 
         var axis: Axis { self == .topbar ? .horizontal : .vertical }
-        var shape: AnyShape { self == .topbar ? AnyShape(Capsule()) : AnyShape(OrbitSidebarMetrics.rowShape) }
 
         func dropEdge(for location: CGPoint, in size: CGSize) -> OrbitTabDropEdge {
             let extent = axis == .horizontal ? size.width : size.height
@@ -426,13 +425,17 @@ struct OrbitTabRowView: View {
         .background {
             if isActive || isPartOfActiveSplit {
                 // It shows and goes at once. Fading, it would stay behind as its row moves on.
-                OrbitSelectedTabGround(layoutMode: layoutMode)
+                OrbitTabGround(layoutMode: layoutMode)
                     .transition(.asymmetric(insertion: .identity, removal: .opacity.animation(.linear(duration: 0.01))))
             } else if isHovered {
-                layoutMode.shape.fill(.primary.opacity(0.07))
+                OrbitTabGround(layoutMode: layoutMode, state: .hovered)
             }
         }
-        .onHover { hovering in withAnimation(OrbitTokens.hoverFade) { isHovered = hovering } }
+        .onHover { hovering in
+            withAnimation(OhmMotion.resolved(OhmMotion.hoverFade, reduceMotion: reduceMotion)) {
+                isHovered = hovering
+            }
+        }
         .orbitTabReorderDrop(
             axis: layoutMode.axis, edge: $dropEdge, reduceMotion: reduceMotion,
             resolveEdge: { layoutMode.dropEdge(for: $0, in: dropSize) }, canAccept: { $0.tabID != tab.id },
@@ -478,29 +481,18 @@ struct OrbitTabRowView: View {
     }
 }
 
-private struct OrbitSelectedTabGround: View {
+/// What lies under a selected or hovered tab: a capsule in a strip, a row in the sidebar.
+private struct OrbitTabGround: View {
     let layoutMode: OrbitTabRowView.LayoutMode
-    @Environment(\.colorScheme) private var colorScheme
+    var state = OrbitRowGround.State.selected
 
     var body: some View {
-        if layoutMode == .topbar {
+        if layoutMode == .sidebar {
+            OrbitRowGround(state: state, radius: OrbitSidebarMetrics.rowRadius)
+        } else if state == .selected {
             OrbitSelectedTabPill()
         } else {
-            let isDark = colorScheme == .dark
-            let rim = LinearGradient(
-                colors: isDark
-                    ? [.white.opacity(0.24), .white.opacity(0.08)]
-                    : [.white.opacity(0.85), .black.opacity(0.10)],
-                startPoint: .top,
-                endPoint: .bottom)
-            OrbitSidebarMetrics.rowShape
-                .fill(.white.opacity(isDark ? 0.15 : 0.78))
-                .shadow(color: .black.opacity(isDark ? 0.28 : 0.08), radius: 3, x: 0, y: 1)
-                .overlay {
-                    OrbitSidebarMetrics.rowShape
-                        .strokeBorder(rim, lineWidth: 0.5)
-                        .allowsHitTesting(false)
-                }
+            Capsule().fill(.primary.opacity(0.07))
         }
     }
 }
@@ -611,7 +603,6 @@ struct OrbitPinnedTab: View {
     let space: SpaceModel
     let model: BrowserRootModel
     let selected: Bool
-    var isInTrack = false
     /// Whether it stands before its own address, on the ground the two share.
     var isOpen = false
     @State private var hovered = false
@@ -630,10 +621,10 @@ struct OrbitPinnedTab: View {
             )
             .frame(width: 34, height: 30)
             .background {
-                if selected && isInTrack {
+                if selected && !isOpen {
                     OrbitSelectedTabPill()
                 } else {
-                    Capsule().fill(.primary.opacity(isOpen ? 0 : selected ? 0.13 : hovered ? 0.07 : 0))
+                    Capsule().fill(.primary.opacity(hovered && !isOpen ? 0.07 : 0))
                 }
             }
             .contentShape(Rectangle())
@@ -748,7 +739,7 @@ struct OrbitInlineSplitTabRowView: View {
         .clipShape(shape)
         .background {
             if let selectedTabID, members.contains(where: { $0.id == selectedTabID }) {
-                OrbitSelectedTabGround(layoutMode: layoutMode)
+                OrbitTabGround(layoutMode: layoutMode)
             } else if layoutMode == .topbar {
                 shape.fill(Color.primary.opacity(0.04))
                     .overlay { shape.strokeBorder(Color(nsColor: .separatorColor).opacity(0.55), lineWidth: 0.5) }

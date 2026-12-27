@@ -46,6 +46,7 @@ struct OrbitAgentBeadsButton: View {
     let ohm: OhmIntelligenceHost?
     let controller: OrbitAgentBeadsController
     let currentSpaceID: UUID?
+    var arrowEdge: Edge = .bottom
 
     private var ask: AskSessionStore? {
         ohm?.intelligence?.ask
@@ -82,13 +83,11 @@ struct OrbitAgentBeadsButton: View {
                         OrbitAskStatusMark(state: top).accessibilityHidden(true)
                     }
                     .labelStyle(.iconOnly)
-                    .font(.system(size: 15))
                     .frame(width: 30, height: 30)
                     .contentShape(Rectangle())
                 }
-                .buttonStyle(.borderless)
                 .help(label)
-                .ohmPopover(isPresented: isPopoverPresented, arrowEdge: .bottom) { popover }
+                .ohmPopover(isPresented: isPopoverPresented, arrowEdge: arrowEdge) { popover }
                 .accessibilityIdentifier("orbit-agent-beads")
                 .accessibilityLabel(label)
             }

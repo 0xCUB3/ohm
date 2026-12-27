@@ -78,7 +78,7 @@ struct OrbitSpacePickerView: View {
             .frame(height: OrbitTokens.controlHeight)
             .frame(maxWidth: 160)
             .background {
-                if isHovered { Capsule().fill(.quaternary) }
+                if isHovered { Capsule().fill(Color.primary.opacity(0.07)) }
             }
             .contentShape(Capsule())
 
@@ -100,7 +100,7 @@ struct OrbitSpacePickerView: View {
             .padding(.horizontal, OrbitSidebarMetrics.rowInset)
             .frame(height: OrbitSidebarMetrics.rowHeight)
             .background {
-                if isHovered { OrbitSidebarMetrics.rowShape.fill(.quaternary) }
+                if isHovered { OrbitSidebarMetrics.rowShape.fill(Color.primary.opacity(0.07)) }
             }
             .contentShape(OrbitSidebarMetrics.rowShape)
         }

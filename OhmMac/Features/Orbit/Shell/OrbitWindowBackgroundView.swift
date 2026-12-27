@@ -65,6 +65,11 @@ extension View {
         )
     }
 
+    /// The shadow of a floating surface alone, for one that brings its own ground.
+    func orbitElevation(_ prominence: OrbitElevationProminence?) -> some View {
+        modifier(OrbitElevationModifier(prominence: prominence))
+    }
+
     func ohmPopover<Content: View>(
         isPresented: Binding<Bool>, arrowEdge: Edge, @ViewBuilder content: @escaping () -> Content
     ) -> some View {
@@ -79,27 +84,30 @@ private struct OrbitFloatingSurfaceModifier<S: InsettableShape>: ViewModifier {
     let prominence: OrbitElevationProminence?
     let interactive: Bool
 
-    @Environment(\.colorScheme) private var colorScheme
-
     func body(content: Content) -> some View {
         let base = content.orbitGlassSurface(in: shape, interactive: interactive)
         if #available(macOS 26.0, *) {
-            if let prominence {
-                applyShadow(to: base, prominence: prominence)
-            } else {
-                base
-            }
+            base.orbitElevation(prominence)
         } else {
-            let rimmed = base.orbitHairlineRim(in: shape)
-            if let prominence {
-                applyShadow(to: rimmed, prominence: prominence)
-            } else {
-                rimmed
-            }
+            base.orbitHairlineRim(in: shape).orbitElevation(prominence)
+        }
+    }
+}
+
+private struct OrbitElevationModifier: ViewModifier {
+    let prominence: OrbitElevationProminence?
+
+    @Environment(\.colorScheme) private var colorScheme
+
+    func body(content: Content) -> some View {
+        if let prominence {
+            shadowed(content, prominence: prominence)
+        } else {
+            content
         }
     }
 
-    private func applyShadow<V: View>(to view: V, prominence: OrbitElevationProminence) -> some View {
+    private func shadowed(_ view: Content, prominence: OrbitElevationProminence) -> some View {
         let isDark = (colorScheme == .dark)
         let (outerOpacity, outerRadius, outerY, innerOpacity, innerRadius, innerY):
             (Double, CGFloat, CGFloat, Double, CGFloat, CGFloat) =

@@ -193,7 +193,7 @@ struct OrbitTopbarView: View {
     private static let swap = AnyTransition.asymmetric(
         insertion: .opacity, removal: .opacity.animation(.linear(duration: 0.01)))
     private static var openPill: some View {
-        Capsule().fill(.primary.opacity(0.13)).frame(height: 32).transition(.opacity)
+        OrbitSelectedTabPill().frame(height: 32).transition(.opacity)
     }
 
     // MARK: - Variables
@@ -366,7 +366,7 @@ struct OrbitTopbarView: View {
             .labelStyle(.titleAndIcon)
         } label: {
             Image(systemName: "chevron.right.2").frame(width: 34, height: 28)
-                .background(.primary.opacity(pins.contains { $0.id == selectedID } ? 0.12 : 0), in: Capsule())
+                .background { if pins.contains(where: { $0.id == selectedID }) { OrbitSelectedTabPill() } }
         }
         .menuIndicator(.hidden).menuStyle(.button).buttonStyle(.plain)
         .accessibilityLabel("More Pinned Tabs").help("More Pinned Tabs").frame(width: 37)
@@ -382,8 +382,7 @@ struct OrbitTopbarView: View {
                 selectedTab(pin, in: space).transition(Self.swap)
             }
             OrbitPinnedTab(
-                tab: pin, space: space, model: model, selected: pin.id == selectedID, isInTrack: !compact,
-                isOpen: isOpen
+                tab: pin, space: space, model: model, selected: pin.id == selectedID, isOpen: isOpen
             )
             .allowsHitTesting(!isEditing).opacity(isEditing ? 0 : 1).accessibilityHidden(isEditing)
         }

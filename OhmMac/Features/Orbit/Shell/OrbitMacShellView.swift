@@ -542,7 +542,7 @@ struct OrbitMacShellView: View {
         ) { margin in
             sidebarNavigation(margin: margin)
             OrbitSidebarView(model: model, paletteController: paletteController)
-            sidebarActions(isFloating: margin > 0)
+            sidebarActions()
         }
         .ignoresSafeArea(.container, edges: .top)
     }
@@ -556,8 +556,8 @@ struct OrbitMacShellView: View {
                 (detail.frame.minX...detail.frame.maxX).contains($0.x)
                     && model.pages.activePage?.isPickingElement != true
             }
-        ) { margin in
-            askPeekControls.padding(.top, -margin)
+        ) { _ in
+            askPeekControls
             OrbitAskTabView(
                 header: askPeekHeader,
                 // The row above stands in for the header, whose sidebar button would close Ask.
@@ -575,8 +575,10 @@ struct OrbitMacShellView: View {
         HStack(spacing: 0) {
             Button("New Chat", systemImage: "square.and.pencil") { askPeekHeader.content?.newThread() }
                 .help("New Chat")
+                .modifier(OrbitTabStripSurface(isShown: true, isInteractive: true))
             Spacer(minLength: 8)
-            OrbitAskPlaceButtons(shown: nil, offersSidebar: true, toggle: toggleAsk)
+            HStack(spacing: 0) { OrbitAskPlaceButtons(shown: nil, offersSidebar: true, toggle: toggleAsk) }
+                .modifier(OrbitTabStripSurface(isShown: true, isInteractive: true))
         }
         .labelStyle(.iconOnly).buttonStyle(BrowserFieldButtonStyle.titlebar)
         .padding(.horizontal, 8)
@@ -584,24 +586,23 @@ struct OrbitMacShellView: View {
     }
 
     /// The row beside the window's buttons, which stay where they are when the sidebar floats `margin` from the
-    /// window's edges. It is glass itself there, so its buttons need none of their own.
+    /// window's edges.
     private func sidebarNavigation(margin: CGFloat = 0) -> some View {
         HStack(spacing: 0) {
-            let isFloating = margin > 0
             let reservesButtons = !isWindowFullScreen || windowButtonsRevealed
             let title: LocalizedStringKey = showsSidebar ? "Hide Sidebar" : "Show Sidebar"
             Color.clear.frame(width: reservesButtons ? OrbitTokens.titlebarControlsInset - margin : 8)
                 .animation(OhmMotion.resolved(OhmMotion.hoverFade, reduceMotion: reduceMotion), value: reservesButtons)
             Button(title, systemImage: "sidebar.left", action: toggleSidebarLayout)
                 .labelStyle(.iconOnly).buttonStyle(BrowserFieldButtonStyle.titlebar)
-                .modifier(OrbitTabStripSurface(isShown: !isFloating, isInteractive: true))
+                .modifier(OrbitTabStripSurface(isShown: true, isInteractive: true))
                 .contextMenu { BrowserLayoutPicker(layout: $layout).labelStyle(.titleAndIcon) }
                 .help(title)
             Spacer(minLength: 0)
-            BrowserHistoryButtons(model: model, showsSurface: !isFloating)
+            BrowserHistoryButtons(model: model)
             BrowserReloadButton(model: model, style: .titlebar)
-                .modifier(OrbitTabStripSurface(isShown: !isFloating, isInteractive: true))
-                .padding(.leading, isFloating ? 0 : 8)
+                .modifier(OrbitTabStripSurface(isShown: true, isInteractive: true))
+                .padding(.leading, 8)
         }
         .padding(.trailing, 8)
         .frame(height: OrbitTokens.titlebarHeight)
@@ -623,10 +624,10 @@ struct OrbitMacShellView: View {
         return window.frame.intersects(frame)
     }
 
-    private func sidebarActions(isFloating: Bool = false) -> some View {
+    private func sidebarActions() -> some View {
         VStack(alignment: .leading, spacing: 0) {
             WebKitExtensionActions(model: model).buttonStyle(.borderless).padding(.horizontal, 12)
-            sidebarFooter(isFloating: isFloating)
+            sidebarFooter()
         }
     }
 
@@ -634,15 +635,16 @@ struct OrbitMacShellView: View {
         model.browser.spaceModels.count { !model.browser.isDeleting($0.id) } > 1
     }
 
-    private func sidebarFooter(isFloating: Bool = false) -> some View {
+    private func sidebarFooter() -> some View {
         let downloads = OrbitDownloadsButton(model: model, arrowEdge: .top)
         let activity = OrbitAgentBeadsButton(
-            ohm: ohm, controller: agentBeads, currentSpaceID: model.browser.shownSpace?.id)
+            ohm: ohm, controller: agentBeads, currentSpaceID: model.browser.shownSpace?.id,
+            arrowEdge: .top)
         let showsActivity = canShowAskDrawer && activity.isShown
         return SidebarFooterLayout(spacing: 8) {
             if downloads.isShown {
                 downloads.buttonStyle(BrowserFieldButtonStyle.titlebar)
-                    .modifier(OrbitTabStripSurface(isShown: !isFloating, isInteractive: true))
+                    .modifier(OrbitTabStripSurface(isShown: true, isInteractive: true))
                     .layoutValue(key: SidebarFooterSlot.self, value: .leading)
             }
             if hasMultipleVisibleSpaces {
@@ -650,16 +652,14 @@ struct OrbitMacShellView: View {
                     .padding(.horizontal, 10)
                     .frame(height: 26)
                     .clipShape(.capsule)
-                    .modifier(SidebarSpaceCapsuleSurface(usesGlass: !isFloating))
+                    .modifier(SidebarSpaceCapsuleSurface())
                     .layoutValue(key: SidebarFooterSlot.self, value: .center)
             }
             if showsActivity || canUseAsk {
                 HStack(spacing: 8) {
                     if showsActivity {
-                        activity.frame(
-                            width: OrbitTokens.titlebarControlSize, height: OrbitTokens.titlebarControlSize
-                        )
-                        .modifier(OrbitTabStripSurface(isShown: !isFloating, isInteractive: true))
+                        activity.buttonStyle(BrowserFieldButtonStyle.titlebar)
+                            .modifier(OrbitTabStripSurface(isShown: true, isInteractive: true))
                     }
                     if canUseAsk {
                         HStack(spacing: 0) {
@@ -668,7 +668,7 @@ struct OrbitMacShellView: View {
                                 offersSidebar: offersAskSidebar, toggle: toggleAsk)
                         }
                         .labelStyle(.iconOnly).buttonStyle(BrowserFieldButtonStyle.titlebar)
-                        .modifier(OrbitTabStripSurface(isShown: !isFloating, isInteractive: true))
+                        .modifier(OrbitTabStripSurface(isShown: true, isInteractive: true))
                     }
                 }
                 .layoutValue(key: SidebarFooterSlot.self, value: .trailing)
@@ -2256,8 +2256,8 @@ private struct EdgePeekHost<Panel: View>: View {
     @Environment(\.accessibilityReduceTransparency) private var reduceTransparency
     @Environment(\.colorScheme) private var colorScheme
 
-    /// How much solid ground lies on the glass, which alone turns gray over a page of the other appearance.
-    private var groundOpacity: Double { reduceTransparency ? 1 : colorScheme == .dark ? 0.82 : 0.7 }
+    /// How much solid ground lies on the material, which alone turns gray over a page of the other appearance.
+    private var groundOpacity: Double { reduceTransparency ? 1 : 0.92 }
     private var canShow: Bool { isAvailable && !paletteController.isPresented }
     private var alignment: Alignment { edge == .leading ? .topLeading : .topTrailing }
 
@@ -2270,17 +2270,27 @@ private struct EdgePeekHost<Panel: View>: View {
                 // It goes to the pane's own place as that one opens, and fades once nothing moves between them.
                 let margin = isShown ? SidebarPageCard.margin : 0
                 let shape = RoundedRectangle(cornerRadius: isShown ? 16 : 0, style: .continuous)
+                let isLight = colorScheme == .light
                 VStack(spacing: 0) { panel(margin) }
-                    .environment(\.usesFloatingGlass, false)
-                    // The system's own secondary words are too faint where a page shows through.
-                    .foregroundStyle(.primary, Color.primary.opacity(0.7), Color.primary.opacity(0.45))
+                    // The system's own secondary words are under 4.5 to 1 in the light, on any ground.
+                    .foregroundStyle(
+                        .primary,
+                        isLight ? AnyShapeStyle(Color.primary.opacity(0.8)) : AnyShapeStyle(.secondary),
+                        isLight ? AnyShapeStyle(Color.primary.opacity(0.45)) : AnyShapeStyle(.tertiary)
+                    )
                     // Three styles would otherwise color a symbol's layers apart.
                     .symbolRenderingMode(.monochrome)
                     .frame(maxWidth: width)
                     .frame(maxHeight: .infinity)
                     .clipShape(shape)
-                    .background(Color(nsColor: .controlBackgroundColor).opacity(groundOpacity), in: shape)
-                    .orbitFloatingSurface(in: shape)
+                    .background {
+                        // The controls are glass, so what they lie on isn't.
+                        OrbitVisualEffectRepresentable(material: .popover, blendingMode: .withinWindow)
+                            .overlay { Color(nsColor: .controlBackgroundColor).opacity(groundOpacity) }
+                            .clipShape(shape)
+                            .orbitElevation(.popover)
+                    }
+                    .orbitHairlineRim(in: shape)
                     .padding(margin)
                     .animation(
                         OhmMotion.resolved(OhmMotion.hoverFade.delay(0.25), reduceMotion: reduceMotion)
@@ -2601,14 +2611,12 @@ private struct SidebarFooterLayout: Layout {
     }
 }
 
-/// Glass capsule wrapping the vertical sidebar's Space dots on macOS 26+, with a subtle neutral fill on macOS 15
-/// and inside the floating hover-peek panel so glass is not nested.
+/// Glass capsule wrapping the vertical sidebar's Space dots on macOS 26+, with a subtle neutral fill on macOS 15.
 private struct SidebarSpaceCapsuleSurface: ViewModifier {
-    var usesGlass = true
     @Environment(\.colorScheme) private var colorScheme
 
     func body(content: Content) -> some View {
-        if #available(macOS 26, *), usesGlass {
+        if #available(macOS 26, *) {
             content.orbitGlassSurface(in: .capsule)
         } else {
             content.background(OrbitTokens.hoverFill(for: colorScheme), in: .capsule)

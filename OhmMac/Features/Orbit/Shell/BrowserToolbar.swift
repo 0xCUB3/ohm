@@ -369,7 +369,7 @@ struct BrowserHistoryCommands: View {
 
 struct BrowserToolbarActivity: View {
     let state: BrowserToolbarState
-    var body: some View { state.activityButton }
+    var body: some View { state.activityButton.buttonStyle(.borderless).font(.system(size: 15)) }
 }
 
 struct BrowserToolbarLocation: View {
@@ -679,7 +679,6 @@ struct BrowserHistoryDirection: Sendable {
 /// Back and Forward in one glass, where no toolbar reaches. Forward collapses away when there is nowhere to go.
 struct BrowserHistoryButtons: View {
     let model: BrowserRootModel
-    var showsSurface = true
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
     private var showsForward: Bool {
@@ -704,13 +703,13 @@ struct BrowserHistoryButtons: View {
         }
         .labelStyle(.iconOnly).menuIndicator(.hidden).menuStyle(.button).buttonStyle(BrowserFieldButtonStyle.titlebar)
         .overlay {
-            if #available(macOS 26, *), showsSurface, showsForward {
+            if #available(macOS 26, *), showsForward {
                 Divider().frame(height: 20)
                     .allowsHitTesting(false)
                     .transition(.opacity)
             }
         }
-        .modifier(OrbitTabStripSurface(isShown: showsSurface, isInteractive: canNavigate))
+        .modifier(OrbitTabStripSurface(isShown: true, isInteractive: canNavigate))
         .animation(motion, value: showsForward)
     }
 }
