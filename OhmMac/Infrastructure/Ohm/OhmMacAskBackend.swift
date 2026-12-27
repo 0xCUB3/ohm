@@ -295,7 +295,7 @@ final class OhmMacAskBackend: BrowserAskBackend {
     private func evictTransports(for providerID: String) async {
         for (threadID, entry) in transports where entry.providerID == providerID {
             guard transports[threadID]?.transport === entry.transport else { continue }
-            if hasActiveTurn(for: threadID) {
+            if hasActiveTurn(for: threadID) || !entry.transport.pendingBackgroundTasks.isEmpty {
                 pendingEvictions.insert(threadID)
                 continue
             }
@@ -336,7 +336,9 @@ final class OhmMacAskBackend: BrowserAskBackend {
                 }
                 await self.run(request, continuation)
                 if self.turnTasks[request.threadID]?.turnID == request.turnID {
-                    if self.pendingEvictions.remove(request.threadID) != nil,
+                    // One whose agent still runs jobs goes before the next turn instead.
+                    if self.harnessBackgroundTasks(in: request.threadID).isEmpty,
+                        self.pendingEvictions.remove(request.threadID) != nil,
                         let evicted = self.removeTransport(for: request.threadID)
                     {
                         await evicted.transport.stop()
@@ -364,7 +366,9 @@ final class OhmMacAskBackend: BrowserAskBackend {
         boundTabID: UUID?,
         spaceID: UUID?
     ) async {
-        guard !Task.isCancelled, !hasActiveTurn(for: threadID) else { return }
+        /// An agent that still runs jobs is warm already, and another setup would end them before its turn came.
+        func isIdle() -> Bool { !hasActiveTurn(for: threadID) && harnessBackgroundTasks(in: threadID).isEmpty }
+        guard !Task.isCancelled, isIdle() else { return }
         let probeRequest = BrowserAskTurnRequest(
             threadID: threadID, turnID: UUID(), prompt: "", steer: false, providerID: providerID, modelID: modelID,
             effortID: effortID, workspacePath: workspacePath, clearWorkspace: false, hostDeviceID: nil,
@@ -372,7 +376,7 @@ final class OhmMacAskBackend: BrowserAskBackend {
         let initialOrigin = browser.memoryOrigin(for: probeRequest)
         guard let initialSpaceID = initialOrigin.spaceID, !initialOrigin.access.isPrivateSpace else { return }
         func isValid() -> Bool {
-            guard !Task.isCancelled, !hasActiveTurn(for: threadID) else { return false }
+            guard !Task.isCancelled, isIdle() else { return false }
             let current = browser.memoryOrigin(for: probeRequest)
             return current.spaceID == initialSpaceID && !current.access.isPrivateSpace
         }
@@ -1075,6 +1079,7 @@ final class OhmMacAskBackend: BrowserAskBackend {
         let activeIDs = Set(
             transports.keys.filter {
                 hasActiveTurn(for: $0) || !(processWatcherStorage?.pendingJobs(forThread: $0).isEmpty ?? true)
+                    || !harnessBackgroundTasks(in: $0).isEmpty
             })
         let toHibernate = SubprocessLifecycle.idleIDsToHibernate(
             lastUsed: transportLastUsed.filter { transports[$0.key] != nil },
@@ -1118,6 +1123,7 @@ final class OhmMacAskBackend: BrowserAskBackend {
         if let kept = transports[threadID], kept.providerID == providerID, kept.fingerprint == fingerprint,
             kept.spawnDirectoryPath == spawnDirectoryPath
         {
+            followBackgroundTasks(of: kept.transport, in: threadID)
             return (kept.transport, kept.sessionID, !kept.handoffDelivered)
         }
         let transport = harness.makeTransport(ohmBinaryPath: ohmPath)
@@ -1143,7 +1149,25 @@ final class OhmMacAskBackend: BrowserAskBackend {
                 self.offerListener?(threadID, offer)
             }
         }
+        followBackgroundTasks(of: transport, in: threadID)
         return (entry.transport, entry.sessionID, true)
+    }
+
+    /// Follows the jobs `transport`'s agent runs on past its turns. A Stop ends them all, so those it runs from here on
+    /// belong to the present generation, and one that ends just as the person stops the chat never wakes it.
+    private func followBackgroundTasks(of transport: any HarnessTransport, in threadID: UUID) {
+        let generation = currentCancellationGeneration?(threadID)
+        transport.setBackgroundTaskObserver(
+            HarnessBackgroundTaskObserver(
+                onChanged: { [weak self] in Task { @MainActor in self?.onBackgroundWorkChanged?() } },
+                onCompletedWhileIdle: { [weak self, weak transport] completion in
+                    Task { @MainActor in
+                        guard OhmAIFeatures.shared.isEnabled, let self, let transport,
+                            self.transports[threadID]?.transport === transport
+                        else { return }
+                        await self.handleHarnessTaskCompletion(completion, in: threadID, generation: generation)
+                    }
+                }))
     }
 
     private func savedSessionID(
@@ -1504,9 +1528,16 @@ final class OhmMacAskBackend: BrowserAskBackend {
         return created
     }
 
-    /// Stops watching job or pull request `taskID` of chat `threadID`. False when the chat watches no such thing.
+    /// The jobs chat `threadID`'s agent runs on past its turns with its own tools.
+    func harnessBackgroundTasks(in threadID: UUID) -> [HarnessPendingBackgroundTask] {
+        transports[threadID]?.transport.pendingBackgroundTasks ?? []
+    }
+
+    /// Stops the agent's own job `taskID` of chat `threadID`, or watching that job or pull request. False when the chat
+    /// has no such thing.
     @discardableResult
     func cancelTrackedBackgroundTask(id taskID: String, in threadID: UUID) -> Bool {
+        if transports[threadID]?.transport.stopBackgroundTask(id: taskID) == true { return true }
         let watched =
             (processWatcherStorage?.pendingJobs(forThread: threadID) ?? []).map(\.id)
             + (pullRequestWatcherStorage?.watches(forThread: threadID) ?? []).map(\.id)
@@ -1518,6 +1549,7 @@ final class OhmMacAskBackend: BrowserAskBackend {
     }
 
     func cancelAllTrackedBackgroundTasks(in threadID: UUID) {
+        transports[threadID]?.transport.stopAllBackgroundTasks()
         for job in processWatcherStorage?.pendingJobs(forThread: threadID) ?? [] {
             watchGenerations.removeValue(forKey: job.id)
         }
@@ -1556,6 +1588,19 @@ final class OhmMacAskBackend: BrowserAskBackend {
             watchID: job.id, isOver: true)
     }
 
+    private func handleHarnessTaskCompletion(
+        _ completion: HarnessBackgroundTaskCompletion, in threadID: UUID, generation: UInt64?
+    ) async {
+        // A subagent's summary is its whole report, which the agent reads and the divider only names.
+        let isShort = completion.summary.count <= 140 && !completion.summary.contains(where: \.isNewline)
+        await deliverWake(
+            to: threadID, from: .backgroundTask, outcome: completion.outcome,
+            summary: isShort ? completion.summary : "\(completion.title) \(completion.outcome)",
+            prompt: "Background task \"\(completion.title)\" (\(completion.taskID)) [\(completion.outcome)]: "
+                + "\(completion.summary)\nAn interruption just before this came from Ohm, not the person.",
+            taskID: completion.taskID, generation: generation)
+    }
+
     private func handlePRWatchEvent(_ event: OhmPRWatchEvent) async {
         let outcome = event.stopped ? "stopped" : (event.bullets.first?.rawValue ?? "updated")
         let summary = "PR \(event.watch.repository)#\(event.watch.prNumber): \(event.summary)"
@@ -1575,15 +1620,23 @@ final class OhmMacAskBackend: BrowserAskBackend {
         if pinned == nil, let current, current > 1 { return }
         let generation = pinned ?? current
         watchGenerations[watchID] = isOver ? nil : generation
+        await deliverWake(
+            to: threadID, from: source, outcome: outcome, summary: summary, prompt: prompt,
+            taskID: watchID.uuidString, generation: generation)
+    }
+
+    private func deliverWake(
+        to threadID: UUID, from source: AskWakeSource, outcome: String, summary: String, prompt: String,
+        taskID: String, generation: UInt64?
+    ) async {
         if let enqueueWakeHandler {
-            enqueueWakeHandler(
-                threadID, source, outcome, summary, [watchID.uuidString], prompt, .immediate, generation)
+            enqueueWakeHandler(threadID, source, outcome, summary, [taskID], prompt, .immediate, generation)
             return
         }
         guard let lifecycle = lifecycleHost(for: threadID) else { return }
         await lifecycle.enqueueWake(
-            source: source.rawValue, outcome: outcome, summary: summary, taskIDs: [watchID.uuidString],
-            prompt: prompt, mode: "immediate")
+            source: source.rawValue, outcome: outcome, summary: summary, taskIDs: [taskID], prompt: prompt,
+            mode: "immediate")
     }
 
     private func handleScheduledTask(_ task: OhmScheduledTask) async -> Bool {

@@ -116,6 +116,12 @@ extension OhmIntelligenceHost {
                         startedAt: $0.startedAt)
                 }
             }
+            followWatches("harness-background-tasks") { [weak localBackend] threadID in
+                (localBackend?.harnessBackgroundTasks(in: threadID) ?? []).map {
+                    AskPendingBackgroundTask(
+                        id: $0.id, source: .backgroundTask, title: $0.title, startedAt: $0.startedAt)
+                }
+            }
             // Stopping a chat's turn ends what it watches, though not what it scheduled.
             intelligence.ask.orchestration.onCancelAllBackgroundTasks = { [weak localBackend] in
                 localBackend?.cancelAllTrackedBackgroundTasks(in: $0)

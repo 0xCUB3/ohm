@@ -266,6 +266,9 @@ public actor ClaudeCodeHarness: WarmSessionHarness {
 
     public nonisolated let kind: HarnessKind = .claudeCode
     public nonisolated let offers = HarnessOffers()
+    nonisolated let backgroundTasks: HarnessBackgroundTasks? = HarnessBackgroundTasks(
+        stopMessage: { SubprocessLifecycle.jsonLine(controlRequest(["subtype": "stop_task", "task_id": $0])) },
+        interruptMessage: { SubprocessLifecycle.jsonLine(controlRequest(["subtype": "interrupt"])) })
     private let executablePath: String
     private let ohmBinaryPath: String
     private let ohmMCPBaseArgs: [String]
@@ -362,15 +365,16 @@ public actor ClaudeCodeHarness: WarmSessionHarness {
             let message: [String: Any] = [
                 "type": "user", "uuid": echo.id, "message": ["role": "user", "content": Self.content(of: told)],
             ]
-            guard SubprocessLifecycle.writeJSONLine(message, to: session.child.inWriteFD) else {
-                session.end()
+            backgroundTasks?.beginPrompt(to: session.child)
+            let isWritten = SubprocessLifecycle.writeJSONLine(message, to: session.child.inWriteFD)
+            backgroundTasks?.finishPrompt()
+            guard isWritten else {
+                end(session)
                 await clearProcess(pid: pid)
                 return false
             }
             let turn = InterruptibleTurn(child: session.child)
-            turn.allowInterrupt([
-                "type": "control_request", "request_id": UUID().uuidString, "request": ["subtype": "interrupt"],
-            ])
+            turn.allowInterrupt(Self.controlRequest(["subtype": "interrupt"]))
             await setTurn(turn, pid: pid)
             var output = TurnOutput()
             var sawResult = false
@@ -383,7 +387,8 @@ public actor ClaudeCodeHarness: WarmSessionHarness {
                     isSaved = true
                     await markSessionSaved(request.sessionID)
                 }
-                if let message = Self.parseJSONObject(line), hears(message, from: session.child, in: key.permissionMode)
+                if let message = Self.parseJSONObject(line),
+                    hearsBackgroundTask(in: message) || hears(message, from: session.child, in: key.permissionMode)
                 {
                     continue
                 }
@@ -570,6 +575,66 @@ public actor ClaudeCodeHarness: WarmSessionHarness {
             return (answer?["commands"] as? [[String: Any]]).map(HarnessOffer.commands(from:))
         default: return nil
         }
+    }
+
+    /// Without a prompt out, what Claude says is of a turn it took unasked or of a subagent. Neither belongs to the next
+    /// prompt, and hours of it would fill what is kept for that.
+    nonisolated func hearsWhileParked(
+        _ message: [String: Any], from child: SubprocessLifecycle.PersistentChild, in mode: HarnessPermissionMode
+    ) -> Bool {
+        hearsBackgroundTask(in: message) || hears(message, from: child, in: mode)
+            || ["assistant", "user", "stream_event"].contains(message["type"] as? String)
+    }
+
+    /// Notes what `message` says of Claude's background jobs, and answers whether it says nothing else.
+    private nonisolated func hearsBackgroundTask(in message: [String: Any]) -> Bool {
+        switch (message["type"] as? String, message["subtype"] as? String) {
+        case ("system", "task_started"):
+            // A command in the foreground is told of as well, once it takes a few seconds.
+            if message["is_backgrounded"] as? Bool != false, let task = Self.backgroundTask(from: message) {
+                backgroundTasks?.began(task)
+            }
+        case ("system", "background_tasks_changed"):
+            guard let tasks = message["tasks"] as? [[String: Any]] else { break }
+            backgroundTasks?.reconcile(with: tasks.compactMap(Self.backgroundTask(from:)))
+        case ("system", "task_notification"):
+            guard let id = message["task_id"] as? String else { break }
+            let status = message["status"] as? String ?? "completed"
+            backgroundTasks?.ended(
+                id, outcome: status, summary: message["summary"] as? String ?? "", wasStopped: status == "stopped")
+        case ("system", "task_progress"), ("system", "task_updated"): break
+        case ("system", "init"):
+            // Claude names the prompts a turn is for, and none in a turn of its own.
+            if message["user_message_uuids"] == nil { backgroundTasks?.beganUnaskedTurn() }
+            return false
+        case ("user", _):
+            if let text = (message["message"] as? [String: Any])?["content"] as? String,
+                text.contains("<task-notification>")
+            {
+                backgroundTasks?.tookUp { text.contains("<task-id>\($0)</task-id>") }
+            }
+            return false
+        default: return false
+        }
+        return true
+    }
+
+    /// The job `fields` describe, unless it is a subagent's, which hears of it itself.
+    private static func backgroundTask(from fields: [String: Any]) -> HarnessPendingBackgroundTask? {
+        guard let id = fields["task_id"] as? String, !id.isEmpty, fields["owned_by_subagent"] as? Bool != true,
+            fields["parent_task_id"] as? String == nil
+        else { return nil }
+        let kind = fields["task_type"] as? String
+        let title =
+            SubprocessLifecycle.sanitizedNonEmpty(fields["description"] as? String)
+            ?? SubprocessLifecycle.sanitizedNonEmpty(kind)
+        let startedAt = (fields["start_time"] as? Double).map { Date(timeIntervalSince1970: $0 / 1_000) }
+        return HarnessPendingBackgroundTask(
+            id: id, title: title ?? "Background command", kind: kind ?? "", startedAt: startedAt ?? Date())
+    }
+
+    private static func controlRequest(_ request: [String: Any]) -> [String: Any] {
+        ["type": "control_request", "request_id": UUID().uuidString, "request": request]
     }
 
     static func isRecognizedSessionEvent(line: Data) -> Bool {

@@ -1479,11 +1479,64 @@ public struct HarnessRequest: Sendable {
     }
 }
 
+/// A job an agent's own tools left running, which outlives the turn that began it.
+public struct HarnessPendingBackgroundTask: Sendable, Equatable, Identifiable {
+    public let id: String
+    public let title: String
+    public let kind: String
+    public let startedAt: Date
+
+    public init(id: String, title: String, kind: String, startedAt: Date) {
+        self.id = id
+        self.title = title
+        self.kind = kind
+        self.startedAt = startedAt
+    }
+}
+
+/// How such a job ended, in the agent's words.
+public struct HarnessBackgroundTaskCompletion: Sendable, Equatable {
+    public let taskID: String
+    public let title: String
+    public let outcome: String
+    public let summary: String
+
+    public init(taskID: String, title: String, outcome: String, summary: String) {
+        self.taskID = taskID
+        self.title = title
+        self.outcome = outcome
+        self.summary = summary
+    }
+}
+
+/// Who hears of an agent's background jobs. Either call may come on any thread.
+public struct HarnessBackgroundTaskObserver: Sendable {
+    /// Jobs came or went.
+    public let onChanged: @Sendable () -> Void
+    /// A job ended that no turn will tell of, so its chat has to be woken for it.
+    public let onCompletedWhileIdle: @Sendable (HarnessBackgroundTaskCompletion) -> Void
+
+    public init(
+        onChanged: @escaping @Sendable () -> Void,
+        onCompletedWhileIdle: @escaping @Sendable (HarnessBackgroundTaskCompletion) -> Void
+    ) {
+        self.onChanged = onChanged
+        self.onCompletedWhileIdle = onCompletedWhileIdle
+    }
+}
+
 public protocol HarnessTransport: AnyObject, Sendable {
     var kind: HarnessKind { get }
     var offers: HarnessOffers { get }
     var hasWarmSession: Bool { get async }
     var lastSessionID: String? { get async }
+    /// The jobs the agent runs on past its turns. These calls answer at once, so a list on screen can ask them.
+    var pendingBackgroundTasks: [HarnessPendingBackgroundTask] { get }
+    func setBackgroundTaskObserver(_ observer: HarnessBackgroundTaskObserver?)
+    /// Ends job `id`, which then wakes nobody. False when the agent runs no such job.
+    @discardableResult
+    func stopBackgroundTask(id: String) -> Bool
+    func stopAllBackgroundTasks()
     func canResumeSession(sessionID: UUID) async -> Bool
     func prewarm(request: HarnessRequest) async
     func interrupt() async -> Bool
@@ -1495,6 +1548,10 @@ extension HarnessTransport {
     public var offers: HarnessOffers { HarnessOffers() }
     public var hasWarmSession: Bool { get async { false } }
     public var lastSessionID: String? { get async { nil } }
+    public var pendingBackgroundTasks: [HarnessPendingBackgroundTask] { [] }
+    public func setBackgroundTaskObserver(_ observer: HarnessBackgroundTaskObserver?) {}
+    public func stopBackgroundTask(id: String) -> Bool { false }
+    public func stopAllBackgroundTasks() { for task in pendingBackgroundTasks { stopBackgroundTask(id: task.id) } }
     public func canResumeSession(sessionID: UUID) async -> Bool { false }
     public func prewarm(request: HarnessRequest) async {}
     public func interrupt() async -> Bool { false }

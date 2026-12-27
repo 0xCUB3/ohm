@@ -80,6 +80,173 @@ final class InterruptibleTurn: Sendable {
     func settle() { state.withLock { $0 = .settled(wasInterrupted: $0.wasInterrupted) } }
 }
 
+/// The jobs an agent runs on past its turns, and how the ones that ended reach its chat.
+///
+/// An agent told of an ended job between turns answers it unasked, in a turn no one sees or can stop. Here that turn is
+/// cut short as it begins and the chat is woken instead, so the job is answered once, where the person can follow it.
+final class HarnessBackgroundTasks: Sendable {
+    // MARK: - Types
+
+    private struct State {
+        var observer: HarnessBackgroundTaskObserver?
+        var child: SubprocessLifecycle.PersistentChild?
+        var isParked = false
+        var running: [HarnessPendingBackgroundTask] = []
+        /// Jobs stopped here, which the agent may still list or tell of.
+        var stopped: Set<String> = []
+        /// Jobs that ended and that the agent has yet to take up, and whether the chat was already woken for them.
+        var ended: [(completion: HarnessBackgroundTaskCompletion, isTold: Bool)] = []
+        /// What waits for a prompt to be written whole, while one is.
+        var held: [Data]?
+    }
+
+    // MARK: - Variables
+
+    private let state = Mutex(State())
+    private let stopMessage: @Sendable (_ taskID: String) -> Data?
+    private let interruptMessage: @Sendable () -> Data?
+
+    var running: [HarnessPendingBackgroundTask] { state.withLock(\.running) }
+
+    // MARK: - Initializers
+
+    init(
+        stopMessage: @escaping @Sendable (_ taskID: String) -> Data?, interruptMessage: @escaping @Sendable () -> Data?
+    ) {
+        self.stopMessage = stopMessage
+        self.interruptMessage = interruptMessage
+    }
+
+    // MARK: - Actions - Session
+
+    /// A turn is about to write its prompt to `child`.
+    func beginPrompt(to child: SubprocessLifecycle.PersistentChild) {
+        state.withLock {
+            $0.child = child
+            $0.isParked = false
+            $0.held = []
+        }
+    }
+
+    func finishPrompt() {
+        state.withLock { state in
+            let held = state.held ?? []
+            state.held = nil
+            for line in held { Self.write(line, in: &state) }
+        }
+    }
+
+    func park(_ child: SubprocessLifecycle.PersistentChild) {
+        state.withLock {
+            $0.child = child
+            $0.isParked = true
+        }
+    }
+
+    /// Forgets what `child` ran. Called before its session closes, whose descriptors nothing here uses after that.
+    func detach(from child: SubprocessLifecycle.PersistentChild) {
+        change { state in
+            guard state.child?.pid == child.pid else { return }
+            state = State(observer: state.observer)
+        }
+    }
+
+    // MARK: - Actions - Jobs
+
+    func began(_ task: HarnessPendingBackgroundTask) {
+        change { state in
+            guard !state.stopped.contains(task.id), !state.running.contains(where: { $0.id == task.id }) else { return }
+            state.running.append(task)
+        }
+    }
+
+    /// Takes `tasks` as every job there is.
+    func reconcile(with tasks: [HarnessPendingBackgroundTask]) {
+        change { state in
+            state.running = tasks.filter { !state.stopped.contains($0.id) }.map { task in
+                state.running.first { $0.id == task.id } ?? task
+            }
+        }
+    }
+
+    /// Job `id` ended. The agent never takes up one that was `wasStopped`, so only an idle chat is told of it.
+    func ended(_ id: String, outcome: String, summary: String, wasStopped: Bool) {
+        let told = change { state -> [HarnessBackgroundTaskCompletion] in
+            state.stopped.remove(id)
+            guard let index = state.running.firstIndex(where: { $0.id == id }) else { return [] }
+            let task = state.running.remove(at: index)
+            let completion = HarnessBackgroundTaskCompletion(
+                taskID: id, title: task.title, outcome: outcome, summary: summary.isEmpty ? task.title : summary)
+            if !wasStopped { state.ended.append((completion, state.isParked)) }
+            return state.isParked ? [completion] : []
+        }
+        wake(for: told)
+    }
+
+    /// The agent read in its turn that the jobs `isNamed` picks have ended.
+    func tookUp(where isNamed: (_ taskID: String) -> Bool) {
+        state.withLock { $0.ended.removeAll { isNamed($0.completion.taskID) } }
+    }
+
+    /// The agent began a turn nobody asked for. One about an ended job stops here, and its chat goes on instead. A job
+    /// that ended as the last turn wrote its answer is only told of now, since that turn could still have taken it up.
+    func beganUnaskedTurn() {
+        let untold = state.withLock { state -> [HarnessBackgroundTaskCompletion] in
+            guard !state.ended.isEmpty else { return [] }
+            let untold = state.isParked ? state.ended.filter { !$0.isTold }.map(\.completion) : []
+            state.ended = []
+            if let line = interruptMessage() { Self.write(line, in: &state) }
+            return untold
+        }
+        wake(for: untold)
+    }
+
+    func stop(_ id: String) -> Bool {
+        change { state in
+            guard let index = state.running.firstIndex(where: { $0.id == id }) else { return false }
+            state.running.remove(at: index)
+            state.stopped.insert(id)
+            if let line = stopMessage(id) { Self.write(line, in: &state) }
+            return true
+        }
+    }
+
+    /// Writes `line` to the agent without waiting for it to read, through a descriptor of its own since the session may
+    /// close the other meanwhile.
+    private static func write(_ line: Data, in state: inout State) {
+        guard state.held == nil else {
+            state.held?.append(line)
+            return
+        }
+        guard let child = state.child else { return }
+        let input = dup(child.inWriteFD)
+        guard input >= 0 else { return }
+        DispatchQueue.global(qos: .userInitiated).async {
+            _ = PrivateFile.writeAll(line, to: input)
+            close(input)
+        }
+    }
+
+    // MARK: - Actions - Observing
+
+    func observe(_ observer: HarnessBackgroundTaskObserver?) { state.withLock { $0.observer = observer } }
+
+    private func change<Result: Sendable>(_ body: (inout State) -> Result) -> Result {
+        let (result, observer) = state.withLock { state in
+            let before = state.running
+            let result = body(&state)
+            return (result, before == state.running ? nil : state.observer)
+        }
+        observer?.onChanged()
+        return result
+    }
+
+    private func wake(for completions: [HarnessBackgroundTaskCompletion]) {
+        guard !completions.isEmpty, let observer = state.withLock(\.observer) else { return }
+        for completion in completions { observer.onCompletedWhileIdle(completion) }
+    }
+}
+
 /// What a harness keeps between turns, all of it guarded by the harness's own actor.
 struct WarmSessionState<Session: WarmAgentSession> {
     struct Prewarm {
@@ -91,6 +258,7 @@ struct WarmSessionState<Session: WarmAgentSession> {
     private(set) var spareIdleTimeout: TimeInterval
     var session: Session?
     var idleReader: IdleReader?
+    var exitSource: (any DispatchSourceProcess)?
     var activePID: pid_t?
     var turn: InterruptibleTurn?
     var turnConfigDirectory: URL?
@@ -113,15 +281,30 @@ struct WarmSessionState<Session: WarmAgentSession> {
 protocol WarmSessionHarness: Actor, HarnessTransport {
     associatedtype Session: WarmAgentSession
     var warm: WarmSessionState<Session> { get set }
+    /// Its background jobs, when the agent tells of them.
+    nonisolated var backgroundTasks: HarnessBackgroundTasks? { get }
     func endHandshake()
     nonisolated func offer(in message: [String: Any], from child: SubprocessLifecycle.PersistentChild) -> HarnessOffer?
+    /// Hears `message` between turns, and answers whether the next turn has no need of it.
+    nonisolated func hearsWhileParked(
+        _ message: [String: Any], from child: SubprocessLifecycle.PersistentChild, in mode: HarnessPermissionMode
+    ) -> Bool
 }
 
 extension WarmSessionHarness {
     public var spawnCount: Int { warm.spawnCount }
     public var warmSessionReuseCount: Int { warm.reuseCount }
     public var hasWarmSession: Bool { warm.session?.isRunning == true }
+    public nonisolated var pendingBackgroundTasks: [HarnessPendingBackgroundTask] { backgroundTasks?.running ?? [] }
+    public nonisolated func setBackgroundTaskObserver(_ observer: HarnessBackgroundTaskObserver?) {
+        backgroundTasks?.observe(observer)
+    }
+    public nonisolated func stopBackgroundTask(id: String) -> Bool { backgroundTasks?.stop(id) ?? false }
+    nonisolated var backgroundTasks: HarnessBackgroundTasks? { nil }
     func endHandshake() {}
+    nonisolated func hearsWhileParked(
+        _ message: [String: Any], from child: SubprocessLifecycle.PersistentChild, in mode: HarnessPermissionMode
+    ) -> Bool { hears(message, from: child, in: mode) }
     nonisolated func hears(
         _ message: [String: Any], from child: SubprocessLifecycle.PersistentChild, in mode: HarnessPermissionMode
     ) -> Bool {
@@ -186,6 +369,8 @@ extension WarmSessionHarness {
         }
         if let unread = warm.idleReader?.stop() { session.readBuffer = unread }
         warm.idleReader = nil
+        warm.exitSource?.cancel()
+        warm.exitSource = nil
         warm.session = nil
         warm.reuseCount += 1
         return session
@@ -226,13 +411,17 @@ extension WarmSessionHarness {
         if let event, !Task.isCancelled { continuation.yield(event) }
         continuation.finish()
     }
+    nonisolated func end(_ session: Session) {
+        backgroundTasks?.detach(from: session.child)
+        session.end()
+    }
     @discardableResult
     func parkOrEnd(_ session: Session, turn: InterruptibleTurn, canPark: Bool) -> Bool {
         let wasInterrupted = turn.wasInterrupted
         turn.settle()
         clearTurn(turn)
         if canPark && session.isRunning, park(session, evenIfCancelled: wasInterrupted) { return true }
-        session.end()
+        end(session)
         clearProcess(pid: session.child.pid)
         return false
     }
@@ -362,7 +551,10 @@ extension WarmSessionHarness {
         key: Session.Key, where fits: (Session) -> Bool = { _ in true },
         start: @escaping @Sendable (Self) async -> Session?
     ) async {
-        if let session = warm.session, session.key == key, fits(session), session.isRunning { return }
+        if let session = warm.session, session.isRunning {
+            // Another setup can wait for its turn, since the jobs of this one would end with it.
+            if session.key == key && fits(session) || !pendingBackgroundTasks.isEmpty { return }
+        }
         if let pending = warm.prewarm {
             if pending.key == key {
                 await pending.task.value
@@ -385,11 +577,35 @@ extension WarmSessionHarness {
         endWarmSession()
         warm.session = session
         warm.activePID = session.child.pid
+        backgroundTasks?.park(session.child)
         warm.idleReader = IdleReader(fd: session.child.outReadFD, unread: session.readBuffer) { [weak self] message in
-            self?.hears(message, from: session.child, in: session.key.permissionMode) ?? false
+            self?.hearsWhileParked(message, from: session.child, in: session.key.permissionMode) ?? false
         }
+        if backgroundTasks != nil { watchForExit(of: session.child.pid) }
         scheduleIdleReap(after: isSpare ? warm.spareIdleTimeout : warm.idleTimeout)
         return true
+    }
+    private func watchForExit(of pid: pid_t) {
+        let source = DispatchSource.makeProcessSource(identifier: pid, eventMask: .exit, queue: .global(qos: .utility))
+        source.setEventHandler { [weak self] in Task { await self?.parkedAgentExited(pid) } }
+        warm.exitSource = source
+        source.resume()
+        // One gone before the source watched it says nothing more.
+        if !SubprocessLifecycle.isRunning(pid) { Task { [weak self] in await self?.parkedAgentExited(pid) } }
+    }
+    /// Ends the session of a kept agent that quit on its own, once its last words are heard, so no job of it seems to go
+    /// on.
+    private func parkedAgentExited(_ pid: pid_t) {
+        guard let session = warm.session, session.child.pid == pid, var unread = warm.idleReader?.stop() else { return }
+        // A process it leaves behind may hold the other end open.
+        if SubprocessLifecycle.setNonBlocking(fd: session.child.outReadFD) {
+            let clock = ActivityClock()
+            while let line = unread.next(from: session.child.outReadFD, clock: clock) {
+                guard let message = Self.parseJSONObject(line) else { continue }
+                _ = hearsWhileParked(message, from: session.child, in: session.key.permissionMode)
+            }
+        }
+        endWarmSession()
     }
     private func finishPrewarm(_ id: UUID, session: Session?) {
         guard warm.prewarm?.id == id else {
@@ -411,8 +627,10 @@ extension WarmSessionHarness {
         warm.session = nil
         _ = warm.idleReader?.stop()
         warm.idleReader = nil
+        warm.exitSource?.cancel()
+        warm.exitSource = nil
         if warm.activePID == session.child.pid { warm.activePID = nil }
-        session.end()
+        end(session)
     }
 
     // MARK: - Actions - Idle Reaping
@@ -430,7 +648,9 @@ extension WarmSessionHarness {
     }
     private func reapIfIdle() async {
         guard !Task.isCancelled, warm.streamTask == nil, warm.turn == nil, warm.prewarm == nil else { return }
-        if let pid = warm.session?.child.pid, SubprocessLifecycle.hasProtectedProcess(inProcessGroup: pid) {
+        if let pid = warm.session?.child.pid,
+            !pendingBackgroundTasks.isEmpty || SubprocessLifecycle.hasProtectedProcess(inProcessGroup: pid)
+        {
             scheduleIdleReap(after: warm.idleTimeout)
             return
         }
