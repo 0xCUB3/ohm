@@ -9,6 +9,7 @@ struct OrbitAdvancedSettingsPane: View {
     let commandLineFailure: String?
 
     @AppStorage(OrbitSettingsView.SectionID.showsFeatureFlagsKey) private var showsFeatureFlags = false
+    @Bindable private var featureFlags = BrowserWebKitFeatureFlagStore.active
     @State private var showsSiteRules = false
     @State private var showsBrowserImport = false
     @State private var engineFailure: String?
@@ -69,6 +70,32 @@ struct OrbitAdvancedSettingsPane: View {
                 }
             }
             if !showsSiteRules { OrbitSettingsCaption(failure: engineFailure) }
+
+            OrbitSettingsPopUp(
+                "Background tabs",
+                selection: Binding(
+                    get: { browser.core.state.pagePreferences.backgroundActivity },
+                    set: { activity in change { try browser.core.send(SetBackgroundPageActivity(activity: activity)) } }
+                )
+            ) {
+                ForEach(BackgroundPageActivity.all, id: \.self) { Text($0.title).tag($0) }
+            }
+            .orbitSettingsGroup()
+            OrbitSettingsCaption(Text("Suspend saves more battery when tabs are out of view."))
+
+            if featureFlags.canConfigureAllow120FPS {
+                OrbitSettingsRow("Display") {
+                    Toggle("Allow 120 FPS in web pages", isOn: $featureFlags.allows120FPS)
+                }
+                OrbitSettingsCaption(
+                    Text(
+                        featureFlags.requiresRestart
+                            ? "Takes effect after restarting Ohm."
+                            : "Uses more battery on ProMotion displays."
+                    ),
+                    underCheckbox: true
+                )
+            }
 
             if OhmAIFeatures.shared.isEnabled {
                 OrbitCommandLineSettings(failure: commandLineFailure)

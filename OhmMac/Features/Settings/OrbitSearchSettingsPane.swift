@@ -26,7 +26,9 @@ struct OrbitSearchSettingsPane: View {
                             set: { searchCatalog.setSuggestionsEnabled($0) }
                         )
                     )
+                    Toggle("Show Top Hit", isOn: $preferences.palette.showsTopHit)
                     Toggle("Prefer visited sites over search", isOn: $preferences.palette.prefersSitesOverSearch)
+                    Toggle("Prefer open tabs", isOn: $preferences.palette.prefersOpenTabs)
                     Toggle("Autocomplete visited addresses", isOn: $preferences.palette.completesInline)
                 }
             }

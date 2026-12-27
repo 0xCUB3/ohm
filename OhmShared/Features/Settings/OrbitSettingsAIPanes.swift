@@ -30,6 +30,7 @@ struct OrbitAIMemorySettingsPane: View {
         @Binding var focusedProviderID: String?
         @State private var showsSchedules = false
         @State private var showsActivityWatcher = false
+        @State private var showsVoice = false
         @State private var scheduledTasks: [OhmScheduledTask] = []
         @State private var scheduleError: String?
         @State private var editingSchedule: OhmScheduledTask?
@@ -39,6 +40,7 @@ struct OrbitAIMemorySettingsPane: View {
         @AppStorage("ohm.ask.notifies") private var notifies = true
         @AppStorage("ohm.ask.notifiesOnlyWhenNeeded") private var notifiesOnlyWhenNeeded = false
         @AppStorage("ohm.ask.completionSound") private var completionSound = false
+        @AppStorage(OrbitGeneralSettingsPane.workingShelfKey) private var workingShelfEnabled = true
         @AppStorage(AskFollowUpBehavior.storageKey) private var followUpBehavior = AskFollowUpBehavior.standard
         @AppStorage(AskCompactionLimit.storageKey) private var compactTokens = 0
         @State private var chosenScope = ProviderSettingsScope.thisMac
@@ -158,6 +160,14 @@ struct OrbitAIMemorySettingsPane: View {
                         OrbitSettingsForm(margin: 0) { OrbitActivityWatcherSettingsRows() }
                     }
                 }
+                .sheet(isPresented: $showsVoice) {
+                    OrbitSettingsSheet(height: 520) {
+                        ScrollView {
+                            OhmVoiceSettings(watcher: OhmMenuBarWatcher.shared)
+                                .padding(.vertical, 4)
+                        }
+                    }
+                }
             } else {
                 OrbitSettingsProgressRow("Starting Ohm intelligence…")
                     .padding(OrbitSettingsMetrics.margin).frame(maxWidth: .infinity)
@@ -252,6 +262,8 @@ struct OrbitAIMemorySettingsPane: View {
                     .onChange(of: completionSound) { _, on in
                         if on { AudioServicesPlaySystemSound(kSystemSoundID_UserPreferredAlert) }
                     }
+                Toggle("Group background chats in Working", isOn: $workingShelfEnabled)
+                    .padding(.leading, OrbitSettingsMetrics.checkboxIndent)
                 OrbitSettingsPopUp("While a reply is running", selection: $followUpBehavior) {
                     ForEach(AskFollowUpBehavior.allCases) { Text(verbatim: $0.title).tag($0) }
                 }.orbitSettingsGroup()
@@ -290,6 +302,7 @@ struct OrbitAIMemorySettingsPane: View {
                     }
                 }
                 OrbitSettingsRow("Context Awareness") { Button("Manage…") { showsActivityWatcher = true } }
+                OrbitSettingsRow("Voice & Dictation") { Button("Manage…") { showsVoice = true } }
             }
         }
 
@@ -329,9 +342,7 @@ struct OrbitAIMemorySettingsPane: View {
                 .disabled(
                     browser.isPrivateBrowsing
                         || !scheduleVisibilityKey.contains(browser.selectedSpaceID))
-                if scheduleStore?.webhookServer != nil {
-                    Button("Webhook Access…") { showsWebhookAccess = true }
-                }
+                Button("Webhook Access…") { showsWebhookAccess = true }
                 if !tasks.isEmpty { OrbitSettingsCaption(Text(verbatim: scheduleCountLabel)) }
             }
             .task(id: scheduleStore?.webhookServer?.port) {

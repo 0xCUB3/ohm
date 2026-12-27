@@ -7,7 +7,6 @@ struct OrbitTabsSettingsPane: View {
 
     @Bindable private var preferences = BrowserAppPreferenceStore.shared
     @AppStorage(BrowserTabLayout.storageKey) private var layout = BrowserTabLayout.standard
-    @AppStorage(OrbitGeneralSettingsPane.workingShelfKey) private var workingShelfEnabled = true
     @Environment(\.colorScheme) private var colorScheme
 
     var body: some View {
@@ -17,6 +16,11 @@ struct OrbitTabsSettingsPane: View {
             } picture: {
                 preview($0)
             }
+
+            OrbitSettingsPopUp("New tabs open at", selection: $preferences.newTabPosition) {
+                ForEach(NewTabPosition.all, id: \.self) { Text($0.title).tag($0) }
+            }
+            .orbitSettingsGroup()
 
             OrbitSettingsRow("Navigation") {
                 Toggle(isOn: focusesNewTabs) { Text("When a link opens a new tab, make it active") }
@@ -42,20 +46,19 @@ struct OrbitTabsSettingsPane: View {
                     Toggle(isOn: $preferences.automaticallyEntersPictureInPicture) {
                         Text(SettingsItem.automaticallyEntersPictureInPicture.title)
                     }
-                    Toggle(isOn: $preferences.floatsVideoOnAppSwitch) {
-                        Text(SettingsItem.floatsVideoOnAppSwitch.title)
+                    VStack(alignment: .leading, spacing: 6) {
+                        Toggle(isOn: $preferences.floatsVideoOnAppSwitch) {
+                            Text(SettingsItem.floatsVideoOnAppSwitch.title)
+                        }
+                        Toggle(isOn: $preferences.floatsVideoOnDesktopSwitch) {
+                            Text(SettingsItem.floatsVideoOnDesktopSwitch.title)
+                        }
+                        Toggle(isOn: $preferences.floatsMutedVideo) { Text(SettingsItem.floatsMutedVideo.title) }
+                        Toggle(isOn: $preferences.redocksVideoOnFocus) { Text(SettingsItem.redocksVideoOnFocus.title) }
                     }
-                    Toggle(isOn: $preferences.floatsVideoOnDesktopSwitch) {
-                        Text(SettingsItem.floatsVideoOnDesktopSwitch.title)
-                    }
-                    Toggle(isOn: $preferences.floatsMutedVideo) { Text(SettingsItem.floatsMutedVideo.title) }
-                    Toggle(isOn: $preferences.redocksVideoOnFocus) { Text(SettingsItem.redocksVideoOnFocus.title) }
+                    .padding(.leading, OrbitSettingsMetrics.checkboxIndent)
+                    .disabled(!preferences.automaticallyEntersPictureInPicture)
                 }
-            }
-            .orbitSettingsGroup()
-
-            OrbitSettingsRow("Agents") {
-                Toggle("Group background chats in Working", isOn: $workingShelfEnabled)
             }
             .orbitSettingsGroup()
         }

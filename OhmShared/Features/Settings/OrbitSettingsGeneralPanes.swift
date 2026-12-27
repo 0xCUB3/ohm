@@ -147,6 +147,8 @@ struct OrbitGeneralSettingsPane: View {
                         isOn: Binding(
                             get: { searchCatalog.suggestionsEnabled },
                             set: { searchCatalog.setSuggestionsEnabled($0) }))
+                    Toggle("Prefer visited sites over search", isOn: $preferences.palette.prefersSitesOverSearch)
+                    Toggle("Autocomplete visited addresses", isOn: $preferences.palette.completesInline)
                 }
                 Section {
                     Toggle(isOn: aiFeaturesBinding) {
