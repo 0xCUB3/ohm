@@ -241,6 +241,70 @@ struct MultiTurnAnswerHygieneTests {
         #expect(repeatCompleted.isEmpty)
         #expect(state.finalText.isEmpty)
     }
+
+    @Test("ACP: trailing tool call preserves answer on end_turn without masking denials or refusals")
+    func acpTrailingToolCallPreservesAnswerWithoutMaskingFailures() {
+        var updates = ACPHarness.SessionUpdates()
+        _ = updates.events(from: [
+            "method": "session/update",
+            "params": [
+                "update": [
+                    "sessionUpdate": "agent_message_chunk",
+                    "content": ["type": "text", "text": "  Here is the answer.\n"],
+                ]
+            ],
+        ])
+        _ = updates.events(from: [
+            "method": "session/update",
+            "params": [
+                "update": [
+                    "sessionUpdate": "tool_call",
+                    "toolCallId": "cleanup-1",
+                    "title": "browser_close",
+                    "status": "in_progress",
+                ]
+            ],
+        ])
+        _ = updates.events(from: [
+            "method": "session/update",
+            "params": [
+                "update": [
+                    "sessionUpdate": "tool_call_update",
+                    "toolCallId": "cleanup-1",
+                    "status": "completed",
+                ]
+            ],
+        ])
+        #expect(updates.finalText.isEmpty)
+        #expect(updates.lastAnswerText == "  Here is the answer.\n")
+
+        #expect(
+            ACPHarness.outcome(
+                finalText: updates.finalText, fallbackText: updates.lastAnswerText,
+                stopReason: "end_turn", agentName: "Antigravity",
+                deniedPermission: false, hasWorkingDirectory: false)
+                == .completed(finalText: "  Here is the answer.\n"))
+
+        if case .failed(let message) = ACPHarness.outcome(
+            finalText: updates.finalText, fallbackText: updates.lastAnswerText,
+            stopReason: "end_turn", agentName: "Antigravity",
+            deniedPermission: true, hasWorkingDirectory: false)
+        {
+            #expect(message.contains("Choose one for this chat"))
+        } else {
+            Issue.record("Expected permission denial failure instead of completed fallback")
+        }
+
+        if case .failed = ACPHarness.outcome(
+            finalText: updates.finalText, fallbackText: updates.lastAnswerText,
+            stopReason: "refusal", agentName: "Antigravity",
+            deniedPermission: false, hasWorkingDirectory: true)
+        {
+            // Expected failure
+        } else {
+            Issue.record("Expected refusal failure instead of completed fallback")
+        }
+    }
 }
 
 /// A Claude (python) that prints what a real one was recorded to around the turns it takes unasked.

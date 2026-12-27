@@ -199,6 +199,7 @@ struct OrbitAskComposerView: View {
     @State private var mentionTabResultKey: MentionTabSearchKey?
     @State private var showsModels = false
     @State private var showsEffort = false
+    @State private var localFocusRequest = 0
     @State private var browsedMac: BrowserAskHost?
     @State private var caret = 0
     @State private var recalledPrompt: Int?
@@ -445,7 +446,8 @@ struct OrbitAskComposerView: View {
                 contextChipRow
                 OrbitAskComposerTextView(
                     text: draftBinding, caret: $caret, ghost: ghost, fontSize: Self.composerFontSize,
-                    focusRequest: focusRequest, isFocused: $isComposerFocused, isVisible: isVisible,
+                    focusRequest: focusRequest + localFocusRequest, isFocused: $isComposerFocused,
+                    isVisible: isVisible,
                     minHeight: Self.minimumComposerTextHeight,
                     onSubmit: { isAlternate in
                         if let open = contextChips.first(where: { $0.id == selectedChipID })?.open { return open() }
@@ -1327,7 +1329,7 @@ struct OrbitAskComposerView: View {
     }
 
     private func restoreComposerFocus() {
-        DispatchQueue.main.async { isComposerFocused = true }
+        DispatchQueue.main.async { localFocusRequest += 1 }
     }
 
     private func choiceLabel(_ title: String) -> some View {

@@ -306,13 +306,14 @@ public actor ACPHarness: WarmSessionHarness {
             }
             let wasInterrupted = liveTurn.wasInterrupted
             await noteTold(told, ifHeard: !wasInterrupted)
-            if updates.resolvedFinalText.isEmpty, let resultText = result["text"] as? String, !resultText.isEmpty {
+            if updates.finalText.isEmpty, let resultText = result["text"] as? String, !resultText.isEmpty {
                 updates.finalText = resultText
                 continuation.yield(.textDelta(resultText))
             }
             outcome = Self.outcome(
-                finalText: updates.resolvedFinalText, stopReason: result["stopReason"] as? String,
-                agentName: displayName, in: turn)
+                finalText: updates.finalText, fallbackText: updates.lastAnswerText,
+                stopReason: result["stopReason"] as? String, agentName: displayName,
+                deniedPermission: turn.deniedPermission, hasWorkingDirectory: turn.request.workingDirectory != nil)
             if request.persistSession, !Task.isCancelled || wasInterrupted, session.isRunning {
                 (session.hasInstructions, session.didFallbackFromResume, parkedSession) = (true, false, session)
             }
@@ -338,20 +339,23 @@ public actor ACPHarness: WarmSessionHarness {
         await finishTurn(generation: generation, with: outcome, on: continuation)
     }
 
-    private static func outcome(
-        finalText: String, stopReason: String?, agentName: String, in turn: TurnContext
+    static func outcome(
+        finalText: String, fallbackText: String = "", stopReason: String?, agentName: String,
+        deniedPermission: Bool, hasWorkingDirectory: Bool
     ) -> HarnessEvent {
         guard SubprocessLifecycle.sanitizedNonEmpty(finalText) == nil else { return .completed(finalText: finalText) }
-        if turn.deniedPermission {
+        if deniedPermission {
             return .failed(
-                message: turn.request.workingDirectory == nil
+                message: !hasWorkingDirectory
                     ? "\(agentName) can change files and run commands only in a folder. Choose one for this chat, then try again."
                     : "\(agentName) stopped because it wasn't allowed to change files or run a command.")
         }
         let reason = normalizedLower(stopReason)
-        return reason.isEmpty || reason == "end_turn"
-            ? .completed(finalText: finalText)
-            : .failed(message: emptyResponseFailureMessage(stopReason: reason, agentName: agentName))
+        guard reason.isEmpty || reason == "end_turn" else {
+            return .failed(message: emptyResponseFailureMessage(stopReason: reason, agentName: agentName))
+        }
+        return .completed(
+            finalText: SubprocessLifecycle.sanitizedNonEmpty(fallbackText) == nil ? finalText : fallbackText)
     }
 
     private func record(_ session: WarmSession, for request: HarnessRequest) {
@@ -637,9 +641,9 @@ public actor ACPHarness: WarmSessionHarness {
         }
 
         var finalText = ""
-        /// Preserves the most recent non-empty prose segment so a trailing cleanup tool call cannot blank the reply.
-        private var lastAnswerText = ""
-        var resolvedFinalText: String { SubprocessLifecycle.sanitizedNonEmpty(finalText) ?? lastAnswerText }
+        /// Preserves the most recent non-empty prose segment (untrimmed) so a trailing cleanup tool call cannot blank a
+        /// normally completed reply.
+        var lastAnswerText = ""
         private var calls: [String: CallState] = [:]
 
         private mutating func detailEvent(
@@ -731,7 +735,7 @@ public actor ACPHarness: WarmSessionHarness {
                 let cachedKind: HarnessToolKind?
                 if isStart {
                     if existing?.name == nil {
-                        if let kept = SubprocessLifecycle.sanitizedNonEmpty(finalText) { lastAnswerText = kept }
+                        if SubprocessLifecycle.sanitizedNonEmpty(finalText) != nil { lastAnswerText = finalText }
                         finalText = ""
                     }
                     if hasID { calls[callID, default: CallState()].name = name }
