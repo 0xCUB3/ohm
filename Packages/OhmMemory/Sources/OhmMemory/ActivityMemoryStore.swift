@@ -80,7 +80,7 @@ public enum ActivityMemoryStoreError: Error, Sendable, Equatable {
 
 // MARK: - ActivityMemoryStore
 
-/// Ultra-low-RAM, text-only SQLite FTS5 store for Ohm's opt-in Persistent Activity Watcher.
+/// Ultra-low-RAM, text-only SQLite FTS5 store for Ohm's opt-in Context Awareness.
 /// Stores `0600` observations in `activity.sqlite` with WAL mode, bounded retention (7 days / 5,000 rows),
 /// consecutive deduplication, and mandatory secret scrubbing. Never opens SQLite for Private Space queries
 /// and releases all handles on `relieveMemoryPressure()`.
@@ -107,7 +107,7 @@ public actor ActivityMemoryStore {
     private static let latestSQL =
         "SELECT \(selectColumns) FROM activity ORDER BY last_seen_at DESC, id DESC LIMIT 1"
     private static let recentSQL =
-        "SELECT \(selectColumns) FROM activity WHERE last_seen_at >= ?1 "
+        "SELECT \(selectColumns) FROM activity WHERE last_seen_at >= ?1 AND last_seen_at < ?4 "
         + "AND (?2 = '' OR LOWER(app_name) = ?2 OR LOWER(bundle_id) = ?2) ORDER BY last_seen_at DESC, id DESC LIMIT ?3"
     private static let searchSQL =
         "SELECT \(columnNames.map { "a.\($0)" }.joined(separator: ", ")), \(bm25Expr) "
@@ -120,6 +120,7 @@ public actor ActivityMemoryStore {
     private static let updateSeenSQL = "UPDATE activity SET last_seen_at = ?1, seen_count = ?2 WHERE id = ?3"
     private static let deleteOlderSQL = "DELETE FROM activity WHERE last_seen_at < ?1"
     private static let deleteSinceSQL = "DELETE FROM activity WHERE last_seen_at >= ?1"
+    private static let deleteOneSQL = "DELETE FROM activity WHERE id = ?1"
     private static let countSQL = "SELECT COUNT(*) FROM activity"
     private static let statsSQL = "SELECT COUNT(*), MIN(timestamp), MAX(last_seen_at) FROM activity"
     private static let pruneExcessSQL =
@@ -127,6 +128,7 @@ public actor ActivityMemoryStore {
     private static let schemaSQL = """
         PRAGMA busy_timeout=5000; PRAGMA checkpoint_fullfsync=OFF; PRAGMA journal_mode=WAL;
         PRAGMA synchronous=NORMAL; PRAGMA temp_store=MEMORY; PRAGMA cache_size=-1024;
+        PRAGMA wal_autocheckpoint=32; PRAGMA journal_size_limit=131072;
         BEGIN;
         CREATE TABLE IF NOT EXISTS activity(id INTEGER PRIMARY KEY AUTOINCREMENT, timestamp REAL NOT NULL, last_seen_at REAL NOT NULL, bundle_id TEXT NOT NULL, app_name TEXT NOT NULL, window_title TEXT NOT NULL, url TEXT, summary_text TEXT NOT NULL, content_hash TEXT NOT NULL, seen_count INTEGER NOT NULL DEFAULT 1);
         CREATE INDEX IF NOT EXISTS activity_last_seen ON activity(last_seen_at DESC, id DESC);
@@ -251,9 +253,9 @@ public actor ActivityMemoryStore {
 
     // MARK: - Actions - Querying
 
-    /// Returns the most recent activity rows visible to `context`. Zero SQLite opens in a Private Space.
+    /// Returns the most recent activity rows visible to `context`, those last seen before `before` when given. Zero SQLite opens in a Private Space.
     public func recent(
-        limit: Int = 20, since: Date? = nil, app: String? = nil, context: MemoryAccessContext
+        limit: Int = 20, since: Date? = nil, before: Date? = nil, app: String? = nil, context: MemoryAccessContext
     ) throws -> [ActivityRecord] {
         var gate = ActivityWatcherGate()
         guard gate.evaluateQuery(isPrivateSpace: context.isPrivateSpace), limit > 0, databaseFileExists() else {
@@ -268,6 +270,7 @@ public actor ActivityMemoryStore {
                 sqlite3_bind_double($0, 1, sinceSeconds)
                 bindText($0, 2, appFilter)
                 sqlite3_bind_int($0, 3, Int32(max(1, min(limit, 500))))
+                sqlite3_bind_double($0, 4, before?.timeIntervalSince1970 ?? .greatestFiniteMagnitude)
             },
             row: readRecord)
     }
@@ -326,6 +329,15 @@ public actor ActivityMemoryStore {
     public func clear(since cutoff: Date) throws -> Int {
         try deleteMatching(Self.deleteSinceSQL, cutoff: cutoff, checkpoint: true)
     }
+    /// Removes one row and its search entry.
+    @discardableResult
+    public func delete(id: Int64) throws -> Bool {
+        guard databaseFileExists() else { return false }
+        let handle = try openIfNeeded()
+        spy?.recordIndexOperation("activity:clear")
+        try write(handle, Self.deleteOneSQL) { sqlite3_bind_int64($0, 1, id) }
+        return sqlite3_changes(handle) > 0
+    }
     private func deleteMatching(_ sql: String, cutoff: Date?, checkpoint: Bool) throws -> Int {
         guard databaseFileExists() else { return 0 }
         let handle = try openIfNeeded()
@@ -339,6 +351,8 @@ public actor ActivityMemoryStore {
             }
             deleted = Int(sqlite3_changes(handle))
         }
+        // Clearing everything gives the space back, so the size shown is what is left.
+        if cutoff == nil { try? exec(handle, "VACUUM;") }
         if checkpoint { try? exec(handle, "PRAGMA wal_checkpoint(TRUNCATE);") }
         return deleted
     }

@@ -22,7 +22,104 @@ public enum ActivityRetentionPeriod: Int, CaseIterable, Identifiable, Sendable, 
     }
 }
 
-/// Built-in and user-configured exclusions for the Persistent Activity Watcher.
+/// How long a person pauses Context Awareness for.
+public struct ActivityPause: Identifiable, Sendable {
+    // MARK: - Static Variables
+
+    public static let fifteenMinutes = ActivityPause(
+        id: "15m", title: String(localized: "15 min"), end: { now, _ in now.addingTimeInterval(15 * 60) })
+    public static let thirtyMinutes = ActivityPause(
+        id: "30m", title: String(localized: "30 min"), end: { now, _ in now.addingTimeInterval(30 * 60) })
+    public static let oneHour = ActivityPause(
+        id: "1h", title: String(localized: "1 hour"), end: { now, _ in now.addingTimeInterval(60 * 60) })
+    /// Until the next 6 in the morning, so a pause late at night lasts the night.
+    public static let untilTomorrow = ActivityPause(
+        id: "tomorrow", title: String(localized: "Until Tomorrow"),
+        end: { now, calendar in
+            calendar.nextDate(after: now, matching: DateComponents(hour: 6, minute: 0), matchingPolicy: .nextTime)
+                ?? now.addingTimeInterval(24 * 60 * 60)
+        })
+    public static let all = [fifteenMinutes, thirtyMinutes, oneHour, untilTomorrow]
+
+    // MARK: - Variables
+
+    public let id: String
+    public let title: String
+    private let end: @Sendable (Date, Calendar) -> Date
+
+    // MARK: - Actions - Time
+
+    /// When a pause that starts at `now` ends.
+    public func end(from now: Date, calendar: Calendar = .current) -> Date { end(now, calendar) }
+}
+
+/// How much recent history a person clears.
+public struct ActivityClearRange: Identifiable, Sendable {
+    // MARK: - Static Variables
+
+    public static let lastTenMinutes = ActivityClearRange(
+        id: "10m", title: String(localized: "Last 10 Minutes"), symbol: "clock",
+        start: { $0.addingTimeInterval(-10 * 60) })
+    public static let lastHour = ActivityClearRange(
+        id: "1h", title: String(localized: "Last Hour"), symbol: "hourglass", start: { $0.addingTimeInterval(-60 * 60) }
+    )
+    public static let today = ActivityClearRange(
+        id: "today", title: String(localized: "Today"), symbol: "calendar",
+        start: { Calendar.current.startOfDay(for: $0) })
+    public static let allHistory = ActivityClearRange(
+        id: "all", title: String(localized: "All History"), symbol: "trash", start: { _ in nil })
+    public static let all = [lastTenMinutes, lastHour, today, allHistory]
+
+    // MARK: - Variables
+
+    public let id: String
+    public let title: String
+    public let symbol: String
+    private let start: @Sendable (Date) -> Date?
+
+    // MARK: - Actions - Clearing
+
+    /// Deletes this range from `store`.
+    public func clear(_ store: ActivityMemoryStore, now: Date = Date()) async throws {
+        if let start = start(now) { try await store.clear(since: start) } else { try await store.clear() }
+    }
+}
+
+/// Which rule keeps an app or a website out of Context Awareness.
+public enum ActivityExclusionMatch: Sendable, Equatable {
+    case passwordManager
+    case signInPrompt
+    case app
+    case domain(String)
+}
+
+/// Why Context Awareness recorded nothing when it last looked.
+public enum ActivitySkipReason: Sendable, Equatable {
+    case off
+    case paused
+    case screenLocked
+    case privateSpace
+    case lockedSpace
+    case secureInput
+    case excluded(ActivityExclusionMatch)
+}
+
+extension ActivityWatcherGate {
+    /// What refused the last capture, or nil when it was allowed.
+    /// - Parameter match: the rule behind `lastExcluded`.
+    public func skipReason(excludedBy match: ActivityExclusionMatch?) -> ActivitySkipReason? {
+        if lastCaptureAllowed { return nil }
+        if !enabled { return .off }
+        if isPrivateSpace { return .privateSpace }
+        if isLockedSpace { return .lockedSpace }
+        if paused { return .paused }
+        if screenLocked || screenAsleep { return .screenLocked }
+        if lastExcluded, let match { return .excluded(match) }
+        return .secureInput
+    }
+}
+
+/// Built-in and user-configured exclusions for Context Awareness.
 /// Password managers and system authentication prompts are always excluded and cannot be opted back in.
 public struct ActivityWatcherExclusion: Sendable, Equatable {
     // MARK: - Static Variables
@@ -92,6 +189,11 @@ public struct ActivityWatcherExclusion: Sendable, Equatable {
         "Passwords",
     ]
 
+    /// The system's own password and sign-in prompts, among the bundle identifiers above.
+    private static let signInPromptBundleIDs: Set<String> = [
+        "com.apple.securityagent", "com.apple.localauthentication.uiagent",
+    ]
+
     // MARK: - Actions - Matching
 
     /// Returns `true` when the given app or URL matches a built-in password manager or user exclusion.
@@ -102,38 +204,52 @@ public struct ActivityWatcherExclusion: Sendable, Equatable {
         userExcludedBundleIDs: [String] = [],
         userExcludedDomains: [String] = []
     ) -> Bool {
+        match(
+            bundleID: bundleID, appName: appName, url: url, userExcludedBundleIDs: userExcludedBundleIDs,
+            userExcludedDomains: userExcludedDomains) != nil
+    }
+
+    /// The rule that excludes the given app or URL, or nil when none does.
+    public static func match(
+        bundleID: String?,
+        appName: String?,
+        url: String? = nil,
+        userExcludedBundleIDs: [String] = [],
+        userExcludedDomains: [String] = []
+    ) -> ActivityExclusionMatch? {
         let normalizedBundle = bundleID?.trimmingCharacters(in: .whitespacesAndNewlines).lowercased() ?? ""
         let normalizedApp = appName?.trimmingCharacters(in: .whitespacesAndNewlines).lowercased() ?? ""
 
         if !normalizedBundle.isEmpty {
-            if builtInExcludedBundleIDs.contains(normalizedBundle) { return true }
+            if signInPromptBundleIDs.contains(normalizedBundle) { return .signInPrompt }
+            if builtInExcludedBundleIDs.contains(normalizedBundle) { return .passwordManager }
             if builtInExcludedAppNames.contains(where: {
                 normalizedBundle.contains($0.replacingOccurrences(of: " ", with: ""))
             }) {
-                return true
+                return .passwordManager
             }
             for entry in userExcludedBundleIDs {
                 let candidate = entry.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
                 guard !candidate.isEmpty else { continue }
-                if normalizedBundle == candidate || normalizedApp == candidate { return true }
+                if normalizedBundle == candidate || normalizedApp == candidate { return .app }
             }
         }
 
         if !normalizedApp.isEmpty {
-            if builtInExcludedExactAppNames.contains(normalizedApp) { return true }
-            if builtInExcludedAppNames.contains(where: { normalizedApp.contains($0) }) { return true }
+            if builtInExcludedExactAppNames.contains(normalizedApp) { return .passwordManager }
+            if builtInExcludedAppNames.contains(where: { normalizedApp.contains($0) }) { return .passwordManager }
             for entry in userExcludedBundleIDs {
                 let candidate = entry.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
                 guard !candidate.isEmpty else { continue }
-                if normalizedApp == candidate { return true }
+                if normalizedApp == candidate { return .app }
             }
         }
 
         if let host = extractedHost(from: url) {
-            if matchesAnyDomain(host: host, domains: builtInExcludedHosts) { return true }
-            if matchesAnyDomain(host: host, domains: userExcludedDomains) { return true }
+            if matchesAnyDomain(host: host, domains: builtInExcludedHosts) { return .passwordManager }
+            if matchesAnyDomain(host: host, domains: userExcludedDomains) { return .domain(host) }
         }
-        return false
+        return nil
     }
 
     /// Normalizes a domain or URL string to a bare lowercase host.
@@ -161,8 +277,8 @@ public struct ActivityWatcherExclusion: Sendable, Equatable {
     }
 }
 
-/// Shared `UserDefaults` storage for Persistent Activity Watcher settings.
-/// Everything defaults to OFF so no watcher, menu bar item, or SQLite database is created until opted in.
+/// Shared `UserDefaults` storage for Context Awareness settings. The keys keep the feature's first name.
+/// Everything defaults to OFF so no capture, menu bar item, or SQLite database is created until opted in.
 public struct ActivityWatcherPreferences: Sendable, Equatable {
     // MARK: - Static Variables
 
@@ -172,6 +288,7 @@ public struct ActivityWatcherPreferences: Sendable, Equatable {
     public static let retentionDaysKey = "ohm.activityWatcher.retentionDays"
     public static let excludedAppsKey = "ohm.activityWatcher.excludedApps"
     public static let excludedDomainsKey = "ohm.activityWatcher.excludedDomains"
+    public static let pausedUntilKey = "ohm.activityWatcher.pausedUntil"
 
     public static let didChangeNotification = Notification.Name("app.ohm.activityWatcher.preferencesDidChange")
     public static let historyDidChangeNotification = Notification.Name("app.ohm.activityWatcher.historyDidChange")
@@ -189,6 +306,8 @@ public struct ActivityWatcherPreferences: Sendable, Equatable {
     public var retentionPeriod: ActivityRetentionPeriod
     public var excludedApps: [String]
     public var excludedDomains: [String]
+    /// When the person's pause ends. It is kept so a pause outlasts a relaunch.
+    public var pausedUntil: Date?
 
     // MARK: - Initializers
 
@@ -198,7 +317,8 @@ public struct ActivityWatcherPreferences: Sendable, Equatable {
         screenTextCaptureEnabled: Bool = false,
         retentionPeriod: ActivityRetentionPeriod = .sevenDays,
         excludedApps: [String] = [],
-        excludedDomains: [String] = []
+        excludedDomains: [String] = [],
+        pausedUntil: Date? = nil
     ) {
         self.isEnabled = isEnabled
         self.showsMenuBarItem = showsMenuBarItem
@@ -206,6 +326,14 @@ public struct ActivityWatcherPreferences: Sendable, Equatable {
         self.retentionPeriod = retentionPeriod
         self.excludedApps = excludedApps
         self.excludedDomains = excludedDomains
+        self.pausedUntil = pausedUntil
+    }
+
+    // MARK: - Actions - Pausing
+
+    /// When the pause in effect at `now` ends, or nil while none is.
+    public func pauseEnd(at now: Date = Date()) -> Date? {
+        pausedUntil.flatMap { $0 > now ? $0 : nil }
     }
 
     // MARK: - Actions - Persistence
@@ -221,7 +349,8 @@ public struct ActivityWatcherPreferences: Sendable, Equatable {
             screenTextCaptureEnabled: defaults.bool(forKey: screenTextCaptureKey),
             retentionPeriod: period,
             excludedApps: defaults.stringArray(forKey: excludedAppsKey) ?? [],
-            excludedDomains: defaults.stringArray(forKey: excludedDomainsKey) ?? []
+            excludedDomains: defaults.stringArray(forKey: excludedDomainsKey) ?? [],
+            pausedUntil: defaults.object(forKey: pausedUntilKey) as? Date
         )
     }
 
@@ -232,6 +361,7 @@ public struct ActivityWatcherPreferences: Sendable, Equatable {
         defaults.set(retentionPeriod.rawValue, forKey: Self.retentionDaysKey)
         defaults.set(excludedApps, forKey: Self.excludedAppsKey)
         defaults.set(excludedDomains, forKey: Self.excludedDomainsKey)
+        defaults.set(pausedUntil, forKey: Self.pausedUntilKey)
         if notify {
             NotificationCenter.default.post(name: Self.didChangeNotification, object: nil)
             #if os(macOS)

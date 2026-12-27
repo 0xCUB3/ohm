@@ -36,7 +36,7 @@ struct ActivityWatcherGateTests {
 
         var checkGate = initial
         let initialAllowed = checkGate.evaluateCapture(
-            secureInputActive: false, excluded: false, screenRecordingGranted: true)
+            secureInputActive: false, excluded: false, screenRecordingGranted: true, accessibilityGranted: true)
         #expect(!initialAllowed)
         #expect(!checkGate.lastCaptureAllowed)
 
@@ -50,9 +50,12 @@ struct ActivityWatcherGateTests {
             let screenTextRequiresAll =
                 !gate.lastScreenTextAllowed
                 || (gate.lastCaptureAllowed && gate.screenTextEnabled && gate.screenRecordingGranted)
+            let accessibilityTextRequiresAll =
+                !gate.lastAccessibilityTextAllowed
+                || (gate.lastCaptureAllowed && gate.screenTextEnabled && gate.accessibilityGranted)
             let privateQueryBlocks = !gate.queryIsPrivateSpace || (!gate.lastQueryAllowed && !gate.storeOpened)
             return disabledBlocks && pausedBlocks && screenBlocks && spaceBlocks && secureBlocks && excludedBlocks
-                && screenTextRequiresAll && privateQueryBlocks
+                && screenTextRequiresAll && accessibilityTextRequiresAll && privateQueryBlocks
         }
 
         // Sweep all meaningful configuration, environment, capture, and query combinations.
@@ -73,16 +76,24 @@ struct ActivityWatcherGateTests {
                                     #expect(verifyLaws(gate))
                                     for secure in [false, true] {
                                         for excluded in [false, true] {
-                                            for granted in [false, true] {
+                                            for (granted, trusted) in [
+                                                (false, false), (false, true), (true, false), (true, true),
+                                            ] {
                                                 let allowed = gate.evaluateCapture(
                                                     secureInputActive: secure, excluded: excluded,
-                                                    screenRecordingGranted: granted)
+                                                    screenRecordingGranted: granted, accessibilityGranted: trusted)
                                                 let expected =
                                                     enabled && !paused && !locked && !asleep && !isPrivate
                                                     && !isLocked && !secure && !excluded
                                                 #expect(allowed == expected)
                                                 #expect(
                                                     gate.lastScreenTextAllowed == (expected && screenText && granted))
+                                                #expect(
+                                                    gate.lastAccessibilityTextAllowed
+                                                        == (expected && screenText && trusted))
+                                                // Every refusal has a reason to show, and only a refusal does.
+                                                let reason = gate.skipReason(excludedBy: excluded ? .app : nil)
+                                                #expect((reason == nil) == allowed)
                                                 #expect(verifyLaws(gate))
                                                 transitions += 1
                                             }
@@ -106,7 +117,7 @@ struct ActivityWatcherGateTests {
                 }
             }
         }
-        #expect(transitions == 1_024)
+        #expect(transitions == 2_048)
     }
 
     @Test("Built-in password managers and user exclusions are always blocked")
@@ -142,6 +153,44 @@ struct ActivityWatcherGateTests {
             ActivityWatcherExclusion.isExcluded(
                 bundleID: "app.ohm.browser", appName: "Ohm", url: "https://mail.bank.example/inbox",
                 userExcludedDomains: ["bank.example"]))
+    }
+}
+
+// MARK: - ActivityWatcherPreferences
+
+@Suite("ActivityWatcher: preferences and pauses")
+struct ActivityWatcherPreferencesTests {
+    @Test("A pause outlasts a relaunch and ends on time, and settings from before pauses were kept still load")
+    func pausePersistence() throws {
+        let suite = "ohm-activity-\(UUID().uuidString)"
+        let defaults = try #require(UserDefaults(suiteName: suite))
+        defer { defaults.removePersistentDomain(forName: suite) }
+        defaults.set(true, forKey: "ohm.activityWatcher.enabled")
+        defaults.set(["Slack"], forKey: "ohm.activityWatcher.excludedApps")
+
+        var preferences = ActivityWatcherPreferences.load(from: defaults)
+        #expect(preferences.isEnabled && preferences.excludedApps == ["Slack"])
+        #expect(preferences.pauseEnd() == nil)
+
+        let now = Date(timeIntervalSince1970: 1_800_000_000)
+        preferences.pausedUntil = ActivityPause.thirtyMinutes.end(from: now)
+        preferences.save(to: defaults, notify: false)
+        let relaunched = ActivityWatcherPreferences.load(from: defaults)
+        #expect(relaunched.pauseEnd(at: now.addingTimeInterval(29 * 60)) == now.addingTimeInterval(30 * 60))
+        #expect(relaunched.pauseEnd(at: now.addingTimeInterval(30 * 60)) == nil)
+    }
+
+    @Test("Until Tomorrow ends at the next 6 in the morning, across midnight and a clock change")
+    func untilTomorrow() throws {
+        var calendar = Calendar(identifier: .gregorian)
+        calendar.timeZone = try #require(TimeZone(identifier: "America/New_York"))
+        func date(_ month: Int, _ day: Int, _ hour: Int) throws -> Date {
+            try #require(calendar.date(from: DateComponents(year: 2027, month: month, day: day, hour: hour)))
+        }
+        let pause = ActivityPause.untilTomorrow
+        #expect(try pause.end(from: date(1, 5, 15), calendar: calendar) == date(1, 6, 6))
+        #expect(try pause.end(from: date(1, 6, 1), calendar: calendar) == date(1, 6, 6))
+        #expect(try pause.end(from: date(3, 13, 22), calendar: calendar) == date(3, 14, 6))
     }
 }
 
@@ -301,9 +350,23 @@ struct ActivityMemoryStoreTests {
         }
         let recent = try await store.recent(limit: 10, context: ctx)
         #expect(recent.map(\.appName) == ["App5", "App4", "App3"])
+        // The timeline pages back from the oldest row it has.
+        let earlier = try await store.recent(limit: 10, before: recent[1].lastSeenAt, context: ctx)
+        #expect(earlier.map(\.appName) == ["App3"])
         // FTS5 trigger also purged pruned rows.
         #expect(try await store.search(query: "item1", context: ctx).isEmpty)
         #expect(try await store.search(query: "item5", context: ctx).count == 1)
+
+        // Deleting one row takes its search entry with it and leaves the rest.
+        let newest = try #require(recent.first)
+        #expect(try await store.delete(id: newest.id))
+        #expect(try await !store.delete(id: newest.id))
+        #expect(try await store.search(query: "item5", context: ctx).isEmpty)
+        #expect(try await store.stats().rowCount == 2)
+        _ = try await store.record(
+            ActivityObservation(
+                timestamp: newest.timestamp, bundleID: newest.bundleID, appName: newest.appName,
+                windowTitle: newest.windowTitle, summaryText: newest.summaryText))
 
         // Clear olderThan removes selectively, clear(since:) purges a recent window, clear() empties completely.
         let removedOld = try await store.clear(olderThan: now.addingTimeInterval(-150))
