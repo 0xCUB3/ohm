@@ -1525,7 +1525,7 @@ struct RemoteChatRelayTests {
         await clientSession.start()
         let client = DeviceLinkClient(session: clientSession)
 
-        await #expect(throws: DeviceLinkError.handshakeFailed("Response exceeded transport frame limit.")) {
+        await #expect(throws: DeviceLinkError.requestFailed("Response exceeded transport frame limit.")) {
             try await client.fetchChatSession(UUID())
         }
 

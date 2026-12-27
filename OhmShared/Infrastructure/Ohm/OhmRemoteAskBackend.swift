@@ -638,7 +638,7 @@ final class OhmRemoteAskBackend: BrowserAskBackend {
         case .frameTooLarge, .unauthorizedScope, .privateSpaceBlocked, .unknownCapability:
             return true
         case .timeout, .transportClosed, .notResponding, .invalidFrame, .peerRevoked, .handshakeFailed,
-            .pairingExpired, .invalidInvite:
+            .requestFailed, .pairingExpired, .invalidInvite:
             return false
         }
     }
@@ -653,7 +653,7 @@ final class OhmRemoteAskBackend: BrowserAskBackend {
         switch linkError {
         case .timeout, .transportClosed, .notResponding, .invalidFrame: return true
         case .frameTooLarge, .unauthorizedScope, .privateSpaceBlocked, .unknownCapability, .peerRevoked,
-            .handshakeFailed, .pairingExpired, .invalidInvite:
+            .handshakeFailed, .requestFailed, .pairingExpired, .invalidInvite:
             return false
         }
     }

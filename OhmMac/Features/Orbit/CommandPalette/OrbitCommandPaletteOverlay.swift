@@ -1003,7 +1003,7 @@ struct OrbitCommandPaletteOverlay: View {
         guard canUseAsk, let ask = ohm?.intelligence?.ask, let space = unlockedSpace else { return [] }
         guard !text.isEmpty else { return ask.chats(in: space.id) }
         return ask.visibleThreads.filter {
-            !$0.isDelegatedChild
+            $0.isListedChat
                 && (!$0.turns.isEmpty && $0.title.localizedCaseInsensitiveContains(text)
                     || $0.contextLabel?.localizedCaseInsensitiveContains(text) == true)
         }

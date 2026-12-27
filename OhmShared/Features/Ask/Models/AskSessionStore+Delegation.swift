@@ -79,6 +79,10 @@ extension BrowserAskThread {
         wakes.contains { $0.state == .pending }
             || delegatedTasks.contains { !$0.isOpen && $0.delivery.state == .pending }
     }
+    /// Whether it asks the person for something other than a yes or a no.
+    var asksQuestion: Bool {
+        pendingApproval.map { $0.kind == .workspaceMissing } ?? hasPendingSecretPrompt
+    }
     var needsPersonsInput: Bool { pendingApproval != nil || hasPendingSecretPrompt || remoteHasChildPendingApproval }
 }
 
@@ -90,8 +94,6 @@ extension AskSessionStore {
         let childThreadID: UUID
         let taskID: UUID?
         let providerID: String?
-        let modelTitle: String?
-        let role: String?
         let title: String
         let summary: String
         let state: BrowserAskStep.DelegatedSummary.State
@@ -99,8 +101,6 @@ extension AskSessionStore {
         let finishedAt: Date?
         let macName: String?
         let isActive: Bool
-        /// Every row is of a chat that is here.
-        let isLiveThread = true
 
         var id: UUID { childThreadID }
         var needsApproval: Bool { state == .needsInput }
@@ -439,13 +439,10 @@ extension AskSessionStore {
             let task = given.first { $0.childThreadID == child.id }
             let standing = standing(of: child)
             let last = child.turns.last
-            let provider = provider(child.providerID ?? last?.providerID, for: child.hostDeviceID)
-            let model = provider?.models.first { $0.id == child.modelID ?? last?.modelID }
             let isActive = !standing.state.hasEnded
             return AskSubagentItem(
                 childThreadID: child.id, taskID: child.delegatedTaskID,
                 providerID: child.providerID ?? last?.providerID,
-                modelTitle: model?.title ?? provider?.title ?? last?.modelTitle, role: child.delegatedRole,
                 title: child.title,
                 summary: Self.cleanPlainSummary(
                     from: standing.summary,
@@ -469,6 +466,22 @@ extension AskSessionStore {
         latest.status = standing.state.id
         latest.summary = Self.cleanPlainSummary(from: standing.summary, fallback: "\(summary.title) finished")
         return latest
+    }
+
+    /// The model that answers in `chat`, or else its provider.
+    func modelTitle(of chat: BrowserAskThread) -> String? {
+        let last = chat.turns.last
+        let provider = provider(chat.providerID ?? last?.providerID, for: chat.hostDeviceID)
+        let model = provider?.models.first { $0.id == chat.modelID ?? last?.modelID }
+        return model?.title ?? last?.modelTitle ?? provider?.title
+    }
+
+    /// The folder `chat` works in and the Mac it runs on, where that is another one.
+    func place(of chat: BrowserAskThread) -> String? {
+        let folder = chat.workspacePath.map { name(of: AskFolder(hostID: chat.hostDeviceID, path: $0)) }
+        let host = chat.hostDeviceID == nil ? nil : host(of: chat).flatMap { $0.isLocal ? nil : $0.name }
+        let names = [folder, host].compactMap(\.self)
+        return names.isEmpty ? nil : names.joined(separator: " · ")
     }
 
     /// The chat an agent named `id`, which a paired device may keep under an ID of its own.

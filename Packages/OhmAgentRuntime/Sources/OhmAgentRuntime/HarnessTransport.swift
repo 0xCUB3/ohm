@@ -1477,18 +1477,6 @@ public struct HarnessRequest: Sendable {
     public static func spawnDirectory(for folder: URL?, in mode: HarnessPermissionMode) -> URL {
         folder.flatMap { mode == .guardMode ? nil : $0 } ?? FileManager.default.temporaryDirectory
     }
-
-    /// Computes remaining token room for model switches and thread handoffs, clamped to `[minBudget, maxBudget]`.
-    public static func adaptiveHandoffTokenBudget(
-        modelWindow: Int, maxTokens: Int? = nil, compactThreshold: Int? = nil, usedTokens: Int = 0,
-        userTextBytes: Int = 0, attachmentBudget: Int = 0, safetyReserve: Int = 4_000,
-        minBudget: Int = 16_000, maxBudget: Int = 64_000
-    ) -> Int {
-        let ceiling = [modelWindow, maxTokens, compactThreshold].compactMap { $0 }.min() ?? modelWindow
-        let raw =
-            ceiling - max(0, usedTokens) - max(0, userTextBytes) / 4 - max(0, attachmentBudget) - max(0, safetyReserve)
-        return min(max(minBudget, maxBudget), max(minBudget, raw))
-    }
 }
 
 public protocol HarnessTransport: AnyObject, Sendable {

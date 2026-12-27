@@ -91,7 +91,43 @@ struct LinkedTakeoverTests {
         }
     }
 
+    /// Turns every call down in its own words.
+    private struct RefusingCapability: LinkCapability {
+        let id = TakeoverWire.capabilityID
+        let refusal: String
+
+        func minimumScope(for method: String) -> DeviceLinkScope { .tabsOnly }
+        func serve(_ call: LinkCall, peer: PeerContext) async throws -> LinkReply {
+            throw DeviceLinkError.requestFailed(refusal)
+        }
+    }
+
     // MARK: - Tests
+
+    @Test("A host that turns a call down is quoted, and only a failed handshake casts doubt on who it is")
+    func aRefusedCallKeepsTheHostsWords() async throws {
+        let refusal = "This page or app window isn’t available for remote Live Page."
+        let (clientPipe, hostPipe) = LoopbackPipe.makePair()
+        async let hostChannel = SecureChannel.establish(
+            over: hostPipe, localIdentity: DeviceIdentity(name: "Mac", kind: .macDesktop), isInitiator: false)
+        async let clientChannel = SecureChannel.establish(
+            over: clientPipe, localIdentity: DeviceIdentity(name: "iPad", kind: .iPad), isInitiator: true)
+        let host = LinkSession(channel: try await hostChannel, grantedScope: .approve)
+        let session = LinkSession(channel: try await clientChannel, grantedScope: .approve)
+        await host.register(RefusingCapability(refusal: refusal))
+        await host.start()
+        await session.start()
+
+        let error = await #expect(throws: DeviceLinkError.self) {
+            _ = try await DeviceLinkClient(session: session).openTakeover(
+                TakeoverOpenRequest(target: .chat(chatID: UUID()), viewportWidth: 800, viewportHeight: 600))
+        }
+        #expect(error == .requestFailed(refusal))
+        #expect(error?.localizedDescription == refusal)
+        #expect(DeviceLinkError.handshakeFailed("bad key").localizedDescription.hasPrefix("Could not verify"))
+        await session.close()
+        await host.close()
+    }
 
     @Test("Unicast takeover frames reach only the owning peer session and reject competing or reconnected sessions")
     func unicastIsolatesCompetingAndReconnectedPeers() async throws {

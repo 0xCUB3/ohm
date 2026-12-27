@@ -2065,6 +2065,17 @@ final class BrowserAskArchiveTests: XCTestCase {
         XCTAssertEqual(store.subagents(of: parent.thread.id).map(\.childThreadID), [childID])
         XCTAssertEqual(store.threads.filter(\.isListedChat).map(\.id), [parent.thread.id])
 
+        // It leads back to its parent, whose name stays unsaid while that one's Space is locked.
+        let listed = try XCTUnwrap(store.threads.first { $0.id == childID })
+        XCTAssertEqual(store.origin(of: listed)?.chat?.id, parent.thread.id)
+        let space = UUID()
+        let index = try XCTUnwrap(store.threads.firstIndex { $0.id == parent.thread.id })
+        store.threads[index].spaceID = space
+        store.isSpaceLocked = { $0 == space }
+        XCTAssertNil(try XCTUnwrap(store.origin(of: listed)).chat)
+        XCTAssertNil(try XCTUnwrap(store.origin(of: listed)).title)
+        store.isSpaceLocked = { _ in false }
+
         // Once one of them has it no more, the other still does.
         backend.hosted[mini] = [parent]
         for mac in [mini, book] { await store.syncChats(with: mac) }

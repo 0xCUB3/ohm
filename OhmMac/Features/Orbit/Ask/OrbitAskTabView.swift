@@ -222,8 +222,6 @@ private struct OrbitAskTabContent: View, Equatable {
         let thread: ThreadChromeKey?
         let items: [ConversationItemKey]
         let workingID: UUID?
-        let parentID: UUID?
-        let parentTitle: String?
         let holdsWindowControls: Bool
         let sidebarListsChats: Bool
         let isDrawer: Bool
@@ -378,7 +376,6 @@ private struct OrbitAskTabContent: View, Equatable {
     var body: some View {
         let items = chatItems.filter { !hiddenPreviews.contains($0.id) }
         let (itemKeys, threadKey) = (items.map(Self.itemKey), thread.map(ThreadChromeKey.init))
-        let parent = thread?.originChatID.flatMap(ask.visibleThread)
         let workingID = thread.flatMap { ask.previewTabIDs[$0.id]?.first }
         GeometryReader { proxy in
             // A window with vertical tabs has its chat list in that sidebar, and never a second one.
@@ -396,7 +393,7 @@ private struct OrbitAskTabContent: View, Equatable {
                         items: items)
                     let conversationKey = ConversationKey(
                         room: room, thread: threadKey, items: itemKeys, workingID: workingID,
-                        parentID: parent?.id, parentTitle: parent?.title, holdsWindowControls: holdsWindowControls,
+                        holdsWindowControls: holdsWindowControls,
                         sidebarListsChats: sidebarListsChats, isDrawer: isDrawer, usesWindowToolbar: usesWindowToolbar,
                         canMove: onMove != nil,
                         isComposerFocused: isComposerFocused || isDrawerActive || finder.isShown,
@@ -775,8 +772,10 @@ private struct OrbitAskTabContent: View, Equatable {
             } else {
                 HStack(spacing: 0) {
                     VStack(spacing: 0) {
-                        if let thread, let parent = thread.originChatID.flatMap(ask.visibleThread) {
-                            OrbitAskParentBar(ask: ask, chat: thread, parent: parent) { actions.open(parent.id) }
+                        if let thread {
+                            OrbitAskParentBar(ask: ask, chatID: thread.id, margin: OrbitTokens.inset) {
+                                actions.open($0.id)
+                            }
                         }
                         transcriptArea(contentWidth: width, showsInlineRemoteDeck: showsInlineRemoteDeck)
                             .frame(maxWidth: .infinity, maxHeight: .infinity).clipped()

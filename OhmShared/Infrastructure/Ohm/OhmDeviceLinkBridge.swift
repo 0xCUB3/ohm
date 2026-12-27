@@ -653,8 +653,10 @@ final class OhmDeviceLinkBridge {
 
     /// Whether `error` is the other Mac saying no, rather than not answering.
     static func wasRefused(_ error: Error) -> Bool {
-        if case .handshakeFailed? = error as? DeviceLinkError { return true }
-        return false
+        switch error as? DeviceLinkError {
+        case .handshakeFailed, .requestFailed: true
+        default: false
+        }
     }
 
     func requestAskAccess(on id: UUID) async throws -> RemoteAccessUpgradeResponse {

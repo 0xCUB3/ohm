@@ -96,6 +96,18 @@ extension BrowserAskThread {
 }
 
 extension AskSessionStore {
+    // MARK: - Actions - Origins
+
+    /// The chat that `chat` came from, on this Mac or another. `chat` is nil in the answer once that one is deleted, or
+    /// while its Space is locked, which leaves its name unsaid. Nil for a chat that stands by itself.
+    func origin(of chat: BrowserAskThread) -> (chat: BrowserAskThread?, title: String?)? {
+        guard let id = chat.originChatID else { return nil }
+        guard let origin = threadMetadata(id) ?? threads.first(where: { $0.remoteSessionID == id }) else {
+            return (nil, chat.delegatedFrom?.title)
+        }
+        return isVisible(origin) && !origin.isArchived ? (origin, origin.title) : (nil, nil)
+    }
+
     // MARK: - Actions - Side Chats
 
     /// Asks `question` in a new chat beside chat `id`, in its Space and with its agent, and shows it. Chat `id` and a

@@ -409,7 +409,7 @@ struct OrbitMobileAskStack: View {
                 var cursor: UUID? = id
                 while let current = cursor, seen.insert(current).inserted {
                     chain.append(current)
-                    cursor = ask.visibleThread(current)?.parentThreadID
+                    cursor = ask.visibleThread(current).flatMap(ask.origin)?.chat?.id
                 }
                 return chain.reversed()
             },

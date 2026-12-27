@@ -67,7 +67,10 @@ public struct PairedArchiveStamp: Equatable, Sendable {
 // MARK: - Modular Device Link Protocol Boundaries
 
 public enum DeviceLinkError: Error, Sendable, Equatable, LocalizedError {
+    /// The other device didn't prove who it is, or speaks another protocol.
     case handshakeFailed(String)
+    /// The other device answered a call with a no, in its own words.
+    case requestFailed(String)
     case unauthorizedScope(required: DeviceLinkScope, granted: DeviceLinkScope)
     case peerRevoked
     case privateSpaceBlocked
@@ -83,13 +86,8 @@ public enum DeviceLinkError: Error, Sendable, Equatable, LocalizedError {
 
     public var errorDescription: String? {
         switch self {
-        case .handshakeFailed(let msg):
-            if msg.hasPrefix("Requires ") && msg.contains(" access") {
-                if msg.contains("Ohm Settings") || msg.contains("Request Access") { return msg }
-                return
-                    "\(msg). Request access below or set this device to Run Agents & Tabs in Ohm Settings → Devices on the host Mac."
-            }
-            return msg.hasPrefix("This device ") ? msg : "Could not verify device identity: \(msg)"
+        case .handshakeFailed(let msg): return "Could not verify device identity: \(msg)"
+        case .requestFailed(let msg): return msg
         case .unauthorizedScope(let req, let granted):
             return
                 "Requires \(Self.accessLabel(for: req)) access (currently \(Self.accessLabel(for: granted))). Request access below or set this device to Run Agents & Tabs in Ohm Settings → Devices on the host Mac."

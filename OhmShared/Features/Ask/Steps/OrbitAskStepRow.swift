@@ -15,6 +15,13 @@ struct OrbitAskStepActions {
 
     // MARK: - Actions
 
+    /// Opens the chat an agent named `id`, if it is here and may show.
+    @MainActor
+    func opening(_ id: UUID?) -> (() -> Void)? {
+        guard let openChat, let chat = id.flatMap({ ask?.namedChat($0) }) else { return nil }
+        return { openChat(chat.id) }
+    }
+
     /// `path` shortened relative to `folder` when possible, otherwise its filename.
     func name(ofFile path: String) -> String {
         guard path.hasPrefix("/") else { return path }

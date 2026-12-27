@@ -337,7 +337,7 @@ extension OrbitAskPageCards.Item {
 }
 
 /// The favicon or symbol of what an agent works in.
-private struct OrbitAgentPreviewIcon: View {
+struct OrbitAgentPreviewIcon: View {
     let item: OrbitAskPageCards.Item
     let model: BrowserRootModel
 

@@ -11,6 +11,11 @@ struct OrbitAskWaitingForBackgroundRow: View {
         let tasks: [AskPendingBackgroundTask]
 
         var count: Int { subagents.count + tasks.count }
+        /// The one subagent the title is about, if it is about one.
+        var subject: AskSessionStore.AskSubagentItem? {
+            let asking = subagents.filter(\.needsApproval)
+            return asking.count == 1 ? asking[0] : asking.isEmpty && count == 1 ? subagents.first : nil
+        }
         /// What is waited on by name, after the label that counts it.
         var names: String { (subagents.map(\.displayTitle) + tasks.map(\.title)).joined(separator: ", ") }
 
@@ -44,6 +49,8 @@ struct OrbitAskWaitingForBackgroundRow: View {
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     /// What the person chose for a chat. Until then, only a subagent that needs approval opens the list.
     @State private var choice: (chatID: UUID, isExpanded: Bool)?
+
+    private var actions: OrbitAskStepActions { OrbitAskStepActions(ask: ask, openChat: onOpenChat) }
 
     // MARK: - Body
 
@@ -80,33 +87,40 @@ struct OrbitAskWaitingForBackgroundRow: View {
     /// `◌ Waiting on 2 tasks  wBlock #1298, Local Swift tests …  Details  Stop`. A sidebar has no room for the names,
     /// and takes smaller words.
     private func bar(_ waiting: Waiting, needsApproval: Bool, isExpanded: Bool, stopsAll: Bool) -> some View {
+        func toggle() {
+            withAnimation(OhmMotion.resolved(OhmMotion.chrome, reduceMotion: reduceMotion)) {
+                choice = (thread.id, !isExpanded)
+            }
+        }
         func line(names: Bool, font: Font = OrbitAskStepMetrics.font, spacing: CGFloat = 12) -> some View {
             HStack(spacing: spacing) {
-                HStack(spacing: 6) {
-                    OrbitAskStatusMark(state: needsApproval ? .needsInput : .waiting)
-                        .frame(width: OrbitAskStepMetrics.iconWidth)
-                        .accessibilityHidden(true)
-                    Text(verbatim: waiting.title)
-                        .foregroundStyle(OrbitAskStepMetrics.quiet)
-                        .minimumScaleFactor(0.8)
-                        .layoutPriority(1)
-                    if names {
-                        Text(verbatim: waiting.names)
-                            .foregroundStyle(.secondary)
-                            .truncationMode(.tail)
-                            .frame(minWidth: 48, idealWidth: 48, maxWidth: .infinity, alignment: .leading)
-                    }
-                }
-                .frame(maxWidth: .infinity, alignment: .leading)
-                .accessibilityElement(children: .combine)
-                if waiting.count > 0 {
-                    Button(isExpanded ? "Hide" : "Details") {
-                        withAnimation(OhmMotion.resolved(OhmMotion.chrome, reduceMotion: reduceMotion)) {
-                            choice = (thread.id, !isExpanded)
+                // The words go to the one subagent they are about, and otherwise list what they count.
+                Button(action: actions.opening(waiting.subject?.childThreadID) ?? toggle) {
+                    HStack(spacing: 6) {
+                        OrbitAskStatusMark(state: needsApproval ? .needsInput : .waiting)
+                            .frame(width: OrbitAskStepMetrics.iconWidth)
+                            .accessibilityHidden(true)
+                        Text(verbatim: waiting.title)
+                            .foregroundStyle(OrbitAskStepMetrics.quiet)
+                            .minimumScaleFactor(0.8)
+                            .layoutPriority(1)
+                        if names {
+                            Text(verbatim: waiting.names)
+                                .foregroundStyle(.secondary)
+                                .truncationMode(.tail)
+                                .frame(minWidth: 48, idealWidth: 48, maxWidth: .infinity, alignment: .leading)
                         }
                     }
-                    .buttonStyle(OrbitAskWaitingActionStyle(isPrimary: true))
-                    .accessibilityValue(Text(isExpanded ? "Expanded" : "Collapsed"))
+                    .frame(maxWidth: .infinity, minHeight: OrbitAskStepMetrics.rowHeight, alignment: .leading)
+                    .contentShape(Rectangle())
+                }
+                .buttonStyle(OrbitAskWaitingActionStyle(isPrimary: true, isFixed: false))
+                .allowsHitTesting(waiting.count > 0)
+                .accessibilityElement(children: .combine)
+                if waiting.count > 0 {
+                    Button(isExpanded ? "Hide" : "Details", action: toggle)
+                        .buttonStyle(OrbitAskWaitingActionStyle(isPrimary: true))
+                        .accessibilityValue(Text(isExpanded ? "Expanded" : "Collapsed"))
                 }
                 if stopsAll {
                     Button("Stop") { ask.cancelAllPendingWork(in: thread.id) }
@@ -133,8 +147,8 @@ struct OrbitAskWaitingForBackgroundRow: View {
         VStack(alignment: .leading, spacing: 0) {
             ForEach(waiting.subagents) { item in
                 HStack(spacing: 12) {
-                    OrbitAskChatRow(item, actions: OrbitAskStepActions(ask: ask, openChat: onOpenChat))
-                    if rowsStop, thread.hostDeviceID == nil || item.isLiveThread {
+                    OrbitAskChatRow(item, actions: actions)
+                    if rowsStop {
                         stopButton(item.displayTitle) { ask.cancelSubagent(childThreadID: item.childThreadID) }
                     }
                 }
@@ -186,17 +200,19 @@ struct OrbitAskWaitingForBackgroundRow: View {
 }
 
 /// The bar's plain words that act: no box, and the label color under the pointer.
-private struct OrbitAskWaitingActionStyle: ButtonStyle {
+struct OrbitAskWaitingActionStyle: ButtonStyle {
     // MARK: - Variables
 
     var isPrimary = false
+    /// Whether it is as wide as its words, rather than as the room it gets.
+    var isFixed = true
     @State private var isHovered = false
 
     // MARK: - Actions
 
     func makeBody(configuration: Configuration) -> some View {
         configuration.label
-            .fixedSize()
+            .fixedSize(horizontal: isFixed, vertical: isFixed)
             .foregroundStyle(isPrimary || isHovered ? .primary : .secondary)
             .opacity(configuration.isPressed ? 0.6 : 1)
             .contentShape(Rectangle().inset(by: OrbitAskStepMetrics.touchInset))

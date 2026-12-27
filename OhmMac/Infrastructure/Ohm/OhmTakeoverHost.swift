@@ -260,16 +260,19 @@ final class OhmTakeoverHost {
             }
         }
         for app in usedApps {
-            let previewJPEG = await preview(app.window.map { .appWindow(app, $0) })
+            // One that failed to launch, or closed its windows, has nothing to open.
+            guard let window = app.window else { continue }
+            let previewJPEG = await preview(.appWindow(app, window))
             // Revalidate authorization, Space lock, Private Browsing, and app association after async capture.
             guard await isSessionCurrent(for: peer),
                 let (_, liveThread) = shareableThread(request.chatID, for: peer)
             else {
                 return RemoteAgentSurfacesResponse(surfaces: [])
             }
-            guard let liveApp = OhmUsedApps.shared.apps(of: liveThread.id).first(where: { $0.id == app.id }) else {
-                continue
-            }
+            guard
+                let liveApp = OhmUsedApps.shared.apps(of: liveThread.id).first(where: { $0.id == app.id }),
+                liveApp.window != nil
+            else { continue }
             let surface = RemoteAgentSurface(
                 id: tokenForApp(liveApp), kind: .app, title: liveApp.app.name, siteHost: nil, urlString: nil,
                 bundleID: liveApp.app.bundleID, isWorking: liveApp.phase == .working, isAgentTab: false,
@@ -305,7 +308,7 @@ final class OhmTakeoverHost {
         }
         let finalSpaces = Dictionary(uniqueKeysWithValues: unlockedShareableSpaces().map { ($0.id, $0) })
         let finalWorkedTabIDs = Set(finalStore.previewTabIDs[finalThread.id] ?? [])
-        let finalAppIDs = Set(OhmUsedApps.shared.apps(of: finalThread.id).map(\.id))
+        let finalAppIDs = Set(OhmUsedApps.shared.apps(of: finalThread.id).filter { $0.window != nil }.map(\.id))
         var surfaces: [RemoteAgentSurface] = []
         surfaces.reserveCapacity(capturedDevices.count + capturedTabs.count + capturedApps.count)
         // A chat keeps its simulator for as long as it works in it, and the tabs beside it are often only looked up.
@@ -366,7 +369,7 @@ final class OhmTakeoverHost {
         guard let server else { throw DeviceLinkError.transportClosed }
         let devices = await Self.devices(of: request.target.chatID)
         guard let store = ask(), let thread = store.thread(request.target.chatID), thread.hostDeviceID == nil else {
-            throw DeviceLinkError.handshakeFailed("That chat isn’t available on this Mac.")
+            throw DeviceLinkError.requestFailed("That chat isn’t available on this Mac.")
         }
         let previous = active
         let isPrivateOrLocked = !isShareable(thread)
@@ -375,7 +378,7 @@ final class OhmTakeoverHost {
             for: peer, on: server, isPrivate: application.browser.isPrivateBrowsing || isPrivateOrLocked,
             isLocked: isPrivateOrLocked, owned: resolved != nil)
         guard let gate, let resolved, active === previous, shareableThread(thread.id, for: peer) != nil else {
-            throw DeviceLinkError.handshakeFailed("This page isn’t available for remote Live Page.")
+            throw DeviceLinkError.requestFailed("This page or app window isn’t available for remote Live Page.")
         }
         let takeoverID = UUID()
         let capture = OhmTakeoverCapture(

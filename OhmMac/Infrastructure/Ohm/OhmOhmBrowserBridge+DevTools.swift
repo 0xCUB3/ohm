@@ -109,21 +109,6 @@ extension OhmOhmBrowserBridge {
         return PageDevToolsScript.isLoopbackDevOrigin(url)
     }
 
-    /// Enables continuous bounded telemetry on a loopback dev tab when AI/Ask is enabled.
-    /// Non-loopback, Private, and locked-Space tabs are untouched (zero overhead).
-    @discardableResult
-    func enableLoopbackTelemetryIfNeeded(for tabID: UUID) -> Bool {
-        guard shouldKeepTelemetryAlive(for: tabID),
-            let page = application.pages.residentPage(ofTab: tabID)
-        else { return false }
-        let enginePage = page.enginePage
-        if observed[tabID] != enginePage.id, enginePage.observeActivity(true) {
-            observed[tabID] = enginePage.id
-            return true
-        }
-        return observed[tabID] == enginePage.id
-    }
-
     /// Reads distinct uncaught errors, hydration mismatches, and failed/5xx same-origin requests
     /// recorded on the document `tabID` shows since the previous `newDevErrors(for:)` call, on local dev pages alone.
     func newDevErrors(for tabID: UUID) async -> [String] {

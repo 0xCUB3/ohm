@@ -748,7 +748,10 @@ public enum AgentToolCatalog {
                 [
                     "task": str("Self-contained prompt for the fresh child agent"),
                     "target": obj(
-                        ["provider": s, "model": s, "effort": s, "mac": s],
+                        [
+                            "provider": s, "model": s, "effort": s, "mac": s,
+                            "workspace": str("Folder path on another Mac. Omit to use this chat's repository there"),
+                        ],
                         "Call orchestrator_capabilities once if unsure of exact provider/model IDs"),
                     "title": s, "role": s,
                     "isolation": iso,
@@ -1017,11 +1020,9 @@ public actor AgentToolDispatcher {
         )
         (self.ownedDeviceController, self.ownedScheduledTaskStore) = (deviceController, scheduledTaskStore)
     }
-    public func setDeviceController(_ controller: OhmDeviceController?) { ownedDeviceController = controller }
     public func setOnDeviceOpened(_ handler: (@Sendable (String) async -> Void)?) { onDeviceOpened = handler }
     public func setOtherAgentTabCheck(_ check: (@Sendable (UUID) async -> Bool)?) { isTabOwnedByOtherAgent = check }
     public func setAllowsUnthreadedScheduleAccess(_ allowed: Bool) { allowsUnthreadedScheduleAccess = allowed }
-    public func setScheduledTaskStore(_ store: OhmScheduledTaskStore?) { ownedScheduledTaskStore = store }
     public func setScheduledTaskStoreProvider(_ provider: (@Sendable () async -> OhmScheduledTaskStore?)?) {
         scheduledTaskStoreProvider = provider
     }
@@ -1846,7 +1847,8 @@ public actor AgentToolDispatcher {
     private static func orchestrationTarget(from dict: [String: Any]) -> AgentOrchestrationTarget {
         AgentOrchestrationTarget(
             provider: Self.str("provider", dict), model: Self.str("model", dict),
-            effort: Self.str("effort", dict), mac: Self.str("mac", dict))
+            effort: Self.str("effort", dict), mac: Self.str("mac", dict),
+            workspace: Self.str("workspace", dict))
     }
     private static func uuidArg(_ name: String, in args: [String: Any]) throws -> UUID {
         guard let id = UUID(uuidString: try string(name, in: args)) else {

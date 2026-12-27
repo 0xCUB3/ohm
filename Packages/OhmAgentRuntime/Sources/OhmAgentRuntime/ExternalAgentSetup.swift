@@ -186,7 +186,6 @@ public struct ManagedSkillTargetStatus: Sendable, Codable, Equatable, Identifiab
         case agentNotDetected
 
         public var isOutdated: Bool { self == .stale }
-        public var isMissing: Bool { self == .notInstalled }
     }
 
     public let id: String

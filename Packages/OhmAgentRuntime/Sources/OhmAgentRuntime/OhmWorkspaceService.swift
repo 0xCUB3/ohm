@@ -1061,119 +1061,12 @@ public actor OhmWorkspaceService {
         return fstatat(parent.fd, name, &info, AT_SYMLINK_NOFOLLOW) == 0 && info.st_mode & S_IFMT != S_IFLNK
     }
 
-    /// Removes a directory atomically by moving it to `<path>.removing-<tmp>`, unlinking symlinks first, sorting
-    /// `.git` last, and rolling the rename back on failure before `.git` is touched.
-    public static func removeDirectoryAtomically(at path: String) throws {
-        let target = path.hasSuffix("/") && path.count > 1 ? String(path.dropLast()) : path
-        var st = stat()
-        guard lstat(target, &st) == 0 else {
-            if errno == ENOENT { return }
-            throw WorkspaceError.io("Could not stat \(target): \(errorText())")
-        }
-        guard st.st_mode & S_IFMT == S_IFDIR else {
-            guard unlink(target) == 0 else { throw WorkspaceError.io("Could not unlink \(target): \(errorText())") }
-            return
-        }
-        let staged = "\(target).removing-\(UUID().uuidString.prefix(8))"
-        guard rename(target, staged) == 0 else {
-            throw WorkspaceError.io("Could not stage \(target) for removal: \(errorText())")
-        }
-        var gitTouched = false
-        do {
-            try removeTreeSorted(staged, sortGitLast: true, onRemovingGit: { gitTouched = true })
-        } catch {
-            if !gitTouched, access(target, F_OK) != 0 { _ = rename(staged, target) }
-            throw error
-        }
-    }
-
-    private static func removeTreeSorted(
-        _ path: String, sortGitLast: Bool, onRemovingGit: () -> Void
-    ) throws {
-        guard let dir = opendir(path) else {
-            if errno == ENOENT { return }
-            throw WorkspaceError.io("Could not open \(path): \(errorText())")
-        }
-        var entries: [(name: String, isDir: Bool, priority: Int)] = []
-        while let entry = readdir(dir) {
-            guard let name = directoryEntryName(entry) else { continue }
-            var st = stat()
-            guard lstat(path + "/" + name, &st) == 0 else {
-                if errno == ENOENT { continue }
-                closedir(dir)
-                throw WorkspaceError.io("Could not stat \(path)/\(name): \(errorText())")
-            }
-            let mode = st.st_mode & S_IFMT
-            let isDir = mode == S_IFDIR
-            let priority = sortGitLast && name == ".git" ? 3 : mode == S_IFLNK ? 0 : isDir ? 2 : 1
-            entries.append((name, isDir, priority))
-        }
-        closedir(dir)
-
-        for entry in entries.sorted(by: { $0.priority < $1.priority }) {
-            let child = path + "/" + entry.name
-            if sortGitLast && entry.name == ".git" { onRemovingGit() }
-            if entry.isDir {
-                try removeTreeSorted(child, sortGitLast: false, onRemovingGit: onRemovingGit)
-            } else if unlink(child) != 0 && errno != ENOENT {
-                throw WorkspaceError.io("Could not unlink \(child): \(errorText())")
-            }
-        }
-        if rmdir(path) != 0 && errno != ENOENT {
-            throw WorkspaceError.io("Could not remove \(path): \(errorText())")
-        }
-    }
-
     // MARK: - Git
 
     struct GitInfo {
         var hasGit = false
         var branch: String?
         var remote: String?
-    }
-
-    /// Strips `Co-authored-by: Claude/Codex/Copilot` trailers outside fenced code blocks when preparing merge messages.
-    public static func stripAICoAuthoredTrailers(from message: String) -> String {
-        let hadTrailingNewline = message.hasSuffix("\n")
-        var kept: [Substring] = []
-        var strippedAny = false
-        var fenceChar: Character?
-        var fenceLength = 0
-
-        for line in message.split(separator: "\n", omittingEmptySubsequences: false) {
-            let leadingSpaces = line.prefix(while: { $0 == " " }).count
-            let candidate = leadingSpaces <= 3 ? line.dropFirst(leadingSpaces) : line[...]
-            if let active = fenceChar {
-                let run = candidate.prefix(while: { $0 == active }).count
-                if run >= fenceLength && candidate.dropFirst(run).allSatisfy({ $0 == " " || $0 == "\t" || $0 == "\r" })
-                {
-                    fenceChar = nil
-                    fenceLength = 0
-                }
-                kept.append(line)
-                continue
-            }
-            if let first = candidate.first, first == "`" || first == "~" {
-                let run = candidate.prefix(while: { $0 == first }).count
-                if run >= 3 && (first != "`" || !candidate.dropFirst(run).contains("`")) {
-                    fenceChar = first
-                    fenceLength = run
-                    kept.append(line)
-                    continue
-                }
-            }
-            let trimmed = line.trimmingCharacters(in: .whitespacesAndNewlines)
-            if trimmed.lowercased().hasPrefix("co-authored-by:"),
-                trimmed.dropFirst("co-authored-by:".count).contains(/\b(?:claude|codex|copilot)\b/.ignoresCase())
-            {
-                strippedAny = true
-                continue
-            }
-            kept.append(line)
-        }
-        guard strippedAny else { return message }
-        while let last = kept.last, last.allSatisfy(\.isWhitespace) { kept.removeLast() }
-        return kept.isEmpty ? "" : kept.joined(separator: "\n") + (hadTrailingNewline ? "\n" : "")
     }
 
     func gitInfo(at path: String) -> GitInfo {

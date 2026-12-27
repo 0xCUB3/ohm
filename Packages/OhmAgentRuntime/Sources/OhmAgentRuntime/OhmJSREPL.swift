@@ -447,13 +447,9 @@ public final class OhmJSREPL: @unchecked Sendable {
     private let timeoutSeconds: TimeInterval
     private let artifactJail: ArtifactJail
     private var activeEvaluationToken: REPLEvaluationToken?
-    private let borrowed = Mutex<Set<UUID>>([])
     private let kept = Mutex<Set<UUID>>([])
     private var executionLimitDepth = 0
 
-    /// Every tab a script here only borrowed, with `withTab` or after `closeTabsOnExit`, and so never leaves open for
-    /// anyone, however it ends.
-    public var borrowedTabs: Set<UUID> { borrowed.withLock { $0 } }
     /// Every tab a script here opened or used after `keepTabsOnExit`, for the next run to find warm.
     public var keptTabs: Set<UUID> { kept.withLock { $0 } }
 
@@ -682,7 +678,6 @@ public final class OhmJSREPL: @unchecked Sendable {
                 switch token.tabExit {
                 case .asScripted: break
                 case .close:
-                    repl.borrowed.withLock { $0.formUnion(opened) }
                     await repl.dispatcher.closeOwnedTabs(opened.filter { !token.own($0) })
                 case .keep:
                     repl.kept.withLock { $0.formUnion(opened.union(usedTab.map { [$0] } ?? [])) }
@@ -708,7 +703,6 @@ public final class OhmJSREPL: @unchecked Sendable {
                         await repl.dispatcher.waitForTabReady(id)
                         return opened
                     }
-                    _ = repl.borrowed.withLock { $0.insert(id) }
                     if token.own(id) {
                         await repl.dispatcher.waitForTabReady(id)
                     } else {

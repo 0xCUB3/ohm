@@ -153,9 +153,6 @@ extension AskSessionStore {
         return chat.delegatedTrustCeiling.map { .strictest(base, $0) } ?? base
     }
 
-    /// Whether this Mac, or one of its folders, gives agents Full Access.
-    var givesFullAccess: Bool { trust.dial == .handsFree || folders.values.contains { $0.settings.dial == .handsFree } }
-
     /// Keeps `settings` for this Mac's folder `path`: only what differs from any other folder's.
     func keep(_ settings: ChatFolderSettings, for path: String) {
         let path = resolved(AskFolder(path: path)).path ?? path

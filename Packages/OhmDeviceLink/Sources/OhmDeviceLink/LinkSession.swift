@@ -1051,7 +1051,7 @@ public struct DeviceLinkClient: Sendable {
         let reply = try await session.invoke(
             capability: capability, method: method, payload: payload, timeoutSeconds: timeout)
         guard reply.ok else {
-            throw DeviceLinkError.handshakeFailed(reply.errorMessage ?? "\(capability).\(method) failed")
+            throw DeviceLinkError.requestFailed(reply.errorMessage ?? "\(capability).\(method) failed")
         }
         return reply.payload
     }

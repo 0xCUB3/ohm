@@ -843,6 +843,13 @@ struct OhmReactiveWatchersTests {
             }
             #expect(lifecycle.events.withLock { $0 == ["fork", "merge", "handoff:feat/live"] })
 
+            // The folder an agent names on another Mac reaches the host that runs the task.
+            _ = await dispatcher.dispatch(
+                AgentToolCall(
+                    name: "delegate_task",
+                    argumentsJSON: #"{"task":"review","target":{"mac":"mini","workspace":"/Users/me/ohm"}}"#))
+            #expect(lifecycle.events.withLock { $0.last == "delegate:/Users/me/ohm" })
+
             let sockDir = URL(fileURLWithPath: "/tmp/ohm-compact-\(UUID().uuidString.prefix(8))", isDirectory: true)
             try FileManager.default.createDirectory(
                 at: sockDir, withIntermediateDirectories: true, attributes: [.posixPermissions: 0o700])
@@ -1000,6 +1007,7 @@ private final class StubLifecycleHost: AgentOrchestrationHost, AgentThreadLifecy
         throw AgentDelegationError.unavailable
     }
     func delegateTask(_ request: AgentDelegateTaskRequest) async throws -> AgentDelegatedTaskResult {
+        events.withLock { $0.append("delegate:\(request.target?.workspace ?? "")") }
         throw AgentDelegationError.unavailable
     }
     func taskStatus(taskID: UUID) async throws -> AgentDelegatedTaskStatus { throw AgentDelegationError.unavailable }

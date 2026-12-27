@@ -379,35 +379,11 @@ private struct OrbitMobileFolderIcon: View {
         folder.symbol.flatMap { $0.isEmpty ? nil : $0 } ?? (folder.isCollapsed ? "folder" : "folder.fill")
     }
 
-    private var tint: Color {
-        guard let color = folder.color, !color.matches(.folderDefault) else {
-            return space.settings.accent.color(with: environment.ohmAccent)
-        }
-        return Color(.sRGB, red: color.red, green: color.green, blue: color.blue, opacity: color.alpha)
-    }
-
     // MARK: - Body
 
     var body: some View {
         Image(systemName: symbol)
-            .foregroundStyle(
-                environment.colorScheme == .dark ? Self.lifted(tint.resolve(in: environment)) : tint)
-    }
-
-    // MARK: - Actions
-
-    /// `color` as it reads on a dark sidebar: brighter in its own hue, and lighter once that is at its brightest.
-    private static func lifted(_ color: Color.Resolved) -> Color {
-        let least: Float = 0.24
-        let luminance = 0.2126 * color.linearRed + 0.7152 * color.linearGreen + 0.0722 * color.linearBlue
-        guard luminance < least else { return Color(color) }
-        let brightest = max(color.linearRed, color.linearGreen, color.linearBlue)
-        let gain = brightest > 0 ? min(least / luminance, 1 / brightest) : 1
-        let white = max(0, (least - luminance * gain) / (1 - luminance * gain))
-        func channel(_ value: Float) -> Double { Double(value * gain * (1 - white) + white) }
-        return Color(
-            .sRGBLinear, red: channel(color.linearRed), green: channel(color.linearGreen),
-            blue: channel(color.linearBlue), opacity: Double(color.opacity))
+            .foregroundStyle(folder.tint(in: space, environment))
     }
 }
 

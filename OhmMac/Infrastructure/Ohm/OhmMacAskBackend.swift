@@ -1594,14 +1594,6 @@ final class OhmMacAskBackend: BrowserAskBackend {
         return await scheduledTaskDeliverer(task)
     }
 
-    var pendingSecretRequestsByThread: [UUID: SecretPromptRequest] {
-        secretRouter.pendingRequestsByThread
-    }
-
-    func pendingSecretRequest(for threadID: UUID) -> SecretPromptRequest? {
-        secretRouter.pendingRequest(for: threadID)
-    }
-
     func answerSecret(requestID: UUID, values: [String: String], approved: Bool) {
         secretRouter.answer(requestID: requestID, values: values, approved: approved)
     }
@@ -1673,14 +1665,6 @@ final class OhmAskSecretRouter {
 
     var onChanged: (@MainActor (_ threadID: UUID, _ request: SecretPromptRequest?) -> Void)?
     private var pending: [UUID: Pending] = [:]
-
-    var pendingRequestsByThread: [UUID: SecretPromptRequest] {
-        var result: [UUID: SecretPromptRequest] = [:]
-        for entry in pending.values where result[entry.threadID] == nil {
-            result[entry.threadID] = entry.request
-        }
-        return result
-    }
 
     // MARK: - Actions
 

@@ -238,15 +238,6 @@ final class OhmOhmBrowserBridge: OhmBrowserBridge {
         application.pages.reconcile()
     }
 
-    func keepOwnTabs(except borrowed: Set<UUID> = []) {
-        let leaving = borrowed.union(opening)
-        for space in spaces() {
-            for tab in space.tabs.models where tab.agentID == agentID && !leaving.contains(tab.id) {
-                keep(tab.id, in: space)
-            }
-        }
-    }
-
     private func keep(_ tabID: UUID, in space: SpaceModel) {
         (normalWindowModels(over: space).first?.browser ?? application.browser).keepAgentTab(tabID, in: space.id)
     }

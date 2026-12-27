@@ -82,27 +82,10 @@ struct OrbitMobileAskConversation: View {
                 OrbitMobileAskPairingPrompt(deviceLink: intelligence.deviceLink)
             } else if let ask, let chat = chatID.flatMap(ask.thread), !chat.turns.isEmpty, !awaitsTurns(chat) {
                 VStack(spacing: 0) {
-                    if horizontalSizeClass == .regular, let parent = chat.parentThreadID.flatMap(ask.visibleThread) {
-                        Button {
-                            model.openChat(parent)
-                        } label: {
-                            HStack(spacing: 6) {
-                                Image(systemName: "chevron.left").imageScale(.small).fontWeight(.semibold)
-                                Text(verbatim: parent.title).lineLimit(1).truncationMode(.tail)
-                                Spacer(minLength: 0)
-                                if let role = chat.delegatedRole, !role.isEmpty {
-                                    Text(verbatim: role).foregroundStyle(.secondary).lineLimit(1)
-                                }
-                            }
-                            .font(.subheadline)
-                            .padding(.horizontal, margin)
-                            .frame(height: 36)
-                            .contentShape(Rectangle())
-                        }
-                        .buttonStyle(.plain)
-                        .accessibilityLabel("Back to “\(parent.title)”")
-                        Divider()
-                    }
+                    // A stack has its own way back.
+                    OrbitAskParentBar(
+                        ask: ask, chatID: chat.id, margin: margin, showsParent: horizontalSizeClass == .regular,
+                        open: model.openChat)
                     transcript(of: chat, in: ask)
                 }
             } else if let ask, model.canChat, !model.selectedSpaceIsLocked, isNewChat(in: ask) {
@@ -341,7 +324,7 @@ struct OrbitMobileAskConversation: View {
                             }
                             return model.openLink(url, from: page)
                         },
-                        onOpenChat: { if let chat = ask.thread($0) { model.openChat(chat) } },
+                        onOpenChat: { ask.visibleThread($0).map(model.openChat) },
                         onReportProblem: { model.reportProblem(turn: $0) }
                     )
                     if UIDevice.current.userInterfaceIdiom == .pad,
@@ -372,8 +355,7 @@ struct OrbitMobileAskConversation: View {
                     .padding(.top, 4)
                 }
                 OrbitAskWaitingForBackgroundRow(
-                    thread: chat, ask: ask,
-                    onOpenChat: { if let child = ask.visibleThread($0) { model.openChat(child) } })
+                    thread: chat, ask: ask, onOpenChat: { ask.visibleThread($0).map(model.openChat) })
             }
             .padding(.vertical, 16)
             .frame(maxWidth: Self.readingWidth, alignment: .leading)
