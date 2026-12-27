@@ -249,7 +249,12 @@ final class OhmMenuBarWatcher: NSObject {
             observe(distributed, .init("com.apple.screenIsUnlocked")) {
                 $0.screenDidChange(locked: false, asleep: false)
             },
+            observe(.default, NSWindow.didBecomeKeyNotification) { $0.ohmPageDidChange() },
             observe(.default, NSWindow.didBecomeMainNotification) { $0.ohmPageDidChange() },
+            observe(.default, NSWindow.didResignKeyNotification) { $0.ohmPageDidChange() },
+            observe(.default, NSWindow.willCloseNotification) { watcher in
+                Task { @MainActor in watcher.ohmPageDidChange() }
+            },
             // macOS names the next app while a private window of Ohm's still has the keyboard.
             observe(.default, NSApplication.didResignActiveNotification) { $0.appDidChange() },
             observe(.default, .NSSystemClockDidChange) { $0.reloadPreferences() },
@@ -328,8 +333,9 @@ final class OhmMenuBarWatcher: NSObject {
         followOhmPage()
         refresh()
         let page = OhmPage.inFront
-        guard page.map({ Sight(pid: getpid(), title: $0.title, url: $0.address?.absoluteString) }) != lastSight
-        else { return }
+        let wasSkipped: Bool = if case .skipped = lastEvent?.outcome { true } else { false }
+        let sight = page.map { Sight(pid: getpid(), title: $0.title, url: $0.address?.absoluteString) }
+        guard wasSkipped || sight != lastSight else { return }
         scheduleCapture()
     }
 
@@ -440,7 +446,10 @@ final class OhmMenuBarWatcher: NSObject {
         let isAllowed = gate.evaluateCapture(
             secureInputActive: ActivitySnapshotReader.isSecureInputActive(), excluded: match != nil,
             screenRecordingGranted: hasScreenRecording, accessibilityGranted: hasAccessibility)
-        if let reason = gate.skipReason(excludedBy: match) { note(app, .skipped(reason)) }
+        if let reason = gate.skipReason(excludedBy: match) {
+            lastSight = nil
+            note(app, .skipped(reason))
+        }
         return isAllowed
     }
 
@@ -548,7 +557,8 @@ private struct OhmPage {
     static var inFront: OhmPage? {
         guard let application = (NSApp.mainMenu as? BrowserMacMainMenu)?.shell?.application else { return nil }
         let pools = [application.privatePages] + application.windowCoordinator.openWindowPages
-        let front = NSApp.orderedWindows.lazy.filter(\.isVisible).compactMap { window in
+        let ordered = [NSApp.keyWindow, NSApp.mainWindow].compactMap(\.self) + NSApp.orderedWindows
+        let front = ordered.lazy.filter(\.isVisible).compactMap { window in
             pools.first { $0.presentationWindow === window }.map { (window: window, pool: $0) }
         }.first
         guard let front else { return nil }

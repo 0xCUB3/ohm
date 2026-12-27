@@ -838,7 +838,7 @@ final class OhmTakeoverHost {
         switch session.target.source {
         case .tab(let tabID, let spaceID, let page):
             guard let space = unlockedShareableSpaces().first(where: { $0.id == spaceID }),
-                let tab = space.tabs.models.first(where: { $0.id == tabID && $0.nativeView == nil }),
+                let tab = space.tabs.models.first(where: { $0.id == tabID && OhmOhmBrowserBridge.showsWebPage($0) }),
                 application.pages.residentPage(ofTab: tabID) === page
             else { return false }
             return tab.agentID == thread.id || thread.boundTabID == tabID

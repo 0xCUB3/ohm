@@ -2605,7 +2605,7 @@ final class AskSessionStore {
     }
 
     /// Cuts every turn short for a restart and saves all of it before returning, since nothing that waits is sure to
-    /// run once the app quits. Unlike `stop(_:)` it forgets no watched job, pull request or delegated task.
+    /// run once the app quits. Unlike `stop(_:)` it forgets no pull request, scheduled task or delegated task.
     func suspendForRestart() {
         // Turning AI off ends the work for good; only a quit means to go on with it.
         let goesOn = OhmAIFeatures.shared.isEnabled

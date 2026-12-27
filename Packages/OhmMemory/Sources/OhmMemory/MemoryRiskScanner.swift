@@ -127,6 +127,11 @@ public enum MemoryRiskScanner {
                 "$1[REDACTED:secret]"
             ),
             (
+                "spoken_secret",
+                #"(?i)\b((?:use|uses|used|enter|type|set|keep)\s+(?:the\s+|my\s+|our\s+)?(?:password|passphrase|passcode)\s+)(?!\[REDACTED:|(?:manager|managers|field|fields|prompt|prompts|dialog|setting|settings|policy|policies|sharing|reset|autofill|entry|entries|check|checks)\b)[^\s"'`,;()\[\]{}<>]{4,}"#,
+                "$1[REDACTED:secret]"
+            ),
+            (
                 "assigned_secret",
                 #"(?i)(?:\b|(?<=%[0-9a-f]{2}))(aws_secret_access_key|api[_-]?key|apikey|client[_-]?secret|secret(?:[_-]?key)?|access[_-]?token|refresh[_-]?token|auth[_-]?token|private[_-]?key|token|password|passwd)(\\?["']?)\s*([:=]|%3[ad])\s*(?!\[REDACTED:)(?:"(?:[^"\\\r\n]|\\.)*"|'(?:[^'\\\r\n]|\\.)*'|\\"(?:[^"\\\r\n]|\\[^"\r\n])*\\"|(?![$<{]|(?:string|number|boolean|bool|int|str|null|nil|none|true|false|undefined)\b|[A-Za-z_]+(?:\.[A-Za-z_]+)+(?:[\s,;)]|$))[^\s"'`,;&()\[\]{}<>]{4,}(?![(.\[\w]))"#,
                 "$1$2$3 [REDACTED:secret]"

@@ -369,7 +369,7 @@
     {
       "id": "ask-auto-resume-and-persistent-job-watches",
       "category": "new",
-      "message": "Interrupted Ask chats now pick up where they left off after a quit or restart, and background jobs, PR watches, and subagents survive restarts to wake their parent chats. Ohm skips stopped, private, locked, or approval-waiting chats and caps consecutive retries so nothing loops forever.",
+      "message": "Interrupted Ask chats now pick up where they left off after a quit or restart, and PR watches, scheduled tasks, and subagents survive restarts to wake their parent chats. Ohm skips stopped, private, locked, or approval-waiting chats and caps consecutive retries so nothing loops forever.",
       "platforms": [
         "mac"
       ]
