@@ -1,0 +1,225 @@
+import Darwin
+import Foundation
+import Synchronization
+import Testing
+
+@testable import OhmMemory
+
+@Suite("Context Awareness block storage")
+struct ContextBlockStoreTests {
+    // MARK: - Types
+
+    private final class Spy: MemorySearchIndexSpy {
+        let operations = Mutex<[String]>([])
+        func recordIndexOperation(_ operation: String) { operations.withLock { $0.append(operation) } }
+    }
+
+    // MARK: - Variables
+
+    private let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+    private let space = UUID()
+    private var context: MemoryAccessContext {
+        MemoryAccessContext(spaceID: space.uuidString.lowercased(), isPrivateSpace: false)
+    }
+
+    // MARK: - Actions - Fixtures
+
+    private func store(
+        spy: Spy? = nil, maxRevisions: Int = 50_000, maxBytes: Int = 250 * 1024 * 1024,
+        preferences: ActivityWatcherPreferences = .init(isEnabled: true)
+    ) -> ContextBlockStore {
+        ContextBlockStore(
+            databaseURL: directory.appendingPathComponent("blocks.sqlite"), maxRevisions: maxRevisions,
+            maxCompressedBytes: maxBytes, spy: spy, preferencesProvider: { preferences })
+    }
+
+    private func capture(
+        _ text: String, title: String = "Notes", spaceID: UUID? = nil, age: Double = 0,
+        coverage: ContextCoverage = .full
+    ) -> ContextCapture {
+        ContextCapture(
+            capturedAt: Date().addingTimeInterval(-age), spaceID: spaceID, kind: .draftInput,
+            bundleID: "test.writer", appName: "Writer", title: title, text: text, coverage: coverage)
+    }
+
+    // MARK: - Actions - Persistence
+
+    @Test func largeDocumentRoundTripAndEdit() async throws {
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let store = store()
+        let paragraph = String(repeating: "A line with whitespace, café 👩🏽‍🚀 and punctuation.  ", count: 65)
+        let original = (0..<300).map { "\($0) \(paragraph)\r\n\n" }.joined() + "Tailmarker"
+        #expect(original.utf8.count > 1_000_000)
+        let first = try #require(try await store.record(capture(original, spaceID: space)))
+        let stats = try await store.stats()
+        #expect(stats.blockCount > 200)
+        #expect(stats.compressedBytes < original.utf8.count)
+        var info = stat()
+        for suffix in ["", "-wal", "-shm"] {
+            #expect(lstat(store.databaseURL.path + suffix, &info) == 0)
+            #expect(info.st_mode & 0o777 == 0o600)
+        }
+        await store.relieveMemoryPressure()
+        #expect(await !store.isOpen)
+        let hits = try await store.search(query: "Tailmarker", context: context)
+        #expect(hits.map(\.revision.id) == [first.id])
+        var offset = 0
+        var result = ""
+        while true {
+            let page = try #require(
+                try await store.readRevision(id: first.id, offset: offset, maxChars: 11_971, context: context))
+            result += page.text
+            #expect(page.offset == offset && page.totalChars == first.totalChars)
+            #expect(page.hasMore == (page.nextOffset != nil))
+            guard let next = page.nextOffset else { break }
+            try #require(next > offset)
+            offset = next
+        }
+        #expect(result.utf8.elementsEqual(original.utf8))
+        let edit = original.replacingOccurrences(of: "\n160 ", with: "\nRevised paragraph 160 ")
+        let second = try #require(try await store.record(capture(edit, spaceID: space)))
+        #expect(first.id != second.id && first.sourceID == second.sourceID)
+        let changed = try await store.stats()
+        #expect(changed.blockCount == stats.blockCount + 1)
+        try await store.forgetRevision(id: first.id)
+        #expect(try await store.stats().blockCount == stats.blockCount)
+        #expect(try await store.search(query: "Tailmarker", context: context).map(\.revision.id) == [second.id])
+    }
+
+    @Test func scopeAndAccess() async throws {
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let spy = Spy()
+        let store = store(spy: spy)
+        let other = UUID()
+        let a = try #require(try await store.record(capture("sharedword", spaceID: space)))
+        let b = try #require(try await store.record(capture("sharedword", spaceID: other)))
+        let mac = try #require(try await store.record(capture("sharedword")))
+        #expect(try await store.stats().blockCount == 3)
+        #expect(try await store.readRevision(id: b.id, context: context) == nil)
+        #expect(try await store.recent(spaceID: other, context: context).isEmpty)
+        #expect(try await store.recent(includeMacWide: false, context: context).map(\.id) == [a.id])
+        #expect(
+            try await store.search(query: "sharedword", context: context).map(\.revision.id).sorted() == [a.id, mac.id])
+        #expect(try await store.overview(context: context).total == 2)
+        let unbound = MemoryAccessContext(isPrivateSpace: false)
+        #expect(try await store.recent(context: unbound).map(\.id) == [mac.id])
+        #expect(try await store.search(query: "sharedword", spaceID: space, context: unbound).isEmpty)
+        await store.relieveMemoryPressure()
+        spy.operations.withLock { $0.removeAll() }
+        let blocked = MemoryAccessContext(spaceID: space.uuidString, isPrivateSpace: true)
+        #expect(try await store.recent(context: blocked).isEmpty)
+        #expect(try await store.search(query: "sharedword", context: blocked).isEmpty)
+        #expect(try await store.overview(context: blocked) == .empty)
+        #expect(try await store.readRevision(id: a.id, context: blocked) == nil)
+        for locked in [false, true] {
+            let denied = ContextCapture(
+                spaceID: space, kind: .webPage, bundleID: "app.ohm.browser", appName: "Ohm",
+                title: "Secret", text: "private", isPrivateSpace: !locked, isLockedSpace: locked)
+            #expect(try await store.record(denied) == nil)
+        }
+        #expect(spy.operations.withLock { $0.isEmpty })
+    }
+
+    @Test func redactionAcrossBoundaryAndMetadata() async throws {
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let store = store()
+        let secret = "ghp_" + String(repeating: "Z", count: 35)
+        let input = ContextCapture(
+            spaceID: space, kind: .webPage, bundleID: "app.ohm.browser", appName: "Ohm",
+            canonicalURL: "https://example.org/?token=sensitivedata", title: secret,
+            text: String(repeating: "x", count: 3993) + " " + secret + " endmarker")
+        let revision = try #require(try await store.record(input))
+        #expect(!revision.title.contains(secret))
+        #expect(revision.canonicalURL?.contains("sensitivedata") == false)
+        let page = try #require(try await store.readRevision(id: revision.id, context: context))
+        #expect(page.text.hasSuffix("[REDACTED:github_token] endmarker"))
+        #expect(try await store.search(query: String(secret.dropFirst(4)), context: context).isEmpty)
+        #expect(try await store.search(query: "endmarker", context: context).count == 1)
+    }
+
+    @Test func forgetSuppressesOnlyTheForgottenScope() async throws {
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let store = store()
+        let old = try #require(try await store.record(capture("oldmarker")))
+        let current = try #require(try await store.record(capture("currentmarker")))
+        try await store.forgetRevision(id: old.id)
+        #expect(try await store.record(capture("oldmarker")) == nil)
+        #expect(try await store.search(query: "oldmarker", context: context).isEmpty)
+        #expect(try await store.stats().blockCount == 1)
+        try await store.forgetSource(id: current.sourceID)
+        await store.relieveMemoryPressure()
+        #expect(try await store.record(capture("newmarker")) == nil)
+        #expect(try await store.stats().blockCount == 0)
+        #expect(try await store.search(query: "currentmarker", context: context).isEmpty)
+        #expect(try await store.record(capture("currentmarker", spaceID: space)) != nil)
+        try await store.delete(since: nil)
+        #expect(try await store.record(capture("oldmarker")) != nil)
+    }
+
+    @Test func partialCapturesAndDwell() async throws {
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let store = store()
+        let first = try #require(try await store.record(capture("alpha\n", age: 120, coverage: .partial)))
+        let seen = try #require(try await store.record(capture("alpha\n", age: 5, coverage: .partial)))
+        #expect(seen.seenCount == 2 && seen.dwellSeconds == 60)
+        let next = try #require(try await store.record(capture("beta", coverage: .partial)))
+        #expect(first.id == next.id && next.seenCount == 3)
+        #expect(try await store.readRevision(id: first.id, context: context)?.text == "alpha\nbeta")
+        #expect(try await store.search(query: "beta", app: "Writer", kinds: [.draftInput], context: context).count == 1)
+        #expect(try await store.search(query: "beta", kinds: [.meetingAudio], context: context).isEmpty)
+        #expect(try await store.recent(before: first.capturedAt, context: context).isEmpty)
+    }
+
+    @Test func pruneAndDeleteCollectOrphans() async throws {
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let store = store(maxRevisions: 2)
+        try await store.record(capture("expiredmarker", age: 90_000))
+        try await store.record(capture("first", age: 3600), retentionDays: 1)
+        #expect(try await store.stats().blockCount == 1)
+        try await store.record(capture("middle", age: 500))
+        try await store.record(capture("latest"))
+        #expect(try await store.stats().blockCount == 2)
+        try await store.delete(since: Date().addingTimeInterval(-300))
+        #expect(try await store.stats().blockCount == 1)
+        #expect(try await store.recent(context: context).map(\.previewText) == ["middle"])
+        await store.relieveMemoryPressure()
+        let limited = self.store(maxBytes: 20)
+        #expect(try await limited.record(capture("this document is larger than the whole budget")) == nil)
+        #expect(try await limited.recent(context: context).map(\.previewText) == ["middle"])
+        try await limited.record(capture("replacement"))
+        #expect(try await limited.recent(context: context).map(\.previewText) == ["replacement"])
+        #expect(try await limited.stats().blockCount == 1)
+    }
+
+    @Test func optInAndExclusions() async throws {
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let key = UUID().uuidString
+        let defaults = try #require(UserDefaults(suiteName: key))
+        defer { defaults.removePersistentDomain(forName: key) }
+        defaults.set(true, forKey: ActivityWatcherPreferences.enabledKey)
+        var prefs = ActivityWatcherPreferences.load(from: defaults)
+        #expect(prefs.webPageCaptureEnabled && prefs.nativeAppCaptureEnabled)
+        #expect(
+            !prefs.clipboardCaptureEnabled && !prefs.notificationsCaptureEnabled && !prefs.meetingAudioCaptureEnabled)
+        prefs.nativeAppCaptureEnabled = false
+        prefs.webPageCaptureEnabled = false
+        prefs.clipboardCaptureEnabled = true
+        prefs.notificationsCaptureEnabled = true
+        prefs.meetingAudioCaptureEnabled = true
+        prefs.save(to: defaults, notify: false)
+        #expect(ActivityWatcherPreferences.load(from: defaults) == prefs)
+        #expect(try await store(preferences: prefs).record(capture("private")) == nil)
+        let store = store()
+        for kind in [ContextCaptureKind.clipboard, .notification, .meetingAudio, .webPage] {
+            #expect(
+                try await store.record(
+                    ContextCapture(kind: kind, bundleID: "test", appName: "Test", title: "", text: "content")) == nil)
+        }
+        for domain in ["online.chase.com", "mychart.example.org", "login.example.com", "wallet.example.net"] {
+            #expect(ActivityWatcherExclusion.isExcluded(bundleID: nil, appName: nil, url: "https://\(domain)/"))
+        }
+        #expect(!ActivityWatcherExclusion.isExcluded(bundleID: nil, appName: nil, url: "https://notchase.com/"))
+        #expect(ActivityWatcherExclusion.isExcluded(bundleID: "com.duosecurity.helper", appName: nil))
+        #expect(await !store.isOpen)
+    }
+}

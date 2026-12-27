@@ -81,7 +81,9 @@ public struct ActivityClearRange: Identifiable, Sendable {
 
     /// Deletes this range from `store`.
     public func clear(_ store: ActivityMemoryStore, now: Date = Date()) async throws {
-        if let start = start(now) { try await store.clear(since: start) } else { try await store.clear() }
+        let cutoff = start(now)
+        if store === ActivityMemoryStore.shared { try await ContextBlockStore.shared.delete(since: cutoff) }
+        if let cutoff { try await store.clear(since: cutoff) } else { try await store.clear() }
     }
 }
 
@@ -148,6 +150,11 @@ public struct ActivityWatcherExclusion: Sendable, Equatable {
         "com.dashlane.dashlanephonefinal",
         // LastPass
         "com.lastpass.lastpass",
+        // Authenticators and additional vaults
+        "com.google.authenticator", "com.microsoft.azureauthenticator", "com.authy.authy",
+        "com.duosecurity.duomobile", "com.yubico.yubioath", "com.apple.appleidsettings",
+        "com.apple.passwords.extension", "com.apple.authenticationservicescore.authenticationservicesagent",
+        "com.enpass.mac", "com.keepersecurity.keeper", "com.protonpass.macos",
         // System authentication and security dialogs
         "com.apple.securityagent",
         "com.apple.localauthentication.uiagent",
@@ -162,7 +169,8 @@ public struct ActivityWatcherExclusion: Sendable, Equatable {
         "keepass",
         "dashlane",
         "lastpass",
-        "securityagent",
+        "securityagent", "authenticator", "authy", "duo mobile", "proton pass", "enpass", "nordpass",
+        "strongbox", "keeper password", "yubico", "roboform",
     ]
 
     /// Exact lowercased app names that always trigger exclusion.
@@ -175,18 +183,34 @@ public struct ActivityWatcherExclusion: Sendable, Equatable {
         "1password.com",
         "bitwarden.com",
         "dashlane.com",
-        "lastpass.com",
+        "lastpass.com", "protonpass.com", "pass.proton.me", "keepersecurity.com", "nordpass.com",
+        "passwords.google.com", "dashlane.io", "authy.com",
     ]
 
-    /// Human-readable names of always-protected password managers shown in Settings.
-    public static let builtInProtectedLabels: [String] = [
-        "1Password",
-        "Bitwarden",
-        "Dashlane",
-        "KeePassXC",
-        "Keychain Access",
-        "LastPass",
-        "Passwords",
+    private static let protectedBundlePrefixes = [
+        "com.agilebits.", "com.1password.", "com.bitwarden.", "com.apple.passwords.",
+        "com.keepersecurity.", "com.duosecurity.", "com.authy.", "com.proton.pass.", "com.yubico.",
+        "com.microsoft.azureauthenticator.", "com.google.authenticator.", "com.apple.localauthentication.",
+    ]
+
+    private static let protectedDomains: Set<String> = [
+        "chase.com", "bankofamerica.com", "wellsfargo.com", "citi.com", "capitalone.com", "americanexpress.com",
+        "usbank.com", "discover.com", "hsbc.com", "barclays.co.uk", "schwab.com", "fidelity.com", "vanguard.com",
+        "robinhood.com", "coinbase.com", "paypal.com", "venmo.com", "cash.app", "stripe.com", "wise.com",
+        "mychart.com", "myhealthonline.sutterhealth.org", "kaiserpermanente.org", "kp.org", "mayoclinic.org",
+        "patientportal.com", "athenahealth.com", "healthcare.gov", "accounts.google.com", "login.live.com",
+        "appleid.apple.com", "account.apple.com", "idmsa.apple.com", "okta.com", "auth0.com", "duosecurity.com",
+        "login.microsoftonline.com", "login.gov", "id.me",
+    ]
+
+    private static let protectedHostLabels: Set<String> = [
+        "bank", "banking", "onlinebanking", "netbanking", "finance", "payments", "brokerage", "wallet",
+        "health", "myhealth", "mychart", "patient", "patients", "patientportal", "medical", "ehr",
+        "auth", "login", "signin", "sign-in", "sso", "oauth", "oauth2", "mfa", "2fa", "authenticate",
+    ]
+
+    public static let builtInProtectedLabels = [
+        "Password managers", "Authenticators", "Sign-in pages", "Banking and payments", "Health portals",
     ]
 
     /// The system's own password and sign-in prompts, among the bundle identifiers above.
@@ -222,7 +246,11 @@ public struct ActivityWatcherExclusion: Sendable, Equatable {
 
         if !normalizedBundle.isEmpty {
             if signInPromptBundleIDs.contains(normalizedBundle) { return .signInPrompt }
-            if builtInExcludedBundleIDs.contains(normalizedBundle) { return .passwordManager }
+            if builtInExcludedBundleIDs.contains(normalizedBundle)
+                || protectedBundlePrefixes.contains(where: normalizedBundle.hasPrefix)
+            {
+                return .passwordManager
+            }
             if builtInExcludedAppNames.contains(where: {
                 normalizedBundle.contains($0.replacingOccurrences(of: " ", with: ""))
             }) {
@@ -247,6 +275,11 @@ public struct ActivityWatcherExclusion: Sendable, Equatable {
 
         if let host = extractedHost(from: url) {
             if matchesAnyDomain(host: host, domains: builtInExcludedHosts) { return .passwordManager }
+            if host.split(separator: ".").contains(where: { protectedHostLabels.contains(String($0)) })
+                || protectedDomains.contains(where: { host == $0 || host.hasSuffix("." + $0) })
+            {
+                return .domain(host)
+            }
             if matchesAnyDomain(host: host, domains: userExcludedDomains) { return .domain(host) }
         }
         return nil
@@ -278,13 +311,18 @@ public struct ActivityWatcherExclusion: Sendable, Equatable {
 }
 
 /// Shared `UserDefaults` storage for Context Awareness settings. The keys keep the feature's first name.
-/// Everything defaults to OFF so no capture, menu bar item, or SQLite database is created until opted in.
+/// The watcher defaults to OFF so no capture, menu bar item, or SQLite database is created until opted in.
 public struct ActivityWatcherPreferences: Sendable, Equatable {
     // MARK: - Static Variables
 
     public static let enabledKey = "ohm.activityWatcher.enabled"
     public static let showsMenuBarItemKey = "ohm.activityWatcher.showsMenuBarItem"
     public static let screenTextCaptureKey = "ohm.activityWatcher.screenTextCapture"
+    public static let webPageCaptureKey = "ohm.activityWatcher.webPageCapture"
+    public static let nativeAppCaptureKey = "ohm.activityWatcher.nativeAppCapture"
+    public static let clipboardCaptureKey = "ohm.activityWatcher.clipboardCapture"
+    public static let notificationsCaptureKey = "ohm.activityWatcher.notificationsCapture"
+    public static let meetingAudioCaptureKey = "ohm.activityWatcher.meetingAudioCapture"
     public static let retentionDaysKey = "ohm.activityWatcher.retentionDays"
     public static let excludedAppsKey = "ohm.activityWatcher.excludedApps"
     public static let excludedDomainsKey = "ohm.activityWatcher.excludedDomains"
@@ -303,6 +341,11 @@ public struct ActivityWatcherPreferences: Sendable, Equatable {
     public var isEnabled: Bool
     public var showsMenuBarItem: Bool
     public var screenTextCaptureEnabled: Bool
+    public var webPageCaptureEnabled: Bool
+    public var nativeAppCaptureEnabled: Bool
+    public var clipboardCaptureEnabled: Bool
+    public var notificationsCaptureEnabled: Bool
+    public var meetingAudioCaptureEnabled: Bool
     public var retentionPeriod: ActivityRetentionPeriod
     public var excludedApps: [String]
     public var excludedDomains: [String]
@@ -315,6 +358,11 @@ public struct ActivityWatcherPreferences: Sendable, Equatable {
         isEnabled: Bool = false,
         showsMenuBarItem: Bool = false,
         screenTextCaptureEnabled: Bool = false,
+        webPageCaptureEnabled: Bool = true,
+        nativeAppCaptureEnabled: Bool = true,
+        clipboardCaptureEnabled: Bool = false,
+        notificationsCaptureEnabled: Bool = false,
+        meetingAudioCaptureEnabled: Bool = false,
         retentionPeriod: ActivityRetentionPeriod = .sevenDays,
         excludedApps: [String] = [],
         excludedDomains: [String] = [],
@@ -323,10 +371,31 @@ public struct ActivityWatcherPreferences: Sendable, Equatable {
         self.isEnabled = isEnabled
         self.showsMenuBarItem = showsMenuBarItem
         self.screenTextCaptureEnabled = screenTextCaptureEnabled
+        self.webPageCaptureEnabled = webPageCaptureEnabled
+        self.nativeAppCaptureEnabled = nativeAppCaptureEnabled
+        self.clipboardCaptureEnabled = clipboardCaptureEnabled
+        self.notificationsCaptureEnabled = notificationsCaptureEnabled
+        self.meetingAudioCaptureEnabled = meetingAudioCaptureEnabled
         self.retentionPeriod = retentionPeriod
         self.excludedApps = excludedApps
         self.excludedDomains = excludedDomains
         self.pausedUntil = pausedUntil
+    }
+
+    // MARK: - Actions - Capture sources
+
+    /// Web and native selections and drafts follow their originating app's setting.
+    public func allows(_ kind: ContextCaptureKind, inBrowser: Bool) -> Bool {
+        let enabled: [ContextCaptureKind: Bool] = [
+            .webPage: webPageCaptureEnabled,
+            .nativeApp: nativeAppCaptureEnabled,
+            .draftInput: inBrowser ? webPageCaptureEnabled : nativeAppCaptureEnabled,
+            .selection: inBrowser ? webPageCaptureEnabled : nativeAppCaptureEnabled,
+            .clipboard: clipboardCaptureEnabled,
+            .notification: notificationsCaptureEnabled,
+            .meetingAudio: meetingAudioCaptureEnabled,
+        ]
+        return enabled[kind] ?? false
     }
 
     // MARK: - Actions - Pausing
@@ -347,6 +416,11 @@ public struct ActivityWatcherPreferences: Sendable, Equatable {
             isEnabled: defaults.bool(forKey: enabledKey),
             showsMenuBarItem: defaults.bool(forKey: showsMenuBarItemKey),
             screenTextCaptureEnabled: defaults.bool(forKey: screenTextCaptureKey),
+            webPageCaptureEnabled: defaults.object(forKey: webPageCaptureKey) as? Bool ?? true,
+            nativeAppCaptureEnabled: defaults.object(forKey: nativeAppCaptureKey) as? Bool ?? true,
+            clipboardCaptureEnabled: defaults.object(forKey: clipboardCaptureKey) as? Bool ?? false,
+            notificationsCaptureEnabled: defaults.object(forKey: notificationsCaptureKey) as? Bool ?? false,
+            meetingAudioCaptureEnabled: defaults.object(forKey: meetingAudioCaptureKey) as? Bool ?? false,
             retentionPeriod: period,
             excludedApps: defaults.stringArray(forKey: excludedAppsKey) ?? [],
             excludedDomains: defaults.stringArray(forKey: excludedDomainsKey) ?? [],
@@ -358,6 +432,11 @@ public struct ActivityWatcherPreferences: Sendable, Equatable {
         defaults.set(isEnabled, forKey: Self.enabledKey)
         defaults.set(showsMenuBarItem, forKey: Self.showsMenuBarItemKey)
         defaults.set(screenTextCaptureEnabled, forKey: Self.screenTextCaptureKey)
+        defaults.set(webPageCaptureEnabled, forKey: Self.webPageCaptureKey)
+        defaults.set(nativeAppCaptureEnabled, forKey: Self.nativeAppCaptureKey)
+        defaults.set(clipboardCaptureEnabled, forKey: Self.clipboardCaptureKey)
+        defaults.set(notificationsCaptureEnabled, forKey: Self.notificationsCaptureKey)
+        defaults.set(meetingAudioCaptureEnabled, forKey: Self.meetingAudioCaptureKey)
         defaults.set(retentionPeriod.rawValue, forKey: Self.retentionDaysKey)
         defaults.set(excludedApps, forKey: Self.excludedAppsKey)
         defaults.set(excludedDomains, forKey: Self.excludedDomainsKey)

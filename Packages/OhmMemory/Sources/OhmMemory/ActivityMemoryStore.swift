@@ -87,6 +87,24 @@ public struct ActivityOverview: Sendable, Equatable, Codable {
     public let appCount: Int
     public var apps: [App]
     public var recent: [Entry]
+
+    // MARK: - Actions - Combined history
+
+    public func merging(_ other: ActivityOverview) -> ActivityOverview {
+        let groups = Dictionary(grouping: apps + other.apps, by: \.appName)
+        let counts: [App] = groups.map { name, entries in
+            App(
+                appName: name, count: entries.reduce(0) { $0 + $1.count },
+                emptyTextCount: entries.reduce(0) { $0 + $1.emptyTextCount })
+        }
+        let merged = counts.sorted { $0.count == $1.count ? $0.appName < $1.appName : $0.count > $1.count }
+        return ActivityOverview(
+            total: total + other.total, emptyTextCount: emptyTextCount + other.emptyTextCount,
+            oldest: [oldest, other.oldest].compactMap { $0 }.min(),
+            newest: [newest, other.newest].compactMap { $0 }.max(),
+            appCount: groups.count, apps: Array(merged.prefix(32)),
+            recent: Array((recent + other.recent).sorted { $0.lastSeenAt > $1.lastSeenAt }.prefix(6)))
+    }
 }
 
 /// Summary metrics for the local activity timeline database.
@@ -139,9 +157,12 @@ public actor ActivityMemoryStore {
     private static let selectColumns = columnNames.joined(separator: ", ")
     private static let latestSQL =
         "SELECT \(selectColumns) FROM activity ORDER BY last_seen_at DESC, id DESC LIMIT 1"
+    // Historical Ohm rows have no Space owner. Never include them in an agent's scoped results or counts.
+    private static let otherApps =
+        " AND (?5=0 OR (a.bundle_id NOT LIKE 'app.ohm.browser%' AND a.app_name != 'Ohm' COLLATE NOCASE))"
     private static let activityWindow =
-        "FROM activity WHERE last_seen_at >= ?1 AND last_seen_at < ?3 "
-        + "AND (?2 = '' OR LOWER(app_name) = ?2 OR LOWER(bundle_id) = ?2)"
+        "FROM activity a WHERE last_seen_at >= ?1 AND last_seen_at < ?3 "
+        + "AND (?2 = '' OR LOWER(app_name) = ?2 OR LOWER(bundle_id) = ?2)" + otherApps
     private static let recentSQL =
         "SELECT \(selectColumns) \(activityWindow) ORDER BY last_seen_at DESC, id DESC LIMIT ?4"
     private static let overviewSQL = """
@@ -149,13 +170,14 @@ public actor ActivityMemoryStore {
                SUM(COUNT(*)) OVER (), MIN(MIN(timestamp)) OVER (), MAX(MAX(last_seen_at)) OVER (),
                COUNT(*) OVER (), SUM(SUM(summary_text = '')) OVER ()
         \(activityWindow)
-        GROUP BY app ORDER BY rows DESC, app LIMIT 32
+        GROUP BY app ORDER BY rows DESC, app LIMIT ?4
         """
     private static let searchSQL =
         "SELECT \(columnNames.map { "a.\($0)" }.joined(separator: ", ")), \(bm25Expr) "
         + "FROM activity_fts JOIN activity a ON a.id = activity_fts.rowid "
         + "WHERE activity_fts MATCH ?1 AND a.last_seen_at >= ?2 "
-        + "AND (?3 = '' OR LOWER(a.app_name) = ?3 OR LOWER(a.bundle_id) = ?3) ORDER BY \(bm25Expr) ASC LIMIT ?4"
+        + "AND (?3 = '' OR LOWER(a.app_name) = ?3 OR LOWER(a.bundle_id) = ?3)" + otherApps
+        + " ORDER BY \(bm25Expr) ASC LIMIT ?4"
     private static let insertSQL =
         "INSERT INTO activity(timestamp, last_seen_at, bundle_id, app_name, window_title, url, summary_text, "
         + "content_hash, seen_count) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, 1)"
@@ -297,7 +319,8 @@ public actor ActivityMemoryStore {
 
     /// Returns the most recent activity rows visible to `context`, those last seen before `before` when given. Zero SQLite opens in a Private Space.
     public func recent(
-        limit: Int = 20, since: Date? = nil, before: Date? = nil, app: String? = nil, context: MemoryAccessContext
+        limit: Int = 20, since: Date? = nil, before: Date? = nil, app: String? = nil, otherAppsOnly: Bool = false,
+        context: MemoryAccessContext
     ) throws -> [ActivityRecord] {
         var gate = ActivityWatcherGate()
         guard gate.evaluateQuery(isPrivateSpace: context.isPrivateSpace), limit > 0, databaseFileExists() else {
@@ -310,20 +333,27 @@ public actor ActivityMemoryStore {
             bind: {
                 bindWindow($0, since: since, before: before, app: app)
                 sqlite3_bind_int($0, 4, Int32(min(limit, 500)))
+                sqlite3_bind_int($0, 5, otherAppsOnly ? 1 : 0)
             },
             row: readRecord)
     }
 
     /// Counts the entire matching window while returning only the busiest apps and a few recent snippets.
     public func overview(
-        since: Date? = nil, before: Date? = nil, app: String? = nil, context: MemoryAccessContext
+        since: Date? = nil, before: Date? = nil, app: String? = nil, otherAppsOnly: Bool = false,
+        context: MemoryAccessContext
     ) throws -> ActivityOverview {
         var gate = ActivityWatcherGate()
         guard gate.evaluateQuery(isPrivateSpace: context.isPrivateSpace), databaseFileExists() else { return .empty }
         let handle = try openIfNeeded()
         spy?.recordIndexOperation("activity:overview")
         let groups = try queryRows(
-            handle, Self.overviewSQL, bind: { bindWindow($0, since: since, before: before, app: app) },
+            handle, Self.overviewSQL,
+            bind: {
+                bindWindow($0, since: since, before: before, app: app)
+                sqlite3_bind_int($0, 4, otherAppsOnly ? -1 : 32)
+                sqlite3_bind_int($0, 5, otherAppsOnly ? 1 : 0)
+            },
             row: { statement in
                 let app = ActivityOverview.App(
                     appName: textColumn(statement, 0), count: Int(sqlite3_column_int64(statement, 1)),
@@ -335,7 +365,9 @@ public actor ActivityMemoryStore {
                 )
             })
         guard let counts = groups.first else { return .empty }
-        let entries = try recent(limit: 6, since: since, before: before, app: app, context: context).map {
+        let entries = try recent(
+            limit: 6, since: since, before: before, app: app, otherAppsOnly: otherAppsOnly, context: context
+        ).map {
             ActivityOverview.Entry(
                 lastSeenAt: $0.lastSeenAt, appName: $0.appName.isEmpty ? $0.bundleID : $0.appName,
                 windowTitle: String($0.windowTitle.prefix(100)), summaryText: String($0.summaryText.prefix(200)))
@@ -348,12 +380,15 @@ public actor ActivityMemoryStore {
 
     /// Full-text FTS5 search combining BM25 relevance with recency decay. Zero SQLite opens in a Private Space.
     public func search(
-        query: String, limit: Int = 20, since: Date? = nil, app: String? = nil, context: MemoryAccessContext
+        query: String, limit: Int = 20, since: Date? = nil, app: String? = nil, otherAppsOnly: Bool = false,
+        context: MemoryAccessContext
     ) throws -> [ActivityRecord] {
         var gate = ActivityWatcherGate()
         guard gate.evaluateQuery(isPrivateSpace: context.isPrivateSpace), limit > 0 else { return [] }
         let trimmed = query.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !trimmed.isEmpty else { return try recent(limit: limit, since: since, app: app, context: context) }
+        guard !trimmed.isEmpty else {
+            return try recent(limit: limit, since: since, app: app, otherAppsOnly: otherAppsOnly, context: context)
+        }
         guard databaseFileExists() else { return [] }
         let expressions = MemorySearchIndex.matchExpressions(
             for: trimmed, columns: "{app_name window_title url summary_text}")
@@ -375,6 +410,7 @@ public actor ActivityMemoryStore {
                     sqlite3_bind_double($0, 2, sinceSeconds)
                     bindText($0, 3, appFilter)
                     sqlite3_bind_int($0, 4, candidateLimit)
+                    sqlite3_bind_int($0, 5, otherAppsOnly ? 1 : 0)
                 },
                 row: { (self.readRecord($0), sqlite3_column_double($0, 10)) })
             for (record, bm25Rank) in rows {

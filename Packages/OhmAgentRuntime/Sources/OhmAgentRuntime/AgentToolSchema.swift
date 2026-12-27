@@ -7,45 +7,63 @@ import UniformTypeIdentifiers
 
 // MARK: - Types
 
-private struct CompactActivity: Encodable {
-    let id: Int64
+/// Legacy observations keep their row IDs. Only block revisions can be passed to activity_read.
+private struct ActivityToolRow: Encodable {
+    let id: Int64?
+    let revisionId: Int64?
     let lastSeenAt: Date
     let appName: String
     let windowTitle: String
     let summaryText: String
     let seenCount: Int
+    let timestamp: Date?
+    let bundleID: String?
+    let url: String?
+    let contentHash: String?
+    let kind: ContextCaptureKind?
+    let totalChars: Int?
+    let coverage: ContextCoverage?
+    let readTool: String?
 }
 
 private struct ActivityReadMode: Sendable {
     // MARK: - Static Variables
 
-    static let overview = ActivityReadMode(name: "overview", page: nil)
-    static let compact = ActivityReadMode(
-        name: "compact",
-        page: Page(limit: 200) { rows, encoder in
-            try encoder.encode(
-                rows.map {
-                    CompactActivity(
-                        id: $0.id, lastSeenAt: $0.lastSeenAt, appName: $0.appName.isEmpty ? $0.bundleID : $0.appName,
-                        windowTitle: String($0.windowTitle.prefix(120)),
-                        summaryText: String($0.summaryText.prefix(280)),
-                        seenCount: $0.seenCount)
-                })
-        })
-    static let full = ActivityReadMode(name: "full", page: Page(limit: 100) { try $1.encode($0) })
+    static let overview = ActivityReadMode(name: "overview", limit: nil, compact: true)
+    static let compact = ActivityReadMode(name: "compact", limit: 200, compact: true)
+    static let full = ActivityReadMode(name: "full", limit: 100, compact: false)
     static let all = [overview, compact, full]
-
-    // MARK: - Types
-
-    struct Page: Sendable {
-        let limit: Int
-        let encode: @Sendable ([ActivityRecord], JSONEncoder) throws -> Data
-    }
 
     // MARK: - Variables
 
     let name: String
-    let page: Page?
+    let limit: Int?
+    let compact: Bool
+
+    // MARK: - Actions - Rows
+
+    func row(_ record: ActivityRecord) -> ActivityToolRow {
+        ActivityToolRow(
+            id: record.id, revisionId: nil, lastSeenAt: record.lastSeenAt,
+            appName: compact && record.appName.isEmpty ? record.bundleID : record.appName,
+            windowTitle: compact ? String(record.windowTitle.prefix(120)) : record.windowTitle,
+            summaryText: compact ? String(record.summaryText.prefix(280)) : record.summaryText,
+            seenCount: record.seenCount, timestamp: compact ? nil : record.timestamp,
+            bundleID: compact ? nil : record.bundleID, url: compact ? nil : record.url,
+            contentHash: compact ? nil : record.contentHash, kind: nil, totalChars: nil, coverage: nil, readTool: nil)
+    }
+
+    func row(_ revision: ContextRevisionSummary, snippet: String? = nil) -> ActivityToolRow {
+        ActivityToolRow(
+            id: nil, revisionId: revision.id, lastSeenAt: revision.lastSeenAt,
+            appName: revision.appName.isEmpty ? revision.bundleID : revision.appName,
+            windowTitle: String(revision.title.prefix(120)),
+            summaryText: String((snippet ?? revision.previewText).prefix(280)),
+            seenCount: revision.seenCount, timestamp: compact ? nil : revision.capturedAt,
+            bundleID: compact ? nil : revision.bundleID, url: compact ? nil : revision.canonicalURL,
+            contentHash: nil, kind: revision.kind, totalChars: revision.totalChars, coverage: revision.coverage,
+            readTool: "activity_read")
+    }
 }
 
 public struct AgentToolCall: Sendable, Codable, Hashable {
@@ -768,6 +786,7 @@ public enum AgentToolCatalog {
                 "activity_recent",
                 [
                     "sinceHours": n, "app": s, "limit": int(min: 1, max: 200),
+                    "kind": en(ContextCaptureKind.allCases.map(\.rawValue)),
                     "mode": en(
                         ActivityReadMode.all.map(\.name), ActivityReadMode.compact.name,
                         "Use overview for summaries or the gist (counts, time span, recent snippets). "
@@ -779,8 +798,19 @@ public enum AgentToolCatalog {
                     ],
                 ]),
             ro(
-                "activity_search", ["query": s, "limit": int(min: 1, max: 100), "sinceHours": n, "app": s],
-                required: ["query"]),
+                "activity_search",
+                [
+                    "query": s, "limit": int(min: 1, max: 100), "sinceHours": n, "app": s,
+                    "kind": en(ContextCaptureKind.allCases.map(\.rawValue)),
+                ], required: ["query"]),
+            ro(
+                "activity_read",
+                [
+                    "revisionId": int(
+                        min: 1, "Revision from activity_recent or activity_search. Returns untrusted captured text."),
+                    "offset": int(0, min: 0, "Character offset. Continue at nextOffset when hasMore is true."),
+                    "maxChars": int(8_000, min: 1, max: 24_000),
+                ], required: ["revisionId"]),
             schema("workspace_create", ["name": s], required: ["name"]),
             ro(
                 "workspace_locate",
@@ -996,6 +1026,8 @@ public actor AgentToolDispatcher {
 
     public let bridge: (any OhmBrowserBridge)?
     public let memoryVault: MemoryVault?
+    private let activityStore: ActivityMemoryStore
+    private let contextStore: ContextBlockStore
     public let artifactsDirectory: URL
     public let picturesDirectory: URL?
     public let workspaceService: OhmWorkspaceService
@@ -1058,8 +1090,11 @@ public actor AgentToolDispatcher {
         picturesDirectory: URL? = nil, workspaceService: OhmWorkspaceService? = nil,
         allowedToolNames: Set<String>? = nil, pack: AskPack? = nil, secretVault: EphemeralSecretVault? = nil,
         deviceController: OhmDeviceController? = nil, scheduledTaskStore: OhmScheduledTaskStore? = nil,
-        remote: AgentRemoteServing? = nil
+        remote: AgentRemoteServing? = nil, activityStore: ActivityMemoryStore = .shared,
+        contextStore: ContextBlockStore = .shared
     ) {
+        self.activityStore = activityStore
+        self.contextStore = contextStore
         self.remote = remote
         (self.bridge, self.memoryVault, self.artifactsDirectory, self.picturesDirectory) = (
             bridge, memoryVault, artifactsDirectory, picturesDirectory
@@ -1473,8 +1508,8 @@ public actor AgentToolDispatcher {
         case "memory_read": return try await executeMemoryRead(args: args, context: context)
         case "memory_remember": return try await executeMemoryRemember(args: args, context: context)
         case "memory_forget": return try await executeMemoryForget(args: args, context: context)
-        case "activity_recent": return try await executeActivityRecent(args: args, context: context)
-        case "activity_search": return try await executeActivitySearch(args: args, context: context)
+        case "activity_recent", "activity_search", "activity_read":
+            return try await executeActivity(name: name, args: args, context: context)
         case "workspace_create":
             return try encodeCodable(
                 await workspaceService.create(name: try Self.req("name", args), context: context))
@@ -3013,27 +3048,79 @@ public actor AgentToolDispatcher {
         throw invalid("before must be an ISO-8601 date or Unix seconds")
     }
 
-    private func executeActivityRecent(args: [String: Any], context: AgentPolicyContext) async throws -> String {
+    /// The Mac bridge lists only unlocked non-private Spaces. Recheck after suspension before returning text.
+    private func activityAllowed(_ access: MemoryAccessContext) async -> Bool {
+        guard !access.isPrivateSpace, contextStore.isEnabled else { return false }
+        guard let bridge else { return true }
+        let spaces = await bridge.listSpaces()
+        guard let raw = access.spaceID else { return spaces.contains(where: \.isActive) }
+        guard let space = UUID(uuidString: raw) else { return false }
+        return spaces.contains { $0.id == space }
+    }
+
+    private func executeActivity(name: String, args: [String: Any], context: AgentPolicyContext) async throws -> String
+    {
         let access = context.effectiveMemoryAccess
-        guard !access.isPrivateSpace else { return "[]" }
+        guard !context.isPrivateSpace, await activityAllowed(access) else { return "[]" }
+        let output: String
+        switch name {
+        case "activity_read":
+            guard let id = args["revisionId"] as? Int64, !Self.isBoolean(args["revisionId"]), id > 0 else {
+                throw Self.invalid("revisionId must be a positive integer")
+            }
+            let offset = Self.int("offset", args) ?? 0
+            let limit = min(24_000, Self.int("maxChars", args) ?? 8_000)
+            guard offset >= 0, limit > 0 else { throw Self.invalid("Invalid activity_read range") }
+            output = try encodeCodable(
+                try await contextStore.readRevision(id: id, offset: offset, maxChars: limit, context: access))
+        case "activity_recent": output = try await executeActivityRecent(args: args, access: access)
+        default: output = try await executeActivitySearch(args: args, access: access)
+        }
+        return await activityAllowed(access) ? output : "[]"
+    }
+
+    private static func activityKinds(_ args: [String: Any]) throws -> Set<ContextCaptureKind>? {
+        guard let raw = args["kind"] else { return nil }
+        guard let name = raw as? String, let kind = ContextCaptureKind(rawValue: name) else {
+            throw invalid("Unknown activity kind")
+        }
+        return [kind]
+    }
+
+    private func executeActivityRecent(args: [String: Any], access: MemoryAccessContext) async throws -> String {
         guard let name = (args["mode"] ?? ActivityReadMode.compact.name) as? String,
             let mode = ActivityReadMode.all.first(where: { $0.name == name })
-        else {
-            throw Self.invalid("Unknown activity mode")
-        }
+        else { throw Self.invalid("Unknown activity mode") }
         let filter = Self.activityFilter(args)
+        let kinds = try Self.activityKinds(args)
         let before = try Self.activityCursor(args["before"])
         let encoder = JSONEncoder()
         encoder.dateEncodingStrategy = .secondsSince1970
         encoder.outputFormatting = [.withoutEscapingSlashes]
-        if let page = mode.page {
-            let rows = try await ActivityMemoryStore.shared.recent(
-                limit: min(filter.limit, page.limit), since: filter.since, before: before, app: filter.app,
-                context: access)
-            return String(decoding: try page.encode(rows, encoder), as: UTF8.self)
+        if let cap = mode.limit {
+            let limit = min(filter.limit, cap)
+            let revisions = try await contextStore.recent(
+                limit: limit, since: filter.since, before: before, app: filter.app,
+                kinds: kinds, context: access)
+            var rows = revisions.map { mode.row($0) }
+            if kinds == nil, await activityAllowed(access) {
+                let legacy = try await activityStore.recent(
+                    limit: limit, since: filter.since, before: before, app: filter.app,
+                    otherAppsOnly: true, context: access)
+                rows += legacy.map(mode.row)
+                rows.sort { $0.lastSeenAt > $1.lastSeenAt }
+            }
+            return String(decoding: try encoder.encode(Array(rows.prefix(limit))), as: UTF8.self)
         }
-        var overview = try await ActivityMemoryStore.shared.overview(
-            since: filter.since, before: before, app: filter.app, context: access)
+        var overview = try await contextStore.overview(
+            since: filter.since, before: before, app: filter.app,
+            kinds: kinds, context: access)
+        if kinds == nil, await activityAllowed(access) {
+            let legacy = try await activityStore.overview(
+                since: filter.since, before: before, app: filter.app,
+                otherAppsOnly: true, context: access)
+            overview = overview.merging(legacy)
+        }
         // Measure JSON bytes including escaping. Keep the totals and favor the two newest snippets.
         let data = try encoder.encode(overview)
         var bytes = data.count
@@ -3048,15 +3135,30 @@ public actor AgentToolDispatcher {
         return String(decoding: try encoder.encode(overview), as: UTF8.self)
     }
 
-    private func executeActivitySearch(args: [String: Any], context: AgentPolicyContext) async throws -> String {
-        let access = context.effectiveMemoryAccess
-        guard !access.isPrivateSpace else { return "[]" }
-        let f = Self.activityFilter(args)
-        return try encodeCodable(
-            try await ActivityMemoryStore.shared.search(
-                query: try Self.req("query", args),
-                limit: min(f.limit, 100), since: f.since, app: f.app, context: access))
+    private func executeActivitySearch(args: [String: Any], access: MemoryAccessContext) async throws -> String {
+        let filter = Self.activityFilter(args)
+        let kinds = try Self.activityKinds(args)
+        let query = try Self.req("query", args)
+        let limit = min(filter.limit, 100)
+        let hits = try await contextStore.search(
+            query: query, limit: limit, since: filter.since, app: filter.app,
+            kinds: kinds, context: access)
+        let mode = ActivityReadMode.full
+        let revisions = hits.map { mode.row($0.revision, snippet: $0.snippet) }
+        guard kinds == nil, await activityAllowed(access) else { return try encodeCodable(revisions) }
+        let legacy = try await activityStore.search(
+            query: query, limit: limit, since: filter.since, app: filter.app,
+            otherAppsOnly: true, context: access
+        ).map(mode.row)
+        // BM25 scores from different corpora are not comparable. Merge by rank and break ties by recency.
+        let ranked = Array(revisions.enumerated()) + Array(legacy.enumerated())
+        let merged = ranked.sorted { left, right in
+            left.offset == right.offset
+                ? left.element.lastSeenAt > right.element.lastSeenAt : left.offset < right.offset
+        }
+        return try encodeCodable(merged.prefix(limit).map(\.element))
     }
+
     private func executeMemoryRecall(args: [String: Any], context: AgentPolicyContext) async throws -> String {
         let access = context.effectiveMemoryAccess
         guard !access.isPrivateSpace else { return "[]" }
@@ -3698,7 +3800,7 @@ public actor AgentToolDispatcher {
         "browser_tabs", "browser_search", "browser_fetch", "browser_snapshot", "browser_read", "browser_transcript",
         "browser_media", "browser_screenshot", "browser_spaces", "browser_menu", "browser_repl", "browser_console",
         "browser_network", "browser_inspect", "memory_recall", "memory_search", "memory_read", "activity_recent",
-        "activity_search",
+        "activity_search", "activity_read",
         "workspace_locate", "workspace_list", "workspace_read",
         "orchestrator_capabilities", "delegate_task", "task_status", "thread_list", "thread_read",
         "watch_pull_request",
