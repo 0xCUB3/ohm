@@ -617,6 +617,14 @@
         "mac",
         "ios"
       ]
+    },
+    {
+      "id": "context-awareness-sessions-timeline-and-ask-history",
+      "category": "improved",
+      "message": "Context Awareness in Settings and the menu bar popover now groups activity into scannable, LLM-free sessions on a vertical timeline with app icons, expandable verbatim captures, smooth scrolling, and an Ask About Your History shortcut.",
+      "platforms": [
+        "mac"
+      ]
     }
   ]
 }

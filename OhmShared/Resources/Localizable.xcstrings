@@ -614,6 +614,15 @@
         }
       }
     },
+    "%@, plus %lld more.": {
+      "extractionState": "manual"
+    },
+    "%@, plus %lld other pages.": {
+      "extractionState": "manual"
+    },
+    "%@, plus 1 other page.": {
+      "extractionState": "manual"
+    },
     "%@. Site Controls": {},
     "%@/s": {},
     "%@/s · %@ remaining": {
@@ -1021,6 +1030,9 @@
       }
     },
     "%lld entries": {},
+    "%lld excluded": {
+      "extractionState": "manual"
+    },
     "%lld failed": {},
     "%lld folders": {},
     "%lld hidden by you": {},
@@ -1918,6 +1930,9 @@
     "All Time": {},
     "All Websites": {},
     "All Websites Except": {},
+    "All allowed": {
+      "extractionState": "manual"
+    },
     "All tabs": {},
     "Allow": {
       "localizations": {
@@ -2215,6 +2230,12 @@
     "Ask About Selection": {},
     "Ask About This": {},
     "Ask About This Page": {},
+    "Ask About This Session": {
+      "extractionState": "manual"
+    },
+    "Ask About Your History": {
+      "extractionState": "manual"
+    },
     "Ask Activity": {},
     "Ask Again": {
       "localizations": {
@@ -3739,6 +3760,9 @@
     "Data portability": {},
     "Date Created": {},
     "Date Edited": {},
+    "Day": {
+      "extractionState": "manual"
+    },
     "Decline": {},
     "Deep Forest": {},
     "Default": {
@@ -4463,11 +4487,20 @@
       }
     },
     "Exact Words": {},
+    "Exclude": {
+      "extractionState": "manual"
+    },
+    "Exclude %@": {
+      "extractionState": "manual"
+    },
     "Excluded Apps": {},
     "Excluded Apps & Domains": {},
     "Excluded Domains": {},
     "Excluded Websites": {},
     "Excluded apps": {},
+    "Exclusions": {
+      "extractionState": "manual"
+    },
     "Exit %lld": {},
     "Exit Focus": {},
     "Exit Focus (Esc)": {},
@@ -5241,6 +5274,9 @@
     "Hides social media buttons and widgets, from the EasyList project.": {},
     "Hides social media buttons and widgets, such as Like and Share.": {},
     "Hides the ads and sign-in prompts sites serve themselves, from the Brave project.": {},
+    "Hides the text": {
+      "extractionState": "manual"
+    },
     "Hides third-party widgets such as assistants and support chats.": {},
     "History": {
       "localizations": {
@@ -5516,6 +5552,12 @@
     "In slot %@": {},
     "In slot %lld": {},
     "In the Toolbar": {},
+    "Include": {
+      "extractionState": "manual"
+    },
+    "Include %@": {
+      "extractionState": "manual"
+    },
     "Include Screenshot": {},
     "Include Site Host": {},
     "Include exactly one %s or {searchTerms} query placeholder.": {},
@@ -6035,6 +6077,9 @@
     "Meeting audio transcripts": {
       "extractionState": "manual"
     },
+    "Meeting in %@": {
+      "extractionState": "manual"
+    },
     "Meeting notes": {},
     "Meeting on %@": {
       "extractionState": "manual"
@@ -6285,6 +6330,9 @@
       }
     },
     "Needs input": {},
+    "Needs setup": {
+      "extractionState": "manual"
+    },
     "Needs your answer to go on.": {},
     "Needs your approval to go on.": {},
     "Nest a folder": {},
@@ -6690,7 +6738,16 @@
     "Notes for One Space": {},
     "Notes why each result is there, such as “Often visited” or “Already open”.": {},
     "Nothing": {},
+    "Nothing Recorded": {
+      "extractionState": "manual"
+    },
+    "Nothing Recorded Yet": {
+      "extractionState": "manual"
+    },
     "Nothing has loaded to play here yet": {},
+    "Nothing is recorded during a pause.": {
+      "extractionState": "manual"
+    },
     "Nothing needs you now.": {},
     "Nothing to show on %@": {},
     "Notification": {
@@ -7116,6 +7173,9 @@
     "Open Full Disk Access Settings": {},
     "Open GitHub Issue": {},
     "Open Here": {},
+    "Open History…": {
+      "extractionState": "manual"
+    },
     "Open Image in New Mini Window": {},
     "Open Image in New Quick Window": {},
     "Open Image in New Tab": {},
@@ -9275,6 +9335,9 @@
     "Search with %@": {
       "comment": "Searches for the selected text with the search engine the argument names."
     },
+    "Search your history": {
+      "extractionState": "manual"
+    },
     "Searched code": {},
     "Searched files": {},
     "Searched memory": {},
@@ -9470,6 +9533,9 @@
       }
     },
     "Services": {},
+    "Sessions": {
+      "extractionState": "manual"
+    },
     "Set Default…": {},
     "Set Up Code": {},
     "Set Up Code…": {},
@@ -9771,6 +9837,9 @@
     },
     "Showing place": {},
     "Shows navigation bar": {},
+    "Shows the text": {
+      "extractionState": "manual"
+    },
     "Shuffle": {},
     "Shut Down Device": {},
     "Shut Down Device (Agent Active)": {},
@@ -9948,6 +10017,9 @@
     "Source Space": {},
     "Source: %@": {},
     "Source: %@ · Space: %@": {},
+    "Sources & Permissions": {
+      "extractionState": "manual"
+    },
     "Space": {
       "localizations": {
         "ar": {
@@ -10632,6 +10704,9 @@
     "The folder is empty.": {},
     "The form changed before Ohm could fill it.": {},
     "The history is kept on this Mac with passwords and keys removed, and agents can look things up in it. Password managers, Private Spaces, Locked Spaces, and password entry are never recorded.": {},
+    "The history stays closed in a Locked Space.": {
+      "extractionState": "manual"
+    },
     "The history stays closed in a Private Space.": {},
     "The host Mac is still asking. Answer there, then try again.": {},
     "The iCloud account changed during the download.": {},
@@ -11630,6 +11705,12 @@
     "Using %@": {},
     "Using Passwords": {},
     "Using browser": {},
+    "Using my Context Awareness history, what was I working on from %@ to %@ on %@?": {
+      "extractionState": "manual"
+    },
+    "Using my Context Awareness history, what was I working on today?": {
+      "extractionState": "manual"
+    },
     "Using passkey": {},
     "Using verification code": {},
     "Verification Code": {},
@@ -11687,6 +11768,15 @@
     "View pages side by side, change focus, and rearrange cards.": {},
     "View the Roadmap": {},
     "View your Mac’s desktop, a window, or a tab from your other devices.": {},
+    "Viewed %@ in %@": {
+      "extractionState": "manual"
+    },
+    "Viewed %@ on %@": {
+      "extractionState": "manual"
+    },
+    "Viewed %@.": {
+      "extractionState": "manual"
+    },
     "Viewing paused while Ohm was in the background.": {},
     "Viewport": {},
     "Viewport Height": {},
@@ -11826,6 +11916,9 @@
     "What Ask remembers": {},
     "What a full swipe does, and the first button": {},
     "What went wrong?": {},
+    "What you use next appears here.": {
+      "extractionState": "manual"
+    },
     "What's New": {},
     "What's New in Ohm %@": {},
     "What’s New": {},
@@ -11900,6 +11993,12 @@
     "With %lld Sub-Spaces": {},
     "With Super Copy, copying or sharing a link leaves out its trackers, using AdGuard's URL Tracking filter. Copying the selected address keeps everything.": {},
     "Withhold website access until I grant it": {},
+    "Without Screen Recording, other apps are remembered by name only.": {
+      "extractionState": "manual"
+    },
+    "Without Screen Recording, some apps are remembered by title only.": {
+      "extractionState": "manual"
+    },
     "Wolf Grey": {},
     "Work": {
       "localizations": {
@@ -11919,6 +12018,9 @@
     "Working…": {},
     "Wrap Lines": {},
     "Write a short report in Ohm, and see everything in it before you share it.": {},
+    "Writing in %@": {
+      "extractionState": "manual"
+    },
     "Wyvern": {
       "extractionState": "manual",
       "localizations": {
@@ -12079,6 +12181,12 @@
         }
       }
     },
+    "copied %lld items": {
+      "extractionState": "manual"
+    },
+    "copied 1 item": {
+      "extractionState": "manual"
+    },
     "copy title name heading clipboard": {},
     "copy url address clipboard": {
       "localizations": {
@@ -12153,6 +12261,9 @@
       }
     },
     "download records": {},
+    "drafted in %@": {
+      "extractionState": "manual"
+    },
     "edited %lld files": {},
     "edited 1 file": {},
     "end": {
@@ -12442,6 +12553,15 @@
         }
       }
     },
+    "received %lld notifications": {
+      "extractionState": "manual"
+    },
+    "received 1 notification": {
+      "extractionState": "manual"
+    },
+    "recorded a meeting": {
+      "extractionState": "manual"
+    },
     "reset tab original pinned saved home address": {},
     "reset zoom zero": {
       "localizations": {
@@ -12489,6 +12609,9 @@
     "search engine suggestions archive tabs cleanup downloads folder save location delete Space": {},
     "searched files": {},
     "searched the web": {},
+    "selected text in %@": {
+      "extractionState": "manual"
+    },
     "shift": {
       "localizations": {
         "ar": {
@@ -12655,6 +12778,9 @@
     "used a saved login": {},
     "user": {},
     "version build updates changelog what's new feedback GitHub discussions issues roadmap support community": {},
+    "viewed %@": {
+      "extractionState": "manual"
+    },
     "visited pages history": {
       "localizations": {
         "ar": {
@@ -12681,6 +12807,9 @@
     },
     "· Seen %lld times": {},
     "×": {},
+    "“%@”": {
+      "extractionState": "manual"
+    },
     "“%@” Added": {},
     "“%@” Changed": {},
     "“%@” Couldn’t Be Brought Back": {},
