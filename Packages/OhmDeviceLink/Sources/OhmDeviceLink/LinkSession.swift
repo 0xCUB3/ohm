@@ -444,6 +444,38 @@ public struct RemotePendingBackgroundTask: Identifiable, Codable, Sendable, Equa
     }
 }
 
+/// The chat, on the device it runs on, that gave another device's chat its task.
+public struct RemoteChatOrigin: Codable, Sendable, Hashable {
+    public let deviceID: UUID
+    public let threadID: UUID
+    public let title: String
+
+    public init(deviceID: UUID, threadID: UUID, title: String) {
+        (self.deviceID, self.threadID, self.title) = (deviceID, threadID, title)
+    }
+}
+
+/// What a Mac needs to run a chat that another device's chat gave a task. The chat keeps the ID the sender gave it.
+public struct RemoteChatDelegation: Codable, Sendable, Equatable {
+    /// What a host says in `RemoteChatList.delegationVersion` once it honors a delegation.
+    public static let version = 1
+
+    public let parentThreadID: UUID
+    public let delegatedFrom: RemoteChatOrigin
+    public let delegatedTaskID: UUID
+    public let title: String
+    public let delegatedRole: String?
+    /// Whether the chat works in a new worktree of its folder's repository, off what its origin has.
+    public let usesWorktree: Bool
+
+    public init(
+        from origin: RemoteChatOrigin, taskID: UUID, title: String, role: String? = nil, usesWorktree: Bool = false
+    ) {
+        (parentThreadID, delegatedFrom, delegatedTaskID) = (origin.threadID, origin, taskID)
+        (self.title, delegatedRole, self.usesWorktree) = (title, role, usesWorktree)
+    }
+}
+
 public struct RemoteChatSessionSummary: Identifiable, Codable, Sendable, Equatable, Hashable {
     public let id: UUID
     public let title: String
@@ -471,6 +503,9 @@ public struct RemoteChatSessionSummary: Identifiable, Codable, Sendable, Equatab
     public var hasPendingSecretPrompt: Bool?
     /// Parent chat ID when this session is a delegated subagent.
     public var parentThreadID: UUID?
+    /// The chat on another device that gave this one its task.
+    public var delegatedFrom: RemoteChatOrigin?
+    public var delegatedTaskID: UUID?
     /// Short role description for a delegated subagent.
     public var delegatedRole: String?
     /// True when the parent turn is idle and waiting on active subagents or background jobs.
@@ -499,6 +534,8 @@ public struct RemoteChatSessionSummary: Identifiable, Codable, Sendable, Equatab
 /// The chats a host has.
 public struct RemoteChatList: Codable, Sendable, Equatable {
     public var notificationRoutingVersion: Int?
+    /// Nil from a host that would run a delegated chat as one of its own, in a folder of its own choosing.
+    public var delegationVersion: Int?
     public var chats: [RemoteChatSessionSummary]
     /// True when omitted chats are deleted (Ohm sets this; `ohmd` knows only its own runs).
     public var isComplete: Bool
@@ -866,6 +903,7 @@ public struct RemoteChatSendRequest: Codable, Sendable, Equatable {
     public let attachments: [RemoteChatAttachment]?
     public let trustDial: TrustDialMode?
     public let delegatedDepth: Int?
+    public let delegation: RemoteChatDelegation?
     public let isOffloaded: Bool?
     /// The sender's `AskCompactionLimit`, in tokens.
     public let compactLimit: Int?
@@ -877,8 +915,8 @@ public struct RemoteChatSendRequest: Codable, Sendable, Equatable {
         takenOutPages: [String]? = nil, spaceID: UUID? = nil, quotes: [ChatQuote]? = nil,
         sideContext: RemoteChatSideContext? = nil,
         supportsHandwriting: Bool? = nil, attachments: [RemoteChatAttachment]? = nil,
-        trustDial: TrustDialMode? = nil, delegatedDepth: Int? = nil, isOffloaded: Bool? = nil,
-        compactLimit: Int? = nil
+        trustDial: TrustDialMode? = nil, delegatedDepth: Int? = nil, delegation: RemoteChatDelegation? = nil,
+        isOffloaded: Bool? = nil, compactLimit: Int? = nil
     ) {
         (self.sessionID, self.prompt, self.steer) = (sessionID, prompt, steer)
         (self.activeTabURL, self.activeTabTitle, self.workspacePath) = (activeTabURL, activeTabTitle, workspacePath)
@@ -888,7 +926,7 @@ public struct RemoteChatSendRequest: Codable, Sendable, Equatable {
             spaceID, quotes, sideContext, supportsHandwriting, attachments
         )
         (self.trustDial, self.delegatedDepth, self.isOffloaded) = (trustDial, delegatedDepth, isOffloaded)
-        self.compactLimit = compactLimit
+        (self.delegation, self.compactLimit) = (delegation, compactLimit)
     }
 
     public init(from decoder: Decoder) throws {
@@ -912,6 +950,7 @@ public struct RemoteChatSendRequest: Codable, Sendable, Equatable {
         attachments = try c.decodeIfPresent([RemoteChatAttachment].self, forKey: .attachments)
         trustDial = try c.decodeIfPresent(TrustDialMode.self, forKey: .trustDial)
         delegatedDepth = try c.decodeIfPresent(Int.self, forKey: .delegatedDepth)
+        delegation = try c.decodeIfPresent(RemoteChatDelegation.self, forKey: .delegation)
         isOffloaded = try c.decodeIfPresent(Bool.self, forKey: .isOffloaded)
         compactLimit = try c.decodeIfPresent(Int.self, forKey: .compactLimit)
     }

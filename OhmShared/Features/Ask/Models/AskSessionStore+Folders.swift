@@ -23,9 +23,10 @@ extension AskSessionStore {
     /// Every folder a chat used on `macs`, this one being nil, the one used last first. None is of a locked Space's
     /// chat, or gone from this Mac.
     func recentFolders(on macs: Set<UUID?>) -> [AskFolder] {
-        let own = threads.filter { isVisible($0) && ($0.hasTurns || $0.remoteSessionID != nil) }.map {
-            (folder: AskFolder(hostID: $0.hostDeviceID, path: $0.workspacePath), usedAt: $0.updatedAt)
-        }
+        let own = threads.filter { !$0.isDelegatedChild && isVisible($0) && ($0.hasTurns || $0.remoteSessionID != nil) }
+            .map {
+                (folder: AskFolder(hostID: $0.hostDeviceID, path: $0.workspacePath), usedAt: $0.updatedAt)
+            }
         let told = macModels.flatMap { mac, models in
             (models.folders ?? [:]).map { (folder: AskFolder(hostID: mac, path: $0.key), usedAt: $0.value) }
         }
@@ -56,7 +57,9 @@ extension AskSessionStore {
         else { return }
         macModels[mac, default: .init()].entries = list.folders
         macModels[mac]?.folders = Dictionary(
-            list.chats.compactMap { chat in chat.thread.workspacePath.map { ($0, chat.thread.updatedAt) } },
+            list.chats.filter { !$0.thread.isDelegatedChild }.compactMap { chat in
+                chat.thread.workspacePath.map { ($0, chat.thread.updatedAt) }
+            },
             uniquingKeysWith: max)
         saveMacModels()
     }
@@ -227,7 +230,8 @@ extension AskSessionStore {
 
     /// The folders of Space `spaceID`'s chats, when there is more than one to tell apart.
     func folderChoices(in spaceID: UUID?) -> [AskFolderGroup] {
-        let groups = folderGroups(of: visibleThreads.filter { self.spaceID(of: $0) == spaceID && $0.hasTurns })
+        let groups = folderGroups(
+            of: visibleThreads.filter { $0.isListedChat && self.spaceID(of: $0) == spaceID && $0.hasTurns })
         return groups.count { $0.folder != nil } > 1 ? groups : []
     }
 }

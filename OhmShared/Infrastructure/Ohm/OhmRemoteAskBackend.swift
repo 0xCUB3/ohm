@@ -41,10 +41,12 @@ final class OhmRemoteAskBackend: BrowserAskBackend {
                 continuation.finish()
             }
         }
-        // Claim the session ID synchronously before any await so Turn 1 Stop/Redirect shares it.
+        // Claim the session ID synchronously before any await so Turn 1 Stop/Redirect shares it. A chat has one ID on
+        // every device, except one that stays here while another Mac only runs a turn of it.
         let tracked = sessionByThread[request.threadID]
         let plannedSessionID =
-            request.remoteSessionID ?? (tracked?.hostID == host ? tracked?.sessionID : nil) ?? UUID()
+            request.remoteSessionID ?? (tracked?.hostID == host ? tracked?.sessionID : nil)
+            ?? (request.isOffloaded ? UUID() : request.threadID)
         sessionByThread[request.threadID] = (host, plannedSessionID)
         let turnID = request.turnID
         knownSessionsByThread[request.threadID, default: []].insert(plannedSessionID)
@@ -181,7 +183,7 @@ final class OhmRemoteAskBackend: BrowserAskBackend {
             attachments: !remoteAttachments.isEmpty && RemoteChatAttachment.areValid(remoteAttachments)
                 ? remoteAttachments : nil,
             trustDial: request.trustDial,
-            delegatedDepth: request.delegatedDepth,
+            delegatedDepth: request.delegatedDepth, delegation: request.delegation,
             isOffloaded: request.isOffloaded ? true : nil, compactLimit: request.compactLimit?.tokens)
         let sendStartEpoch = liveApprovalEpoch
         let sendStartStep = stepsStarted
@@ -393,6 +395,12 @@ final class OhmRemoteAskBackend: BrowserAskBackend {
         }
     }
 
+    func stopSession(_ sessionID: UUID, on hostDeviceID: UUID) async -> Bool? {
+        do {
+            return try await bridge.call(hostDeviceID) { try await $0.stopChatSession(sessionID) }
+        } catch { return OhmDeviceLinkBridge.wasRefused(error) ? false : nil }
+    }
+
     func forget(threadID: UUID) {
         sessionByThread.removeValue(forKey: threadID)
         for sessionID in knownSessionsByThread.removeValue(forKey: threadID) ?? [] {
@@ -451,7 +459,7 @@ final class OhmRemoteAskBackend: BrowserAskBackend {
         return .init(
             chats: list.chats.map { Self.chat($0, on: hostDeviceID) }, spaceIDs: list.spaceIDs,
             folders: list.folders ?? [], hostLoad: list.hostLoad,
-            allowsRemoteTakeover: list.allowsRemoteTakeover)
+            allowsRemoteTakeover: list.allowsRemoteTakeover, delegationVersion: list.delegationVersion)
     }
 
     func turns(of sessionID: UUID, on hostDeviceID: UUID) async throws -> [BrowserAskTurn] {
@@ -554,6 +562,9 @@ final class OhmRemoteAskBackend: BrowserAskBackend {
         thread.takesUnlocking = summary.takesUnlocking ?? false
         thread.hasPendingSecretPrompt = summary.hasPendingSecretPrompt ?? false
         thread.parentThreadID = summary.parentThreadID
+        thread.delegatedFrom = summary.delegatedFrom
+        thread.delegatedTaskID = summary.delegatedTaskID
+        thread.remoteIsWorking = summary.isRunning
         thread.delegatedRole = summary.delegatedRole
         thread.remoteIsWaitingForBackgroundWork = summary.isWaitingForBackgroundWork ?? false
         thread.remoteWaitingSince = summary.waitingSince

@@ -89,8 +89,10 @@ struct BrowserAskSideContext: Hashable, Sendable, Codable {
 }
 
 extension BrowserAskThread {
+    /// The chat it was asked beside.
+    var sideOriginID: UUID? { turns.first?.attachedPage?.side?.chatID }
     /// The chat this one came from: the one that gave it its task, or the one it was asked beside.
-    var originChatID: UUID? { parentThreadID ?? turns.first?.attachedPage?.side?.chatID }
+    var originChatID: UUID? { parentThreadID ?? delegatedFrom?.threadID ?? sideOriginID }
 }
 
 extension AskSessionStore {

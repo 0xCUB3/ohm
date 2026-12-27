@@ -334,6 +334,36 @@ struct RemoteChatRelayTests {
         #expect(message.memoryReceipts == nil)
     }
 
+    @Test("A delegated chat keeps its ID and where it came from, and a peer that knows of neither still decodes")
+    func delegationRoundTrip() throws {
+        let origin = RemoteChatOrigin(deviceID: UUID(), threadID: UUID(), title: "Plan the trip")
+        let delegation = RemoteChatDelegation(
+            from: origin, taskID: UUID(), title: "Fares", role: "Reviewer", usesWorktree: true)
+        let childID = UUID()
+        let request = RemoteChatSendRequest(
+            sessionID: childID, prompt: "Compare", workspacePath: "/work/trip", delegatedDepth: 1,
+            delegation: delegation)
+        let sent = try DeviceLinkCodec.decode(
+            RemoteChatSendRequest.self, from: DeviceLinkCodec.encode(request))
+        #expect(sent == request)
+        #expect(sent.sessionID == childID)
+        #expect(sent.delegation?.parentThreadID == origin.threadID)
+
+        var summary = RemoteChatSessionSummary(id: childID, title: "Fares", spaceName: "", preview: "")
+        summary.parentThreadID = origin.threadID
+        summary.delegatedFrom = origin
+        summary.delegatedTaskID = delegation.delegatedTaskID
+        var list = RemoteChatList([summary])
+        list.delegationVersion = RemoteChatDelegation.version
+        #expect(try DeviceLinkCodec.decode(RemoteChatList.self, from: DeviceLinkCodec.encode(list)) == list)
+
+        let older = try DeviceLinkCodec.decode(RemoteChatSendRequest.self, from: Data(#"{"prompt":"Hi"}"#.utf8))
+        #expect(older.delegation == nil)
+        let olderList = try DeviceLinkCodec.decode(
+            RemoteChatList.self, from: Data(#"{"chats":[],"isComplete":true,"spaceIDs":[]}"#.utf8))
+        #expect(olderList.delegationVersion == nil)
+    }
+
     @Test("Tabs Only can list and read chats but cannot send, stop, or run; Approve can send and stop")
     func scopeGating() async throws {
         let calls = LockedBox(0)

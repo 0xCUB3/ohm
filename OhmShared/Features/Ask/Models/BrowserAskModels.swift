@@ -1,6 +1,7 @@
 import CryptoKit
 import Foundation
 import OhmCore
+import OhmDeviceLink
 import OhmPageProbe
 import SwiftUI
 import UniformTypeIdentifiers
@@ -486,40 +487,12 @@ struct AskWakeNotification: Codable, Hashable, Equatable, Sendable {
     var taskIDs: [String]
 }
 
-/// Delivery lifecycle for a pending reactive wake notification.
-enum AskCompletionDeliveryState: String, Codable, Hashable, Sendable {
-    case pending
-    case claimed
-    case delivered
-    case acknowledged
-    case disposed
-}
-
 /// In-memory record of an external background job keeping a thread alive until completion.
 struct AskPendingBackgroundTask: Identifiable, Hashable, Sendable {
     let id: String
-    var source: AskWakeSource
+    var source = AskWakeSource.backgroundTask
     var title: String
-    var startedAt: Date
-    var generation: UInt64
-
-    init(
-        id: String, source: AskWakeSource = .backgroundTask, title: String,
-        startedAt: Date = Date(), generation: UInt64 = 0
-    ) {
-        self.id = id
-        self.source = source
-        self.title = title
-        self.startedAt = startedAt
-        self.generation = generation
-    }
-}
-
-/// Live background/delegation activity state for a thread.
-enum AskDelegatedWorkState: String, Hashable, Sendable {
-    case working
-    case waitingForBackground
-    case idle
+    var startedAt = Date()
 }
 
 /// Delivery strategy when enqueueing a reactive wake turn.
@@ -864,12 +837,17 @@ struct BrowserAskThread: Identifiable, Hashable, Sendable, Codable {
     var queue: [QueuedAskFollowUp] = []
     var isQueuePaused = false
     var parentThreadID: UUID? = nil
+    /// The chat that gave this one its task, when the two run on different devices.
+    var delegatedFrom: RemoteChatOrigin? = nil
     var delegatedTaskID: UUID? = nil
     var delegatedRole: String? = nil
     var delegatedDepth = 0
     var delegatedWorktreePath: String? = nil
     var delegatedBranch: String? = nil
     var delegatedTrustCeiling: TrustDialMode? = nil
+    /// The tasks this chat gave to others, and the wakes it hasn't taken yet.
+    var delegatedTasks: [DelegatedTask] = []
+    var wakes: [AskWake] = []
     var settledOverride: String? = nil
     var lastVisitedAt: Date? = nil
     struct ColdSummary: Hashable, Sendable, Codable {
@@ -893,8 +871,10 @@ struct BrowserAskThread: Identifiable, Hashable, Sendable, Codable {
         var attachedPlaces: [AttachedPlace] = []
         var settledOverride: String? = nil
         var lastVisitedAt: Date? = nil
+        var isSideChat: Bool? = nil
 
         init(of source: BrowserAskThread) {
+            isSideChat = source.sideOriginID != nil
             turnCount = source.turns.count
             let last = source.turns.last
             stubTurnID = last?.id
@@ -929,6 +909,8 @@ struct BrowserAskThread: Identifiable, Hashable, Sendable, Codable {
     /// Nonsecret indicator that an ephemeral secret prompt is awaiting local input on the host.
     var hasPendingSecretPrompt = false
     /// Transient waiting/subagent metadata mirrored from a paired Mac host; never encoded.
+    /// Whether its Mac was last heard to be at work on it.
+    var remoteIsWorking = false
     var remoteIsWaitingForBackgroundWork = false
     var remoteWaitingSince: Date? = nil
     var remoteHasChildPendingApproval = false
@@ -942,12 +924,10 @@ struct BrowserAskThread: Identifiable, Hashable, Sendable, Codable {
     var isCold: Bool { activeColdSummary != nil }
     var hasTurns: Bool { activeColdSummary.map { $0.turnCount > 0 } ?? !turns.isEmpty }
     var turnCount: Int { activeColdSummary?.turnCount ?? turns.count }
-    var isDelegatedChild: Bool { parentThreadID != nil }
     var isRunning: Bool { !isCold && turns.last?.state.isRunning == true }
     var runningTurn: BrowserAskTurn? { isCold ? nil : turns.last.flatMap { $0.state.isRunning ? $0 : nil } }
     var workspaceName: String? { workspacePath.map { URL(fileURLWithPath: $0).lastPathComponent } }
     var pendingApproval: BrowserAskApproval? { isCold ? nil : turns.last?.approval }
-    var isWorkingForShelf: Bool { [.working, .waiting, .unreachable].contains(lifecycleState) }
     var isSettled: Bool { lifecycleState == .settled }
     var canSettle: Bool { !isSettled && lifecycleState.settleBlocker == nil }
     var hasCompletedRun: Bool {
@@ -1100,8 +1080,8 @@ struct BrowserAskThread: Identifiable, Hashable, Sendable, Codable {
         case id, title, hostDeviceID, remoteSessionID, remoteVersion, takesUnlocking, isFolderAgents, workspacePath,
             providerID, modelID, effortID, turns, updatedAt, boundTabID, spaceID, isArchived, isPinned, settledAt,
             hasUnread, leaseHeldByUser, awaitsTitle, omitsPage, takenOut, queue, isQueuePaused, parentThreadID,
-            delegatedTaskID, delegatedRole, delegatedDepth, delegatedWorktreePath, delegatedBranch,
-            delegatedTrustCeiling, settledOverride, lastVisitedAt, hasPendingSecretPrompt
+            delegatedFrom, delegatedTaskID, delegatedRole, delegatedDepth, delegatedWorktreePath, delegatedBranch,
+            delegatedTrustCeiling, delegatedTasks, wakes, settledOverride, lastVisitedAt, hasPendingSecretPrompt
     }
 }
 
@@ -1134,12 +1114,15 @@ extension BrowserAskThread {
         queue = try c.val(.queue, [])
         isQueuePaused = try c.val(.isQueuePaused, false)
         parentThreadID = try c.opt(.parentThreadID)
+        delegatedFrom = try c.opt(.delegatedFrom)
         delegatedTaskID = try c.opt(.delegatedTaskID)
         delegatedRole = try c.opt(.delegatedRole)
         delegatedDepth = try c.val(.delegatedDepth, 0)
         delegatedWorktreePath = try c.opt(.delegatedWorktreePath)
         delegatedBranch = try c.opt(.delegatedBranch)
         delegatedTrustCeiling = try c.opt(.delegatedTrustCeiling)
+        delegatedTasks = try c.val(.delegatedTasks, [])
+        wakes = try c.val(.wakes, [])
         settledOverride = try c.opt(.settledOverride)
         lastVisitedAt = try c.opt(.lastVisitedAt)
         hasPendingSecretPrompt = try c.val(.hasPendingSecretPrompt, false)
@@ -1173,12 +1156,15 @@ extension BrowserAskThread {
         try c.encode(queue, forKey: .queue)
         try c.encode(isQueuePaused, forKey: .isQueuePaused)
         try c.encodeIfPresent(parentThreadID, forKey: .parentThreadID)
+        try c.encodeIfPresent(delegatedFrom, forKey: .delegatedFrom)
         try c.encodeIfPresent(delegatedTaskID, forKey: .delegatedTaskID)
         try c.encodeIfPresent(delegatedRole, forKey: .delegatedRole)
         try c.encode(delegatedDepth, forKey: .delegatedDepth)
         try c.encodeIfPresent(delegatedWorktreePath, forKey: .delegatedWorktreePath)
         try c.encodeIfPresent(delegatedBranch, forKey: .delegatedBranch)
         try c.encodeIfPresent(delegatedTrustCeiling, forKey: .delegatedTrustCeiling)
+        if !delegatedTasks.isEmpty { try c.encode(delegatedTasks, forKey: .delegatedTasks) }
+        if !wakes.isEmpty { try c.encode(wakes, forKey: .wakes) }
         try c.encodeIfPresent(settledOverride, forKey: .settledOverride)
         try c.encodeIfPresent(lastVisitedAt, forKey: .lastVisitedAt)
         if hasPendingSecretPrompt { try c.encode(true, forKey: .hasPendingSecretPrompt) }
@@ -1533,6 +1519,7 @@ struct BrowserAskTurnRequest: Sendable {
     var supportsHandwriting = false
     var trustDial: TrustDialMode? = nil
     var delegatedDepth: Int? = nil
+    var delegation: RemoteChatDelegation? = nil
     var isOffloaded = false
     var compactLimit: AskCompactionLimit? = nil
 }
@@ -1543,6 +1530,7 @@ struct BrowserAskHostedChats: Sendable {
     var folders: [ChatFolder] = []
     var hostLoad: DeviceHostLoad? = nil
     var allowsRemoteTakeover: Bool? = nil
+    var delegationVersion: Int? = nil
 }
 
 struct BrowserAskHostedChat: Sendable {
@@ -1561,7 +1549,6 @@ enum BrowserAskEvent: Sendable {
     case stepDetail(id: String, detail: String?, kind: BrowserAskStepKind? = nil, intent: String? = nil)
     case stepFinished(id: String, isError: Bool, failure: String? = nil)
     case stepWork(id: String, AgentStepWork)
-    case delegatedTaskUpdated(BrowserAskStep.DelegatedSummary)
     case stepOutput(id: String, String)
     case paidUnasked(summary: String, site: String)
     case signInUsed(VaultUse)
@@ -1591,6 +1578,8 @@ protocol BrowserAskBackend: AnyObject {
     func providers() async -> [BrowserAskProvider]
     func run(_ request: BrowserAskTurnRequest) -> AsyncStream<BrowserAskEvent>
     func stop(threadID: UUID, turnID: UUID, remoteSessionID: UUID?, hostDeviceID: UUID?) async
+    /// Has a paired Mac stop all of a chat. Nil when it gave no answer.
+    func stopSession(_ sessionID: UUID, on hostDeviceID: UUID) async -> Bool?
     @discardableResult
     func answer(approvalID: UUID, allowed: Bool, always: Bool, hostDeviceID: UUID?) async -> Bool
     func keepAnswer(approvalID: UUID, always: Bool)
@@ -1642,6 +1631,7 @@ extension BrowserAskBackend {
         -> Bool
     { await answer(approvalID: approvalID, allowed: allowed, always: false, hostDeviceID: hostDeviceID) }
     func memoryReceipts(sessionID _: UUID, hostDeviceID _: UUID) async -> [UUID: [BrowserAskMemoryReceipt]]? { nil }
+    func stopSession(_: UUID, on _: UUID) async -> Bool? { nil }
     func chats(on _: UUID) async throws -> BrowserAskHostedChats { throw CancellationError() }
     func turns(of _: UUID, on _: UUID) async throws -> [BrowserAskTurn] { throw CancellationError() }
     func work(_: UUID, of _: UUID, on _: UUID) async -> AgentStepWork? { nil }

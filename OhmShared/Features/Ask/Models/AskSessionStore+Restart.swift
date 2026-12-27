@@ -14,7 +14,10 @@ extension AskSessionStore {
         isSuspended = false
         guard let restartLedger, restartSettling == nil, pendingRestarts.isEmpty else { return }
         pendingRestarts = restartLedger.interruptions.map(\.threadID)
-        guard !pendingRestarts.isEmpty else { return }
+        guard
+            !pendingRestarts.isEmpty
+                || threads.contains(where: { $0.owesWake || $0.delegatedTasks.contains(where: \.isOpen) })
+        else { return }
         guard allowsRestartResume() else { return cancelRestarts() }
         restartedAt = restartLedger.now()
         restartSettling = Task { [weak self] in
@@ -25,6 +28,7 @@ extension AskSessionStore {
             guard !Task.isCancelled else { return }
             restartSettling = nil
             startPendingRestarts()
+            resumeDelegatedTasks()
         }
     }
 
@@ -57,6 +61,7 @@ extension AskSessionStore {
             guard !resumeInterruptedTurn(in: id) else { continue }
             restartLedger?.withdraw(id)
             flushPendingWakes(in: id)
+            syncDelegatedTask(of: id)
         }
     }
 
@@ -84,24 +89,27 @@ extension AskSessionStore {
         return true
     }
 
-    /// Links a delegated chat to the one that waits for it again, which only memory did, so its end still wakes that one.
-    func restoreDelegatedRecord(of child: BrowserAskThread) {
-        guard let taskID = child.delegatedTaskID, orchestration.tasks[taskID] == nil,
-            let parentID = child.parentThreadID
-        else { return }
-        hydrateInPlace(parentID, evict: false, waitForPendingWrite: true)
-        guard let parent = threadMetadata(parentID), !parent.isCold, parent.hostDeviceID == nil else { return }
-        func summary(in turn: BrowserAskTurn) -> BrowserAskStep.DelegatedSummary? {
-            turn.steps.lazy.compactMap(\.delegated).first { $0.taskID == taskID }
+    /// Takes up every task and wake that was under way when Ohm quit, as the chats themselves have them. A tool call
+    /// that waited for one ended with the process, so its result wakes the chat instead.
+    private func resumeDelegatedTasks() {
+        let owing = threads.filter { !$0.delegatedTasks.isEmpty || $0.owesWake }
+        for chat in owing {
+            if chat.delegatedTasks.contains(where: { $0.delivery.wake == .settledOnly || $0.delivery.state == .claimed }
+            )
+                || chat.wakes.contains(where: { $0.state == .claimed })
+            {
+                update(chat.id, touch: false, content: false) { chat in
+                    for index in chat.delegatedTasks.indices {
+                        chat.delegatedTasks[index].delivery.release()
+                        chat.delegatedTasks[index].delivery.wakeAlways()
+                    }
+                    for index in chat.wakes.indices where chat.wakes[index].state == .claimed {
+                        chat.wakes[index].state = .pending
+                    }
+                }
+            }
+            for task in chat.delegatedTasks where task.isOpen { sync(task, in: chat.id) }
+            flushPendingWakes(in: chat.id)
         }
-        guard let turn = parent.turns.last(where: { summary(in: $0) != nil }) ?? parent.turns.last else { return }
-        let given = summary(in: turn)
-        orchestration.tasks[taskID] = DelegatedTaskRecord(
-            taskID: taskID, parentThreadID: parentID, parentTurnID: turn.id, childThreadID: child.id,
-            title: given?.title ?? child.title, providerID: child.providerID, modelID: child.modelID,
-            macName: given?.macName, worktreePath: child.delegatedWorktreePath,
-            parentGeneration: currentCancellationGeneration(for: parentID))
-        orchestration.taskIDByChildThread[child.id] = taskID
-        backgroundWorkRevision &+= 1
     }
 }

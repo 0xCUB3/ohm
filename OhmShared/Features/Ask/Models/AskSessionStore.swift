@@ -3,6 +3,7 @@ import ImageIO
 import LocalAuthentication
 import Observation
 import OhmCore
+import OhmDeviceLink
 
 #if os(macOS)
     import OhmAgentRuntime
@@ -360,6 +361,8 @@ final class AskSessionStore {
     }
     @ObservationIgnored var pendingBackgroundTasksByThread: [UUID: [AskPendingBackgroundTask]] = [:]
     @ObservationIgnored var wakeCoalesceDelay: Duration = .milliseconds(80)
+    /// How long a task on another Mac is looked for again before the chat that waits for it hears that it can't be.
+    @ObservationIgnored var delegatedRetryDelays: [Duration] = [.seconds(2), .seconds(4), .seconds(5)]
     @ObservationIgnored var macGenerations: [UUID: Int] = [:]
     @ObservationIgnored var macSyncs: [UUID: Task<Bool, Never>] = [:]
     @ObservationIgnored private var providerSettingsSyncGeneration = 0
@@ -1511,7 +1514,7 @@ final class AskSessionStore {
         let shownFolder = trimmed.isEmpty ? shownFolder.flatMap { own.contains($0) ? $0 : nil } : nil
         var buckets = TriageBuckets()
         for thread in visible {
-            if thread.isDelegatedChild { continue }
+            if !thread.isListedChat { continue }
             let state = effectiveLifecycleState(of: thread)
             if trimmed.isEmpty, self.spaceID(of: thread) != spaceID {
                 if thread.hasUnread || [.needsInput, .working, .waiting].contains(state) {
@@ -1677,7 +1680,7 @@ final class AskSessionStore {
     private func filteredShellStatusThreads(in spaceID: UUID?) -> [BrowserAskThread] {
         _threads
             .filter {
-                !$0.isArchived && !$0.isDelegatedChild
+                !$0.isArchived && $0.isListedChat
                     && effectiveLifecycleState(of: $0).surfacesInShellStatus
                     && isVisible($0) && (spaceID == nil || self.spaceID(of: $0) == spaceID)
             }
@@ -1716,7 +1719,7 @@ final class AskSessionStore {
             return makeShellSummary(of: _threads[index])
         }
         return _threads.first {
-            !$0.isArchived && isVisible($0) && !$0.isSettled && self.spaceID(of: $0) == spaceID
+            !$0.isArchived && $0.isListedChat && isVisible($0) && !$0.isSettled && self.spaceID(of: $0) == spaceID
         }.map(makeShellSummary(of:))
     }
 
@@ -1805,15 +1808,12 @@ final class AskSessionStore {
         }
         previewTabIDs[id] = nil
         onThreadOver?(id)
-        // Clean up any delegated task tracking or background waits owned by this thread.
-        if let taskID = orchestration.taskIDByChildThread.removeValue(forKey: id) {
-            orchestration.tasks[taskID]?.wasCancelled = true
-            orchestration.tasks[taskID]?.didNotifyTerminal = true
-            let waiters = orchestration.tasks[taskID]?.waiters ?? []
-            orchestration.tasks[taskID]?.waiters.removeAll()
-            for waiter in waiters { waiter.resume() }
-            backgroundWorkRevision &+= 1
+        // Whoever deleted a subagent's chat wants no word of it, and its own subagents go with it.
+        if let (parentID, task) = delegatedTask(of: id) {
+            changeTask(task.id, in: parentID) { $0.delivery.dispose() }
+            sync(task, in: parentID, as: .cancelled())
         }
+        let children = childThreads(of: id).map(\.id)
         cancelAllPendingWork(in: id)
         let turns = existing?.turns ?? []
         withMutation(keyPath: \.threads) {
@@ -1837,6 +1837,7 @@ final class AskSessionStore {
             remote.forget(threadID: id)
         }
         shown = shown.filter { $0.value != .chat(id) }
+        for child in children { deleteThread(child) }
         save()
     }
 
@@ -1992,6 +1993,10 @@ final class AskSessionStore {
             $0.settledAt = nil
             $0.hasUnread = false
             $0.leaseHeldByUser = false
+            $0.remoteIsWorking = $0.hostDeviceID != nil
+        }
+        if let (parentID, task) = delegatedTask(of: id), task.stoppedThere == false {
+            changeTask(task.id, in: parentID) { $0.stoppedThere = nil }
         }
         beginLease(id)
         workingFreely.remove(id)
@@ -2004,6 +2009,12 @@ final class AskSessionStore {
         let modelPrompt = stoppedNote.map { basePrompt + BrowserAskTurn.contextMarker + $0 } ?? basePrompt
         let forwardedTrustDial: TrustDialMode? = thread.hostDeviceID != nil ? thread.delegatedTrustCeiling : nil
         let forwardedDepth: Int? = thread.hostDeviceID != nil && thread.delegatedDepth > 0 ? thread.delegatedDepth : nil
+        let delegation: RemoteChatDelegation? =
+            if thread.hostDeviceID != nil, let origin = thread.delegatedFrom, let taskID = thread.delegatedTaskID {
+                .init(
+                    from: origin, taskID: taskID, title: thread.title, role: thread.delegatedRole,
+                    usesWorktree: thread.delegatedBranch != nil)
+            } else { nil }
         start(
             BrowserAskTurnRequest(
                 threadID: id, turnID: turn.id,
@@ -2018,7 +2029,8 @@ final class AskSessionStore {
                 personRequest: ((continues ? Self.turnsGoneOnWith(in: priorTurns) : []) + [turn]).map(\.personWords)
                     .joined(separator: "\n"),
                 takenOutPages: thread.takenOut.pages, supportsHandwriting: supportsHandwriting,
-                trustDial: forwardedTrustDial, delegatedDepth: forwardedDepth, compactLimit: compactLimit(of: id)),
+                trustDial: forwardedTrustDial, delegatedDepth: forwardedDepth, delegation: delegation,
+                compactLimit: compactLimit(of: id)),
             allowOffload: allowOffload)
     }
 
@@ -2053,6 +2065,8 @@ final class AskSessionStore {
         #if os(macOS)
             if allowOffload, tries == 0, runsLocally, request.hostDeviceID == nil, !request.isRunningThere,
                 !request.isOffloaded,
+                // A subagent runs on the Mac it was given to and no other.
+                threadMetadata(id)?.isDelegatedChild != true,
                 !Self.isOnDeviceOnlyProvider(request.providerID),
                 !Self.isOnDeviceOnlyProvider(threadMetadata(id)?.providerID),
                 let isPrivateSpace, let isSpaceLocked,
@@ -2235,7 +2249,6 @@ final class AskSessionStore {
 
     /// Goes on with `turn`, which a quit cut short, in a new one.
     func goOn(from turn: BrowserAskTurn, in thread: BrowserAskThread, saying prompt: String, as nextID: UUID? = nil) {
-        restoreDelegatedRecord(of: thread)
         send(
             prompt, in: thread.id, page: resentPage(of: turn, in: thread), attachments: turn.attachments,
             turnID: nextID, clearsPendingAttachments: false, continues: true, allowOffload: nextID == nil)
@@ -2382,14 +2395,16 @@ final class AskSessionStore {
 
     func stop(_ id: UUID, turn turnID: UUID? = nil) {
         guard let thread = threadMetadata(id) else { return }
-        let runningTurn = thread.runningTurn
-        if let turnID {
-            guard let runningTurn, runningTurn.id == turnID else { return }
-        }
+        if let turnID, thread.runningTurn?.id != turnID { return }
+        var seen: Set<UUID> = []
+        stopDelegatedTasks(from: id, seen: &seen)
+    }
+
+    /// Ends the turn chat `id` runs, and turns away what else still comes of it.
+    func endRun(of id: UUID) {
         cancellationGeneration[id] = currentCancellationGeneration(for: id) &+ 1
         restartLedger?.remove(id)
-        disposePendingWakes(in: id, turnID: turnID)
-        guard let turn = runningTurn else { return }
+        guard let thread = threadMetadata(id), let turn = thread.runningTurn else { return }
         cutShort(turn, in: thread)
     }
 
@@ -2441,7 +2456,8 @@ final class AskSessionStore {
         guard allowed, context.approval.usesSavedSignIn else {
             return deliver(approvalID, allowed: allowed, always: always, chosenWorkspacePath: chosenWorkspacePath)
         }
-        guard context.hostDeviceID != nil else {
+        // A linked device asked its own owner before it passed on a yes.
+        guard context.hostDeviceID != nil, !isFromLinkedDevice else {
             // Whoever says yes at this Mac is here, where a sign-in that always asks takes their touch or password.
             if !isFromLinkedDevice { askedElsewhere.remove(context.thread.id) }
             return deliver(approvalID, allowed: true, always: always)
@@ -2875,8 +2891,9 @@ final class AskSessionStore {
         page: BrowserAskPageContext?, turnID: UUID? = nil, providerID: String? = nil, modelID: String? = nil,
         effortID: String? = nil, spaceID: UUID? = nil, takenOutTabs: Set<UUID> = [], putBackTabs: Set<UUID> = [],
         attachments: [BrowserAskAttachment] = [], supportsHandwriting: Bool = false,
-        trustDial: TrustDialMode? = nil, delegatedDepth: Int? = nil, isOffloaded: Bool = false,
-        compactLimit: AskCompactionLimit? = nil
+        trustDial: TrustDialMode? = nil, delegatedDepth: Int? = nil,
+        delegation: RemoteChatDelegation? = nil, worktree: (path: String, branch: String)? = nil,
+        isOffloaded: Bool = false, compactLimit: AskCompactionLimit? = nil
     ) -> BrowserAskThread? {
         guard runsLocally, sessionID.flatMap({ moves[$0] }) == nil else { return nil }
         #if os(macOS)
@@ -2891,7 +2908,7 @@ final class AskSessionStore {
         {
             return nil
         }
-        let incomingTrustCeiling = trustDial ?? (isOffloaded ? .look : nil)
+        let incomingTrustCeiling = trustDial ?? (isOffloaded || delegation != nil ? .look : nil)
         let id: UUID
         if let sessionID, let existing = thread(sessionID) {
             if let turnID, existing.turns.contains(where: { $0.id == turnID }) { return existing }
@@ -2920,9 +2937,20 @@ final class AskSessionStore {
                 effortID: effortID
                     ?? effort(forModelID: modelID ?? defaultModelID, of: providerID ?? defaultProviderID, on: nil)
                     ?? defaultEffortID)
-            thread.workspacePath = workspacePath ?? (isOffloaded ? nil : startingFolder(in: spaceID))
+            // What another chat gave its task works where that chat said, or nowhere, never in this Mac's own choice.
+            let isGiven = isOffloaded || delegation != nil || delegatedDepth ?? 0 > 0
+            thread.workspacePath = workspacePath ?? (isGiven ? nil : startingFolder(in: spaceID))
             thread.delegatedTrustCeiling = incomingTrustCeiling
             thread.delegatedDepth = delegatedDepth ?? 0
+            if let delegation, delegation.parentThreadID != thread.id {
+                (thread.title, thread.awaitsTitle) = (delegation.title, false)
+                thread.parentThreadID = delegation.parentThreadID
+                thread.delegatedFrom = delegation.delegatedFrom
+                thread.delegatedTaskID = delegation.delegatedTaskID
+                thread.delegatedRole = delegation.delegatedRole
+                (thread.delegatedWorktreePath, thread.delegatedBranch) = (worktree?.path, worktree?.branch)
+                thread.isFolderAgents = true
+            }
             withMutation(keyPath: \.threads) {
                 _threads.insert(thread, at: 0)
             }
@@ -2933,7 +2961,9 @@ final class AskSessionStore {
         }
         askedCompactLimits[id] = compactLimit
         if let spaceID, threadMetadata(id)?.spaceID == nil { place(id, in: spaceID) }
-        if clearWorkspace {
+        if threadMetadata(id)?.delegatedFrom != nil {
+            // It has its folder since it began, which may be a worktree the sender hasn't heard of yet.
+        } else if clearWorkspace {
             setWorkspace(nil, for: id)
         } else if let workspacePath {
             setWorkspace(workspacePath, for: id)
@@ -3082,8 +3112,6 @@ final class AskSessionStore {
                 turn.steps[index].add(work)
                 if turn.steps[index].isFinished { keepWork(of: &turn.steps[index]) }
             }
-        case .delegatedTaskUpdated(let summary):
-            applyDelegatedSummary(summary, to: turnID, in: id)
         case .stepOutput(let callID, let chunk):
             applyBufferedDeltas(text: "", reasoning: "", output: [callID: chunk], to: turnID, in: id)
             return
@@ -3138,7 +3166,7 @@ final class AskSessionStore {
                     $0.pendingApprovals.append(approval)
                 }
             }
-            notifyParentOfDelegatedChange(childThreadID: id, pausedForApproval: true)
+            syncDelegatedTask(of: id)
         case .approvalResolved(let approvalID):
             answerDeliveries[approvalID] = nil
             setTurn(turnID, in: id) { $0.pendingApprovals.removeAll { $0.id == approvalID } }
@@ -3204,17 +3232,17 @@ final class AskSessionStore {
         case .completed(let text):
             if let text, !text.isEmpty { setTurn(turnID, in: id, syncsShell: false) { $0.reply = text } }
             endTurn(turnID, in: id, as: .done, steps: .completed)
-            notifyParentOfDelegatedChange(childThreadID: id)
+            syncDelegatedTask(of: id)
             markUnreadIfUnseen(id)
         case .failed(let message):
             endTurn(turnID, in: id, as: .failed(message), steps: .failed)
             noteForReport(.askFailed(AskFailure(message).category), in: id)
-            notifyParentOfDelegatedChange(childThreadID: id)
+            syncDelegatedTask(of: id)
             if threadMetadata(id)?.turns.last?.id == turnID { pauseQueue(in: id) }
             markUnreadIfUnseen(id)
         case .stopped:
             endTurn(turnID, in: id, as: .stopped, steps: .interrupted)
-            notifyParentOfDelegatedChange(childThreadID: id)
+            syncDelegatedTask(of: id)
             if threadMetadata(id)?.turns.last?.id == turnID { pauseQueue(in: id) }
         case .offloadUnavailable:
             break
@@ -3240,25 +3268,27 @@ final class AskSessionStore {
             let initialTurn = initial.turns.first(where: { $0.id == turnID })
         else { return }
         // What its Mac began meanwhile, such as a turn the chat woke itself for, waited for this one.
-        if let mac = initial.hostDeviceID { Task { await syncChats(with: mac) } }
+        if let mac = initial.hostDeviceID {
+            Task {
+                guard await !syncChats(with: mac), threadMetadata(id)?.isRunning == false else { return }
+                // The Mac can't say whether the chat waits for more, so what it said last stands.
+                update(id, touch: false, content: false) { $0.remoteIsWorking = false }
+                syncDelegatedTask(of: id)
+            }
+        }
         closeTabsWhenIdle(of: id)
         let completedImplicitly = initialTurn.state.isRunning
         if completedImplicitly { endTurn(turnID, in: id, as: .done, steps: .completed) }
         let turnState = threadMetadata(id)?.turns.first { $0.id == turnID }?.state
         if turnState == .done { writeTitle(for: id, after: turnID) }
-        notifyParentOfDelegatedChange(childThreadID: id)
         forgetPictures(of: id)
+        defer { syncDelegatedTask(of: id) }
         if let current = threadMetadata(id), current.turns.last?.id == turnID, !current.isRunning {
-            if turnState != .done {
-                pauseQueue(in: id)
-            } else {
-                if completedImplicitly { markUnreadIfUnseen(id) }
-                if orchestration.pendingWakesByThread[id]?.isEmpty == false {
-                    flushPendingWakes(in: id)
-                    if threadMetadata(id)?.isRunning == true { return }
-                }
-                if !current.queue.isEmpty, runNextQueued(in: id) { return }
-            }
+            if turnState != .done { pauseQueue(in: id) } else if completedImplicitly { markUnreadIfUnseen(id) }
+            // A result that is there wakes the chat after a turn that failed as well.
+            if turnState?.endedEarly == false { flushPendingWakes(in: id) }
+            if threadMetadata(id)?.isRunning == true { return }
+            if turnState == .done, !current.queue.isEmpty, runNextQueued(in: id) { return }
         }
         if completedImplicitly, markUnreadIfUnseen(id) { return }
         save()
@@ -3310,7 +3340,8 @@ final class AskSessionStore {
 
     @discardableResult
     private func markUnreadIfUnseen(_ id: UUID) -> Bool {
-        guard !isViewedOnScreen(id) else { return false }
+        // The chat that gave a subagent its task hears of its end, so the person needn't.
+        guard !isViewedOnScreen(id), threadMetadata(id)?.isDelegatedChild != true else { return false }
         update(id, touch: false, content: false) {
             $0.hasUnread = true
             $0.settledAt = nil

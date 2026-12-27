@@ -608,7 +608,6 @@ final class AskOrchestrationTests: XCTestCase {
         XCTAssertTrue(store.isWaitingForBackgroundWork(for: parent.id))
         XCTAssertNotNil(store.waitingSince(for: parent.id))
         XCTAssertEqual(store.effectiveLifecycleState(of: waitingParent), .waiting)
-        XCTAssertEqual(store.delegatedWorkState(for: parent.id), .waitingForBackground)
         XCTAssertFalse(store.canSettle(waitingParent))
         XCTAssertFalse(store.settleThread(parent.id))
 
@@ -629,7 +628,6 @@ final class AskOrchestrationTests: XCTestCase {
         let clearedParent = try XCTUnwrap(store.thread(parent.id))
         XCTAssertFalse(store.isWaitingForBackgroundWork(for: parent.id))
         XCTAssertNil(store.waitingSince(for: parent.id))
-        XCTAssertEqual(store.delegatedWorkState(for: parent.id), .idle)
         XCTAssertTrue(store.canSettle(clearedParent))
         XCTAssertTrue(store.settleThread(parent.id))
         XCTAssertTrue(
@@ -657,7 +655,7 @@ final class AskOrchestrationTests: XCTestCase {
         XCTAssertTrue(store.isWaitingForBackgroundWork(for: parent.id))
         XCTAssertEqual(store.waitingSince(for: parent.id), started)
         XCTAssertEqual(store.effectiveLifecycleState(of: try XCTUnwrap(store.thread(parent.id))), .waiting)
-        store.unregisterBackgroundTask(id: "job-wait", in: parent.id)
+        store.cancelBackgroundTask(id: "job-wait", in: parent.id)
         XCTAssertFalse(store.isWaitingForBackgroundWork(for: parent.id))
         XCTAssertNil(store.waitingSince(for: parent.id))
 
@@ -1066,8 +1064,7 @@ final class AskOrchestrationTests: XCTestCase {
 
         // Simulating a remote stop hitting the host's child thread directly resolves its task record immediately.
         store.stop(childID)
-        XCTAssertEqual(store.orchestration.tasks[taskID]?.wasCancelled, true)
-        XCTAssertEqual(store.orchestration.tasks[taskID]?.didNotifyTerminal, true)
+        XCTAssertEqual(store.delegatedTask(taskID)?.task.result?.status, "cancelled")
         let step = try XCTUnwrap(store.thread(parent.id)?.turns.first?.steps.first { $0.delegated?.taskID == taskID })
         XCTAssertEqual(step.delegated?.status, "cancelled")
         XCTAssertFalse(store.isWaitingForBackgroundWork(for: parent.id))
@@ -1152,6 +1149,402 @@ final class AskOrchestrationTests: XCTestCase {
         XCTAssertEqual(
             store.stoppedTasksNote(for: parent.id), "Stopped tasks will not auto-report: wBlock #1298.")
     }
+
+    // MARK: - Where a task runs
+
+    private typealias Linked = (
+        store: AskSessionStore, local: StubOrchestrationBackend, remote: StubOrchestrationBackend, peer: UUID,
+        space: UUID
+    )
+
+    /// A Mac linked to another one that has `folders`.
+    private func makeLinked(folders: [ChatFolder] = []) async -> Linked {
+        let (local, remote) = (makeBackend(), StubOrchestrationBackend(providers: []))
+        let (store, peer, space) = makeOffloadFixture(local: local, remote: remote)
+        remote.mac = .init(chats: [], folders: folders, delegationVersion: RemoteChatDelegation.version)
+        await store.refreshProviders()
+        return (store, local, remote, peer, space)
+    }
+
+    /// A folder that is a checkout of `origin`, as far as anyone who reads its settings can tell.
+    private func makeCheckout(_ name: String, of origin: String) throws -> String {
+        let git = dir.appending(path: "\(name)/.git")
+        try FileManager.default.createDirectory(at: git, withIntermediateDirectories: true)
+        try Data("[remote \"origin\"]\n\turl = \(origin)\n".utf8).write(to: git.appending(path: "config"))
+        return dir.appending(path: name).path
+    }
+
+    private func start(_ store: AskSessionStore, in space: UUID, folder: String? = nil) throws -> (UUID, UUID) {
+        let parent = store.startThread(in: space, workspacePath: folder)
+        store.send("Start", in: parent.id, allowOffload: false)
+        return (parent.id, try XCTUnwrap(store.thread(parent.id)?.runningTurn?.id))
+    }
+
+    private func give(
+        _ task: String = "Look", from parent: UUID, turn: UUID, in store: AskSessionStore, mac: String? = nil,
+        isolation: AgentDelegationIsolation = .shared, mode: AgentDelegationMode = .async, timeoutMs: Int? = nil
+    ) async throws -> (task: UUID, child: UUID, result: AgentDelegatedTaskStatus) {
+        let result = try await store.delegateTask(
+            AgentDelegateTaskRequest(
+                task: task, target: mac.map { .init(mac: $0) }, title: task, isolation: isolation, mode: mode,
+                timeoutMs: timeoutMs, callerTrustDial: .handsFree), from: parent, turn: turn)
+        return (
+            try XCTUnwrap(UUID(uuidString: result.taskId)), try XCTUnwrap(UUID(uuidString: result.childThreadId)),
+            result
+        )
+    }
+
+    private func complete(_ id: UUID, _ reply: String, on backend: StubOrchestrationBackend, in store: AskSessionStore)
+        async throws
+    {
+        backend.emit(.completed(reply), threadID: id)
+        backend.finish(threadID: id)
+        let turn = store.thread(id)?.runningTurn?.id
+        try await waitUntil { store.thread(id)?.runningTurn?.id != turn || turn == nil }
+    }
+
+    private func wakes(of id: UUID, in store: AskSessionStore) -> [BrowserAskTurn] {
+        store.thread(id)?.turns.filter(\.isSystemWake) ?? []
+    }
+
+    func testATaskStaysOnItsChatsMacAndFolderUnlessAnotherIsNamed() async throws {
+        let (store, local, remote, peer, space) = await makeLinked()
+        let folder = try makeCheckout("trip", of: "https://example.com/me/trip.git")
+        store.lastFolders[space] = dir.appending(path: "interview-prep").path
+        let (parent, turn) = try start(store, in: space, folder: folder)
+
+        // This Mac is overloaded and the other one idle, which makes no difference.
+        let here = try await give(from: parent, turn: turn, in: store)
+        await local.waitForRun(threadID: here.child)
+        XCTAssertEqual(store.thread(here.child)?.workspacePath, folder)
+        XCTAssertNil(store.thread(here.child)?.hostDeviceID)
+        XCTAssertNil(remote.lastRequest(for: here.child))
+
+        // Without a folder there is none, and nothing may be made a worktree of.
+        let (bare, bareTurn) = try start(store, in: space)
+        store.update(bare, content: false) { $0.workspacePath = nil }
+        let child = try await give(from: bare, turn: bareTurn, in: store)
+        XCTAssertNil(store.thread(child.child)?.workspacePath)
+
+        let count = store.threads.count
+        for (name, isolation, from) in [
+            ("auto", AgentDelegationIsolation.shared, parent), ("Nowhere", .shared, parent), (nil, .worktree, bare),
+        ] {
+            do {
+                _ = try await give(
+                    from: from, turn: from == parent ? turn : bareTurn, in: store, mac: name, isolation: isolation)
+                XCTFail("Expected \(name ?? "a worktree of nothing") to be refused")
+            } catch is AgentDelegationError {}
+        }
+        XCTAssertEqual(store.threads.count, count)
+        XCTAssertNotNil(peer)
+    }
+
+    func testATaskForAnotherMacFindsItsRepositoryThereOrIsRefused() async throws {
+        let folder = try makeCheckout("trip", of: "git@example.com:me/trip.git")
+        let other = try makeCheckout("prep", of: "https://example.com/me/interview-prep.git")
+        let repository = await WorkspaceFolderFacts.facts(of: folder).repository
+        let prep = ChatFolder(path: "/there/prep", repository: await WorkspaceFolderFacts.facts(of: other).repository)
+        let trip = ChatFolder(path: "/there/trip", repository: repository)
+        let copy = ChatFolder(path: "/there/copy", repository: repository)
+        XCTAssertNotNil(repository)
+        XCTAssertNotEqual(prep.repository, repository)
+
+        let (store, _, remote, peer, space) = await makeLinked()
+        let (parent, turn) = try start(store, in: space, folder: folder)
+        let count = store.threads.count
+        for (folders, version) in [([prep], 1), ([], 1), ([trip, copy], 1), ([trip], nil)] {
+            remote.mac = .init(chats: [], folders: folders, delegationVersion: version)
+            do {
+                _ = try await give(from: parent, turn: turn, in: store, mac: "Peer Mac")
+                XCTFail("Expected \(folders.map(\.path)) to be refused")
+            } catch let error as AgentDelegationError {
+                guard case .invalidTarget(let reason) = error else { return XCTFail("\(error)") }
+                XCTAssertTrue(reason.contains("Peer Mac"), reason)
+            }
+        }
+        XCTAssertEqual(store.threads.count, count, "Nothing begins for a task that was refused.")
+
+        remote.mac = .init(chats: [], folders: [prep, trip], delegationVersion: 1)
+        let given = try await give(from: parent, turn: turn, in: store, mac: "Peer Mac", isolation: .worktree)
+        await remote.waitForRun(threadID: given.child)
+        let request = try XCTUnwrap(remote.lastRequest(for: given.child))
+        XCTAssertEqual(request.workspacePath, "/there/trip")
+        XCTAssertEqual(request.hostDeviceID, peer)
+        XCTAssertEqual(request.remoteSessionID, given.child, "One ID on every device.")
+        let delegation = try XCTUnwrap(request.delegation)
+        XCTAssertEqual(delegation.parentThreadID, parent)
+        XCTAssertEqual(delegation.delegatedTaskID, given.task)
+        XCTAssertTrue(delegation.usesWorktree)
+        XCTAssertTrue(store.passesOn(try XCTUnwrap(store.thread(given.child))))
+    }
+
+    func testAHostedSubagentKeepsItsIDAndShowsNowhereByItself() async throws {
+        let (store, _, _, _, space) = await makeLinked()
+        let prep = dir.appending(path: "interview-prep").path
+        store.lastFolders[space] = prep
+        let origin = RemoteChatOrigin(deviceID: UUID(), threadID: UUID(), title: "Plan")
+        let delegation = RemoteChatDelegation(from: origin, taskID: UUID(), title: "Fares", role: "Reviewer")
+        let childID = UUID()
+        func host(_ prompt: String, path: String? = nil) -> BrowserAskThread? {
+            store.hostTurn(
+                sessionID: childID, prompt: prompt, steer: false, workspacePath: path, clearWorkspace: path == nil,
+                page: nil, spaceID: space, trustDial: .ask, delegatedDepth: 1, delegation: delegation)
+        }
+        let hosted = try XCTUnwrap(host("Compare"))
+        XCTAssertEqual(hosted.id, childID)
+        XCTAssertNil(hosted.workspacePath, "It never works in a folder of this Mac's choosing.")
+        XCTAssertEqual(store.lastFolders[space], prep)
+        XCTAssertEqual(hosted.title, "Fares")
+
+        // A later message moves it nowhere either.
+        store.update(childID, content: false) { $0.workspacePath = "/worktree" }
+        XCTAssertEqual(host("Go on")?.workspacePath, "/worktree")
+
+        store.update(childID, content: false) { $0.parentThreadID = nil }
+        let saved = try JSONDecoder().decode(
+            BrowserAskThread.self, from: JSONEncoder().encode(XCTUnwrap(store.thread(childID))))
+        XCTAssertEqual(saved.delegatedFrom, origin)
+        XCTAssertFalse(saved.isListedChat, "Where it came from is enough to keep it out of every list.")
+        XCTAssertNil(store.current(in: space))
+        XCTAssertNil(store.shellCurrentSummary(in: space))
+        XCTAssertTrue(store.chats(in: space).isEmpty)
+        XCTAssertTrue(store.shellStatusSummaries().isEmpty)
+        XCTAssertTrue(store.folderChoices(in: space).isEmpty)
+        for query in ["", "Fares"] {
+            XCTAssertTrue(store.triageBuckets(in: space, workingShelfEnabled: true, query: query).isEmpty)
+        }
+        XCTAssertNotNil(store.visibleThread(childID))
+        XCTAssertFalse(store.passesOn(saved), "Its own Mac runs it, and passes nothing on.")
+    }
+
+    // MARK: - How a result comes back
+
+    func testAWaitedForResultWakesNobodyAndALateOneWakesOnce() async throws {
+        let backend = makeBackend()
+        let store = makeStore(local: backend)
+        await store.refreshProviders()
+        let (parent, turn) = try start(store, in: UUID())
+
+        let answers = Task {
+            await backend.waitForRun(count: 2)
+            let child = try XCTUnwrap(store.threads.first { $0.parentThreadID == parent }?.id)
+            try await complete(child, "Quick answer", on: backend, in: store)
+        }
+        let quick = try await give("Quick", from: parent, turn: turn, in: store, mode: .wait)
+        try await answers.value
+        XCTAssertEqual(quick.result.workState, "result_available")
+        XCTAssertEqual(quick.result.summary, "Quick answer")
+        XCTAssertEqual(store.delegatedTask(quick.task)?.task.delivery.state, .acknowledged)
+
+        let slow = try await give("Slow", from: parent, turn: turn, in: store, mode: .wait, timeoutMs: 1)
+        XCTAssertEqual(slow.result.workState, "working")
+        XCTAssertEqual(store.delegatedTask(slow.task)?.task.delivery.wake, .always)
+        try await complete(slow.child, "Slow answer", on: backend, in: store)
+        XCTAssertTrue(wakes(of: parent, in: store).isEmpty, "A chat at work is never woken.")
+
+        try await complete(parent, "Waiting", on: backend, in: store)
+        try await waitUntil { store.thread(parent)?.isRunning == true }
+        store.flushPendingWakes(in: parent)
+        let woken = wakes(of: parent, in: store)
+        XCTAssertEqual(woken.map(\.wakeNotification?.taskIDs), [[slow.task.uuidString]])
+        XCTAssertTrue(try XCTUnwrap(woken.first).prompt.contains("Slow answer"))
+        XCTAssertEqual(store.delegatedTask(slow.task)?.task.delivery.state, .delivered)
+
+        try await complete(parent, "Done", on: backend, in: store)
+        try await Task.sleep(for: .milliseconds(150))
+        XCTAssertEqual(wakes(of: parent, in: store).count, 1)
+        XCTAssertEqual(store.thread(slow.child)?.hasUnread, false, "Its end is the parent's to hear, not the person's.")
+    }
+
+    func testResultsThatComeDuringAWakeMakeUpTheNextOne() async throws {
+        let backend = makeBackend()
+        let store = makeStore(local: backend)
+        await store.refreshProviders()
+        let (parent, turn) = try start(store, in: UUID())
+        var given: [(task: UUID, child: UUID, result: AgentDelegatedTaskStatus)] = []
+        for name in ["A", "B", "C", "D"] { given.append(try await give(name, from: parent, turn: turn, in: store)) }
+        for item in given.prefix(2) { try await complete(item.child, "Ok", on: backend, in: store) }
+        try await complete(parent, "Waiting", on: backend, in: store)
+        try await waitUntil { self.wakes(of: parent, in: store).count == 1 }
+        for item in given.suffix(2) { try await complete(item.child, "Ok", on: backend, in: store) }
+        XCTAssertEqual(wakes(of: parent, in: store).count, 1)
+        try await complete(parent, "Noted", on: backend, in: store)
+        try await waitUntil { self.wakes(of: parent, in: store).count == 2 }
+        XCTAssertEqual(
+            wakes(of: parent, in: store).map(\.wakeNotification?.taskIDs),
+            [given.prefix(2).map(\.task.uuidString), given.suffix(2).map(\.task.uuidString)])
+        XCTAssertEqual(store.thread(parent)?.delegatedTasks.map(\.delivery.generation), [1, 1, 2, 2])
+    }
+
+    func testASubagentThatWaitsForItsOwnHasNoResultYet() async throws {
+        let backend = makeBackend()
+        let store = makeStore(local: backend)
+        await store.refreshProviders()
+        let (parent, turn) = try start(store, in: UUID())
+        let child = try await give("Child", from: parent, turn: turn, in: store)
+        let childTurn = try XCTUnwrap(store.thread(child.child)?.runningTurn?.id)
+        let grandchild = try await give("Grandchild", from: child.child, turn: childTurn, in: store)
+        try await complete(parent, "Waiting", on: backend, in: store)
+        try await complete(child.child, "Waiting for mine", on: backend, in: store)
+
+        XCTAssertEqual(try store.delegatedTaskStatus(taskID: child.task).workState, "waiting_for_children")
+        XCTAssertEqual(store.subagents(of: parent).map(\.isActive), [true])
+        XCTAssertTrue(wakes(of: parent, in: store).isEmpty)
+
+        try await complete(grandchild.child, "Deep answer", on: backend, in: store)
+        try await waitUntil { self.wakes(of: child.child, in: store).count == 1 }
+        XCTAssertTrue(wakes(of: parent, in: store).isEmpty)
+        try await complete(child.child, "Final answer", on: backend, in: store)
+        try await waitUntil { self.wakes(of: parent, in: store).count == 1 }
+        XCTAssertTrue(try XCTUnwrap(wakes(of: parent, in: store).first).prompt.contains("Final answer"))
+    }
+
+    func testAResultOutlivesARestartAndWakesOnce() async throws {
+        let backend = makeBackend()
+        let first = makeStore(local: backend)
+        await first.refreshProviders()
+        let (parent, turn) = try start(first, in: UUID())
+        let done = try await give("Done", from: parent, turn: turn, in: first)
+        let waited = Task { try await give("Waited", from: parent, turn: turn, in: first, mode: .wait) }
+        try await waitUntil { first.thread(parent)?.delegatedTasks.count == 2 }
+        try await complete(parent, "Waiting", on: backend, in: first)
+        // While its Space is locked the chat takes nothing, and loses nothing.
+        first.isSpaceLocked = { _ in true }
+        try await complete(done.child, "Kept answer", on: backend, in: first)
+        XCTAssertTrue(wakes(of: parent, in: first).isEmpty)
+        first.suspendForRestart()
+
+        for launch in 1...2 {
+            let next = makeBackend()
+            let store = makeStore(local: next)
+            store.isPrivateSpace = { _ in false }
+            (store.restartSettleDelay, store.allowsRestartResume) = (.zero, { true })
+            store.restartLedger?.now = { Date().addingTimeInterval(Double(launch) * 30) }
+            store.resumeInterruptedTurns()
+            try await waitUntil { store.restartSettling == nil }
+            try await Task.sleep(for: .milliseconds(150))
+            let told = wakes(of: parent, in: store).flatMap { $0.wakeNotification?.taskIDs ?? [] }
+            XCTAssertEqual(told.filter { $0 == done.task.uuidString }.count, 1, "Launch \(launch)")
+            XCTAssertTrue(wakes(of: parent, in: store).contains { $0.prompt.contains("Kept answer") })
+            XCTAssertFalse(store.thread(parent)?.delegatedTasks.contains { $0.delivery.wake == .settledOnly } == true)
+            store.suspendForRestart()
+        }
+        // The call that waited ended with its process.
+        for waiter in first.orchestration.waiters.keys { first.resumeWaiters(for: waiter) }
+        _ = try? await waited.value
+    }
+
+    func testAPairedMacSaysWhenItsSubagentIsReallyDone() async throws {
+        let folder = try makeCheckout("trip", of: "https://example.com/me/trip.git")
+        let there = ChatFolder(path: "/there/trip", repository: await WorkspaceFolderFacts.facts(of: folder).repository)
+        let (store, local, remote, peer, space) = await makeLinked(folders: [there])
+        store.delegatedRetryDelays = [.milliseconds(5), .milliseconds(5), .milliseconds(5)]
+        let (parent, turn) = try start(store, in: space, folder: folder)
+        let given = try await give("Fares", from: parent, turn: turn, in: store, mac: "Peer Mac")
+        try await complete(parent, "Waiting", on: local, in: store)
+        await remote.waitForRun(threadID: given.child)
+
+        // Its own turn is over while one of its subagents there still works.
+        func hosted(waiting: Bool) -> BrowserAskHostedChat {
+            var chat = BrowserAskThread(
+                id: given.child, title: "Fares", hostDeviceID: peer, remoteSessionID: given.child)
+            chat.parentThreadID = parent
+            chat.remoteVersion = "\(waiting)"
+            chat.remoteIsWaitingForBackgroundWork = waiting
+            return .init(thread: chat)
+        }
+        remote.mac?.chats = [hosted(waiting: true)]
+        try await complete(given.child, "Cheapest is Tuesday", on: remote, in: store)
+        await store.syncChats(with: peer)
+        XCTAssertEqual(try store.delegatedTaskStatus(taskID: given.task).workState, "waiting_for_children")
+        XCTAssertTrue(wakes(of: parent, in: store).isEmpty)
+
+        remote.mac?.chats = [hosted(waiting: false)]
+        await store.syncChats(with: peer)
+        try await waitUntil { self.wakes(of: parent, in: store).count == 1 }
+        XCTAssertTrue(try XCTUnwrap(wakes(of: parent, in: store).first).prompt.contains("Cheapest is Tuesday"))
+        XCTAssertEqual(store.threads.filter { $0.title == "Fares" }.map(\.id), [given.child], "One chat, one ID.")
+
+        // One whose Mac falls silent fails after a few tries, instead of leaving the chat to wait forever.
+        let parentTurn = try XCTUnwrap(store.thread(parent)?.runningTurn?.id)
+        let lost = try await give("Lost", from: parent, turn: parentTurn, in: store, mac: "Peer Mac")
+        await remote.waitForRun(threadID: lost.child)
+        remote.mac = nil
+        remote.emit(.lost, threadID: lost.child)
+        try await waitUntil { store.delegatedTask(lost.task)?.task.isOpen == false }
+        let result = try store.delegatedTaskStatus(taskID: lost.task)
+        XCTAssertEqual(result.status, "failed")
+        XCTAssertTrue(try XCTUnwrap(result.summary).contains("may still run there"))
+    }
+
+    // MARK: - Stopping
+
+    func testStoppingAChatStopsItsSubagentsEverywhereUntilTheirMacSaysSo() async throws {
+        let folder = try makeCheckout("trip", of: "https://example.com/me/trip.git")
+        let there = ChatFolder(path: "/there/trip", repository: await WorkspaceFolderFacts.facts(of: folder).repository)
+        let (store, _, remote, peer, space) = await makeLinked(folders: [there])
+        let (parent, turn) = try start(store, in: space, folder: folder)
+        let here = try await give("Here", from: parent, turn: turn, in: store)
+        let deep = try await give(
+            "Deep", from: here.child, turn: XCTUnwrap(store.thread(here.child)?.runningTurn?.id), in: store)
+        let away = try await give("Away", from: parent, turn: turn, in: store, mac: "Peer Mac")
+        await remote.waitForRun(threadID: away.child)
+
+        let list = remote.mac
+        remote.mac = nil
+        store.stop(parent)
+        for item in [here, deep, away] {
+            XCTAssertEqual(store.thread(item.child)?.turns.last?.state, .stopped)
+            XCTAssertEqual(store.delegatedTask(item.task)?.task.result?.status, "cancelled")
+        }
+        XCTAssertEqual(store.delegatedTask(away.task)?.task.stoppedThere, false)
+        try await waitUntil { remote.stopsAsked == [away.child] }
+        XCTAssertEqual(store.delegatedTask(away.task)?.task.stoppedThere, false, "Its Mac gave no answer.")
+
+        remote.mac = list
+        await store.syncChats(with: peer)
+        XCTAssertEqual(store.delegatedTask(away.task)?.task.stoppedThere, true)
+        let asked = remote.stopsAsked.count
+        await store.syncChats(with: peer)
+        XCTAssertEqual(remote.stopsAsked.count, asked)
+        XCTAssertEqual(store.thread(parent)?.turns.count(where: \.isSystemWake), 0)
+        XCTAssertFalse(store.isWaitingForBackgroundWork(for: parent))
+
+        // Deleting the chat takes them along.
+        store.deleteThread(parent)
+        for item in [here, deep, away] { XCTAssertNil(store.thread(item.child)) }
+    }
+
+    func testAnAgentCannotStopWhatThePersonLetGoFurther() async throws {
+        let backend = makeBackend()
+        let store = makeStore(local: backend)
+        await store.refreshProviders()
+        store.trust.dial = .handsFree
+        let (parent, turn) = try start(store, in: UUID())
+        store.update(parent, content: false) { $0.delegatedTrustCeiling = .ask }
+        let child = try await give("Child", from: parent, turn: turn, in: store)
+        let grandchild = try await give(
+            "Grandchild", from: child.child, turn: XCTUnwrap(store.thread(child.child)?.runningTurn?.id), in: store)
+        XCTAssertEqual(store.dial(of: grandchild.child), .ask)
+        XCTAssertFalse(store.mayMove(try XCTUnwrap(store.thread(child.child))))
+
+        store.update(grandchild.child, content: false) { $0.delegatedTrustCeiling = .handsFree }
+        XCTAssertThrowsError(try store.cancelDelegatedTask(taskID: child.task))
+        XCTAssertEqual(store.thread(child.child)?.isRunning, true)
+        XCTAssertEqual(store.thread(grandchild.child)?.isRunning, true)
+
+        store.update(grandchild.child, content: false) { $0.delegatedTrustCeiling = .look }
+        XCTAssertEqual(try store.cancelDelegatedTask(taskID: child.task).cancelledCount, 2)
+        XCTAssertEqual(store.delegatedTask(child.task)?.task.delivery.state, .disposed)
+        try await complete(parent, "Done", on: backend, in: store)
+        XCTAssertTrue(wakes(of: parent, in: store).isEmpty)
+    }
+
+    private func waitUntil(_ isTrue: @MainActor () -> Bool, line: UInt = #line) async throws {
+        for _ in 0..<600 where !isTrue() { try await Task.sleep(for: .milliseconds(5)) }
+        XCTAssertTrue(isTrue(), "Timed out", line: line)
+    }
 }
 
 @MainActor
@@ -1181,12 +1574,27 @@ private final class StubOrchestrationBackend: BrowserAskBackend {
         }
     }
 
+    func waitForRun(count: Int) async { while lastRequests.count < count { await Task.yield() } }
+
     func lastRequest(for threadID: UUID) -> BrowserAskTurnRequest? { lastRequests[threadID] }
     func emit(_ event: BrowserAskEvent, threadID: UUID) { continuations[threadID]?.yield(event) }
     func finish(threadID: UUID) { continuations.removeValue(forKey: threadID)?.finish() }
 
     func stop(threadID: UUID, turnID: UUID, remoteSessionID: UUID?, hostDeviceID: UUID?) async {
         finish(threadID: threadID)
+    }
+
+    /// What a paired Mac says. It can't be reached while this is nil.
+    var mac: BrowserAskHostedChats?
+    private(set) var stopsAsked: [UUID] = []
+    func chats(on _: UUID) async throws -> BrowserAskHostedChats {
+        guard let mac else { throw DeviceLinkError.timeout }
+        return mac
+    }
+    func turns(of _: UUID, on _: UUID) async throws -> [BrowserAskTurn] { throw DeviceLinkError.timeout }
+    func stopSession(_ sessionID: UUID, on _: UUID) async -> Bool? {
+        stopsAsked.append(sessionID)
+        return mac == nil ? nil : true
     }
     func answer(approvalID: UUID, allowed: Bool, always: Bool, hostDeviceID: UUID?) async -> Bool { false }
     func shutdown() async {}

@@ -69,6 +69,9 @@ final class OhmMacDeviceLinkHost: BrowserDeviceLinkHosting {
     private var eventBroadcastTask: Task<Void, Never>?
     private var chatsContinuation: AsyncStream<Void>.Continuation?
     private var chatsTask: Task<Void, Never>?
+    private var foldersRead: Set<String> = []
+    /// The worktrees being made for chats of other devices, by chat, since a device that hears nothing asks again.
+    private var worktrees: [UUID: Task<(path: String, branch: String), any Error>] = [:]
     private(set) var isHosting = false
     private(set) var listeningPort: UInt16?
     private(set) var connected: Set<UUID> = []
@@ -261,7 +264,10 @@ final class OhmMacDeviceLinkHost: BrowserDeviceLinkHosting {
         let titles = ChatTitleWriter(settings: providerSettings)
         await server.register(
             AgentRelayCapability(
-                onListChatSessions: { [weak self] in await self?.chats() ?? RemoteChatList([]) },
+                onListChatSessions: { [weak self] in
+                    await self?.readFolderFacts()
+                    return await self?.chats() ?? RemoteChatList([])
+                },
                 onFetchChatSession: { [weak self] in await self?.detail($0) },
                 onFetchStepWork: { [weak self] in await self?.work($0) },
                 onFetchFile: { [weak self] request in
@@ -271,7 +277,7 @@ final class OhmMacDeviceLinkHost: BrowserDeviceLinkHosting {
                             for: request, shown: allowed?.files, workspacePath: allowed?.workspacePath)
                     }.value
                 },
-                onSendChatMessage: { [weak self] req, _ in await self?.send(req) },
+                onSendChatMessage: { [weak self] req, _ in await self?.receive(req) },
                 onStopChatSession: { [weak self] id, turnID, _ in await self?.stop(id, turnID: turnID) ?? false },
                 onRevokeLease: { [weak self] id, _ in
                     await self?.shareableThread(id)?.ask.revokeLeaseFromRemote(id) ?? false
@@ -586,10 +592,13 @@ final class OhmMacDeviceLinkHost: BrowserDeviceLinkHosting {
             && core.state.space(id) == nil
     }
 
+    /// Whether `thread` may show on linked devices. One that runs elsewhere may only while this Mac passes it on, and
+    /// its files never do.
     static func isShareableThread(
-        _ thread: BrowserAskThread, in core: OhmKernel, spaceAccess: BrowserSpaceAccessController
+        _ thread: BrowserAskThread, in core: OhmKernel, spaceAccess: BrowserSpaceAccessController,
+        isPassedOn: Bool = false
     ) -> Bool {
-        guard thread.hostDeviceID == nil else { return false }
+        guard thread.hostDeviceID == nil || isPassedOn else { return false }
         // A page whose Space isn't known may be a locked one's. A Space that is gone locks nothing.
         return thread.touchedSpaceIDs { core.state.spaceID(forTab: $0) }.allSatisfy {
             $0.map { isGone($0, in: core) || isShareableSpace($0, in: core, spaceAccess: spaceAccess) } ?? false
@@ -603,7 +612,9 @@ final class OhmMacDeviceLinkHost: BrowserDeviceLinkHosting {
     }
 
     private func isShareableThread(_ thread: BrowserAskThread) -> Bool {
-        Self.isShareableThread(thread, in: application.browser.core, spaceAccess: application.spaceAccess)
+        Self.isShareableThread(
+            thread, in: application.browser.core, spaceAccess: application.spaceAccess,
+            isPassedOn: ask()?.passesOn(thread) == true)
     }
 
     private func shareableThread(_ id: UUID) -> (ask: AskSessionStore, thread: BrowserAskThread)? {
@@ -668,7 +679,7 @@ final class OhmMacDeviceLinkHost: BrowserDeviceLinkHosting {
         case .previewTabs, .reply, .workSynced, .approvalResolved, .approvalExpired, .approvalsSynced,
             .actionReceiptsSynced, .workspacePathSynced, .spaceSynced, .workspaceBound, .paidUnasked, .signInUsed,
             .memoryUsed, .pageRead,
-            .remoteSession, .offloadUnavailable, .lost, .delegatedTaskUpdated:
+            .remoteSession, .offloadUnavailable, .lost:
             return nil
         }
     }
@@ -682,7 +693,8 @@ final class OhmMacDeviceLinkHost: BrowserDeviceLinkHosting {
         var folderPaths = Set<String>()
         var chats: [RemoteChatSessionSummary] = []
         var activeShareableTurns = 0
-        for thread in store?.threads ?? [] where thread.hostDeviceID == nil && thread.hasTurns {
+        for thread in store?.threads ?? []
+        where thread.hasTurns && (thread.hostDeviceID == nil || store?.passesOn(thread) == true) {
             if store?.touchesPrivateSpace(thread) == true { continue }
             guard isShareableThread(thread) else {
                 var withheld = RemoteChatSessionSummary(id: thread.id, title: "", spaceName: "", preview: "")
@@ -691,12 +703,17 @@ final class OhmMacDeviceLinkHost: BrowserDeviceLinkHosting {
                 chats.append(withheld)
                 continue
             }
-            if thread.isRunning { activeShareableTurns += 1 }
-            if let path = thread.workspacePath { folderPaths.insert(path) }
+            if thread.hostDeviceID == nil {
+                if thread.isRunning { activeShareableTurns += 1 }
+                if let path = thread.workspacePath { folderPaths.insert(path) }
+            }
             chats.append(summary(thread))
         }
         var list = RemoteChatList(chats, isComplete: true, spaceIDs: spaceIDs.sorted { $0.uuidString < $1.uuidString })
-        if store != nil { list.notificationRoutingVersion = 1 }
+        if store != nil {
+            list.notificationRoutingVersion = 1
+            list.delegationVersion = RemoteChatDelegation.version
+        }
         list.hostLoad = currentHostLoad(activeTurns: activeShareableTurns)
         if let store {
             list.folders = folderPaths.sorted().map { path in
@@ -709,16 +726,30 @@ final class OhmMacDeviceLinkHost: BrowserDeviceLinkHosting {
         return list
     }
 
+    /// Reads what the folders of this Mac's chats are checkouts of, which other Macs find their own repositories by.
+    private func readFolderFacts() async {
+        guard let ask = ask() else { return }
+        let used = Set(ask.threads.filter { $0.hostDeviceID == nil }.compactMap(\.workspacePath))
+        guard !used.isSubset(of: foldersRead) else { return }
+        foldersRead = used
+        await ask.readFolders()
+    }
+
     private func changeFolder(_ path: String, _ settings: ChatFolderSettings) -> Bool {
-        guard let ask = ask(), ask.threads.contains(where: { $0.workspacePath == path && isShareableThread($0) }) else {
-            return false
-        }
+        guard let ask = ask(),
+            ask.threads.contains(where: {
+                $0.hostDeviceID == nil && $0.workspacePath == path && isShareableThread($0)
+            })
+        else { return false }
         ask.keep(settings, for: path)
         return true
     }
 
     private func moveChat(_ request: ChatMoveRequest, for device: UUID) async -> ChatMoveAnswer {
-        guard let (ask, thread) = shareableThread(request.sessionID), ask.moves[thread.id] == nil else {
+        guard let (ask, thread) = shareableThread(request.sessionID), ask.moves[thread.id] == nil,
+            thread.hostDeviceID == nil, !thread.isDelegatedChild,
+            !thread.delegatedTasks.contains(where: \.isOpen)
+        else {
             return .refused(String(localized: "The chat can’t move now."))
         }
         var request = request
@@ -850,7 +881,38 @@ final class OhmMacDeviceLinkHost: BrowserDeviceLinkHosting {
         thread.hasPendingSecretPrompt || ask?.pendingSecretPrompts[thread.id] != nil
     }
 
-    func send(_ request: RemoteChatSendRequest) -> RemoteChatSessionDetail? {
+    /// Runs a message from a linked device. The first one of a chat another device's chat gave a task may take a new
+    /// worktree, and where that can't be had, or its folder is gone, it says so instead of working anywhere else.
+    private func receive(_ request: RemoteChatSendRequest) async -> RemoteChatSessionDetail? {
+        guard let delegation = request.delegation, let id = request.sessionID, let ask = ask(), ask.thread(id) == nil
+        else { return send(request) }
+        guard let folder = request.workspacePath else {
+            return delegation.usesWorktree
+                ? refusal(of: request, message: String(localized: "A worktree needs a folder to make it from."))
+                : send(request)
+        }
+        guard AskSessionStore.isFolder(folder) else {
+            return refusal(of: request, message: String(localized: "The folder \(folder) isn’t on this Mac."))
+        }
+        guard delegation.usesWorktree else { return send(request) }
+        let making = worktrees[id] ?? Task { try await ask.createWorktree(for: delegation, in: folder) }
+        worktrees[id] = making
+        defer { worktrees[id] = nil }
+        do {
+            let worktree = try await making.value
+            let answer = send(request, worktree: worktree)
+            if ask.thread(id) == nil {
+                await AgentWorktreeManager.removeWorktree(at: worktree.path, repoRoot: folder, branch: worktree.branch)
+            }
+            return answer
+        } catch {
+            return refusal(of: request, message: error.localizedDescription)
+        }
+    }
+
+    func send(
+        _ request: RemoteChatSendRequest, worktree: (path: String, branch: String)? = nil
+    ) -> RemoteChatSessionDetail? {
         // A device that never heard back sends the same turn again.
         if let turnID = request.turnID.flatMap(UUID.init(uuidString:)),
             let (_, thread) = request.sessionID.flatMap({ shareableThread($0) }),
@@ -931,13 +993,14 @@ final class OhmMacDeviceLinkHost: BrowserDeviceLinkHosting {
                 sessionID: request.sessionID,
                 prompt: (page?.quotes == nil && page?.side == nil)
                     ? request.prompt : BrowserAskTurn.shown(of: request.prompt),
-                steer: request.steer, workspacePath: request.workspacePath, clearWorkspace: request.clearWorkspace,
-                page: page, turnID: request.turnID.flatMap(UUID.init(uuidString:)),
+                steer: request.steer, workspacePath: worktree?.path ?? request.workspacePath,
+                clearWorkspace: request.clearWorkspace, page: page,
+                turnID: request.turnID.flatMap(UUID.init(uuidString:)),
                 providerID: request.providerID, modelID: request.modelID, effortID: request.effortID,
                 spaceID: request.spaceID, takenOutTabs: takenOutTabs, putBackTabs: putBackTabs,
                 attachments: attachments, supportsHandwriting: request.supportsHandwriting == true,
                 trustDial: request.trustDial, delegatedDepth: request.delegatedDepth,
-                isOffloaded: request.isOffloaded == true,
+                delegation: request.delegation, worktree: worktree, isOffloaded: request.isOffloaded == true,
                 compactLimit: AskCompactionLimit(tokens: request.compactLimit))
         else { return nil }
         return detail(thread)
@@ -1043,7 +1106,7 @@ final class OhmMacDeviceLinkHost: BrowserDeviceLinkHosting {
                 break
             }
         }
-        guard let (thread, approval) = matched, thread.hostDeviceID == nil, isShareableThread(thread) else {
+        guard let (thread, approval) = matched, isShareableThread(thread) else {
             return false
         }
         if decision.approved, decision.always, approval.alwaysTitle != nil {
@@ -1056,6 +1119,9 @@ final class OhmMacDeviceLinkHost: BrowserDeviceLinkHosting {
             case .action:
                 Self.logger.warning("Rejected remote action approval carrying a workspace path")
                 return false
+            case _ where thread.hostDeviceID != nil:
+                // The Mac the folder is on looks at it.
+                effectiveWorkspacePath = chosen
             case .workspaceWrite, .workspaceMissing:
                 guard let validated = OhmWorkspaceService.validatedWorkspaceDirectory(chosen) else {
                     Self.logger.warning("Rejected remote approval with disallowed workspace path")
@@ -1093,6 +1159,8 @@ final class OhmMacDeviceLinkHost: BrowserDeviceLinkHosting {
             includeLiveSecretPrompts && isShareableThread(thread) && ask()?.pendingSecretPrompts[thread.id] != nil
         summary.hasPendingSecretPrompt = (thread.hasPendingSecretPrompt || livePending) ? true : nil
         summary.parentThreadID = thread.parentThreadID
+        summary.delegatedFrom = thread.delegatedFrom
+        summary.delegatedTaskID = thread.delegatedTaskID
         summary.delegatedRole = thread.delegatedRole
         if let store = ask() {
             let subagents = store.subagentSummary(for: thread.id)

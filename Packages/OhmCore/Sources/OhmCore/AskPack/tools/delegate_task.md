@@ -1,1 +1,1 @@
-Spawn a fresh child agent on any provider, model, or linked Mac (async default; wakes thread on completion). Never exceeds parent trust dial.
+Spawn a fresh child agent on any provider or model (async default; wakes this thread once with the result). It runs on this chat's Mac in this chat's folder. `target.mac` names another Mac, which must have this chat's repository, or the call fails. `isolation: "worktree"` starts from committed work only. Never exceeds parent trust dial.

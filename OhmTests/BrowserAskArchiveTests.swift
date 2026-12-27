@@ -261,6 +261,9 @@ final class BrowserAskArchiveTests: XCTestCase {
         XCTAssertEqual(side.originChatID, chat.id)
         XCTAssertEqual(side.turns.map(\.displayPrompt), ["Which airline?"])
         XCTAssertEqual(try roundTrip(side).originChatID, chat.id)
+        XCTAssertFalse(side.isListedChat)
+        XCTAssertFalse(AskThreadSummary(of: side).stub.isListedChat, "Nor once only its summary is in memory.")
+        XCTAssertEqual(store.chats(in: spaceID).map(\.id), [chat.id])
 
         await backend.waitForRun()
         let asked = try XCTUnwrap(backend.requests.last)
@@ -2042,6 +2045,32 @@ final class BrowserAskArchiveTests: XCTestCase {
             publicKeyData: identity.publicKeyData, grantedScope: .approve)
     }
 
+    /// The Mac a subagent runs on lists it, and so does the one that runs its parent, for devices linked to only one.
+    func testASubagentThatTwoMacsListIsOneChatBesideNoOther() async throws {
+        let (mini, book, childID) = (UUID(), UUID(), UUID())
+        let parent = hostedChat("Parent", on: mini, at: 1)
+        func child(on mac: UUID) -> BrowserAskHostedChat {
+            var chat = BrowserAskThread(id: childID, title: "Child", hostDeviceID: mac, remoteSessionID: childID)
+            chat.parentThreadID = parent.thread.id
+            chat.delegatedFrom = .init(deviceID: mini, threadID: parent.thread.id, title: "Parent")
+            chat.remoteVersion = "1"
+            chat.remoteIsWorking = true
+            return .init(thread: chat)
+        }
+        let backend = StubEventStreamBackend()
+        backend.hosted = [mini: [parent, child(on: mini)], book: [child(on: book)]]
+        let store = pairedStore(backend)
+        for mac in [mini, book, mini] { await store.syncChats(with: mac) }
+        XCTAssertEqual(store.threads.filter { $0.title == "Child" }.map(\.id), [childID])
+        XCTAssertEqual(store.subagents(of: parent.thread.id).map(\.childThreadID), [childID])
+        XCTAssertEqual(store.threads.filter(\.isListedChat).map(\.id), [parent.thread.id])
+
+        // Once one of them has it no more, the other still does.
+        backend.hosted[mini] = [parent]
+        for mac in [mini, book] { await store.syncChats(with: mac) }
+        XCTAssertEqual(store.thread(childID)?.hostDeviceID, book)
+    }
+
     func testRevokingBeforeFirstListDiscardsChatsAndCachedChanges() async throws {
         let mac = UUID()
         let backend = StubEventStreamBackend()
@@ -3177,7 +3206,7 @@ final class BrowserAskArchiveTests: XCTestCase {
         store.wakeCoalesceDelay = .milliseconds(25)
         await store.refreshProviders()
         let thread = store.startThread(in: UUID())
-        XCTAssertEqual(store.delegatedWorkState(for: thread.id), .idle)
+        XCTAssertFalse(store.isWaitingForBackgroundWork(for: thread.id))
 
         func wake(
             source: AskWakeSource = .delegatedTask, _ summary: String, _ id: String,
@@ -3191,10 +3220,13 @@ final class BrowserAskArchiveTests: XCTestCase {
         // Background task keeps thread in waitingForBackground while idle, then wakes to working.
         store.registerBackgroundTask(
             AskPendingBackgroundTask(id: "job-1", source: .backgroundTask, title: "Build"), in: thread.id)
-        XCTAssertEqual(store.delegatedWorkState(for: thread.id), .waitingForBackground)
-        store.completeBackgroundTask(id: "job-1", in: thread.id, outcome: "done", summary: "Build passed")
+        XCTAssertTrue(store.isWaitingForBackgroundWork(for: thread.id))
+        store.cancelBackgroundTask(id: "job-1", in: thread.id)
+        XCTAssertFalse(store.isWaitingForBackgroundWork(for: thread.id))
+        XCTAssertNotNil(
+            wake(source: .backgroundTask, "Build passed", "job-1", prompt: "Build passed", mode: .immediate))
         await backend.waitForRun()
-        XCTAssertEqual(store.delegatedWorkState(for: thread.id), .working)
+        XCTAssertEqual(store.thread(thread.id)?.isRunning, true)
         let wakeTurn1 = try XCTUnwrap(store.thread(thread.id)?.turns.last)
         XCTAssertEqual(wakeTurn1.wakeNotification?.source, .backgroundTask)
         XCTAssertEqual(wakeTurn1.wakeNotification?.outcome, "done")

@@ -163,22 +163,36 @@ struct OrchestrationAndCodexTests {
         #expect(worktreeFile == "committed\n")
     }
 
-    @Test("AgentDelegation selectAuto chooses least-loaded healthy reachable Mac and skips overloaded peers")
-    func agentDelegationSelectAuto() {
-        let overloaded = AgentOrchestratorMacInfo(
-            deviceID: "1", name: "Studio", isLocal: false, isReachable: true, providers: [],
-            load: DeviceHostLoad(loadRatio: 0.95, memoryPressure: .normal, activeTurns: 2, maxConcurrentTurns: 4))
-        let busy = AgentOrchestratorMacInfo(
-            deviceID: "2", name: "Mini", isLocal: false, isReachable: true, providers: [],
-            load: DeviceHostLoad(loadRatio: 0.5, memoryPressure: .normal, activeTurns: 1, maxConcurrentTurns: 4))
-        let idle = AgentOrchestratorMacInfo(
-            deviceID: "3", name: "Air", isLocal: false, isReachable: true, providers: [],
-            load: DeviceHostLoad(loadRatio: 0.1, memoryPressure: .normal, activeTurns: 0, maxConcurrentTurns: 4))
-        let offline = AgentOrchestratorMacInfo(
-            deviceID: "4", name: "Pro", isLocal: false, isReachable: false, providers: [],
-            load: DeviceHostLoad(loadRatio: 0.0, memoryPressure: .normal, activeTurns: 0, maxConcurrentTurns: 4))
+    @Test("A worktree off origin has what origin has, and one with nothing to start from says so")
+    func worktreeBases() async throws {
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent("ohm-wt-test-\(UUID().uuidString)")
+        let (origin, repo) = (root.appendingPathComponent("origin"), root.appendingPathComponent("repo"))
+        let worktrees = root.appendingPathComponent("worktrees", isDirectory: true)
+        try FileManager.default.createDirectory(at: origin, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let source = Git(origin.path)
+        try source("init", "--quiet")
+        await #expect(throws: AgentDelegationError.self) {
+            try await AgentWorktreeManager.createWorktree(repoPath: origin.path, taskID: UUID(), root: worktrees)
+        }
+        try source("commit", "--quiet", "--allow-empty", "-m", "first")
+        try Git(root.path)("clone", "--quiet", origin.path, repo.path)
+        await #expect(throws: AgentDelegationError.self) {
+            try await AgentWorktreeManager.createWorktree(
+                repoPath: origin.path, taskID: UUID(), from: .origin, root: worktrees)
+        }
 
-        #expect(AgentOrchestratorMacInfo.selectAuto(from: [overloaded, busy, idle, offline])?.name == "Air")
-        #expect(AgentOrchestratorMacInfo.selectAuto(from: [overloaded, offline]) == nil)
+        try Git(repo.path)("commit", "--quiet", "--allow-empty", "-m", "only here")
+        try source("commit", "--quiet", "--allow-empty", "-m", "newer there")
+        let theirs = try await AgentWorktreeManager.createWorktree(
+            repoPath: repo.path, taskID: UUID(), from: .origin, root: worktrees)
+        #expect(try Git(theirs.path)("log", "-1", "--format=%s") == "newer there")
+
+        // A worktree of a detached worktree starts from the commit that one is at.
+        try Git(theirs.path)("checkout", "--quiet", "--detach")
+        try Git(theirs.path)("commit", "--quiet", "--allow-empty", "-m", "detached")
+        let nested = try await AgentWorktreeManager.createWorktree(
+            repoPath: theirs.path, taskID: UUID(), root: worktrees)
+        #expect(try Git(nested.path)("log", "-1", "--format=%s") == "detached")
     }
 }

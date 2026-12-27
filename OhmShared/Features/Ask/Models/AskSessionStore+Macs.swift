@@ -112,6 +112,8 @@ extension AskSessionStore {
             guard isCurrent(mac, generation) else { return true }
             save()
             heardMacs.insert(mac)
+            syncDelegatedTasks(on: mac)
+            await confirmStops(on: mac)
             return isAnswered
         }
         macSyncs[mac] = sync
@@ -141,21 +143,32 @@ extension AskSessionStore {
         }
     }
 
-    /// Looks for chat `id`'s Mac, which had it at work, until it says how that went.
+    /// Looks for chat `id`'s Mac, which had it at work, until it says how that went. A chat that waits for the result
+    /// hears after a few tries that nobody can say, and the chat itself goes on being looked for.
     func rejoin(_ id: UUID) {
         guard let mac = threadMetadata(id)?.hostDeviceID else { return }
         let generation = macGenerations[mac, default: 0]
+        let delays = delegatedRetryDelays + Self.remoteRetryDelays
+        let first = delegatedTask(of: id) == nil ? delegatedRetryDelays.count : 0
         Task { [weak self] in
-            for attempt in 0... {
-                if attempt > 0 {
-                    try? await Task.sleep(for: Self.remoteRetryDelays[min(attempt, Self.remoteRetryDelays.count) - 1])
-                }
+            for attempt in first... {
+                if attempt > first { try? await Task.sleep(for: delays[min(attempt, delays.count) - 1]) }
                 guard let self, let thread = thread(id), thread.lifecycleState == .unreachable,
                     thread.hostDeviceID == mac, isCurrent(mac, generation), let session = thread.remoteSessionID
                 else { return }
-                guard let turns = try? await remote.turns(of: session, on: mac) else { continue }
+                guard let turns = try? await remote.turns(of: session, on: mac) else {
+                    guard attempt == delegatedRetryDelays.count, first == 0 else { continue }
+                    let name = hosts.first { $0.id == mac }?.name ?? "its Mac"
+                    syncDelegatedTask(
+                        of: id,
+                        as: .failed(
+                            "Following this task on \(name) failed repeatedly, so it may still run there "
+                                + "(task_cancel stops it)."))
+                    continue
+                }
                 guard isCurrent(mac, generation) else { return }
                 take(turns, version: nil, in: id)
+                await syncChats(with: mac)
                 return
             }
         }
@@ -284,6 +297,7 @@ extension AskSessionStore {
         mutateThreads { threads in
             threads.removeAll { $0.hostDeviceID == mac }
         }
+        syncDelegatedTasks(on: mac)
         forgetWorks(of: gone)
         save()
     }
@@ -401,16 +415,25 @@ extension AskSessionStore {
         for gone in removed { markDeleted(gone.id) }
         let removedIDs = Set(removed.map(\.id))
         let hasListedChats = chats.contains(where: { !$0.isWithheld })
+        // The list is newer than what this device last heard, and one it leaves out isn't at work.
+        let idle = threads.filter { $0.hostDeviceID == mac && $0.remoteIsWorking && !$0.isRunning }.map(\.id)
         var dirty: [(id: UUID, content: Bool)] = []
-        if !removedIDs.isEmpty || hasListedChats {
+        if !removedIDs.isEmpty || hasListedChats || !idle.isEmpty {
             mutateThreads { threads in
-                var didMutate = !removedIDs.isEmpty
+                var didMutate = !removedIDs.isEmpty || !idle.isEmpty
+                for index in threads.indices where idle.contains(threads[index].id) {
+                    threads[index].remoteIsWorking = false
+                }
                 if !removedIDs.isEmpty { threads.removeAll { removedIDs.contains($0.id) } }
                 let known = Dictionary(
                     threads.indices.filter { threads[$0].hostDeviceID == mac }.compactMap { index in
                         threads[index].remoteSessionID.map { ($0, index) }
                     }, uniquingKeysWith: { first, _ in first })
-                for chat in chats where !chat.isWithheld {
+                for var chat in chats where !chat.isWithheld {
+                    // This device may keep the parent under an ID of its own.
+                    if let parent = chat.thread.parentThreadID.flatMap({ known[$0] }) {
+                        chat.thread.parentThreadID = threads[parent].id
+                    }
                     let change = changes[chat.thread.id]
                     guard change?.isDeleted != true else { continue }
                     if let index = known[chat.thread.id] {
@@ -423,6 +446,14 @@ extension AskSessionStore {
                         }
                     } else {
                         var thread = chat.thread
+                        // A subagent has one ID everywhere, so this one came by another way already: from the Mac that
+                        // runs it, from the one that passes it on, or because it runs here. A chat this device just
+                        // began on `mac` has the same ID there as well.
+                        if threads.contains(where: {
+                            $0.id == thread.id && (thread.isDelegatedChild || $0.hostDeviceID == mac)
+                        }) {
+                            continue
+                        }
                         if threads.contains(where: { $0.id == thread.id }) {
                             thread = BrowserAskThread(
                                 id: UUID(), title: thread.title, hostDeviceID: mac, remoteSessionID: thread.id)
@@ -515,6 +546,9 @@ extension BrowserAskThread {
         takesUnlocking = chat.takesUnlocking
         hasPendingSecretPrompt = chat.hasPendingSecretPrompt
         parentThreadID = chat.parentThreadID ?? parentThreadID
+        delegatedFrom = chat.delegatedFrom ?? delegatedFrom
+        delegatedTaskID = chat.delegatedTaskID ?? delegatedTaskID
+        remoteIsWorking = isRunning || chat.remoteIsWorking
         delegatedRole = chat.delegatedRole ?? delegatedRole
         remoteIsWaitingForBackgroundWork = chat.remoteIsWaitingForBackgroundWork
         remoteWaitingSince = chat.remoteWaitingSince

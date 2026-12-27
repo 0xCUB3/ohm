@@ -146,9 +146,7 @@ final class AskSessionStoreLazyArchiveTests: XCTestCase {
         XCTAssertEqual(store.wakeDeliveryState(for: wakeID), .disposed)
         XCTAssertNil(store.pendingBackgroundTasksByThread[thread.id])
 
-        // Late completion from the older generation or unregistered job must not enqueue a wake.
-        store.completeBackgroundTask(
-            id: "bg-1", in: thread.id, outcome: "done", summary: "Late build", generation: genBefore)
+        // Late completion from the older generation must not enqueue a wake.
         XCTAssertNil(
             store.enqueueWake(
                 AskWakeNotification(source: .backgroundTask, outcome: "done", summary: "Stale", taskIDs: ["bg-1"]),
@@ -311,9 +309,11 @@ final class AskSessionStoreLazyArchiveTests: XCTestCase {
         let taskID = try XCTUnwrap(UUID(uuidString: delegated.taskId))
         await backend.waitForRun()
 
-        // Stopping parent invalidates the delegated child's captured generation.
+        // Stopping the parent stops what it gave away, and nothing of it wakes the parent any more.
         store.stop(parent.id)
         XCTAssertEqual(store.thread(parent.id)?.turns.count, 1)
+        XCTAssertEqual(store.thread(childID)?.turns.last?.state, .stopped)
+        XCTAssertEqual(store.delegatedTask(taskID)?.task.delivery.state, .disposed)
 
         backend.emit(.completed("Late child result"), for: childID)
         backend.finish(for: childID)
@@ -321,30 +321,8 @@ final class AskSessionStoreLazyArchiveTests: XCTestCase {
 
         let parentTurn = try XCTUnwrap(store.thread(parent.id)?.turns.first)
         let step = try XCTUnwrap(parentTurn.steps.first { $0.delegated?.taskID == taskID })
-        XCTAssertEqual(step.delegated?.status, "done")
+        XCTAssertEqual(step.delegated?.status, "cancelled")
         XCTAssertEqual(store.thread(parent.id)?.turns.count, 1)
-    }
-
-    func testNonAwaitedBackgroundJobDoesNotHoldStateButStillDeliversWake() async throws {
-        let backend = LazyArchiveStubBackend(ready: true)
-        let store = makeStore(local: backend)
-        await store.refreshProviders()
-
-        let thread = store.startThread(in: UUID())
-        store.registerBackgroundTask(
-            AskPendingBackgroundTask(id: "bg-awaited", source: .backgroundTask, title: "Awaited"),
-            in: thread.id, awaited: true)
-        XCTAssertEqual(store.delegatedWorkState(for: thread.id), .waitingForBackground)
-        store.unregisterBackgroundTask(id: "bg-awaited", in: thread.id)
-
-        store.registerBackgroundTask(
-            AskPendingBackgroundTask(id: "bg-detached", source: .backgroundTask, title: "Detached"),
-            in: thread.id, awaited: false)
-        XCTAssertEqual(store.delegatedWorkState(for: thread.id), .idle)
-
-        store.completeBackgroundTask(id: "bg-detached", in: thread.id, outcome: "done", summary: "Detached finished")
-        XCTAssertEqual(store.thread(thread.id)?.turns.count, 1)
-        XCTAssertTrue(store.thread(thread.id)?.turns.last?.prompt.contains("Detached finished") == true)
     }
 
     func testDeliverScheduledTaskValidatesDestinationAndHonorsFreshSession() async throws {
