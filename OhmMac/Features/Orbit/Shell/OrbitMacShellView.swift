@@ -70,8 +70,11 @@ struct OrbitMacShellView: View {
         model.chrome.columnVisibility != .detailOnly
     }
 
-    /// Whether the page is a card beside a vertical sidebar, whose margins set it apart without a line.
-    private var showsPageCard: Bool { layout.showsSidebar && showsSidebar && !isReaderFocusMode }
+    /// The room around the page's card, beside a vertical sidebar, Ask's or both. With neither, the page has the
+    /// whole window.
+    private var pageCardInsets: EdgeInsets? {
+        isReaderFocusMode ? nil : pageCardInsets(besideSidebar: showsSidebar, besideAsk: isAskDrawerVisible)
+    }
 
     /// Whether the pointer can bring a hidden vertical sidebar over the page.
     private var canPeekSidebar: Bool {
@@ -487,6 +490,7 @@ struct OrbitMacShellView: View {
                 .modifier(SidebarInk())
                 .ignoresSafeArea(.container, edges: layout.showsSidebar ? .top : [])
                 .frame(minWidth: currentMinimumSidebarWidth)
+                .background { OrbitWindowGround().ignoresSafeArea() }
                 .background {
                     OrbitShellDrawerAnchorView(
                         hidesDivider: layout.showsSidebar, opensOnHover: !layout.showsSidebar, onHide: sidebarClosed,
@@ -706,7 +710,10 @@ struct OrbitMacShellView: View {
                 OrbitDeviceDockHost(
                     model: model, state: deviceDock, onSendScreenshotToAsk: attachDeviceScreenshotToAsk)
             }
-            .modifier(SidebarPageCard(enabled: showsPageCard))
+            .modifier(
+                SidebarPageCard(
+                    insets: pageCardInsets, isSplit: model.browser.shownCards.count > 1, animation: paneAnimation)
+            )
             .frame(maxWidth: isReaderFocusMode ? 1120 : pageWidthOnArrival ?? .infinity)
             .frame(maxWidth: .infinity, alignment: pageWidthOnArrival == nil ? .center : .leading)
             .overlay(alignment: .bottom) {
@@ -752,9 +759,10 @@ struct OrbitMacShellView: View {
                     )
                     .ignoresSafeArea(.container, edges: layout.showsSidebar ? .top : [])
                     .accessibilityIdentifier("orbit-ask-drawer")
+                    .background { OrbitWindowGround().ignoresSafeArea() }
                     .background {
                         OrbitShellDrawerAnchorView(
-                            hidesDivider: showsPageCard, onResize: { rememberAskDrawerWidth($0) }
+                            hidesDivider: pageCardInsets != nil, onResize: { rememberAskDrawerWidth($0) }
                         ) {
                             askDrawerAnchor.view = $0
                         }
@@ -825,12 +833,9 @@ struct OrbitMacShellView: View {
         }
         let sign: CGFloat = opens ? 1 : -1
         let width = sidebarAnchor.view.map(\.bounds.width) ?? 0
-        let margin = sign * (layout.showsSidebar ? SidebarPageCard.margin : 0)
-        settlePages(
-            insetBy: .init(
-                top: margin, leading: sign * (width > 0 ? width : clampedSidebarWidth), bottom: margin,
-                trailing: margin)
-        )
+        var change = cardChange(toSidebar: opens, ask: isAskDrawerVisible)
+        change.leading += sign * (width > 0 ? width : clampedSidebarWidth)
+        settlePages(insetBy: change)
         let pins = opens && sidebarPeek == .shown
         withAnimation(paneAnimation) {
             sidebarPeek = pins ? .pinning : .away
@@ -843,6 +848,22 @@ struct OrbitMacShellView: View {
         reopensSidebar = false
         // The split is in the middle of closing it here.
         Task { if !showsSidebar { toggleSidebarLayout() } }
+    }
+
+    private func pageCardInsets(besideSidebar: Bool, besideAsk: Bool) -> EdgeInsets? {
+        guard layout.showsSidebar, besideSidebar || besideAsk else { return nil }
+        let margin = SidebarPageCard.margin
+        // The sidebar's own rows end that far from the page.
+        return EdgeInsets(top: margin, leading: besideSidebar ? 0 : margin, bottom: margin, trailing: margin)
+    }
+
+    /// What the page's card takes from the page, or gives back, once the sidebars are as given.
+    private func cardChange(toSidebar sidebar: Bool, ask: Bool) -> EdgeInsets {
+        let old = pageCardInsets ?? EdgeInsets()
+        let new = pageCardInsets(besideSidebar: sidebar, besideAsk: ask) ?? EdgeInsets()
+        return EdgeInsets(
+            top: new.top - old.top, leading: new.leading - old.leading, bottom: new.bottom - old.bottom,
+            trailing: new.trailing - old.trailing)
     }
 
     /// Has the pages on screen laid out once for a sidebar about to move beside them. Each card takes its share of
@@ -898,17 +919,16 @@ struct OrbitMacShellView: View {
 
     private func moveAskDrawer(toShown shown: Bool) {
         guard showsAskDrawer != shown else { return }
-        let width = detail.frame.width
+        var change = cardChange(toSidebar: showsSidebar, ask: shown)
         if shown {
-            settlePages(
-                insetBy: .init(
-                    top: 0, leading: 0, bottom: 0,
-                    trailing: min(width - minimumPageWidth, clampedAskDrawerWidth + Self.dividerWidth)))
+            change.trailing += min(
+                detail.frame.width - minimumPageWidth, clampedAskDrawerWidth + Self.dividerWidth)
         } else {
             let ask = askDrawerAnchor.view.map { Double($0.bounds.width) } ?? Double(clampedAskDrawerWidth)
             rememberAskDrawerWidth(ask)
-            settlePages(insetBy: .init(top: 0, leading: 0, bottom: 0, trailing: -ask - Self.dividerWidth))
+            change.trailing -= ask + Self.dividerWidth
         }
+        settlePages(insetBy: change)
         showsAskDrawer = shown
     }
 
@@ -2188,42 +2208,38 @@ private struct TitlebarAppearance: NSViewRepresentable {
     func updateNSView(_ view: Reader, context: Context) { view.scheme = scheme }
 }
 
-/// Beside a vertical sidebar the page is a card on the sidebar's own ground.
+/// Beside a vertical sidebar, or Ask's in that layout, the page is a card on the ground they share.
 private struct SidebarPageCard: ViewModifier {
     static let margin: CGFloat = 8
     /// The light sidebar's own tone, gray enough for the selected tab's white pill to stand out on it.
     static let lightGround = Color(white: 0.933)
 
-    /// What looks like the sidebar beside it. From macOS 26 that is glass over the window's own background, which
-    /// `.sidebar`, showing the desktop, is lighter or darker than.
-    private static var ground: some View {
-        if #available(macOS 26, *) {
-            OrbitVisualEffectRepresentable(material: .popover, blendingMode: .withinWindow)
-        } else {
-            OrbitVisualEffectRepresentable(material: .sidebar, blendingMode: .behindWindow)
-        }
-    }
-
-    let enabled: Bool
+    /// The room around the card, or nil for a page that has the whole window.
+    let insets: EdgeInsets?
+    /// Whether several pages share the card, with the ground between them.
+    let isSplit: Bool
+    let animation: Animation?
     @Environment(\.colorScheme) private var colorScheme
 
     func body(content: Content) -> some View {
-        let shape = RoundedRectangle(cornerRadius: enabled ? 10 : 0, style: .continuous)
+        let shape = RoundedRectangle(cornerRadius: insets == nil ? 0 : 10, style: .continuous)
         content
             .clipShape(shape)
             .background {
-                if enabled {
+                if insets != nil {
                     shape
                         .fill(Color(nsColor: .windowBackgroundColor))
                         .shadow(color: OrbitTokens.webCardShadow(for: colorScheme), radius: 4, y: 1)
+                        .overlay { if isSplit { OrbitWindowGround().clipShape(shape) } }
                         .allowsHitTesting(false)
                         .accessibilityHidden(true)
                 }
             }
-            .padding(enabled ? [.vertical, .trailing] : [], Self.margin)
+            .padding(insets ?? EdgeInsets())
             .background {
-                if enabled { Self.ground }
+                if insets != nil { OrbitWindowGround().ignoresSafeArea() }
             }
+            .animation(animation, value: insets)
     }
 }
 

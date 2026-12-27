@@ -53,7 +53,10 @@ private struct DropdownRow: Identifiable {
 struct OrbitCommandPaletteOverlay: View {
     // MARK: - Static Variables
 
-    private static let (margin, dropdownCornerRadius, panelPadding): (CGFloat, CGFloat, CGFloat) = (10, 21, 10)
+    private static let margin: CGFloat = 10
+    /// The panel's corner and the room between its edge and its rows, whose own corners follow the panel's.
+    private static let (panelRadius, panelPadding): (CGFloat, CGFloat) = (20, 8)
+    private static let rowRadius = panelRadius - panelPadding
     private static let (rowHeight, headerTextHeight, askFooterHeight): (CGFloat, CGFloat, CGFloat) = (40, 18, 40)
     private static let (headerTopFirst, headerTopOther, headerBottom): (CGFloat, CGFloat, CGFloat) = (2, 12, 6)
     private static let askRowID = "ask"
@@ -247,7 +250,7 @@ struct OrbitCommandPaletteOverlay: View {
         let visible = page.intersection(CGRect(origin: .zero, size: window))
         let area = visible.width >= 320 ? visible : CGRect(origin: .zero, size: window)
         let top = max(12, area.minY + area.height * 0.4 - 28)
-        let shape = RoundedRectangle(cornerRadius: 28, style: .continuous)
+        let shape = RoundedRectangle(cornerRadius: Self.panelRadius, style: .continuous)
         let available = max(0, min(420, window.height - top - 80))
         return VStack(spacing: 0) {
             addressField(flatRows: rows, completion: completion)
@@ -277,11 +280,12 @@ struct OrbitCommandPaletteOverlay: View {
         ) { _, row in
             let isSelected = selected == row.id
             OrbitPaletteDropdownRow(
-                isSelected: isSelected, height: rowH, inset: 10, cornerRadius: 10,
+                isSelected: isSelected, height: rowH, inset: 12, cornerRadius: Self.rowRadius,
                 onPointerMove: { followPointer(to: row.id) }, onSelect: { selectDisplayedRow(row.id) }
             ) { floatingRowLabel(row, showsReturn: isSelected) }.id(row.id)
         }
-        .padding([.horizontal, .bottom], 10)
+        .padding(Self.panelPadding)
+        .overlay(alignment: .top) { Divider() }
     }
 
     private func scrollingSectionList<Row: View>(
@@ -395,15 +399,19 @@ struct OrbitCommandPaletteOverlay: View {
             controller.toggleMode(canUseAsk: canUseAsk)
         } label: {
             if floating || (usesToolbar && (controller.toolbarField?.width ?? 0) < 260) {
-                Image(systemName: symbol).font(.system(size: floating ? 16 : 12, weight: .medium))
-                    .frame(width: floating ? 32 : 22, height: floating ? 32 : 22)
-                    .contentShape(Circle()).accessibilityLabel(label)
+                HStack(spacing: 2) {
+                    if floating { tabKeycap }
+                    Image(systemName: symbol).font(.system(size: floating ? 16 : 12, weight: .medium))
+                        .frame(width: floating ? 32 : 22, height: floating ? 32 : 22)
+                }
+                .contentShape(.rect).accessibilityElement(children: .ignore).accessibilityLabel(label)
             } else {
-                HStack(spacing: 3) {
+                HStack(spacing: 4) {
+                    tabKeycap
                     Image(systemName: symbol).font(.system(size: 10.5))
                     Text(label).font(.system(size: 11, weight: .medium))
-                    Text("⇥").font(.system(size: 10)).foregroundStyle(darkToolbar ? .secondary : .tertiary)
                 }
+                .accessibilityElement(children: .ignore).accessibilityLabel(label)
                 .foregroundStyle(darkToolbar ? .primary : .secondary).padding(.horizontal, 6).frame(height: 20)
             }
         }
@@ -413,11 +421,20 @@ struct OrbitCommandPaletteOverlay: View {
         .accessibilityIdentifier("orbit-omnibox-mode-switch")
     }
 
+    /// The key that goes between Search and Ask, as it is printed on the keyboard.
+    private var tabKeycap: some View {
+        let shape = RoundedRectangle(cornerRadius: 5, style: .continuous)
+        return Text("Tab").font(.system(size: floating ? 11 : 10, weight: .medium)).foregroundStyle(.secondary)
+            .padding(.horizontal, floating ? 6 : 5).frame(height: floating ? 18 : 16)
+            .background(OrbitTokens.fieldFill(for: colorScheme), in: shape)
+            .orbitHairlineRim(in: shape)
+    }
+
     private func suggestionList(sections: [DropdownSection], flatRows: [DropdownRow], maxHeight: CGFloat) -> some View {
         let activeID = resolvedSelectedID(in: flatRows)
         let contentHeight = estimatedListHeight(for: sections)
         let available = maxHeight - (showsAskFooter ? Self.askFooterHeight : 0)
-        let shape = RoundedRectangle(cornerRadius: Self.dropdownCornerRadius, style: .continuous)
+        let shape = RoundedRectangle(cornerRadius: Self.panelRadius, style: .continuous)
         return VStack(spacing: 0) {
             scrollingSectionList(
                 sections: sections, activeID: activeID, contentHeight: contentHeight, maxHeight: available,
@@ -427,7 +444,7 @@ struct OrbitCommandPaletteOverlay: View {
             ) { section, row in
                 let isSelected = row.id == activeID
                 OrbitPaletteDropdownRow(
-                    isSelected: isSelected, onPointerMove: { followPointer(to: row.id) },
+                    isSelected: isSelected, cornerRadius: Self.rowRadius, onPointerMove: { followPointer(to: row.id) },
                     onSelect: { selectDisplayedRow(row.id) }
                 ) { dropdownRowLabel(row, isSelected: isSelected, isTop: section.id == "top") }.id(row.id)
             }
@@ -1150,7 +1167,7 @@ private struct OrbitPaletteDropdownRow<Label: View>: View {
     let isSelected: Bool
     var height: CGFloat = 40
     var inset: CGFloat = 6
-    var cornerRadius: CGFloat = 10
+    let cornerRadius: CGFloat
     let onPointerMove: () -> Void
     let onSelect: () -> Void
     @ViewBuilder let label: () -> Label

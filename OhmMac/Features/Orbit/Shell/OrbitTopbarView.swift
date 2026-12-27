@@ -670,25 +670,42 @@ struct OrbitDownloadsButton: View {
                 let isPresented = Binding(
                     get: { model.chrome.isDownloadsPresented && unlockedSpace != nil },
                     set: { model.chrome.isDownloadsPresented = $0 && unlockedSpace != nil })
-                Button(
-                    "Downloads",
-                    systemImage: items.contains { $0.phase.isLive } ? "arrow.down.circle.fill" : "arrow.down.circle"
-                ) {
+                Button {
                     model.chrome.isDownloadsPresented = !model.chrome.isDownloadsPresented && unlockedSpace != nil
-                }
-                .labelStyle(.iconOnly)
-                .overlay {
-                    if let progress = items.notificationProgress {
-                        Circle().trim(from: 0, to: min(max(progress, 0), 1))
-                            .stroke(.tint, style: StrokeStyle(lineWidth: 1.5, lineCap: .round))
-                            .rotationEffect(.degrees(-90))
-                            .frame(width: 22, height: 22)
-                            .allowsHitTesting(false).accessibilityHidden(true)
+                } label: {
+                    Label {
+                        Text("Downloads")
+                    } icon: {
+                        OrbitDownloadsIcon(
+                            isLive: items.contains { $0.phase.isLive }, progress: items.notificationProgress)
                     }
                 }
+                .labelStyle(.iconOnly)
                 .help("Downloads").ohmPopover(isPresented: isPresented, arrowEdge: arrowEdge) { popover }
             }
         }
+    }
+}
+
+/// Safari's arrow in a circle. While something downloads the circle is a track that fills as it arrives.
+private struct OrbitDownloadsIcon: View {
+    let isLive: Bool
+    let progress: Double?
+
+    var body: some View {
+        Image(systemName: "arrow.down.circle")
+            .opacity(isLive ? 0 : 1)
+            .overlay {
+                if isLive {
+                    ZStack {
+                        Image(systemName: "arrow.down").resizable().scaledToFit().padding(5)
+                        Circle().stroke(.quaternary, lineWidth: 1.5)
+                        Circle().trim(from: 0, to: min(max(progress ?? 0, 0), 1))
+                            .stroke(.primary, style: StrokeStyle(lineWidth: 1.5, lineCap: .round))
+                            .rotationEffect(.degrees(-90))
+                    }
+                }
+            }
     }
 }
 

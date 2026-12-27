@@ -48,15 +48,13 @@ struct OrbitEmptyWebView: View {
     }
 }
 
-/// Lets what is behind the window show softly through a light Start Page, as Safari's does. The page's own ground lies
-/// over it, so that the page keeps its tone and its words read over anything. A dark one is that ground alone, since
-/// what shows through is lighter than the cards, which are to stand above the page.
+/// The window's own ground through a light Start Page, as Safari's lets what is behind the window show. A dark one is
+/// the page's charcoal alone, since what shows through is lighter than the cards, which are to stand above the page.
 struct OrbitStartPageGround: View {
     @Environment(\.colorScheme) private var colorScheme
 
     var body: some View {
-        OrbitVisualEffectRepresentable(material: .underWindowBackground, blendingMode: .behindWindow)
-            .overlay { BrowserStartPageCard.ground.opacity(colorScheme == .dark ? 1 : 0.5) }
+        if colorScheme == .dark { BrowserStartPageCard.ground } else { OrbitWindowGround() }
     }
 }
 

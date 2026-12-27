@@ -21,6 +21,17 @@ struct OrbitVisualEffectRepresentable: NSViewRepresentable {
     }
 }
 
+/// What is behind the window, softly, under a wash of the page's own ground that keeps words readable over anything.
+/// The sidebars, the frame around the page and a light Start Page all lie on it, so nothing shows where one ends.
+struct OrbitWindowGround: View {
+    @Environment(\.colorScheme) private var colorScheme
+
+    var body: some View {
+        OrbitVisualEffectRepresentable(material: .underWindowBackground, blendingMode: .behindWindow)
+            .overlay { BrowserStartPageCard.ground.opacity(colorScheme == .dark ? 0.8 : 0.5) }
+    }
+}
+
 extension View {
     /// Applies native macOS 26+ Liquid Glass (`.glassEffect`) to any floating Orbit control,
     /// pill, card, or overlay, falling back to AppKit `.popover` vibrancy on macOS 15.

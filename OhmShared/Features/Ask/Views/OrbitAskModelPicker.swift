@@ -22,9 +22,9 @@ struct OrbitAskModelPicker: View {
     // MARK: - Static Variables
 
     #if os(macOS)
-        private static let railWidth: CGFloat = 44
-        private static let railInset: CGFloat = 5
-        private static let railTile: (height: CGFloat, radius: CGFloat) = (32, 7)
+        private static let railInset: CGFloat = OrbitFlyout.inset
+        private static let railTile: (height: CGFloat, radius: CGFloat) = (32, OrbitFlyout.rowRadius)
+        private static let railWidth: CGFloat = railTile.height + 2 * railInset
         private static let starWidth: CGFloat = 16
     #else
         private static let railWidth: CGFloat = 64
@@ -57,6 +57,15 @@ struct OrbitAskModelPicker: View {
     /// Return was pressed in the search field, which keeps the action it had before the arrows moved.
     @State private var isSubmitting = false
     @FocusState private var isSearching: Bool
+    #if !os(macOS)
+        @Environment(OhmIntelligenceHost.self) private var ohm: OhmIntelligenceHost?
+
+        /// Whether this device answers alone, so that other models need a Mac first.
+        private var needsMac: Bool {
+            trimmedQuery.isEmpty && providers.allSatisfy { AskSessionStore.isOnDeviceOnlyProvider($0.id) }
+                && ohm?.intelligence?.ask.hosts.contains { $0.id != nil } != true
+        }
+    #endif
 
     private var favorites: [String] { favoriteIDs.split(separator: "\n").map(String.init) }
     private var selectedID: String? { selectedProviderID.flatMap { id in selectedModelID.map { "\(id)/\($0)" } } }
@@ -195,6 +204,9 @@ struct OrbitAskModelPicker: View {
                         onOpenSettings(shownProvider.id)
                     }
                 }
+                #if !os(macOS)
+                    if needsMac { linkMacNote.multilineTextAlignment(.center) }
+                #endif
             }
             .padding()
             .frame(maxWidth: .infinity, maxHeight: .infinity)
@@ -207,11 +219,38 @@ struct OrbitAskModelPicker: View {
                         }
                     }
                     .padding(OrbitFlyout.inset)
+                    #if !os(macOS)
+                        if needsMac {
+                            linkMacNote
+                                .padding(.horizontal, OrbitFlyout.inset + 10)
+                                .padding(.vertical, 6)
+                                .frame(maxWidth: .infinity, alignment: .leading)
+                        }
+                    #endif
                 }
                 .onChange(of: highlighted, initial: true) { _, id in proxy.scrollTo(id) }
             }
         }
     }
+
+    #if !os(macOS)
+        private var linkMacNote: some View {
+            VStack(alignment: .leading, spacing: 8) {
+                Text("Link a Mac in Settings › Devices to use Claude, Codex, Antigravity, and other models.")
+                    .font(.footnote)
+                    .foregroundStyle(.secondary)
+                    .fixedSize(horizontal: false, vertical: true)
+                if let onOpenSettings {
+                    Button("Open Settings") {
+                        close()
+                        onOpenSettings(nil)
+                    }
+                    .font(.footnote)
+                    .buttonStyle(.borderless)
+                }
+            }
+        }
+    #endif
 
     private var emptyTitle: String {
         if !trimmedQuery.isEmpty { return String(localized: "No models found") }

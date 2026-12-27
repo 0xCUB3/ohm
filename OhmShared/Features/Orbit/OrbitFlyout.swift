@@ -5,9 +5,11 @@ enum OrbitFlyout {
     // MARK: - Static Variables
 
     #if os(macOS)
+        /// The corner macOS gives a popover, which the rows follow from inside it.
+        private static let popoverRadius: CGFloat = if #available(macOS 26, *) { 20 } else { 12 }
         static let rowHeight: CGFloat = 28
-        static let inset: CGFloat = 5
-        static let rowRadius: CGFloat = 6
+        static let inset: CGFloat = if #available(macOS 26, *) { 8 } else { 6 }
+        static let rowRadius: CGFloat = popoverRadius - inset
         static let selectionOpacity: Double = 0.15
     #else
         static let rowHeight: CGFloat = 44
