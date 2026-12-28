@@ -720,6 +720,15 @@
         "mac",
         "ios"
       ]
+    },
+    {
+      "id": "view-screen-mac-picker-consistent-permissions-and-watcher-indicator",
+      "category": "improved",
+      "message": "View Screen opens a Mac picker whenever more than one Mac is paired, hides local System Settings buttons on remote Mac permission prompts, and lets browser tabs share even without Screen Recording access; macOS and iOS permission checks stay consistent, same-chat background watchers show the waiting indicator while daily routines stay quiet and survive deleting their original chat.",
+      "platforms": [
+        "mac",
+        "ios"
+      ]
     }
   ]
 }
