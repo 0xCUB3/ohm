@@ -595,16 +595,6 @@ struct AskViewerInputGate {
     ) -> Bool {
         return live && connected && controlling && !relinquishing && !reconnecting && currentPicture
     }
-
-    // gdp: law Offers need live input and an origin: result implies (acceptsInput && hasOrigin)
-    // gdp: law Private or locked Spaces offer nothing: (isPrivate || !spaceUnlocked) implies !result
-    // gdp: law Only credential fields offer logins: !isCredentialField implies !result
-    // gdp: law Eligible focused fields get offers: (acceptsInput && hasOrigin && !isPrivate && spaceUnlocked && isCredentialField) implies result
-    func allowsPasswordOffer(
-        acceptsInput: Bool, hasOrigin: Bool, isPrivate: Bool, spaceUnlocked: Bool, isCredentialField: Bool
-    ) -> Bool {
-        return acceptsInput && hasOrigin && !isPrivate && spaceUnlocked && isCredentialField
-    }
 }
 
 // MARK: - Live Session Controller
