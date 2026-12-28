@@ -1,4 +1,5 @@
 import AppKit
+import Darwin
 import Observation
 import SwiftUI
 
@@ -40,6 +41,104 @@ final class OrbitCommandPaletteController {
     @ObservationIgnored private var cachedHostFavicons: (spaceID: UUID?, tabCount: Int, map: [String: Data])?
     @ObservationIgnored private var cachedHistoryMeta:
         (spaceID: UUID?, count: Int, firstID: UUID?, map: [String: OrbitPaletteHistoryMetadata])?
+    @ObservationIgnored private var cachedChats: ChatSearchIndex?
+
+    /// Pre-lowercased index of visible chats so typing matches titles and turn words without rescanning full text.
+    private struct ChatSearchIndex {
+        struct Entry {
+            let thread: BrowserAskThread
+            let title: String
+            let titleBytes: [UInt8]
+            let contextBytes: [UInt8]
+            let words: [UInt8]
+            let updatedAt: Date
+        }
+
+        let spaceID: UUID?
+        let count: Int
+        let latestUpdatedAt: Date?
+        let entries: [Entry]
+
+        init(threads: [BrowserAskThread], spaceID: UUID?) {
+            self.spaceID = spaceID
+            self.count = threads.count
+            self.latestUpdatedAt = threads.map(\.updatedAt).max()
+            self.entries = threads.compactMap { thread in
+                guard thread.isListedChat else { return nil }
+                let hasWords = thread.hasTurns || thread.contextLabel != nil
+                guard hasWords else { return nil }
+                let title = thread.title.lowercased()
+                let context = thread.contextLabel?.lowercased() ?? ""
+                let words: String
+                if thread.isCold {
+                    let parts = [thread.activeColdSummary?.lastPrompt, thread.activeColdSummary?.lastPreview]
+                        .compactMap { $0 }
+                    words = parts.joined(separator: " ").lowercased()
+                } else {
+                    var buffer = ""
+                    for turn in thread.turns {
+                        if !buffer.isEmpty { buffer.append(" ") }
+                        buffer.append(turn.prompt)
+                        if !turn.reply.isEmpty {
+                            buffer.append(" ")
+                            buffer.append(turn.reply)
+                        }
+                    }
+                    words = buffer.lowercased()
+                }
+                return Entry(
+                    thread: thread, title: title, titleBytes: Array(title.utf8), contextBytes: Array(context.utf8),
+                    words: Array(words.utf8), updatedAt: thread.updatedAt)
+            }
+        }
+
+        private static func contains(_ haystack: [UInt8], needle: [UInt8]) -> Bool {
+            guard !needle.isEmpty else { return true }
+            guard haystack.count >= needle.count else { return false }
+            return haystack.withUnsafeBytes { h in
+                needle.withUnsafeBytes { n in
+                    memmem(h.baseAddress, h.count, n.baseAddress, n.count) != nil
+                }
+            }
+        }
+
+        func matches(for rawQuery: String, limit: Int) -> [(thread: BrowserAskThread, score: Int)] {
+            let lowered = rawQuery.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+            guard !lowered.isEmpty, limit > 0 else { return [] }
+            let terms = lowered.split(whereSeparator: \.isWhitespace).map { Array($0.utf8) }
+            guard !terms.isEmpty else { return [] }
+            var found: [(thread: BrowserAskThread, score: Int, updatedAt: Date)] = []
+            found.reserveCapacity(min(limit * 2, entries.count))
+            for entry in entries {
+                let score: Int
+                if entry.title == lowered {
+                    score = 400
+                } else if entry.title.hasPrefix(lowered) {
+                    score = 320
+                } else if terms.allSatisfy({ Self.contains(entry.titleBytes, needle: $0) }) {
+                    score = 240
+                } else if !entry.contextBytes.isEmpty,
+                    terms.allSatisfy({
+                        Self.contains(entry.titleBytes, needle: $0) || Self.contains(entry.contextBytes, needle: $0)
+                    })
+                {
+                    score = 160
+                } else if !entry.words.isEmpty,
+                    terms.allSatisfy({
+                        Self.contains(entry.titleBytes, needle: $0) || Self.contains(entry.contextBytes, needle: $0)
+                            || Self.contains(entry.words, needle: $0)
+                    })
+                {
+                    score = 100
+                } else {
+                    continue
+                }
+                found.append((entry.thread, score, entry.updatedAt))
+            }
+            found.sort { $0.score != $1.score ? $0.score > $1.score : $0.updatedAt > $1.updatedAt }
+            return found.prefix(limit).map { ($0.thread, $0.score) }
+        }
+    }
 
     static func allowsSuggestions(_ query: String, isPrivate: Bool) -> Bool {
         let text = query.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -145,6 +244,26 @@ final class OrbitCommandPaletteController {
     func invalidateResultCaches() {
         cachedHostFavicons = nil
         cachedHistoryMeta = nil
+        cachedChats = nil
+    }
+
+    /// Searches visible chats by title, site context, and turn words using a session-scoped pre-lowercased index.
+    func matchingChats(
+        for query: String, in threads: [BrowserAskThread], spaceID: UUID?, limit: Int
+    ) -> [(thread: BrowserAskThread, score: Int)] {
+        let trimmed = query.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty, limit > 0 else { return [] }
+        let latest = threads.map(\.updatedAt).max()
+        let index: ChatSearchIndex
+        if let cached = cachedChats, cached.spaceID == spaceID, cached.count == threads.count,
+            cached.latestUpdatedAt == latest
+        {
+            index = cached
+        } else {
+            index = ChatSearchIndex(threads: threads, spaceID: spaceID)
+            cachedChats = index
+        }
+        return index.matches(for: trimmed, limit: limit)
     }
 
     /// Returns cached host->favicon data for the open session, rebuilding only when Space or tab count changes.

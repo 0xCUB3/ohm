@@ -1,0 +1,22 @@
+{
+  "entries": [
+    {
+      "id": "ask-composer-mic-button",
+      "category": "new",
+      "message": "Added a microphone button to the Ask composer on Mac that dictates directly into the prompt using on-device speech recognition without sending automatically.",
+      "platforms": ["mac"]
+    },
+    {
+      "id": "command-bar-closed-tabs-and-chats",
+      "category": "improved",
+      "message": "Search now finds recently closed tabs and chats by title or words in the conversation, reopening closed tabs with their history.",
+      "platforms": ["mac"]
+    },
+    {
+      "id": "agent-activity-history-search",
+      "category": "improved",
+      "message": "Agents can now find visited pages by title, address, or day through activity search while honoring Private, locked Space, and Activity Watcher rules.",
+      "platforms": ["mac"]
+    }
+  ]
+}

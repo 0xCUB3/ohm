@@ -1,5 +1,6 @@
 import Foundation
 import OhmMemory
+import Synchronization
 import Testing
 
 @testable import OhmAgentRuntime
@@ -11,17 +12,27 @@ struct ActivityToolTests {
     private actor Bridge: StubOhmBrowserBridge {
         let space = UUID()
         private var locked = false
+        private var history: [AgentHistoryEntry] = []
 
         func lock() { locked = true }
+        func setHistory(_ entries: [AgentHistoryEntry]) { history = entries }
 
         func listSpaces() async -> [AgentSpaceSummary] {
             locked ? [] : [AgentSpaceSummary(id: space, name: "Current")]
+        }
+
+        func searchBrowserHistory(
+            query: String, since: Date?, limit: Int, access: MemoryAccessContext
+        ) async -> [AgentHistoryEntry] {
+            guard !locked, !access.isPrivateSpace else { return [] }
+            return Array(history.prefix(limit))
         }
     }
 
     private struct Row: Decodable {
         let revisionId: Int64?
         let windowTitle: String
+        let url: String?
         let kind: ContextCaptureKind?
         let coverage: ContextCoverage?
         let totalChars: Int?
@@ -98,5 +109,62 @@ struct ActivityToolTests {
             #expect(try await dispatch(name, args) == Data("[]".utf8))
         }
         #expect(await !blocks.isOpen)
+    }
+
+    @Test func activitySearchIncludesBrowserHistoryAndHonorsGuards() async throws {
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let bridge = Bridge()
+        let now = Date()
+        await bridge.setHistory([
+            AgentHistoryEntry(
+                title: "Flight Receipt", url: "https://airline.example/receipt", appName: "Ohm",
+                firstVisitedAt: now.addingTimeInterval(-3600), lastVisitedAt: now.addingTimeInterval(-60),
+                visitCount: 2),
+            AgentHistoryEntry(
+                title: "Duplicate Page", url: "https://dup.example/page", appName: "Ohm",
+                firstVisitedAt: now.addingTimeInterval(-7200), lastVisitedAt: now.addingTimeInterval(-120),
+                visitCount: 1),
+        ])
+        let enabled = Mutex(true)
+        let blocks = ContextBlockStore(
+            databaseURL: root.appendingPathComponent("blocks.sqlite"),
+            preferencesProvider: { .init(isEnabled: enabled.withLock { $0 }) })
+        let dispatcher = AgentToolDispatcher(bridge: bridge, contextStore: blocks)
+        let access = MemoryAccessContext(spaceID: bridge.space.uuidString, isPrivateSpace: false)
+        let policy = AgentPolicyContext(trustDialMode: .look, memoryAccess: access)
+        let decoder = JSONDecoder()
+        decoder.dateDecodingStrategy = .secondsSince1970
+
+        _ = try await blocks.record(
+            ContextCapture(
+                spaceID: bridge.space, kind: .webPage, bundleID: "app.ohm.browser", appName: "Ohm",
+                canonicalURL: "https://dup.example/page", title: "Duplicate Page", text: "tuesday receipt"))
+
+        func search(_ args: String, privateSpace: Bool = false) async throws -> Data {
+            let context = privateSpace ? AgentPolicyContext(isPrivateSpace: true, memoryAccess: access) : policy
+            let result = await dispatcher.dispatch(
+                AgentToolCall(name: "activity_search", argumentsJSON: args), context: context)
+            try #require(!result.isError, "\(result.contentJSON)")
+            return Data(result.contentJSON.utf8)
+        }
+
+        let rows = try decoder.decode([Row].self, from: await search(#"{"query":"tuesday receipt"}"#))
+        #expect(rows.map(\.url) == ["https://dup.example/page", "https://airline.example/receipt"])
+        #expect(rows[0].revisionId != nil && rows[0].readTool == "activity_read")
+        #expect(rows[1].revisionId == nil && rows[1].readTool == nil && rows[1].kind == .webPage)
+
+        // Non-web kind filters omit browser history rows.
+        let draftRows = try decoder.decode(
+            [Row].self, from: await search(#"{"query":"tuesday","kind":"draft_input"}"#))
+        #expect(draftRows.isEmpty)
+
+        // Private Space, disabled setting, and locked Space return nothing.
+        #expect(try await search(#"{"query":"tuesday"}"#, privateSpace: true) == Data("[]".utf8))
+        enabled.withLock { $0 = false }
+        #expect(try await search(#"{"query":"tuesday"}"#) == Data("[]".utf8))
+        enabled.withLock { $0 = true }
+        await bridge.lock()
+        #expect(try await search(#"{"query":"tuesday"}"#) == Data("[]".utf8))
     }
 }

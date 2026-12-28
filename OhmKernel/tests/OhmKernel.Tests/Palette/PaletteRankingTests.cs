@@ -168,6 +168,33 @@ public sealed partial class BrowserContractsTests {
         Assert.Equal(preferences, StoredSessionCodec.DecodePalettePreferences(StoredSessionCodec.Encode(preferences)));
     }
 
+    [Fact]
+    public void ArchivedTabsAreFoundByDefaultBelowOpenTabsAndHiddenInPrivateSpaces() {
+        var shownTab = OpenTab(Guid.NewGuid(), "Home", "https://home.example/");
+        var openTab = OpenTab(Guid.NewGuid(), "Flight Status", "https://airline.example/status");
+        var closedTab = OpenTab(Guid.NewGuid(), "Flight Receipt", "https://airline.example/receipt");
+        var (session, space) = PaletteSession([shownTab, openTab]);
+        double now = (DateTimeOffset.UtcNow - StoredSessionCodec.ReferenceEpoch).TotalSeconds;
+        session["spaces"]![0]!["archivedTabs"] = new JsonArray(new JsonObject {
+            ["archivedAt"] = now - 60,
+            ["reason"] = "closed",
+            ["tab"] = closedTab
+        });
+
+        using (var device = new TestDevice(session)) {
+            var window = device.Open(space);
+            var rows = device.Query(Asking(device, window, "flight")).Groups.SelectMany(group => group.Rows).ToList();
+            int openIndex = rows.FindIndex(row => row.Row.Kind == PaletteRowKind.Tab && row.Row.Title == "Flight Status");
+            int closedIndex = rows.FindIndex(row => row.Row.Kind == PaletteRowKind.ArchivedTab && row.Row.Title == "Flight Receipt");
+            Assert.True(openIndex >= 0 && closedIndex > openIndex);
+        }
+        using (var privateDevice = new TestDevice(session, WorkspaceKind.Named("private"))) {
+            var window = privateDevice.Open(space);
+            var rows = privateDevice.Query(Asking(privateDevice, window, "flight")).Groups.SelectMany(group => group.Rows).ToList();
+            Assert.DoesNotContain(rows, row => row.Row.Kind == PaletteRowKind.ArchivedTab);
+        }
+    }
+
     /// A saved session with only `tabs` and `history` in its one Space, each
     /// history entry first and last visited that many days ago.
     private static (JsonNode Session, Guid Space) PaletteSession(JsonNode[] tabs,

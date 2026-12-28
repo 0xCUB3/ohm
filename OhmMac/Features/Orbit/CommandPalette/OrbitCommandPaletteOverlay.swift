@@ -61,7 +61,7 @@ struct OrbitCommandPaletteOverlay: View {
     private static let (headerTopFirst, headerTopOther, headerBottom): (CGFloat, CGFloat, CGFloat) = (2, 12, 6)
     private static let askRowID = "ask"
     private static let topEligibleKinds: Set<PaletteRowKind> = [
-        .openAddress, .calculation, .tab, .pinnedTab, .savedTab,
+        .openAddress, .calculation, .tab, .pinnedTab, .savedTab, .archivedTab,
     ]
     private static let relativeTime: RelativeDateTimeFormatter = {
         let f = RelativeDateTimeFormatter()
@@ -844,7 +844,8 @@ struct OrbitCommandPaletteOverlay: View {
         }
         let allowed = Self.allowedItems(
             ranked.compactMap { OrbitPaletteNavigationItem.map($0, favicons: favicons, includeFolders: true) },
-            in: model)
+            in: model
+        ).filter { !model.browser.isPrivateBrowsing || $0.kind != .archivedTab }
 
         var (top, suggestions, tabs, closed, spaces) = (
             [DropdownRow](), [DropdownRow](), [DropdownRow](), [DropdownRow](), [DropdownRow]()
@@ -912,7 +913,8 @@ struct OrbitCommandPaletteOverlay: View {
                         id: "hist-url-\(key)", title: historyMeta[key]?.title ?? host ?? entry.url, host: host,
                         favicon: host.flatMap { favByHost[$0] }, action: .openAddress(entry.url)))
             }
-            for entry in space.archive.entries.sorted(by: { $0.archivedAt > $1.archivedAt }) where closed.count < 3 {
+            for entry in space.archive.entries.sorted(by: { $0.archivedAt > $1.archivedAt })
+            where !model.browser.isPrivateBrowsing && closed.count < 3 {
                 guard seenClosed.insert(entry.tab.id).inserted else { continue }
                 let host = entry.tab.url.flatMap(OrbitPaletteCompletionHelper.normalizedHost(for:))
                 let title = entry.tab.title.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -929,7 +931,17 @@ struct OrbitCommandPaletteOverlay: View {
         var commands =
             raw.count >= 2 && !OrbitCommandPaletteController.looksLikeAddress(raw)
             ? matchedCommands(raw, allowAll: false) : []
-        let chats = askChats(matching: raw).prefix(3).map { chatRow($0, now: now) }
+        let rankedChats = askChatMatches(matching: raw, limit: 3)
+        var chats = rankedChats.map { chatRow($0.thread, now: now) }
+        // Promote an exact or prefix title chat match when no completion or tab/address/calculation already leads.
+        if completion == nil, let best = rankedChats.first, best.score >= 320,
+            topItem == nil || topItem?.kind == .search || topItem?.kind == .history
+                || (topItem?.kind == .archivedTab
+                    && !topItem!.title.lowercased().hasPrefix(raw.lowercased()))
+        {
+            top.insert(chats.removeFirst(), at: 0)
+            if top.count > 1 { top.removeLast() }
+        }
         if top.isEmpty && !raw.isEmpty {
             let isURL = OrbitCommandPaletteController.looksLikeAddress(raw)
             top.append(
@@ -998,15 +1010,17 @@ struct OrbitCommandPaletteOverlay: View {
         return sections
     }
 
-    /// Every Space's chats whose title or site contains `text`, or this one's when it is empty.
+    /// Ranked visible chats matching `text` by title, site context, or turn words (empty in private/locked Spaces).
+    private func askChatMatches(matching text: String, limit: Int) -> [(thread: BrowserAskThread, score: Int)] {
+        guard canUseAsk, let ask = ohm?.intelligence?.ask, let space = unlockedSpace else { return [] }
+        return controller.matchingChats(for: text, in: ask.visibleThreads, spaceID: space.id, limit: limit)
+    }
+
+    /// Every Space's chats whose title, site, or words contain `text`, or this one's when it is empty.
     private func askChats(matching text: String = "") -> [BrowserAskThread] {
         guard canUseAsk, let ask = ohm?.intelligence?.ask, let space = unlockedSpace else { return [] }
         guard !text.isEmpty else { return ask.chats(in: space.id) }
-        return ask.visibleThreads.filter {
-            $0.isListedChat
-                && (!$0.turns.isEmpty && $0.title.localizedCaseInsensitiveContains(text)
-                    || $0.contextLabel?.localizedCaseInsensitiveContains(text) == true)
-        }
+        return askChatMatches(matching: text, limit: 5).map(\.thread)
     }
 
     private func chatRow(_ thread: BrowserAskThread, now: Date) -> DropdownRow {

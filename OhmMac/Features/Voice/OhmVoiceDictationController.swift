@@ -1,6 +1,7 @@
 import AppKit
 import Observation
 import OhmMemory
+import Speech
 
 /// Dictation in any app: the person holds or taps a shortcut and talks, and what they said, written the way the mode
 /// wants it, appears at their cursor.
@@ -32,6 +33,27 @@ final class OhmVoiceDictationController {
 
     /// How long the result stays on screen.
     private static let resultDelay: Duration = .seconds(2.5)
+    /// Silence after speech that ends composer dictation automatically.
+    private static let composerSilenceTimeout: TimeInterval = 2.2
+    private static let silenceCheckInterval: Duration = .milliseconds(250)
+
+    /// Whether on-device dictation is supported on this Mac without asking for permission.
+    static var isAvailable: Bool {
+        guard Bundle.main.object(forInfoDictionaryKey: "NSSpeechRecognitionUsageDescription") != nil,
+            let recognizer = SFSpeechRecognizer(),
+            recognizer.supportsOnDeviceRecognition,
+            recognizer.isAvailable
+        else { return false }
+        return true
+    }
+
+    /// Joins `spoken` onto `base` without duplicating spaces when refining partial dictation results.
+    static func mergingDictation(_ spoken: String, onto base: String) -> String {
+        let trimmed = spoken.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else { return base }
+        if base.isEmpty { return trimmed }
+        return base.last?.isWhitespace == true ? base + trimmed : base + " " + trimmed
+    }
 
     // MARK: - Variables
 
@@ -43,6 +65,8 @@ final class OhmVoiceDictationController {
     private(set) var result = ""
     /// Whether macOS refused the shortcut.
     private(set) var isShortcutTaken = false
+    /// Whether the active dictation streams directly into Ohm's Ask composer rather than pasting globally.
+    private(set) var isDictatingIntoComposer = false
     /// Counts what the recognizer said, so a view that shows the words reads them again.
     private var heardCount = 0
 
@@ -59,6 +83,10 @@ final class OhmVoiceDictationController {
     /// When the press that began this dictation went down. Nil once it was let go.
     @ObservationIgnored private var pressedAt: Date?
     @ObservationIgnored private var hasChosenMode = false
+    @ObservationIgnored private var composerTarget: (@MainActor (String) -> Void)?
+    @ObservationIgnored private var composerStop: Task<Void, Never>?
+    @ObservationIgnored private var lastHeardText = ""
+    @ObservationIgnored private var lastSpokenAt: Date?
 
     var level: Float { channel?.relay.level ?? 0 }
     /// What was said so far, as far as the recognizer is.
@@ -136,6 +164,27 @@ final class OhmVoiceDictationController {
 
     // MARK: - Actions - Dictating
 
+    /// Starts or finishes dictation straight into the Ask composer, without pasting or sending.
+    func toggleComposerDictation(onUpdate: @escaping @MainActor (String) -> Void) {
+        if isDictatingIntoComposer, phase.isLive {
+            finish()
+            return
+        }
+        guard !phase.isLive else { return }
+        guard Self.isAvailable else {
+            BrowserNoticeCenter.shared.post(.failure(String(localized: "On-device dictation isn’t available.")))
+            return
+        }
+        guard !ActivitySnapshotReader.isSecureInputActive() else {
+            BrowserNoticeCenter.shared.post(.failure(String(localized: "Dictation is off while a password is entered")))
+            return
+        }
+        (hasChosenMode, result, mode) = (false, "", preferences.mode(preferences.modeID))
+        (composerTarget, isDictatingIntoComposer, lastHeardText, lastSpokenAt) = (onUpdate, true, "", nil)
+        phase = .starting
+        running = Task { await listenForComposer() }
+    }
+
     func begin() {
         guard !phase.isLive else { return }
         // A password is never dictated.
@@ -144,8 +193,49 @@ final class OhmVoiceDictationController {
             return
         }
         (hasChosenMode, result, mode) = (false, "", preferences.mode(preferences.modeID))
+        (composerTarget, isDictatingIntoComposer, lastHeardText, lastSpokenAt) = (nil, false, "", nil)
         phase = .starting
         running = Task { await listen() }
+    }
+
+    private func listenForComposer() async {
+        guard await authorizeForComposer() else {
+            guard phase == .starting, !Task.isCancelled else { return }
+            clearComposer()
+            silence()
+            phase = .idle
+            return
+        }
+        guard phase == .starting, !Task.isCancelled else { return }
+        do throws(ContextMeetingAudioCapture.Failure) {
+            try startChannel()
+            startSilenceWatch()
+        } catch {
+            guard phase == .starting, !Task.isCancelled else { return }
+            clearComposer()
+            silence()
+            phase = .idle
+            BrowserNoticeCenter.shared.post(.failure(error.message))
+        }
+    }
+
+    /// Asks for microphone and speech recognition once through Ohm's permission flow, and opens the guide if denied.
+    private func authorizeForComposer() async -> Bool {
+        if ContextMeetingAudioCapture.canAskForMicrophone {
+            _ = await BrowserSystemPermissionMonitor.shared.request(.microphone)
+        }
+        guard ContextMeetingAudioCapture.hasMicrophone else {
+            BrowserPermissionGuide.shared.show(.microphone)
+            return false
+        }
+        if ContextMeetingAudioCapture.canAskForSpeechRecognition {
+            _ = await BrowserSystemPermissionMonitor.shared.request(.speechRecognition)
+        }
+        guard ContextMeetingAudioCapture.hasSpeechRecognition else {
+            BrowserPermissionGuide.shared.show(.speechRecognition)
+            return false
+        }
+        return true
     }
 
     private func listen() async {
@@ -153,17 +243,7 @@ final class OhmVoiceDictationController {
             try await ContextMeetingAudioCapture.authorize()
             // Canceled while macOS asked.
             guard phase == .starting, !Task.isCancelled else { return }
-            guard
-                let channel = OhmVoiceChannel(
-                    speaker: .you, vocabulary: preferences.contextualStrings,
-                    changed: { [weak self] in self?.heardCount += 1 })
-            else { throw .languageUnavailable }
-            self.channel = channel
-            let microphone = OhmVoiceMicrophone(relay: channel.relay) { [weak self] in self?.finish() }
-            self.microphone = microphone
-            channel.listen()
-            do { try microphone.start() } catch { throw .noMicrophone }
-            phase = .listening(since: Date())
+            try startChannel()
         } catch {
             guard phase == .starting, !Task.isCancelled else { return }
             silence()
@@ -173,6 +253,51 @@ final class OhmVoiceDictationController {
         // The words come in while Ohm finds out where they go.
         let context = await watcher.voiceContext()
         if phase.isLive, !hasChosenMode, !Task.isCancelled { mode = preferences.mode(for: context) }
+    }
+
+    private func startChannel() throws(ContextMeetingAudioCapture.Failure) {
+        guard
+            let channel = OhmVoiceChannel(
+                speaker: .you, vocabulary: preferences.contextualStrings,
+                changed: { [weak self] in self?.handleHeard() })
+        else { throw .languageUnavailable }
+        self.channel = channel
+        let microphone = OhmVoiceMicrophone(relay: channel.relay) { [weak self] in self?.finish() }
+        self.microphone = microphone
+        channel.listen()
+        do { try microphone.start() } catch { throw .noMicrophone }
+        phase = .listening(since: Date())
+    }
+
+    private func handleHeard() {
+        heardCount += 1
+        guard let composerTarget else { return }
+        let words = channel?.utterances.map(\.text).joined(separator: " ") ?? ""
+        guard words != lastHeardText else { return }
+        lastHeardText = words
+        lastSpokenAt = Date()
+        composerTarget(words)
+    }
+
+    private func startSilenceWatch() {
+        composerStop?.cancel()
+        composerStop = Task { [weak self] in
+            while !Task.isCancelled {
+                try? await Task.sleep(for: Self.silenceCheckInterval)
+                guard let self, self.isDictatingIntoComposer, !Task.isCancelled else { return }
+                if let last = self.lastSpokenAt, Date().timeIntervalSince(last) >= Self.composerSilenceTimeout {
+                    self.finish()
+                    return
+                }
+            }
+        }
+    }
+
+    private func clearComposer() {
+        composerStop?.cancel()
+        (composerStop, composerTarget, isDictatingIntoComposer, lastHeardText, lastSpokenAt) = (
+            nil, nil, false, "", nil
+        )
     }
 
     func pause() {
@@ -201,6 +326,9 @@ final class OhmVoiceDictationController {
         case .idle, .finishing, .done, .failed: return
         }
         guard let channel else { return cancel() }
+        let target = composerTarget
+        composerStop?.cancel()
+        composerStop = nil
         phase = .finishing
         microphone?.stop()
         channel.rest()
@@ -210,6 +338,12 @@ final class OhmVoiceDictationController {
             guard !Task.isCancelled else { return }
             let words = channel.utterances.map(\.text).joined(separator: " ")
             silence()
+            if let target {
+                clearComposer()
+                if !words.isEmpty { target(words) }
+                phase = .idle
+                return
+            }
             guard !words.isEmpty else {
                 phase = .failed(String(localized: "No speech heard"))
                 return
@@ -222,6 +356,7 @@ final class OhmVoiceDictationController {
     func cancel() {
         running?.cancel()
         channel?.forget()
+        clearComposer()
         silence()
         phase = .idle
     }
