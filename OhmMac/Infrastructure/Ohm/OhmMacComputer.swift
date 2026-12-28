@@ -81,7 +81,8 @@ final class OhmMacComputer: Sendable {
     ]
     private static let textRoles: Set<String> = ["AXTextField", "AXTextArea", "AXComboBox"]
     private static let keyCodes: [String: Int] = [
-        "return": kVK_Return, "enter": kVK_Return, "tab": kVK_Tab, "space": kVK_Space, "escape": kVK_Escape, "esc": kVK_Escape,
+        "return": kVK_Return, "enter": kVK_Return, "tab": kVK_Tab, "space": kVK_Space, "escape": kVK_Escape,
+        "esc": kVK_Escape,
         "backspace": kVK_Delete, "delete": kVK_Delete, "forwarddelete": kVK_ForwardDelete,
         "up": kVK_UpArrow, "down": kVK_DownArrow, "left": kVK_LeftArrow, "right": kVK_RightArrow,
         "arrowup": kVK_UpArrow, "arrowdown": kVK_DownArrow, "arrowleft": kVK_LeftArrow, "arrowright": kVK_RightArrow,
@@ -164,8 +165,6 @@ final class OhmMacComputer: Sendable {
             missing: missing, presses: presses, pays: pays)
     }
 
-    func endTurn(for chatID: UUID) {}
-
     func raise(_ window: OhmMacComputerWindow, of app: NSRunningApplication) {
         if let ax = axWindowElement(for: window.id, pid: app.processIdentifier) {
             AXUIElementPerformAction(ax, kAXRaiseAction as CFString)
@@ -229,6 +228,18 @@ final class OhmMacComputer: Sendable {
             return ComputerReply(
                 ok: false, effect: .refused, app: appName, bundleId: bundleID, note: "\(appName) quit.")
         }
+        let canSpeculativeCapture =
+            capturePicture && CGPreflightScreenCaptureAccess() && AXIsProcessTrusted()
+        let quickWindow: OhmMacComputerWindow? =
+            canSpeculativeCapture
+            ? {
+                let list = OhmMacComputerWindow.all(of: pid)
+                return requestedWindowID.flatMap { id in list.first { $0.id == id } } ?? list.first
+            }() : nil
+        async let speculativeShot: (image: CGImage, bounds: CGRect)? = {
+            guard let target = quickWindow else { return nil }
+            return try? await OhmWindowPictures.captureRaw(target, side: Self.imageSide)
+        }()
         let read = await runOnQueue(pid: pid) { () -> (OhmMacComputerWindow?, String?, [ComputerNode], AXList, Bool) in
             let picked = self.resolveWindow(of: app, requestedID: requestedWindowID)
             guard let w = picked.window else { return (nil, nil, [], AXList(items: []), false) }
@@ -243,6 +254,7 @@ final class OhmMacComputer: Sendable {
                 walk.truncated
             )
         }
+        let prefetched = await speculativeShot
         guard let window = read.0 else {
             return ComputerReply(
                 ok: false, effect: .refused, app: appName, bundleId: bundleID, note: "\(appName) has no open window.")
@@ -267,9 +279,23 @@ final class OhmMacComputer: Sendable {
             } else {
                 do {
                     let preSecrets = Self.normalizedSecrets(from: read.2, windowBounds: window.boundsNow)
-                    let pictures = try await OhmWindowPictures(window, side: Self.imageSide)
-                    let captured = try await pictures.captureWithReason(
-                        of: region, preScannedSecrets: preSecrets, hasPreScan: !read.4 && !read.2.isEmpty)
+                    let captured: (image: CGImage, scale: CGFloat)
+                    if let prefetched,
+                        let quickWindow,
+                        quickWindow.id == window.id,
+                        prefetched.bounds == window.boundsNow
+                    {
+                        let before =
+                            (!read.4 && !read.2.isEmpty)
+                            ? preSecrets : await OhmWindowPictures.scanSecrets(in: window, bounds: prefetched.bounds)
+                        guard let before else { throw OhmWindowPictures.Failure.secretFrameUnknown }
+                        captured = try OhmWindowPictures.redactAndCrop(
+                            prefetched.image, bounds: prefetched.bounds, secrets: before, region: region)
+                    } else {
+                        let pictures = try await OhmWindowPictures(window, side: Self.imageSide)
+                        captured = try await pictures.captureWithReason(
+                            of: region, preScannedSecrets: preSecrets, hasPreScan: !read.4 && !read.2.isEmpty)
+                    }
                     if let jpeg = Self.fastJPEG(captured.image) {
                         pic = (
                             captured.image.width, captured.image.height, jpeg.base64EncodedString(), "image/jpeg", nil
@@ -544,42 +570,74 @@ final class OhmMacComputer: Sendable {
             return (.refused, "`set` needs `ref` and `text`.", window.id)
         }
         if Self.isSecure(el) { return (.refused, "Cannot set a password field.", window.id) }
-        let lower = value.lowercased()
-        let role = Self.string(el, kAXRoleAttribute) ?? ""
-        if role == kAXPopUpButtonRole {
-            if let item = Self.findPopUpItem(named: value, in: el),
-                AXUIElementPerformAction(item, kAXPressAction as CFString) == .success
-            {
-                return (.sent, nil, window.id)
-            }
-            if AXUIElementPerformAction(el, kAXPressAction as CFString) == .success {
-                Thread.sleep(forTimeInterval: 0.08)
-                if let item = Self.findPopUpItem(named: value, in: el),
-                    AXUIElementPerformAction(item, kAXPressAction as CFString) == .success
-                {
+        let lower = value.lowercased().trimmingCharacters(in: .whitespaces)
+        let actions = Self.actions(of: el)
+        let offersPress = actions.contains(kAXPressAction)
+        let rawVal = Self.attribute(el, kAXValueAttribute)
+        let settable = Self.isSettable(el, kAXValueAttribute)
+        // One rule: press what offers a press, set what only takes a value.
+        if let wantOn = ["on": true, "true": true, "yes": true, "off": false, "false": false, "no": false][lower] {
+            if offersPress {
+                let currentOn = (rawVal as? NSNumber).map { $0.doubleValue != 0 }
+                if currentOn == wantOn || AXUIElementPerformAction(el, kAXPressAction as CFString) == .success {
                     return (.sent, nil, window.id)
                 }
-                if let menu = Self.elements(el, kAXChildrenAttribute).first(where: {
-                    Self.string($0, kAXRoleAttribute) == kAXMenuRole
-                }) {
-                    AXUIElementPerformAction(menu, kAXCancelAction as CFString)
-                }
             }
-            return (.refused, "No pop-up item titled `\(value)` found.", window.id)
+            if settable, Self.set(el, kAXValueAttribute, (wantOn ? 1 : 0) as NSNumber) {
+                return (.sent, nil, window.id)
+            }
+            return (.refused, "Control does not accept `\(value)`.", window.id)
         }
-        // One rule for checkboxes, sliders, steppers, fields, and other value controls.
-        let typed: CFTypeRef
-        if ["on", "true", "yes"].contains(lower) {
-            typed = (1 as NSNumber)
-        } else if ["off", "false", "no"].contains(lower) {
-            typed = (0 as NSNumber)
-        } else if let n = Double(value), role != kAXTextFieldRole && role != kAXTextAreaRole {
-            typed = n as NSNumber
-        } else {
-            typed = value as CFTypeRef
+        if let n = Double(value), !(rawVal is String) {
+            if settable, Self.set(el, kAXValueAttribute, n as NSNumber) { return (.sent, nil, window.id) }
+            if actions.contains(kAXIncrementAction) || actions.contains(kAXDecrementAction),
+                let start = (rawVal as? NSNumber)?.doubleValue
+            {
+                var current = start
+                for _ in 0..<40 where current != n {
+                    let act = current < n ? kAXIncrementAction : kAXDecrementAction
+                    guard actions.contains(act), AXUIElementPerformAction(el, act as CFString) == .success else {
+                        break
+                    }
+                    Thread.sleep(forTimeInterval: 0.02)
+                    let next = (Self.attribute(el, kAXValueAttribute) as? NSNumber)?.doubleValue ?? current
+                    if next == current || (next > n) != (current > n) {
+                        current = next
+                        break
+                    }
+                    current = next
+                }
+                return (current != start || start == n)
+                    ? (.sent, nil, window.id) : (.refused, "Control did not step to `\(value)`.", window.id)
+            }
         }
-        if Self.set(el, kAXValueAttribute, typed) { return (.sent, nil, window.id) }
-        if AXUIElementPerformAction(el, kAXPressAction as CFString) == .success { return (.sent, nil, window.id) }
+        if settable, Self.set(el, kAXValueAttribute, value as CFTypeRef) { return (.sent, nil, window.id) }
+        if offersPress {
+            guard AXUIElementPerformAction(el, kAXPressAction as CFString) == .success else {
+                return (.refused, "Control did not open.", window.id)
+            }
+            for _ in 0..<20 {
+                Thread.sleep(forTimeInterval: 0.025)
+                let menus = Self.elements(el, kAXChildrenAttribute).filter {
+                    Self.string($0, kAXRoleAttribute) == kAXMenuRole
+                }
+                let items = menus.flatMap { Self.elements($0, kAXChildrenAttribute) }
+                guard !items.isEmpty else { continue }
+                if let item = items.first(where: { Self.titleMatches(Self.string($0, kAXTitleAttribute), value) }),
+                    AXUIElementPerformAction(item, kAXPickAction as CFString) == .success
+                        || AXUIElementPerformAction(item, kAXPressAction as CFString) == .success
+                {
+                    for menu in menus { AXUIElementPerformAction(menu, kAXCancelAction as CFString) }
+                    return (.sent, nil, window.id)
+                }
+                let names = items.compactMap { Self.string($0, kAXTitleAttribute) }.filter { !$0.isEmpty }
+                for menu in menus { AXUIElementPerformAction(menu, kAXCancelAction as CFString) }
+                return (
+                    .refused, "No menu item titled `\(value)`. Offers: \(names.joined(separator: ", ")).", window.id
+                )
+            }
+            return (.sent, nil, window.id)
+        }
         return (.refused, "Control does not accept `set`.", window.id)
     }
 
@@ -977,7 +1035,11 @@ final class OhmMacComputer: Sendable {
         guard let kindRaw = arguments["do"]?.stringValue?.lowercased(),
             let kind = BrowserComputerActKind(rawValue: kindRaw)
         else { return ([], false) }
-        let picked = resolveWindow(of: app, requestedID: arguments["windowId"]?.intValue.map(CGWindowID.init))
+        let requestedWID =
+            arguments["windowId"]?.intValue.map(CGWindowID.init)
+            ?? arguments["state"]?.stringValue.flatMap { sid in state.withLock { $0.store.snapshot(id: sid)?.windowID }
+            }
+        let picked = resolveWindow(of: app, requestedID: requestedWID)
         guard let window = picked.window else { return ([], false) }
         let axWindow = picked.axElement
         let defaultBtn = axWindow.flatMap { Self.element($0, kAXDefaultButtonAttribute) }
@@ -1211,21 +1273,6 @@ final class OhmMacComputer: Sendable {
         }
     }
 
-    private static func findPopUpItem(named target: String, in popup: AXUIElement) -> AXUIElement? {
-        for c in elements(popup, kAXChildrenAttribute) {
-            if string(c, kAXRoleAttribute) == kAXMenuRole {
-                if let hit = elements(c, kAXChildrenAttribute).first(where: {
-                    titleMatches(string($0, kAXTitleAttribute), target)
-                }) {
-                    return hit
-                }
-            } else if titleMatches(string(c, kAXTitleAttribute), target) {
-                return c
-            }
-        }
-        return nil
-    }
-
     private static func titleMatches(_ title: String?, _ want: String) -> Bool {
         guard let title else { return false }
         let norm = { (s: String) in
@@ -1301,6 +1348,14 @@ final class OhmMacComputer: Sendable {
     }
     static func set(_ el: AXUIElement, _ name: String, _ value: CFTypeRef) -> Bool {
         AXUIElementSetAttributeValue(el, name as CFString, value) == .success
+    }
+    static func actions(of el: AXUIElement) -> [String] {
+        var raw: CFArray?
+        return AXUIElementCopyActionNames(el, &raw) == .success ? (raw as? [String] ?? []) : []
+    }
+    static func isSettable(_ el: AXUIElement, _ name: String) -> Bool {
+        var settable: DarwinBoolean = false
+        return AXUIElementIsAttributeSettable(el, name as CFString, &settable) == .success && settable.boolValue
     }
     static func frame(of el: AXUIElement) -> CGRect? {
         frame(position: attribute(el, kAXPositionAttribute), size: attribute(el, kAXSizeAttribute))

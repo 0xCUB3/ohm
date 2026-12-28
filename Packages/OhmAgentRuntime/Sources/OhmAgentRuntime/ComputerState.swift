@@ -76,7 +76,8 @@ public struct ComputerNode: Codable, Sendable, Hashable {
         self.role = role
         self.name = name.map { ComputerSecrets.redactText($0) }
         let isField = ["AXTextField", "AXTextArea", "AXComboBox"].contains(role)
-        self.value = secure == true ? nil : value.map { ComputerSecrets.redactText($0, fieldName: name, isField: isField) }
+        self.value =
+            secure == true ? nil : value.map { ComputerSecrets.redactText($0, fieldName: name, isField: isField) }
         self.enabled = enabled
         self.focused = focused
         self.secure = secure

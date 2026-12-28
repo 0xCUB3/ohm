@@ -16,10 +16,6 @@ enum OhmMacComputerSPI {
         ) -> OSStatus
     private typealias SLSMainConnectionIDFn = @convention(c) () -> Int32
     private typealias CGSCopySpacesFn = @convention(c) (Int32, Int32, CFArray) -> Unmanaged<CFArray>?
-    private typealias AXCopyHierarchyFn =
-        @convention(c) (
-            AXUIElement, CFArray, CFDictionary?, UnsafeMutablePointer<CFDictionary?>
-        ) -> AXError
     private typealias SLSHWCaptureFn =
         @convention(c) (
             Int32, UnsafePointer<CGWindowID>, Int, UInt32, CGRect
@@ -38,8 +34,6 @@ enum OhmMacComputerSPI {
         "SLSMainConnectionID", in: skyLight, as: SLSMainConnectionIDFn.self)
     private static let copySpacesFn = lookup(
         "CGSCopySpacesForWindows", in: skyLight, as: CGSCopySpacesFn.self)
-    private static let axCopyHierarchyFn = lookup(
-        "_AXUIElementCopyHierarchy", as: AXCopyHierarchyFn.self)
     private static let slsCaptureFn = lookup(
         "SLSHWCaptureWindowListInRect", in: skyLight, as: SLSHWCaptureFn.self)
 
@@ -79,17 +73,6 @@ enum OhmMacComputerSPI {
         let ids = [NSNumber(value: windowID)] as CFArray
         guard let raw = copySpacesFn(cid, 0x7, ids)?.takeRetainedValue() else { return nil }
         return (raw as? [NSNumber])?.map(\.intValue)
-    }
-
-    /// Optional single-IPC hierarchy fetch for an AX subtree; returns nil when absent so callers fall back cleanly.
-    static func copyHierarchy(
-        of root: AXUIElement, attributes: [String], options: [String: Any]? = nil
-    ) -> [String: Any]? {
-        guard let axCopyHierarchyFn else { return nil }
-        var result: CFDictionary?
-        let err = axCopyHierarchyFn(root, attributes as CFArray, options as CFDictionary?, &result)
-        guard err == .success, let dict = result as? [String: Any] else { return nil }
-        return dict
     }
 
     /// Optional SkyLight fallback capture for off-Space windows when ScreenCaptureKit fails.
