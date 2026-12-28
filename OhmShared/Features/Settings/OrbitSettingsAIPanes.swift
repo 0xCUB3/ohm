@@ -551,7 +551,8 @@ struct OrbitAIMemorySettingsPane: View {
                 failure = nil
                 Task {
                     do { try await server.setFunnel(value) } catch {
-                        failure = String(localized: "Check that Tailscale is running and that nothing else uses port 10000.")
+                        failure = String(
+                            localized: "Check that Tailscale is running and that nothing else uses port 10000.")
                     }
                     await refresh()
                 }
