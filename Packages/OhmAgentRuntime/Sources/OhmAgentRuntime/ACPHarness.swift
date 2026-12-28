@@ -63,6 +63,8 @@ public actor ACPHarness: WarmSessionHarness {
         var resolvedModelID: String?
         var options: [ConfigOption]
         var appliedEffortValue: String?
+        let promptSteerSupported: Bool
+        let promptSteerMetaJSON: Data?
 
         var child: SubprocessLifecycle.PersistentChild { connection.child }
         var readBuffer: LineBuffer {
@@ -72,7 +74,8 @@ public actor ACPHarness: WarmSessionHarness {
 
         init(
             key: WarmKey, connection: Connection, sessionID: String, reply: [String: Any],
-            supportsLoadSession: Bool, didLoad: Bool, didFallbackFromResume: Bool
+            supportsLoadSession: Bool, didLoad: Bool, didFallbackFromResume: Bool,
+            promptSteerSupported: Bool = false, promptSteerMetaJSON: Data? = nil
         ) {
             (self.key, self.connection, self.sessionID) = (key, connection, sessionID)
             (self.supportsLoadSession, hasInstructions, self.didFallbackFromResume) = (
@@ -82,6 +85,8 @@ public actor ACPHarness: WarmSessionHarness {
             resolvedModelID = initialModelID
             options = ConfigOption.all(in: reply)
             appliedEffortValue = SubprocessLifecycle.sanitizedNonEmpty(ACPHarness.effortOption(in: options)?.current)
+            self.promptSteerSupported = promptSteerSupported
+            self.promptSteerMetaJSON = promptSteerMetaJSON
         }
     }
 
@@ -129,6 +134,9 @@ public actor ACPHarness: WarmSessionHarness {
     ]
     /// The titles of Antigravity's timers, which fire after the turn that set them.
     private static let timerTitles: Set<String> = ["run schedule", "running schedule"]
+    private static let promptActivityUpdates: Set<String> = [
+        "agent_message_chunk", "agent_thought_chunk", "tool_call", "tool_call_update",
+    ]
     private static let titleNouns = ["files ", "file ", "directory ", "folder "]
     private static let mcpTargetKeys = [
         "query", "url", "urls", "file_path", "path", "Path", "AbsolutePath", "target_file", "pattern", "command", "cmd",
@@ -268,6 +276,7 @@ public actor ACPHarness: WarmSessionHarness {
         continuation: AsyncStream<HarnessEvent>.Continuation
     ) async {
         let turn = TurnContext(request: request)
+        let sink = SteerableEventSink(continuation)
         // Antigravity keeps a turn open, and may say nothing, until the commands it left running end.
         let watchdog = turn.clock.watchTurn(
             request, pid: child.pid, timeoutSeconds: idleTimeoutSeconds,
@@ -283,16 +292,17 @@ public actor ACPHarness: WarmSessionHarness {
             await record(session, for: request)
             try await applyModelAndEffort(to: &session, in: turn)
             if let resolvedModelID = session.resolvedModelID, !resolvedModelID.isEmpty {
-                continuation.yield(.modelResolved(resolvedModelID))
+                sink.yield(.modelResolved(resolvedModelID))
             }
             if !session.hasInstructions { await noteTold(request) }
             let told = await telling(request)
+            let acpMode = Self.effectiveACPMode(for: told)
             var promptText =
                 session.hasInstructions
                 ? told.userMessageForPersistentTurn
                 : Self.combinedPrompt(for: session.didFallbackFromResume ? told.withPrompt(told.fallbackPrompt) : told)
             // A slash command can name another agent or run a shell of its own, so only Full Access has them.
-            if Self.effectiveACPMode(for: told) != .fullAccess, promptText.drop(while: \.isWhitespace).hasPrefix("/") {
+            if acpMode != .fullAccess, promptText.drop(while: \.isWhitespace).hasPrefix("/") {
                 promptText = "## User Request\n\(promptText)"
             }
             let parts =
@@ -301,18 +311,36 @@ public actor ACPHarness: WarmSessionHarness {
                         .compactMap(\.self)
                 } ?? [promptText]
             var (updates, work) = (SessionUpdates(), AgentWorkReader())
+            let steerConfig: (sessionID: String, metaJSON: Data?, guardSlashCommands: Bool, sink: SteerableEventSink)? =
+                session.promptSteerSupported
+                ? (session.sessionID, session.promptSteerMetaJSON, acpMode != .fullAccess, sink)
+                : nil
             let result = try await call(
                 "session/prompt",
                 ["sessionId": session.sessionID, "prompt": parts.map { ["type": "text", "text": $0] }],
-                on: &session.connection, in: turn
+                on: &session.connection, in: turn, liveTurn: liveTurn, promptSteer: steerConfig
             ) { notification in
-                for event in updates.events(from: notification) + work.acp(notification) { continuation.yield(event) }
+                if liveTurn.takeOutputReset() {
+                    updates.finalText = ""
+                    updates.lastAnswerText = ""
+                }
+                if let update = (notification["params"] as? [String: Any])?["update"] as? [String: Any],
+                    let kind = update["sessionUpdate"] as? String,
+                    Self.promptActivityUpdates.contains(kind)
+                {
+                    liveTurn.markPromptStarted()
+                }
+                for event in updates.events(from: notification) + work.acp(notification) { sink.yield(event) }
+            }
+            if liveTurn.takeOutputReset() {
+                updates.finalText = ""
+                updates.lastAnswerText = ""
             }
             let wasInterrupted = liveTurn.wasInterrupted
             await noteTold(told, ifHeard: !wasInterrupted)
             if updates.finalText.isEmpty, let resultText = result["text"] as? String, !resultText.isEmpty {
                 updates.finalText = resultText
-                continuation.yield(.textDelta(resultText))
+                sink.yield(.textDelta(resultText))
             }
             outcome = Self.outcome(
                 finalText: updates.finalText, fallbackText: updates.lastAnswerText,
@@ -340,7 +368,10 @@ public actor ACPHarness: WarmSessionHarness {
             SubprocessLifecycle.closeAndReap(child)
             await clearProcess(pid: child.pid)
         }
-        await finishTurn(generation: generation, with: outcome, on: continuation)
+        await clearProcess(pid: nil)
+        await clearStreamTask(generation: generation)
+        if let outcome, !Task.isCancelled { sink.yield(outcome) }
+        sink.finish()
     }
 
     static func outcome(
@@ -404,6 +435,8 @@ public actor ACPHarness: WarmSessionHarness {
             ],
             on: &connection, in: turn)
         let loadSupported = ((initResult["agentCapabilities"] as? [String: Any])?["loadSession"] as? Bool) == true
+        let promptSteer = Self.steersWithPrompt(
+            initializeResult: initResult, displayName: displayName, executablePath: executablePath)
         let authMethod = Self.resolveAuthMethodID(
             configured: authMethodID, authMethods: Self.parseAuthMethodIDs(from: initResult),
             displayName: displayName, executablePath: executablePath)
@@ -437,7 +470,8 @@ public actor ACPHarness: WarmSessionHarness {
                     on: &connection, in: turn)
                 return WarmSession(
                     key: key, connection: connection, sessionID: Self.sessionID(in: loaded) ?? resumeID,
-                    reply: loaded, supportsLoadSession: true, didLoad: true, didFallbackFromResume: false)
+                    reply: loaded, supportsLoadSession: true, didLoad: true, didFallbackFromResume: false,
+                    promptSteerSupported: promptSteer.supported, promptSteerMetaJSON: promptSteer.metaJSON)
             } catch {
                 if error.code == nil || Task.isCancelled { throw error }
                 await forgetSession(request.sessionID)
@@ -462,7 +496,8 @@ public actor ACPHarness: WarmSessionHarness {
         }
         return WarmSession(
             key: key, connection: connection, sessionID: sessionID, reply: reply,
-            supportsLoadSession: loadSupported, didLoad: false, didFallbackFromResume: resumeID != nil)
+            supportsLoadSession: loadSupported, didLoad: false, didFallbackFromResume: resumeID != nil,
+            promptSteerSupported: promptSteer.supported, promptSteerMetaJSON: promptSteer.metaJSON)
     }
 
     @discardableResult
@@ -618,6 +653,30 @@ public actor ACPHarness: WarmSessionHarness {
     static func isAntigravityAgent(displayName: String, executablePath: String) -> Bool {
         let binary = URL(fileURLWithPath: executablePath).lastPathComponent.lowercased()
         return displayName.lowercased().contains("antigravity") || binary == "agy" || binary.contains("antigravity")
+    }
+
+    /// Reports whether an ACP agent accepts a mid-turn `session/prompt` as a live steer (matching T3 Code's list:
+    /// Antigravity `agy acp` 1.5.0+, and `fx` when it advertises `_meta.fx.steering`).
+    static func steersWithPrompt(
+        initializeResult: [String: Any], displayName: String, executablePath: String
+    ) -> (supported: Bool, metaJSON: Data?) {
+        if isAntigravityAgent(displayName: displayName, executablePath: executablePath) {
+            let raw = (initializeResult["agentInfo"] as? [String: Any])?["version"] as? String
+            let parts = (raw ?? "").split(separator: ".").prefix(3).compactMap {
+                Int($0.prefix(while: \.isNumber))
+            }
+            let version = (
+                parts.count > 0 ? parts[0] : 0,
+                parts.count > 1 ? parts[1] : 0,
+                parts.count > 2 ? parts[2] : 0
+            )
+            return (version >= (1, 5, 0), nil)
+        }
+        let meta = (initializeResult["agentCapabilities"] as? [String: Any])?["_meta"] as? [String: Any]
+        if (meta?["fx"] as? [String: Any])?["steering"] as? Bool == true {
+            return (true, try? JSONSerialization.data(withJSONObject: ["fx": ["steer": true]]))
+        }
+        return (false, nil)
     }
 
     static func resolveAuthMethodID(
@@ -957,15 +1016,29 @@ public actor ACPHarness: WarmSessionHarness {
         (rawID as? Int) == expected || (rawID as? String).flatMap(Int.init) == expected
     }
 
+    private static func rpcIDString(_ rawID: Any?) -> String? {
+        if let string = rawID as? String { return string }
+        if let int = rawID as? Int { return String(int) }
+        return nil
+    }
+
     /// Sends one JSON-RPC request and reads until its response, handing notifications to `onNotification` and
     /// answering every agent-to-client request on the way so the agent never stalls waiting on Ohm.
     private nonisolated func call(
         _ method: String, _ params: [String: Any], on connection: inout Connection, in turn: TurnContext,
+        liveTurn: InterruptibleTurn? = nil,
+        promptSteer: (sessionID: String, metaJSON: Data?, guardSlashCommands: Bool, sink: SteerableEventSink)? =
+            nil,
         onNotification: ([String: Any]) -> Void = { _ in }
     ) async throws(CallError) -> [String: Any] {
         let id = connection.nextRPCID
         connection.nextRPCID += 1
         let child = connection.child
+        if method == "session/prompt", let liveTurn, let promptSteer {
+            liveTurn.allowPromptSteer(
+                sessionID: promptSteer.sessionID, initialPromptID: String(id), metaJSON: promptSteer.metaJSON,
+                guardSlashCommands: promptSteer.guardSlashCommands, sink: promptSteer.sink)
+        }
         let message = Self.rpc(id, method: method, params: params)
         guard
             method == "session/prompt"
@@ -989,10 +1062,18 @@ public actor ACPHarness: WarmSessionHarness {
                 } else if !hears(obj, from: child, in: Self.effectiveACPMode(for: turn.request)), !hearsJob(in: obj) {
                     onNotification(obj)
                 }
-            } else if Self.matchesRPCID(obj["id"], expected: id) {
+            } else if let responseID = Self.rpcIDString(obj["id"]),
+                liveTurn != nil && method == "session/prompt"
+                    ? liveTurn!.isActivePromptResponse(responseID)
+                    : Self.matchesRPCID(obj["id"], expected: id)
+            {
                 if let err = obj["error"] as? [String: Any] {
-                    throw CallError(
-                        code: err["code"] as? Int, message: (err["message"] as? String) ?? "ACP JSON-RPC error")
+                    let code = err["code"] as? Int
+                    if let fallback = liveTurn?.consumePromptMetaFallback(for: responseID, errorCode: code) {
+                        _ = PrivateFile.writeAll(fallback, to: child.inWriteFD)
+                        continue
+                    }
+                    throw CallError(code: code, message: (err["message"] as? String) ?? "ACP JSON-RPC error")
                 }
                 return (obj["result"] as? [String: Any]) ?? [:]
             }

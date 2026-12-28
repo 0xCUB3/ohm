@@ -1636,6 +1636,8 @@ enum BrowserAskEvent: Sendable {
     case remoteSession(UUID)
     case completed(String?)
     case failed(String)
+    /// Confirms the transport steered the running turn live, so its unfinished steps keep running.
+    case steeredLive
     /// Offload failed strictly before the remote request could be transmitted, so local fallback is safe.
     case offloadUnavailable(String)
     case stopped

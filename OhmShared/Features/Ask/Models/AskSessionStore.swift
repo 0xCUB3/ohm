@@ -3166,7 +3166,8 @@ final class AskSessionStore {
                         narrationStart: narration.isEmpty ? nil : offset - narration.count, startedAt: .now))
             }
         case .stepDetail(let callID, let detail, let kind, let intent):
-            setTurn(turnID, in: id, syncsShell: false) { turn in
+            let targetTurnID = stepOwnerTurnID(for: callID, currentTurnID: turnID, in: id) ?? turnID
+            setTurn(targetTurnID, in: id, syncsShell: false) { turn in
                 guard let index = turn.steps.firstIndex(where: { $0.id == callID }) else { return }
                 if let detail, !detail.isEmpty,
                     turn.steps[index].work?.command == nil || (kind ?? turn.steps[index].kind) != .command
@@ -3177,13 +3178,15 @@ final class AskSessionStore {
                 if let intent { turn.steps[index].intent = intent }
             }
         case .stepWork(let callID, let work):
-            setTurn(turnID, in: id, syncsShell: false) { turn in
+            let targetTurnID = stepOwnerTurnID(for: callID, currentTurnID: turnID, in: id) ?? turnID
+            setTurn(targetTurnID, in: id, syncsShell: false) { turn in
                 guard let index = turn.steps.firstIndex(where: { $0.id == callID }) else { return }
                 turn.steps[index].add(work)
                 if turn.steps[index].isFinished { keepWork(of: &turn.steps[index]) }
             }
         case .stepOutput(let callID, let chunk):
-            applyBufferedDeltas(text: "", reasoning: "", output: [callID: chunk], to: turnID, in: id)
+            let targetTurnID = stepOwnerTurnID(for: callID, currentTurnID: turnID, in: id) ?? turnID
+            applyBufferedDeltas(text: "", reasoning: "", output: [callID: chunk], to: targetTurnID, in: id)
             return
         case .previewTabs(let ids):
             let previous = previewTabIDs[id, default: []].filter { !ids.contains($0) }
@@ -3193,7 +3196,8 @@ final class AskSessionStore {
             var finished: ProblemReportEvent?
             let workspacePath = threadMetadata(id)?.workspacePath
             let isLocalThread = threadMetadata(id)?.hostDeviceID == nil
-            setTurn(turnID, in: id, syncsShell: false) { turn in
+            let targetTurnID = stepOwnerTurnID(for: callID, currentTurnID: turnID, in: id) ?? turnID
+            setTurn(targetTurnID, in: id, syncsShell: false) { turn in
                 guard let index = turn.steps.firstIndex(where: { $0.id == callID }) else { return }
                 turn.steps[index].isFinished = true
                 turn.steps[index].isError = isError
@@ -3209,7 +3213,7 @@ final class AskSessionStore {
             if let picturePath = pictureToMeasure {
                 Task { [weak self] in
                     guard let measured = await Self.measureImageDimensions(at: picturePath) else { return }
-                    self?.setTurn(turnID, in: id, syncsShell: false) { turn in
+                    self?.setTurn(targetTurnID, in: id, syncsShell: false) { turn in
                         guard let index = turn.steps.firstIndex(where: { $0.id == callID }),
                             turn.steps[index].pictureSize == nil
                         else { return }
@@ -3315,6 +3319,15 @@ final class AskSessionStore {
             endTurn(turnID, in: id, as: .stopped, steps: .interrupted)
             syncDelegatedTask(of: id)
             if threadMetadata(id)?.turns.last?.id == turnID { pauseQueue(in: id) }
+        case .steeredLive:
+            guard let previousTurnID = previousRedirectedTurnID(before: turnID, in: id) else { break }
+            setTurn(previousTurnID, in: id, syncsShell: false) { turn in
+                for index in turn.steps.indices where turn.steps[index].wasInterrupted == true {
+                    turn.steps[index].isFinished = false
+                    turn.steps[index].wasInterrupted = nil
+                    turn.steps[index].finishedAt = nil
+                }
+            }
         case .offloadUnavailable:
             break
         case .lost:
@@ -3396,6 +3409,30 @@ final class AskSessionStore {
         }
     }
 
+    private func previousRedirectedTurnID(before turnID: UUID, in id: UUID) -> UUID? {
+        guard let turns = threadMetadata(id)?.turns,
+            let index = turns.firstIndex(where: { $0.id == turnID }), index > 0,
+            turns[index - 1].state == .redirected
+        else { return nil }
+        return turns[index - 1].id
+    }
+
+    private func stepOwnerTurnID(for callID: String, currentTurnID: UUID, in id: UUID) -> UUID? {
+        guard let turns = threadMetadata(id)?.turns,
+            let index = turns.firstIndex(where: { $0.id == currentTurnID })
+        else { return nil }
+        if turns[index].steps.contains(where: { $0.id == callID }) { return currentTurnID }
+        // A live steer lets earlier redirected turns' unfinished steps keep running and finish on this stream.
+        var cursor = index - 1
+        while cursor >= 0, turns[cursor].state == .redirected {
+            if turns[cursor].steps.contains(where: { $0.id == callID && !$0.isFinished }) {
+                return turns[cursor].id
+            }
+            cursor -= 1
+        }
+        return nil
+    }
+
     private func endTurn(
         _ turnID: UUID, in id: UUID, as state: BrowserAskTurnState, steps outcome: UnfinishedStepOutcome
     ) {
@@ -3407,6 +3444,24 @@ final class AskSessionStore {
             $0.approval = nil
             Self.settleUnfinishedSteps(of: &$0, as: outcome)
             for index in $0.steps.indices where $0.steps[index].workID == nil { keepWork(of: &$0.steps[index]) }
+        }
+        guard state != .redirected, outcome.wasInterrupted != nil || outcome.isError,
+            let turns = threadMetadata(id)?.turns,
+            let index = turns.firstIndex(where: { $0.id == turnID })
+        else { return }
+        // Settle unfinished steps carried forward across earlier live-steered redirects when the turn finally stops.
+        var cursor = index - 1
+        while cursor >= 0, turns[cursor].state == .redirected {
+            let redirectedID = turns[cursor].id
+            if turns[cursor].steps.contains(where: { !$0.isFinished }) {
+                setTurn(redirectedID, in: id, syncsShell: false) {
+                    Self.settleUnfinishedSteps(of: &$0, as: outcome)
+                    for stepIndex in $0.steps.indices where $0.steps[stepIndex].workID == nil {
+                        keepWork(of: &$0.steps[stepIndex])
+                    }
+                }
+            }
+            cursor -= 1
         }
     }
 

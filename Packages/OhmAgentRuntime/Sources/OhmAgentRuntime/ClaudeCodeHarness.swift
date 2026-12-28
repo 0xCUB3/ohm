@@ -54,15 +54,21 @@ public actor ClaudeCodeHarness: WarmSessionHarness {
         private var held: [Data] = []
 
         /// The lines known to be the prompt's now that `line` came. Those of an unasked turn never are.
-        mutating func take(_ line: Data) -> [Data] {
+        mutating func take(_ line: Data, isKnownSteer: (String) -> Bool = { _ in false }) -> [Data] {
             guard !isHeard, let message = ClaudeCodeHarness.parseJSONObject(line) else { return [line] }
             held.append(line)
             switch message["type"] as? String {
-            case "user" where message["uuid"] as? String == id, "error": isHeard = true
-            case "result": isHeard = answers(message)
+            case "user" where message["uuid"] as? String == id: isHeard = true
+            case "user" where (message["uuid"] as? String).map(isKnownSteer) == true: isHeard = true
+            case "error": isHeard = true
+            case "result": isHeard = answers(message, isKnownSteer: isKnownSteer)
             case "command_lifecycle":
-                namesPrompts = true
-                return []
+                if (message["command_uuid"] as? String).map(isKnownSteer) == true {
+                    isHeard = true
+                } else {
+                    namesPrompts = true
+                    return []
+                }
             default: return []
             }
             defer { held = [] }
@@ -71,9 +77,13 @@ public actor ClaudeCodeHarness: WarmSessionHarness {
 
         /// Whether a result that came before the echo is the prompt's. An older Claude names neither the prompt nor
         /// what else began the turn, so its result is.
-        private func answers(_ result: [String: Any]) -> Bool {
-            if let prompts = result["user_message_uuids"] as? [String] { return prompts.contains(id) }
-            if let prompt = result["user_message_uuid"] as? String { return prompt == id }
+        private func answers(_ result: [String: Any], isKnownSteer: (String) -> Bool) -> Bool {
+            if let prompts = result["user_message_uuids"] as? [String] {
+                return prompts.contains { $0 == id || isKnownSteer($0) }
+            }
+            if let prompt = result["user_message_uuid"] as? String {
+                return prompt == id || isKnownSteer(prompt)
+            }
             let origin = (result["origin"] as? [String: Any])?["kind"] as? String
             return !namesPrompts && (origin ?? "human") == "human"
         }
@@ -346,6 +356,88 @@ public actor ClaudeCodeHarness: WarmSessionHarness {
         }
     }
 
+    /// Tracks foreground commands/subagents that can block a `priority: "next"` steer so they can be moved to the
+    /// background after the grace window (matching T3 Code's `STEER_TOOL_GRACE_MS`).
+    private final class ForegroundToolTracker: Sendable {
+        private struct State {
+            var tools: [String: Date] = [:]
+            var moved: Set<String> = []
+        }
+        private static let movableTools: Set<String> = ["bash", "powershell", "task", "agent"]
+        private let state = Mutex(State())
+        private let writeFD: Int32
+        private let graceSeconds: TimeInterval
+
+        init(writeFD: Int32, graceSeconds: TimeInterval = 3.0) {
+            self.writeFD = writeFD
+            self.graceSeconds = graceSeconds
+        }
+
+        func record(from obj: [String: Any]) {
+            switch obj["type"] as? String {
+            case "assistant":
+                guard let content = (obj["message"] as? [String: Any])?["content"] as? [[String: Any]] else { return }
+                let now = Date()
+                state.withLock { s in
+                    for item in content {
+                        guard item["type"] as? String == "tool_use",
+                            let name = (item["name"] as? String)?.lowercased(),
+                            Self.movableTools.contains(name),
+                            let id = item["id"] as? String, !id.isEmpty,
+                            (item["input"] as? [String: Any])?["run_in_background"] as? Bool != true
+                        else { continue }
+                        s.tools[id] = now
+                    }
+                }
+            case "user":
+                guard let content = (obj["message"] as? [String: Any])?["content"] as? [[String: Any]] else { return }
+                state.withLock { s in
+                    for item in content where item["type"] as? String == "tool_result" {
+                        guard let id = item["tool_use_id"] as? String else { continue }
+                        s.tools.removeValue(forKey: id)
+                        s.moved.remove(id)
+                    }
+                }
+            case "system":
+                guard obj["subtype"] as? String == "task_started",
+                    obj["is_backgrounded"] as? Bool == true,
+                    let id = obj["tool_use_id"] as? String
+                else { return }
+                state.withLock {
+                    $0.tools.removeValue(forKey: id)
+                    $0.moved.remove(id)
+                }
+            default: break
+            }
+        }
+
+        func scheduleMoves(for turn: InterruptibleTurn) {
+            let candidates = state.withLock { s in
+                s.tools.filter { !s.moved.contains($0.key) }
+            }
+            let fd = writeFD
+            let grace = graceSeconds
+            for (toolUseID, startedAt) in candidates {
+                let delay = max(0, grace - Date().timeIntervalSince(startedAt))
+                Task.detached { [weak self, weak turn] in
+                    if delay > 0 { try? await Task.sleep(for: .seconds(delay)) }
+                    guard let self, let turn, !turn.wasInterrupted, turn.hasPendingClaudeSteers else { return }
+                    let shouldMove = self.state.withLock { s -> Bool in
+                        guard s.tools[toolUseID] != nil, s.moved.insert(toolUseID).inserted else { return false }
+                        return true
+                    }
+                    guard shouldMove else { return }
+                    _ = SubprocessLifecycle.writeJSONLine(
+                        ClaudeCodeHarness.controlRequest(["subtype": "background_tasks", "tool_use_id": toolUseID]),
+                        to: fd)
+                }
+            }
+        }
+    }
+
+    private static let backgroundMoveInstruction =
+        "\"Manually backgrounded by user\" means Ohm moved it to deliver a message, not the user."
+
     private nonisolated func runPersistentTurn(
         _ original: HarnessRequest, key: WarmKey, resumed: WarmSession?, resumeID savedResumeID: String?,
         generation: Int, continuation: AsyncStream<HarnessEvent>.Continuation
@@ -353,6 +445,7 @@ public actor ClaudeCodeHarness: WarmSessionHarness {
         var request = original
         var resumeID = savedResumeID
         var candidate = resumed
+        let sink = SteerableEventSink(continuation)
         if candidate == nil { candidate = try await startSession(for: request, key: key, resumeID: resumeID) }
 
         while var session = candidate {
@@ -369,11 +462,17 @@ public actor ClaudeCodeHarness: WarmSessionHarness {
                 return false
             }
             let turn = InterruptibleTurn(child: session.child)
+            let foregroundTools = ForegroundToolTracker(writeFD: session.child.inWriteFD)
             turn.allowInterrupt(Self.controlRequest(["subtype": "interrupt"]))
+            turn.allowClaudeSteer(sink: sink) { [foregroundTools, weak turn] in
+                guard let turn else { return }
+                foregroundTools.scheduleMoves(for: turn)
+            }
             await setTurn(turn, pid: pid)
             var output = TurnOutput()
             var sawResult = false
             var isSaved = false
+            var heldResult: Data?
             let clock = ActivityClock()
             let watchdog = clock.watchTurn(request, pid: pid, timeoutSeconds: idleTimeoutSeconds)
             while !Task.isCancelled, let line = session.readBuffer.next(from: session.child.outReadFD, clock: clock) {
@@ -382,14 +481,67 @@ public actor ClaudeCodeHarness: WarmSessionHarness {
                     isSaved = true
                     await markSessionSaved(request.sessionID)
                 }
-                if let message = Self.parseJSONObject(line),
-                    hearsBackgroundTask(in: message) || hears(message, from: session.child, in: key.permissionMode)
-                {
-                    continue
+                if let message = Self.parseJSONObject(line) {
+                    foregroundTools.record(from: message)
+                    if message["type"] as? String == "command_lifecycle",
+                        let uuid = message["command_uuid"] as? String,
+                        let lifecycleState = message["state"] as? String
+                    {
+                        if lifecycleState == "started", turn.acknowledgeClaudeSteer(uuid) {
+                            heldResult = nil
+                            output.finalText = ""
+                            continue
+                        }
+                        if ["cancelled", "discarded", "refused"].contains(lifecycleState),
+                            turn.acknowledgeClaudeSteer(uuid),
+                            !turn.hasPendingClaudeSteers,
+                            let held = heldResult
+                        {
+                            heldResult = nil
+                            sawResult = Self.processLine(held, output: &output, sink: sink)
+                            break
+                        }
+                    }
+                    if hearsBackgroundTask(in: message) || hears(message, from: session.child, in: key.permissionMode) {
+                        continue
+                    }
                 }
                 let wasHeard = echo.isHeard
-                for own in echo.take(line) {
-                    sawResult = Self.processLine(own, output: &output, continuation: continuation)
+                for own in echo.take(line, isKnownSteer: { turn.isSteerUUID($0) }) {
+                    guard let obj = Self.parseJSONObject(own) else {
+                        sawResult = Self.processLine(own, output: &output, sink: sink)
+                        continue
+                    }
+                    if obj["type"] as? String == "user",
+                        let uuid = obj["uuid"] as? String,
+                        turn.acknowledgeClaudeSteer(uuid)
+                    {
+                        heldResult = nil
+                        output.finalText = ""
+                        continue
+                    }
+                    if obj["type"] as? String == "result" {
+                        let echoed = Self.echoedPromptUUIDs(in: obj)
+                        for uuid in echoed { _ = turn.acknowledgeClaudeSteer(uuid) }
+                        let terminalReason = obj["terminal_reason"] as? String
+                        let isError = (obj["is_error"] as? Bool) == true
+                        if !turn.wasInterrupted, turn.wasSteered,
+                            terminalReason == "aborted_streaming" || terminalReason == "aborted_tools"
+                        {
+                            heldResult = nil
+                            output.finalText = ""
+                            continue
+                        }
+                        if !isError, !turn.wasInterrupted, !echoed.isEmpty, turn.hasPendingClaudeSteers {
+                            heldResult = own
+                            output.finalText = ""
+                            continue
+                        }
+                        heldResult = nil
+                        sawResult = Self.processLine(own, output: &output, sink: sink)
+                    } else {
+                        sawResult = Self.processLine(own, output: &output, sink: sink)
+                    }
                 }
                 if sawResult || output.failure != nil { break }
                 // An interrupt from before Claude took up the prompt ended another turn, if any.
@@ -410,9 +562,10 @@ public actor ClaudeCodeHarness: WarmSessionHarness {
                 await parkOrEnd(session, turn: turn, canPark: false)
                 candidate = try await startSession(for: request, key: key, resumeID: "")
                 if candidate == nil {
-                    await finishTurn(
-                        generation: generation, with: .failed(message: Self.formatErrorMessage(reason)),
-                        on: continuation)
+                    await clearProcess(pid: nil)
+                    await clearStreamTask(generation: generation)
+                    if !Task.isCancelled { sink.yield(.failed(message: Self.formatErrorMessage(reason))) }
+                    sink.finish()
                     return true
                 }
                 continue
@@ -429,7 +582,10 @@ public actor ClaudeCodeHarness: WarmSessionHarness {
             if case .failed(let message) = outcome, message.localizedCaseInsensitiveContains("already in use") {
                 await markSessionSaved(request.sessionID)
             }
-            await finishTurn(generation: generation, with: outcome, on: continuation)
+            await clearProcess(pid: nil)
+            await clearStreamTask(generation: generation)
+            if !Task.isCancelled { sink.yield(outcome) }
+            sink.finish()
             return true
         }
         return false
@@ -666,8 +822,14 @@ public actor ClaudeCodeHarness: WarmSessionHarness {
 
     static func isResumeNotFoundError(_ message: String) -> Bool { containsAny(message, resumeNotFoundNeedles) }
 
+    private static func echoedPromptUUIDs(in obj: [String: Any]) -> [String] {
+        if let uuids = obj["user_message_uuids"] as? [String] { return uuids }
+        if let uuid = obj["user_message_uuid"] as? String { return [uuid] }
+        return []
+    }
+
     private static func processLine(
-        _ line: Data, output: inout TurnOutput, continuation: AsyncStream<HarnessEvent>.Continuation
+        _ line: Data, output: inout TurnOutput, sink: SteerableEventSink
     ) -> Bool {
         guard let obj = parseJSONObject(line) else {
             let raw = String(decoding: line, as: UTF8.self).trimmingCharacters(in: .whitespacesAndNewlines)
@@ -679,18 +841,24 @@ public actor ClaudeCodeHarness: WarmSessionHarness {
             case .modelResolved(let id):
                 if output.resolvedModel != id {
                     output.resolvedModel = id
-                    continuation.yield(event)
+                    sink.yield(event)
                 }
             case .failed(let message):
                 if output.failure == nil { output.failure = message }
             case .textDelta, .reasoningDelta, .toolCallStarted:
                 output.sawOutput = true
-                continuation.yield(event)
+                sink.yield(event)
             default:
-                continuation.yield(event)
+                sink.yield(event)
             }
         }
         return (obj["type"] as? String) == "result"
+    }
+
+    private static func processLine(
+        _ line: Data, output: inout TurnOutput, continuation: AsyncStream<HarnessEvent>.Continuation
+    ) -> Bool {
+        processLine(line, output: &output, sink: SteerableEventSink(continuation))
     }
 
     public static func buildArguments(
@@ -710,8 +878,14 @@ public actor ClaudeCodeHarness: WarmSessionHarness {
         }
         if let model = request.model, !model.isEmpty { args += ["--model", model] }
         let hasMCP = !(mcpConfigPath ?? "").isEmpty
-        let instructions =
+        let baseInstructions =
             inputFormatStreamJSON ? request.staticResolvedSystemInstructions : request.resolvedSystemInstructions
+        let instructions: String? =
+            if inputFormatStreamJSON, !request.usesLeanProfile {
+                baseInstructions.map { "\($0)\n\n\(backgroundMoveInstruction)" } ?? backgroundMoveInstruction
+            } else {
+                baseInstructions
+            }
         if let instructions, !instructions.isEmpty {
             args += [request.usesLeanProfile ? "--system-prompt" : "--append-system-prompt", instructions]
         }
