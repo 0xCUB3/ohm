@@ -259,7 +259,6 @@ struct OrbitMacShellView: View {
                 model.isWindowFocusedBinding.wrappedValue = (state == .key)
             }
             .onDisappear {
-                rememberAskDrawerWidth()
                 deferredDownloadsTask?.cancel()
                 deferredDownloadsTask = nil
                 agentBeads.onOpenInDrawer = nil
@@ -750,7 +749,8 @@ struct OrbitMacShellView: View {
                     .background { OrbitWindowGround().ignoresSafeArea() }
                     .background {
                         OrbitShellDrawerAnchorView(
-                            hidesDivider: pageCardInsets != nil, onResize: { rememberAskDrawerWidth($0) }
+                            hidesDivider: pageCardInsets != nil, width: Double(clampedAskDrawerWidth),
+                            onResize: { rememberAskDrawerWidth($0) }
                         ) {
                             askDrawerAnchor.view = $0
                         }
@@ -893,13 +893,9 @@ struct OrbitMacShellView: View {
         model.chrome.isDownloadsPresented = false
     }
 
-    private func rememberAskDrawerWidth(_ measured: Double? = nil) {
-        guard isAskDrawerVisible, detail.frame.width > minimumPageWidth + 1 else { return }
-        let raw = measured ?? askDrawerAnchor.view.map { Double($0.bounds.width) }
-        guard let raw else { return }
-        let width = raw.rounded()
-        guard width >= Double(Self.minimumAskWidth), width <= Double(Self.maximumAskWidth) else { return }
-        if abs(askDrawerWidth - width) >= 1 { askDrawerWidth = width }
+    /// Keeps the width the person dragged Ask to. No other width is theirs: a small window can squeeze it.
+    private func rememberAskDrawerWidth(_ width: Double) {
+        askDrawerWidth = min(Double(Self.maximumAskWidth), max(Double(Self.minimumAskWidth), width.rounded()))
     }
 
     private func rememberSidebarWidth(_ measured: Double? = nil) {
@@ -919,7 +915,6 @@ struct OrbitMacShellView: View {
                 detail.frame.width - minimumPageWidth, clampedAskDrawerWidth + Self.dividerWidth)
         } else {
             let ask = askDrawerAnchor.view.map { Double($0.bounds.width) } ?? Double(clampedAskDrawerWidth)
-            rememberAskDrawerWidth(ask)
             change.trailing -= ask + Self.dividerWidth
         }
         settlePages(insetBy: change)
@@ -1118,7 +1113,6 @@ struct OrbitMacShellView: View {
         if restorePageFocus {
             moveAskDrawer(toShown: false)
         } else {
-            rememberAskDrawerWidth()
             // Another surface takes the page's place at once.
             showsAskDrawer = false
         }
@@ -2242,7 +2236,10 @@ private final class OrbitShellDrawerAnchor {
 private struct OrbitShellDrawerAnchorView: NSViewRepresentable {
     var hidesDivider = false
     var opensOnHover = true
+    /// The width the person gave the pane, which it goes back to once there is room.
+    var width: Double? = nil
     var onHide: @MainActor () -> Void = {}
+    /// Hears the width the person drags the pane to.
     var onResize: (@MainActor (Double) -> Void)? = nil
     let onAttach: @MainActor (NSView) -> Void
 
@@ -2250,6 +2247,7 @@ private struct OrbitShellDrawerAnchorView: NSViewRepresentable {
         let view = AnchorView()
         view.hidesDivider = hidesDivider
         view.opensOnHover = opensOnHover
+        view.wantedWidth = width
         view.onHide = onHide
         view.onResize = onResize
         onAttach(view)
@@ -2259,6 +2257,7 @@ private struct OrbitShellDrawerAnchorView: NSViewRepresentable {
     func updateNSView(_ nsView: AnchorView, context: Context) {
         nsView.hidesDivider = hidesDivider
         nsView.opensOnHover = opensOnHover
+        nsView.wantedWidth = width
         nsView.onHide = onHide
         nsView.onResize = onResize
         onAttach(nsView)
@@ -2277,7 +2276,10 @@ private struct OrbitShellDrawerAnchorView: NSViewRepresentable {
             didSet { attachSplitObserver() }
         }
         private weak var observedSplit: NSSplitView?
+        var wantedWidth: Double?
         private var pendingWidth: Double?
+        /// The width last asked for and the room there was, so that one the window has no room for isn't asked again.
+        private var asked: (width: Double, room: CGFloat)?
         private var commitTask: Task<Void, Never>?
 
         deinit {
@@ -2294,6 +2296,11 @@ private struct OrbitShellDrawerAnchorView: NSViewRepresentable {
         override func viewDidMoveToSuperview() {
             super.viewDidMoveToSuperview()
             attachSplitObserver()
+        }
+
+        override func viewDidEndLiveResize() {
+            super.viewDidEndLiveResize()
+            scheduleCommit()
         }
 
         override func viewWillMove(toWindow newWindow: NSWindow?) {
@@ -2352,28 +2359,40 @@ private struct OrbitShellDrawerAnchorView: NSViewRepresentable {
             return nil
         }
 
-        @objc private func splitDidResize() {
-            dressDivider()
-            guard onResize != nil, let split = observedSplit, let window, !window.inLiveResize,
-                let index = split.arrangedSubviews.firstIndex(where: { isDescendant(of: $0) })
-            else { return }
-            let pane = split.arrangedSubviews[index]
+        /// The pane while it is open, with where it is in the split.
+        private var openPane: (split: NSSplitView, pane: NSView, index: Int)? {
+            guard let split = observedSplit,
+                let index = split.arrangedSubviews.firstIndex(where: { isDescendant(of: $0) }),
+                !split.arrangedSubviews[index].isHidden
+            else { return nil }
             if let items = (split.delegate as? NSSplitViewController)?.splitViewItems,
                 items.indices.contains(index), items[index].isCollapsed
             {
-                return
+                return nil
             }
-            guard !pane.isHidden else { return }
-            // Only record user-driven divider adjustments, never collapse/expand animations.
-            let isDividerGesture =
-                (NSEvent.pressedMouseButtons & 1) != 0
-                || NSApp.currentEvent?.type == .leftMouseDragged
-                || NSApp.currentEvent?.type == .leftMouseUp
-            guard isDividerGesture else { return }
-            let width = Double(pane.frame.width)
-            guard width.isFinite, width > 0 else { return }
-            pendingWidth = width
+            return (split, split.arrangedSubviews[index], index)
+        }
+
+        @objc private func splitDidResize() {
+            dressDivider()
+            guard onResize != nil, let window, !window.inLiveResize, let (_, pane, _) = openPane else { return }
+            // A button that opens or closes the pane acts once the mouse is up, so only a drag has it down.
+            if NSEvent.pressedMouseButtons & 1 != 0, pane.frame.width > 0 {
+                pendingWidth = Double(pane.frame.width)
+            }
             scheduleCommit()
+        }
+
+        /// Gives the pane its own width back after a small window squeezed it.
+        private func takeWantedWidth() {
+            guard let wantedWidth, let window, !window.inLiveResize, let (split, pane, index) = openPane,
+                abs(Double(pane.frame.width) - wantedWidth) >= 1,
+                asked?.width != wantedWidth || asked?.room != split.bounds.width
+            else { return }
+            asked = (wantedWidth, split.bounds.width)
+            if index == split.arrangedSubviews.count - 1, index > 0 {
+                split.setPosition(split.bounds.width - wantedWidth, ofDividerAt: index - 1)
+            }
         }
 
         private func scheduleCommit() {
@@ -2392,8 +2411,10 @@ private struct OrbitShellDrawerAnchorView: NSViewRepresentable {
         private func flushPendingWidth() {
             commitTask?.cancel()
             commitTask = nil
-            guard let width = pendingWidth else { return }
+            guard let width = pendingWidth else { return takeWantedWidth() }
             pendingWidth = nil
+            wantedWidth = width
+            asked = nil
             onResize?(width)
         }
     }
