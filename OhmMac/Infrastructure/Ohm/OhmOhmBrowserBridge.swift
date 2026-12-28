@@ -2526,6 +2526,8 @@ final class OhmOhmBrowserBridge: OhmBrowserBridge {
     private func summary(of tab: TabStateModel, in space: SpaceModel, activeID: UUID?) -> AgentTabSummary {
         let isPrivate = core.state.workspaces.values.first { $0.spaces.model(space.id) != nil }?.kind.isPrivate ?? true
         let resident = application.pages.residentPage(ofTab: tab.id)
+        // The tab takes the page's title once it has loaded whole, and an agent goes on before.
+        let pageTitle = tab.customTitle == nil ? resident?.live.title ?? "" : ""
         let copiedURLString =
             isPrivate
             ? nil
@@ -2533,7 +2535,8 @@ final class OhmOhmBrowserBridge: OhmBrowserBridge {
                 $0.webScheme != nil ? core.linkToCopy($0, title: tab.displayTitle).url?.absoluteString : nil
             }
         return AgentTabSummary(
-            id: tab.id, title: tab.displayTitle, urlString: tab.url ?? "", isPrivate: isPrivate,
+            id: tab.id, title: pageTitle.isEmpty ? tab.displayTitle : pageTitle, urlString: tab.url ?? "",
+            isPrivate: isPrivate,
             isActive: tab.id == activeID, isBackground: tab.placement == .agent && tab.id != activeID,
             engine: engineKind(of: resident?.corePage.state?.engine),
             spaceID: space.id, spaceName: space.settings.name, isPinned: tab.placement == .pinned,
