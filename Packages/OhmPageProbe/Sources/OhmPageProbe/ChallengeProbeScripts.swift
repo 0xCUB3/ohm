@@ -112,16 +112,23 @@ extension ProbeScript {
             const addAll = (selector, kind) => {
               for (const element of document.querySelectorAll(selector)) add(element, kind);
             };
+            const addContainer = (selector, kind) => {
+              for (const element of document.querySelectorAll(selector)) {
+                if (element.matches("button, input, a, [role='button']") && !element.querySelector("iframe")) continue;
+                add(element, kind);
+              }
+            };
             addAll('iframe[src*="challenges.cloudflare.com"]', "turnstile");
-            addAll('.cf-turnstile', "turnstile");
+            addContainer('.cf-turnstile', "turnstile");
             addAll('iframe[src*="recaptcha/api2/anchor"], iframe[src*="recaptcha/enterprise/anchor"]', "recaptcha");
-            addAll('.g-recaptcha', "recaptcha");
+            addContainer('.g-recaptcha', "recaptcha");
             addAll('iframe[src*="hcaptcha.com"][src*="checkbox"], iframe[src*="hcaptcha.com"][src*="frame=checkbox"]', "hcaptcha");
-            addAll('.h-captcha', "hcaptcha");
+            addContainer('.h-captcha', "hcaptcha");
             addAll('iframe[src*="arkoselabs"], iframe[src*="funcaptcha"]', "arkose");
             addAll('iframe[src*="captcha-delivery.com"]', "datadome");
-            addAll('#px-captcha, iframe[src*="px-captcha"]', "perimeterx");
-            addAll('.geetest_panel, .geetest_slider', "geetest");
+            addContainer('#px-captcha', "perimeterx");
+            addAll('iframe[src*="px-captcha"]', "perimeterx");
+            addContainer('.geetest_panel, .geetest_slider', "geetest");
             for (const element of document.querySelectorAll("iframe")) {
               const hint = [element.src, element.title, element.name, element.id, element.className].join(" ");
               if (providerPattern.test(hint)) add(element, "generic");
@@ -172,15 +179,16 @@ extension ProbeScript {
               report("cloudflare");
               const frames = challengeFrames();
               if (frames.length) requestClick(frames[0].kind, clickPoint(frames[0].element, frames[0].kind));
-              await dragSlider();
+              if (frames.length) await dragSlider();
               return;
             }
-            for (const frame of challengeFrames()) {
+            const frames = challengeFrames();
+            for (const frame of frames) {
               report(frame.kind);
               requestClick(frame.kind, clickPoint(frame.element, frame.kind));
             }
             await handleTextCaptcha();
-            await dragSlider();
+            if (frames.length) await dragSlider();
           };
 
           // MARK: - Text captchas
@@ -200,11 +208,10 @@ extension ProbeScript {
                 if (!["text", "tel", "number", ""].includes((candidate.type || "").toLowerCase())) return false;
                 return !candidate.value.trim();
               });
-              const named = inputs.find((candidate) => {
+              const input = inputs.find((candidate) => {
                 const hint = [candidate.name, candidate.id, candidate.placeholder, candidate.getAttribute("aria-label")].join(" ").toLowerCase();
                 return /captcha|code|verify|security|answer|response|human|check/.test(hint);
               });
-              const input = named || (inputs.length === 1 ? inputs[0] : null);
               if (input) return { image, input, scope };
             }
             return null;
@@ -221,11 +228,12 @@ extension ProbeScript {
             if (!url) return;
             const answer = await ask({ kind: "readText", url });
             if (!answer?.text) return;
+            if (!found.input.isConnected || found.input.value.trim()) return;
             setInputValue(found.input, answer.text);
             const button = [...found.scope.querySelectorAll('button, input[type="submit"], [role="button"]')].find((candidate) => {
-              if (!isVisible(candidate)) return false;
+              if (!isVisible(candidate) || candidate.disabled) return false;
               const label = [candidate.textContent, candidate.value, candidate.getAttribute("aria-label")].join(" ").toLowerCase();
-              return /verify|submit|continue|check|send|confirm|next/.test(label);
+              return /verify|submit|check|confirm|captcha|answer|code|done/.test(label);
             });
             if (button) clickElement(button);
           };
@@ -368,8 +376,8 @@ extension ProbeScript {
           };
 
           const dragSlider = async () => {
-            const handles = [...document.querySelectorAll('.geetest_slider_button, [class*="slider"] [class*="button"], [class*="slider"] [class*="handle"], [role="slider"], [class*="drag"] [class*="handle"], [class*="slide"] button')]
-              .filter(isVisible);
+            const handles = [...document.querySelectorAll('.geetest_slider_button, .geetest_panel [class*="slider"] [class*="button"], .geetest_panel [class*="slider"] [class*="handle"], [class*="captcha"] [class*="slider"] [class*="button"], [class*="captcha"] [class*="slider"] [class*="handle"], [class*="challenge"] [class*="slider"] [class*="button"], [class*="challenge"] [class*="slider"] [class*="handle"], [class*="captcha"] [role="slider"], [class*="challenge"] [role="slider"]')]
+              .filter((element) => isVisible(element) && element.tagName !== "INPUT" && !element.closest("audio, video"));
             const handle = handles[0];
             if (!handle) return false;
             const now = Date.now();
