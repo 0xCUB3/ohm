@@ -483,34 +483,37 @@ public enum JSONValue: Sendable, Codable, Hashable {
 // MARK: - Computer Use
 
 public enum BrowserComputerAction: String, Sendable, Codable, Hashable, CaseIterable {
-    case apps, windows, open, tree, click, type, key, scroll, drag, set, select, menu, read, wait, screenshot, steps
+    case state, act, steps, windows
 
     private static let modifierNames: [String: String] = [
         "command": "command", "cmd": "command", "meta": "command", "shift": "shift", "option": "option",
         "opt": "option", "alt": "option", "control": "control", "ctrl": "control", "fn": "fn", "function": "fn",
     ]
 
-    public var isReadOnly: Bool {
+    public var isReadOnly: Bool { self == .state || self == .windows }
+
+    var entersText: Bool { false }
+
+    public func isMutating(_ arguments: [String: JSONValue]) -> Bool {
         switch self {
-        case .apps, .windows, .tree, .read, .wait, .screenshot: true
-        case .open, .click, .type, .key, .scroll, .drag, .set, .select, .menu, .steps: false
+        case .state, .windows: return false
+        case .act: return arguments["do"]?.stringValue?.lowercased() != "show"
+        case .steps:
+            return Self.steps(in: arguments).contains { $0.action.isMutating($0.arguments) }
         }
     }
 
-    var entersText: Bool { self == .type || self == .set }
-
-    /// Checks and normalizes known arguments. Every action on one app must name `app` or `bundleId`.
     public func validatedArguments(_ raw: [String: JSONValue]) throws -> [String: JSONValue] {
-        // No apostrophes: Swift escapes them in the error text, and clients then show the raw enum case.
         func invalid(_ message: String) -> AgentDispatchError { .invalidArguments("computer \(rawValue): \(message)") }
         var out: [String: JSONValue] = [:]
         let given = raw.filter { $0.value != .null }
 
-        for name in ["app", "bundleId", "ref", "toRef", "key", "text"] where given[name] != nil {
+        for name in ["app", "bundleId", "state", "ref", "toRef", "key", "text", "query", "do"] where given[name] != nil
+        {
             guard let string = given[name]?.stringValue else { throw invalid("`\(name)` must be a string") }
             let kept = name == "text" ? string : string.trimmingCharacters(in: .whitespacesAndNewlines)
-            if !kept.isEmpty || (name == "text" && (self == .set || given["replace"]?.boolValue == true)) {
-                out[name] = .string(kept)
+            if !kept.isEmpty || (name == "text" && given["replace"]?.boolValue == true) || name == "text" {
+                out[name] = name == "do" ? .string(kept.lowercased()) : .string(kept)
             }
         }
         for (name, known) in [
@@ -522,15 +525,14 @@ public enum BrowserComputerAction: String, Sendable, Codable, Hashable, CaseIter
             out[name] = .string(string)
         }
         for (name, range) in [
-            ("pid", 1...Int(Int32.max)), ("windowId", 1...Int(UInt32.max)), ("depth", 1...Int.max),
-            ("maxNodes", 1...Int.max), ("count", 1...3),
+            ("pid", 1...Int(Int32.max)), ("windowId", 1...Int(UInt32.max)), ("count", 1...3), ("pages", 1...20),
         ] where given[name] != nil {
             guard let number = given[name]?.intValue, range.contains(number) else {
                 throw invalid("`\(name)` must be a whole number from \(range.lowerBound)")
             }
             out[name] = .number(Double(number))
         }
-        for name in ["x", "y", "toX", "toY", "pages", "seconds"] where given[name] != nil {
+        for name in ["x", "y", "toX", "toY", "seconds"] where given[name] != nil {
             guard let number = given[name]?.doubleValue, number.isFinite else {
                 throw invalid("`\(name)` must be a number")
             }
@@ -539,7 +541,7 @@ public enum BrowserComputerAction: String, Sendable, Codable, Hashable, CaseIter
         if let value = given["region"] {
             let sides = value.arrayValue?.compactMap(\.doubleValue).filter(\.isFinite) ?? []
             guard sides.count == 4, sides[2] > 0, sides[3] > 0 else {
-                throw invalid("`region` must be x, y, width and height in the last picture")
+                throw invalid("`region` must be x, y, width and height")
             }
             out["region"] = .array(sides.map(JSONValue.number))
         }
@@ -559,29 +561,92 @@ public enum BrowserComputerAction: String, Sendable, Codable, Hashable, CaseIter
                     return .string(modifier)
                 })
         }
-        for name in ["front", "full", "nodes", "picture", "inPicture", "replace", "gone"] where given[name] != nil {
+        for name in ["front", "full", "picture", "replace", "gone", "open"] where given[name] != nil {
             guard given[name]?.boolValue != nil else { throw invalid("`\(name)` must be true or false") }
             out[name] = given[name]
         }
 
-        if self != .apps, self != .windows, out["app"] == nil, out["bundleId"] == nil {
+        if self != .windows, out["app"] == nil, out["bundleId"] == nil {
             throw invalid("needs `app` or `bundleId`")
         }
-        switch self {
-        case .click where !Self.hasPlace(out), .drag where !Self.hasPlace(out):
-            throw invalid("needs `ref`, or both `x` and `y`")
-        case .drag where !Self.hasPlace(out, "toRef", "toX", "toY"):
-            throw invalid("needs `toRef`, or both `toX` and `toY`")
-        case .type where out["text"] == nil, .set where out["text"] == nil: throw invalid("needs `text`")
-        case .set where out["ref"] == nil: throw invalid("needs `ref`")
-        case .scroll where out["ref"] == nil && out["direction"] == nil:
-            throw invalid("needs a `ref` to bring into view, or a `direction`")
-        case .key where out["key"] == nil: throw invalid("needs `key`")
-        case .steps:
-            out["steps"] = .array(try Self.validatedSteps(given["steps"], of: out))
-            return out
-        default: return out
+        if self == .act {
+            guard let kindRaw = out["do"]?.stringValue, let kind = BrowserComputerActKind(rawValue: kindRaw) else {
+                let known = BrowserComputerActKind.allCases.map(\.rawValue).joined(separator: ", ")
+                throw invalid("needs `do` of \(known)")
+            }
+            switch kind {
+            case .click where !Self.hasPlace(out), .drag where !Self.hasPlace(out):
+                throw invalid("needs `ref`, or both `x` and `y`")
+            case .drag where !Self.hasPlace(out, "toRef", "toX", "toY"):
+                throw invalid("needs `toRef`, or both `toX` and `toY`")
+            case .type where out["text"] == nil, .set where out["text"] == nil:
+                throw invalid("needs `text`")
+            case .set where out["ref"] == nil:
+                throw invalid("needs `ref`")
+            case .scroll where out["ref"] == nil && out["direction"] == nil:
+                throw invalid("needs `ref` or `direction`")
+            case .key where out["key"] == nil:
+                throw invalid("needs `key`")
+            default: break
+            }
         }
+        if self == .steps {
+            out["steps"] = .array(try Self.validatedSteps(given["steps"], of: out))
+        }
+        return out
+    }
+
+    static func validatedSteps(_ value: JSONValue?, of call: [String: JSONValue]) throws -> [JSONValue] {
+        let rawSteps = value?.arrayValue ?? []
+        guard !rawSteps.isEmpty else { throw AgentDispatchError.invalidArguments("computer steps: needs `steps`") }
+        let targetKeys: Set<String> = ["app", "bundleId", "pid", "windowId"]
+        let target = call.filter { targetKeys.contains($0.key) }
+        return try rawSteps.map { step in
+            guard case .object(let given) = step else {
+                throw AgentDispatchError.invalidArguments("computer steps: each step must be an object")
+            }
+            let rawAction = given["action"]?.stringValue?.lowercased()
+            let action: BrowserComputerAction
+            var merged = given.filter { !targetKeys.contains($0.key) }.merging(target) { $1 }
+            if let rawAction, let direct = BrowserComputerAction(rawValue: rawAction), direct != .steps {
+                action = direct
+            } else if let rawAction, BrowserComputerActKind(rawValue: rawAction) != nil {
+                action = .act
+                merged["do"] = .string(rawAction)
+            } else {
+                throw AgentDispatchError.invalidArguments(
+                    "computer steps: each step needs `action` of state, act, or a gesture like click/type/key")
+            }
+            var checked = try action.validatedArguments(merged)
+            checked["action"] = .string(action.rawValue)
+            return .object(checked)
+        }
+    }
+
+    static func steps(in call: [String: JSONValue]) -> [(action: BrowserComputerAction, arguments: [String: JSONValue])]
+    {
+        (call["steps"]?.arrayValue ?? []).compactMap { step in
+            guard case .object(var args) = step,
+                let raw = args["action"]?.stringValue?.lowercased(),
+                let action = BrowserComputerAction(rawValue: raw)
+            else { return nil }
+            args["action"] = nil
+            return (action, args)
+        }
+    }
+
+    static func texts(typedBy call: [String: JSONValue]) -> [String] {
+        let typed = steps(in: call).filter {
+            $0.action == .act
+                && ($0.arguments["do"]?.stringValue.flatMap(BrowserComputerActKind.init)?.entersText == true)
+        }.map(\.arguments)
+        let texts = ([call] + typed).compactMap { $0["text"]?.stringValue }
+        return texts.count > 1 ? texts + [texts.joined()] : texts
+    }
+
+    static func stepSummary(_ call: [String: JSONValue]) -> String {
+        steps(in: call).enumerated().map { "\($0 + 1). \($1.action.approvalSummary($1.arguments))" }
+            .joined(separator: "\n")
     }
 
     private static func hasPlace(
@@ -592,27 +657,32 @@ public enum BrowserComputerAction: String, Sendable, Codable, Hashable, CaseIter
 
     func approvalSummary(_ arguments: [String: JSONValue], pressing name: String? = nil) -> String {
         func string(_ key: String) -> String? { arguments[key]?.stringValue }
-        // Include both names when given so a misleading `app` can't hide the target bundle.
         let app = [string("app"), string("bundleId")].compactMap { $0 }.joined(separator: " – ")
-        let point = [arguments["x"], arguments["y"]].compactMap { $0?.doubleValue }.map { String(format: "%g", $0) }
-        let place = name.map { "“\($0.prefix(80))”" } ?? string("ref") ?? point.joined(separator: ", ")
-        let text = string("text").map { "“\($0.prefix(200))\($0.count > 200 ? "…" : "")”" } ?? ""
         switch self {
-        case .click: return "Click \(place) in \(app)"
-        case .drag: return "Drag \(place) in \(app)"
-        case .type: return "Type \(text) in \(app)"
-        case .set: return "Set \(place) to \(text) in \(app)"
-        case .select: return "Select \(text.isEmpty ? place : text) in \(app)"
-        case .scroll: return "Scroll in \(app)"
-        case .menu:
-            let path = arguments["path"]?.arrayValue?.compactMap(\.stringValue) ?? []
-            return path.isEmpty ? "Read the menus of \(app)" : "Choose \(path.joined(separator: " > ")) in \(app)"
-        case .key:
-            let modifiers = arguments["modifiers"]?.arrayValue?.compactMap(\.stringValue) ?? []
-            return "Press \((modifiers + [string("key") ?? ""]).joined(separator: "+")) in \(app)"
-        case .open: return "Open \(app)"
+        case .state, .windows: return "Read \(app.isEmpty ? "open apps" : app)"
         case .steps: return "Take \(arguments["steps"]?.arrayValue?.count ?? 0) steps in \(app)"
-        case .apps, .windows, .tree, .read, .wait, .screenshot: return "Read \(app.isEmpty ? "open apps" : app)"
+        case .act:
+            let kind = string("do") ?? "act"
+            let place =
+                name.map { "“\($0.prefix(80))”" } ?? string("ref")
+                ?? [arguments["x"], arguments["y"]].compactMap { $0?.doubleValue }.map { String(format: "%g", $0) }
+                .joined(separator: ", ")
+            let text = string("text").map { "“\($0.prefix(200))\($0.count > 200 ? "…" : "")”" } ?? ""
+            let suffix = arguments["front"]?.boolValue == true ? " (foreground)" : ""
+            return switch kind {
+            case "click": "Click \(place) in \(app)\(suffix)"
+            case "drag": "Drag \(place) in \(app)\(suffix)"
+            case "type": "Type \(text) in \(app)\(suffix)"
+            case "set": "Set \(place) to \(text) in \(app)\(suffix)"
+            case "select": "Select \(text.isEmpty ? place : text) in \(app)\(suffix)"
+            case "scroll": "Scroll in \(app)\(suffix)"
+            case "menu":
+                "Choose \((arguments["path"]?.arrayValue?.compactMap(\.stringValue) ?? []).joined(separator: " > ")) in \(app)"
+            case "key":
+                "Press \((arguments["modifiers"]?.arrayValue?.compactMap(\.stringValue) ?? [] + [string("key") ?? ""]).joined(separator: "+")) in \(app)"
+            case "show": "Hand off \(app) to person"
+            default: "\(kind) in \(app)\(suffix)"
+            }
         }
     }
 }

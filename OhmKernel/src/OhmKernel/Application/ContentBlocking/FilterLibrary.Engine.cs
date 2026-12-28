@@ -1,4 +1,5 @@
 using System.Text.Json.Nodes;
+using System.Text.RegularExpressions;
 
 using OhmKernel.Contracts;
 using OhmKernel.Domain;
@@ -105,7 +106,8 @@ internal sealed partial class FilterLibrary {
         ArgumentNullException.ThrowIfNull(url);
         var (script, hidden) = Reading((current, _) => current is null ? ("", [])
             : (current.ResourcesFor(url).InjectedScript, current.SiteRules(url)), protectedPage);
-        return new(InWorld(PageWorld, script), HidingFromTheStart(hidden) + InWorld(IsolatedWorld, script));
+        return new(InWorld(PageWorld, WithoutPrematureXhrCaching(script)),
+            HidingFromTheStart(hidden) + InWorld(IsolatedWorld, script));
     }
 
     /// A script that applies `rules` until the bridge, whose own sheet holds
@@ -123,6 +125,19 @@ internal sealed partial class FilterLibrary {
         } catch {} })();
 
         """;
+
+    [GeneratedRegex(@"const responseLength = typeof innerResponse === 'string'\s*\?\s*innerResponse\.length\s*:\s*undefined;",
+        RegexOptions.CultureInvariant)]
+    private static partial Regex XhrResponseLengthPattern();
+
+    /// Prevents uBlock's XHR response scriptlets from caching `null` while
+    /// `readyState` is below 4 for non-string response types such as `json`,
+    /// `arraybuffer` and `blob`, where `innerResponse.length` stays `undefined`
+    /// even after the completed response arrives.
+    private static string WithoutPrematureXhrCaching(string script) {
+        if (!script.Contains("innerResponse.length", StringComparison.Ordinal)) return script;
+        return XhrResponseLengthPattern().Replace(script, "if ( this.readyState !== 4 ) { return innerResponse; }\n$0");
+    }
 
     /// `script` as `world` runs it, or empty when no scriptlet in it runs there.
     private static string InWorld(string world, string script) =>

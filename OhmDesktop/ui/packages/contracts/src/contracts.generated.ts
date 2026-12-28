@@ -6,7 +6,7 @@ import { WireReader, WireWriter } from "./wire";
 import { type PluralForms, TextFormat } from "./TextFormat";
 
 /** SHA-256 of the canonical contract schema, which the core refuses any other than. */
-export const fingerprint = Uint8Array.of(0x4d, 0xc7, 0x31, 0x26, 0x2b, 0x51, 0xcb, 0xcc, 0x85, 0x00, 0xd8, 0x88, 0xb5, 0xe8, 0xab, 0x7e, 0xf1, 0x5f, 0xad, 0x9c, 0x0f, 0x3d, 0xfc, 0xa0, 0x17, 0x68, 0x87, 0x2d, 0x18, 0x66, 0xa2, 0x4e);
+export const fingerprint = Uint8Array.of(0x27, 0x57, 0x73, 0x8e, 0x22, 0x8e, 0xdd, 0x79, 0x73, 0x1a, 0xb9, 0x23, 0x7c, 0xcd, 0x16, 0xad, 0x33, 0x7d, 0x0e, 0x6b, 0x37, 0xbe, 0xf9, 0xa5, 0x46, 0x70, 0xe1, 0x5e, 0x67, 0x7f, 0x61, 0x97);
 /** SHA-256 of the engine contract alone, which an engine binding registers with. */
 export const engineFingerprint = Uint8Array.of(0xad, 0x9b, 0x95, 0x7b, 0x68, 0x21, 0x6a, 0x30, 0xe3, 0x40, 0x74, 0x51, 0x68, 0xdf, 0xcc, 0x2c, 0x2b, 0x3e, 0xa5, 0xf3, 0xde, 0xd0, 0x77, 0x5e, 0x73, 0xc4, 0x4a, 0x41, 0xd2, 0x54, 0x3d, 0x19);
 
@@ -11757,6 +11757,8 @@ const UrlScheme_Data: UrlScheme = Object.freeze({ tag: 6, name: "data", disposit
 const UrlScheme_WebKitExtension: UrlScheme = Object.freeze({ tag: 7, name: "webkit-extension", disposition: ExternalSchemeDisposition_Engine, appInitiatedDisposition: ExternalSchemeDisposition_Engine });
 const UrlScheme_JavaScript: UrlScheme = Object.freeze({ tag: 8, name: "javascript", disposition: ExternalSchemeDisposition_Blocked, appInitiatedDisposition: ExternalSchemeDisposition_Blocked });
 const UrlScheme_File: UrlScheme = Object.freeze({ tag: 9, name: "file", disposition: ExternalSchemeDisposition_Blocked, appInitiatedDisposition: ExternalSchemeDisposition_Engine });
+const UrlScheme_XSafariHttp: UrlScheme = Object.freeze({ tag: 10, name: "x-safari-http", disposition: ExternalSchemeDisposition_Blocked, appInitiatedDisposition: ExternalSchemeDisposition_Blocked });
+const UrlScheme_XSafariHttps: UrlScheme = Object.freeze({ tag: 11, name: "x-safari-https", disposition: ExternalSchemeDisposition_Blocked, appInitiatedDisposition: ExternalSchemeDisposition_Blocked });
 export const UrlScheme = Object.freeze({
     maximumSchemeLength: 256,
     http: UrlScheme_Http,
@@ -11769,7 +11771,9 @@ export const UrlScheme = Object.freeze({
     webKitExtension: UrlScheme_WebKitExtension,
     javaScript: UrlScheme_JavaScript,
     file: UrlScheme_File,
-    all: [UrlScheme_Http, UrlScheme_Https, UrlScheme_About, UrlScheme_Blob, UrlScheme_ChromeExtension, UrlScheme_OhmExtension, UrlScheme_Data, UrlScheme_WebKitExtension, UrlScheme_JavaScript, UrlScheme_File] as readonly UrlScheme[],
+    xSafariHttp: UrlScheme_XSafariHttp,
+    xSafariHttps: UrlScheme_XSafariHttps,
+    all: [UrlScheme_Http, UrlScheme_Https, UrlScheme_About, UrlScheme_Blob, UrlScheme_ChromeExtension, UrlScheme_OhmExtension, UrlScheme_Data, UrlScheme_WebKitExtension, UrlScheme_JavaScript, UrlScheme_File, UrlScheme_XSafariHttp, UrlScheme_XSafariHttps] as readonly UrlScheme[],
     named(name: string | null | undefined): UrlScheme | undefined {
         return UrlScheme.all.find(member => member.name === name);
     },

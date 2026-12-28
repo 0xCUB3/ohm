@@ -1,26 +1,50 @@
 import CoreGraphics
 import Foundation
 
-/// Finds what a picture of an app's window must not show: passwords, card numbers and their codes, as the pictures of
-/// pages find them.
-extension ComputerScreen {
+/// What a screenshot redaction scan needs from one AX element.
+public struct ComputerSecretElement<Element> {
+    public let role: String
+    public let name: String?
+    public let value: String?
+    public let isSecure: Bool
+    public let frame: CGRect?
+    public let children: [Element]
+
+    public init(
+        role: String, name: String? = nil, value: String? = nil, isSecure: Bool, frame: CGRect?, children: [Element]
+    ) {
+        self.role = role
+        self.name = name
+        self.value = value
+        self.isSecure = isSecure
+        self.frame = frame
+        self.children = children
+    }
+}
+
+/// Finds what a picture of an app's window must cover: passwords, card numbers and their codes.
+/// One unreadable element never blocks the whole picture; only a known secret with no frame fails closed.
+public enum ComputerSecrets {
     // MARK: - Actions
 
-    /// Where in `window` they are, or nil when it didn't say everything in time, and so no picture of it is safe.
-    public func secretFrames(in window: Element, limit: Duration = .seconds(1.5)) -> [CGRect]? {
-        guard let bounds = read(window)?.frame else { return nil }
+    /// Frames inside `window` to paint over. When the window exposes no readable AX tree at all, returns `[]`
+    /// (callers already refuse password managers and system security prompts before capture).
+    public static func secretFrames<Element>(
+        in window: Element,
+        limit: Duration = .seconds(1.0),
+        read: (Element) -> ComputerSecretElement<Element>?,
+        readValue: (Element) -> String?
+    ) -> [CGRect]? {
+        guard let root = read(window), let bounds = root.frame else { return [] }
         let deadline = ContinuousClock.now + limit
         var secrets: [CGRect] = []
-        var queue = [window]
+        var queue = root.children
         while let element = queue.popLast() {
-            guard ContinuousClock.now < deadline, !Task.isCancelled else { return nil }
-            // An unreadable element can't be cleared as secret-free.
-            guard let reading = read(element) else { return nil }
-            // What is out of sight is in no picture.
-            guard reading.frame.map({ $0.isEmpty || $0.intersects(bounds) }) ?? true else {
-                continue
-            }
-            if isSecret(reading, element) {
+            guard ContinuousClock.now < deadline, !Task.isCancelled else { break }
+            // Skip a single unreadable element rather than blocking the picture.
+            guard let reading = read(element) else { continue }
+            if let frame = reading.frame, !frame.isEmpty, !frame.intersects(bounds) { continue }
+            if isSecret(reading, element, readValue: readValue) {
                 guard let frame = reading.frame, !frame.isEmpty else { return nil }
                 secrets.append(frame)
             } else {
@@ -30,13 +54,15 @@ extension ComputerScreen {
         return secrets
     }
 
-    private func isSecret(_ reading: ComputerReading<Element>, _ element: Element) -> Bool {
+    private static func isSecret<Element>(
+        _ reading: ComputerSecretElement<Element>, _ element: Element, readValue: (Element) -> String?
+    ) -> Bool {
         if reading.isSecure { return true }
         let isField = ["AXTextField", "AXTextArea", "AXComboBox"].contains(reading.role)
         guard isField || reading.role == "AXStaticText" else { return false }
-        let value = reading.value ?? value(of: element) ?? ""
+        let value = reading.value ?? readValue(element) ?? ""
         guard !value.isEmpty else { return false }
-        return ComputerCardNumber.isIn(value) || isField && ComputerCardNumber.isAskedFor(by: reading.name ?? "")
+        return ComputerCardNumber.isIn(value) || (isField && ComputerCardNumber.isAskedFor(by: reading.name ?? ""))
     }
 }
 
@@ -50,7 +76,7 @@ enum ComputerCardNumber {
         )
     }
 
-    /// Whether `text` holds 13 to 19 digits that pass the check every card number does.
+    /// Whether `text` holds 13 to 19 digits that pass the Luhn check.
     static func isIn(_ text: String) -> Bool {
         text.matches(of: /\d[\d \-\u{A0}]{11,22}\d/).contains { run in
             let digits = run.output.compactMap(\.wholeNumberValue)

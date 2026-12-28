@@ -29,6 +29,7 @@ public struct AskPack: Sendable {
         case execTools = "exec-tools"
         case execWorkspace = "exec-workspace"
         case fullAccessAgent = "full-access-agent"
+        case fullAccessYes = "full-access-yes"
         case guardShell = "guard-shell"
         case ipadHandwriting = "ipad-handwriting"
         case math

@@ -236,6 +236,22 @@ final class FolderInstructionsTests {
         try Data(text.utf8).write(to: file)
     }
 
+    @Test("Only Full Access hears that it is the person's yes, and never in a private Space")
+    func fullAccessYes() {
+        func hears(_ dial: TrustDialMode, _ mode: HarnessPermissionMode, isPrivate: Bool = false) -> Bool {
+            HarnessRequest(
+                prompt: "hey", workingDirectory: folder,
+                policyContext: AgentPolicyContext(isPrivateSpace: isPrivate, trustDialMode: dial),
+                permissionMode: mode, mcpSocketPath: "/s"
+            ).resolvedSystemInstructions?.contains(AskPack.current[.fullAccessYes]) == true
+        }
+        #expect(hears(.handsFree, .fullAccess))
+        #expect(!hears(.ask, .fullAccess))
+        #expect(!hears(.ask, .askInFolder))
+        #expect(!hears(.look, .readFolder))
+        #expect(!hears(.handsFree, .fullAccess, isPrivate: true))
+    }
+
     private func request(
         _ mode: Mode, socket: String?, id: UUID = UUID(), resuming saved: String? = nil, persists: Bool = false
     ) -> HarnessRequest {
