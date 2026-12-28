@@ -6,7 +6,7 @@ import { WireReader, WireWriter } from "./wire";
 import { type PluralForms, TextFormat } from "./TextFormat";
 
 /** SHA-256 of the canonical contract schema, which the core refuses any other than. */
-export const fingerprint = Uint8Array.of(0xa2, 0xf7, 0x5d, 0x56, 0x70, 0x9a, 0x62, 0xdc, 0xff, 0x34, 0x7c, 0x5f, 0x8f, 0xc4, 0xa1, 0xe6, 0x2f, 0x98, 0x37, 0x1a, 0x57, 0xdb, 0xda, 0x31, 0xdb, 0xe4, 0xbc, 0x4c, 0xc0, 0x34, 0x92, 0x78);
+export const fingerprint = Uint8Array.of(0xa6, 0xe4, 0x20, 0xc8, 0x23, 0x6c, 0x03, 0x7e, 0x55, 0xc6, 0x4b, 0x4c, 0x28, 0xeb, 0x28, 0xd3, 0xf4, 0xdc, 0x0e, 0x97, 0xba, 0xb2, 0x99, 0x5f, 0xab, 0x72, 0x12, 0x4a, 0x29, 0x46, 0x38, 0xd1);
 /** SHA-256 of the engine contract alone, which an engine binding registers with. */
 export const engineFingerprint = Uint8Array.of(0xad, 0x9b, 0x95, 0x7b, 0x68, 0x21, 0x6a, 0x30, 0xe3, 0x40, 0x74, 0x51, 0x68, 0xdf, 0xcc, 0x2c, 0x2b, 0x3e, 0xa5, 0xf3, 0xde, 0xd0, 0x77, 0x5e, 0x73, 0xc4, 0x4a, 0x41, 0xd2, 0x54, 0x3d, 0x19);
 
@@ -19763,6 +19763,7 @@ export interface OpenPage {
     readonly windowId: string;
     readonly transient: TransientPresentation | null;
     readonly openerPageId: string | null;
+    readonly openerTabId: string | null;
 }
 export function OpenPage(fields: Omit<OpenPage, "$kind">): OpenPage {
     return { $kind: "OpenPage", ...fields };
@@ -47642,7 +47643,8 @@ export function readOpenPage(reader: WireReader): OpenPage {
     const windowId = reader.readGuid();
     const transient = (reader.readPresence() ? readTransientPresentation(reader) : null);
     const openerPageId = (reader.readPresence() ? reader.readGuid() : null);
-    return { $kind: "OpenPage", pageId, workspaceId, spaceId, tabId, windowId, transient, openerPageId };
+    const openerTabId = (reader.readPresence() ? reader.readGuid() : null);
+    return { $kind: "OpenPage", pageId, workspaceId, spaceId, tabId, windowId, transient, openerPageId, openerTabId };
 }
 export function writeOpenPage(writer: WireWriter, value: OpenPage): void {
     writer.writeGuid(value.pageId);
@@ -47664,6 +47666,12 @@ export function writeOpenPage(writer: WireWriter, value: OpenPage): void {
     if (value.openerPageId !== null && value.openerPageId !== undefined) {
         writer.writePresence(true);
         writer.writeGuid(value.openerPageId);
+    } else {
+        writer.writePresence(false);
+    }
+    if (value.openerTabId !== null && value.openerTabId !== undefined) {
+        writer.writePresence(true);
+        writer.writeGuid(value.openerTabId);
     } else {
         writer.writePresence(false);
     }

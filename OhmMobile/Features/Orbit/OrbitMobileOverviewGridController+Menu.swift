@@ -82,8 +82,7 @@ extension OrbitMobileOverviewGridController {
         if !model.browser.isPrivateBrowsing, OhmAIFeatures.shared.isEnabled {
             items.append(
                 item(String(localized: "Ask about Page"), "sparkles") { [model] in
-                    model.selectTab(tab.id)
-                    model.startAsking(attachingPage: true)
+                    model.showAsk(attaching: tab.id, focus: true)
                 })
         }
         return items

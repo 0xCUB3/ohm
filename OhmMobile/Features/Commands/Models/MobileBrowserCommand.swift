@@ -108,19 +108,13 @@ struct MobileBrowserCommand {
         // offers it.
         .toggleAskPanel: .init(
             isAvailable: { !$0.isPrivate && OhmAIFeatures.shared.isEnabled },
-            run: {
-                if $0.model.presentation.isAsking {
-                    $0.model.send(.close)
-                } else {
-                    $0.model.startAsking(attachingPage: false)
-                }
-            }),
+            run: { if $0.model.shownAskTab != nil { $0.model.leaveAsk() } else { $0.model.showAsk(focus: true) } }),
         .openAsk: .init(
             isAvailable: { !$0.isPrivate && OhmAIFeatures.shared.isEnabled },
-            run: { $0.model.openAskTab() }),
+            run: { $0.model.showAsk(focus: true) }),
         .askAboutPage: .init(
             isAvailable: { !$0.isPrivate && OhmAIFeatures.shared.isEnabled }, isEnabled: hasTabPage,
-            run: { $0.model.startAsking(attachingPage: true) }),
+            run: { $0.model.showAsk(attaching: $0.browser.shownTab?.id, focus: true) }),
     ]
 
     private static let hasPage = { @MainActor (context: Context) in context.page != nil }

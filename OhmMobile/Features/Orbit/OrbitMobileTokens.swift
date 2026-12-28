@@ -172,6 +172,8 @@ struct OrbitMobilePageCardView: View {
     var bottomOverlayInset: CGFloat = 0
     var systemSafeAreaTop: CGFloat = 0
     var systemSafeAreaBottom: CGFloat = 0
+    /// The room beside a phone on its side, which Ask's navigation bar reaches into.
+    var systemSafeAreaSides = EdgeInsets()
     var onFocusTap: (() -> Void)? = nil
 
     // MARK: - Body
@@ -190,6 +192,8 @@ struct OrbitMobilePageCardView: View {
                             model: model, bottomOverlayInset: bottomOverlayInset + systemSafeAreaBottom,
                             onComposerFocus: onFocusTap
                         )
+                        .safeAreaPadding(.leading, systemSafeAreaSides.leading)
+                        .safeAreaPadding(.trailing, systemSafeAreaSides.trailing)
                     case .settings?:
                         OrbitMobileEmptyView(
                             model: model, bottomOverlayInset: bottomOverlayInset + systemSafeAreaBottom,
@@ -252,159 +256,6 @@ struct OrbitMobileLockedSpaceView: View {
                     .buttonStyle(.borderedProminent).buttonBorderShape(.capsule).controlSize(.small)
             }
         }
-    }
-}
-
-/// Hugs short content tightly while truncating labels wider than `maxWidth`.
-private struct OrbitChipWidthCap: Layout {
-    let maxWidth: CGFloat
-
-    func sizeThatFits(proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) -> CGSize {
-        guard let child = subviews.first else { return .zero }
-        let offered = min(proposal.width ?? maxWidth, maxWidth)
-        return child.sizeThatFits(ProposedViewSize(width: offered, height: proposal.height))
-    }
-
-    func placeSubviews(in bounds: CGRect, proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) {
-        subviews.first?.place(at: bounds.origin, proposal: ProposedViewSize(bounds.size))
-    }
-}
-
-/// Liquid Glass capsule shown over a web tab opened or switched from an Ask chat for 1-tap return.
-struct OrbitMobileChatReturnChip: View {
-    // MARK: - Static Variables
-
-    private static let visualHeight: CGFloat = 36
-    private static let tapHeight: CGFloat = 44
-    private static let maxChipWidth: CGFloat = 248
-
-    // MARK: - Variables
-
-    let chat: BrowserAskThread
-    let onReturn: () -> Void
-    let onDismiss: () -> Void
-    @Environment(\.colorScheme) private var colorScheme
-    @Environment(\.ohmAccent) private var ohmAccent
-    @State private var hapticCount = 0
-
-    private var namedTitle: String? {
-        let trimmed = chat.title.trimmingCharacters(in: .whitespacesAndNewlines)
-        return trimmed.isEmpty || trimmed == String(localized: "New Chat") ? nil : trimmed
-    }
-
-    private var title: String { namedTitle ?? String(localized: "Back to Chat") }
-
-    // MARK: - Body
-
-    var body: some View {
-        OrbitChipWidthCap(maxWidth: Self.maxChipWidth) {
-            HStack(spacing: 0) {
-                Button {
-                    hapticCount += 1
-                    onReturn()
-                } label: {
-                    HStack(spacing: 6) {
-                        Image(systemName: "sparkles")
-                            .font(.caption.weight(.semibold))
-                            .foregroundStyle(ohmAccent)
-                        Text(verbatim: title)
-                            .font(.subheadline.weight(.medium))
-                            .foregroundStyle(.primary)
-                            .lineLimit(1)
-                            .truncationMode(.tail)
-                        Image(systemName: "arrow.up.right")
-                            .font(.caption2.weight(.semibold))
-                            .foregroundStyle(.secondary)
-                    }
-                    .padding(.leading, 12)
-                    .padding(.trailing, 6)
-                    .frame(height: Self.tapHeight)
-                    .contentShape(.rect)
-                }
-                .buttonStyle(.plain)
-                .hoverEffect(.highlight)
-                .accessibilityLabel(namedTitle.map { Text("Back to \($0)") } ?? Text("Back to Chat"))
-
-                Button("Dismiss", systemImage: "xmark") {
-                    hapticCount += 1
-                    onDismiss()
-                }
-                .labelStyle(.iconOnly)
-                .font(.caption2.weight(.semibold))
-                .foregroundStyle(.secondary)
-                .frame(width: 34, height: Self.tapHeight)
-                .contentShape(.rect)
-                .buttonStyle(.plain)
-                .hoverEffect(.highlight)
-            }
-            .padding(.trailing, 2)
-            .frame(height: Self.visualHeight)
-            .glassEffect(OrbitMobileTokens.barGlass(for: colorScheme), in: .capsule)
-            .frame(minHeight: Self.tapHeight)
-        }
-        .sensoryFeedback(.selection, trigger: hapticCount)
-        .accessibilityElement(children: .contain)
-    }
-}
-
-/// Liquid Glass capsule shown inside Ask to jump back to the live web tab it came from or is bound to.
-struct OrbitMobileWebTabReturnChip: View {
-    // MARK: - Static Variables
-
-    private static let maxChipWidth: CGFloat = 220
-    private static let tapHeight: CGFloat = 44
-
-    // MARK: - Variables
-
-    let tab: TabStateModel
-    let favicons: FaviconAssets
-    var minHeight: CGFloat = 36
-    let action: () -> Void
-    @Environment(\.colorScheme) private var colorScheme
-    @State private var hapticCount = 0
-
-    private var title: String {
-        if let host = OrbitMobileTokens.displayHost(for: tab.url.flatMap(URL.init(string:))) {
-            return host
-        }
-        let trimmed = tab.displayTitle.trimmingCharacters(in: .whitespacesAndNewlines)
-        return trimmed.isEmpty ? String(localized: "Back to Page") : trimmed
-    }
-
-    // MARK: - Body
-
-    var body: some View {
-        OrbitChipWidthCap(maxWidth: Self.maxChipWidth) {
-            Button {
-                hapticCount += 1
-                action()
-            } label: {
-                HStack(spacing: 6) {
-                    OrbitMobileTabFavicon(tab: tab, favicons: favicons, size: 16, cornerRadius: 4)
-                    Text(verbatim: title)
-                        .font(.subheadline.weight(.medium))
-                        .foregroundStyle(.primary)
-                        .lineLimit(1)
-                        .truncationMode(.tail)
-                    Image(systemName: "arrow.up.right")
-                        .font(.caption2.weight(.semibold))
-                        .foregroundStyle(.secondary)
-                }
-                .padding(.horizontal, 12)
-                .frame(minHeight: minHeight)
-                .glassEffect(OrbitMobileTokens.barGlass(for: colorScheme), in: .capsule)
-                .frame(minHeight: max(minHeight, Self.tapHeight))
-                .contentShape(.rect)
-            }
-            .buttonStyle(.plain)
-            .hoverEffect(.highlight)
-        }
-        .sensoryFeedback(.selection, trigger: hapticCount)
-        .accessibilityLabel(
-            OrbitMobileTokens.displayHost(for: tab.url.flatMap(URL.init(string:))) == nil
-                && tab.displayTitle.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
-                ? Text("Back to Page") : Text("Return to \(title)")
-        )
     }
 }
 

@@ -166,7 +166,6 @@ struct OrbitMobileTabMenu: View {
     let model: MobileBrowserRootModel
     var isInList = false
     var offersSplit = false
-    var onAskAboutPage: (() -> Void)? = nil
     private var browser: BrowserStore { model.browser }
     private var page: MobileBrowserPage? { tab.id == browser.shownTab?.id ? model.pages.activePage : nil }
     private var savedURL: URL? { tab.url.flatMap(URL.init(string:)) }
@@ -241,9 +240,7 @@ struct OrbitMobileTabMenu: View {
         }
         if !browser.isPrivateBrowsing, OhmAIFeatures.shared.isEnabled, page?.live.displayURL ?? savedURL != nil {
             Button("Ask about Page", systemImage: "sparkles") {
-                if let onAskAboutPage { return onAskAboutPage() }
-                model.selectTab(tab.id)
-                model.startAsking(attachingPage: true)
+                model.showAsk(attaching: tab.id, focus: true)
             }
         }
         if page != nil, !isInList {
@@ -402,14 +399,14 @@ struct OrbitIPadSpaceList: View {
 
     private var side: Binding<Side> {
         Binding(
-            get: { model.showsAgentsAlone ? .agents : .tabs },
-            set: { if $0 == .agents { model.showAgents() } else { model.showLastPage() } })
+            get: { model.showsAgents ? .agents : .tabs },
+            set: { if $0 == .agents { model.showAsk() } else { model.showTabs() } })
     }
 
     // MARK: - Body
 
     var body: some View {
-        let showsAgents = model.showsAgentsAlone
+        let showsAgents = model.showsAgents
         VStack(spacing: 0) {
             if model.switchesToAgents { sideSwitch }
             ZStack {
@@ -800,33 +797,8 @@ extension MobileBrowserRootModel {
             && !selectedSpaceIsLocked
     }
 
-    /// Whether the Space shows its Agents tab, and no page beside it.
-    var showsAgentsAlone: Bool {
-        switchesToAgents && browser.shownTab?.nativeView == .ask && presentedSplitMembers.count < 2
-    }
-
-    // MARK: - Actions - Tabs and Agents
-
-    /// Shows the Space's Agents tab by itself.
-    func showAgents() {
-        openAskTab()
-        guard presentedSplitMembers.count > 1, let tab = browser.shownTab, tab.nativeView == .ask else { return }
-        separateSplit(containing: tab.id)
-    }
-
-    /// Goes from the Agents tab back to the page this window came from, or else the Space's latest, or a new tab.
-    func showLastPage() {
-        guard let space = browser.shownSpace, !selectedSpaceIsLocked else { return }
-        let origin = askPageReturn.flatMap { $0.spaceID == space.id ? space.shownTab($0.tabID) : nil }
-        let latest = space.tabs.models
-            .filter { $0.placement != .agent && ($0.surface == .webPage || OrbitMobileTokens.isStartSurface($0)) }
-            .max { $0.lastActivatedAt < $1.lastActivatedAt }
-        guard let tab = origin ?? latest else { return openNewTab() }
-        selectTab(tab.id)
-        followSelection()
-        // The switch is the way back to the chat.
-        chatTabReturn = nil
-    }
+    /// Whether the window is at the Space's Agents tab, alone or beside a page.
+    var showsAgents: Bool { switchesToAgents && browser.shownTab?.nativeView == .ask }
 
     // MARK: - Actions - Moving Tabs
 

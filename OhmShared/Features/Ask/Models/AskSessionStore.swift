@@ -71,13 +71,11 @@ struct AskComposer: Equatable {
             && errors == nil && files.isEmpty
     }
 
-    /// Whether the person wrote and added nothing. A whole page goes along by itself, and so does tab `pageTabID`, the
-    /// one Ask was opened from.
-    func isUntouched(from pageTabID: UUID? = nil) -> Bool {
+    /// Whether the person wrote and added nothing. A whole page goes along by itself.
+    var isUntouched: Bool {
         guard draft.isEmpty else { return false }
         var rest = self
         if rest.page?.selection == nil { rest.page = nil }
-        if let pageTabID, rest.tabs == [pageTabID] { rest.tabs = [] }
         return rest.isEmpty
     }
 }

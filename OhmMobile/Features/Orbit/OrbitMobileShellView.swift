@@ -417,7 +417,7 @@ private struct OrbitMobileChatObservers: ViewModifier {
                 model.reconcileChat()
             }
             .onChange(of: model.requestedChat, initial: true) { model.openRequestedChat() }
-            .onChange(of: model.movedChat?.id) { if let chat = model.movedChat { model.openChat(chat) } }
+            .onChange(of: model.movedChat?.id) { if let chat = model.movedChat { model.goTo(.chat(chat.id)) } }
     }
 }
 

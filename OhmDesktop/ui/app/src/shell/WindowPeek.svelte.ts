@@ -264,6 +264,7 @@ export class WindowPeek implements PeekExit {
                     windowId,
                     transient: TransientPresentation.peek,
                     openerPageId: sourcePageId,
+                    openerTabId: null,
                 }),
             );
         } catch {

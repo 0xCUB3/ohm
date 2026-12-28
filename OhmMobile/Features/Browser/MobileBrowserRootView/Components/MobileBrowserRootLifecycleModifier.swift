@@ -22,7 +22,8 @@ struct MobileBrowserRootLifecycleModifier: ViewModifier {
             .task { model.prepareBrowser() }
             .onChange(of: model.selection) {
                 model.selectionChanged()
-                guard model.hasPreparedBrowser, !model.presentation.isComposing else { return }
+                guard model.hasPreparedBrowser, !model.presentation.isComposing, !model.presentation.promptWantsFocus
+                else { return }
                 UIApplication.shared.sendAction(
                     #selector(UIResponder.resignFirstResponder), to: nil, from: nil, for: nil)
             }

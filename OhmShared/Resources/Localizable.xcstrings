@@ -2475,9 +2475,6 @@
         }
       }
     },
-    "Back to %@": {},
-    "Back to Chat": {},
-    "Back to Page": {},
     "Back to “%@”": {},
     "Back/Forward": {},
     "Background": {
@@ -7316,7 +7313,6 @@
     "Open a regular window to do this.": {},
     "Open another app?": {},
     "Open approval": {},
-    "Open as Tab": {},
     "Open browser": {},
     "Open cross-site links from pinned and saved tabs in Peek": {
       "localizations": {
@@ -8851,7 +8847,6 @@
     "Retry": {},
     "Retry the action on the page.": {},
     "Retry the action on the page. Ohm did not reopen the blocked pop-up.": {},
-    "Return to %@": {},
     "Return to Saved URL": {
       "localizations": {
         "ar": {
@@ -10478,7 +10473,6 @@
     "Switch to Agents": {},
     "Switch to Ask": {},
     "Switch to Ask (Tab)": {},
-    "Switch to Search": {},
     "Switch to Search (Tab)": {},
     "Switch to Space": {},
     "Switch to Tab": {

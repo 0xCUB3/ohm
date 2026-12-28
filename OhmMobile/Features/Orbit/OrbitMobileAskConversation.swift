@@ -1,8 +1,7 @@
 import OhmCore
 import SwiftUI
 
-/// A chat's turns, or why there can be none. The Ask tab and the address field
-/// both show this one.
+/// A chat's turns, or why there can be none.
 struct OrbitMobileAskConversation: View {
     // MARK: - Types
 
@@ -85,7 +84,7 @@ struct OrbitMobileAskConversation: View {
                     // A stack has its own way back.
                     OrbitAskParentBar(
                         ask: ask, chatID: chat.id, margin: margin, showsParent: horizontalSizeClass == .regular,
-                        open: model.openChat)
+                        open: open)
                     transcript(of: chat, in: ask)
                 }
             } else if let ask, model.canChat, !model.selectedSpaceIsLocked, isNewChat(in: ask) {
@@ -127,34 +126,20 @@ struct OrbitMobileAskConversation: View {
 
     private func turnsLoad(of id: UUID) -> AskTurnsLoad? { turnsLoad?.chatID == id ? turnsLoad?.outcome : nil }
 
+    private func open(_ chat: BrowserAskThread) { model.showAsk(.chat(chat.id)) }
+
     /// Puts `words` in the message field of `chat`, which an Undo may find left for another.
     private func edit(_ words: String, in chat: BrowserAskThread) {
         // A notice stays up after its action.
         if let shown = model.pages.notices.shown { model.pages.notices.dismiss(shown) }
-        if model.shownChat?.id != chat.id { model.openChat(chat) }
+        if model.shownChat?.id != chat.id { open(chat) }
         guard model.shownChat?.id == chat.id else { return }
         write(words)
     }
 
     private func write(_ words: String) {
         model.send(.typedPrompt(words))
-        guard !model.presentation.isAsking else { return model.send(.focusChanged(true)) }
-        // An Ask tab's field keeps its focus to itself, so its window is asked for it, once a menu has closed over it.
-        Task {
-            try? await Task.sleep(for: .milliseconds(350))
-            Self.messageField?.becomeFirstResponder()
-        }
-    }
-
-    private static var messageField: UITextView? {
-        var views: [UIView] = UIApplication.shared.connectedScenes
-            .compactMap { ($0 as? UIWindowScene)?.keyWindow }
-            .filter { $0.windowScene?.activationState == .foregroundActive }
-        while let view = views.popLast() {
-            if let field = view as? UITextView, field.isEditable, !field.isHidden { return field }
-            views += view.subviews
-        }
-        return nil
+        model.send(.promptWantsFocus(true))
     }
 
     // MARK: - Actions - Subviews
@@ -190,26 +175,22 @@ struct OrbitMobileAskConversation: View {
     private func starters(in ask: AskSessionStore) -> some View {
         let composerID = chatID ?? model.browser.shownSpace?.id
         let spaceID = model.browser.shownSpace?.id
-        // Ask in a tab of its own has the page it was opened from as an attached tab.
-        let pageTabID = model.askPageReturn.flatMap { $0.spaceID == spaceID ? $0.tabID : nil }
-        let hasPage =
-            model.presentation.conversation?.attachesPage == true && model.askPageContext != nil
-            || pageTabID.map { model.attachedTabs.map(\.id) == [$0] } == true
+        let hasPage = model.attachesPage && model.askPageContext != nil
         let openTabs = model.browser.askTabs(matching: "", lockedSpaceIDs: model.spaceAccess.lockedSpaceIDs)
         let hasTabs = openTabs.count > 1
         let hasRecentChat = spaceID.flatMap(ask.chats)?.first(where: { $0.id != composerID }) != nil
         let showsFallback =
             !hasPage && !hasTabs && !hasRecentChat
-            && (ask.composers[composerID] ?? .init()).isUntouched(from: pageTabID)
+            && (ask.composers[composerID] ?? .init()).isUntouched
         // It scrolls, so that a drag or a tap beside them puts the keyboard away.
         return ScrollView {
             VStack(alignment: .leading, spacing: 0) {
                 OrbitAskStarters(
-                    ask: ask, composerID: composerID, spaceID: spaceID, pageTabID: pageTabID,
+                    ask: ask, composerID: composerID, spaceID: spaceID,
                     hasPage: { hasPage },
                     hasTabs: { hasTabs },
                     onWrite: write,
-                    onOpenChat: model.openChat
+                    onOpenChat: open
                 )
                 if showsFallback {
                     fallbackStarters(openTabs: openTabs)
@@ -232,12 +213,10 @@ struct OrbitMobileAskConversation: View {
 
     @ViewBuilder
     private func fallbackStarters(openTabs: [OrbitPaletteNavigationItem]) -> some View {
-        let targetTab =
-            model.returnWebTab
-            ?? openTabs.lazy.compactMap { item -> TabStateModel? in
-                guard case .switchToTab(let id) = item.action else { return nil }
-                return model.browser.shownSpace?.shownTab(id)
-            }.first
+        let targetTab = openTabs.lazy.compactMap { item -> TabStateModel? in
+            guard case .switchToTab(let id) = item.action else { return nil }
+            return model.browser.shownSpace?.shownTab(id)
+        }.first
         VStack(alignment: .leading, spacing: 0) {
             if let targetTab {
                 starterRow(String(localized: "Summarize “\(targetTab.displayTitle)”")) {
@@ -324,7 +303,7 @@ struct OrbitMobileAskConversation: View {
                             }
                             return model.openLink(url, from: page)
                         },
-                        onOpenChat: { ask.visibleThread($0).map(model.openChat) },
+                        onOpenChat: { ask.visibleThread($0).map(open) },
                         onReportProblem: { model.reportProblem(turn: $0) }
                     )
                     if UIDevice.current.userInterfaceIdiom == .pad,
@@ -355,7 +334,7 @@ struct OrbitMobileAskConversation: View {
                     .padding(.top, 4)
                 }
                 OrbitAskWaitingForBackgroundRow(
-                    thread: chat, ask: ask, onOpenChat: { ask.visibleThread($0).map(model.openChat) })
+                    thread: chat, ask: ask, onOpenChat: { ask.visibleThread($0).map(open) })
             }
             .padding(.vertical, 16)
             .frame(maxWidth: Self.readingWidth, alignment: .leading)

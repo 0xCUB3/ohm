@@ -7,7 +7,7 @@ import Foundation
 enum CoreCodec {
     /// SHA-256 of the canonical contract schema. The core refuses any other.
     static let fingerprint: [UInt8] = [
-        0xa2, 0xf7, 0x5d, 0x56, 0x70, 0x9a, 0x62, 0xdc, 0xff, 0x34, 0x7c, 0x5f, 0x8f, 0xc4, 0xa1, 0xe6, 0x2f, 0x98, 0x37, 0x1a, 0x57, 0xdb, 0xda, 0x31, 0xdb, 0xe4, 0xbc, 0x4c, 0xc0, 0x34, 0x92, 0x78
+        0xa6, 0xe4, 0x20, 0xc8, 0x23, 0x6c, 0x03, 0x7e, 0x55, 0xc6, 0x4b, 0x4c, 0x28, 0xeb, 0x28, 0xd3, 0xf4, 0xdc, 0x0e, 0x97, 0xba, 0xb2, 0x99, 0x5f, 0xab, 0x72, 0x12, 0x4a, 0x29, 0x46, 0x38, 0xd1
     ]
     /// SHA-256 of the engine contract alone, which an engine binding registers with.
     static let engineFingerprint: [UInt8] = [
@@ -15798,7 +15798,14 @@ extension OpenPage {
         } else {
             openerPageID = nil
         }
-        self.init(pageID: pageID, workspaceID: workspaceID, spaceID: spaceID, tabID: tabID, windowID: windowID, transient: transient, openerPageID: openerPageID)
+        let openerTabID: UUID?
+        if try reader.readPresence() {
+            let openerTabIDValue = try reader.readUUID()
+            openerTabID = openerTabIDValue
+        } else {
+            openerTabID = nil
+        }
+        self.init(pageID: pageID, workspaceID: workspaceID, spaceID: spaceID, tabID: tabID, windowID: windowID, transient: transient, openerPageID: openerPageID, openerTabID: openerTabID)
     }
 
     func encode(into writer: inout WireWriter) {
@@ -15819,6 +15826,12 @@ extension OpenPage {
             writer.writePresence(false)
         }
         if let present0 = openerPageID {
+            writer.writePresence(true)
+            writer.writeUUID(present0)
+        } else {
+            writer.writePresence(false)
+        }
+        if let present0 = openerTabID {
             writer.writePresence(true)
             writer.writeUUID(present0)
         } else {

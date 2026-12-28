@@ -2,13 +2,11 @@ import OhmCore
 import SwiftUI
 import UIKit
 
-/// The words of the next prompt. It has the keyboard when the presentation says so, or, in an Ask tab, once tapped.
+/// The words of the next prompt. It takes the keyboard once tapped, or when the presentation asks it to.
 struct OrbitMobilePromptField: View {
     // MARK: - Variables
 
     let model: MobileBrowserRootModel
-    /// Whether the presentation decides who has the keyboard (as in the address field).
-    let followsPresentation: Bool
     @FocusState private var isFocused: Bool
     @Environment(\.colorScheme) private var colorScheme
     @AppStorage(AskFollowUpBehavior.storageKey) private var followUpBehavior = AskFollowUpBehavior.standard
@@ -67,29 +65,25 @@ struct OrbitMobilePromptField: View {
         .onChange(of: model.presentation.draft) { _, draft in
             mentionSelection.sync(with: draft)
         }
-        .onChange(of: model.presentation.isFieldFocused, initial: true) { _, focused in
-            if followsPresentation { isFocused = focused }
+        .onChange(of: model.presentation.promptWantsFocus && !isFocused, initial: true) { _, wants in
+            if wants { isFocused = true }
         }
-        .onChange(of: isFocused) { _, focused in
-            if followsPresentation { model.send(.focusChanged(focused)) }
+        .onChange(of: model.presentation.promptWantsFocus && isFocused, initial: true) { _, hasIt in
+            if hasIt { model.send(.promptWantsFocus(false)) }
         }
     }
 }
 
-/// Grows with what it holds while `grows`, and is `minHeight` tall otherwise, so a saved draft never swells a closed bar.
+/// Grows with what it holds.
 struct OrbitMobileGrowingField: ViewModifier {
     // MARK: - Variables
 
     var minHeight: CGFloat = 0
-    var grows = true
     /// The room the content asks for, or 0 until it was first measured.
     @State private var needed: CGFloat = 0
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
-    private var height: CGFloat? {
-        guard grows else { return minHeight }
-        return needed > 0 ? max(minHeight, needed) : nil
-    }
+    private var height: CGFloat? { needed > 0 ? max(minHeight, needed) : nil }
 
     // MARK: - Body
 
@@ -252,7 +246,7 @@ struct OrbitMobilePromptOptions: View {
         switch kind {
         case .page:
             if let page = model.askPageContext {
-                let attaches = model.presentation.conversation?.attachesPage == true
+                let attaches = model.attachesPage
                 let title = page.displayTitle.isEmpty ? String(localized: "This Page") : page.displayTitle
                 let tab = page.tabID.flatMap { model.browser.shownSpace?.shownTab($0) }
                 Button(
@@ -269,7 +263,7 @@ struct OrbitMobilePromptOptions: View {
                             model.browser.shownSpace?.shownTab(tabID)?.surface == .webPage
                         {
                             Button("View Page", systemImage: "safari") {
-                                model.returnToWebTab(tabID)
+                                model.selectTab(tabID)
                             }
                         }
                     }

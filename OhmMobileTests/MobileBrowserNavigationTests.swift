@@ -45,7 +45,7 @@ final class MobileBrowserNavigationTests: XCTestCase {
         XCTAssertFalse(pages.containsResidentPage(for: tab.id))
         XCTAssertNil(firstWebHostView(in: window))
 
-        model.openAskTab()
+        model.showAsk()
         model.openNewTab()
         XCTAssertEqual(browser.shownTab?.id, tab.id)
         XCTAssertNil(pages.activePage)

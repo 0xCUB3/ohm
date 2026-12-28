@@ -9,9 +9,6 @@ struct BrowserAddressSearch: Equatable, Sendable {
     /// What the person typed, or nothing while the address stands as it was.
     private(set) var typed: String?
     let opensNewTab: Bool
-    /// Whether the words came from an unsent prompt, which closing the search
-    /// gives them back to.
-    let carriesPrompt: Bool
     var isFocused = true
     /// Whether the words were handed over to be opened.
     var isSubmitted = false
@@ -23,11 +20,10 @@ struct BrowserAddressSearch: Equatable, Sendable {
 
     // MARK: - Initializers
 
-    init(address: String, typed: String? = nil, opensNewTab: Bool = false, carriesPrompt: Bool = false) {
+    init(address: String, typed: String? = nil, opensNewTab: Bool = false) {
         self.address = address
         self.typed = typed
         self.opensNewTab = opensNewTab
-        self.carriesPrompt = carriesPrompt
     }
 
     // MARK: - Mutators

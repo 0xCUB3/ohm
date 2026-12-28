@@ -78,14 +78,17 @@ extension AskSessionStore {
         if let tabID { chatsBesideTabs[tabID] = current(in: spaceID)?.id }
     }
 
-    /// Makes Space `spaceID` show the chat that was beside tab `tabID` last, or one about it, or else a new one.
+    /// The chat of Space `spaceID` that was beside tab `tabID` last, or one about it.
+    func chat(besideTab tabID: UUID, in spaceID: UUID) -> BrowserAskThread? {
+        let chats = visibleThreads.filter { self.spaceID(of: $0) == spaceID }
+        return chats.first { $0.id == chatsBesideTabs[tabID] }
+            ?? chats.first { $0.isListedChat && $0.boundTabID == tabID }
+    }
+
+    /// Makes Space `spaceID` show the chat beside tab `tabID`, or else a new one.
     func showChat(besideTab tabID: UUID?, in spaceID: UUID?) {
         guard let tabID, let spaceID else { return showNew(in: spaceID) }
-        let chats = visibleThreads.filter { self.spaceID(of: $0) == spaceID }
-        let chat =
-            chats.first { $0.id == chatsBesideTabs[tabID] }
-            ?? chats.first { $0.isListedChat && $0.boundTabID == tabID }
-        if let chat { show(chat.id) } else { showNew(in: spaceID) }
+        if let chat = chat(besideTab: tabID, in: spaceID) { show(chat.id) } else { showNew(in: spaceID) }
     }
 
     /// Holds what Space `spaceID` shows still, whichever of its chats goes on meanwhile.

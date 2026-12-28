@@ -56,9 +56,6 @@ struct OrbitIPadShellView: View {
         return (Color(uiColor: isShowingAsk ? .systemBackground : .systemGroupedBackground), colorScheme)
     }
     private var hidesSidebarForOverview: Bool { overview.phase.isOpenOrOpening }
-    private var showsReturnChip: Bool {
-        canUseAsk && !isComposing && !overview.phase.isOpenOrOpening && model.returnChat != nil
-    }
     private var columns: Binding<NavigationSplitViewVisibility> {
         Binding(
             get: { model.showsSidebar && !hidesSidebarForOverview ? .all : .detailOnly },
@@ -99,7 +96,7 @@ struct OrbitIPadShellView: View {
             OrbitMobilePeekOverlay(
                 browser: browser, pages: model.pages, coordinator: transientBrowsing,
                 spaceAccess: model.spaceAccess, supportsSplit: true, onPromoted: { model.pages.select() },
-                onAsk: { model.startAsking(attachingPage: true) }
+                onAsk: { model.showAsk(attaching: browser.shownTab?.id, focus: true) }
             ).zIndex(20)
         }
         .onChange(of: model.presentedSplitMembers.map(\.id), initial: true) { _, ids in
@@ -143,21 +140,8 @@ struct OrbitIPadShellView: View {
                 OrbitMobileTabOverview(model: model, hasDownloads: hasActiveDownloads)
                     .safeAreaPadding(.top, windowTopInset).ignoresSafeArea(.container, edges: .top)
             }
-            if showsReturnChip, let chat = model.returnChat {
-                OrbitMobileChatReturnChip(
-                    chat: chat,
-                    onReturn: { model.returnToChat() },
-                    onDismiss: { model.dismissChatReturn() }
-                )
-                .padding(.horizontal, 16)
-                .padding(.bottom, 16)
-                .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .bottom)
-                .transition(OhmMotion.inPlaceTransition)
-                .zIndex(12)
-            }
             OrbitMobileOverviewAnchor { overview.hostView = $0 }.ignoresSafeArea().allowsHitTesting(false).zIndex(15)
         }
-        .animation(OhmMotion.resolved(OhmMotion.chrome, reduceMotion: reduceMotion), value: model.returnChat?.id)
         .onChange(of: stripHeight, initial: true) { _, h in model.tabStripHeight = h }
         .onChange(of: stage.scheme, initial: true) { _, s in model.barScheme = s }
         .task {
@@ -233,7 +217,7 @@ struct OrbitIPadShellView: View {
                 }
                 if canUseAsk {
                     OrbitMobileAgentBeadsPill(model: model)
-                    if !isIPad { Button("Agents", systemImage: "sparkles", action: model.startAsking) }
+                    if !isIPad { Button("Agents", systemImage: "sparkles", action: model.askOhm) }
                 }
             }
             .labelStyle(.iconOnly)
@@ -248,9 +232,7 @@ struct OrbitIPadShellView: View {
             if let openSpace, members.count > 1 {
                 OrbitIPadSplitStage(model: model, space: openSpace, members: Array(members.prefix(2)))
             } else {
-                OrbitMobilePageCardView(
-                    model: model, tab: browser.shownTab, page: model.selectedPage,
-                    bottomOverlayInset: showsReturnChip ? 44 + 16 : 0)
+                OrbitMobilePageCardView(model: model, tab: browser.shownTab, page: model.selectedPage)
             }
         }
     }
@@ -499,7 +481,7 @@ private struct OrbitIPadToolbarItem: View {
         switch builtIn {
         case .ask:
             if OhmAIFeatures.shared.isEnabled {
-                Button(builtIn.title, systemImage: builtIn.symbol, action: model.startAsking)
+                Button(builtIn.title, systemImage: builtIn.symbol, action: model.askOhm)
             }
         case .newTab:
             Button(builtIn.title, systemImage: builtIn.symbol, action: model.openNewTabAndSearch)

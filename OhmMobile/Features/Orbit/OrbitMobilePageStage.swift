@@ -61,10 +61,11 @@ struct OrbitMobilePageStage: View {
                 OrbitMobilePageCardView(
                     model: model, tab: slot.tab, page: page, bottomOverlayInset: bottomInset,
                     systemSafeAreaTop: safeArea.top + topBarInset,
-                    systemSafeAreaBottom: coversBottomSafeArea ? safeArea.bottom : 0
+                    systemSafeAreaBottom: coversBottomSafeArea ? safeArea.bottom : 0,
+                    systemSafeAreaSides: isAsk ? safeArea : EdgeInsets()
                 )
                 .padding(.top, page == nil ? safeArea.top + topBarInset : 0)
-                .padding(.leading, safeArea.leading).padding(.trailing, safeArea.trailing)
+                .padding(.leading, isAsk ? 0 : safeArea.leading).padding(.trailing, isAsk ? 0 : safeArea.trailing)
                 .ignoresSafeArea(isAsk ? .container : .all, edges: .bottom).transition(.identity)
             }
             if awaitsPage, let tab = slot.tab {

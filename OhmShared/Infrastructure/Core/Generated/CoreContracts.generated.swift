@@ -7669,6 +7669,7 @@ struct OpenPage: Intent, PageIntent, Equatable, Sendable {
     let windowID: UUID
     let transient: TransientPresentation?
     let openerPageID: UUID?
+    let openerTabID: UUID?
 }
 
 struct OpenPrivateWindow: Equatable, Sendable {

@@ -9,20 +9,6 @@ enum MobileTabsPlace: Hashable {
     case space(UUID)
 }
 
-struct MobileChatTabReturn: Equatable {
-    let chatID: UUID
-    let spaceID: UUID
-    let openedTabID: UUID
-    var originTabID: UUID?
-    var isDismissed = false
-}
-
-struct MobileAskPageReturn: Equatable {
-    let tabID: UUID
-    let spaceID: UUID
-    let chatID: UUID?
-}
-
 struct MobileBrowserWindowContext {
     let spaces: BrowserStore
     let tabPictures: MobileTabPictures
@@ -52,8 +38,6 @@ final class MobileBrowserRootModel {
     let askFinder = OrbitAskFinder()
     let askQuoting = OrbitAskQuoting()
     var isWide = false
-    var chatTabReturn: MobileChatTabReturn?
-    var askPageReturn: MobileAskPageReturn?
     @ObservationIgnored weak var barField: UIView?
     var barScheme: ColorScheme?
     var tabStripHeight: CGFloat = 0
@@ -87,17 +71,15 @@ extension MobileBrowserRootModel {
     }
 
     func followSelection() {
-        let previousPlace = presentation.place
-        let wasAsking = presentation.isAsking
-        let previousThreadID = presentation.threadID
-        let destination = BrowserPresentation.Place(
-            spaceID: browser.shownSpace?.id ?? browser.selectedSpaceID, tabID: browser.shownTab?.id,
-            isLocked: selectedSpaceIsLocked,
-            canAsk: !browser.isPrivateBrowsing && OhmAIFeatures.shared.isEnabled)
-        let shouldCloseAsking = trackChatTabFlow(
-            from: previousPlace, wasAsking: wasAsking, threadID: previousThreadID, to: destination)
-        apply(.moved(to: destination))
-        if shouldCloseAsking { apply(.close) }
+        let spaceID = browser.shownSpace?.id ?? browser.selectedSpaceID
+        if let left = presentation.place.spaceID, left != spaceID, !browser.isPrivateBrowsing {
+            askStore?.clearRequestedChatIfLeaving(to: spaceID)
+        }
+        apply(
+            .moved(
+                to: .init(
+                    spaceID: spaceID, tabID: browser.shownTab?.id, isLocked: selectedSpaceIsLocked,
+                    canAsk: !browser.isPrivateBrowsing && OhmAIFeatures.shared.isEnabled)))
     }
 
     private var askDraftKey: UUID? {
@@ -117,7 +99,7 @@ extension MobileBrowserRootModel {
                 if let previousKey, previousKey != threadID { askStore?.setDraft("", for: previousKey) }
                 askStore?.setDraft("", for: threadID)
                 if let spaceID = browser.shownSpace?.id { askStore?.setDraft("", for: spaceID) }
-            case .ask, .openThread: restoreDraft()
+            case .ask, .goTo: restoreDraft()
             default: if askDraftKey != previousKey { restoreDraft() }
             }
         }
@@ -220,15 +202,11 @@ extension MobileBrowserRootModel {
     func closeTab(_ id: UUID) {
         guard browser.closeTab(id) else { return }
         tabPictures.forget(tab: id)
-        if chatTabReturn?.openedTabID == id || chatTabReturn?.originTabID == id { chatTabReturn = nil }
-        if askPageReturn?.tabID == id { askPageReturn = nil }
         synchronizeSelection()
     }
 
     func closeAllTabs() {
         guard browser.clearShownSpaceTabs(accessController: spaceAccess, keepingShownTab: false) else { return }
-        chatTabReturn = nil
-        askPageReturn = nil
         synchronizeSelection()
     }
 
@@ -280,7 +258,7 @@ extension MobileBrowserRootModel {
         return pages.residentPage(matching: .init(tabID: tabID, spaceID: space.id, profileID: space.profileID))
     }
 
-    private func picturePage() {
+    func picturePage() {
         guard let page = selectedPage, presentation.surface != .overview || tabPictures[page.tabID] == nil else {
             return
         }

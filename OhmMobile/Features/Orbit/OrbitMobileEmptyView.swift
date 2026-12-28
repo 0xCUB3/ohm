@@ -22,11 +22,8 @@ struct OrbitMobileEmptyView: View {
                 } else if let space = browser.shownSpace, !model.selectedSpaceIsLocked {
                     BrowserStartPage(
                         space: space, access: model.spaceAccess,
-                        reopen: { browser.restoreArchivedTab($0) }, openAsk: model.openAskTab,
-                        openChat: {
-                            model.openChat($0)
-                            model.openAskTab()
-                        },
+                        reopen: { browser.restoreArchivedTab($0) }, openAsk: model.askOhm,
+                        openChat: { model.showAsk(.chat($0.id)) },
                         open: { model.open($0.absoluteString, inNewTab: false) },
                         tapBackground: onTap,
                         bottomOverlayInset: bottomOverlayInset,

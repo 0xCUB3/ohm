@@ -14,8 +14,6 @@ struct OrbitMobileAskView: View {
 
     @Environment(\.horizontalSizeClass) private var horizontalSizeClass
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
-    @State private var isSearching = false
-    @State private var showsChatList = false
     @State private var composerHeight: CGFloat = 0
     @State private var scratchpadStore = OrbitAskScratchpadStore.shared
 
@@ -23,27 +21,41 @@ struct OrbitMobileAskView: View {
     private var composerScratchpadKey: OrbitAskScratchpadStore.Key {
         .init(chatID: model.shownChat?.id, turnID: nil)
     }
-    private var showsComposer: Bool { model.canChat && !(isSearching && model.openedChatID == nil) }
+    private var place: AskPlace? { model.presentation.conversation?.place }
+    /// The way through the stack. The page a chat began on stays that chat's, so its first reply comes in right there.
+    private var path: Binding<[AskPlace]> {
+        Binding(
+            get: {
+                guard model.canChat else { return [] }
+                return model.askPath.map { chatID(at: $0) == model.presentation.conversation?.begunID ? .new : $0 }
+            },
+            set: { next in
+                let path = model.askPath
+                if next.count < path.count { model.goTo(next.isEmpty ? .list : path[next.count - 1]) }
+            })
+    }
 
     // MARK: - Body
 
     var body: some View {
         GeometryReader { proxy in
+            let isRegular = horizontalSizeClass == .regular
+            let listsBeside =
+                !isIPad && isRegular && proxy.size.width >= Self.besideMinimumWidth && model.canChat
             // An iPad lists its chats in the sidebar or under the chat's title.
-            let showsBeside =
-                !isIPad && horizontalSizeClass == .regular && proxy.size.width >= Self.besideMinimumWidth
-                && model.canChat
+            let listsElsewhere = isRegular && (isIPad || listsBeside)
+            let showsComposer = model.canChat && (place != .list || listsElsewhere)
             HStack(spacing: 0) {
-                if showsBeside {
+                if listsBeside {
                     OrbitMobileAskChatList(model: model)
                         .frame(width: min(320, proxy.size.width * 0.32))
                     Divider()
                 }
                 ZStack(alignment: .bottom) {
-                    if horizontalSizeClass == .regular {
+                    if isRegular {
                         OrbitMobileAskPane(
-                            model: model, listsElsewhere: isIPad || showsBeside,
-                            switchesChats: isIPad && !(model.showsSidebar && model.showsAgentsAlone)
+                            model: model, listsElsewhere: listsElsewhere,
+                            switchesChats: isIPad && !(model.showsSidebar && model.showsAgents)
                         )
                         .safeAreaInset(edge: .bottom, spacing: 0) {
                             // Gone before the field's glass, which would show it behind the words.
@@ -56,33 +68,12 @@ struct OrbitMobileAskView: View {
                                 OrbitMobileAskPane.ground
                             }
                             .padding(.top, -20)
-                            .frame(height: composerHeight).allowsHitTesting(false)
+                            .frame(height: showsComposer ? composerHeight : 0).allowsHitTesting(false)
                         }
                         // Around the room for the message field too, or the transcript ends in a cut above it.
                         .clipped()
                     } else {
-                        let hasChats = !model.chats().isEmpty
-                        if model.openedChatID == nil, !isSearching, !showsChatList || !hasChats {
-                            NavigationStack {
-                                OrbitMobileAskConversation(model: model, chatID: model.shownChat?.id)
-                                    .orbitMobileAskPage(
-                                        bottomInset: showsComposer ? composerHeight : 0, fromScreenEdge: showsComposer
-                                    )
-                                    .toolbar {
-                                        if hasChats {
-                                            ToolbarItem(placement: .topBarLeading) {
-                                                Button("Chats", systemImage: "bubble.left.and.text.bubble.right") {
-                                                    showsChatList = true
-                                                }
-                                            }
-                                        }
-                                    }
-                            }
-                        } else {
-                            OrbitMobileAskStack(
-                                model: model, isSearching: $isSearching, showsChatList: $showsChatList,
-                                bottomInset: showsComposer ? composerHeight : 0, insetsFromScreenEdge: showsComposer)
-                        }
+                        stack.ignoresSafeArea(.container, edges: .horizontal)
                     }
                     if showsComposer {
                         composer.onGeometryChange(for: CGFloat.self) {
@@ -102,8 +93,11 @@ struct OrbitMobileAskView: View {
         }
         // A tab restored at launch was opened by none of the actions that load them.
         .task(id: model.canAskLocally && !model.selectedSpaceIsLocked) { model.ensureLocalProvidersLoaded() }
-        .onChange(of: model.openedChatID) { _, id in if id != nil { showsChatList = false } }
-        .onChange(of: horizontalSizeClass) { _, size in if size == .regular { showsChatList = false } }
+        // The keyboard goes down as the message field leaves, not once it is gone.
+        .onChange(of: place == .list) { _, isAtList in
+            guard isAtList else { return }
+            UIApplication.shared.sendAction(#selector(UIResponder.resignFirstResponder), to: nil, from: nil, for: nil)
+        }
         .background {
             if model.shownChat?.runningTurn != nil {
                 Button("Stop") { model.stopReply() }
@@ -114,24 +108,64 @@ struct OrbitMobileAskView: View {
         }
     }
 
-    // MARK: - Actions - Subviews
+    // MARK: - Actions - Stack
+
+    private var stack: some View {
+        NavigationStack(path: path) {
+            page(bottomInset: bottomOverlayInset) {
+                if model.canChat {
+                    OrbitMobileAskChatList(model: model, isPage: true)
+                } else {
+                    OrbitMobileAskConversation(model: model, chatID: nil)
+                        .toolbar { OrbitMobileAskCloseItem(model: model) }
+                }
+            }
+            .navigationDestination(for: AskPlace.self) { place in
+                let chat = chatID(at: place).flatMap { model.askStore?.thread($0) }
+                page(bottomInset: composerHeight) {
+                    OrbitMobileAskConversation(model: model, chatID: chat?.id)
+                        .navigationTitle(chat?.title ?? String(localized: "New Chat"))
+                        .toolbar {
+                            if let chat {
+                                ToolbarItem(placement: .topBarTrailing) {
+                                    Menu("More", systemImage: "ellipsis") {
+                                        OrbitMobileAskChatMenu(model: model, chat: chat, isOpen: true)
+                                            .labelStyle(.titleAndIcon)
+                                    }
+                                    .tint(.primary)
+                                }
+                            }
+                            OrbitMobileAskCloseItem(model: model)
+                        }
+                }
+            }
+        }
+    }
+
+    private func chatID(at place: AskPlace) -> UUID? {
+        if case .chat(let id) = place { id } else { model.presentation.conversation?.begunID }
+    }
+
+    /// A page of the stack: it ends above what floats over its bottom, and what scrolls beneath that fades out. A stack
+    /// hands its pages no room set aside outside it, so each page sets it aside.
+    private func page(bottomInset: CGFloat, @ViewBuilder _ content: () -> some View) -> some View {
+        let ground = OrbitMobileAskPane.ground
+        return content()
+            .safeAreaInset(edge: .bottom, spacing: 0) {
+                LinearGradient(colors: [ground.opacity(0), ground], startPoint: .top, endPoint: .center)
+                    .ignoresSafeArea(.container).frame(height: bottomInset).allowsHitTesting(false)
+            }
+            .ignoresSafeArea(.container, edges: .bottom)
+            .containerBackground(ground, for: .navigation).navigationBarTitleDisplayMode(.inline)
+    }
+
+    // MARK: - Actions - Composer
 
     private var composer: some View {
-        let returnTab = horizontalSizeClass != .regular ? model.returnWebTab : nil
-        return VStack(spacing: 8) {
+        VStack(spacing: 8) {
             OrbitMobileAskOfflineNotice(model: model)
             if let ask = model.askStore, let id = model.presentation.threadID {
                 OrbitAskQueuedFollowUpsStrip(ask: ask, threadID: id) { model.shownChat?.id == id }
-            }
-            if let returnTab {
-                OrbitMobileWebTabReturnChip(
-                    tab: returnTab,
-                    favicons: model.browser.core.state.favicons
-                ) {
-                    model.returnToWebTab(returnTab.id)
-                }
-                .frame(maxWidth: .infinity, alignment: .leading)
-                .transition(OhmMotion.inPlaceTransition)
             }
             OrbitMobileAskQuestion(model: model)
             OrbitMobileAskTabs(model: model)
@@ -155,7 +189,7 @@ struct OrbitMobileAskView: View {
                 // An answer goes with none of them.
                 if model.pendingQuestion == nil { OrbitMobilePromptOptions(model: model, edgeInset: 16) }
                 HStack(alignment: .bottom, spacing: 8) {
-                    OrbitMobilePromptField(model: model, followsPresentation: false)
+                    OrbitMobilePromptField(model: model)
                         .padding(.vertical, 13)
                         .contentShape(.rect)
                         .simultaneousGesture(TapGesture().onEnded { onComposerFocus?() })
@@ -170,7 +204,6 @@ struct OrbitMobileAskView: View {
                 .glassEffect(.regular.interactive(), in: .rect(cornerRadius: OrbitMobileTokens.iphoneCapsuleHeight / 2))
             }
         }
-        .animation(OhmMotion.resolved(OhmMotion.chrome, reduceMotion: reduceMotion), value: returnTab?.id)
         .animation(OhmMotion.resolved(OhmMotion.chrome, reduceMotion: reduceMotion), value: model.pendingQuestion?.id)
         .frame(maxWidth: OrbitMobileAskConversation.readingWidth)
         .padding(.horizontal, 16)
@@ -218,7 +251,7 @@ struct OrbitMobileAskView: View {
     /// The words over what they go with, in one card, as on the Mac.
     private var card: some View {
         VStack(spacing: 8) {
-            OrbitMobilePromptField(model: model, followsPresentation: false)
+            OrbitMobilePromptField(model: model)
                 .padding(.horizontal, 18)
                 .padding(.top, 16)
                 .contentShape(.rect)
@@ -239,6 +272,18 @@ struct OrbitMobileAskView: View {
     }
 }
 
+/// The way out of Ask, at the end of the bar on every page of its stack.
+struct OrbitMobileAskCloseItem: ToolbarContent {
+    let model: MobileBrowserRootModel
+
+    var body: some ToolbarContent {
+        ToolbarSpacer(.fixed, placement: .topBarTrailing)
+        ToolbarItem(placement: .topBarTrailing) {
+            Button("Close", systemImage: "xmark", action: model.leaveAsk).tint(.primary)
+        }
+    }
+}
+
 /// Ask in a wide window, which has no navigation stack for it: the split view takes one in a tab for its own. With the
 /// chats listed nowhere else, the chat slides over their list as a stack's page does.
 struct OrbitMobileAskPane: View {
@@ -256,96 +301,60 @@ struct OrbitMobileAskPane: View {
     let switchesChats: Bool
 
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
-    @State private var showsChatList = false
 
     // MARK: - Body
 
     var body: some View {
-        let shownChat = model.shownChat
-        let openedChatID = shownChat.flatMap { $0.turns.isEmpty && $0.remoteSessionID == nil ? nil : $0.id }
-        let hasChats = !model.chats().isEmpty
+        let showsList = model.canChat && !listsElsewhere && model.presentation.conversation?.place == .list
         ZStack {
-            if model.canChat, !listsElsewhere, openedChatID == nil, hasChats, showsChatList {
+            if showsList {
                 OrbitMobileAskChatList(model: model).transition(.move(edge: .leading))
             } else {
-                OrbitMobileAskConversation(model: model, chatID: shownChat?.id)
+                OrbitMobileAskConversation(model: model, chatID: model.shownChat?.id)
                     .safeAreaInset(edge: .top, spacing: 0) {
-                        if model.canChat, hasChats || openedChatID != nil {
-                            header(for: shownChat, openedChatID: openedChatID)
-                                .background {
-                                    LinearGradient(
-                                        stops: [
-                                            .init(color: Self.ground, location: 0.65),
-                                            .init(color: Self.ground.opacity(0), location: 1),
-                                        ], startPoint: .top, endPoint: .bottom
-                                    )
-                                    .padding(.bottom, -16).allowsHitTesting(false)
-                                }
+                        header(for: model.shownChat).background {
+                            LinearGradient(
+                                stops: [
+                                    .init(color: Self.ground, location: 0.65),
+                                    .init(color: Self.ground.opacity(0), location: 1),
+                                ], startPoint: .top, endPoint: .bottom
+                            )
+                            .padding(.bottom, -16).allowsHitTesting(false)
                         }
                     }
                     .scrollEdgeEffectHidden(true, for: [.top, .bottom])
                     .gesture(
                         DragGesture(minimumDistance: 20).onEnded {
-                            if $0.startLocation.x < 30, $0.predictedEndTranslation.width > 120 {
-                                if openedChatID != nil { model.startNewChat() }
-                                if hasChats { showsChatList = true }
-                            }
+                            if $0.startLocation.x < 30, $0.predictedEndTranslation.width > 120 { model.goTo(.list) }
                         }, including: listsElsewhere ? .subviews : .all
                     )
                     .transition(.move(edge: .trailing))
             }
         }
+        .background(Self.ground)
         .scrollEdgeEffectStyle(.soft, for: [.top, .bottom])
-        .animation(
-            OhmMotion.resolved(OhmMotion.morph, reduceMotion: reduceMotion),
-            value: listsElsewhere ? nil : openedChatID
-        )
-        .onChange(of: listsElsewhere) { _, isElsewhere in if isElsewhere { showsChatList = false } }
-        .onChange(of: openedChatID) { _, id in if id != nil { showsChatList = false } }
+        .animation(OhmMotion.resolved(OhmMotion.morph, reduceMotion: reduceMotion), value: showsList)
     }
 
     // MARK: - Actions - Subviews
 
-    /// The name of the chat, the way back to the list where it isn't beside, and what can be done with the chat.
-    private func header(for shownChat: BrowserAskThread?, openedChatID: UUID?) -> some View {
-        let returnTab = model.returnWebTab
+    /// The way back to the list where it isn't elsewhere, the name of the chat, what can be done with it, and the way
+    /// out.
+    private func header(for shownChat: BrowserAskThread?) -> some View {
         let title = shownChat?.title ?? String(localized: "Agents")
         return HStack(spacing: 12) {
-            if !listsElsewhere {
-                Button(
-                    "Chats",
-                    systemImage: openedChatID == nil ? "bubble.left.and.text.bubble.right" : "chevron.left"
-                ) {
-                    if openedChatID != nil { model.startNewChat() }
-                    showsChatList = true
-                }
-                .labelStyle(.iconOnly)
-                .frame(width: 44, height: 44)
-                .contentShape(.circle)
-                .glassEffect(.regular.interactive(), in: .circle)
-            }
+            if model.canChat, !listsElsewhere { button("Chats", systemImage: "chevron.left") { model.goTo(.list) } }
             Group {
-                if switchesChats {
+                if switchesChats, model.canChat {
                     OrbitMobileAskChatSwitcher(model: model, title: title)
                 } else {
                     Text(verbatim: title).font(.headline).lineLimit(1)
                 }
             }
             .frame(maxWidth: .infinity, alignment: .leading)
-            if let returnTab {
-                OrbitMobileWebTabReturnChip(
-                    tab: returnTab,
-                    favicons: model.browser.core.state.favicons,
-                    minHeight: 38
-                ) {
-                    model.returnToWebTab(returnTab.id)
-                }
-                .transition(OhmMotion.inPlaceTransition)
-            }
             if let chat = shownChat {
                 Menu {
-                    OrbitMobileAskChatMenu(model: model, chat: chat, isOpen: true, opensNext: listsElsewhere)
-                        .labelStyle(.titleAndIcon)
+                    OrbitMobileAskChatMenu(model: model, chat: chat, isOpen: true).labelStyle(.titleAndIcon)
                 } label: {
                     Label("More", systemImage: "ellipsis")
                         .labelStyle(.iconOnly)
@@ -354,12 +363,22 @@ struct OrbitMobileAskPane: View {
                 }
                 .glassEffect(.regular.interactive(), in: .capsule)
             }
+            button("Close", systemImage: "xmark", action: model.leaveAsk)
         }
         .buttonStyle(.plain)
         .frame(minHeight: 44)
         .padding(.horizontal, 16)
         .padding(.vertical, 6)
-        .animation(OhmMotion.resolved(OhmMotion.chrome, reduceMotion: reduceMotion), value: returnTab?.id)
+    }
+
+    private func button(
+        _ title: LocalizedStringKey, systemImage: String, action: @escaping () -> Void
+    ) -> some View {
+        Button(title, systemImage: systemImage, action: action)
+            .labelStyle(.iconOnly)
+            .frame(width: 44, height: 44)
+            .contentShape(.circle)
+            .glassEffect(.regular.interactive(), in: .circle)
     }
 }
 

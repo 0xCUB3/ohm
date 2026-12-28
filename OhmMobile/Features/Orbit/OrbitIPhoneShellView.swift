@@ -152,7 +152,7 @@ struct OrbitIPhoneShellView: View {
                 spaceAccess: spaceAccess,
                 supportsSplit: false,
                 onPromoted: { model.pages.select() },
-                onAsk: { model.startAsking(attachingPage: true) }
+                onAsk: { model.showAsk(attaching: model.browser.shownTab?.id, focus: true) }
             )
             .zIndex(20)
         }

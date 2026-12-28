@@ -69,8 +69,9 @@ internal sealed class Page {
     /// itself.
     public bool OpenedByPage { get; }
 
-    /// The tab whose page opened this page's tab, while that tab is an open
-    /// tab: a link followed into a new tab or split, or a page's own new tab.
+    /// The tab that opened this page's tab, while that tab is an open tab: a
+    /// link followed into a new tab or split, from a page or from a chat in
+    /// Ask, or a page's own new tab.
     /// Going back from the page's first entry closes its tab and shows that
     /// one. A tab the person opened, or one saved or pinned since, has none,
     /// and neither does a page brought back across a relaunch: the link is

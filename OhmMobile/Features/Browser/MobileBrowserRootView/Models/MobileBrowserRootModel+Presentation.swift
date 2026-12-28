@@ -41,39 +41,11 @@ extension MobileBrowserRootModel {
         send(.search(address: shownAddress, inNewTab: !opensInShownTab))
     }
 
-    func switchToSearch() {
-        send(.switchToSearch(address: shownAddress, inNewTab: !opensInShownTab))
-    }
-
-    /// Asks about the page when there is one: from the address field, or in a wide window beside the chats, with one
-    /// tap to any of them.
-    func startAsking() {
-        startAsking(attachingPage: nil)
-    }
-
-    /// Asks about the page when `attachingPage` is true, or without it when false; `nil` follows
-    /// `attachesPageByDefault`. In a wide window this opens an Ask tab and attaches the page there.
-    func startAsking(attachingPage: Bool?) {
-        guard OhmAIFeatures.shared.isEnabled, !browser.isPrivateBrowsing, !selectedSpaceIsLocked else { return }
-        _ = ohm?.activate()
-        ensureLocalProvidersLoaded()
-        if let space = browser.shownSpace, let shown = browser.shownTab, shown.surface == .webPage {
-            askPageReturn = MobileAskPageReturn(tabID: shown.id, spaceID: space.id, chatID: nil)
-        }
-        let shownPage = browser.shownTab?.surface == .webPage ? browser.shownTab : nil
-        let shouldAttach = attachingPage ?? attachesPageByDefault
-        let page = shouldAttach ? shownPage : nil
-        send(.ask(attachingPage: page != nil))
-        guard isWide else { return }
-        openAskTab()
-        if let page { attachTab(page.id) }
-    }
-
     /// Asks `question` from the address field. With another prompt left unsent
-    /// both stay in the field, since sending would send that one too.
+    /// both stay in the message field, since sending would send that one too.
     func ask(_ question: String) {
         send(.typedSearch(question))
-        startAsking()
+        askOhm()
         if !question.isEmpty, presentation.draft == question { sendPrompt() }
     }
 

@@ -39,7 +39,7 @@ struct OrbitMobileAddressPresenter<Field: View>: View {
     }
 }
 
-/// Editing the address, searching and asking, above the keyboard on iPhone or in a card at the top on iPad.
+/// Editing the address and searching, above the keyboard on iPhone or in a card at the top on iPad.
 struct OrbitMobileAddressView: View {
     // MARK: - Types
 
@@ -78,35 +78,27 @@ struct OrbitMobileAddressView: View {
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @Environment(\.colorScheme) private var colorScheme
     @State private var engine = OrbitPaletteSearchEngine()
+    /// The last search, whose suggestions stay while the field leaves.
+    @State private var lastSearch: BrowserAddressSearch?
     @State private var library = Library.startPage
     @State private var selectedIndex: Int?
     @State private var completes = false
-    @State private var switchCount = 0
-    @State private var isSearchingChats = false
-    @State private var showsChatList = false
+    @State private var askCount = 0
     @State private var width: CGFloat = 0
     @State private var compactBarHeight = OrbitMobileTokens.iphoneCapsuleHeight + 16
-    @State private var wasAsking = false
     @State private var holdsSplitKeys = false
 
     private var presentation: BrowserPresentation { model.presentation }
-    private var isAsking: Bool {
-        OhmAIFeatures.shared.isEnabled && (presentation.isComposing ? presentation.isAsking : wasAsking)
-    }
-    private var isFindingChat: Bool { isAsking && isSearchingChats && model.openedChatID == nil }
-    /// How much of the bottom the field and what goes with it cover above the keyboard.
-    private var compactBottomInset: CGFloat { isFindingChat ? 0 : compactBarHeight }
     private var isExpanded: Bool { isOpen || reduceMotion }
     private var fieldHeight: CGFloat {
         isCompact ? OrbitMobileTokens.iphoneCapsuleHeight : OrbitMobileTokens.ipadFieldHeight
     }
     private var suggestions: OrbitMobileAddressSuggestions {
         OrbitMobileAddressSuggestions(
-            model: model, engine: engine, completes: completes, supportsSplit: !isCompact,
-            toggleLayout: toggleLayout, togglePrivateBrowsing: togglePrivateBrowsing)
+            model: model, search: presentation.search ?? lastSearch, engine: engine, completes: completes,
+            supportsSplit: !isCompact, toggleLayout: toggleLayout, togglePrivateBrowsing: togglePrivateBrowsing)
     }
     private var offer: Offer {
-        guard !isAsking else { return Offer() }
         let suggestions = suggestions
         let completion = suggestions.completion
         return Offer(
@@ -128,39 +120,30 @@ struct OrbitMobileAddressView: View {
                 return .handled
             }
             .onKeyPress(.return, phases: .down) { press in
-                guard !isAsking, !isCompact, press.modifiers == .shift else { return .ignored }
+                guard !isCompact, press.modifiers == .shift else { return .ignored }
                 submitSelection(.splitView)
                 return .handled
             }
             .onKeyPress(.upArrow) { moveSelection(by: -1) }.onKeyPress(.downArrow) { moveSelection(by: 1) }
             .background {
-                if !isCompact, presentation.isComposing, !isAsking {
+                if !isCompact, presentation.isComposing {
                     OrbitMobileSplitKeyObserver(isHeld: $holdsSplitKeys)
                 }
             }
-            .onChange(of: presentation.search?.text, initial: true) {
+            .onChange(of: presentation.search, initial: true) { old, search in
+                guard let search else { return }
+                lastSearch = search
+                guard old?.text != search.text || old == search else { return }
                 selectedIndex = nil
                 suggestions.refresh()
             }
             .onGeometryChange(for: CGFloat.self, of: \.size.width) { width = $0 }
-            .onChange(of: presentation.isAsking, initial: true) { _, isAsking in
-                if presentation.isComposing { wasAsking = isAsking }
-            }
-            .onChange(of: presentation.isComposing) { _, composing in
-                if !composing {
-                    showsChatList = false
-                    holdsSplitKeys = false
-                }
-            }
-            .onChange(of: model.openedChatID) { _, id in
-                if id != nil { showsChatList = false }
-            }
+            .onChange(of: presentation.isComposing) { _, composing in if !composing { holdsSplitKeys = false } }
             .onDisappear {
                 holdsSplitKeys = false
                 engine.cancel()
             }
-            .sensoryFeedback(.selection, trigger: switchCount)
-            .animation(OhmMotion.resolved(OrbitMobileTokens.contentMotion, reduceMotion: reduceMotion), value: isAsking)
+            .sensoryFeedback(.selection, trigger: askCount)
     }
 
     // MARK: - Actions - iPhone
@@ -168,70 +151,31 @@ struct OrbitMobileAddressView: View {
     private func compactBody(_ offer: Offer) -> some View {
         ZStack(alignment: .bottom) {
             compactStack(offer)
-            if !isFindingChat {
-                compactBar(offer).onGeometryChange(for: CGFloat.self, of: \.size.height) { height in
-                    // The transcript moves along with a prompt that grows.
-                    withAnimation(
-                        isAsking && isOpen ? OhmMotion.resolved(OhmMotion.micro, reduceMotion: reduceMotion) : nil
-                    ) { compactBarHeight = height }
-                }
-            }
+            compactBar(offer).onGeometryChange(for: CGFloat.self, of: \.size.height) { compactBarHeight = $0 }
         }
         .background {
-            Color(uiColor: isAsking || !offer.sections.isEmpty ? .systemBackground : .systemGroupedBackground)
+            Color(uiColor: offer.sections.isEmpty ? .systemGroupedBackground : .systemBackground)
                 .opacity(isOpen ? 1 : 0)
                 .ignoresSafeArea()
         }
     }
 
     private func compactStack(_ offer: Offer) -> some View {
-        ZStack {
-            Color(uiColor: isAsking || !offer.sections.isEmpty ? .systemBackground : .systemGroupedBackground)
-            if isAsking {
-                let hasChats = !model.chats().isEmpty
-                if model.openedChatID == nil, !isSearchingChats, !showsChatList || !hasChats {
-                    NavigationStack {
-                        OrbitMobileAskConversation(model: model, chatID: model.shownChat?.id)
-                            .orbitMobileAskPage(bottomInset: compactBottomInset)
-                            .toolbar {
-                                if hasChats {
-                                    ToolbarItem(placement: .topBarLeading) {
-                                        Button("Chats", systemImage: "bubble.left.and.text.bubble.right") {
-                                            showsChatList = true
-                                        }
-                                    }
-                                }
-                                if model.canChat {
-                                    ToolbarItem(placement: .topBarTrailing) {
-                                        Button(
-                                            "Open as Tab", systemImage: "arrow.up.left.and.arrow.down.right",
-                                            action: model.openAskTab)
-                                    }
-                                }
-                            }
+        let ground = Color(uiColor: offer.sections.isEmpty ? .systemGroupedBackground : .systemBackground)
+        let showsBottomScrollEdge = !offer.sections.isEmpty || library != .startPage
+        return ZStack {
+            ground
+            NavigationStack {
+                compactContent(offer)
+                    .safeAreaBar(edge: .bottom, spacing: 0) {
+                        Color.clear.frame(height: compactBarHeight).allowsHitTesting(false)
                     }
-                } else {
-                    OrbitMobileAskStack(
-                        model: model, isSearching: $isSearchingChats, showsChatList: $showsChatList,
-                        bottomInset: compactBottomInset, expand: model.openAskTab)
-                }
-            } else {
-                let showsBottomScrollEdge = !offer.sections.isEmpty || library != .startPage
-                NavigationStack {
-                    compactContent(offer)
-                        .safeAreaBar(edge: .bottom, spacing: 0) {
-                            Color.clear.frame(height: compactBottomInset).allowsHitTesting(false)
-                        }
-                        .scrollEdgeEffectStyle(showsBottomScrollEdge ? .soft : nil, for: .bottom)
-                        .scrollEdgeEffectHidden(!showsBottomScrollEdge, for: .bottom)
-                        .toolbar(offer.showsLibrary ? .visible : .hidden, for: .navigationBar)
-                        .containerBackground(
-                            Color(uiColor: offer.sections.isEmpty ? .systemGroupedBackground : .systemBackground),
-                            for: .navigation
-                        )
-                        .navigationBarTitleDisplayMode(.inline)
-                        .toolbar { if offer.showsLibrary { ToolbarItem(placement: .principal) { libraryPicker } } }
-                }
+                    .scrollEdgeEffectStyle(showsBottomScrollEdge ? .soft : nil, for: .bottom)
+                    .scrollEdgeEffectHidden(!showsBottomScrollEdge, for: .bottom)
+                    .toolbar(offer.showsLibrary ? .visible : .hidden, for: .navigationBar)
+                    .containerBackground(ground, for: .navigation)
+                    .navigationBarTitleDisplayMode(.inline)
+                    .toolbar { if offer.showsLibrary { ToolbarItem(placement: .principal) { libraryPicker } } }
             }
         }
         // Take back the keyboard's room at once so contents do not shift while fading out.
@@ -270,60 +214,31 @@ struct OrbitMobileAddressView: View {
         let openWidth = max(120, windowWidth > 32 ? windowWidth - 32 : OrbitMobileTokens.iphoneBarWidth)
         let barWidth = min(OrbitMobileTokens.iphoneBarWidth, openWidth)
         let fieldWidth = max(120, isExpanded ? openWidth - height - 8 : barWidth - 2 * (height + 8))
-        let otherReturnTab =
-            isAsking ? model.returnWebTab.flatMap { $0.id == model.browser.shownTab?.id ? nil : $0 } : nil
-        return VStack(spacing: 8) {
-            if isAsking {
-                Group {
-                    OrbitMobileAskOfflineNotice(model: model).padding(.horizontal, 12)
-                    queuedPrompts
-                    if let otherReturnTab {
-                        OrbitMobileWebTabReturnChip(
-                            tab: otherReturnTab,
-                            favicons: model.browser.core.state.favicons
-                        ) {
-                            model.returnToWebTab(otherReturnTab.id)
-                        }
-                        .padding(.horizontal, 16)
-                        .frame(maxWidth: .infinity, alignment: .leading)
-                        .transition(OhmMotion.inPlaceTransition)
-                    }
-                    OrbitMobileAskQuestion(model: model).padding(.horizontal, 16)
-                    OrbitMobileAskTabs(model: model).padding(.horizontal, 16)
-                    OrbitMobileAskDraftAttachments(model: model, edgeInset: 16)
-                    if model.pendingQuestion == nil, !model.pairedMacs.isEmpty || model.canAskLocally {
-                        OrbitMobilePromptOptions(model: model, edgeInset: 0)
-                    }
+        return GlassEffectContainer(spacing: 8) {
+            HStack(alignment: .bottom, spacing: isExpanded ? 8 : 0) {
+                handoverField(
+                    offer, openWidth: fieldWidth, frameWidth: fieldWidth,
+                    minHeight: height, titlePadding: 46, titleFont: .body)
+                Button {
+                    model.send(.close)
+                } label: {
+                    Image(systemName: "xmark").font(.title3).frame(width: height, height: height)
+                        .contentShape(.circle)
                 }
-                .opacity(isOpen ? 1 : 0)
-                .transition(.opacity.combined(with: .move(edge: .bottom)))
+                .buttonStyle(.plain).accessibilityLabel("Close")
+                .glassEffect(OrbitMobileTokens.barGlass(for: colorScheme), in: .circle)
+                .scaleEffect(isExpanded ? 1 : OrbitMobileTokens.entranceScale)
+                .opacity(isOpen ? 1 : 0).frame(width: isExpanded ? height : 0)
+                .allowsHitTesting(isOpen)
+                .accessibilityHidden(!isOpen)
             }
-            GlassEffectContainer(spacing: 8) {
-                HStack(alignment: .bottom, spacing: isExpanded ? 8 : 0) {
-                    handoverField(
-                        offer, openWidth: fieldWidth, frameWidth: fieldWidth,
-                        minHeight: height, titlePadding: 46, titleFont: .body)
-                    Button {
-                        model.send(.close)
-                    } label: {
-                        Image(systemName: "xmark").font(.title3).frame(width: height, height: height)
-                            .contentShape(.circle)
-                    }
-                    .buttonStyle(.plain).accessibilityLabel("Close")
-                    .glassEffect(OrbitMobileTokens.barGlass(for: colorScheme), in: .circle)
-                    .scaleEffect(isExpanded ? 1 : OrbitMobileTokens.entranceScale)
-                    .opacity(isOpen ? 1 : 0).frame(width: isExpanded ? height : 0)
-                    .allowsHitTesting(isOpen)
-                    .accessibilityHidden(!isOpen)
-                }
-            }
-            .accessibilityElement(children: .contain)
-            .modifier(OrbitMobileFieldHandover(progress: isOpen ? 1 : 0, isArrival: true))
-            .dynamicTypeSize(OrbitMobileTokens.barTextLimit)
         }
+        .accessibilityElement(children: .contain)
+        .modifier(OrbitMobileFieldHandover(progress: isOpen ? 1 : 0, isArrival: true))
+        .dynamicTypeSize(OrbitMobileTokens.barTextLimit)
         .padding(.top, 8).padding(.bottom, presentation.isKeyboardShown && isOpen ? 8 : 0).frame(maxWidth: .infinity)
         .background {
-            if !isAsking, offer.sections.isEmpty, library == .startPage {
+            if offer.sections.isEmpty, library == .startPage {
                 Color(uiColor: .systemGroupedBackground)
                     .opacity(isOpen ? 1 : 0)
                     .ignoresSafeArea(edges: .bottom)
@@ -333,8 +248,6 @@ struct OrbitMobileAddressView: View {
             OhmMotion.resolved(OrbitMobileTokens.tabMotion, reduceMotion: reduceMotion),
             value: presentation.isKeyboardShown
         )
-        .animation(OhmMotion.resolved(OhmMotion.chrome, reduceMotion: reduceMotion), value: otherReturnTab?.id)
-        .animation(OhmMotion.resolved(OhmMotion.chrome, reduceMotion: reduceMotion), value: model.pendingQuestion?.id)
     }
 
     // MARK: - Actions - iPad
@@ -427,14 +340,12 @@ struct OrbitMobileAddressView: View {
 
     // MARK: - Actions - Field
 
-    /// Laid out at its full width throughout so text stays put while the glass opens around it. One line makes a
-    /// capsule, and a prompt of several a card with the same corners.
+    /// Laid out at its full width throughout so text stays put while the glass opens around it.
     private func handoverField(
         _ offer: Offer, openWidth: CGFloat, frameWidth: CGFloat, minHeight: CGFloat,
         titlePadding: CGFloat, titleFont: Font? = nil
     ) -> some View {
-        field(offer).frame(width: openWidth)
-            .modifier(OrbitMobileGrowingField(minHeight: minHeight, grows: isAsking && isOpen))
+        field(offer).frame(width: openWidth, height: minHeight)
             .opacity(isOpen ? 1 : 0)
             .overlay {
                 Text(verbatim: model.addressTitle).font(titleFont).lineLimit(1).padding(.horizontal, titlePadding)
@@ -451,48 +362,28 @@ struct OrbitMobileAddressView: View {
     }
 
     private func field(_ offer: Offer) -> some View {
-        let canSwitchMode = OhmAIFeatures.shared.isEnabled && presentation.conversation != nil
-        return HStack(alignment: .bottom, spacing: 8) {
-            if isAsking, canSwitchMode {
-                Button("Switch to Search", systemImage: "magnifyingglass") {
-                    switchCount += 1
-                    model.switchToSearch()
-                }
-                .labelStyle(.iconOnly).foregroundStyle(.secondary)
-                .frame(width: isCompact ? 34 : 32, height: fieldHeight).contentShape(.rect).buttonStyle(.plain)
-            } else if !isCompact {
-                Image(systemName: isAsking ? "sparkles" : "magnifyingglass").foregroundStyle(.secondary)
-                    .frame(width: 24, height: OrbitMobileTokens.ipadFieldHeight)
+        HStack(spacing: 8) {
+            if !isCompact {
+                Image(systemName: "magnifyingglass").foregroundStyle(.secondary).frame(width: 24)
             }
-            if isAsking {
-                OrbitMobilePromptField(model: model, followsPresentation: true).padding(.vertical, isCompact ? 13 : 11)
-                OrbitMobilePromptButton(model: model).padding(.bottom, isCompact ? 9 : 7)
-            } else {
-                OrbitMobileSearchField(
-                    model: model, completes: $completes,
-                    completion: selectedIndex ?? 0 == 0 ? offer.completion : nil,
-                    isCompact: isCompact,
-                    holdsSplitKeys: holdsSplitKeys,
-                    submit: submitSelection
-                )
-                .frame(height: fieldHeight)
-                if canSwitchMode {
-                    Button("Switch to Agents", systemImage: "sparkles") {
-                        switchCount += 1
-                        model.startAsking()
-                    }
-                    .labelStyle(.iconOnly).frame(width: 36, height: fieldHeight).contentShape(.rect).buttonStyle(.plain)
+            OrbitMobileSearchField(
+                model: model, completes: $completes,
+                completion: selectedIndex ?? 0 == 0 ? offer.completion : nil,
+                isCompact: isCompact,
+                holdsSplitKeys: holdsSplitKeys,
+                submit: submitSelection
+            )
+            if OhmAIFeatures.shared.isEnabled, presentation.conversation != nil {
+                Button("Switch to Agents", systemImage: "sparkles") {
+                    askCount += 1
+                    model.askOhm()
                 }
+                .labelStyle(.iconOnly).frame(width: 36, height: fieldHeight).contentShape(.rect).buttonStyle(.plain)
             }
         }
-        .padding(.leading, isAsking && canSwitchMode ? 6 : (isCompact ? 14 : 8))
-        .padding(.trailing, isAsking ? 8 : 6)
-    }
-
-    @ViewBuilder private var queuedPrompts: some View {
-        if let ask = model.askStore, let id = model.presentation.threadID {
-            OrbitAskQueuedFollowUpsStrip(ask: ask, threadID: id) { model.shownChat?.id == id }
-        }
+        .frame(height: fieldHeight)
+        .padding(.leading, isCompact ? 14 : 8)
+        .padding(.trailing, 6)
     }
 
     // MARK: - Actions - Suggestions
@@ -610,7 +501,7 @@ struct OrbitMobileAddressView: View {
 
     private func moveSelection(by step: Int) -> KeyPress.Result {
         let count = offer.sections.reduce(0) { $0 + $1.rows.count }
-        guard !isAsking, count > 0 else { return .ignored }
+        guard count > 0 else { return .ignored }
         selectedIndex = ((selectedIndex ?? 0) + step + count) % count
         return .handled
     }
@@ -680,7 +571,10 @@ private struct OrbitMobileSearchField: View {
         }
         .accessibilityElement(children: .contain)
         .onChange(of: model.presentation.search?.text, initial: true) { _, text in if let text { lastText = text } }
-        .onChange(of: model.presentation.isFieldFocused, initial: true) { _, focused in isFocused = focused }
+        .onChange(of: model.presentation.isFieldFocused, initial: true) { _, focused in
+            // Ask's message field takes the keyboard over, which would leave and come back otherwise.
+            if focused || !model.presentation.promptWantsFocus { isFocused = focused }
+        }
         .onChange(of: isFocused) { _, focused in
             model.send(.focusChanged(focused))
             guard focused, model.presentation.search?.selectsAddress == true else { return }

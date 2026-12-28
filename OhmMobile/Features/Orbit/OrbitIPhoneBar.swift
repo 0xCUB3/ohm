@@ -28,6 +28,8 @@ struct OrbitIPhoneBar: View {
 
     private var browser: BrowserStore { model.browser }
     private var effectiveCanAsk: Bool { canAsk && OhmAIFeatures.shared.isEnabled }
+    /// Whether there is a way to Ask, which the Ask tab has no use for.
+    private var offersAsk: Bool { effectiveCanAsk && browser.shownTab?.nativeView != .ask }
     private var drag: OrbitMobilePageDrag { model.overview.drag }
     private var isSpaceLocked: Bool { model.selectedSpaceIsLocked }
     private var currentTuck: CGFloat { isOnTop ? 0 : scroll.fraction ?? (bars == .collapsed ? 1 : 0) }
@@ -45,27 +47,11 @@ struct OrbitIPhoneBar: View {
         (leadingGroupWidth - barHeight) / 2
     }
 
-    private var showsChatReturnChip: Bool {
-        OhmAIFeatures.shared.isEnabled && model.returnChat != nil
-            && bars != .field && bars != .hidden && !drag.hidesBar
-    }
-
     // MARK: - Body
 
     var body: some View {
-        let chat = showsChatReturnChip ? model.returnChat : nil
         Group {
-            if isOnTop {
-                VStack(spacing: 8) {
-                    GlassEffectContainer(spacing: Self.spacing) { topBar }
-                    if let chat { chatReturnChip(chat) }
-                }
-            } else {
-                VStack(spacing: 8) {
-                    if let chat { chatReturnChip(chat) }
-                    bottomBar
-                }
-            }
+            if isOnTop { GlassEffectContainer(spacing: Self.spacing) { topBar } } else { bottomBar }
         }
         .dynamicTypeSize(OrbitMobileTokens.barTextLimit)
         .allowsHitTesting(bars != .field && !model.overview.phase.hidesPage)
@@ -74,23 +60,8 @@ struct OrbitIPhoneBar: View {
         .animation(OhmMotion.resolved(OrbitMobileTokens.contentMotion, reduceMotion: reduceMotion)) {
             $0.opacity(drag.hidesBar ? 0 : 1)
         }
-        .animation(OhmMotion.resolved(OhmMotion.chrome, reduceMotion: reduceMotion), value: chat?.id)
         .onChange(of: isDragging) { _, isDragging in if !isDragging { endDrag() } }
         .onChange(of: isOnTop) { endDrag() }.onDisappear { endDrag() }
-    }
-
-    private func chatReturnChip(_ chat: BrowserAskThread) -> some View {
-        let tuck = currentTuck
-        return OrbitMobileChatReturnChip(
-            chat: chat,
-            onReturn: { model.returnToChat() },
-            onDismiss: { model.dismissChatReturn() }
-        )
-        .opacity(Double(1 - min(1, tuck * 2.5)))
-        .scaleEffect(1 - 0.08 * min(1, tuck))
-        .allowsHitTesting(tuck < 0.35)
-        .accessibilityHidden(tuck >= 0.35)
-        .transition(OhmMotion.inPlaceTransition)
     }
 
     /// Each part keeps its own glass so Back and Tabs fade cleanly instead of drawing at full strength.
@@ -124,15 +95,15 @@ struct OrbitIPhoneBar: View {
                 // The stack has already reserved both button groups and the gaps.
                 // Center on the bar until the wider capsule pushes the pill over.
                 let fullWidth = min(OrbitMobileTokens.landscapeFieldWidth, space.size.width)
-                let trailingWidth = barHeight * (effectiveCanAsk ? 3 : 2)
+                let trailingWidth = barHeight * (offersAsk ? 3 : 2)
                 let shift = min((trailingWidth - leadingGroupWidth) / 2, (space.size.width - fullWidth) / 2)
                 addressPill(fullWidth: fullWidth)
                     .frame(width: fullWidth)
                     .position(x: space.size.width / 2 + shift, y: barHeight / 2)
             }
             HStack(spacing: 0) {
-                if effectiveCanAsk {
-                    Button("Ask Ohm", systemImage: "sparkles", action: model.startAsking)
+                if offersAsk {
+                    Button("Ask Ohm", systemImage: "sparkles", action: model.askOhm)
                         .frame(width: barHeight, height: barHeight).contentShape(.rect)
                 }
                 Button("New Tab", systemImage: "plus", action: model.openNewTabAndSearch)
@@ -202,13 +173,13 @@ struct OrbitIPhoneBar: View {
             dragGesture: dragGesture
         ) {
             if isShown {
-                OrbitIPhonePageMenuButton(model: model, canAsk: effectiveCanAsk, height: barHeight)
+                OrbitIPhonePageMenuButton(model: model, height: barHeight)
             }
         } trailing: {
             if isShown {
                 HStack(spacing: 0) {
                     if effectiveCanAsk { OrbitMobileAgentBeadsPill(model: model) }
-                    OrbitIPhoneReloadButton(model: model, canAsk: effectiveCanAsk && !isOnTop, height: barHeight)
+                    OrbitIPhoneReloadButton(model: model, canAsk: offersAsk && !isOnTop, height: barHeight)
                 }
             }
         } progress: {
@@ -240,7 +211,7 @@ struct OrbitIPhoneBar: View {
         .buttonStyle(.plain)
         .modifier(
             OrbitIPhoneAddressControls(
-                model: model, canAsk: effectiveCanAsk, scroll: scroll, bars: bars, isOnTop: isOnTop)
+                model: model, canAsk: offersAsk, scroll: scroll, bars: bars, isOnTop: isOnTop)
         )
         .accessibilityHidden(slot.side != 0)
     }
@@ -664,7 +635,7 @@ private struct OrbitIPhoneAddressControls: ViewModifier {
                 if canAsk {
                     Button("Switch to Agents") {
                         hapticCount += 1
-                        model.startAsking()
+                        model.askOhm()
                     }
                 }
                 if !model.selectedSpaceIsLocked {
@@ -717,7 +688,7 @@ private struct OrbitIPhoneAddressMenu: View {
                     model.open(text, inNewTab: !model.opensInShownTab)
                 }
             }
-            if canAsk { Button("Ask Ohm", systemImage: "sparkles", action: model.startAsking) }
+            if canAsk { Button("Ask Ohm", systemImage: "sparkles", action: model.askOhm) }
             OrbitIPhoneCloseItems(model: model)
         }
         .labelStyle(.titleAndIcon)
@@ -747,7 +718,6 @@ private struct OrbitIPhoneCloseItems: View {
 
 private struct OrbitIPhonePageMenuButton: View {
     let model: MobileBrowserRootModel
-    let canAsk: Bool
     let height: CGFloat
     @Environment(\.ohmAccent) private var ohmAccent
     private var browser: BrowserStore { model.browser }
@@ -771,7 +741,7 @@ private struct OrbitIPhonePageMenuButton: View {
             Menu {
                 Group {
                     OrbitMobileExtensionsMenuSection(model: model)
-                    OrbitMobileTabMenu(tab: tab, model: model, onAskAboutPage: canAsk ? { model.startAsking() } : nil)
+                    OrbitMobileTabMenu(tab: tab, model: model)
                 }
                 .labelStyle(.titleAndIcon)
             } label: {
@@ -820,10 +790,10 @@ private struct OrbitIPhoneReloadButton: View {
                 button(
                     page.live.isLoading ? "Stop" : "Reload",
                     symbol: page.live.isLoading ? "xmark" : "arrow.clockwise", action: page.reloadOrStop)
-            } else if canAsk, model.browser.shownTab?.nativeView != .ask {
+            } else if canAsk {
                 button("Ask Ohm", symbol: "sparkles") {
                     hapticCount += 1
-                    model.startAsking()
+                    model.askOhm()
                 }
             }
         }

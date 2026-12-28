@@ -671,8 +671,6 @@ struct OrbitAskStarters: View {
     /// The chat being written, or the Space of a new one.
     let composerID: UUID?
     let spaceID: UUID?
-    /// The tab Ask was opened from, which goes along without the person adding it.
-    var pageTabID: UUID?
     /// Whether a web page goes with the prompt. Asked here, as below, so that no view around this one follows it.
     let hasPage: () -> Bool
     /// Whether there are tabs to compare.
@@ -684,7 +682,7 @@ struct OrbitAskStarters: View {
 
     var body: some View {
         // A whole page is what the first of them is about.
-        if (ask.composers[composerID] ?? .init()).isUntouched(from: pageTabID) {
+        if (ask.composers[composerID] ?? .init()).isUntouched {
             VStack(alignment: .leading, spacing: 0) {
                 if hasPage() { starter(String(localized: "Summarize this page")) }
                 if hasTabs() { starter(String(localized: "Compare my open tabs")) }

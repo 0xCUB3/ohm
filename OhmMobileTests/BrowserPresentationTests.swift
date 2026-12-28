@@ -15,7 +15,7 @@ final class BrowserPresentationTests: XCTestCase {
 
     func testEachSpaceKeepsItsOwnDraftAndChat() {
         var window = asking(in: work, typing: "budget")
-        run(&window, .openThread(.init(id: chat, spaceID: work)))
+        run(&window, .goTo(.chat(chat)))
         run(&window, .typedPrompt("follow up"))
 
         run(&window, .moved(to: place(home)))
@@ -23,13 +23,10 @@ final class BrowserPresentationTests: XCTestCase {
         XCTAssertNil(window.threadID)
         XCTAssertEqual(window.draft, "")
 
-        run(&window, .openThread(.init(id: chat, spaceID: work)))
-        XCTAssertNil(window.threadID, "Another Space's chat must never open here.")
-
         run(&window, .moved(to: place(work)))
         XCTAssertEqual(window.threadID, chat)
         XCTAssertEqual(window.draft, "follow up")
-        run(&window, .newThread)
+        run(&window, .goTo(.new))
         XCTAssertEqual(window.draft, "budget")
     }
 
@@ -38,8 +35,8 @@ final class BrowserPresentationTests: XCTestCase {
         run(&window, .moved(to: place(work, isLocked: true)))
 
         let events: [BrowserPresentation.Event] = [
-            .ask(attachingPage: true), .search(address: "", inNewTab: false), .showOverview, .present(.history),
-            .present(.downloads), .typedPrompt("replaced"), .openThread(.init(id: chat, spaceID: work)),
+            .ask(at: .new, about: tab, takesKeyboard: true), .search(address: "", inNewTab: false), .showOverview,
+            .present(.history), .present(.downloads), .typedPrompt("replaced"), .goTo(.chat(chat)),
             .send(id: UUID(), isReady: true, steers: false), .findChanged(isPresented: true), .close,
         ]
         for event in events {
@@ -56,25 +53,25 @@ final class BrowserPresentationTests: XCTestCase {
 
     // MARK: - Words
 
-    func testWordsMoveBetweenSearchAndAsk() {
+    func testWordsGoFromTheAddressFieldToAsk() {
         var window = browsing(in: work)
         run(&window, .search(address: "https://example.com", inNewTab: false))
         XCTAssertEqual(window.search?.selectsAddress, true)
-        run(&window, .ask(attachingPage: nil))
+        run(&window, .ask(at: .new, about: nil, takesKeyboard: true))
+        XCTAssertEqual(window.surface, .browsing(isCollapsed: false))
+        XCTAssertTrue(window.promptWantsFocus)
         XCTAssertEqual(window.draft, "", "An address nobody typed is not a prompt.")
 
         run(&window, .typedPrompt("why is it slow"))
-        run(&window, .switchToSearch(address: "https://example.com", inNewTab: false))
-        XCTAssertEqual(window.search?.text, "why is it slow")
-        run(&window, .typedSearch("why is it slow today"))
-        run(&window, .close)
-        XCTAssertEqual(window.draft, "why is it slow today", "Words that came from Ask go back to it.")
-
-        run(&window, .search(address: "https://example.com", inNewTab: false))
-        XCTAssertEqual(window.search?.text, "https://example.com")
+        run(&window, .search(address: "", inNewTab: false))
         run(&window, .typedSearch("another"))
-        run(&window, .ask(attachingPage: nil))
-        XCTAssertEqual(window.draft, "why is it slow today\n\nanother")
+        run(&window, .ask(at: nil, about: nil, takesKeyboard: true))
+        XCTAssertEqual(window.draft, "why is it slow\n\nanother")
+        run(&window, .search(address: "", inNewTab: false))
+        XCTAssertEqual(window.search?.text, "", "Words Ask took don't wait in the address field too.")
+        run(&window, .typedSearch("half an address"))
+        run(&window, .ask(at: .chat(chat), about: nil, takesKeyboard: false))
+        XCTAssertEqual(window.draft, "", "A notification opening its chat takes no words along.")
     }
 
     func testUnfinishedSearchComesBackOnlyWhereThereIsNoAddress() {
@@ -111,6 +108,27 @@ final class BrowserPresentationTests: XCTestCase {
         XCTAssertEqual(window.draft, "")
         run(&window, .moved(to: place(work)))
         XCTAssertEqual(window.draft, "summarize\n\nand then")
+    }
+
+    // MARK: - Places
+
+    func testAChatStaysOnThePageItBeganOnAndTakesItsPageAlong() {
+        var window = asking(in: work, typing: "summarize", about: tab)
+        run(&window, .goTo(.list))
+        run(&window, .goTo(.new))
+        XCTAssertEqual(window.conversation?.pageTabID, tab, "Looking at the list leaves an unsent chat as it is.")
+
+        run(&window, .started(threadID: chat))
+        XCTAssertEqual(window.conversation?.place, .chat(chat))
+        XCTAssertEqual(window.conversation?.begunID, chat)
+        XCTAssertEqual(window.conversation?.pageTabID, tab)
+        XCTAssertEqual(window.draft, "summarize")
+
+        run(&window, .goTo(.new))
+        XCTAssertNil(window.conversation?.begunID)
+        XCTAssertNil(window.conversation?.pageTabID, "The next chat is about no page until it is asked about one.")
+        run(&window, .goTo(.chat(chat)))
+        XCTAssertEqual(window.draft, "summarize")
     }
 
     // MARK: - Sheets
@@ -150,8 +168,6 @@ final class BrowserPresentationTests: XCTestCase {
                 XCTAssertTrue(prompts.allSatisfy { $0.spaceID == window.place.spaceID })
                 XCTAssertEqual(window.surface == .locked, window.place.isLocked)
                 XCTAssertTrue(!window.place.isLocked || window.draft.isEmpty && window.threadID == nil)
-                XCTAssertTrue(
-                    window.threadID.map { owner(of: $0) == nil || owner(of: $0) == window.place.spaceID } ?? true)
                 XCTAssertTrue(!window.isFieldFocused || window.isComposing)
             }
         }
@@ -159,17 +175,11 @@ final class BrowserPresentationTests: XCTestCase {
 
     // MARK: - Actions - Fixtures
 
-    /// Chats 10 and 11 belong to one Space each, and 12 to none.
-    private func owner(of thread: UUID) -> UUID? {
-        [UUID(fixed: 10): work, UUID(fixed: 11): home][thread]
-    }
-
     private func randomEvent(
         sent: [BrowserPresentation.Prompt], using random: inout SeededGenerator
     ) -> BrowserPresentation.Event {
         let words = ["", " ", "one", "two words"].randomElement(using: &random)!
         let address = ["", "https://example.com"].randomElement(using: &random)!
-        let thread = [10, 11, 12].randomElement(using: &random).map { UUID(fixed: $0) }!
         let isOn = Bool.random(using: &random)
         let place = BrowserPresentation.Place(
             spaceID: [work, home].randomElement(using: &random)!,
@@ -180,13 +190,13 @@ final class BrowserPresentationTests: XCTestCase {
         let events: [BrowserPresentation.Event] = [
             .moved(to: place), .moved(to: place), .scrolled(isCollapsed: isOn), .keyboardChanged(isShown: isOn),
             .sceneChanged, .search(address: address, inNewTab: isOn), .typedSearch(words), .submit, .opened,
-            .ask(attachingPage: isOn), .switchToSearch(address: address, inNewTab: isOn), .typedPrompt(words),
+            .ask(at: isOn ? .new : nil, about: isOn ? tab : nil, takesKeyboard: isOn), .typedPrompt(words),
             .send(id: UUID(fixed: 1000 + sent.count), isReady: isOn, steers: false),
             .send(id: UUID(fixed: 1000 + sent.count), isReady: true, steers: false),
             // A new chat is named by the store with an ID no Space has seen.
             .accepted(prompt, threadID: UUID(fixed: 12)), .refused(prompt), .started(threadID: UUID(fixed: 12)),
-            .openThread(.init(id: thread, spaceID: owner(of: thread) ?? UUID(fixed: 98))), .newThread,
-            .chooseMac(UUID(fixed: 30)), .attachPage(isOn), .focusChanged(isOn), .findChanged(isPresented: isOn),
+            .goTo(isOn ? .list : .new), .goTo(.chat(UUID(fixed: 10))), .chooseHost(.mac(UUID(fixed: 30))),
+            .attachPage(isOn), .focusChanged(isOn), .promptWantsFocus(isOn), .findChanged(isPresented: isOn),
             .showOverview, .present(isOn ? .downloads : .history), .dismissed(isOn ? .downloads : .history), .close,
         ]
         return events.randomElement(using: &random)!
@@ -202,9 +212,9 @@ final class BrowserPresentationTests: XCTestCase {
         return window
     }
 
-    private func asking(in space: UUID, typing words: String) -> BrowserPresentation {
+    private func asking(in space: UUID, typing words: String, about page: UUID? = nil) -> BrowserPresentation {
         var window = browsing(in: space)
-        run(&window, .ask(attachingPage: false))
+        run(&window, .ask(at: .new, about: page, takesKeyboard: true))
         run(&window, .typedPrompt(words))
         return window
     }

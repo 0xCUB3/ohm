@@ -577,4 +577,42 @@ public sealed partial class BrowserContractsTests {
         Assert.Contains(app.Workspace(workspace).Current.Spaces.Single(held => held.Id == space).Tabs,
             tab => tab.Id == pinned.TabId && tab.Placement == TabPlacement.Pinned);
     }
+
+    [Fact]
+    public void ALinkFollowedFromTheAskTabGoesBackToItAndRunsOnItsSitesEngine() {
+        var session = TwoSpaceSession();
+        var space = SpaceId(session["spaces"]![0]!);
+        var (app, engine, _, workspace, window) = PageHost(session);
+        using var disposal = app;
+        app.RegisterEngine(new EngineRegistration(EngineKind.Chromium, EngineCapability.Required, IsDefault: false), _ => { });
+        app.Send(new ChooseSiteEngine(space, new WebAddress("https://chosen.example/").Origin!, EngineKind.Chromium));
+        var ask = Guid.NewGuid();
+        app.Send(new OpenTab(workspace, window, space, ask, new TabContent(Address: null, NativeView.Ask, Title: null),
+            TabPlacement.Current, AfterTabId: null, Shows: true));
+        var (between, _) = LiveTab(app, engine, workspace, window, space, "https://between.example/");
+        Page Follow(string url, Guid opener) {
+            var (tab, page) = (Guid.NewGuid(), Guid.NewGuid());
+            app.Send(new OpenTab(workspace, window, space, tab, new TabContent(url, View: null, Title: null), TabPlacement.Current, ask, Shows: true));
+            app.Send(new OpenPage(page, workspace, space, tab, window, OpenerTabId: opener));
+            return app.Pages.Hosted(page)!;
+        }
+
+        // Ask has no page whose engine the new one would share.
+        Assert.Equal(EngineKind.Chromium, Follow("https://chosen.example/", ask).Engine.Kind);
+        // A tab the Space doesn't hold opened nothing.
+        Assert.False(Follow("https://stranger.example/", Guid.NewGuid()).Live.CanGoBack);
+
+        var followed = Follow("https://followed.example/", ask);
+        app.Report(engine, new PageCreated(followed.Id));
+        app.Send(new ShowTab(window, space, between));
+        app.Send(new ShowTab(window, space, followed.TabId!.Value));
+        app.Drain();
+        Assert.True(followed.Live.CanGoBack);
+        app.Send(new StepHistory(followed.Id, -1));
+        app.Report(engine, new BeforeUnloadAnswered(followed.Id, Proceeds: true));
+
+        var closed = app.Drain();
+        Assert.DoesNotContain(CurrentTabs(app, workspace, space), tab => tab.Id == followed.TabId);
+        Assert.Equal(ask, ShownTab(closed, window, space));
+    }
 }

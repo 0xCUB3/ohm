@@ -143,10 +143,7 @@ struct OrbitMobileAgentsSheet: View {
                             ForEach(threads.filter(model.offers)) { thread in
                                 OrbitMobileAgentRow(
                                     threadID: thread.id, ask: ask, canAnswer: { !isBlocked },
-                                    open: { chat in
-                                        model.openChat(chat)
-                                        model.openAskTab()
-                                    })
+                                    open: { model.showAsk(.chat($0.id)) })
                             }
                         }
                         elsewhere(threads)
@@ -157,7 +154,7 @@ struct OrbitMobileAgentsSheet: View {
             .navigationTitle("Agents")
             .toolbar {
                 ToolbarItem(placement: .topBarLeading) {
-                    Button("Open Agents", action: model.openAskTab)
+                    Button("Open Agents") { model.showAsk() }
                         .disabled(isBlocked)
                 }
                 ToolbarItem(placement: .confirmationAction) {

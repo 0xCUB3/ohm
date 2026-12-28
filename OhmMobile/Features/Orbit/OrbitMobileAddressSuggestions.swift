@@ -61,6 +61,7 @@ struct OrbitMobileAddressSuggestions {
     // MARK: - Variables
 
     let model: MobileBrowserRootModel
+    let search: BrowserAddressSearch?
     let engine: OrbitPaletteSearchEngine
     let completes: Bool
     let supportsSplit: Bool
@@ -68,10 +69,10 @@ struct OrbitMobileAddressSuggestions {
     let togglePrivateBrowsing: () -> Void
     private var browser: BrowserStore { model.browser }
     private var pages: MobileBrowserPageStore { model.pages }
-    private var text: String { model.presentation.search?.text ?? "" }
+    private var text: String { search?.text ?? "" }
     private var trimmedText: String { text.trimmingCharacters(in: .whitespacesAndNewlines) }
     private var canAsk: Bool { model.presentation.conversation != nil }
-    var isSearching: Bool { model.presentation.search?.typed != nil && !trimmedText.isEmpty }
+    var isSearching: Bool { search?.typed != nil && !trimmedText.isEmpty }
 
     private var autocompleteText: String { Self.strippingSchemeForAutocomplete(text) }
 
@@ -307,7 +308,7 @@ struct OrbitMobileAddressSuggestions {
             rows.append(
                 Row(id: "ask", symbol: "sparkles", title: String(localized: "Ask Ohm")) {
                     model.send(.typedSearch(""))
-                    model.startAsking()
+                    model.askOhm()
                 })
         }
         if supportsSplit, browser.allows(.separateSplitTabs), let tabID = browser.shownTab?.id {
