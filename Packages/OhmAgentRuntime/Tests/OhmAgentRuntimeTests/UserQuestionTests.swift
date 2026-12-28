@@ -42,7 +42,7 @@ struct UserQuestionTests {
 
     @Test("Every chat sees ask_question at once, and agents without a chat don't")
     func catalog() throws {
-        let tool = try #require(AgentToolCatalog.compactTools.first { $0.name == "ask_question" })
+        let tool = try #require(AgentToolCatalog.allTools.first { $0.name == "ask_question" })
         let schema = try #require(OhmJSON.parseObject(tool.inputSchemaJSON))
         #expect(tool.isReadOnly && schema["required"] as? [String] == ["questions"])
         #expect(!AgentToolCatalog.mcpToolNames.contains("ask_question"))

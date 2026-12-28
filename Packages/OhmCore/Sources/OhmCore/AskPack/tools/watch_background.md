@@ -1,1 +1,0 @@
-Run any shell command detached outside this turn (`command`, `title`, optional `folder`, `timeoutSeconds`) or wait for an Ohm download (`downloadId` from `browser_menu(list: "downloads")`, `title`). Zero tokens while waiting; wakes this chat immediately when finished with exit code and output tail, or the download's file path. Use `action` `list` or `stop` (`id`).

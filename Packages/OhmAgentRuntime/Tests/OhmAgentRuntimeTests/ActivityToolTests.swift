@@ -58,33 +58,38 @@ struct ActivityToolTests {
         }
         let revision = try #require(try await blocks.record(draft(in: bridge.space)))
         let foreign = try #require(try await blocks.record(draft(in: UUID())))
-        let recent = try decoder.decode([Row].self, from: await dispatch("activity_recent", "{}"))
+        let recent = try decoder.decode([Row].self, from: await dispatch("activity", #"{"action":"recent"}"#))
         #expect(recent.map(\.windowTitle) == ["Scoped"])
-        let hits = try decoder.decode([Row].self, from: await dispatch("activity_search", #"{"query":"project"}"#))
+        let hits = try decoder.decode(
+            [Row].self, from: await dispatch("activity", #"{"action":"search","query":"project"}"#))
         #expect(hits.map(\.windowTitle) == ["Scoped"])
-        for tool in ["activity_recent", "activity_search"] {
-            let args =
-                tool == "activity_recent" ? #"{"kind":"draft_input"}"# : #"{"kind":"draft_input","query":"project"}"#
-            let filtered = try decoder.decode([Row].self, from: await dispatch(tool, args))
+        for args in [
+            #"{"action":"recent","kind":"draft_input"}"#,
+            #"{"action":"search","kind":"draft_input","query":"project"}"#,
+        ] {
+            let filtered = try decoder.decode([Row].self, from: await dispatch("activity", args))
             try #require(filtered.count == 1)
-            #expect(filtered[0].revisionId == revision.id && filtered[0].readTool == "activity_read")
+            #expect(filtered[0].revisionId == revision.id && filtered[0].readTool == "activity")
             #expect(
                 filtered[0].kind == .draftInput && filtered[0].coverage == .full && filtered[0].totalChars == text.count
             )
         }
         let overview = try decoder.decode(
-            ActivityOverview.self, from: await dispatch("activity_recent", #"{"mode":"overview"}"#))
+            ActivityOverview.self, from: await dispatch("activity", #"{"action":"recent","mode":"overview"}"#))
         #expect(overview.total == 1 && overview.appCount == 1)
-        let read = #"{"revisionId":\#(revision.id)}"#
-        let first = try decoder.decode(ContextRevisionText.self, from: await dispatch("activity_read", read))
+        let read = #"{"action":"read","revisionId":\#(revision.id)}"#
+        let first = try decoder.decode(ContextRevisionText.self, from: await dispatch("activity", read))
         #expect(first.text == String(text.prefix(8000)) && first.nextOffset == 8000)
-        let more = #"{"revisionId":\#(revision.id),"offset":8000,"maxChars":99999}"#
-        let second = try decoder.decode(ContextRevisionText.self, from: await dispatch("activity_read", more))
+        let more = #"{"action":"read","revisionId":\#(revision.id),"offset":8000,"maxChars":99999}"#
+        let second = try decoder.decode(ContextRevisionText.self, from: await dispatch("activity", more))
         #expect(second.text == String(text.dropFirst(8000).prefix(24000)) && second.nextOffset == 32000)
-        let wrong = #"{"revisionId":\#(foreign.id)}"#
-        #expect(try await dispatch("activity_read", wrong) == Data("null".utf8))
+        let wrong = #"{"action":"read","revisionId":\#(foreign.id)}"#
+        #expect(try await dispatch("activity", wrong) == Data("null".utf8))
         await blocks.relieveMemoryPressure()
-        let calls = [("activity_read", read), ("activity_recent", "{}"), ("activity_search", #"{"query":"project"}"#)]
+        let calls = [
+            ("activity", read), ("activity", #"{"action":"recent"}"#),
+            ("activity", #"{"action":"search","query":"project"}"#),
+        ]
         for (name, args) in calls {
             #expect(try await dispatch(name, args, privateSpace: true) == Data("[]".utf8))
         }

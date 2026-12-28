@@ -57,6 +57,8 @@ final class LivePasswordsTakeoverTests: XCTestCase {
             linkDestinationHost: BrowserLinkDestinationHost(browser: browser, spaceAccess: spaceAccess))
         pool.present(tab: tab.id, in: space.id)
         page = try XCTUnwrap(pool.activePage)
+        // No window lays this page out, and in a view without a size every field has none either.
+        page.webView.frame = CGRect(x: 0, y: 0, width: 800, height: 600)
         input = OhmTakeoverInput()
     }
 
@@ -226,13 +228,6 @@ final class LivePasswordsTakeoverTests: XCTestCase {
         let completed = page.completedNavigationCount
         page.webView.loadSimulatedRequest(URLRequest(url: url), responseHTML: html)
         try await waitUntil("page load") { self.page.completedNavigationCount > completed }
-        // A page loaded this early may not have been laid out yet, and then every field has no size.
-        for _ in 0..<120 {
-            let width = try await page.webView.evaluateJavaScript("innerWidth") as? Double ?? 0
-            if width > 1 { return }
-            try await Task.sleep(for: .milliseconds(25))
-        }
-        XCTFail("The page was never laid out")
     }
 
     private func focus(_ selector: String) async throws {

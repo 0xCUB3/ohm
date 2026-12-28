@@ -1,0 +1,10 @@
+{
+  "entries": [
+    {
+      "id": "model-picker-full-names",
+      "category": "improved",
+      "message": "Hovering a model in the picker shows its full name.",
+      "platforms": ["mac"]
+    }
+  ]
+}

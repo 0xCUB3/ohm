@@ -626,15 +626,15 @@ struct OhmWorkspaceServiceTests {
         #expect(!FileManager.default.fileExists(atPath: box.projects.path))
     }
 
-    @Test("External MCP sockets never list or run workspace tools; Ohm's Ask socket and its bridge do")
+    @Test("External MCP sockets never list or run workspace tools")
     func externalExclusionAskInclusion() async throws {
         #expect(AgentToolCatalog.mcpToolNames.isDisjoint(with: AgentToolCatalog.workspaceToolNames))
+        #expect(AgentToolCatalog.askMCPToolNames.isDisjoint(with: AgentToolCatalog.workspaceToolNames))
         #expect(AgentToolCatalog.mcpToolNames.isDisjoint(with: AgentToolCatalog.orchestrationToolNames))
         #expect(
             AgentToolCatalog.askMCPToolNames
-                == AgentToolCatalog.mcpToolNames.union(AgentToolCatalog.workspaceToolNames).union(
-                    AgentToolCatalog.orchestrationToolNames
-                ).union([AgentToolCatalog.askQuestionToolName])
+                == AgentToolCatalog.mcpToolNames.union(AgentToolCatalog.orchestrationToolNames).union(
+                    [AgentToolCatalog.askQuestionToolName])
         )
         #expect(Set(AgentToolCatalog.workspaceTools.map(\.name)) == AgentToolCatalog.workspaceToolNames)
 
@@ -670,7 +670,7 @@ struct OhmWorkspaceServiceTests {
         #expect((external.call["error"] as? [String: Any])?["message"] as? String == "Tool not found: workspace_locate")
         let ask = try await serve(allowWorkspaceTools: true)
         #expect(ask.names == AgentToolCatalog.askMCPToolNames)
-        #expect(ask.call["error"] == nil && (ask.call["result"] as? [String: Any])?["isError"] as? Bool == false)
+        #expect((ask.call["error"] as? [String: Any])?["message"] as? String == "Tool not found: workspace_locate")
     }
 
     @Test("`ohm mcp` lists exactly the tools its socket accepts, and only external tools while Ohm is closed")
@@ -713,7 +713,7 @@ struct OhmWorkspaceServiceTests {
             !CodexHarness.buildArguments(executablePath: "codex", request: unbound).contains(
                 "--dangerously-bypass-approvals-and-sandbox"))
         let codexArgs = CodexHarness.buildArguments(executablePath: "codex", request: unbound)
-        #expect(codexArgs.contains(#"mcp_servers.ohm.tools.tool_call.approval_mode="approve""#))
+        #expect(codexArgs.contains(#"mcp_servers.ohm.tools.device.approval_mode="approve""#))
         #expect(!codexArgs.contains(#"mcp_servers.ohm.tools.workspace_write.approval_mode="approve""#))
         let bound = HarnessRequest(
             prompt: "Go", workingDirectory: repo, permissionMode: .fullAccess, mcpSocketPath: "/tmp/ohm.sock")

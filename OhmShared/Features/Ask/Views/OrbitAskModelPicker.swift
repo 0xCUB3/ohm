@@ -279,6 +279,7 @@ struct OrbitAskModelPicker: View {
             if !isSelected { OrbitFlyoutCheckmarkSpace() }
         }
         .keyboardShortcut(OrbitFlyoutShortcutLabel.shortcut(at: index))
+        .help(Text(verbatim: [choice.model.title, choice.vendor].compactMap(\.self).joined(separator: "\n")))
         // Over the row rather than in it, since a button in a button's label can't be told apart by VoiceOver.
         .overlay(alignment: .trailing) {
             HStack(spacing: 8) {

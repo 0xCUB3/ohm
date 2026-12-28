@@ -272,6 +272,13 @@ struct OhmCLI {
                                                own background tabs, loaded first and always closed; p adds text(), eval(js)
                                                (`ohm repl --keep-tab` leaves them open, and the next run at that URL reuses them)
                   computer(action, opts)       Mac apps outside Ohm, when computer use is on
+                  batch(actions, tabID?)       Run multiple browser_act steps in order
+                  copy(target?, opts?)         Open a hidden disposable copy of a tab or URL
+                  evaluate(expr, opts?)        Preset query or JS expression (world: "page" for globals)
+                  console(opts?) / network(opts?) / inspect(opts?)   Debug logs, requests, DOM/CSS/component
+                  transcript(opts?) / media(opts?)                   Captions and video/audio moment + frame
+                  menu(opts?) / focus(tabID?) / spaces(opts?) / adblock(opts?)   Commands, tabs, Spaces, filters
+                  vault.newPassword(acct?, tab?)   Generate & save a strong password
                   click(ref)                   type(ref, text)             press(ref, key)
                   hover(ref)                   focus(ref)                  scroll(ref, dir?)
                   read()
@@ -450,7 +457,7 @@ struct OhmCLI {
         }
         var arguments: [String: Any] = ["expression": expression]
         parsed.copy(strings: ["--tab": "tabID", "--world": "world"], to: &arguments)
-        let reply = callTool("browser_evaluate", command: "eval", arguments: arguments, target: target)
+        let reply = callViaREPL("evaluate", command: "eval", arguments: arguments, target: target)
         if !parsed.has("--json"), let value = OhmJSON.parseObject(reply)?["result"] { return print("\(value)") }
         print(reply)
     }
@@ -562,14 +569,15 @@ struct OhmCLI {
     /// Prints the app's reply, which an agent checks its setup by.
     private static func handleSpace(_ args: [String], target: OhmLiveTarget) {
         let arguments: [String: Any] = parseOrFail("ohm space") { try OhmCLIArgParser.parseSpace(args) }
-        print(callTool("browser_spaces", command: "space", arguments: arguments, target: target))
+        print(callViaREPL("spaces", command: "space", arguments: arguments, target: target))
     }
 
     /// The Space named `space` and what an agent working there is told of its pages, as the running app holds it.
     private static func openSpace(_ space: String, from live: OhmSocketClient) throws -> (id: UUID, context: String?) {
         struct Held: Decodable { let keeps: [String]? }
+        let listReply = try live.callTool("browser_repl", arguments: ["code": "await spaces({})"])
         let open = try jsonDecoder.decode(
-            [AgentSpaceSummary].self, from: Data(live.callTool("browser_spaces").utf8)
+            [AgentSpaceSummary].self, from: Data(OhmCLIBrowseScript.splitReply(listReply).valueJSON.utf8)
         ).filter { $0.id == UUID(uuidString: space) || $0.name.localizedCaseInsensitiveCompare(space) == .orderedSame }
         guard open.count == 1 else {
             throw AgentSessionRegistryError.invalidInput(
@@ -577,8 +585,10 @@ struct OhmCLI {
                     ? "No open Space is named “\(space)”. It may be locked."
                     : "Several Spaces are named “\(space)”. Pass an ID.")
         }
+        let setupArgs = OhmJSON.string(["space": open[0].id.uuidString])
+        let heldReply = try live.callTool("browser_repl", arguments: ["code": "await spaces(\(setupArgs))"])
         let held = try jsonDecoder.decode(
-            Held.self, from: Data(live.callTool("browser_spaces", arguments: ["space": open[0].id.uuidString]).utf8))
+            Held.self, from: Data(OhmCLIBrowseScript.splitReply(heldReply).valueJSON.utf8))
         return (open[0].id, OhmContextLayer.keptPages(held.keeps ?? []))
     }
 
@@ -608,9 +618,11 @@ struct OhmCLI {
         parsed.copy(
             strings: ["--tab": "tabID", "--level": "level"], ints: ["--limit": "limit"],
             bools: ["--clear": "clear"], to: &arguments, context: "ohm console")
-        callToolObject(
-            "browser_console", command: "console", arguments: arguments, target: target, asJSON: parsed.has("--json")
-        ) { obj in
+        let reply =
+            target.device != nil
+            ? callTool("browser_console", command: "console", arguments: arguments, target: target)
+            : callViaREPL("console", command: "console", arguments: arguments, target: target)
+        if !parsed.has("--json"), let obj = OhmJSON.parseObject(reply) {
             let entries = obj["entries"] as? [[String: Any]] ?? []
             if entries.isEmpty { return print("No console entries.") }
             for entry in entries {
@@ -619,6 +631,8 @@ struct OhmCLI {
                 let source = (entry["source"] as? String).map { "  (\($0))" } ?? ""
                 print("[\(level)] \(msg)\(source)")
             }
+        } else {
+            print(reply)
         }
     }
 
@@ -634,9 +648,11 @@ struct OhmCLI {
             strings: ["--tab": "tabID", "--url-contains": "urlContains"],
             ints: ["--status": "statusMin", "--limit": "limit"],
             bools: ["--verbose": "verbose", "--clear": "clear"], to: &arguments, context: "ohm network")
-        callToolObject(
-            "browser_network", command: "network", arguments: arguments, target: target, asJSON: parsed.has("--json")
-        ) { obj in
+        let reply =
+            target.device != nil
+            ? callTool("browser_network", command: "network", arguments: arguments, target: target)
+            : callViaREPL("network", command: "network", arguments: arguments, target: target)
+        if !parsed.has("--json"), let obj = OhmJSON.parseObject(reply) {
             let entries = obj["entries"] as? [[String: Any]] ?? []
             if entries.isEmpty { return print("No network entries.") }
             for entry in entries {
@@ -646,6 +662,8 @@ struct OhmCLI {
                 let err = (entry["errorText"] as? String).map { "  ERROR: \($0)" } ?? ""
                 print("\(status)\t\(method)\t\(url)\(err)")
             }
+        } else {
+            print(reply)
         }
     }
 
@@ -667,9 +685,11 @@ struct OhmCLI {
         guard (arguments["x"] == nil) == (arguments["y"] == nil),
             arguments["ref"] != nil || arguments["selector"] != nil || arguments["x"] != nil
         else { fail(usage, code: 2) }
-        callToolObject(
-            "browser_inspect", command: "inspect", arguments: arguments, target: target, asJSON: parsed.has("--json")
-        ) { obj in
+        let reply =
+            target.device != nil
+            ? callTool("browser_inspect", command: "inspect", arguments: arguments, target: target)
+            : callViaREPL("inspect", command: "inspect", arguments: arguments, target: target)
+        if !parsed.has("--json"), let obj = OhmJSON.parseObject(reply) {
             if obj["found"] as? Bool == false {
                 return print(obj["error"] as? String ?? "Element not found.")
             }
@@ -688,6 +708,8 @@ struct OhmCLI {
                 print("Contrast:  \(ratio):1 (\(aa))")
             }
             if let html = obj["outerHTML"] as? String { print("HTML:      \(html)") }
+        } else {
+            print(reply)
         }
     }
 
@@ -2050,6 +2072,14 @@ struct OhmCLI {
         else { return text }
         let next = (payload["nextStep"] as? String).map { ". \($0)" } ?? ""
         return OhmSocketClient.plainMessage(reason) + next
+    }
+
+    private static func callViaREPL(
+        _ function: String, command: String, arguments: [String: Any] = [:], target: OhmLiveTarget
+    ) -> String {
+        let code = "await \(function)(\(OhmJSON.string(arguments)))"
+        let reply = callTool("browser_repl", command: command, arguments: ["code": code], target: target)
+        return OhmCLIBrowseScript.splitReply(reply).valueJSON
     }
 
     private static func callToolObject(

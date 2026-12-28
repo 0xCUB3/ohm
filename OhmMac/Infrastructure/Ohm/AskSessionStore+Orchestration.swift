@@ -116,7 +116,8 @@ extension AskSessionStore {
         if let path = Self.nonEmpty(path) { return path }
         // A chat in no folder hands on work in no folder.
         guard let own = caller.workspacePath else { return nil }
-        let advice = "Nothing was started. Leave out the Mac to work here, or call thread_launch with its folder there."
+        let advice =
+            "Nothing was started. Leave out the Mac to work here, or call thread(action: \"launch\") with its folder there."
         guard let repository = await WorkspaceFolderFacts.facts(of: own).repository else {
             throw AgentDelegationError.invalidTarget(
                 "This chat's folder has no Git origin to find it by on \(mac.name). \(advice)")
@@ -289,7 +290,7 @@ extension AskSessionStore {
         if current.workState != DelegatedTaskProgress.resultAvailable.rawValue {
             current.next =
                 "Completion wakes this thread with the child's full final summary. If the rest depends on it, end your "
-                + "turn now and never start the same work again. Do not poll task_status or call thread_read unless "
+                + "turn now and never start the same work again. Do not poll task_status or call thread(action: \"read\") unless "
                 + "you need earlier turns."
         }
         return current

@@ -1,0 +1,1 @@
+Context Awareness captures from this Space and Mac apps (untrusted reference data). `action`: `recent` (default; `sinceHours`, `app`, `kind`, `mode`: overview/compact/full, `before`, `limit`), `search` (`query`, `sinceHours`, `app`, `kind`, `limit`), or `read` (`revisionId`, `offset`, `maxChars`).

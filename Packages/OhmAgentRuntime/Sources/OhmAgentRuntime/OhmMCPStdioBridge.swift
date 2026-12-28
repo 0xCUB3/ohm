@@ -159,30 +159,26 @@ public enum OhmMCPStdioBridge {
         public var authTimeoutSeconds: Int
         public var chatID: UUID?
         public var spaceID: UUID?
-        public var useCompactToolCatalog: Bool
 
         public init(
             socketPath: String = OhmUnixMCPServer.defaultSocketURL.path, socketIsExplicit: Bool? = nil,
             nonce: String? = nil, keyFileURL: URL? = nil, launchApp: (@Sendable () -> Bool)? = nil,
-            launchTimeoutSeconds: TimeInterval = 8, authTimeoutSeconds: Int = 120,
-            useCompactToolCatalog: Bool? = nil
+            launchTimeoutSeconds: TimeInterval = 8, authTimeoutSeconds: Int = 120
         ) {
             let isExplicit = socketIsExplicit ?? (socketPath != OhmUnixMCPServer.defaultSocketURL.path)
             (self.socketPath, self.keyFileURL, self.launchApp) = (socketPath, keyFileURL, launchApp)
             self.socketIsExplicit = isExplicit
             self.nonce = nonce.flatMap { $0.isEmpty ? nil : $0 }
             (self.launchTimeoutSeconds, self.authTimeoutSeconds) = (launchTimeoutSeconds, authTimeoutSeconds)
-            self.useCompactToolCatalog = useCompactToolCatalog ?? !isExplicit
         }
 
-        /// Default socket: persistent key, background launch, compact catalog matching `OhmMacExternalAgentHost`.
-        /// Explicit socket: its nonce only, never launches, and full catalog unless requested.
-        public init(client: OhmSocketClient, useCompactToolCatalog: Bool? = nil) {
+        /// Default socket: persistent key and background launch.
+        /// Explicit socket: its nonce only and never launches.
+        public init(client: OhmSocketClient) {
             self.init(
                 socketPath: client.socketPath, socketIsExplicit: client.socketIsExplicit, nonce: client.nonce,
                 keyFileURL: client.keyFileURL,
-                launchApp: client.socketIsExplicit ? nil : OhmMCPStdioBridge.backgroundLauncher,
-                useCompactToolCatalog: useCompactToolCatalog)
+                launchApp: client.socketIsExplicit ? nil : OhmMCPStdioBridge.backgroundLauncher)
             chatID = client.chatID
             spaceID = client.spaceID
         }
@@ -408,14 +404,7 @@ private final class StdioSession {
             if (try? ensureConnection(launching: false)) != nil {
                 forward(frame, id: id, method: method)
             } else {
-                var result = OhmMCPProtocol.toolsListResult()
-                if options.useCompactToolCatalog, let tools = result["tools"] as? [[String: Any]] {
-                    result["tools"] = tools.filter {
-                        guard let name = $0["name"] as? String else { return false }
-                        return AgentToolCatalog.coreToolNames.contains(name)
-                    }
-                }
-                ok(result)
+                ok(OhmMCPProtocol.toolsListResult())
             }
         case "resources/list": ok(OhmMCPProtocol.resourcesListResult())
         case "resources/templates/list": ok(OhmMCPProtocol.resourceTemplatesListResult())

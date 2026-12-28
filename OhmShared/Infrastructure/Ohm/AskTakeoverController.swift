@@ -86,14 +86,17 @@ struct AskTakeoverRequest: Identifiable, Equatable, Sendable {
     let title: String
     let siteHost: String
     let isManualTakeover: Bool
+    /// The remote simulator or emulator when opening a `.device` surface.
+    let device: AskRemoteSurface?
 
     init(
         id: UUID = UUID(), hostDeviceID: UUID, hostName: String, chatID: UUID, remoteSessionID: UUID,
-        target: Target, title: String, siteHost: String, isManualTakeover: Bool = false
+        target: Target, title: String, siteHost: String, isManualTakeover: Bool = false,
+        device: AskRemoteSurface? = nil
     ) {
         (self.id, self.hostDeviceID, self.hostName, self.chatID) = (id, hostDeviceID, hostName, chatID)
         (self.remoteSessionID, self.target, self.title, self.siteHost) = (remoteSessionID, target, title, siteHost)
-        self.isManualTakeover = isManualTakeover
+        (self.isManualTakeover, self.device) = (isManualTakeover, device)
     }
 
     fileprivate var wireTarget: TakeoverTargetRef {
@@ -132,6 +135,10 @@ enum AskLiveSession: Identifiable, Equatable, Sendable {
     }
     var windowID: UUID? { if case .screen(let request) = self { request.windowID } else { nil } }
     var isHandoff: Bool { if case .handoff = self { true } else { false } }
+    /// The remote simulator or emulator this session shows, or nil for a tab, app or screen share.
+    var remoteDevice: AskRemoteSurface? { if case .handoff(let request) = self { request.device } else { nil } }
+    /// Whether this session opens inside the Mac device panel instead of the full-window live overlay.
+    var opensInDevicePanel: Bool { remoteDevice != nil }
 }
 
 /// A display, window or tab another Mac offers. Its target is good only for the catalog it came with.
@@ -315,6 +322,31 @@ struct AskLiveProblem: Error, Equatable, Sendable {
 
     init(_ reason: TakeoverEndReason, session: AskLiveSession) {
         let mac = session.hostName
+        if let device = session.remoteDevice {
+            switch reason {
+            case .permissionRevoked:
+                self.init(
+                    String(localized: "\(device.title) can’t be viewed on \(mac)"),
+                    detail: String(localized: "Permission for this device changed on \(mac)."))
+            case .spaceLocked:
+                self.init(String(localized: "That Space was locked on \(mac)"), symbol: "lock.fill")
+            case .timedOut:
+                self.init(String(localized: "\(device.title) timed out"), symbol: "clock")
+            case .targetClosed:
+                self.init(String(localized: "\(device.title) closed on \(mac)"))
+            case .userDone:
+                self.init(String(localized: "Done"), symbol: "checkmark.circle", isRetryable: false)
+            case .userClosed:
+                self.init(String(localized: "Closed"), symbol: "checkmark.circle", isRetryable: false)
+            case .hostStopped:
+                self.init(String(localized: "Stopped on \(mac)"))
+            case .sessionReplaced:
+                self.init(String(localized: "Opened on another device"))
+            case .disconnected:
+                self.init(String(localized: "Lost connection to \(mac)"), symbol: "wifi.slash")
+            }
+            return
+        }
         switch (reason, session.isHandoff) {
         case (.permissionRevoked, false):
             self.init(

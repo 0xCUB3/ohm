@@ -163,6 +163,8 @@ struct OrbitLiveSurfaceState: Equatable {
     var siteOrigin: String? = nil
     /// How much of the top, below the safe area, the controls that stay take up.
     var controlsHeight: CGFloat = 0
+    /// The remote simulator or emulator's name, when viewing a `.device` surface on iPhone or iPad.
+    var deviceName: String? = nil
     let mac: String
 }
 
@@ -238,11 +240,10 @@ struct OrbitAskTakeoverView: View {
             return thread.turns.last?.pendingApprovals.contains { $0.waitsForPerson && $0.tabID == tabID } == true
         }
     }
-    /// The simulator it shows, when it shows one.
-    private var device: AskRemoteSurface? {
-        guard let request, case .surface(let id) = request.target else { return nil }
-        return controller.surfaces(for: request.chatID).first { $0.id == id && $0.kind == .device }
-    }
+    #if os(iOS)
+        /// The simulator it shows, when it shows one. On Mac, remote simulators open in `OrbitDeviceDockView`.
+        private var device: AskRemoteSurface? { session.remoteDevice }
+    #endif
     private var offersResume: Bool {
         guard let request, !controller.isWaitingApproval else { return false }
         return request.isManualTakeover || ask.thread(request.chatID)?.leaseHeldByUser == true
@@ -275,7 +276,8 @@ struct OrbitAskTakeoverView: View {
                     isPillHovered: isPillHovered, isHandoff: session.isHandoff, field: controller.textInputPoint,
                     fieldRect: controller.textInputRect, fieldKind: controller.textInputKind,
                     fieldBlocked: controller.textInputBlocked, siteOrigin: controller.siteOrigin,
-                    controlsHeight: session.isHandoff ? Self.pillInset + Self.pillHeight + Self.pillGap : 0, mac: mac),
+                    controlsHeight: session.isHandoff ? Self.pillInset + Self.pillHeight + Self.pillGap : 0,
+                    deviceName: session.remoteDevice?.title, mac: mac),
                 wantsKeyboard: $wantsKeyboard, zoomMode: $zoomMode,
                 onTopEdge: { isAtTopEdge = $0 },
                 onTap: {
@@ -397,31 +399,62 @@ struct OrbitAskTakeoverView: View {
     }
 
     private var pill: some View {
-        // On an iPhone every point goes to the site's name.
+        // On an iPhone every point goes to the site's or device's name.
         HStack(spacing: session.isHandoff && horizontalSizeClass == .compact ? 1 : Self.pillGap) {
             if isConfirmingSignIn || offersResume { control("Close", symbol: "xmark", action: close) }
             if controller.isReconnecting {
                 Text("Reconnecting…").font(.callout).foregroundStyle(.secondary).lineLimit(1).padding(.horizontal, 6)
             } else if !session.isHandoff {
                 sourceMenu
-            } else if let site = controller.siteHost {
-                // The end of a site's name says whose it is.
-                Text(verbatim: site)
-                    .font(.callout.weight(.medium)).lineLimit(1).truncationMode(.head).padding(.horizontal, 4)
-                    .accessibilityLabel("Site").accessibilityValue(Text(verbatim: site))
-                    .accessibilityIdentifier("orbit-live-site")
+            } else {
+                #if os(iOS)
+                    if let device {
+                        HStack(spacing: 4) {
+                            Image(systemName: device.symbol).font(.caption.weight(.medium)).foregroundStyle(.secondary)
+                            Text(verbatim: device.title)
+                                .font(.callout.weight(.medium)).lineLimit(1).truncationMode(.tail)
+                            if horizontalSizeClass == .regular {
+                                Text(verbatim: mac)
+                                    .font(.caption).foregroundStyle(.secondary).lineLimit(1).truncationMode(.tail)
+                            }
+                        }
+                        .padding(.horizontal, 4)
+                        .accessibilityElement(children: .combine)
+                        .accessibilityLabel(String(localized: "\(device.title) on \(mac)"))
+                        .accessibilityIdentifier("orbit-live-device-title")
+                    } else if let site = controller.siteHost {
+                        // The end of a site's name says whose it is.
+                        Text(verbatim: site)
+                            .font(.callout.weight(.medium)).lineLimit(1).truncationMode(.head).padding(.horizontal, 4)
+                            .accessibilityLabel("Site").accessibilityValue(Text(verbatim: site))
+                            .accessibilityIdentifier("orbit-live-site")
+                    }
+                #else
+                    if let site = controller.siteHost {
+                        // The end of a site's name says whose it is.
+                        Text(verbatim: site)
+                            .font(.callout.weight(.medium)).lineLimit(1).truncationMode(.head).padding(.horizontal, 4)
+                            .accessibilityLabel("Site").accessibilityValue(Text(verbatim: site))
+                            .accessibilityIdentifier("orbit-live-site")
+                    }
+                #endif
             }
-            // On an iPhone the room goes to what signs the person in. A page is theirs to control from the start.
-            if !session.isHandoff || horizontalSizeClass != .compact || !controller.isControlling {
-                control(
-                    controller.isControlling ? "Only Watch" : "Take Control",
-                    symbol: controller.isControlling ? "cursorarrow.motionlines" : "eye",
-                    isOn: controller.isControlling, showsTitle: horizontalSizeClass != .compact
-                ) { controller.setControlling(!controller.isControlling) }
-                .accessibilityValue(controller.isControlling ? Text("Controlling") : Text("Watching"))
-            }
-            if let device { deviceButtons(for: device) }
             #if os(iOS)
+                if let device {
+                    if !controller.isControlling {
+                        control(
+                            "Allow Control", symbol: "hand.tap", showsTitle: horizontalSizeClass != .compact
+                        ) { controller.setControlling(true) }
+                    }
+                    deviceButtons(for: device)
+                } else if !session.isHandoff || horizontalSizeClass != .compact || !controller.isControlling {
+                    control(
+                        controller.isControlling ? "Only Watch" : "Take Control",
+                        symbol: controller.isControlling ? "cursorarrow.motionlines" : "eye",
+                        isOn: controller.isControlling, showsTitle: horizontalSizeClass != .compact
+                    ) { controller.setControlling(!controller.isControlling) }
+                    .accessibilityValue(controller.isControlling ? Text("Controlling") : Text("Watching"))
+                }
                 if horizontalSizeClass == .regular || zoomMode != .fit { sizeControl }
                 // The system's own button, since any other way to the clipboard asks the person first.
                 PasteButton(payloadType: String.self) { texts in
@@ -437,6 +470,12 @@ struct OrbitAskTakeoverView: View {
                 ) { wantsKeyboard.toggle() }
                 .disabled(!controller.acceptsInput)
             #else
+                control(
+                    controller.isControlling ? "Only Watch" : "Take Control",
+                    symbol: controller.isControlling ? "cursorarrow.motionlines" : "eye",
+                    isOn: controller.isControlling, showsTitle: horizontalSizeClass != .compact
+                ) { controller.setControlling(!controller.isControlling) }
+                .accessibilityValue(controller.isControlling ? Text("Controlling") : Text("Watching"))
                 sizeControl
                 control("Send Clipboard", symbol: "doc.on.clipboard") {
                     if let text = OrbitAskTakeoverSurface.clipboardText { controller.sendText(text) }
@@ -456,16 +495,18 @@ struct OrbitAskTakeoverView: View {
         .accessibilityIdentifier("orbit-live-pill")
     }
 
-    /// What a phone has beside its screen, which no click on the picture reaches.
-    @ViewBuilder private func deviceButtons(for device: AskRemoteSurface) -> some View {
-        Group {
-            if device.hasBackButton {
-                control("Back", symbol: "chevron.backward") { controller.sendInputs(AskTakeoverInput.deviceBack) }
+    #if os(iOS)
+        /// What a phone has beside its screen, which no click on the picture reaches.
+        @ViewBuilder private func deviceButtons(for device: AskRemoteSurface) -> some View {
+            Group {
+                if device.hasBackButton {
+                    control("Back", symbol: "chevron.backward") { controller.sendInputs(AskTakeoverInput.deviceBack) }
+                }
+                control("Home", symbol: "house") { controller.sendInputs(AskTakeoverInput.deviceHome) }
             }
-            control("Home", symbol: "house") { controller.sendInputs(AskTakeoverInput.deviceHome) }
+            .disabled(!controller.acceptsInput)
         }
-        .disabled(!controller.acceptsInput)
-    }
+    #endif
 
     private var sizeControl: some View {
         control(
@@ -599,12 +640,23 @@ struct OrbitAskTakeoverView: View {
                 .buttonStyle(.bordered).buttonBorderShape(.capsule)
             }
         case .waitingForApproval:
-            waiting(
-                Text("Waiting for someone at \(mac)…"),
-                detail: Text("Approve control in Ohm on \(mac) with Touch ID or its password."),
-                offersCancel: true)
+            if let deviceName = session.remoteDevice?.title {
+                waiting(
+                    Text("Waiting for approval on \(mac)…"),
+                    detail: Text("Approve access to \(deviceName) in Ohm on \(mac)."),
+                    offersCancel: true)
+            } else {
+                waiting(
+                    Text("Waiting for someone at \(mac)…"),
+                    detail: Text("Approve control in Ohm on \(mac) with Touch ID or its password."),
+                    offersCancel: true)
+            }
         case .idle, .connecting:
-            waiting(Text("Connecting to \(mac)…"), offersCancel: true)
+            if let deviceName = session.remoteDevice?.title {
+                waiting(Text("Opening \(deviceName)…"), offersCancel: true)
+            } else {
+                waiting(Text("Connecting to \(mac)…"), offersCancel: true)
+            }
         case .live:
             VStack(spacing: 12) {
                 Text("Choose a source above to continue.").font(.headline)

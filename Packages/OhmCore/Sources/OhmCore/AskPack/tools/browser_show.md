@@ -1,1 +1,1 @@
-Scroll/jump the user's visible tab to `place` (`#t=1501`, `#:~:text=...`, `#id`), `ref`, or `to` (`top`/`bottom`). Link instead when only citing.
+Scroll a tab to `place` (`#t=`, `#:~:text=`, `#id`), `ref`, or `to` (`top`/`bottom`), or pass `reason` to hand the live tab to the person for a step only they may do (2FA, CAPTCHA, passkey, permission prompt, or click-interference refusal). Say in one sentence what to do and end your turn.
