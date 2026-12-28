@@ -175,6 +175,7 @@ final class OhmVoiceEngineTests: XCTestCase {
         let watcher = OhmMenuBarWatcher(
             store: ContextBlockStore(databaseURL: database, preferencesProvider: { preferences }),
             defaults: defaults, voiceDefaults: defaults)
+        watcher.isSecureInputActive = { false }
         let notes = context("com.apple.Notes")
 
         for state in [(true, false), (false, true)] {

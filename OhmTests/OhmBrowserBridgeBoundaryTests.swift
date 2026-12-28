@@ -977,9 +977,6 @@ final class OhmBrowserBridgeBoundaryTests: XCTestCase {
             try await focus("#password", in: page)
             return page.credentialState.fillRequest != nil
         }
-        // A password field left in focus keeps the Mac's secure input on for the tests after this one.
-        _ = try await page.webView.evaluateJavaScript("document.activeElement.blur()")
-        page.webView.window?.makeFirstResponder(nil)
     }
 
     /// Stopping the agents ends what one runs and refuses every later command, whatever was allowed before, until the

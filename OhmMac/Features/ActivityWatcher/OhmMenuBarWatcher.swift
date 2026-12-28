@@ -94,6 +94,8 @@ final class OhmMenuBarWatcher: NSObject {
     @ObservationIgnored let store: ContextBlockStore
     /// Supplies live Private Space and Locked Space state from Ohm's active window before every capture.
     @ObservationIgnored var browserPrivacyProvider: (@MainActor () -> (isPrivateSpace: Bool, isLockedSpace: Bool))?
+    /// Whether the person types a password somewhere on this Mac.
+    @ObservationIgnored var isSecureInputActive: () -> Bool = ActivitySnapshotReader.isSecureInputActive
     /// Opens Ohm Settings directly to the Agents pane.
     @ObservationIgnored var onOpenSettings: (@MainActor () -> Void)?
     /// Opens a new chat in Ohm with a prompt written in its field, for the person to send.
@@ -901,7 +903,7 @@ final class OhmMenuBarWatcher: NSObject {
                 userExcludedBundleIDs: preferences.excludedApps, userExcludedDomains: preferences.excludedDomains)
         }.first
         let isAllowed = gate.evaluateCapture(
-            secureInputActive: ActivitySnapshotReader.isSecureInputActive(), excluded: match != nil,
+            secureInputActive: isSecureInputActive(), excluded: match != nil,
             screenRecordingGranted: hasScreenRecording, accessibilityGranted: hasAccessibility)
         return (isAllowed, match)
     }
