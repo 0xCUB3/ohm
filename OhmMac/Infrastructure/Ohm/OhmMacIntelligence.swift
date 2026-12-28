@@ -61,53 +61,6 @@ extension OhmIntelligenceHost {
             localBackend?.onBackgroundWorkChanged = { [weak ask = intelligence.ask] in
                 ask?.notifyBackgroundWorkChanged()
             }
-            intelligence.ask.registerPendingWorkProvider(
-                AskSessionStore.PendingWorkProvider(
-                    id: "scheduled-tasks",
-                    tasks: { [weak localBackend, weak ask = intelligence.ask] threadID in
-                        guard let store = localBackend?.liveScheduledTaskStore else { return [] }
-                        let fallbackStart =
-                            ask?.threadMetadata(threadID)?.turns.last?.finishedAt
-                            ?? ask?.threadMetadata(threadID)?.updatedAt
-                            ?? Date.distantPast
-                        return store.allTasks().compactMap { task in
-                            guard task.enabled, task.nextRunAt != nil,
-                                task.boundThreadID == threadID || task.ownerThreadID == threadID
-                            else { return nil }
-                            return AskPendingBackgroundTask(
-                                id: task.id.uuidString, source: .scheduledTask, title: task.title,
-                                startedAt: task.lastRunAt ?? fallbackStart)
-                        }
-                    },
-                    cancelTask: { [weak localBackend] threadID, taskID in
-                        guard let store = localBackend?.liveScheduledTaskStore, let uuid = UUID(uuidString: taskID),
-                            let task = store.allTasks().first(where: {
-                                $0.id == uuid && ($0.boundThreadID == threadID || $0.ownerThreadID == threadID)
-                            })
-                        else { return false }
-                        if task.schedule.isOnce {
-                            return
-                                (try? store.delete(
-                                    id: uuid, ownerThreadID: task.ownerThreadID, ownerSpaceID: task.ownerSpaceID))
-                                != nil
-                        }
-                        return
-                            (try? store.pause(
-                                id: uuid, ownerThreadID: task.ownerThreadID, ownerSpaceID: task.ownerSpaceID)) != nil
-                    },
-                    cancelAll: { [weak localBackend] threadID in
-                        guard let store = localBackend?.liveScheduledTaskStore else { return }
-                        for task in store.allTasks()
-                        where task.enabled && (task.boundThreadID == threadID || task.ownerThreadID == threadID) {
-                            if task.schedule.isOnce {
-                                try? store.delete(
-                                    id: task.id, ownerThreadID: task.ownerThreadID, ownerSpaceID: task.ownerSpaceID)
-                            } else {
-                                _ = try? store.pause(
-                                    id: task.id, ownerThreadID: task.ownerThreadID, ownerSpaceID: task.ownerSpaceID)
-                            }
-                        }
-                    }))
             @MainActor func followWatches(
                 _ id: String, _ tasks: @escaping @MainActor (_ threadID: UUID) -> [AskPendingBackgroundTask]
             ) {
