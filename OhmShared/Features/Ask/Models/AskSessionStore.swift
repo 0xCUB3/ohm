@@ -2938,7 +2938,7 @@ final class AskSessionStore {
 
     private func setRemoteTakeover(
         for thread: BrowserAskThread, target: AskTakeoverRequest.Target, title: String, siteHost: String,
-        isManualTakeover: Bool
+        isManualTakeover: Bool, device: AskRemoteSurface? = nil
     ) {
         guard let hostID = thread.hostDeviceID, let sessionID = thread.remoteSessionID,
             takeover.allowsRemoteTakeover(on: hostID)
@@ -2946,7 +2946,7 @@ final class AskSessionStore {
         activeTakeover = AskTakeoverRequest(
             hostDeviceID: hostID, hostName: hostName(for: hostID), chatID: thread.id,
             remoteSessionID: sessionID, target: target, title: title, siteHost: siteHost,
-            isManualTakeover: isManualTakeover)
+            isManualTakeover: isManualTakeover, device: device)
     }
 
     func openRemoteTakeover(for approval: BrowserAskApproval, in thread: BrowserAskThread) {
@@ -2958,7 +2958,8 @@ final class AskSessionStore {
     func openRemoteTakeover(for surface: AskRemoteSurface, in thread: BrowserAskThread) {
         setRemoteTakeover(
             for: thread, target: .surface(surfaceID: surface.id), title: surface.title,
-            siteHost: surface.siteHost ?? surface.title, isManualTakeover: thread.leaseHeldByUser)
+            siteHost: surface.siteHost ?? surface.title, isManualTakeover: thread.leaseHeldByUser,
+            device: surface.kind == .device ? surface : nil)
     }
 
     func openRemoteTakeover(forChat thread: BrowserAskThread, isManualTakeover: Bool) {

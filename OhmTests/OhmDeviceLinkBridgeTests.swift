@@ -783,6 +783,173 @@ final class OhmDeviceLinkBridgeTests: XCTestCase {
         XCTAssertNil(OhmDeviceLinkBridge(archive: archive).device(fingerprint: changedKey))
     }
 
+    func testRemoteDeviceSurfaceRoutesToDevicePanelWhileTabAndAppKeepFullOverlay() throws {
+        let dir = FileManager.default.temporaryDirectory.appending(path: "ohm-device-route-\(UUID().uuidString)")
+        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: dir) }
+        let hostID = UUID()
+        let sessionID = UUID()
+        let bridge = OhmDeviceLinkBridge(archive: .init(url: dir.appending(path: "paired.json")))
+        let ask = AskSessionStore(
+            local: nil, remote: OhmRemoteAskBackend(bridge: bridge),
+            deviceLink: DeviceLinkSessionStore(bridge: bridge, hosting: nil),
+            archive: OhmLocalArchive<[BrowserAskThread]>(url: dir.appending(path: "threads.json")))
+        let thread = BrowserAskThread(id: UUID(), title: "Run app", hostDeviceID: hostID, remoteSessionID: sessionID)
+
+        let device = AskRemoteSurface(
+            RemoteAgentSurface(
+                id: UUID(), kind: .device, title: "iPhone 17", siteHost: "26.0", bundleID: "ios", isWorking: true))
+        let tab = AskRemoteSurface(
+            RemoteAgentSurface(
+                id: UUID(), kind: .tab, title: "Docs", siteHost: "example.com", urlString: "https://example.com"))
+        let app = AskRemoteSurface(
+            RemoteAgentSurface(
+                id: UUID(), kind: .app, title: "Terminal", siteHost: "Terminal", bundleID: "com.apple.Terminal"))
+
+        ask.openRemoteTakeover(for: device, in: thread)
+        let deviceSession = try XCTUnwrap(ask.liveSession)
+        XCTAssertTrue(deviceSession.opensInDevicePanel)
+        XCTAssertEqual(deviceSession.remoteDevice?.id, device.id)
+        XCTAssertEqual(deviceSession.remoteDevice?.title, "iPhone 17")
+
+        for reason in [TakeoverEndReason.permissionRevoked, .timedOut, .targetClosed] {
+            let problem = AskLiveProblem(reason, session: deviceSession)
+            XCTAssertFalse(problem.title.localizedCaseInsensitiveContains("Screen Sharing"))
+            XCTAssertFalse(problem.title.localizedCaseInsensitiveContains("Live Page"))
+        }
+
+        ask.openRemoteTakeover(for: tab, in: thread)
+        XCTAssertEqual(ask.liveSession?.opensInDevicePanel, false)
+        XCTAssertNil(ask.liveSession?.remoteDevice)
+
+        ask.openRemoteTakeover(for: app, in: thread)
+        XCTAssertEqual(ask.liveSession?.opensInDevicePanel, false)
+        XCTAssertNil(ask.liveSession?.remoteDevice)
+    }
+
+    func testClosingRemoteDeviceSessionCallsStopOnce() async throws {
+        let dir = FileManager.default.temporaryDirectory.appending(path: "ohm-device-stop-\(UUID().uuidString)")
+        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: dir) }
+        let host = DeviceIdentity(name: "Mac mini", kind: .macDesktop, isIsolated: true)
+        let stopCounter = StopCounter()
+        let opened = AsyncSignal()
+        let mac = ScriptedDeviceMac(host: host, stopCounter: stopCounter, opened: opened)
+        let bridge = OhmDeviceLinkBridge(archive: .init(url: dir.appending(path: "paired.json")), lanTransport: mac)
+        bridge.remember(
+            LinkedDevice(
+                id: host.deviceID, name: host.name, kind: host.kind, publicKeyFingerprint: host.fingerprint,
+                publicKeyData: host.publicKeyData, grantedScope: .approve))
+        let ask = AskSessionStore(
+            local: nil, remote: OhmRemoteAskBackend(bridge: bridge),
+            deviceLink: DeviceLinkSessionStore(bridge: bridge, hosting: nil),
+            archive: OhmLocalArchive<[BrowserAskThread]>(url: dir.appending(path: "threads.json")))
+        let thread = BrowserAskThread(
+            id: UUID(), title: "Run app", hostDeviceID: host.deviceID, remoteSessionID: UUID())
+        let device = AskRemoteSurface(
+            RemoteAgentSurface(
+                id: UUID(), kind: .device, title: "iPhone 17", siteHost: "26.0", bundleID: "ios", isWorking: true))
+        let frame = try makeMockPhoneJPEG(width: 402, height: 874, title: "Ohm Demo", subtitle: "iOS 26.0")
+        await mac.setFrame(frame, width: 402, height: 874)
+
+        ask.openRemoteTakeover(for: device, in: thread)
+        let session = try XCTUnwrap(ask.liveSession)
+        XCTAssertTrue(session.opensInDevicePanel)
+
+        ask.takeover.start(session)
+        let didOpen = await waitUntil(timeout: .seconds(5)) { await opened.isOpened }
+        XCTAssertTrue(didOpen, "Expected remote device takeover open RPC to reach host")
+        let didGoLive = await waitUntil(timeout: .seconds(5)) {
+            ask.takeover.phase == .live && ask.takeover.hasPicture
+        }
+        XCTAssertTrue(didGoLive, "Expected takeover controller to receive first frame and go live")
+
+        ask.dismiss(session)
+        ask.dismiss(session)
+        _ = await ask.takeover.stop(session.id)
+        let didStop = await waitUntil(timeout: .seconds(5)) { await stopCounter.count > 0 }
+        XCTAssertTrue(didStop, "Expected remote takeover stop RPC on close")
+        try await Task.sleep(for: .milliseconds(50))
+
+        let count = await stopCounter.count
+        XCTAssertEqual(count, 1)
+    }
+
+    private func waitUntil(timeout: Duration, _ predicate: () async -> Bool) async -> Bool {
+        let deadline = ContinuousClock.now + timeout
+        while ContinuousClock.now < deadline {
+            if await predicate() { return true }
+            try? await Task.sleep(for: .milliseconds(15))
+        }
+        return await predicate()
+    }
+
+    private func makeMockPhoneJPEG(
+        width: Int, height: Int, title: String, subtitle: String, accent: NSColor = .systemBlue
+    ) throws -> Data {
+        let rep = try XCTUnwrap(
+            NSBitmapImageRep(
+                bitmapDataPlanes: nil, pixelsWide: width, pixelsHigh: height, bitsPerSample: 8,
+                samplesPerPixel: 4, hasAlpha: true, isPlanar: false, colorSpaceName: .deviceRGB,
+                bytesPerRow: width * 4, bitsPerPixel: 32))
+        let context = try XCTUnwrap(NSGraphicsContext(bitmapImageRep: rep))
+        NSGraphicsContext.saveGraphicsState()
+        NSGraphicsContext.current = context
+        defer { NSGraphicsContext.restoreGraphicsState() }
+        let bounds = CGRect(x: 0, y: 0, width: width, height: height)
+        NSColor(calibratedWhite: 0.96, alpha: 1).setFill()
+        bounds.fill()
+        // Status bar time & Dynamic Island
+        NSColor.black.setFill()
+        NSBezierPath(
+            roundedRect: CGRect(x: width / 2 - 58, y: height - 46, width: 116, height: 32), xRadius: 16, yRadius: 16
+        ).fill()
+        let timeAttrs: [NSAttributedString.Key: Any] = [
+            .font: NSFont.monospacedDigitSystemFont(ofSize: 15, weight: .semibold),
+            .foregroundColor: NSColor.black,
+        ]
+        ("9:41" as NSString).draw(at: CGPoint(x: 32, y: height - 40), withAttributes: timeAttrs)
+        // Header card
+        accent.withAlphaComponent(0.14).setFill()
+        NSBezierPath(
+            roundedRect: CGRect(x: 24, y: height - 220, width: width - 48, height: 140), xRadius: 24, yRadius: 24
+        ).fill()
+        let titleAttrs: [NSAttributedString.Key: Any] = [
+            .font: NSFont.systemFont(ofSize: 28, weight: .bold),
+            .foregroundColor: NSColor.black,
+        ]
+        (title as NSString).draw(at: CGPoint(x: 48, y: height - 148), withAttributes: titleAttrs)
+        let subAttrs: [NSAttributedString.Key: Any] = [
+            .font: NSFont.systemFont(ofSize: 15, weight: .medium),
+            .foregroundColor: NSColor(calibratedWhite: 0.35, alpha: 1),
+        ]
+        (subtitle as NSString).draw(at: CGPoint(x: 48, y: height - 180), withAttributes: subAttrs)
+        // List cards
+        for i in 0..<4 {
+            let y = height - 340 - i * 116
+            NSColor.white.setFill()
+            NSBezierPath(roundedRect: CGRect(x: 24, y: y, width: width - 48, height: 92), xRadius: 20, yRadius: 20)
+                .fill()
+            accent.setFill()
+            NSBezierPath(ovalIn: CGRect(x: 44, y: y + 26, width: 40, height: 40)).fill()
+            NSColor(calibratedWhite: 0.25, alpha: 1).setFill()
+            NSBezierPath(
+                roundedRect: CGRect(x: 100, y: y + 50, width: 160 + (i % 2) * 50, height: 14), xRadius: 7, yRadius: 7
+            ).fill()
+            NSColor(calibratedWhite: 0.72, alpha: 1).setFill()
+            NSBezierPath(
+                roundedRect: CGRect(x: 100, y: y + 26, width: 120 + ((i + 1) % 3) * 30, height: 11), xRadius: 5.5,
+                yRadius: 5.5
+            ).fill()
+        }
+        // Home indicator
+        NSColor(calibratedWhite: 0.15, alpha: 0.85).setFill()
+        NSBezierPath(roundedRect: CGRect(x: width / 2 - 68, y: 12, width: 136, height: 5), xRadius: 2.5, yRadius: 2.5)
+            .fill()
+        context.flushGraphics()
+        return try XCTUnwrap(rep.representation(using: .jpeg, properties: [.compressionFactor: 0.85]))
+    }
+
     private func makeInviteURL(hostName: String, expiresAt: Date) throws -> URL {
         let payload = WireInvite(
             version: 1,
@@ -827,6 +994,7 @@ private final class StubDeviceLinkHost: BrowserDeviceLinkHosting {
 private actor AsyncSignal {
     private var opened = false
     private var waiters: [CheckedContinuation<Void, Never>] = []
+    var isOpened: Bool { opened }
     func wait() async {
         if opened { return }
         await withCheckedContinuation { waiters.append($0) }
@@ -995,4 +1163,122 @@ private actor ScriptedMac: LinkTransport {
         XCTAssertEqual(sent.map(\.filename), ["Pasted Image.jpg", "Pasted Image.jpg"])
         XCTAssertTrue(RemoteChatAttachment.areValid(sent), "What goes along must be what the other Mac takes.")
     }
+}
+
+private actor StopCounter {
+    private(set) var count = 0
+    func increment() { count += 1 }
+}
+
+private final class StubTakeoverCapability: LinkCapability, @unchecked Sendable {
+    let id = TakeoverWire.capabilityID
+    private let onOpen: @Sendable (TakeoverOpenRequest) async throws -> TakeoverOpenResponse
+    private let onUpdate: @Sendable (TakeoverUpdateRequest) async -> TakeoverUpdateResponse
+    private let onStop: @Sendable (TakeoverStopRequest) async -> Bool
+
+    init(
+        onOpen: @escaping @Sendable (TakeoverOpenRequest) async throws -> TakeoverOpenResponse,
+        onUpdate: @escaping @Sendable (TakeoverUpdateRequest) async -> TakeoverUpdateResponse,
+        onStop: @escaping @Sendable (TakeoverStopRequest) async -> Bool
+    ) {
+        self.onOpen = onOpen
+        self.onUpdate = onUpdate
+        self.onStop = onStop
+    }
+
+    func minimumScope(for method: String) -> DeviceLinkScope { .approve }
+
+    func serve(_ call: LinkCall, peer: PeerContext) async throws -> LinkReply {
+        switch call.method {
+        case "open":
+            let request = try DeviceLinkCodec.decode(TakeoverOpenRequest.self, from: call)
+            return try DeviceLinkCodec.reply(call, try await onOpen(request))
+        case "update":
+            let request = try DeviceLinkCodec.decode(TakeoverUpdateRequest.self, from: call)
+            return try DeviceLinkCodec.reply(call, await onUpdate(request))
+        case "stop":
+            let request = try DeviceLinkCodec.decode(TakeoverStopRequest.self, from: call)
+            return LinkReply(callID: call.callID, ok: await onStop(request))
+        default:
+            return .failure(callID: call.callID, message: "Unsupported method '\(call.method)'")
+        }
+    }
+}
+
+private actor ScriptedDeviceMac: LinkTransport {
+    nonisolated let supportedKinds: Set<LinkRouteKind> = [.bonjourLAN]
+    private let host: DeviceIdentity
+    private let stopCounter: StopCounter
+    private let opened: AsyncSignal
+    private var takeoverID = UUID()
+    private var frame: (data: Data, width: Int, height: Int)?
+    private var sequence = 0
+    private var session: LinkSession?
+
+    init(host: DeviceIdentity, stopCounter: StopCounter, opened: AsyncSignal) {
+        self.host = host
+        self.stopCounter = stopCounter
+        self.opened = opened
+    }
+
+    func setFrame(_ data: Data, width: Int, height: Int) {
+        frame = (data, width, height)
+        sequence = 0
+        takeoverID = UUID()
+    }
+
+    private func currentOpenResponse() async -> TakeoverOpenResponse {
+        let id = takeoverID
+        let width = frame?.width ?? 402
+        let height = frame?.height ?? 874
+        await opened.open()
+        if let frame {
+            sequence += 1
+            let event = TakeoverFrameEvent(
+                takeoverID: id, sequence: sequence, geometryGeneration: 1, encoding: .jpeg,
+                isKeyFrame: true, width: frame.width, height: frame.height, payload: frame.data)
+            let session = self.session
+            Task {
+                try? await Task.sleep(for: .milliseconds(40))
+                if let session, let wire = try? TakeoverWire.encodeFrame(event) {
+                    try? await session.emit(event: wire, requiredScope: .approve)
+                }
+            }
+        }
+        return TakeoverOpenResponse(
+            takeoverID: id, geometryGeneration: 1, contentWidth: width, contentHeight: height,
+            siteHost: "iPhone 17", title: "iPhone 17", hostName: host.name,
+            isWaitingApproval: false, targetKind: .device)
+    }
+
+    func dial(_: OhmCore.LinkRoute) async throws -> any LinkPipe {
+        let (client, server) = await InMemoryLinkPipe.makePair()
+        let host = self.host
+        let stopCounter = self.stopCounter
+        let owner = self
+        _ = Task {
+            guard
+                let channel = try? await SecureChannel.establish(over: server, localIdentity: host, isInitiator: false)
+            else { return }
+            let session = LinkSession(channel: channel, grantedScope: .approve)
+            await session.register(
+                StubTakeoverCapability(
+                    onOpen: { [weak owner] _ in
+                        guard let owner else { throw CancellationError() }
+                        return await owner.currentOpenResponse()
+                    },
+                    onUpdate: { request in
+                        TakeoverUpdateResponse(accepted: true, geometryGeneration: request.geometryGeneration)
+                    },
+                    onStop: { _ in
+                        await stopCounter.increment()
+                        return true
+                    }))
+            await session.start()
+            await owner.setSession(session)
+        }
+        return client
+    }
+
+    private func setSession(_ session: LinkSession) { self.session = session }
 }
