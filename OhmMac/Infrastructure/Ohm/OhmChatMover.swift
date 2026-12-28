@@ -206,6 +206,13 @@ final class OhmChatMover {
                 guard let name = parcel.files.first(where: { $0.value == path })?.key else { continue }
                 chat.turns[turn].attachments[index].path = pictures.appending(path: name).path
             }
+            for index in chat.turns[turn].steps.indices {
+                guard let kept = chat.turns[turn].steps[index].keptPicture else { continue }
+                for (place, new) in zip(places, here) where kept.hasPrefix(place + "/") {
+                    chat.turns[turn].steps[index].keptPicture = new + kept.dropFirst(place.count)
+                    break
+                }
+            }
         }
         return chat
     }

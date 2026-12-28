@@ -41,6 +41,8 @@ public struct ChatFilePiece: Codable, Sendable, Equatable {
 public struct ChatFileLink: Sendable, Equatable, Hashable {
     // MARK: - Static Variables
 
+    private static let extraImageExtensions: Set<String> = ["apng", "avif", "jfif", "webp", "heic", "heif"]
+    private static let nonRasterImageExtensions: Set<String> = ["svg", "svgz"]
     private static let codeOrTextExtensions: Set<String> = [
         "swift", "js", "mjs", "cjs", "mts", "cts", "ts", "tsx", "jsx", "py", "pyi", "rb", "rs", "go", "cs", "c", "h",
         "cc", "cpp", "cxx", "hpp", "m", "mm", "java", "kt", "kts", "json", "jsonc", "json5", "jsonl", "ndjson", "yaml",
@@ -69,6 +71,21 @@ public struct ChatFileLink: Sendable, Equatable, Hashable {
 
     public var isPDF: Bool {
         (filename as NSString).pathExtension.lowercased() == "pdf"
+    }
+
+    public var isImage: Bool {
+        Self.isImagePath(path)
+    }
+
+    public static func isImagePath(_ path: String) -> Bool {
+        let ext = (path as NSString).pathExtension.lowercased()
+        guard !ext.isEmpty, !nonRasterImageExtensions.contains(ext) else { return false }
+        if extraImageExtensions.contains(ext) { return true }
+        #if canImport(UniformTypeIdentifiers)
+            return UTType(filenameExtension: ext)?.conforms(to: .image) == true
+        #else
+            return ["png", "jpg", "jpeg", "gif", "tif", "tiff", "bmp", "ico"].contains(ext)
+        #endif
     }
 
     public var isCodeOrText: Bool {

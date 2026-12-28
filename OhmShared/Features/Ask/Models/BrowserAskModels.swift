@@ -185,6 +185,8 @@ struct BrowserAskStep: Identifiable, Hashable, Sendable, Codable {
     var delegated: DelegatedSummary? = nil
     var chatID: UUID? = nil
     var pictureSize: PictureSize? = nil
+    /// Local copy kept inside the chat's `Pictures/<threadID>/` folder when the agent read a picture from a temporary folder.
+    var keptPicture: String? = nil
 
     struct PictureSize: Hashable, Sendable, Codable {
         var width: Int
@@ -228,15 +230,29 @@ struct BrowserAskStep: Identifiable, Hashable, Sendable, Codable {
     private enum CodingKeys: String, CodingKey {
         case id, toolName, detail, kind, isFinished, isError, wasInterrupted, intent, failure, reasoningOffset,
             narrationStart, startedAt, finishedAt, addedLines, removedLines, exitCode, page, workID, delegated,
-            chatID, pictureSize
+            chatID, pictureSize, keptPicture
     }
 
     var isActive: Bool { !isFinished && !isError && wasInterrupted != true }
     var hasWork: Bool { workID != nil || work.map { !$0.isEmpty } == true || failure != nil }
     var picture: String? { picture(in: nil) }
 
-    /// Resolves a viewed image path, including workspace-relative paths and `file://` URLs.
+    /// The filename to display for this step's picture, preferring the original `detail` name over a kept copy's hashed filename.
+    func pictureName(in folder: String?) -> String? {
+        if let original = originalPicture(in: folder) {
+            return (original as NSString).lastPathComponent
+        }
+        return keptPicture.map { ($0 as NSString).lastPathComponent }
+    }
+
+    /// Resolves a viewed image path, preferring the chat's kept copy for temporary files.
     func picture(in folder: String?) -> String? {
+        if let keptPicture, !keptPicture.isEmpty { return keptPicture }
+        return originalPicture(in: folder)
+    }
+
+    /// Resolves the viewed image path from `detail`, including workspace-relative paths and `file://` URLs.
+    func originalPicture(in folder: String?) -> String? {
         guard kind == .read, isFinished, !isError, let rawDetail = detail else { return nil }
         let trimmed = rawDetail.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !trimmed.isEmpty, trimmed.count <= 4096, !trimmed.contains(where: \.isNewline) else { return nil }
@@ -257,13 +273,30 @@ struct BrowserAskStep: Identifiable, Hashable, Sendable, Codable {
         } else {
             return nil
         }
-        guard candidate.hasPrefix("/") else { return nil }
-        let ext = (candidate as NSString).pathExtension.lowercased()
-        guard !ext.isEmpty else { return nil }
-        let isImage =
-            UTType(filenameExtension: ext)?.conforms(to: .image) == true
-            || ["apng", "avif", "jfif", "webp", "heic", "heif"].contains(ext)
-        return isImage ? candidate : nil
+        guard candidate.hasPrefix("/"), ChatFileLink.isImagePath(candidate) else { return nil }
+        return candidate
+    }
+
+    /// Whether `path` sits inside a system temporary folder whose contents may be cleaned up right after reading.
+    static func isTemporaryPath(_ path: String) -> Bool {
+        let prefixes: [String] = {
+            var list = [
+                "/tmp/", "/private/tmp/", "/var/tmp/", "/private/var/tmp/",
+                "/var/folders/", "/private/var/folders/",
+            ]
+            for url in [FileManager.default.temporaryDirectory, URL(filePath: NSTemporaryDirectory())] {
+                let raw = url.standardizedFileURL.path(percentEncoded: false)
+                let resolved = url.resolvingSymlinksInPath().path(percentEncoded: false)
+                for p in [raw, resolved] where p.hasPrefix("/") {
+                    let slashed = p.hasSuffix("/") ? p : p + "/"
+                    if !list.contains(slashed) { list.append(slashed) }
+                }
+            }
+            return list
+        }()
+        let standardized = URL(filePath: path).standardizedFileURL.path(percentEncoded: false)
+        let resolved = URL(filePath: path).resolvingSymlinksInPath().path(percentEncoded: false)
+        return prefixes.contains { standardized.hasPrefix($0) || resolved.hasPrefix($0) }
     }
 
     mutating func add(_ newer: AgentStepWork) {
@@ -314,6 +347,7 @@ extension BrowserAskStep {
         delegated = try c.opt(.delegated)
         chatID = try c.opt(.chatID)
         pictureSize = try c.opt(.pictureSize)
+        keptPicture = try c.opt(.keptPicture)
     }
 }
 

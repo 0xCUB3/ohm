@@ -1,8 +1,9 @@
 import AppKit
+import OhmCore
 import QuickLook
 import SwiftUI
 
-/// The files a finished turn made, under its reply: a click looks inside, and each drags out as the file itself.
+/// The files a finished turn made, under its reply: pictures show as thumbnails, and other files open or drag out.
 struct OrbitAskMadeFilesView: View {
     // MARK: - Static Variables
 
@@ -18,27 +19,49 @@ struct OrbitAskMadeFilesView: View {
     @State private var files: [URL] = []
     @State private var previewed: URL?
 
+    private var pictureFiles: [URL] {
+        files.filter { ChatFileLink.isImagePath($0.path) }
+    }
+
+    private var otherFiles: [URL] {
+        files.filter { !ChatFileLink.isImagePath($0.path) }
+    }
+
     // MARK: - Body
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 4) {
-            ForEach(files.prefix(Self.maximumShown), id: \.self) { file in
-                row(file)
+        let pictures = pictureFiles
+        let others = otherFiles
+        VStack(alignment: .leading, spacing: 6) {
+            if !pictures.isEmpty {
+                OrbitAskViewedImagesView(
+                    images: pictures.map { OrbitAskPictureItem(name: $0.lastPathComponent, source: $0.path) },
+                    maxHeight: 112, singleMaxHeight: 160
+                )
+                .accessibilityIdentifier("orbit-ask-made-pictures")
             }
-            if files.count > Self.maximumShown {
-                Button("Show All \(files.count) in Finder") {
-                    NSWorkspace.shared.activateFileViewerSelecting(files)
+            if !others.isEmpty {
+                VStack(alignment: .leading, spacing: 4) {
+                    ForEach(others.prefix(Self.maximumShown), id: \.self) { file in
+                        row(file)
+                    }
+                    if others.count > Self.maximumShown {
+                        Button("Show All \(others.count) in Finder") {
+                            NSWorkspace.shared.activateFileViewerSelecting(others)
+                        }
+                        .buttonStyle(.link)
+                        .font(.system(size: 12))
+                    }
                 }
-                .buttonStyle(.link)
-                .font(.system(size: 12))
             }
         }
-        .quickLookPreview($previewed, in: files)
+        .quickLookPreview($previewed, in: others)
         .task(id: turn.finishedAt) {
             guard turn.finishedAt != nil else { return }
             let (turn, workspacePath) = (turn, workspacePath)
-            // What the reply shows is there already.
-            let shown = Set(OrbitAskMarkdown.files(in: turn.reply))
+            // What the reply already embeds or links as a picture is shown inline.
+            let rawShown = OrbitAskMarkdown.files(in: turn.reply) + OrbitAskMarkdown.linkedImageFiles(in: turn.reply)
+            let shown = Set(rawShown.compactMap { ChatFileLink.resolve($0, in: workspacePath) ?? $0 })
             files = await Task.detached(priority: .utility) {
                 BrowserAskMadeFiles(of: turn, workspacePath: workspacePath).urls
                     .filter { !shown.contains($0.path(percentEncoded: false)) }

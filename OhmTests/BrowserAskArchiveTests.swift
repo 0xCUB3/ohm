@@ -2786,6 +2786,97 @@ final class BrowserAskArchiveTests: XCTestCase {
         XCTAssertFalse(isThere(folder))
     }
 
+    func testTemporaryViewedPictureIsKeptSmallAndServedOnlyForItsChat() async throws {
+        let fixture = makeDeviceLinkFixture()
+        let backend = Self.makeReadyEventStreamBackend()
+        let store = makeStore(local: backend)
+        await store.refreshProviders()
+        store.isSpaceLocked = { _ in false }
+        let chat = store.startThread(in: fixture.openSpaceID)
+
+        let tempDir = FileManager.default.temporaryDirectory.appending(path: "ohm-pic-test-\(UUID().uuidString)")
+        try FileManager.default.createDirectory(at: tempDir, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: tempDir) }
+        let tempFile = tempDir.appending(path: "comp16-3.png")
+        let otherFile = tempDir.appending(path: "never-shown.png")
+        try Self.writeSolidPNG(to: tempFile, width: 600, height: 776)
+        try Self.writeSolidPNG(to: otherFile, width: 64, height: 64)
+
+        store.send("Check page", in: chat.id)
+        await backend.waitForRun()
+        backend.emit(.stepStarted(id: "read-1", toolName: "read"))
+        backend.emit(
+            .stepDetail(id: "read-1", detail: tempFile.path(percentEncoded: false), kind: .read))
+        backend.emit(.stepFinished(id: "read-1", isError: false))
+        // Wait for stepFinished to snapshot the temporary file before simulating `rm`.
+        var step: BrowserAskStep?
+        for _ in 0..<500 {
+            if let found = store.thread(chat.id)?.turns.last?.steps.first(where: { $0.id == "read-1" }),
+                found.isFinished
+            {
+                step = found
+                break
+            }
+            try await Task.sleep(for: .milliseconds(5))
+        }
+        let finishedStep = try XCTUnwrap(step)
+        let keptPath = try XCTUnwrap(finishedStep.keptPicture, "Temporary image must be kept on step finish.")
+        try FileManager.default.removeItem(at: tempFile)
+        XCTAssertFalse(FileManager.default.fileExists(atPath: tempFile.path(percentEncoded: false)))
+
+        backend.emit(.completed("Done."))
+        backend.finishStream()
+        for _ in 0..<500 where store.thread(chat.id)?.turns.last?.state != .done {
+            try await Task.sleep(for: .milliseconds(5))
+        }
+
+        // Wait briefly for background compaction to settle if it re-encoded the snapshot.
+        for _ in 0..<500 {
+            if store.thread(chat.id)?.turns.last?.steps.first?.pictureSize != nil { break }
+            try await Task.sleep(for: .milliseconds(10))
+        }
+        let thread = try XCTUnwrap(store.thread(chat.id))
+        let persistedStep = try XCTUnwrap(thread.turns.last?.steps.first(where: { $0.id == "read-1" }))
+        let finalPath = try XCTUnwrap(persistedStep.picture(in: thread.workspacePath))
+        XCTAssertTrue(finalPath.hasPrefix(store.picturesDirectory(for: chat.id).path(percentEncoded: false)))
+        XCTAssertEqual(persistedStep.pictureName(in: thread.workspacePath), "comp16-3.png")
+        XCTAssertTrue(
+            FileManager.default.fileExists(atPath: finalPath), "Kept copy must survive deletion of /tmp file.")
+        XCTAssertEqual(persistedStep.pictureSize, .init(width: 600, height: 776))
+        XCTAssertTrue(FileManager.default.fileExists(atPath: keptPath) || finalPath != keptPath)
+
+        let allowed = OhmMacDeviceLinkHost.shownFiles(
+            in: thread, core: fixture.core, spaceAccess: fixture.spaceAccess)
+        let keptPiece = LinkedFileReader.piece(
+            for: ChatFileRequest(sessionID: thread.id, path: finalPath), shown: allowed)
+        XCTAssertNotNil(keptPiece, "Linked device may fetch a picture the chat's own step kept.")
+        let refusedPiece = LinkedFileReader.piece(
+            for: ChatFileRequest(sessionID: thread.id, path: otherFile.path(percentEncoded: false)), shown: allowed)
+        XCTAssertNil(refusedPiece, "Linked device must still be refused a file the chat never showed.")
+
+        store.deleteThread(chat.id)
+        XCTAssertFalse(FileManager.default.fileExists(atPath: finalPath))
+        XCTAssertFalse(
+            FileManager.default.fileExists(atPath: store.picturesDirectory(for: chat.id).path(percentEncoded: false)))
+    }
+
+    private static func writeSolidPNG(to url: URL, width: Int, height: Int) throws {
+        let colorSpace = CGColorSpaceCreateDeviceRGB()
+        guard
+            let context = CGContext(
+                data: nil, width: width, height: height, bitsPerComponent: 8, bytesPerRow: 0,
+                space: colorSpace,
+                bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue)
+        else { throw CocoaError(.fileWriteUnknown) }
+        context.setFillColor(red: 0.18, green: 0.44, blue: 0.85, alpha: 1.0)
+        context.fill(CGRect(x: 0, y: 0, width: width, height: height))
+        guard let image = context.makeImage(),
+            let destination = CGImageDestinationCreateWithURL(url as CFURL, "public.png" as CFString, 1, nil)
+        else { throw CocoaError(.fileWriteUnknown) }
+        CGImageDestinationAddImage(destination, image, nil)
+        guard CGImageDestinationFinalize(destination) else { throw CocoaError(.fileWriteUnknown) }
+    }
+
     func testALinkWithAnIconIsCopiedAndFoundAsTheReplyWroteIt() {
         let store = makeStore()
         let sites = OrbitAskSites(core: OhmKernel.hostingPages()) { _ in false }
