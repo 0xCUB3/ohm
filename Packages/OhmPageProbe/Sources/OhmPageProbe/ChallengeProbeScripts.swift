@@ -244,13 +244,6 @@ extension ProbeScript {
             if (!answer?.text) return;
             if (!found.input.isConnected || found.input.value.trim()) return;
             setInputValue(found.input, answer.text);
-            const button = [...found.scope.querySelectorAll('button, input[type="submit"], [role="button"]')].find((candidate) => {
-              if (!isVisible(candidate) || candidate.disabled) return false;
-              const label = [candidate.textContent, candidate.value, candidate.getAttribute("aria-label")].join(" ").toLowerCase();
-              if (/\b(checkout|purchase|order|payment|pay|buy|cart|book|subscribe|sign.?in|sign.?up|delete|deletion|transfer)\b/.test(label)) return false;
-              return /\b(verify|submit|check|captcha|answer|done)\b/.test(label);
-            });
-            if (button) clickElement(button);
           };
 
           // MARK: - Challenge frames
