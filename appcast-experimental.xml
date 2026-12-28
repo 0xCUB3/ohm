@@ -7,6 +7,15 @@ IMPORTANT: This file was signed by Sparkle. Any modifications to this file requi
     <description>Signed experimental builds of Ohm for macOS.</description>
     <language>en</language>
     <item>
+      <title>Ohm 0.11.165 (Build 177)</title>
+      <pubDate>Mon, 28 Dec 2026 16:07:17 GMT</pubDate>
+      <sparkle:version>177</sparkle:version>
+      <sparkle:shortVersionString>0.11.165</sparkle:shortVersionString>
+      <sparkle:minimumSystemVersion>15.0</sparkle:minimumSystemVersion>
+      <description><![CDATA[<ul><li>View Screen now opens a Mac picker if more than one Mac is paired and will let you share browser tabs even without Screen Recording access.</li><li>Remote Mac permissions will no longer show a button to go to local System Settings and will be checked the same way on both macOS and iOS.</li><li>Same-chat background watchers and one-shot timers will show a waiting indicator, and daily routines will continue running even if the original chat is deleted.</li></ul>]]></description>
+      <enclosure url="https://github.com/0xCUB3/ohm/releases/download/experimental-0.11.165-2026-12-28-35cb9772/Ohm-0.11.165-b177-35cb9772-arm64.dmg" sparkle:edSignature="zx2cArPb4+GPa2RvvIJUxHbfODP26hC5lD04mSe/zorshrrK+XMqS99omny7DXgmNrJbfCdWhNrWmT/RlO25Aw==" length="240717886" type="application/octet-stream" />
+    </item>
+    <item>
       <title>Ohm 0.11.165 (Build 176)</title>
       <pubDate>Mon, 28 Dec 2026 14:49:39 +0000</pubDate>
       <sparkle:version>176</sparkle:version>
@@ -52,6 +61,6 @@ IMPORTANT: This file was signed by Sparkle. Any modifications to this file requi
   </channel>
 </rss>
 <!-- sparkle-signatures:
-edSignature: wuJjwyuz0ypPg3YlUTb6OFcxtePn2pJmOXJKD7yQj7ai7Stvo/LwrIEMbxBue27DN9uNrXXt/pfiLrzj6k4/DQ==
-length: 4160
+edSignature: GIeD2F1USW7Z54lvv1fiRDernRVz8qL47KuNQlBwTsE+lbxA+biADnF3/YxMyMzLRrFBSKwZylTkmXHhkIi5BQ==
+length: 5306
 -->
