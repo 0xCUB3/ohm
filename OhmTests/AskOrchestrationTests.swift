@@ -81,7 +81,6 @@ final class AskOrchestrationTests: XCTestCase {
             from: parent.id, turn: turnID)
         let child = try XCTUnwrap(UUID(uuidString: result.childThreadId).flatMap(store.thread))
         XCTAssertEqual([child.providerID, child.modelID, child.effortID], ["codex", "gpt-6.2-astra", "high"])
-        XCTAssertNil(store.subagentModels(for: child.id), "A subagent does its part itself.")
     }
 
     func testCrossProviderDelegationFreshContextTrustCeilingAndParentWakeup() async throws {

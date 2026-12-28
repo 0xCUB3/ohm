@@ -1,0 +1,9 @@
+{
+  "entries": [
+    {
+      "id": "subagents-use-the-chats-model",
+      "category": "fixed",
+      "message": "A subagent works on the same model as the chat that started it, unless the agent picks another."
+    }
+  ]
+}
