@@ -162,8 +162,9 @@ public actor ClaudeCodeHarness: WarmSessionHarness {
                     out.append(.textDelta(suffix))
                 }
                 for item in content {
-                    guard (item["type"] as? String) == "tool_use", let name = item["name"] as? String else { continue }
+                    guard (item["type"] as? String) == "tool_use", let used = item["name"] as? String else { continue }
                     let id = (item["id"] as? String) ?? UUID().uuidString
+                    let (name, input) = HarnessToolKind.calledTool(used, item["input"] as? [String: Any])
                     let canonical = HarnessToolKind.canonicalOhmToolName(name)
                     let lowered = canonical.lowercased()
                     if lowered == "toolsearch" {
@@ -171,7 +172,6 @@ public actor ClaudeCodeHarness: WarmSessionHarness {
                         continue
                     }
                     let normalized = (lowered == "todowrite" || lowered == "todo_write") ? "TodoWrite" : canonical
-                    let input = item["input"] as? [String: Any]
                     toolNames[id] = normalized
                     let detail = ClaudeCodeHarness.toolDetail(name: normalized, input: input)
                     out += ClaudeCodeHarness.toolEventPair(

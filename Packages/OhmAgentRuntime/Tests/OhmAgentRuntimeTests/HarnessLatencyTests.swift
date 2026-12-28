@@ -290,4 +290,10 @@ struct ACPLatencyTests {
         #expect(events.isEmpty, "a stopped turn reports nothing")
         #expect(await harness.spawnCount == 1)
     }
+
+    @Test("A call through tool_call shows the tool it is for")
+    func aCallThroughToolCallShowsItsTool() {
+        #expect(HarnessToolKind.calledTool("mcp__ohm__tool_call", ["name": "computer"]).name == "computer")
+        #expect(HarnessToolKind.calledTool("browser_read", ["name": "x"]).name == "browser_read")
+    }
 }

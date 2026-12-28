@@ -1554,17 +1554,17 @@ public actor CodexHarness: WarmSessionHarness {
                 ?? HarnessToolKind.extractTarget(from: item["action"] as? [String: Any], keys: ["query"]).target
             return (query ?? "web_search", .webSearch, query, nil)
         case "mcp_tool_call", "mcpToolCall":
-            let rawTool = (item["tool"] as? String) ?? (item["name"] as? String) ?? itemType
+            let (rawTool, args) = HarnessToolKind.calledTool(
+                (item["tool"] as? String) ?? (item["name"] as? String) ?? itemType,
+                (item["arguments"] as? [String: Any]) ?? (item["arguments"] as? String).flatMap(OhmJSON.parseObject))
             let server = SubprocessLifecycle.sanitizedNonEmpty(item["server"] as? String)
             let tool =
                 HarnessToolKind.isOhmToolName(rawTool, server: server)
                 ? HarnessToolKind.canonicalOhmToolName(rawTool)
                 : rawTool.trimmingCharacters(in: .whitespacesAndNewlines)
-            let args =
-                (item["arguments"] as? [String: Any]) ?? (item["arguments"] as? String).flatMap(OhmJSON.parseObject)
             let found = HarnessToolKind.extractTarget(
                 from: args,
-                keys: ["url", "urls", "query", "file_path", "path", "pattern", "command", "cmd", "selector"])
+                keys: ["url", "urls", "query", "file_path", "path", "pattern", "command", "cmd", "selector", "app"])
             let value = found.target ?? server.flatMap { $0.lowercased() == "ohm" ? nil : "\($0)/\(tool)" }
             return (
                 tool, HarnessToolKind.ohmToolKind(for: rawTool, server: server) ?? .mcp,

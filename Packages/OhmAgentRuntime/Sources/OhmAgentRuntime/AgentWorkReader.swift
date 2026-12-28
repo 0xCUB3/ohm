@@ -32,8 +32,8 @@ struct AgentWorkReader {
         return content.compactMap { item in
             switch item["type"] as? String {
             case "tool_use":
-                guard let id = item["id"] as? String, let name = item["name"] as? String else { return nil }
-                let input = item["input"] as? [String: Any]
+                guard let id = item["id"] as? String, let used = item["name"] as? String else { return nil }
+                let (name, input) = HarnessToolKind.calledTool(used, item["input"] as? [String: Any])
                 return started(id, tool: name, kind: ClaudeCodeHarness.toolDetail(name: name, input: input).kind, input)
             case "tool_result":
                 guard let id = item["tool_use_id"] as? String else { return nil }
@@ -173,9 +173,9 @@ struct AgentWorkReader {
             }
         case "web_search", "webSearch": work.links = Self.links(in: item["results"])
         case "mcp_tool_call", "mcpToolCall":
-            let tool = item["tool"] as? String ?? type
-            let input =
-                item["arguments"] as? [String: Any] ?? (item["arguments"] as? String).flatMap(OhmJSON.parseObject)
+            let (tool, input) = HarnessToolKind.calledTool(
+                item["tool"] as? String ?? type,
+                item["arguments"] as? [String: Any] ?? (item["arguments"] as? String).flatMap(OhmJSON.parseObject))
             let named = (item["server"] as? String ?? "").lowercased() == "ohm" ? "ohm/" + tool : tool
             let given = started(id, tool: named, kind: .mcp, input ?? [:])
             return Self.list(isDone ? finished(id, result: item["result"]) : given)

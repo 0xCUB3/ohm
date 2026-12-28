@@ -1016,6 +1016,14 @@ public enum HarnessToolKind: String, Sendable, Codable, Equatable, Hashable {
         return trimmed
     }
 
+    /// The tool a call is really for, with what it is given, when it goes through Ohm's `tool_call`.
+    static func calledTool(_ raw: String, _ arguments: [String: Any]?) -> (name: String, arguments: [String: Any]?) {
+        guard canonicalOhmToolName(raw).lowercased() == "tool_call", let name = arguments?["name"] as? String,
+            !name.isEmpty
+        else { return (raw, arguments) }
+        return (name, arguments?["arguments"] as? [String: Any])
+    }
+
     public static func isOhmToolName(_ raw: String, server: String? = nil) -> Bool {
         if let trimmedServer = SubprocessLifecycle.sanitizedNonEmpty(server) {
             return trimmedServer.lowercased() == "ohm"

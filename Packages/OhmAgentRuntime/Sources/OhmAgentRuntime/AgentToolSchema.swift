@@ -1054,7 +1054,7 @@ public enum AgentToolCatalog {
         "browser_batch", "browser_read", "browser_screenshot", "browser_navigate", "browser_inspect",
         "browser_sign_in", "browser_fetch", "browser_search", "browser_repl", "orchestrator_capabilities",
         "delegate_task", "task_status", "task_cancel", "thread_read", "watch_background", "watch_pull_request",
-        "schedule_task",
+        "schedule_task", "computer", "activity_search", "activity_recent", "activity_read", "browser_menu",
         "memory_recall", "memory_remember", "ask_question", "tool_search", "tool_call",
     ]
     /// Accepted keys for strict `browser_*` argument validation (including internal/legacy aliases).
