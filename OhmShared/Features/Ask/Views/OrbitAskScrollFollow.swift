@@ -753,7 +753,11 @@ struct OrbitAskTranscriptScrollView<Content: View>: View {
             .onChange(of: scrollIdentity) {
                 pace?.stopGliding()
                 keeper.open()
-                if reading?.place == nil { goToLatest(proxy, animated: false) }
+                #if os(iOS)
+                    if reading?.place == nil { goToLatest(proxy, animated: false) }
+                #else
+                    if reading?.place == nil { move(to: .latest) }
+                #endif
             }
             .task(id: scrollIdentity) {
                 // The chat's turns are known by now. Those around the place the person left it at get their heights.

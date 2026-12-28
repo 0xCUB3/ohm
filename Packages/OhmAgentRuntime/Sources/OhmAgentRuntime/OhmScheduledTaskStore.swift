@@ -237,6 +237,7 @@ public final class OhmScheduledTaskStore: Sendable {
         var stopped = false
         var loaded = false
         var tasks: [UUID: OhmScheduledTask] = [:]
+        var waitingByThread: [UUID: [OhmScheduledTask]] = [:]
         var timer: DispatchSourceTimer?
         var armedFireDate: Date?
         var inFlightIDs: Set<UUID> = []
@@ -354,6 +355,15 @@ public final class OhmScheduledTaskStore: Sendable {
         }
     }
 
+    /// Returns enabled waiting tasks bound to `threadID` (one-shot timers and same-chat watchers) in O(1) without
+    /// copying or sorting the full task store.
+    public func activeWaitingTasks(for threadID: UUID) -> [OhmScheduledTask] {
+        state.withLock { current in
+            if !current.loaded { loadLocked(&current) }
+            return current.waitingByThread[threadID] ?? []
+        }
+    }
+
     private static func sorted(_ tasks: some Sequence<OhmScheduledTask>) -> [OhmScheduledTask] {
         tasks.sorted { lhs, rhs in
             switch (lhs.nextRunAt, rhs.nextRunAt) {
@@ -431,6 +441,7 @@ public final class OhmScheduledTaskStore: Sendable {
             try task.validateGate()
             try persist(Array(current.tasks.values) + [task])
             current.tasks[task.id] = task
+            rebuildWaitingIndexLocked(&current)
         }
         reconcile()
         notifyChange()
@@ -477,6 +488,7 @@ public final class OhmScheduledTaskStore: Sendable {
             }
             try persist(current.tasks.values.filter { $0.id != id } + [candidate])
             current.tasks[id] = candidate
+            rebuildWaitingIndexLocked(&current)
             return candidate
         }
         reconcile()
@@ -514,6 +526,7 @@ public final class OhmScheduledTaskStore: Sendable {
             }
             try persist(current.tasks.values.filter { $0.id != id })
             current.tasks.removeValue(forKey: id)
+            rebuildWaitingIndexLocked(&current)
         }
         reconcile()
         notifyChange()
@@ -621,6 +634,7 @@ public final class OhmScheduledTaskStore: Sendable {
                 }
             }
             current.tasks[request.id] = task
+            rebuildWaitingIndexLocked(&current)
             current.inFlightIDs.insert(request.id)
             Task { [task, hook] in
                 await self.executeClaimed(task: task, manual: false, event: hook.reference(for: request))
@@ -721,6 +735,7 @@ public final class OhmScheduledTaskStore: Sendable {
                 stored.nextRunAt = nil
             }
             current.tasks[task.id] = stored
+            rebuildWaitingIndexLocked(&current)
             try? persist(Array(current.tasks.values))
         }
         reconcile()
@@ -742,6 +757,18 @@ public final class OhmScheduledTaskStore: Sendable {
             }
             current.tasks[task.id] = task
         }
+        rebuildWaitingIndexLocked(&current)
+    }
+
+    private func rebuildWaitingIndexLocked(_ current: inout State) {
+        var index: [UUID: [OhmScheduledTask]] = [:]
+        for task in current.tasks.values
+        where task.enabled && task.nextRunAt != nil && (task.schedule.isOnce || !task.freshSession) {
+            guard let threadID = task.boundThreadID else { continue }
+            index[threadID, default: []].append(task)
+        }
+        for key in index.keys { index[key] = Self.sorted(index[key]!) }
+        current.waitingByThread = index
     }
 
     private func persist(_ tasks: [OhmScheduledTask]) throws {

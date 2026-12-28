@@ -154,7 +154,7 @@ struct OrbitAskWorkTimelineView: View, Equatable {
     /// offsets from the matching transcript so the agent's words stay messages when expanded.
     private var narratedTurn: BrowserAskTurn {
         guard !turn.reasoning.isEmpty, let links, links.turn.id == turn.id,
-            let original = links.ask.threadMetadata(links.threadID)?.turns.last(where: { $0.id == turn.id }),
+            let original = links.ask.threadMetadataSnapshot(links.threadID)?.turns.last(where: { $0.id == turn.id }),
             original.steps.count > turn.steps.count, original.reasoning == turn.reasoning,
             original.steps.contains(where: { $0.narrationStart != nil && OrbitAskWorkSummary.isSilent($0) }),
             OrbitAskWorkSummary.withoutSilentSteps(original).steps == turn.steps
@@ -274,12 +274,11 @@ struct OrbitAskWorkTimelineView: View, Equatable {
         } label: {
             HStack(spacing: 6) {
                 if isRunning {
-                    TimelineView(.periodic(from: .now, by: 1)) { context in
-                        if isThinking {
-                            OrbitActivityShimmer(reduceMotion: reduceMotion) { label(context.date) }
-                        } else {
-                            label(context.date).foregroundStyle(OrbitAskStepMetrics.quiet)
-                        }
+                    let clock = TimelineView(.periodic(from: .now, by: 1)) { label($0.date) }
+                    if isThinking {
+                        OrbitActivityShimmer(reduceMotion: reduceMotion) { clock }
+                    } else {
+                        clock.foregroundStyle(OrbitAskStepMetrics.quiet)
                     }
                 } else {
                     label(.now).foregroundStyle(OrbitAskStepMetrics.quiet)

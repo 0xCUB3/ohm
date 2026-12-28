@@ -1619,3 +1619,126 @@ private final class StubOrchestrationBackend: BrowserAskBackend {
     func answer(approvalID: UUID, allowed: Bool, always: Bool, hostDeviceID: UUID?) async -> Bool { false }
     func shutdown() async {}
 }
+
+@MainActor
+final class AskStreamingInvalidationTests: XCTestCase {
+    private let dir = FileManager.default.temporaryDirectory.appending(path: "ohm-stream-inv-\(UUID().uuidString)")
+    private lazy var archive = OhmLocalArchive<[BrowserAskThread]>(url: dir.appending(path: "threads.json"))
+
+    override func tearDown() async throws {
+        try? FileManager.default.removeItem(at: dir)
+    }
+
+    /// A chat that streams text/reasoning deltas must invalidate only its own transcript signal — never the thread list
+    /// (sidebar rows, `triageBuckets`, shell summaries) and never another chat's transcript/finished messages.
+    func testStreamingDeltasDoNotInvalidateOtherChatsOrSidebar() async throws {
+        let backend = StubOrchestrationBackend(providers: [
+            BrowserAskProvider(
+                id: "claude", title: "Claude Code", symbol: "sparkles",
+                models: [
+                    BrowserAskModel(
+                        id: "claude-sonnet", title: "Sonnet",
+                        efforts: [BrowserAskEffort(id: "high", title: "High")],
+                        defaultEffortID: "high", isDefault: true)
+                ], isReady: true)
+        ])
+        let store = AskSessionStore(
+            local: backend,
+            remote: StubOrchestrationBackend(providers: []),
+            deviceLink: DeviceLinkSessionStore(bridge: OhmDeviceLinkBridge(), hosting: nil),
+            archive: archive)
+        store.isSpaceLocked = { _ in false }
+        await store.refreshProviders()
+
+        let spaceID = UUID()
+        let streaming = store.startThread(in: spaceID)
+        let other = store.startThread(in: spaceID)
+        store.renameThread(other.id, to: "Other")
+        store.show(other.id)
+        store.send("first", in: other.id)
+        await backend.waitForRun(threadID: other.id)
+        backend.emit(.completed("Finished reply."), threadID: other.id)
+        backend.finish(threadID: other.id)
+        while store.threadMetadataSnapshot(other.id)?.isRunning == true { await Task.yield() }
+        // Let the finished turn's `finish` task complete before arming streaming invalidation checks.
+        await Task.yield()
+        await Task.yield()
+
+        store.renameThread(streaming.id, to: "Streaming")
+        store.show(streaming.id)
+        store.send("stream me", in: streaming.id)
+        await backend.waitForRun(threadID: streaming.id)
+        guard let turnID = store.threadMetadataSnapshot(streaming.id)?.runningTurn?.id else {
+            return XCTFail("Expected running turn")
+        }
+
+        // Track invalidations deterministically with Observation — zero timing thresholds.
+        var sidebarInvalidations = 0
+        var otherContentInvalidations = 0
+        var streamingContentInvalidations = 0
+        var shellInvalidations = 0
+        var finishedTurnInvalidations = 0
+
+        let otherFinishedTurn = store.threadContentSnapshot(other.id)?.turns.last
+
+        func armAll() {
+            withObservationTracking {
+                _ = store.triageBuckets(in: spaceID, workingShelfEnabled: true)
+            } onChange: {
+                MainActor.assumeIsolated { sidebarInvalidations += 1 }
+            }
+            withObservationTracking {
+                _ = store.shellStatusSummaries(in: spaceID)
+            } onChange: {
+                MainActor.assumeIsolated { shellInvalidations += 1 }
+            }
+            withObservationTracking {
+                store.observeContent(of: other.id)
+            } onChange: {
+                MainActor.assumeIsolated { otherContentInvalidations += 1 }
+            }
+            withObservationTracking {
+                store.observeContent(of: streaming.id)
+            } onChange: {
+                MainActor.assumeIsolated { streamingContentInvalidations += 1 }
+            }
+            withObservationTracking {
+                _ = store.threadMetadataSnapshot(other.id)?.turns.last
+            } onChange: {
+                MainActor.assumeIsolated { finishedTurnInvalidations += 1 }
+            }
+        }
+
+        armAll()
+        for step in 0..<8 {
+            backend.emit(.stepStarted(id: "call-\(step)", toolName: "Bash"), threadID: streaming.id)
+            backend.emit(
+                .stepDetail(id: "call-\(step)", detail: "echo \(step)", kind: .command), threadID: streaming.id)
+            backend.emit(.reasoningDelta("thinking \(step) "), threadID: streaming.id)
+            backend.emit(.textDelta("word\(step) "), threadID: streaming.id)
+            backend.emit(.stepFinished(id: "call-\(step)", isError: false), threadID: streaming.id)
+            while store.threadContentSnapshot(streaming.id)?.turns.last?.steps.last?.isFinished != true
+                || store.threadContentSnapshot(streaming.id)?.turns.last?.steps.count != step + 1
+            {
+                await Task.yield()
+            }
+        }
+        // Flush any buffered deltas synchronously without relying on timers.
+        store.setTurn(turnID, in: streaming.id, syncsShell: false, notifiesThreads: false) { turn in
+            turn.reply += "final-delta"
+        }
+
+        XCTAssertEqual(sidebarInvalidations, 0, "Streaming deltas and steps must not invalidate sidebar/triageBuckets")
+        XCTAssertEqual(shellInvalidations, 0, "Streaming deltas and steps must not invalidate shell status summaries")
+        XCTAssertEqual(otherContentInvalidations, 0, "Streaming deltas and steps must not invalidate another chat")
+        XCTAssertEqual(finishedTurnInvalidations, 0, "Streaming deltas and steps must not invalidate finished turns")
+        XCTAssertGreaterThan(streamingContentInvalidations, 0, "Streaming deltas must invalidate the streaming chat")
+        XCTAssertEqual(store.threadContentSnapshot(other.id)?.turns.last, otherFinishedTurn)
+
+        // Finishing the turn must notify list/shell observers once so status chrome updates.
+        backend.emit(.completed("Done."), threadID: streaming.id)
+        backend.finish(threadID: streaming.id)
+        while store.threadMetadataSnapshot(streaming.id)?.isRunning == true { await Task.yield() }
+        XCTAssertGreaterThan(sidebarInvalidations, 0, "Completing a turn must update sidebar status")
+    }
+}

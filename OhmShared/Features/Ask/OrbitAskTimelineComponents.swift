@@ -280,6 +280,15 @@ private struct OrbitActivityBandRoot<Content: View>: View {
             override func hitTest(_ point: NSPoint) -> NSView? { nil }
             override func viewDidMoveToWindow() {
                 super.viewDidMoveToWindow()
+                NotificationCenter.default.removeObserver(
+                    self, name: NSWindow.didChangeOcclusionStateNotification, object: nil)
+                guard let window else {
+                    band.removeAnimation(forKey: "sweep")
+                    return
+                }
+                NotificationCenter.default.addObserver(
+                    self, selector: #selector(occlusionChanged), name: NSWindow.didChangeOcclusionStateNotification,
+                    object: window)
                 sweep()
             }
             override func setFrameSize(_ size: NSSize) {
@@ -287,8 +296,14 @@ private struct OrbitActivityBandRoot<Content: View>: View {
                 super.setFrameSize(size)
                 if isNew { sweep() }
             }
+            @objc private func occlusionChanged() { sweep() }
             private func sweep() {
-                guard window != nil, bounds.width > 0 else { return }
+                guard let window, window.occlusionState.contains(.visible), !window.isMiniaturized, bounds.width > 0
+                else {
+                    band.removeAnimation(forKey: "sweep")
+                    return
+                }
+                guard band.animation(forKey: "sweep") == nil || band.frame.height != bounds.height else { return }
                 wantsLayer = true
                 OrbitActivityBandRoot<Content>.sweep(band: band, on: layer, size: bounds.size, keepOnCompletion: false)
             }
