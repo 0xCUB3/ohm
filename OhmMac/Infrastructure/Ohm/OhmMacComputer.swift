@@ -114,8 +114,6 @@ final class OhmMacComputer: Sendable {
                 && (UserDefaults.standard.object(forKey: enabledKey) as? Bool ?? true))
     }
 
-    static func describeBriefly() {}
-
     // MARK: - Variables
 
     private let state = Mutex(State())
@@ -288,9 +286,14 @@ final class OhmMacComputer: Sendable {
                         let before =
                             (!read.4 && !read.2.isEmpty)
                             ? preSecrets : await OhmWindowPictures.scanSecrets(in: window, bounds: prefetched.bounds)
-                        guard let before else { throw OhmWindowPictures.Failure.secretFrameUnknown }
+                        // Fields may have moved while the picture was taken, so they are covered where they are now too.
+                        let after = await OhmWindowPictures.scanSecrets(in: window, bounds: prefetched.bounds)
+                        guard let before, let after else { throw OhmWindowPictures.Failure.secretFrameUnknown }
+                        guard prefetched.bounds == window.boundsNow else {
+                            throw OhmWindowPictures.Failure.boundsChanged
+                        }
                         captured = try OhmWindowPictures.redactAndCrop(
-                            prefetched.image, bounds: prefetched.bounds, secrets: before, region: region)
+                            prefetched.image, bounds: prefetched.bounds, secrets: before + after, region: region)
                     } else {
                         let pictures = try await OhmWindowPictures(window, side: Self.imageSide)
                         captured = try await pictures.captureWithReason(
@@ -669,6 +672,12 @@ final class OhmMacComputer: Sendable {
             return (.refused, "`scroll` needs `direction` or a `ref`.", window.id)
         }
         let pages = max(1, min(arguments["pages"]?.intValue ?? 1, 20))
+        if dir == .top || dir == .bottom, let start = el ?? axWindow, let area = Self.scrollArea(around: start),
+            let bar = Self.element(area, kAXVerticalScrollBarAttribute),
+            Self.set(bar, kAXValueAttribute, (dir == .top ? 0 : 1) as NSNumber)
+        {
+            return (.sent, nil, window.id)
+        }
         if let action = Self.pageActions[dir], let target = el ?? axWindow {
             var scrolled = false
             for _ in 0..<pages {
@@ -676,7 +685,7 @@ final class OhmMacComputer: Sendable {
             }
             if scrolled { return (.sent, nil, window.id) }
         }
-        let bounds = window.boundsNow
+        let bounds = el.flatMap(Self.frame(of:)) ?? window.boundsNow
         let dy: Int32 =
             (dir == .down || dir == .bottom)
             ? -Int32(pages * 180) : ((dir == .up || dir == .top) ? Int32(pages * 180) : 0)
@@ -1279,6 +1288,24 @@ final class OhmMacComputer: Sendable {
             s.replacingOccurrences(of: "…", with: "...").trimmingCharacters(in: .whitespaces).lowercased()
         }
         return norm(title) == norm(want)
+    }
+
+    /// The scroll area `el` is in, or the first one in it.
+    private static func scrollArea(around el: AXUIElement) -> AXUIElement? {
+        var above: AXUIElement? = el
+        for _ in 0..<12 {
+            guard let current = above, let role = string(current, kAXRoleAttribute), role != kAXWindowRole else {
+                break
+            }
+            if role == kAXScrollAreaRole { return current }
+            above = element(current, kAXParentAttribute)
+        }
+        var level = [el]
+        for _ in 0..<6 {
+            level = level.flatMap { elements($0, kAXChildrenAttribute).prefix(40) }
+            if let area = level.first(where: { string($0, kAXRoleAttribute) == kAXScrollAreaRole }) { return area }
+        }
+        return nil
     }
 
     private static func sheet(in w: AXUIElement) -> AXUIElement? {

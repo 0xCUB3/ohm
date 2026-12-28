@@ -198,7 +198,6 @@ final class BrowserMacShell {
             // No agent reaches a Ohm that is going.
             if allowed {
                 running.commandLine.stop()
-                OhmMacComputer.describeBriefly()
                 running.application.stopOhm()
             }
             finish(allowed)
