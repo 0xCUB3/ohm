@@ -10,21 +10,24 @@ enum OhmMacComputerSPI {
     private typealias AXGetWindowFn = @convention(c) (AXUIElement, UnsafeMutablePointer<CGWindowID>) -> AXError
     private typealias ResponsiblePIDFn = @convention(c) (pid_t) -> pid_t
     private typealias GetFrontProcessFn = @convention(c) (UnsafeMutablePointer<ProcessSerialNumber>) -> OSStatus
-    private typealias GetProcessPIDFn = @convention(c) (
-        UnsafePointer<ProcessSerialNumber>, UnsafeMutablePointer<pid_t>
-    ) -> OSStatus
+    private typealias GetProcessPIDFn =
+        @convention(c) (
+            UnsafePointer<ProcessSerialNumber>, UnsafeMutablePointer<pid_t>
+        ) -> OSStatus
     private typealias SLSMainConnectionIDFn = @convention(c) () -> Int32
     private typealias CGSCopySpacesFn = @convention(c) (Int32, Int32, CFArray) -> Unmanaged<CFArray>?
-    private typealias AXCopyHierarchyFn = @convention(c) (
-        AXUIElement, CFArray, CFDictionary?, UnsafeMutablePointer<CFDictionary?>
-    ) -> AXError
-    private typealias SLSHWCaptureFn = @convention(c) (
-        Int32, UnsafePointer<CGWindowID>, Int, UInt32, CGRect
-    ) -> Unmanaged<CFArray>?
+    private typealias AXCopyHierarchyFn =
+        @convention(c) (
+            AXUIElement, CFArray, CFDictionary?, UnsafeMutablePointer<CFDictionary?>
+        ) -> AXError
+    private typealias SLSHWCaptureFn =
+        @convention(c) (
+            Int32, UnsafePointer<CGWindowID>, Int, UInt32, CGRect
+        ) -> Unmanaged<CFArray>?
 
     // MARK: - Static Variables
 
-    private static let skyLight = dlopen(
+    private nonisolated(unsafe) static let skyLight = dlopen(
         "/System/Library/PrivateFrameworks/SkyLight.framework/SkyLight", RTLD_LAZY)
     private static let axGetWindow = lookup("_AXUIElementGetWindow", as: AXGetWindowFn.self)
     private static let responsiblePIDFn = lookup(

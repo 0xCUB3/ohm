@@ -77,7 +77,9 @@ struct ComputerStateTests {
         if case .failure(.noPicture) = store.validatePoint(
             stateID: noPic.stateID, x: 10, y: 10, liveWindowID: 10, liveBounds: bounds)
         {
-        } else { Issue.record("Expected noPicture refusal") }
+        } else {
+            Issue.record("Expected noPicture refusal")
+        }
 
         let snap = store.record(
             chatID: chatID, app: "Notes", bundleID: "com.apple.Notes", pid: 7, windowID: 10,
@@ -93,34 +95,44 @@ struct ComputerStateTests {
         if case .failure(.pointOutOfBounds) = store.validatePoint(
             stateID: snap.stateID, x: 900, y: 10, liveWindowID: 10, liveBounds: bounds)
         {
-        } else { Issue.record("Expected pointOutOfBounds") }
+        } else {
+            Issue.record("Expected pointOutOfBounds")
+        }
 
         // Window moved.
         let moved = ComputerBounds(CGRect(x: 120, y: 200, width: 400, height: 300))
         if case .failure(.staleState) = store.validatePoint(
             stateID: snap.stateID, x: 10, y: 10, liveWindowID: 10, liveBounds: moved)
         {
-        } else { Issue.record("Expected staleState for moved window") }
+        } else {
+            Issue.record("Expected staleState for moved window")
+        }
 
         // Window resized.
         let resized = ComputerBounds(CGRect(x: 100, y: 200, width: 450, height: 300))
         if case .failure(.staleState) = store.validatePoint(
             stateID: snap.stateID, x: 10, y: 10, liveWindowID: 10, liveBounds: resized)
         {
-        } else { Issue.record("Expected staleState for resized window") }
+        } else {
+            Issue.record("Expected staleState for resized window")
+        }
 
         // Content changed.
         if case .failure(.staleState) = store.validatePoint(
             stateID: snap.stateID, x: 10, y: 10, liveWindowID: 10, liveBounds: bounds, liveHash: snap.contentHash &+ 1)
         {
-        } else { Issue.record("Expected staleState for content change") }
+        } else {
+            Issue.record("Expected staleState for content change")
+        }
 
         // Invalidate after mutation.
         store.invalidatePictures(for: 7, windowID: 10)
         if case .failure(.unknownState) = store.validatePoint(
             stateID: snap.stateID, x: 10, y: 10, liveWindowID: 10, liveBounds: bounds)
         {
-        } else { Issue.record("Expected unknownState after invalidation") }
+        } else {
+            Issue.record("Expected unknownState after invalidation")
+        }
     }
 
     @Test("One-shot refind accepts a unique match and refuses missing or ambiguous controls")
@@ -160,19 +172,30 @@ struct ComputerStateTests {
     func secretsPolicy() throws {
         let win = 0
         var elements: [Int: ComputerSecretElement<Int>] = [
-            0: .init(role: "AXWindow", isSecure: false, frame: CGRect(x: 0, y: 0, width: 200, height: 100), children: [1, 2, 3, 4]),
-            1: .init(role: "AXTextField", name: "Password", isSecure: true, frame: CGRect(x: 10, y: 10, width: 50, height: 20), children: []),
-            2: .init(role: "AXStaticText", value: "Visa 4242 4242 4242 4242", isSecure: false, frame: CGRect(x: 10, y: 40, width: 80, height: 20), children: []),
+            0: .init(
+                role: "AXWindow", isSecure: false, frame: CGRect(x: 0, y: 0, width: 200, height: 100),
+                children: [1, 2, 3, 4]),
+            1: .init(
+                role: "AXTextField", name: "Password", isSecure: true,
+                frame: CGRect(x: 10, y: 10, width: 50, height: 20), children: []),
+            2: .init(
+                role: "AXStaticText", value: "Visa 4242 4242 4242 4242", isSecure: false,
+                frame: CGRect(x: 10, y: 40, width: 80, height: 20), children: []),
             // Element 3 intentionally missing (unreadable) must NOT block the picture.
-            4: .init(role: "AXStaticText", value: "Not a card 4242 4242 4242 4243", isSecure: false, frame: CGRect(x: 10, y: 70, width: 80, height: 20), children: []),
+            4: .init(
+                role: "AXStaticText", value: "Not a card 4242 4242 4242 4243", isSecure: false,
+                frame: CGRect(x: 10, y: 70, width: 80, height: 20), children: []),
         ]
-        let found = try #require(ComputerSecrets.secretFrames(in: win, read: { elements[$0] }, readValue: { elements[$0]?.value }))
+        let found = try #require(
+            ComputerSecrets.secretFrames(in: win, read: { elements[$0] }, readValue: { elements[$0]?.value }))
         #expect(Set(found.map(\.minY)) == [10, 40])
 
         // A known secret without bounds still fails closed.
         elements[5] = .init(role: "AXTextField", isSecure: true, frame: .zero, children: [])
-        elements[0] = .init(role: "AXWindow", isSecure: false, frame: CGRect(x: 0, y: 0, width: 200, height: 100), children: [5])
-        #expect(ComputerSecrets.secretFrames(in: win, read: { elements[$0] }, readValue: { elements[$0]?.value }) == nil)
+        elements[0] = .init(
+            role: "AXWindow", isSecure: false, frame: CGRect(x: 0, y: 0, width: 200, height: 100), children: [5])
+        #expect(
+            ComputerSecrets.secretFrames(in: win, read: { elements[$0] }, readValue: { elements[$0]?.value }) == nil)
 
         // Pure AX-less window (read returns nil) returns [] so picture is allowed (app gate already blocks password managers/system prompts).
         #expect(ComputerSecrets.secretFrames(in: 999, read: { elements[$0] }, readValue: { _ in nil }) == [])
@@ -201,7 +224,8 @@ struct ComputerStateTests {
         app.propose(isNever: false, isAlways: true, isAllowedInChat: false, hasFullAccess: true, needsPermission: true)
         #expect(!app.allows && app.asks)
 
-        app.propose(isNever: false, isAlways: false, isAllowedInChat: false, hasFullAccess: true, needsPermission: false)
+        app.propose(
+            isNever: false, isAlways: false, isAllowedInChat: false, hasFullAccess: true, needsPermission: false)
         #expect(app.allows && !app.asks)
     }
 

@@ -829,7 +829,7 @@ public enum AgentToolCatalog {
                     "modifiers": arr(en(["command", "shift", "option", "control", "fn"])),
                     "text": s, "replace": b, "key": s,
                     "direction": en(["up", "down", "left", "right", "top", "bottom"]), "pages": i,
-                    "path": arr(s), "picture": b, "full": b, "query": s, "front": b,
+                    "path": arr(s), "picture": b, "full": b, "open": b, "query": s, "front": b,
                     "region": arr(n), "gone": b, "seconds": n,
                     "steps": arr(obj(["action": s], required: ["action"])),
                 ], required: ["action"], destructive: true),
@@ -3855,7 +3855,8 @@ public actor AgentToolDispatcher {
                 {
                     var reply: [String: Any] = ["ok": result["handoff"] as? Bool == true, "results": results]
                     if result["handoff"] as? Bool != true {
-                        reply["failed"] = "Step \(index + 1) of \(steps.count), \(step.action.rawValue): \(result["note"] as? String ?? "refused"). Remaining steps did not run."
+                        reply["failed"] =
+                            "Step \(index + 1) of \(steps.count), \(step.action.rawValue): \(result["note"] as? String ?? "refused"). Remaining steps did not run."
                     }
                     if let path = result["path"] as? String, let mime = result["mimeType"] as? String {
                         reply["path"] = path
@@ -3874,7 +3875,8 @@ public actor AgentToolDispatcher {
             }
         }
         var reply: [String: Any] = ["ok": true, "results": results]
-        if let lastPic = results.reversed().compactMap({ $0 as? [String: Any] }).first(where: { $0["path"] is String }) {
+        if let lastPic = results.reversed().compactMap({ $0 as? [String: Any] }).first(where: { $0["path"] is String })
+        {
             reply["path"] = lastPic["path"]
             reply["mimeType"] = lastPic["mimeType"]
         }

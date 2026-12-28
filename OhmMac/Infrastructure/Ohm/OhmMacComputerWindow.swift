@@ -213,7 +213,7 @@ struct OhmWindowPictures {
                 let frames = ComputerSecrets.secretFrames(
                     in: axWindow,
                     read: { OhmMacComputer.secretElement(for: $0) },
-                    readValue: { OhmMacComputer.stringAttribute($0, kAXValueAttribute) })
+                    readValue: { OhmMacComputer.string($0, kAXValueAttribute) })
                 continuation.resume(
                     returning: frames?.map { frame in
                         CGRect(

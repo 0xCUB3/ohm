@@ -115,7 +115,8 @@ public struct ComputerNode: Codable, Sendable, Hashable {
     }
 
     public static func oneLine(_ text: String, maxLength: Int = 140) -> String {
-        let cleaned = text
+        let cleaned =
+            text
             .replacingOccurrences(of: "\r\n", with: " / ")
             .replacingOccurrences(of: "\n", with: " / ")
             .replacingOccurrences(of: "\r", with: " / ")
@@ -163,12 +164,24 @@ public struct ComputerSnapshot: Codable, Sendable, Equatable {
         self.truncated = truncated
         self.imageWidth = imageWidth
         self.imageHeight = imageHeight
-        hasOutline = nodes.contains { !["AXWindow", "AXGroup", "AXScrollArea", "AXSplitGroup"].contains($0.role) }
+        hasOutline = nodes.contains { !Self.isChrome($0, windowTitle: title) }
         self.createdAt = createdAt
         contentHash = Self.hash(title: title, bounds: bounds, nodes: nodes)
     }
 
     // MARK: - Actions
+
+    private static func isChrome(_ node: ComputerNode, windowTitle: String?) -> Bool {
+        if ["AXWindow", "AXGroup", "AXScrollArea", "AXSplitGroup"].contains(node.role) { return true }
+        // Unnamed window control buttons (close/minimize/zoom) and the window's own title text.
+        if node.role == "AXButton", (node.name ?? "").isEmpty, node.depth <= 1 { return true }
+        if node.role == "AXStaticText", node.depth <= 1, let title = windowTitle, !title.isEmpty,
+            node.value == title || node.name == title
+        {
+            return true
+        }
+        return false
+    }
 
     public static func hash(title: String?, bounds: ComputerBounds, nodes: [ComputerNode]) -> UInt64 {
         var h: UInt64 = 0xcbf2_9ce4_8422_2325
@@ -183,7 +196,8 @@ public struct ComputerSnapshot: Codable, Sendable, Equatable {
         mix(title ?? "")
         mix("\(Int(bounds.x)),\(Int(bounds.y)),\(Int(bounds.width)),\(Int(bounds.height))")
         for node in nodes {
-            mix("\(node.ref)|\(node.changeKey)")
+            // Omit `ref` so hashes match freshly walked trees before ref assignment.
+            mix("\(node.depth)|\(node.changeKey)")
         }
         return h
     }
@@ -253,7 +267,8 @@ public struct ComputerSnapshot: Codable, Sendable, Equatable {
         let terms = needle.split(separator: "|").map { $0.trimmingCharacters(in: .whitespaces) }.filter { !$0.isEmpty }
         var keep = Set<Int>()
         for (index, node) in nodes.enumerated() {
-            let text = "\(node.shortRole) \(node.name ?? "") \(node.secure == true ? "" : node.value ?? "")".lowercased()
+            let text = "\(node.shortRole) \(node.name ?? "") \(node.secure == true ? "" : node.value ?? "")"
+                .lowercased()
             let hit = terms.contains { text.contains($0) }
             guard hit else { continue }
             keep.insert(index)
@@ -287,7 +302,9 @@ public enum ComputerStateError: Error, Sendable, Equatable, LocalizedError {
     public var errorDescription: String? {
         switch self {
         case .unknownState(let id): "State \(id) is unknown or expired."
-        case .staleState(let req, let latest, let reason): "State \(req) is stale (\(reason)); latest is \(latest)."
+        case .staleState(let req, let latest, let reason):
+            req == latest
+                ? "State \(req) is stale (\(reason))." : "State \(req) is stale (\(reason)); latest is \(latest)."
         case .noPicture(let id): "State \(id) has no picture; request `state` with `picture: true` before using x/y."
         case .pointOutOfBounds(let x, let y, let w, let h, let id):
             "Point (\(Int(x)), \(Int(y))) is outside the \(w)x\(h) picture of state \(id)."
@@ -317,6 +334,7 @@ public struct ComputerReply: Codable, Sendable {
     public let mimeType: String?
     public let base64JPEG: String?
     public let handoff: Bool?
+    public let opened: Bool?
 
     // MARK: - Initializers
 
@@ -325,7 +343,7 @@ public struct ComputerReply: Codable, Sendable {
         bundleId: String? = nil, windowId: CGWindowID? = nil, title: String? = nil,
         bounds: ComputerBounds? = nil, outline: String? = nil, changesOnly: Bool? = nil,
         note: String? = nil, path: String? = nil, imageWidth: Int? = nil, imageHeight: Int? = nil,
-        mimeType: String? = nil, base64JPEG: String? = nil, handoff: Bool? = nil
+        mimeType: String? = nil, base64JPEG: String? = nil, handoff: Bool? = nil, opened: Bool? = nil
     ) {
         self.ok = ok
         self.effect = effect
@@ -344,6 +362,7 @@ public struct ComputerReply: Codable, Sendable {
         self.mimeType = mimeType
         self.base64JPEG = base64JPEG
         self.handoff = handoff
+        self.opened = opened
     }
 }
 
@@ -444,7 +463,8 @@ public struct ComputerStateStore: Sendable {
         liveHash: UInt64? = nil
     ) -> Result<(snapshot: ComputerSnapshot, point: CGPoint), ComputerStateError> {
         guard let snap = snapshotsByID[stateID] else { return .failure(.unknownState(stateID)) }
-        let latestSnap = snapshotsByID.values
+        let latestSnap =
+            snapshotsByID.values
             .filter { $0.pid == snap.pid && $0.windowID == snap.windowID }
             .max(by: { $0.createdAt < $1.createdAt }) ?? snap
         guard snap.windowID == liveWindowID else {

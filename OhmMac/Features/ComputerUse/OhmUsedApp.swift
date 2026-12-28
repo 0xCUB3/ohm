@@ -32,6 +32,10 @@ final class OhmUsedApp: Identifiable {
     /// The window as it looks, or as it last looked.
     private(set) var picture: NSImage?
     @ObservationIgnored fileprivate var stop: (@MainActor () -> Void)?
+    /// Holds macOS's own sharing mark while the agent works in a window.
+    @ObservationIgnored private lazy var share = OhmWindowShare { [weak self] in
+        if let self { OhmUsedApps.shared.remove(self) }
+    }
     @ObservationIgnored private var remoteStreamActive = false
     @ObservationIgnored private var lastAct = ContinuousClock.now
 
@@ -99,20 +103,28 @@ final class OhmUsedApp: Identifiable {
     /// The agent acts, in `window` when it says which.
     fileprivate func act(in window: OhmMacComputerWindow? = nil) {
         if let window, window != self.window { self.window = window }
+        if !remoteStreamActive, let window = self.window, CGPreflightScreenCaptureAccess() { share.show(window) }
     }
 
     fileprivate func clearDeadWindow() {
+        share.end()
         (window, picture, mark) = (nil, nil, nil)
     }
 
     fileprivate func rest() {
         guard phase == .working else { return }
+        share.end()
         (phase, mark, stop) = (.resting, nil, nil)
     }
 
-    /// Records whether remote Live Page is actively streaming this window.
+    /// Suspends the 16×16 sharing stream while remote Live Page streams this window directly.
     func setRemoteStreamActive(_ active: Bool) {
         remoteStreamActive = active
+        if active {
+            share.end()
+        } else if phase == .working, let window, CGPreflightScreenCaptureAccess() {
+            share.show(window)
+        }
     }
 
     private var running: NSRunningApplication? {

@@ -135,12 +135,18 @@ struct ComputerPermissionTests {
         let mac = FakeMac()
         let always = Person { _ in false }
         always.grants.set(.always, for: await mac.target.app)
-        #expect(await !AgentToolDispatcher(bridge: mac).dispatch(call("act", ["do": "click", "ref": "c1"]), context: always.context).isError)
+        #expect(
+            await !AgentToolDispatcher(bridge: mac).dispatch(
+                call("act", ["do": "click", "ref": "c1"]), context: always.context
+            ).isError)
         #expect(always.questions.isEmpty)
 
         let never = Person(hasFullAccess: true)
         never.grants.set(.never, for: await mac.target.app)
-        #expect(await AgentToolDispatcher(bridge: mac).dispatch(call("act", ["do": "click", "ref": "c1"]), context: never.context).isError)
+        #expect(
+            await AgentToolDispatcher(bridge: mac).dispatch(
+                call("act", ["do": "click", "ref": "c1"]), context: never.context
+            ).isError)
         #expect(never.questions.isEmpty)
         #expect(await mac.calls == ["act:click"])
     }
@@ -154,14 +160,21 @@ struct ComputerPermissionTests {
         #expect(person.questions.isEmpty)
         await mac.pay("Pay $12")
         for ref in ["c2", "c3"] {
-            #expect(await !dispatcher.dispatch(call("act", ["do": "click", "ref": ref]), context: person.context).isError)
+            #expect(
+                await !dispatcher.dispatch(call("act", ["do": "click", "ref": ref]), context: person.context).isError)
         }
         #expect(person.questions == ["pay", "pay"])
         let terminal = FakeMac(protection: .alwaysAsk)
-        #expect(await !AgentToolDispatcher(bridge: terminal).dispatch(call("act", ["do": "click", "ref": "c1"]), context: person.context).isError)
+        #expect(
+            await !AgentToolDispatcher(bridge: terminal).dispatch(
+                call("act", ["do": "click", "ref": "c1"]), context: person.context
+            ).isError)
         #expect(person.questions == ["pay", "pay"])
         let asking = Person()
-        #expect(await !AgentToolDispatcher(bridge: terminal).dispatch(call("act", ["do": "click", "ref": "c1"]), context: asking.context).isError)
+        #expect(
+            await !AgentToolDispatcher(bridge: terminal).dispatch(
+                call("act", ["do": "click", "ref": "c1"]), context: asking.context
+            ).isError)
         #expect(asking.questions == ["use", "command"])
     }
 
@@ -170,7 +183,10 @@ struct ComputerPermissionTests {
         let mac = FakeMac()
         let person = Person()
         let dispatcher = AgentToolDispatcher(bridge: mac)
-        #expect(await !dispatcher.dispatch(call("act", ["do": "click", "ref": "c1", "front": true]), context: person.context).isError)
+        #expect(
+            await !dispatcher.dispatch(
+                call("act", ["do": "click", "ref": "c1", "front": true]), context: person.context
+            ).isError)
         #expect(person.questions == ["use", "command"])
     }
 
@@ -231,12 +247,18 @@ struct ComputerPermissionTests {
             computerUseEnabled: true,
             approvalHandler: { request in
                 guard request.kind == .pay else { return true }
-                if asked.withLock({ $0 += 1; return $0 }) == 1 {
+                if asked.withLock({
+                    $0 += 1
+                    return $0
+                }) == 1 {
                     await mac.pay("Pay $1,200")
                 }
                 return true
             })
-        #expect(await !AgentToolDispatcher(bridge: mac).dispatch(call("act", ["do": "click", "ref": "c1"]), context: context).isError)
+        #expect(
+            await !AgentToolDispatcher(bridge: mac).dispatch(
+                call("act", ["do": "click", "ref": "c1"]), context: context
+            ).isError)
         #expect(asked.withLock { $0 } == 2)
 
         let other = FakeMac()
@@ -246,7 +268,9 @@ struct ComputerPermissionTests {
                 await other.become(.init(name: "Notes", bundleID: "com.apple.Passwords"), .refused)
                 return true
             })
-        #expect(await AgentToolDispatcher(bridge: other).dispatch(call("act", ["do": "click", "ref": "c1"]), context: swap).isError)
+        #expect(
+            await AgentToolDispatcher(bridge: other).dispatch(call("act", ["do": "click", "ref": "c1"]), context: swap)
+                .isError)
         #expect(await other.calls.isEmpty)
     }
 }

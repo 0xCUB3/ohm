@@ -636,7 +636,6 @@ final class WebKitAgentStageTests: XCTestCase {
         XCTAssertTrue(phases.allSatisfy { $0 == .working })
     }
 
-
     func testResponderRestorationProtectsVisibleSiblingInputAndSkipsHiddenStage() {
         let visible = NSWindow(
             contentRect: CGRect(x: 120, y: 140, width: 500, height: 400), styleMask: .titled, backing: .buffered,
@@ -971,5 +970,3 @@ private final class NavigationWait: NSObject, WKNavigationDelegate {
         continuation = nil
     }
 }
-
-

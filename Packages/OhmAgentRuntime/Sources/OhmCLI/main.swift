@@ -1144,7 +1144,9 @@ struct OhmCLI {
     private static func handleComputer(_ args: [String], target: OhmLiveTarget) {
         let command: OhmCLIComputerCommand = parseOrFail("ohm computer") { try OhmCLIArgParser.parseComputer(args) }
         let reply = callTool("computer", command: "computer", arguments: command.toolArguments, target: target)
-        if command.action == .screenshot, let path = OhmJSON.parseObject(reply)?["path"] as? String {
+        if command.action == .state, command.arguments["picture"]?.boolValue == true,
+            let path = OhmJSON.parseObject(reply)?["path"] as? String
+        {
             print(path)
         } else {
             print(reply)

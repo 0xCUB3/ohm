@@ -435,6 +435,7 @@ public enum OhmCLIArgParser {
     ]
     private static let computerSwitchFlags: [String: String] = [
         "--front": "front", "--replace": "replace", "--gone": "gone", "--picture": "picture", "--full": "full",
+        "--open": "open",
     ]
     private static let effortMap: [String: (HarnessReasoningEffort, ModelTier)] = [
         "off": (.off, .fast), "none": (.off, .fast), "minimal": (.minimal, .fast), "low": (.low, .fast),

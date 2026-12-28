@@ -508,7 +508,8 @@ public enum BrowserComputerAction: String, Sendable, Codable, Hashable, CaseIter
         var out: [String: JSONValue] = [:]
         let given = raw.filter { $0.value != .null }
 
-        for name in ["app", "bundleId", "state", "ref", "toRef", "key", "text", "query", "do"] where given[name] != nil {
+        for name in ["app", "bundleId", "state", "ref", "toRef", "key", "text", "query", "do"] where given[name] != nil
+        {
             guard let string = given[name]?.stringValue else { throw invalid("`\(name)` must be a string") }
             let kept = name == "text" ? string : string.trimmingCharacters(in: .whitespacesAndNewlines)
             if !kept.isEmpty || (name == "text" && given["replace"]?.boolValue == true) || name == "text" {
@@ -560,7 +561,7 @@ public enum BrowserComputerAction: String, Sendable, Codable, Hashable, CaseIter
                     return .string(modifier)
                 })
         }
-        for name in ["front", "full", "picture", "replace", "gone"] where given[name] != nil {
+        for name in ["front", "full", "picture", "replace", "gone", "open"] where given[name] != nil {
             guard given[name]?.boolValue != nil else { throw invalid("`\(name)` must be true or false") }
             out[name] = given[name]
         }
@@ -636,7 +637,8 @@ public enum BrowserComputerAction: String, Sendable, Codable, Hashable, CaseIter
 
     static func texts(typedBy call: [String: JSONValue]) -> [String] {
         let typed = steps(in: call).filter {
-            $0.action == .act && ($0.arguments["do"]?.stringValue.flatMap(BrowserComputerActKind.init)?.entersText == true)
+            $0.action == .act
+                && ($0.arguments["do"]?.stringValue.flatMap(BrowserComputerActKind.init)?.entersText == true)
         }.map(\.arguments)
         let texts = ([call] + typed).compactMap { $0["text"]?.stringValue }
         return texts.count > 1 ? texts + [texts.joined()] : texts
@@ -661,8 +663,10 @@ public enum BrowserComputerAction: String, Sendable, Codable, Hashable, CaseIter
         case .steps: return "Take \(arguments["steps"]?.arrayValue?.count ?? 0) steps in \(app)"
         case .act:
             let kind = string("do") ?? "act"
-            let place = name.map { "“\($0.prefix(80))”" } ?? string("ref")
-                ?? [arguments["x"], arguments["y"]].compactMap { $0?.doubleValue }.map { String(format: "%g", $0) }.joined(separator: ", ")
+            let place =
+                name.map { "“\($0.prefix(80))”" } ?? string("ref")
+                ?? [arguments["x"], arguments["y"]].compactMap { $0?.doubleValue }.map { String(format: "%g", $0) }
+                .joined(separator: ", ")
             let text = string("text").map { "“\($0.prefix(200))\($0.count > 200 ? "…" : "")”" } ?? ""
             let suffix = arguments["front"]?.boolValue == true ? " (foreground)" : ""
             return switch kind {
@@ -672,8 +676,10 @@ public enum BrowserComputerAction: String, Sendable, Codable, Hashable, CaseIter
             case "set": "Set \(place) to \(text) in \(app)\(suffix)"
             case "select": "Select \(text.isEmpty ? place : text) in \(app)\(suffix)"
             case "scroll": "Scroll in \(app)\(suffix)"
-            case "menu": "Choose \((arguments["path"]?.arrayValue?.compactMap(\.stringValue) ?? []).joined(separator: " > ")) in \(app)"
-            case "key": "Press \((arguments["modifiers"]?.arrayValue?.compactMap(\.stringValue) ?? [] + [string("key") ?? ""]).joined(separator: "+")) in \(app)"
+            case "menu":
+                "Choose \((arguments["path"]?.arrayValue?.compactMap(\.stringValue) ?? []).joined(separator: " > ")) in \(app)"
+            case "key":
+                "Press \((arguments["modifiers"]?.arrayValue?.compactMap(\.stringValue) ?? [] + [string("key") ?? ""]).joined(separator: "+")) in \(app)"
             case "show": "Hand off \(app) to person"
             default: "\(kind) in \(app)\(suffix)"
             }
