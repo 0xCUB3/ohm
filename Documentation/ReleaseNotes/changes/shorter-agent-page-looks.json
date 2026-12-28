@@ -7,11 +7,11 @@
         "mac",
         "ios"
       ],
-      "message": "Agent page outlines stay under 16,000 characters by keeping visible controls, forms, and headings first, skipping long repeated rows early, and noting what was left out."
+      "message": "Agents read long pages in a fraction of the time and tokens."
     },
     {
       "id": "single-walk-editor-outlines",
-      "category": "improved",
+      "category": "internal",
       "platforms": [
         "mac"
       ],
@@ -19,7 +19,7 @@
     },
     {
       "id": "shared-batch-fetch-budget",
-      "category": "improved",
+      "category": "internal",
       "platforms": [
         "mac",
         "ios"
@@ -32,15 +32,15 @@
       "platforms": [
         "mac"
       ],
-      "message": "After filling a login or waiting for page loads, uploads, or translation, agents wake as soon as the page changes instead of polling on fixed timers."
+      "message": "Agents go on the moment a page is ready."
     },
     {
       "id": "search-fallback-hidden-copy",
-      "category": "fixed",
+      "category": "improved",
       "platforms": [
         "mac"
       ],
-      "message": "When quick web search is temporarily rate-limited or empty, Ohm falls back to your default search engine in a temporary background page outside Private Spaces."
+      "message": "When quick web search is refused, agents search with your own search engine."
     }
   ]
 }

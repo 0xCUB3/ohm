@@ -72,45 +72,10 @@ extension OhmOhmBrowserBridge {
 
     /// Waits for the page's translation, which macOS may first have to get a language for.
     private func finishTranslating(_ page: BrowserPage?) async throws {
-        guard let translation = page?.translation, translation.isWorking else {
-            guard let translation = page?.translation else { return }
-            if let problem = translation.problem { throw BrowserBridgeError.scriptError(problem.message) }
-            guard translation.phase == .translated else {
-                throw BrowserBridgeError.scriptError(
-                    "The translation stopped before it was done, so the page shows its own language.")
-            }
-            return
-        }
-        @MainActor final class OnceFlag { var value = false }
-        let deadline = ContinuousClock.now + .seconds(300)
-        while translation.isWorking && .now < deadline && !Task.isCancelled {
-            let remaining = deadline - .now
-            guard remaining > .zero else { break }
-            await withTaskCancellationHandler {
-                await withCheckedContinuation { continuation in
-                    let finished = OnceFlag()
-                    var timer: Task<Void, Never>?
-                    let finish: @MainActor () -> Void = {
-                        guard !finished.value else { return }
-                        finished.value = true
-                        timer?.cancel()
-                        continuation.resume()
-                    }
-                    timer = Task { @MainActor in
-                        try? await Task.sleep(for: remaining)
-                        finish()
-                    }
-                    _ = withObservationTracking {
-                        translation.isWorking
-                    } onChange: {
-                        Task { @MainActor in finish() }
-                    }
-                    if !translation.isWorking { finish() }
-                }
-            } onCancel: {
-                // Observation or timer ends promptly; outer loop exits on cancellation.
-            }
-        }
+        guard let page else { return }
+        let translation = page.translation
+        _ = await page.waitUntil(timeout: .seconds(300)) { !translation.isWorking }
+        try Task.checkCancellation()
         if let problem = translation.problem { throw BrowserBridgeError.scriptError(problem.message) }
         guard translation.phase == .translated else {
             throw BrowserBridgeError.scriptError(

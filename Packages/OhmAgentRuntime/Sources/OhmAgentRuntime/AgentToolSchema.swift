@@ -987,7 +987,7 @@ public actor AgentToolDispatcher {
     private static let computerControlGate = "computer_control"
     private static let spaceSetupGate = "browser_spaces setup"
     private static let adBlockerGate = "browser_adblock change"
-    private static let outlineChars = 30_000
+    private static let outlineChars = 16_000
     private static let jsonEncoder: JSONEncoder = {
         let encoder = JSONEncoder()
         encoder.outputFormatting = [.sortedKeys, .withoutEscapingSlashes]
@@ -3149,7 +3149,6 @@ public actor AgentToolDispatcher {
         if includeRefs, !snap.refs.isEmpty { output["refs"] = OhmJSON.object(snap.refs) }
         guard offset > 0 || snap.tree.count > Self.outlineChars else {
             output["tree"] = snap.tree
-            if !snap.diff.isEmpty { output["diff"] = snap.diff }
             return output
         }
         let lines = snap.tree.split(separator: "\n", omittingEmptySubsequences: false)
@@ -4682,7 +4681,6 @@ public actor AgentToolDispatcher {
         {
             if !snap.title.isEmpty { dict["title"] = snap.title }
             dict["tree"] = Self.compactSnapshotTree(snap.tree, maxChars: 4000)
-            if !snap.diff.isEmpty { dict["diff"] = snap.diff }
             if let loadNote = snap.loadNote { dict["loadNote"] = loadNote }
             (dict["generation"], dict["refsCount"], dict["url"]) = (snap.generation, snap.refsCount, snap.url)
         }
