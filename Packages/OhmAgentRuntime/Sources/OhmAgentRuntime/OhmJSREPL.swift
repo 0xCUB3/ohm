@@ -416,7 +416,9 @@ public final class OhmJSREPL: @unchecked Sendable {
 
     // MARK: - Static Variables
 
-    public static let defaultTimeoutSeconds: TimeInterval = 45
+    public static let defaultTimeoutSeconds: TimeInterval = 120
+    public static let minTimeoutSeconds: TimeInterval = 5
+    public static let maxTimeoutSeconds: TimeInterval = 300
     static let maxOutputCharacters = 40_000
     static let maxJailedFileBytes = 16 * 1_024 * 1_024
     private static let terminationMessage = "JavaScript execution terminated."
@@ -470,13 +472,19 @@ public final class OhmJSREPL: @unchecked Sendable {
 
     public func evaluate(
         _ code: String,
-        context policyContext: AgentPolicyContext = AgentPolicyContext()
+        context policyContext: AgentPolicyContext = AgentPolicyContext(),
+        timeoutSeconds overrideTimeout: TimeInterval? = nil
     ) async throws -> JSREPLResult {
         try await evaluationGate.acquire()
         defer { evaluationGate.release() }
         try Task.checkCancellation()
 
-        let timeout = self.timeoutSeconds
+        let timeout: TimeInterval =
+            if let overrideTimeout, overrideTimeout.isFinite {
+                min(max(overrideTimeout, Self.minTimeoutSeconds), Self.maxTimeoutSeconds)
+            } else {
+                self.timeoutSeconds
+            }
         let pollLimit = min(timeout, 0.05)
         let box = self.box
         let terminateFlag = TerminateFlag(deadline: Date().addingTimeInterval(timeout), pollLimit: pollLimit)

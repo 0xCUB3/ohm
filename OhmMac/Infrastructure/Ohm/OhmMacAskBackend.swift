@@ -1530,9 +1530,9 @@ final class OhmMacAskBackend: BrowserAskBackend {
             await dispatcher.setQuestionHandler { [weak self] in
                 await self?.askQuestion($0, threadID: threadID) ?? .cancelled
             }
-            await dispatcher.setREPLEvaluator { [weak host] code, policy in
+            await dispatcher.setREPLEvaluator { [weak host] code, policy, timeoutSeconds in
                 guard let repl = await host?.makeREPL() else { throw AgentDispatchError.replUnavailable }
-                return try await repl.evaluate(code, context: policy).reply
+                return try await repl.evaluate(code, context: policy, timeoutSeconds: timeoutSeconds).reply
             }
             SubprocessLifecycle.trackSocketDirectory(directory)
             do {

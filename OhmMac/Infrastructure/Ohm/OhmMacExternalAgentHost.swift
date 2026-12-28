@@ -27,7 +27,9 @@ final class OhmMacExternalAgentHost {
                 allowedToolNames: AgentToolCatalog.mcpToolNames)
         }
 
-        func run(_ code: String, _ policy: AgentPolicyContext, isOneCommand: Bool) async throws -> String {
+        func run(
+            _ code: String, _ policy: AgentPolicyContext, isOneCommand: Bool, timeoutSeconds: TimeInterval? = nil
+        ) async throws -> String {
             bridge.isRunningScript = true
             defer {
                 bridge.isRunningScript = false
@@ -40,7 +42,7 @@ final class OhmMacExternalAgentHost {
             let repl = repl ?? OhmJSREPL(dispatcher: dispatcher, artifactsDirectory: artifacts)
             self.repl = repl
             defer { bridge.keepWarm(repl.keptTabs) }
-            let result = try await repl.evaluate(code, context: policy)
+            let result = try await repl.evaluate(code, context: policy, timeoutSeconds: timeoutSeconds)
             guard isOneCommand else { return result.reply }
             return (result.logs + [result.valueJSON]).joined(separator: "\n")
         }
@@ -353,9 +355,10 @@ final class OhmMacExternalAgentHost {
         await client.dispatcher.setScheduledTaskStoreProvider { [weak self] in
             await MainActor.run { self?.application.ohm.activate().ask.scheduledTaskStore }
         }
-        await client.dispatcher.setREPLEvaluator { [weak client] code, policy in
+        await client.dispatcher.setREPLEvaluator { [weak client] code, policy, timeoutSeconds in
             guard let client else { throw AgentDispatchError.replUnavailable }
-            return try await client.run(code, policy, isOneCommand: identity.isOneCommand)
+            return try await client.run(
+                code, policy, isOneCommand: identity.isOneCommand, timeoutSeconds: timeoutSeconds)
         }
         return client.dispatcher
     }

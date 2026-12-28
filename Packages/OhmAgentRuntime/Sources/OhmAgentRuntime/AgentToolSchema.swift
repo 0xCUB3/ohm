@@ -737,7 +737,10 @@ public enum AgentToolCatalog {
             schema(
                 "browser_evaluate", ["query": s, "expression": s, "world": en(["agent", "page"], "agent")],
                 additional: false, tab: true),
-            schema("browser_repl", ["code": s], required: ["code"], additional: false),
+            schema(
+                "browser_repl",
+                ["code": s, "timeoutSeconds": num("Max script seconds (5–300, default 120)")],
+                required: ["code"], additional: false),
             ro(
                 "browser_fetch", ["url": s, "urls": arr(s), "grep": s, "offset": z, "maxChars": i, "maxLinks": i],
                 additional: false),
@@ -1114,7 +1117,7 @@ public actor AgentToolDispatcher {
     public private(set) var hiddenCopyIDs: Set<UUID> = []
     private var copyGeneration = 0
     public private(set) var drivingSessionGeneration: UInt64 = 0
-    public var replEvaluator: (@Sendable (String, AgentPolicyContext) async throws -> String)?
+    public var replEvaluator: (@Sendable (String, AgentPolicyContext, TimeInterval?) async throws -> String)?
     public var orchestrationHost: (any AgentOrchestrationHost)?
     public var secretPromptHandler: SecretPromptHandler?
     public private(set) var questionHandler: UserQuestionHandler?
@@ -1268,8 +1271,17 @@ public actor AgentToolDispatcher {
             recordText(excerpt, url: tab.address, isSignedIn: true, links: [])
         }
     }
-    public func setREPLEvaluator(_ evaluator: (@Sendable (String, AgentPolicyContext) async throws -> String)?) {
+    public func setREPLEvaluator(
+        _ evaluator: (@Sendable (String, AgentPolicyContext, TimeInterval?) async throws -> String)?
+    ) {
         replEvaluator = evaluator
+    }
+    public func setREPLEvaluator(_ evaluator: (@Sendable (String, AgentPolicyContext) async throws -> String)?) {
+        if let evaluator {
+            replEvaluator = { code, context, _ in try await evaluator(code, context) }
+        } else {
+            replEvaluator = nil
+        }
     }
     public func setOrchestrationHost(_ host: (any AgentOrchestrationHost)?) { orchestrationHost = host }
     public func setSecretPromptHandler(_ handler: SecretPromptHandler?) { secretPromptHandler = handler }
@@ -1580,7 +1592,7 @@ public actor AgentToolDispatcher {
         case "browser_inspect": return try await executeInspect(args: args)
         case "browser_repl":
             guard let replEvaluator else { throw AgentDispatchError.replUnavailable }
-            return try await replEvaluator(try Self.req("code", args), context)
+            return try await replEvaluator(try Self.req("code", args), context, Self.dbl("timeoutSeconds", args))
         case "computer": return try await runComputerAction(args: args, context: context)
         case "memory_recall": return try await executeMemoryRecall(args: args, context: context)
         case "memory_search": return try await executeMemorySearch(args: args, context: context)
