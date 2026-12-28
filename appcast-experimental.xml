@@ -3,9 +3,26 @@ IMPORTANT: This file was signed by Sparkle. Any modifications to this file requi
 --><rss xmlns:sparkle="http://www.andymatuschak.org/xml-namespaces/sparkle" xmlns:dc="http://purl.org/dc/elements/1.1/" version="2.0">
   <channel>
     <title>Ohm Experimental Updates</title>
-    <link>https://github.com/0xCUB3/ohm/releases/tag/experimental-0.11.165-2026-12-27-3dc2225f</link>
+    <link>https://github.com/0xCUB3/ohm/releases/tag/experimental-0.11.165-2026-12-28-53892e77</link>
     <description>Signed experimental builds of Ohm for macOS.</description>
     <language>en</language>
+    <item>
+      <title>Ohm 0.11.165 (Build 176)</title>
+      <pubDate>Mon, 28 Dec 2026 14:49:39 +0000</pubDate>
+      <sparkle:version>176</sparkle:version>
+      <sparkle:shortVersionString>0.11.165</sparkle:shortVersionString>
+      <sparkle:minimumSystemVersion>15.0</sparkle:minimumSystemVersion>
+      <description><![CDATA[
+        <ul>
+          <li>Live Activities will show a summary of what your agent is doing, pause the timer when waiting for input, and clear when chat is opened.</li>
+          <li>Memory in Ask timelines will no longer be shown by default, the labels for checking pages will be clearer, and background mobile tab previews will be collapsed into chips.</li>
+          <li>Multi-step browser scripts default to 120s and can go up to 300s per call.</li>
+          <li>You will now be able to run ohm CLI commands in Ask threads and they will authenticate.</li>
+          <li>Tasks that run once a day will no longer leave a chat stuck in a waiting state.</li>
+        </ul>
+      ]]></description>
+      <enclosure url="https://github.com/0xCUB3/ohm/releases/download/experimental-0.11.165-2026-12-28-53892e77/Ohm-0.11.165-b176-53892e77-arm64.dmg" length="240304740" type="application/octet-stream" sparkle:edSignature="2N0b+u7QyMqA76cYTUzAfUIadfz0qy99x5jLoA2G0X/egsA0JTUMnwlYLiUgr+nfFBJlbvNJe90Gr1GH/mB2CQ==" />
+    </item>
     <item>
       <title>Ohm 0.11.165 (Build 175)</title>
       <pubDate>Mon, 28 Dec 2026 13:36:50 +0000</pubDate>
@@ -35,6 +52,6 @@ IMPORTANT: This file was signed by Sparkle. Any modifications to this file requi
   </channel>
 </rss>
 <!-- sparkle-signatures:
-edSignature: bQj2M3W/O07P8TAuiQ4jK6/OcirZ0yB4GqdlYnC2ci1ABmBOTtZy+iPTGWdo19V8CO+I7f+Q/1FLP+qdoRvECA==
-length: 2804
+edSignature: wuJjwyuz0ypPg3YlUTb6OFcxtePn2pJmOXJKD7yQj7ai7Stvo/LwrIEMbxBue27DN9uNrXXt/pfiLrzj6k4/DQ==
+length: 4160
 -->
