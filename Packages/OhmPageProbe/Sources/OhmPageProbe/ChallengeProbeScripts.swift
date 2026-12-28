@@ -65,7 +65,35 @@ extension ProbeScript {
             if (!url || !url.startsWith("blob:")) return url;
             try {
               const response = await fetch(url);
-              const blob = await response.blob();
+              if (!response.ok) return "";
+              const chunks = [];
+              let total = 0;
+              const reader = response.body?.getReader?.();
+              if (reader) {
+                while (true) {
+                  const { done, value } = await reader.read();
+                  if (done) break;
+                  total += value.byteLength;
+                  if (total > 6_000_000) {
+                    try { await reader.cancel(); } catch (_) {}
+                    return "";
+                  }
+                  chunks.push(value);
+                }
+              } else {
+                const blob = await response.blob();
+                if (blob.size > 6_000_000) return "";
+                const bytes = new Uint8Array(await blob.arrayBuffer());
+                total = bytes.byteLength;
+                chunks.push(bytes);
+              }
+              const bytes = new Uint8Array(total);
+              let offset = 0;
+              for (const chunk of chunks) {
+                bytes.set(chunk, offset);
+                offset += chunk.byteLength;
+              }
+              const blob = new Blob([bytes]);
               return await new Promise((resolve) => {
                 const reader = new FileReader();
                 reader.onload = () => resolve(typeof reader.result === "string" ? reader.result : "");
