@@ -507,7 +507,7 @@ final class OhmTakeoverHost {
         let takeoverID = UUID()
         let capture = OhmTakeoverCapture(
             source: resolved.target.captureSource, maxWidth: CGFloat(request.viewportWidth),
-            prefersH264: request.prefersH264, audience: .personSigningIn)
+            maxHeight: CGFloat(request.viewportHeight), prefersH264: request.prefersH264, audience: .personSigningIn)
         if let previous { await endSession(previous, reason: .sessionReplaced) }
         guard await holdDevice(of: resolved.target, for: thread.id), await isSessionCurrent(for: peer), active == nil,
             shareableThread(thread.id, for: peer) != nil
@@ -565,7 +565,9 @@ final class OhmTakeoverHost {
             session.credits.acknowledge(ack)
             if blocked && session.credits.hasCredit { session.capture.creditAvailable() }
         }
-        if let width = request.viewportWidth { session.capture.updateViewport(width: CGFloat(width)) }
+        if let width = request.viewportWidth {
+            session.capture.updateViewport(width: CGFloat(width), height: request.viewportHeight.map(CGFloat.init))
+        }
         session.checkSize()
         if request.requestKeyFrame {
             session.credits.requestKeyFrame()

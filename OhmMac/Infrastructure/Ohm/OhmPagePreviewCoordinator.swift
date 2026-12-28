@@ -73,6 +73,7 @@ final class OhmPagePreviewCoordinator {
 
     private var localWatches: [UUID: LocalWatch] = [:]
     private var remoteWatches: [TargetKey: RemoteWatch] = [:]
+    private var liveListeners: [UUID: (pageID: UUID, onDirty: @MainActor () -> Void)] = [:]
     private var dirtyQueue: [TargetKey: DirtySlot] = [:]
     private var lastCaptureAt: [TargetKey: ContinuousClock.Instant] = [:]
     private var drainTask: Task<Void, Never>?
@@ -118,6 +119,21 @@ final class OhmPagePreviewCoordinator {
             dirtyQueue[.page(pageID)] = nil
             lastCaptureAt[.page(pageID)] = nil
             reconcileObserver(for: pageID, page: nil)
+        }
+    }
+
+    /// Registers a live takeover capture stream to receive the same engine, agent, and isolated mutation signals
+    /// without polling snapshots while the page stands still.
+    func registerLiveDirtyListener(id: UUID, page: BrowserPage, onDirty: @escaping @MainActor () -> Void) {
+        let pageID = page.enginePage.id
+        liveListeners[id] = (pageID: pageID, onDirty: onDirty)
+        reconcileObserver(for: pageID, page: page)
+    }
+
+    func unregisterLiveDirtyListener(id: UUID) {
+        guard let removed = liveListeners.removeValue(forKey: id) else { return }
+        if !hasAnyWatcher(forPage: removed.pageID) {
+            reconcileObserver(for: removed.pageID, page: nil)
         }
     }
 
@@ -228,6 +244,10 @@ final class OhmPagePreviewCoordinator {
         for watch in remoteWatches.values where watch.pageID == pageID {
             matched = true
             markDirty(watch.key, force: false)
+        }
+        for listener in liveListeners.values where listener.pageID == pageID {
+            matched = true
+            listener.onDirty()
         }
         guard matched, reinstallObserver else { return }
         WebKitPagePreviewObserver.shared.reinstall(for: pageID)
@@ -414,6 +434,7 @@ final class OhmPagePreviewCoordinator {
     private func hasAnyWatcher(forPage pageID: UUID) -> Bool {
         localWatches.values.contains { $0.pageID == pageID }
             || remoteWatches.values.contains { $0.pageID == pageID }
+            || liveListeners.values.contains { $0.pageID == pageID }
     }
 
     private func reconcileObserver(for pageID: UUID, page: BrowserPage?) {

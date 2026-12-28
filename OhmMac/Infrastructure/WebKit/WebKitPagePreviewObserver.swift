@@ -81,12 +81,17 @@ final class WebKitPagePreviewObserver {
             if (mediaTimer) return;
             mediaTimer = setTimeout(() => { mediaTimer = null; post(); }, 500);
           };
+          const armedAt = Date.now() + 400;
+          const onResize = () => {
+            if (Date.now() < armedAt) return;
+            scheduleMut();
+          };
           const mo = new MutationObserver(scheduleMut);
           if (document.documentElement) {
             mo.observe(document.documentElement, { subtree: true, childList: true, characterData: true, attributes: true });
           }
           window.addEventListener('scroll', scheduleMut, { passive: true, capture: true });
-          window.addEventListener('resize', scheduleMut, { passive: true });
+          window.addEventListener('resize', onResize, { passive: true });
           document.addEventListener('timeupdate', onTimeUpdate, { passive: true, capture: true });
           window.__ohmPreviewObserver = {
             stop() {
@@ -94,7 +99,7 @@ final class WebKitPagePreviewObserver {
               if (mutTimer) clearTimeout(mutTimer);
               if (mediaTimer) clearTimeout(mediaTimer);
               window.removeEventListener('scroll', scheduleMut, { capture: true });
-              window.removeEventListener('resize', scheduleMut);
+              window.removeEventListener('resize', onResize);
               document.removeEventListener('timeupdate', onTimeUpdate, { capture: true });
               delete window.__ohmPreviewObserver;
             }

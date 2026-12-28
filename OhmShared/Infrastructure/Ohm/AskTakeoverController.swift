@@ -1616,9 +1616,8 @@ final class AskTakeoverController {
 
     private func wireSize(for session: AskLiveSession) -> WireSize {
         let most = Self.largestPicture
-        return WireSize(
-            width: Int(max(360, min(most.width, viewport.width)).rounded()),
-            height: Int(max(360, min(most.height, viewport.height)).rounded()))
+        let even = { (value: CGFloat) in max(360, Int(min(most.width, value).rounded()) / 2 * 2) }
+        return WireSize(width: even(viewport.width), height: even(viewport.height))
     }
 
     // MARK: - Actions - Sources
