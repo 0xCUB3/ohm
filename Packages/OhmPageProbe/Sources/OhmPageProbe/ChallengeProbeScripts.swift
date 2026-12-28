@@ -358,9 +358,10 @@ extension ProbeScript {
           };
           const genericSubmit = () => {
             return [...document.querySelectorAll('button, input[type="submit"], [role="button"]')].find((candidate) => {
-              if (!isVisible(candidate)) return false;
+              if (!isVisible(candidate) || candidate.disabled) return false;
               const label = [candidate.textContent, candidate.value, candidate.getAttribute("aria-label")].join(" ").toLowerCase();
-              return /verify|submit|continue|check|confirm|next|done/.test(label) || candidate.type === "submit";
+              if (/\b(checkout|purchase|order|payment|pay|buy|cart|book|subscribe|sign.?in|sign.?up|delete|deletion|transfer|send|continue|submit)\b/.test(label)) return false;
+              return /\b(verify|check|captcha)\b/.test(label);
             });
           };
           const solveGenericGrid = async () => {
