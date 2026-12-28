@@ -55,9 +55,10 @@ struct OrbitMobileAskChatList: View {
     var body: some View {
         let shelves = model.chats(matching: query, shelvesWorking: shelvesWorking)
         let hasChats = !query.isEmpty || !shelves.isEmpty
+        let now = Date(timeIntervalSince1970: (Date().timeIntervalSince1970 / 60).rounded(.down) * 60)
         let ctx = RowContext(
             ask: model.askStore, shownChatID: model.shownChat?.id,
-            showHost: model.pairedMacs.count > 1 && model.askStore?.shownMac == nil, now: Date())
+            showHost: model.pairedMacs.count > 1 && model.askStore?.shownMac == nil, now: now)
         List {
             section("Pinned", shelves.pinned, ctx)
             if let ask = ctx.ask, groupsByFolder, query.isEmpty, !folders.isEmpty {

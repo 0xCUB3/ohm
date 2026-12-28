@@ -102,8 +102,14 @@ final class OrbitMobileOverviewGridController: UIViewController {
     /// a closed overview's tabs, or a locked Space's, leave the window.
     func applyVisibility(for phase: OrbitMobileOverviewTransition.Phase) {
         guard isViewLoaded else { return }
-        guard phase != .closed, !model.selectedSpaceIsLocked else {
+        if model.selectedSpaceIsLocked {
             clearSnapshot()
+            collectionView.removeFromSuperview()
+            return
+        }
+        guard phase != .closed else {
+            // Removing the collection view keeps a closed overview out of the
+            // window and accessibility tree while retaining its snapshot for instant reopen.
             collectionView.removeFromSuperview()
             return
         }
@@ -126,7 +132,7 @@ final class OrbitMobileOverviewGridController: UIViewController {
         }
     }
 
-    private func clearSnapshot() {
+    func clearSnapshot() {
         listing = nil
         openTabs = []
         savedEntries = [:]

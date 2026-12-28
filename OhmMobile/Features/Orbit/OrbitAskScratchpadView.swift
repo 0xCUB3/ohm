@@ -39,6 +39,7 @@ final class OrbitAskScratchpadStore {
     // MARK: - Variables
 
     @ObservationIgnored private let archive: OhmLocalArchive<PersistedState>
+    @ObservationIgnored private var isDirty = false
     private var drawings: [Key: PKDrawing] = [:]
     private var heights: [Key: CGFloat] = [:]
     private var openComposerChats: Set<UUID?> = []
@@ -98,10 +99,12 @@ final class OrbitAskScratchpadStore {
         clear(source)
     }
     func saveNow() {
+        guard isDirty else { return }
         saveSoon()
         archive.flush()
     }
     private func saveSoon() {
+        isDirty = true
         let entries = drawings.compactMap { key, drawing -> PersistedState.Entry? in
             guard !drawing.strokes.isEmpty else { return nil }
             return .init(
@@ -110,6 +113,7 @@ final class OrbitAskScratchpadStore {
         }
         archive.writeSoon(
             .init(entries: entries, openComposerChats: Array(openComposerChats), dismissedTurns: Array(dismissedTurns)))
+        isDirty = false
     }
 
     // MARK: - Actions - Exporting

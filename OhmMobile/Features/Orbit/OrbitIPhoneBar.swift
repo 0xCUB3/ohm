@@ -32,7 +32,6 @@ struct OrbitIPhoneBar: View {
     private var offersAsk: Bool { effectiveCanAsk && browser.shownTab?.nativeView != .ask }
     private var drag: OrbitMobilePageDrag { model.overview.drag }
     private var isSpaceLocked: Bool { model.selectedSpaceIsLocked }
-    private var currentTuck: CGFloat { isOnTop ? 0 : scroll.fraction ?? (bars == .collapsed ? 1 : 0) }
     private var shownLabelWidth: CGFloat? { browser.shownTab.flatMap { labelWidths[$0.id] } }
     private var barHeight: CGFloat {
         isOnTop ? OrbitMobileTokens.ipadFieldHeight : OrbitMobileTokens.iphoneCapsuleHeight
@@ -76,9 +75,8 @@ struct OrbitIPhoneBar: View {
                 .modifier(
                     OrbitIPhoneAddressPillTuck(
                         scroll: scroll, bars: bars, isOnTop: isOnTop, fullWidth: bottomPillWidth,
-                        labelWidth: shownLabelWidth)
+                        labelWidth: shownLabelWidth, centerOffset: pillCenterOffset)
                 )
-                .offset(x: pillCenterOffset * (1 - currentTuck))
                 .modifier(OrbitMobileFieldHandover(progress: bars == .field ? 1 : 0))
                 .animation(OhmMotion.resolved(OhmMotion.tabs, reduceMotion: reduceMotion), value: bars == .field)
         }
@@ -192,7 +190,8 @@ struct OrbitIPhoneBar: View {
         -> some View
     {
         Button(action: {
-            if currentTuck >= 0.5 {
+            let isTucked = !isOnTop && (scroll.fraction ?? (bars == .collapsed ? 1 : 0)) >= 0.5
+            if isTucked {
                 withAnimation(OhmMotion.resolved(OhmMotion.tabs, reduceMotion: reduceMotion)) {
                     model.send(.scrolled(isCollapsed: false))
                 }
@@ -219,7 +218,7 @@ struct OrbitIPhoneBar: View {
 
     private func slotLabel(_ slot: OrbitMobilePageDrag.Slot, baseWidth: CGFloat, away: CGFloat) -> some View {
         let isPlaceholder = isSpaceLocked || (slot.tab.map(OrbitMobileTokens.isStartSurface) ?? true)
-        let alignsLeading = isPlaceholder && !isSpaceLocked && currentTuck < 0.5 && away == 0
+        let alignsLeading = isPlaceholder && !isSpaceLocked && (isOnTop || bars != .collapsed) && away == 0
         return OrbitIPhoneAddressLabel(
             model: model, tab: slot.tab, isShown: slot.side == 0, isPlaceholder: isPlaceholder
         )
@@ -439,13 +438,14 @@ private struct OrbitIPhoneAddressPillTuck: ViewModifier {
     let isOnTop: Bool
     let fullWidth: CGFloat
     let labelWidth: CGFloat?
+    let centerOffset: CGFloat
 
     func body(content: Content) -> some View {
         let metrics = OrbitIPhoneTuckMetrics(
             scroll: scroll, bars: bars, isOnTop: isOnTop, fullWidth: fullWidth, labelWidth: labelWidth)
         content
             .frame(width: metrics.pillWidth)
-            .offset(y: OrbitMobileTokens.iphoneTuckedDrop * metrics.tuck)
+            .offset(x: centerOffset * (1 - metrics.tuck), y: OrbitMobileTokens.iphoneTuckedDrop * metrics.tuck)
     }
 }
 

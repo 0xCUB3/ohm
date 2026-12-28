@@ -1,0 +1,22 @@
+{
+  "entries": [
+    {
+      "id": "mobile-scroll-and-overview-smoothness",
+      "category": "improved",
+      "platforms": ["ios"],
+      "message": "Scrolling pages, swiping between tabs, opening the tab overview, and returning from the background do less work on the main thread on iPhone and iPad."
+    },
+    {
+      "id": "mobile-overview-accessibility-order",
+      "category": "fixed",
+      "platforms": ["ios"],
+      "message": "The hidden page no longer sits above the tab overview in the accessibility hierarchy on iPhone."
+    },
+    {
+      "id": "mobile-ask-streaming-isolation",
+      "category": "improved",
+      "platforms": ["ios"],
+      "message": "Streaming replies in Ask avoid re-rendering earlier turns and unchanged chats on iPhone and iPad."
+    }
+  ]
+}

@@ -358,13 +358,15 @@ private struct OrbitMobileShellObservers: ViewModifier {
                 }
             }
             .onReceive(NotificationCenter.default.publisher(for: UIApplication.didReceiveMemoryWarningNotification)) {
-                _ in model.tabPictures.dropDecoded()
+                _ in
+                model.tabPictures.dropDecoded()
+                if model.overview.phase == .closed { model.overview.grid?.clearSnapshot() }
             }
             .onReceive(NotificationCenter.default.publisher(for: UIResponder.keyboardWillShowNotification)) { _ in
                 model.send(.keyboardChanged(isShown: true))
             }
             .onReceive(NotificationCenter.default.publisher(for: UIResponder.keyboardWillHideNotification)) { _ in
-                keyboardOverlap = 0
+                if keyboardOverlap != 0 { keyboardOverlap = 0 }
                 model.send(.keyboardChanged(isShown: false))
             }
             .onReceive(NotificationCenter.default.publisher(for: UIResponder.keyboardWillChangeFrameNotification)) {
@@ -379,7 +381,7 @@ private struct OrbitMobileShellObservers: ViewModifier {
             .onGeometryChange(for: CGSize.self) { proxy in
                 proxy.size
             } action: { size in
-                windowWidth = size.width
+                if windowWidth != size.width { windowWidth = size.width }
                 if size.width > 0 { model.send(.sceneChanged) }
             }
     }
@@ -402,7 +404,8 @@ private struct OrbitMobileShellObservers: ViewModifier {
         }
         let overlap = max(0, window.bounds.maxY - converted.minY)
         // Ignore floating or undocked keyboards that don't cover the bottom edge.
-        keyboardOverlap = converted.maxY >= window.bounds.maxY - 2 ? overlap : 0
+        let next = converted.maxY >= window.bounds.maxY - 2 ? overlap : 0
+        if keyboardOverlap != next { keyboardOverlap = next }
     }
 }
 

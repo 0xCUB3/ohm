@@ -772,6 +772,7 @@ private struct OrbitIPadTabStrip: View {
             OrbitIPadFolderTab(folder: folder, tabs: entry.tabs, model: model)
         } else if let tab = entry.tabs.first {
             OrbitIPadTab(tab: tab, model: model, isActive: tab.id == shownID)
+                .equatable()
                 .modifier(OrbitMobileTabReorder(tab: tab, browser: model.browser, heldID: $heldTabID))
         }
     }
@@ -814,6 +815,7 @@ private struct OrbitIPadCompactTabs: View {
                                 OrbitIPadFolderTab(folder: folder, tabs: entry.tabs, model: model, standsAlone: true)
                             } else if let tab = entry.tabs.first {
                                 OrbitIPadTab(tab: tab, model: model, showsTitle: width > 76, standsAlone: true)
+                                    .equatable()
                                     .modifier(
                                         OrbitMobileTabReorder(tab: tab, browser: model.browser, heldID: $heldTabID)
                                     )
@@ -842,7 +844,7 @@ private struct OrbitIPadCompactTabs: View {
 }
 
 /// One tab in a row of them, by its icon alone when there is no room for its name.
-private struct OrbitIPadTab: View {
+private struct OrbitIPadTab: View, Equatable {
     let tab: TabStateModel
     let model: MobileBrowserRootModel
     var isActive = false
@@ -850,6 +852,11 @@ private struct OrbitIPadTab: View {
     var standsAlone = false
     @State private var isHovered = false
     @State private var isCloseHovered = false
+
+    nonisolated static func == (lhs: Self, rhs: Self) -> Bool {
+        lhs.tab === rhs.tab && lhs.model === rhs.model && lhs.isActive == rhs.isActive
+            && lhs.showsTitle == rhs.showsTitle && lhs.standsAlone == rhs.standsAlone
+    }
 
     var body: some View {
         let title = model.shellTabTitle(for: tab)
