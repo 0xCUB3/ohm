@@ -171,8 +171,10 @@ struct PermissionModeRunTests {
         }
 
         func call(_ name: String, _ arguments: [String: Any]) async -> AgentToolResult {
-            await dispatcher.dispatch(
-                AgentToolCall(name: name, argumentsJSON: OhmJSON.string(arguments)), context: context)
+            let call = AgentToolCall(name: name, argumentsJSON: OhmJSON.string(arguments))
+            return AgentToolCatalog.replOnlyToolNames.contains(name)
+                ? await dispatcher.dispatchFromREPL(call, context: context)
+                : await dispatcher.dispatch(call, context: context)
         }
         func read() async { _ = await call("browser_snapshot", [:]) }
         @discardableResult
@@ -318,7 +320,7 @@ struct PermissionModeRunTests {
         }
         let batch = Self.batch
         let task = Task {
-            await run.dispatcher.dispatch(
+            await run.dispatcher.dispatchFromREPL(
                 AgentToolCall(name: "browser_batch", argumentsJSON: batch), context: run.context)
         }
         for await _ in started.stream { break }
@@ -337,7 +339,7 @@ struct PermissionModeRunTests {
         await run.read()
         await run.bridge.afterEachStep { mode.withLock { $0 = .look } }
         let batch = AgentToolCall(name: "browser_batch", argumentsJSON: Self.batch)
-        #expect(await run.dispatcher.dispatch(batch, context: context).isError)
+        #expect(await run.dispatcher.dispatchFromREPL(batch, context: context).isError)
         #expect(await run.bridge.acted.count == 1)
         for (name, arguments) in [
             ("browser_act", ["ref": "e1", "action": "click"]), ("browser_navigate", ["url": RefundRunBridge.support]),

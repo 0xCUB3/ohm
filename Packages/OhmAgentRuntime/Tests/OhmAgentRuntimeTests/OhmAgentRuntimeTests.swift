@@ -173,13 +173,19 @@ struct OhmAgentRuntimeCoreTests {
         let dispatcher = AgentToolDispatcher(bridge: MockBrowserBridge())
         let privateCtx = AgentPolicyContext(isPrivateSpace: true)
         for tool in [
-            "browser_snapshot", "browser_read", "browser_evaluate", "browser_screenshot", "memory_remember",
-            "workspace_list",
+            "browser_snapshot", "browser_read", "browser_screenshot", "memory", "workspace_list",
         ] {
+            let args =
+                tool == "memory"
+                ? #"{"action":"remember","text":"secret","kind":"fact"}"# : #"{"text":"secret","query":"title"}"#
             let res = await dispatcher.dispatch(
-                AgentToolCall(name: tool, argumentsJSON: #"{"text":"secret","query":"title"}"#), context: privateCtx)
+                AgentToolCall(name: tool, argumentsJSON: args), context: privateCtx)
             #expect(res.isError, "\(tool) must fail in Private Space")
         }
+        #expect(
+            await dispatcher.dispatchFromREPL(
+                AgentToolCall(name: "browser_evaluate", argumentsJSON: #"{"query":"title"}"#), context: privateCtx
+            ).isError)
     }
 
     @Test("Trust Dial Look blocks mutating browser actions while allowing reads")
@@ -207,7 +213,7 @@ struct OhmAgentRuntimeCoreTests {
     func leanCatalogBoundaries() {
         for removed in [
             "routine_list", "routine_create", "thread_list", "browser_webmcp_list", "browser_ocr", "browser_split",
-            "browser_pick",
+            "browser_pick", "tool_search", "tool_call", "device_act", "browser_console", "workspace_read",
         ] {
             #expect(!AgentToolCatalog.mcpToolNames.contains(removed))
         }

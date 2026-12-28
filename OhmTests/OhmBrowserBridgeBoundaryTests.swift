@@ -233,7 +233,7 @@ final class OhmBrowserBridgeBoundaryTests: XCTestCase {
             defer { try? FileManager.default.removeItem(at: file) }
             let dispatcher = AgentToolDispatcher(bridge: OhmOhmBrowserBridge(application: app))
             func setUp(_ arguments: [String: Any]) async -> AgentToolResult {
-                await dispatcher.dispatch(
+                await dispatcher.dispatchFromREPL(
                     AgentToolCall(name: "browser_spaces", argumentsJSON: OhmJSON.string(arguments)),
                     context: AgentPolicyContext(trustDialMode: .handsFree))
             }
@@ -432,8 +432,10 @@ final class OhmBrowserBridgeBoundaryTests: XCTestCase {
         let dispatcher = AgentToolDispatcher(bridge: bridge, remote: AgentRemoteServing(linkToShare: { $0 }))
         let policy = AgentPolicyContext(permissions: { AgentPermissions(mode: .handsFree) })
         func call(_ tool: String, _ arguments: [String: Any] = [:]) async -> AgentToolResult {
-            await dispatcher.dispatch(
-                AgentToolCall(name: tool, argumentsJSON: OhmJSON.string(arguments)), context: policy)
+            let toolCall = AgentToolCall(name: tool, argumentsJSON: OhmJSON.string(arguments))
+            return AgentToolCatalog.replOnlyToolNames.contains(tool)
+                ? await dispatcher.dispatchFromREPL(toolCall, context: policy)
+                : await dispatcher.dispatch(toolCall, context: policy)
         }
         func listed() async throws -> Set<String> {
             let json = await call("browser_tabs").contentJSON
@@ -519,8 +521,10 @@ final class OhmBrowserBridgeBoundaryTests: XCTestCase {
         let policy = AgentPolicyContext(
             approvalHandler: { _ in true }, permissions: { AgentPermissions(mode: .handsFree) })
         func call(_ tool: String, _ arguments: [String: Any] = [:]) async -> AgentToolResult {
-            await dispatcher.dispatch(
-                AgentToolCall(name: tool, argumentsJSON: OhmJSON.string(arguments)), context: policy)
+            let toolCall = AgentToolCall(name: tool, argumentsJSON: OhmJSON.string(arguments))
+            return AgentToolCatalog.replOnlyToolNames.contains(tool)
+                ? await dispatcher.dispatchFromREPL(toolCall, context: policy)
+                : await dispatcher.dispatch(toolCall, context: policy)
         }
         let read = await call("browser_read")
         XCTAssertFalse(read.isError, read.contentJSON)
@@ -758,13 +762,13 @@ final class OhmBrowserBridgeBoundaryTests: XCTestCase {
         let context = AgentPolicyContext(
             trustDialMode: .ask, approvalHandler: { _ in true }, permissions: { AgentPermissions(mode: .handsFree) })
 
-        let whole = await dispatcher.dispatch(call, context: context)
+        let whole = await dispatcher.dispatchFromREPL(call, context: context)
         XCTAssertTrue(whole.contentJSON.contains("Private words"), whole.contentJSON)
 
         let reset = try await bridge.evaluateScript(tabID: tabID, expression: "document.title = 'Waiting'")
         XCTAssertTrue(reset.contains("Waiting"))
         try await waitUntil("the title to change back") { space.tabs.model(tabID)?.displayTitle == "Waiting" }
-        let running = Task { await dispatcher.dispatch(call, context: context) }
+        let running = Task { await dispatcher.dispatchFromREPL(call, context: context) }
         try await waitUntil("the script to start") { space.tabs.model(tabID)?.displayTitle == "Running" }
         takenOut = [tabID]
         let refused = await running.value
@@ -846,14 +850,18 @@ final class OhmBrowserBridgeBoundaryTests: XCTestCase {
             app.browser.setSpaceLock(true, in: space.id)
             let locked = try await Self.callOhm(socket, "browser_tabs")
             XCTAssertFalse(locked.contains(tabID.uuidString))
-            let spaces = try await Self.callOhm(socket, "browser_spaces")
+            let spaces = try await Self.callOhm(socket, "browser_repl", ["code": "await spaces({})"])
             XCTAssertFalse(spaces.contains(space.id.uuidString))
             for refused in [tabID, privateTabID] {
-                for tool in [
-                    "browser_snapshot", "browser_read", "browser_screenshot", "browser_console", "browser_network",
-                ] {
+                for tool in ["browser_snapshot", "browser_read", "browser_screenshot"] {
                     await assertRefused("\(tool) on \(refused)") {
                         _ = try await Self.callOhm(socket, tool, ["tabID": refused.uuidString])
+                    }
+                }
+                for helper in ["console", "network"] {
+                    let arg = OhmJSON.string(["tabID": refused.uuidString])
+                    await assertRefused("\(helper) on \(refused)") {
+                        _ = try await Self.callOhm(socket, "browser_repl", ["code": "await \(helper)(\(arg))"])
                     }
                 }
                 _ = try? await Self.callOhm(socket, "browser_close", ["tabID": refused.uuidString])
@@ -892,7 +900,9 @@ final class OhmBrowserBridgeBoundaryTests: XCTestCase {
         let outline = try await ohm("browser_snapshot", ["tabID": id])
         XCTAssertTrue(outline.contains("More"), outline)
         _ = try await ohm("browser_act", ["tabID": id, "ref": "e1", "action": "click"])
-        let title = try await ohm("browser_evaluate", ["tabID": id, "query": "title"])
+        let title = try await Self.callOhm(
+            socket, "browser_repl",
+            ["code": "await evaluate(\(OhmJSON.string(["tabID": id, "query": "title"])))"])
         XCTAssertTrue(title.contains("Pressed"), title)
         let picture = try await ohm("browser_screenshot", ["tabID": id])
         XCTAssertTrue(picture.contains("base64"))
@@ -1064,7 +1074,7 @@ final class OhmBrowserBridgeBoundaryTests: XCTestCase {
             model.pages.bindNativeWindow(window)
 
             let forgot = await AgentToolDispatcher(bridge: bridge, memoryVault: vault).dispatch(
-                AgentToolCall(name: "memory_forget", argumentsJSON: #"{"id":"seats"}"#),
+                AgentToolCall(name: "memory", argumentsJSON: #"{"action":"forget","id":"seats"}"#),
                 context: AgentPolicyContext(memoryAccess: access, approvalHandler: { $0.reversibility == .ohmCanUndo }))
             XCTAssertFalse(forgot.isError, forgot.contentJSON)
             let gone = try await vault.readNote(blockID: "seats", context: access)

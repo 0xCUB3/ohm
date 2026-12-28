@@ -969,23 +969,24 @@ struct OhmDeviceControllerTests {
 
         let opened = await dispatcher.dispatch(
             AgentToolCall(
-                id: "o1", name: "device_open",
-                argumentsJSON: #"{"deviceId":"emulator-5554","owner":"spoofed-owner"}"#))
+                id: "o1", name: "device",
+                argumentsJSON: #"{"action":"open","deviceId":"emulator-5554","owner":"spoofed-owner"}"#))
         #expect(!opened.isError && opened.contentJSON.contains(expectedOwner))
 
         let acted = await dispatcher.dispatch(
             AgentToolCall(
-                id: "a1", name: "device_act",
+                id: "a1", name: "device",
                 argumentsJSON: #"{"deviceId":"emulator-5554","action":"tap","x":0.5,"y":0.5,"owner":"spoofed-owner"}"#
             ))
         #expect(!acted.isError)
 
-        // Even when the caller passes a spoofed owner, device_close uses the thread's deterministic owner
+        // Even when the caller passes a spoofed owner, device close uses the thread's deterministic owner
         // and reports the actual shutdown outcome (false for a device Ohm did not boot).
         let closed = await dispatcher.dispatch(
             AgentToolCall(
-                id: "c1", name: "device_close",
-                argumentsJSON: #"{"deviceId":"emulator-5554","owner":"spoofed-owner","shutdown":true}"#))
+                id: "c1", name: "device",
+                argumentsJSON: #"{"action":"close","deviceId":"emulator-5554","owner":"spoofed-owner","shutdown":true}"#
+            ))
         #expect(!closed.isError && closed.contentJSON.contains("\"shutdown\":false"))
         #expect(await !devices.hasActiveLease(for: "emulator-5554"))
     }
@@ -1164,7 +1165,8 @@ struct OhmDeviceControllerTests {
             scheduledTaskStore: OhmScheduledTaskStore(storeURL: dir.appendingPathComponent("tasks.json")))
         await dispatcher.setReactiveWatcherProviders(threadID: UUID(), pullRequestWatcher: nil)
 
-        let devList = await dispatcher.dispatch(AgentToolCall(id: "d1", name: "device_list", argumentsJSON: "{}"))
+        let devList = await dispatcher.dispatch(
+            AgentToolCall(id: "d1", name: "device", argumentsJSON: #"{"action":"list"}"#))
         #expect(!devList.isError && devList.contentJSON.contains("\"devices\""))
 
         let needsApproval = await dispatcher.dispatch(
@@ -1234,28 +1236,32 @@ struct OhmDeviceControllerTests {
 
         let blockedAct = await dispatcher.dispatch(
             AgentToolCall(
-                id: "d2", name: "device_act",
+                id: "d2", name: "device",
                 argumentsJSON: #"{"deviceId":"X","action":"tap","x":0.5,"y":0.5}"#),
             context: AgentPolicyContext(trustDialMode: .look))
         #expect(blockedAct.isError)
 
-        let lookSearch = await dispatcher.dispatch(
-            AgentToolCall(id: "d3", name: "tool_search", argumentsJSON: #"{"query":"*"}"#),
+        // Merged `device` keeps read-only actions allowed in Look mode and mutating ones blocked.
+        let lookList = await dispatcher.dispatch(
+            AgentToolCall(id: "d3", name: "device", argumentsJSON: #"{"action":"list"}"#),
             context: AgentPolicyContext(trustDialMode: .look))
-        for ro in ["device_snapshot", "activity_recent", "activity_search"] {
-            #expect(lookSearch.contentJSON.contains("\"\(ro)\""))
-        }
+        #expect(!lookList.isError)
+        let blockedOpen = await dispatcher.dispatch(
+            AgentToolCall(id: "d3b", name: "device", argumentsJSON: #"{"deviceId":"X","action":"open"}"#),
+            context: AgentPolicyContext(trustDialMode: .look))
+        #expect(blockedOpen.isError)
+
         let privateCtx = AgentPolicyContext(isPrivateSpace: true)
         #expect(
             await dispatcher.dispatch(
-                AgentToolCall(id: "d4", name: "device_snapshot", argumentsJSON: #"{"deviceId":"X"}"#),
+                AgentToolCall(id: "d4", name: "device", argumentsJSON: #"{"deviceId":"X","action":"snapshot"}"#),
                 context: privateCtx
             ).isError)
-        let privateSearch = await dispatcher.dispatch(
-            AgentToolCall(id: "d5", name: "tool_search", argumentsJSON: #"{"query":"*"}"#), context: privateCtx)
-        for ro in ["device_snapshot", "activity_recent", "activity_search"] {
-            #expect(!privateSearch.contentJSON.contains("\"\(ro)\""))
-        }
+        #expect(
+            await dispatcher.dispatch(
+                AgentToolCall(id: "d5", name: "device", argumentsJSON: #"{"action":"list"}"#),
+                context: privateCtx
+            ).isError)
 
         for cmd in ["device", "schedule"] {
             #expect(OhmCLIArgParser.routeTopLevel([cmd, "list"]) == .subcommand(cmd, ["list"]))

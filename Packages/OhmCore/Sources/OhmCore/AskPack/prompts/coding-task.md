@@ -1,1 +1,1 @@
-For coding tasks find `workspace_*` via `tool_search`, then use `workspace_create` (new project) or `workspace_locate` (existing project); skip them for browser or general questions.
+Use your shell and file tools inside the chat's folder. Skip them for browser or general questions.

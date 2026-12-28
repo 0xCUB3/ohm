@@ -677,7 +677,7 @@ public final class OhmJSREPL: @unchecked Sendable {
             let usedTab = (dict["tabID"] as? String).flatMap(UUID.init(uuidString:))
             return repl.makeTokenPromise { token in
                 let result = await token.track(toolName) { policy in
-                    await repl.dispatcher.dispatch(
+                    await repl.dispatcher.dispatchFromREPL(
                         AgentToolCall(name: toolName, argumentsJSON: argsJSON), context: policy)
                 }
                 if let source = result.source { token.note(tab: source) }
@@ -1059,11 +1059,31 @@ public final class OhmJSREPL: @unchecked Sendable {
                 focus: (ref) => act(undefined, ref, 'focus'), scroll: (ref, dir) => act(undefined, ref, 'scroll', text(dir ?? 'down')),
                 upload: (ref, name, content) => act(undefined, ref, 'upload', uploadArgs(content ?? 'Sample content', { fileName: name ?? 'document.txt' })),
                 setInputFiles: (ref, file) => act(undefined, ref, 'upload', fileArgs(file)),
-                batch: (actions) => __ohmDispatch('browser_batch', { actions: Array.isArray(actions) ? actions : [] }),
+                batch: (actions, tabID) => __ohmDispatch('browser_batch', { ...(tabID ? { tabID: tabIDFrom(tabID) } : {}), actions: Array.isArray(actions) ? actions : [] }),
+                copy: (target, opts) => {
+                  const args = isObj(target) && !target.id && !target.tabID ? { ...target } : { ...(isObj(opts) ? opts : {}) };
+                  if (typeof target === 'string') args[/^[0-9a-f]{8}-/i.test(target) ? 'tabID' : 'url'] = target;
+                  else if (isObj(target) && (target.tabID || target.id)) args.tabID = tabIDFrom(target);
+                  return __ohmDispatch('browser_copy', args);
+                },
+                evaluate: (exprOrQuery, opts) => {
+                  const isQuery = isObj(opts) && opts.query;
+                  const args = typeof exprOrQuery === 'object' ? exprOrQuery : { [isQuery ? 'query' : 'expression']: str(exprOrQuery), ...(isObj(opts) ? opts : {}) };
+                  return __ohmDispatch('browser_evaluate', args);
+                },
+                console: (opts) => __ohmDispatch('browser_console', isObj(opts) ? opts : {}),
+                network: (opts) => __ohmDispatch('browser_network', isObj(opts) ? opts : {}),
+                inspect: (opts) => __ohmDispatch('browser_inspect', isObj(opts) ? opts : {}),
+                transcript: (opts) => __ohmDispatch('browser_transcript', isObj(opts) ? opts : {}),
+                media: (opts) => __ohmDispatch('browser_media', isObj(opts) ? opts : {}),
+                menu: (opts) => __ohmDispatch('browser_menu', typeof opts === 'string' ? { do: opts } : (isObj(opts) ? opts : {})),
+                focus: (tabOrID) => __ohmDispatch('browser_focus', tabOrID ? { tabID: tabIDFrom(tabOrID) } : {}),
+                spaces: (opts) => __ohmDispatch('browser_spaces', isObj(opts) ? opts : {}),
+                adblock: (opts) => __ohmDispatch('browser_adblock', typeof opts === 'string' ? { action: opts } : (isObj(opts) ? opts : {})),
                 navigate: (url) => __ohmDispatch('browser_navigate', { action: 'goto', url: str(url) }),
                 read: () => __ohmDispatch('browser_read', {}), screenshot: (opts) => __ohmDispatch('browser_screenshot', screenshotArgs(opts)),
                 computer: (action, opts) => __ohmDispatch('computer', { nodes: true, ...(opts || {}), action: str(action) }),
-                memorySearch: (query, limit) => __ohmDispatch('memory_search', { query: str(query), limit: limit === undefined ? 10 : Number(limit) })
+                memorySearch: (query, limit) => __ohmDispatch('memory', { action: 'search', query: str(query), limit: limit === undefined ? 10 : Number(limit) })
               });
               // Live `page`/`tabs` getters; a top-level `const page = …` / `const tabs = …` replaces the getter.
               const liveGlobal = (name, get) => Object.defineProperty(globalThis, name, {

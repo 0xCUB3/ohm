@@ -1,0 +1,1 @@
+Ohm's memory vault. `action`: `recall` (default; `query`, `sources`, `limit`), `search` (`query`, `limit`), `read` (`id` or `path`, `offset`), `remember` (`text`, `kind`, optional `host`, `sourceURL` — only when explicitly asked, never secrets/page text, never narrate), or `forget` (`id`).

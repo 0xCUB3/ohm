@@ -178,8 +178,11 @@ struct ReadAndActToolTests {
 
         await bridge.takeOut(true)
         for (name, arguments) in calls {
-            let result = await dispatcher.dispatch(
-                AgentToolCall(name: name, argumentsJSON: OhmJSON.string(arguments)), context: context)
+            let call = AgentToolCall(name: name, argumentsJSON: OhmJSON.string(arguments))
+            let result =
+                AgentToolCatalog.replOnlyToolNames.contains(name)
+                ? await dispatcher.dispatchFromREPL(call, context: context)
+                : await dispatcher.dispatch(call, context: context)
             #expect(result.contentJSON.contains("You took this page out of the chat."), "\(name) \(arguments)")
         }
         await #expect(throws: AgentDispatchError.tabTakenOut) {
@@ -217,9 +220,11 @@ struct ReadAndActToolTests {
                 name == "browser_batch"
                 ? ["tabID": tabID.uuidString, "actions": [step, step]]
                 : ["tabID": tabID.uuidString]
-            let result = await dispatcher.dispatch(
-                AgentToolCall(name: name, argumentsJSON: OhmJSON.string(args)),
-                context: context)
+            let call = AgentToolCall(name: name, argumentsJSON: OhmJSON.string(args))
+            let result =
+                AgentToolCatalog.replOnlyToolNames.contains(name)
+                ? await dispatcher.dispatchFromREPL(call, context: context)
+                : await dispatcher.dispatch(call, context: context)
             #expect(result.isError)
             #expect(result.contentJSON.contains("You took this page out of the chat."), "\(name)")
             #expect(!result.contentJSON.contains("Hello"))
@@ -234,8 +239,11 @@ struct ReadAndActToolTests {
     ) async -> (isError: Bool, json: [String: Any]) {
         let target: AgentToolDispatcher
         if let dispatcher { target = dispatcher } else { target = AgentToolDispatcher(bridge: bridge) }
-        let result = await target.dispatch(
-            AgentToolCall(name: name, argumentsJSON: OhmJSON.string(arguments)), context: context)
+        let call = AgentToolCall(name: name, argumentsJSON: OhmJSON.string(arguments))
+        let result =
+            AgentToolCatalog.replOnlyToolNames.contains(name)
+            ? await target.dispatchFromREPL(call, context: context)
+            : await target.dispatch(call, context: context)
         return (result.isError, OhmJSON.parseObject(result.contentJSON) ?? [:])
     }
 
@@ -258,10 +266,9 @@ struct ReadAndActToolTests {
             "video", status: "available", cues: [["at": 1501.4, "text": "the key is \(Self.apiKey)"]],
             frame: try Self.picture(width: 1920, height: 1080))
         let call = AgentToolCall(
-            name: "tool_call",
-            argumentsJSON:
-                #"{"name":"browser_media","arguments":{"aroundSeconds":1501,"windowSeconds":5000,"language":"en"}}"#)
-        let result = await AgentToolDispatcher(bridge: bridge).dispatch(
+            name: "browser_media",
+            argumentsJSON: #"{"aroundSeconds":1501,"windowSeconds":5000,"language":"en"}"#)
+        let result = await AgentToolDispatcher(bridge: bridge).dispatchFromREPL(
             call, context: AgentPolicyContext(trustDialMode: .look))
         #expect(!result.isError, "\(result.contentJSON)")
         #expect(await bridge.mediaRequests == [.init(around: 1501, window: 600, language: "en", maxChars: 6_000)])
@@ -340,13 +347,10 @@ struct ReadAndActToolTests {
         #expect(cueTimes == [1_000_000_000, 0])
     }
 
-    @Test(
-        "Asking for a way to watch or listen finds browser_media",
-        arguments: ["watch video", "listen", "music", "song", "podcast", "audio", "media"])
-    func mediaIsFound(query: String) async throws {
-        let found = await run("tool_search", ["query": query], on: PersonsTabBridge())
-        let names = (found.json["matches"] as? [[String: Any]])?.compactMap { $0["name"] as? String }
-        #expect(names?.prefix(3).contains("browser_media") == true, "\(names ?? [])")
+    @Test("browser_repl documents media and transcript helpers")
+    func mediaIsFound() {
+        let desc = AskPack.current.description(ofTool: "browser_repl")
+        #expect(desc.contains("media(") && desc.contains("transcript("))
     }
 
     @Test("Every tool that says it only reads leaves the person's tab alone")

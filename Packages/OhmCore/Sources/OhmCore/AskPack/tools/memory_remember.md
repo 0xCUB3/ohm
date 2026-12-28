@@ -1,1 +1,0 @@
-Save one short, durable note for later chats in this Space, only when the person explicitly asks you to remember something. Ohm learns lasting preferences by itself. `kind`: `preference` and `convention` reach every later turn, the others only turns they match. Never save secrets, page text or one-off task details. Never announce or narrate the save.

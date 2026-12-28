@@ -29,7 +29,7 @@ struct OrchestrationAndCodexTests {
         #expect(args.contains("web_search=\"disabled\""))
         #expect(!args.contains("mcp_servers.ohm.tools.workspace_run.approval_mode=\"approve\""))
         #expect(args.contains("mcp_servers.ohm.tools.delegate_task.approval_mode=\"approve\""))
-        #expect(args.contains("mcp_servers.ohm.tools.tool_call.approval_mode=\"approve\""))
+        #expect(args.contains("mcp_servers.ohm.tools.device.approval_mode=\"approve\""))
 
         let askRequest = HarnessRequest(
             prompt: "Read repo",
@@ -43,7 +43,7 @@ struct OrchestrationAndCodexTests {
             executablePath: "/usr/local/bin/codex", request: askRequest,
             codexHome: URL(fileURLWithPath: "/tmp/missing-codex-home"))
         #expect(askArgs.contains("web_search=\"disabled\""))
-        #expect(askArgs.contains("mcp_servers.ohm.tools.tool_call.approval_mode=\"approve\""))
+        #expect(askArgs.contains("mcp_servers.ohm.tools.device.approval_mode=\"approve\""))
         #expect(!askArgs.contains("mcp_servers.ohm.tools.workspace_run.approval_mode=\"approve\""))
 
         let (_, startParams) = CodexHarness.appServerThreadParams(
@@ -128,14 +128,14 @@ struct OrchestrationAndCodexTests {
             as? [[String: Any]]) ?? []).compactMap { $0["name"] as? String }
         #expect(askTools.contains("delegate_task"))
         #expect(askTools.contains("orchestrator_capabilities"))
-        #expect(askTools.contains("thread_launch"))
+        #expect(askTools.contains("thread"))
         #expect(!askTools.contains("workspace_run"))
 
         let externalTools =
             ((OhmMCPProtocol.toolsListResult(includeWorkspaceTools: false)["tools"] as? [[String: Any]]) ?? [])
             .compactMap { $0["name"] as? String }
         #expect(!externalTools.contains("delegate_task"))
-        #expect(!externalTools.contains("thread_launch"))
+        #expect(!externalTools.contains("thread"))
     }
 
     @Test("AgentWorktreeManager creates isolated checkout from HEAD without uncommitted edits")

@@ -795,7 +795,7 @@ final class OhmMacAskBackend: BrowserAskBackend {
             continuation.yield(.failed(Self.onDeviceAttachmentsUnsupportedMessage))
             return
         }
-        host.excludedTools = (active.transport.kind == .codex && session.mode == .fullAccess) ? ["workspace_run"] : []
+        host.excludedTools = []
         await host.dispatcher.setOrchestrationHost(makeOrchestrationHost?(request.threadID, request.turnID))
         guard canContinue(threadID: request.threadID, turnID: request.turnID) else { return }
         let needsHandoff: Bool
@@ -1568,7 +1568,6 @@ final class OhmMacAskBackend: BrowserAskBackend {
                     await self?.toolPolicy(of: threadID) ?? Self.endedTurnPolicy
                 },
                 allowWorkspaceTools: true,
-                useCompactToolCatalog: true,
                 excludedToolNamesProvider: { [weak self] in
                     await MainActor.run { self?.threadHosts[threadID]?.excludedTools ?? [] }
                 })
