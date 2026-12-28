@@ -460,8 +460,11 @@ final class OhmOhmBrowserBridge: OhmBrowserBridge {
         if let opened {
             await settle(opened)
             if background, opened.committedNavigationCount == 0, opened.live.failure != nil {
+                let reason = Self.loadNote(for: opened)
                 _ = await closeTab(id: id)
-                throw BrowserBridgeError.navigationFailed("\(url.absoluteString) did not load.")
+                throw BrowserBridgeError.navigationFailed(
+                    reason.map { "\(url.absoluteString) did not load: \($0)" }
+                        ?? "\(url.absoluteString) did not load.")
             }
         }
         if !background, !isRunningScript,
@@ -1209,7 +1212,7 @@ final class OhmOhmBrowserBridge: OhmBrowserBridge {
                 to: snapshot, of: page, tabID: tabID, interactiveOnly: interactiveOnly, showHidden: showHidden)
         }
         if let current = Self.latestGenerationByTab[tabID], snapshot.generation < current {
-            return AgentSnapshotResult(snapshot: snapshot)
+            return AgentSnapshotResult(snapshot: snapshot, loadNote: Self.loadNote(for: page))
         }
         if rootRef != nil, Self.latestGenerationByTab[tabID] == snapshot.generation, let known = outlines.refs[tabID] {
             let scoped = Set(snapshot.refs.map(\.raw))
@@ -1224,7 +1227,7 @@ final class OhmOhmBrowserBridge: OhmBrowserBridge {
         outlines.listings[tabID] = Outlines.Listing(
             generation: snapshot.generation, url: snapshot.url, title: snapshot.title,
             interactiveOnly: numbering ?? interactiveOnly, document: document)
-        return AgentSnapshotResult(snapshot: snapshot)
+        return AgentSnapshotResult(snapshot: snapshot, loadNote: Self.loadNote(for: page))
     }
 
     func cachedSnapshot(for tabID: UUID) async -> AgentTabOutline? {
@@ -1360,6 +1363,29 @@ final class OhmOhmBrowserBridge: OhmBrowserBridge {
 
     func pageQuestion(tabID: UUID) async -> String? { desks[tabID]?.question?.message }
 
+    func pageLoadNote(tabID: UUID) async -> String? {
+        residentPage(tabID).flatMap(Self.loadNote(for:))
+    }
+
+    static func loadNote(for page: BrowserPage) -> String? {
+        if let message = page.webContentFailureMessage {
+            return "Page stopped responding: \(message)"
+        }
+        if let failure = page.live.failure {
+            let host = failure.url.flatMap(URL.init(string:))?.host().flatMap { $0.isEmpty ? nil : $0 }
+            let template = String(localized: failure.error.message)
+            let message =
+                host.map { template.contains("%@") ? String(format: template, $0) : template }
+                ?? String(localized: failure.error.title)
+            return "\(message) (\(failure.error.code))."
+        }
+        guard let wait = page.navigationReporter?.waitingDuration else { return nil }
+        let seconds = max(1, Int(wait.components.seconds))
+        let host = (page.navigationReporter?.pendingURL ?? page.live.pendingURL.flatMap(URL.init(string:)))?.host()
+            .flatMap { $0.isEmpty ? nil : $0 }
+        return "Still waiting for \(host ?? "the server") (\(seconds)s)."
+    }
+
     func readPage(tabID: UUID) async throws -> AgentPageReadResult {
         try await readPage(tabID: tabID, options: AgentPageReadOptions())
     }
@@ -1403,7 +1429,8 @@ final class OhmOhmBrowserBridge: OhmBrowserBridge {
             paragraphs: known.isEmpty
                 ? content.blocks : content.blocks.map { SecretRedactor.redact($0, knownSecrets: known) },
             links: content.links.map { AgentPageLink(text: $0.text, url: $0.url) }, nextOffset: content.nextOffset,
-            startsAtFragment: content.startsAtFragment, media: content.media, metadata: content.metadata)
+            startsAtFragment: content.startsAtFragment, media: content.media, metadata: content.metadata,
+            loadNote: Self.loadNote(for: page))
     }
 
     func transcript(tabID: UUID, language: String?, offset: Int, maxChars: Int) async throws -> PageTranscript {
@@ -2353,11 +2380,13 @@ final class OhmOhmBrowserBridge: OhmBrowserBridge {
         return AgentTabSummary(
             id: id, title: page.live.title, urlString: page.live.url ?? page.live.pendingURL ?? "", isBackground: true,
             engine: engineKind(of: page.corePage.state?.engine), spaceID: space.id,
-            spaceName: space.settings.name, isMuted: true, isAgentTab: true, isHiddenCopy: true, isPersons: false)
+            spaceName: space.settings.name, isMuted: true, isAgentTab: true, isHiddenCopy: true, isPersons: false,
+            loadNote: Self.loadNote(for: page))
     }
 
     private func summary(of tab: TabStateModel, in space: SpaceModel, activeID: UUID?) -> AgentTabSummary {
         let isPrivate = core.state.workspaces.values.first { $0.spaces.model(space.id) != nil }?.kind.isPrivate ?? true
+        let resident = application.pages.residentPage(ofTab: tab.id)
         let copiedURLString =
             isPrivate
             ? nil
@@ -2367,10 +2396,10 @@ final class OhmOhmBrowserBridge: OhmBrowserBridge {
         return AgentTabSummary(
             id: tab.id, title: tab.displayTitle, urlString: tab.url ?? "", isPrivate: isPrivate,
             isActive: tab.id == activeID, isBackground: tab.placement == .agent && tab.id != activeID,
-            engine: engineKind(of: application.pages.residentPage(ofTab: tab.id)?.corePage.state?.engine),
+            engine: engineKind(of: resident?.corePage.state?.engine),
             spaceID: space.id, spaceName: space.settings.name, isPinned: tab.placement == .pinned,
             customTitle: tab.customTitle, isAgentTab: tab.agentID == agentID, isPersons: tab.placement.isPersons,
-            copiedURLString: copiedURLString)
+            copiedURLString: copiedURLString, loadNote: resident.flatMap(Self.loadNote(for:)))
     }
 
     // MARK: - Actions - Parsing

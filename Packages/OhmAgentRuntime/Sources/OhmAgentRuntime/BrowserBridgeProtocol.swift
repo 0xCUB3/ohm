@@ -29,26 +29,28 @@ public struct AgentTabSummary: Sendable, Codable, Identifiable, Hashable {
     public let isPersons: Bool
     /// Core-prepared Super Copy URL for sharing outside Ohm; nil for Private Spaces.
     public let copiedURLString: String?
+    /// Short note when the page failed to load or is still waiting for the server.
+    public let loadNote: String?
 
     public init(
         id: UUID, title: String, urlString: String, isPrivate: Bool = false, isActive: Bool = false,
         isBackground: Bool = false, engine: BrowserEngine = .webkit, spaceID: UUID? = nil, spaceName: String? = nil,
         splitSide: String? = nil, isPinned: Bool = false, isMuted: Bool = false, isPlayingAudio: Bool = false,
         customTitle: String? = nil, isAgentTab: Bool = false, isHiddenCopy: Bool = false, isPersons: Bool = true,
-        copiedURLString: String? = nil
+        copiedURLString: String? = nil, loadNote: String? = nil
     ) {
         (self.id, self.title, self.urlString) = (id, title, urlString)
         (self.isPrivate, self.isActive, self.isBackground, self.engine) = (isPrivate, isActive, isBackground, engine)
         (self.spaceID, self.spaceName, self.splitSide) = (spaceID, spaceName, splitSide)
         (self.isPinned, self.isMuted, self.isPlayingAudio) = (isPinned, isMuted, isPlayingAudio)
         (self.customTitle, self.isAgentTab, self.isHiddenCopy) = (customTitle, isAgentTab, isHiddenCopy)
-        (self.isPersons, self.copiedURLString) = (isPersons, copiedURLString)
+        (self.isPersons, self.copiedURLString, self.loadNote) = (isPersons, copiedURLString, loadNote)
     }
 
     private enum CodingKeys: String, CodingKey {
         case id, title, urlString, isPrivate, isActive, isBackground, engine
         case spaceID, spaceName, splitSide, isPinned, isMuted, isPlayingAudio, customTitle, isAgentTab
-        case isHiddenCopy, isPersons, copiedURLString
+        case isHiddenCopy, isPersons, copiedURLString, loadNote
     }
 
     public init(from decoder: Decoder) throws {
@@ -71,6 +73,7 @@ public struct AgentTabSummary: Sendable, Codable, Identifiable, Hashable {
         isHiddenCopy = try c.decodeIfPresent(Bool.self, forKey: .isHiddenCopy) ?? false
         isPersons = try c.decodeIfPresent(Bool.self, forKey: .isPersons) ?? true
         copiedURLString = try c.decodeIfPresent(String.self, forKey: .copiedURLString)
+        loadNote = try c.decodeIfPresent(String.self, forKey: .loadNote)
     }
 
     /// Default flags and engine are omitted so tab lists stay compact for models.
@@ -86,7 +89,7 @@ public struct AgentTabSummary: Sendable, Codable, Identifiable, Hashable {
         try c.encodeIfPresent(spaceID, forKey: .spaceID)
         for (name, key) in [
             (spaceName, CodingKeys.spaceName), (splitSide, .splitSide), (customTitle, .customTitle),
-            (copiedURLString, .copiedURLString),
+            (copiedURLString, .copiedURLString), (loadNote, .loadNote),
         ] {
             try c.encodeIfPresent(name, forKey: key)
         }
@@ -206,19 +209,21 @@ public struct AgentSnapshotResult: Sendable, Codable, Hashable {
     public let title: String
     public let refsCount: Int
     public let refs: [PageRef]
+    /// Short note when the page failed to load or is still waiting for the server.
+    public let loadNote: String?
 
     public init(
         tree: String, diff: String, generation: Int, url: String, title: String,
-        refsCount: Int, refs: [PageRef] = []
+        refsCount: Int, refs: [PageRef] = [], loadNote: String? = nil
     ) {
         (self.tree, self.diff, self.generation, self.url) = (tree, diff, generation, url)
-        (self.title, self.refsCount, self.refs) = (title, refsCount, refs)
+        (self.title, self.refsCount, self.refs, self.loadNote) = (title, refsCount, refs, loadNote)
     }
 
-    public init(snapshot: PageSnapshot) {
+    public init(snapshot: PageSnapshot, loadNote: String? = nil) {
         self.init(
             tree: snapshot.tree, diff: snapshot.diff, generation: snapshot.generation, url: snapshot.url,
-            title: snapshot.title, refsCount: snapshot.refs.count, refs: snapshot.refs)
+            title: snapshot.title, refsCount: snapshot.refs.count, refs: snapshot.refs, loadNote: loadNote)
     }
 
     public var pageSnapshot: PageSnapshot {
@@ -231,7 +236,7 @@ public struct AgentSnapshotResult: Sendable, Codable, Hashable {
     public var annotatedOverlays: [AnnotatedOverlayDescriptor] { pageSnapshot.annotatedOverlays }
 
     private enum CodingKeys: String, CodingKey {
-        case tree, diff, generation, url, title, refsCount, refs
+        case tree, diff, generation, url, title, refsCount, refs, loadNote
     }
 
     public init(from decoder: Decoder) throws {
@@ -243,6 +248,7 @@ public struct AgentSnapshotResult: Sendable, Codable, Hashable {
         title = try c.decode(String.self, forKey: .title)
         refsCount = try c.decode(Int.self, forKey: .refsCount)
         refs = try c.decodeIfPresent([PageRef].self, forKey: .refs) ?? []
+        loadNote = try c.decodeIfPresent(String.self, forKey: .loadNote)
     }
 
     public func hash(into hasher: inout Hasher) {
@@ -274,10 +280,13 @@ public struct AgentPageReadResult: Sendable, Codable, Hashable {
     public let startsAtFragment: Bool?
     public let media: [PageMediaItem]?
     public let metadata: [String: String]?
+    /// Short note when the page failed to load or is still waiting for the server.
+    public let loadNote: String?
 
     public init(
         title: String, url: String, paragraphs: [String], links: [AgentPageLink], nextOffset: Int? = nil,
-        startsAtFragment: Bool = false, media: [PageMediaItem] = [], metadata: [String: String] = [:]
+        startsAtFragment: Bool = false, media: [PageMediaItem] = [], metadata: [String: String] = [:],
+        loadNote: String? = nil
     ) {
         (self.title, self.url, self.paragraphs, self.links, self.nextOffset) = (
             title, url, paragraphs, links, nextOffset
@@ -285,6 +294,7 @@ public struct AgentPageReadResult: Sendable, Codable, Hashable {
         self.startsAtFragment = startsAtFragment ? true : nil
         self.media = media.isEmpty ? nil : media
         self.metadata = metadata.isEmpty ? nil : metadata
+        self.loadNote = loadNote
     }
 }
 
@@ -932,6 +942,7 @@ extension OhmBrowserBridge {
             "Resolving elements by selector, role, or name is not supported here.")
     }
     public func pageQuestion(tabID: UUID) async -> String? { nil }
+    public func pageLoadNote(tabID: UUID) async -> String? { nil }
     public func menuCommands(tabID: UUID?) async throws -> [AgentMenuCommand] {
         throw BrowserBridgeError.unsupportedAction("browser_menu")
     }

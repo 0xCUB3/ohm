@@ -1852,6 +1852,7 @@ public actor AgentToolDispatcher {
             output["engine"] = tab.engine == .compatibility ? "chromium" : "webkit"
         }
         if let note = picture?.fallbackNote { output["fallbackNote"] = note }
+        if let loadNote = await bridge.pageLoadNote(tabID: tabID) { output["loadNote"] = loadNote }
         if shows, remote == nil, let picture {
             try await show(picture, in: &output)
         }
@@ -3286,6 +3287,7 @@ public actor AgentToolDispatcher {
     private func part(of snap: AgentSnapshotResult, from offset: Int, includeRefs: Bool = false) -> [String: Any] {
         var output: [String: Any] = ["generation": snap.generation, "url": snap.url, "refsCount": snap.refsCount]
         if !snap.title.isEmpty { output["title"] = snap.title }
+        if let loadNote = snap.loadNote { output["loadNote"] = loadNote }
         if includeRefs, !snap.refs.isEmpty { output["refs"] = OhmJSON.object(snap.refs) }
         guard offset > 0 || snap.tree.count > Self.outlineChars else {
             output["tree"] = snap.tree
@@ -4859,11 +4861,13 @@ public actor AgentToolDispatcher {
             if !snap.title.isEmpty { dict["title"] = snap.title }
             dict["tree"] = Self.compactSnapshotTree(snap.tree, maxChars: 4000)
             if !snap.diff.isEmpty { dict["diff"] = snap.diff }
+            if let loadNote = snap.loadNote { dict["loadNote"] = loadNote }
             (dict["generation"], dict["refsCount"], dict["url"]) = (snap.generation, snap.refsCount, snap.url)
         }
         if returnRead, let read = try? await bridge.readPage(tabID: tab.id) {
             await recordPageRead(read, in: tab.id)
             if !read.title.isEmpty { dict["title"] = read.title }
+            if let loadNote = read.loadNote { dict["loadNote"] = loadNote }
             dict["paragraphs"] = read.paragraphs
             if !read.links.isEmpty { dict["links"] = read.links.map { ["text": $0.text, "url": $0.url] } }
         }
