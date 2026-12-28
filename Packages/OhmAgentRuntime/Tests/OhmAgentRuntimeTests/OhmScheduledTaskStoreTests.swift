@@ -475,4 +475,64 @@ extension OhmScheduledTaskStoreTests {
             #expect(OhmScheduledTaskStore(storeURL: file).allTasks().first?.schedule.webhook?.signature != nil)
         }
     }
+
+    @Test("Decodes legacy tasks without model fields, round-trips model choice, and validates model resolution")
+    func modelSelectionPersistenceAndValidation() async throws {
+        let legacyID = UUID()
+        let legacyJSON = """
+            {"id":"\(legacyID.uuidString)","title":"Old","prompt":"Ping",\
+            "schedule":{"interval":{"everySeconds":3600}},"enabled":true,"freshSession":true}
+            """
+        let legacy = try JSONDecoder().decode(OhmScheduledTask.self, from: Data(legacyJSON.utf8))
+        #expect(legacy.providerID == nil && legacy.modelID == nil && legacy.effortID == nil)
+
+        try await withStore { store, url in
+            let created = try store.create(
+                title: "Model task", prompt: "Summarize", schedule: .interval(everySeconds: 3_600),
+                providerID: "codex", modelID: "gpt-6.2-astra", effortID: "high")
+            let reloaded = try #require(OhmScheduledTaskStore(storeURL: url).task(id: created.id))
+            #expect(reloaded.providerID == "codex")
+            #expect(reloaded.modelID == "gpt-6.2-astra")
+            #expect(reloaded.effortID == "high")
+
+            let updated = try store.update(id: created.id) { $0.title = "Renamed" }
+            #expect(updated.providerID == "codex")
+            #expect(updated.modelID == "gpt-6.2-astra")
+            #expect(updated.effortID == "high")
+
+            let reply = store.reply(for: updated)
+            #expect(reply["providerID"] as? String == "codex" && reply["modelID"] as? String == "gpt-6.2-astra")
+
+            let providers: [AgentOrchestratorProviderInfo] = [
+                .init(
+                    id: "codex", label: "Codex", isReady: true,
+                    models: [
+                        .init(
+                            id: "gpt-6.2-astra", label: "GPT-6.2 Astra", isDefault: true, defaultEffort: "medium",
+                            efforts: [.init(id: "low", label: "Low"), .init(id: "high", label: "High")])
+                    ]),
+                .init(
+                    id: "claude", label: "Claude Code", isReady: false,
+                    models: [.init(id: "sonnet", label: "Sonnet", isDefault: true, defaultEffort: nil, efforts: [])]),
+            ]
+            let resolved = try OhmScheduledTask.resolveModel(
+                provider: "codex", model: "gpt-6.2-astra", effort: "high", in: providers)
+            #expect(resolved == .init(providerID: "codex", modelID: "gpt-6.2-astra", effortID: "high"))
+
+            let cleared = try OhmScheduledTask.resolveModel(
+                provider: nil, model: "default", effort: nil, existing: updated, in: providers)
+            #expect(cleared == .init(providerID: nil, modelID: nil, effortID: nil))
+
+            #expect(throws: OhmScheduledTaskError.self) {
+                _ = try OhmScheduledTask.resolveModel(provider: "unknown", model: nil, effort: nil, in: providers)
+            }
+            #expect(throws: OhmScheduledTaskError.self) {
+                _ = try OhmScheduledTask.resolveModel(provider: "claude", model: "sonnet", effort: nil, in: providers)
+            }
+            #expect(throws: OhmScheduledTaskError.self) {
+                _ = try OhmScheduledTask.resolveModel(
+                    provider: "codex", model: "gpt-6.2-astra", effort: "extreme", in: providers)
+            }
+        }
+    }
 }

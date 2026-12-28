@@ -931,6 +931,12 @@ final class AskSessionStore {
     }
 
     func selection(of thread: BrowserAskThread) -> (providerID: String?, modelID: String?, effortID: String?) {
+        resolvedSelection(of: thread, allowsProviderFallback: true)
+    }
+
+    func resolvedSelection(
+        of thread: BrowserAskThread, allowsProviderFallback: Bool
+    ) -> (providerID: String?, modelID: String?, effortID: String?) {
         let defaults = defaultSelection(for: thread.hostDeviceID)
         guard let id = thread.providerID else {
             return (defaults.providerID, thread.modelID ?? defaults.modelID, thread.effortID ?? defaults.effortID)
@@ -939,15 +945,19 @@ final class AskSessionStore {
         if Self.isOnDeviceOnlyProvider(id) {
             return (id, thread.modelID, thread.effortID)
         }
-        guard mayRun(id, on: thread.hostDeviceID) else { return defaults }
-        let modelID = thread.modelID ?? defaults.modelID
+        if allowsProviderFallback, !mayRun(id, on: thread.hostDeviceID) { return defaults }
+        let modelID =
+            thread.modelID
+            ?? (id == defaults.providerID
+                ? defaults.modelID : provider(id, for: thread.hostDeviceID)?.defaultModel?.id)
         return (
             id, modelID,
-            thread.effortID ?? effort(forModelID: modelID, of: id, on: thread.hostDeviceID) ?? defaults.effortID
+            thread.effortID ?? effort(forModelID: modelID, of: id, on: thread.hostDeviceID)
+                ?? (id == defaults.providerID ? defaults.effortID : nil)
         )
     }
 
-    private func mayRun(_ id: String, on hostDeviceID: UUID?) -> Bool {
+    func mayRun(_ id: String, on hostDeviceID: UUID?) -> Bool {
         let isChecking = hostDeviceID.map { macModels[$0]?.snapshot?.isRefreshing == true } ?? false
         return isChecking || providers(for: hostDeviceID).isEmpty || provider(id, for: hostDeviceID) != nil
     }
@@ -2064,7 +2074,7 @@ final class AskSessionStore {
         _ prompt: String, in id: UUID, page: BrowserAskPageContext? = nil, attachments: [BrowserAskAttachment] = [],
         turnID: UUID? = nil, clearsPendingAttachments: Bool = true, continues: Bool = false,
         supportsHandwriting: Bool = false, wakeNotification: AskWakeNotification? = nil, allowOffload: Bool = true,
-        startedBy starterID: UUID? = nil
+        startedBy starterID: UUID? = nil, allowsProviderFallback: Bool = true
     ) {
         let prompt = prompt.trimmingCharacters(in: .whitespacesAndNewlines)
         guard Self.saysSomething(prompt, page, attachments) else { return }
@@ -2094,7 +2104,8 @@ final class AskSessionStore {
         }
         dismissSuggestion(for: id)
         let priorTurns = thread.turns.filter { !$0.state.isRunning }
-        let (turnProviderID, turnModelID, turnEffortID) = selection(of: thread)
+        let (turnProviderID, turnModelID, turnEffortID) = resolvedSelection(
+            of: thread, allowsProviderFallback: allowsProviderFallback)
         let turnModelTitle = initialModelTitle(
             providerID: turnProviderID, modelID: turnModelID, hostDeviceID: thread.hostDeviceID)
         let turn = BrowserAskTurn(

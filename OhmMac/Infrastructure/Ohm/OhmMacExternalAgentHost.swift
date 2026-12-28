@@ -464,6 +464,27 @@ final class OhmMacExternalAgentHost {
         return size > 2
     }
 
+    private static func resolveScheduleModel(
+        params: [String: Any], existing: OhmScheduledTask?, ask: AskSessionStore
+    ) throws -> OhmScheduledTask.ModelSelection {
+        let providers = ask.providers(for: nil).map { provider in
+            AgentOrchestratorProviderInfo(
+                id: provider.id, label: provider.title, isReady: provider.isReady, status: provider.status,
+                models: provider.models.map { model in
+                    AgentOrchestratorModelInfo(
+                        id: model.id, label: model.title, isDefault: model.isDefault,
+                        defaultEffort: model.defaultEffortID,
+                        efforts: model.efforts.map { .init(id: $0.id, label: $0.title) })
+                })
+        }
+        return try OhmScheduledTask.resolveModel(
+            provider: params["provider"] as? String,
+            model: params["model"] as? String,
+            effort: params["effort"] as? String,
+            existing: existing,
+            in: providers)
+    }
+
     private func liveScheduledTaskStore(activateIfPersisted: Bool) -> OhmScheduledTaskStore? {
         if let existing = application.intelligence?.ask.scheduledTaskStore { return existing }
         guard activateIfPersisted, Self.hasPersistedSchedules else { return nil }
@@ -528,6 +549,11 @@ final class OhmMacExternalAgentHost {
                 return fail("No unlocked, non-private Space is available for this scheduled task.")
             }
             let ask = application.ohm.activate().ask
+            if ask.runsLocally, ask.providers.isEmpty { await ask.refreshProviders() }
+            let modelChoice: OhmScheduledTask.ModelSelection
+            do {
+                modelChoice = try Self.resolveScheduleModel(params: params, existing: nil, ask: ask)
+            } catch { return fail(error.localizedDescription) }
             let skipIfBusy = params["skipIfBusy"] as? Bool ?? false
             let bound: BrowserAskThread?
             if let raw = params["threadID"] as? String {
@@ -575,12 +601,97 @@ final class OhmMacExternalAgentHost {
                     title: title, prompt: prompt, schedule: schedule,
                     enabled: params["enabled"] as? Bool ?? true, boundThreadID: bound?.id, ownerSpaceID: spaceID,
                     freshSession: freshSession,
+                    providerID: modelChoice.providerID, modelID: modelChoice.modelID, effortID: modelChoice.effortID,
                     gateCommand: command, gateTimeoutSeconds: params["gateTimeoutSeconds"] as? Int ?? 30,
                     skipIfBusy: skipIfBusy, workspacePath: workspace)
                 try ask.checkScheduledWake(candidate, checkBusy: false)
                 let created = try live.create(candidate)
                 let base = await live.webhookServer?.publicBaseURL()
                 return ["ok": true, "task": live.reply(for: created, publicBase: base), "id": created.id.uuidString]
+            } catch { return fail(error.localizedDescription) }
+        case "update":
+            guard let rawID = params["id"] as? String, let id = UUID(uuidString: rawID) else {
+                return fail("Missing or invalid task UUID.")
+            }
+            guard let store = liveScheduledTaskStore(activateIfPersisted: true),
+                let existing = store.allTasks().first(where: { $0.id == id }), isVisible(existing)
+            else {
+                return fail("Scheduled task not found.")
+            }
+            let ask = application.ohm.activate().ask
+            if ask.runsLocally, ask.providers.isEmpty { await ask.refreshProviders() }
+            let modelChoice: OhmScheduledTask.ModelSelection
+            do {
+                modelChoice = try Self.resolveScheduleModel(params: params, existing: existing, ask: ask)
+            } catch { return fail(error.localizedDescription) }
+            let schedule: OhmTaskSchedule
+            if let scheduleType = params["scheduleType"] as? String {
+                switch scheduleType {
+                case "interval":
+                    guard let secs = params["everySeconds"] as? Int else {
+                        return fail("interval requires everySeconds.")
+                    }
+                    schedule = .interval(everySeconds: secs)
+                case "fixed_time":
+                    guard let hour = params["hour"] as? Int, let minute = params["minute"] as? Int else {
+                        return fail("fixed_time requires hour and minute.")
+                    }
+                    schedule = .fixedTime(hour: hour, minute: minute, weekdays: params["weekdays"] as? [Int])
+                case "webhook": schedule = existing.schedule.webhook.map(OhmTaskSchedule.webhook) ?? .webhook(.init())
+                case "once":
+                    guard let raw = params["runAt"] as? String,
+                        let date = Self.isoFormatter.date(from: raw)
+                    else { return fail("once requires ISO-8601 runAt.") }
+                    schedule = .once(runAt: date)
+                default:
+                    return fail("scheduleType must be interval, fixed_time, once or webhook.")
+                }
+            } else {
+                schedule = existing.schedule
+            }
+            let title = (params["title"] as? String) ?? existing.title
+            let prompt = (params["prompt"] as? String) ?? existing.prompt
+            let workspace = (params["workspacePath"] as? String) ?? existing.workspacePath
+            let rawGate = params["gateCommand"] as? String
+            let command: String? =
+                if let rawGate { rawGate.isEmpty ? nil : rawGate } else { existing.gateCommand }
+            if let command, command != existing.gateCommand {
+                let directory = workspace ?? FileManager.default.homeDirectoryForCurrentUser.path
+                guard OhmAskTrust.saved.dial != .look else { return fail("Read only mode blocks shell gates.") }
+                let approved =
+                    OhmAskTrust.saved.permissions.hasFullAccess
+                    ? false
+                    : await approves(
+                        AgentApprovalRequest(
+                            toolName: "schedule_task", domain: "",
+                            actionSummary: "Update scheduled shell command in \(directory)\n\(command)",
+                            reversibility: .irreversible, detail: prompt, kind: .command))
+                let current = OhmAskTrust.saved.permissions
+                guard
+                    ScheduledTaskGatePolicy().allows(
+                        isPrivate: !bridge.spaces().contains { $0.id == existing.ownerSpaceID },
+                        readOnly: current.mode == .look, fullAccess: current.hasFullAccess, approved: approved)
+                else { return fail("Gate command not approved.") }
+            }
+            do {
+                let updated = try store.update(
+                    id: id, ownerThreadID: existing.ownerThreadID, ownerSpaceID: existing.ownerSpaceID
+                ) { task in
+                    task.title = title
+                    task.prompt = prompt
+                    task.schedule = schedule
+                    task.providerID = modelChoice.providerID
+                    task.modelID = modelChoice.modelID
+                    task.effortID = modelChoice.effortID
+                    task.gateCommand = command
+                    task.workspacePath = workspace
+                    if let timeout = params["gateTimeoutSeconds"] as? Int { task.gateTimeoutSeconds = timeout }
+                    if let busy = params["skipIfBusy"] as? Bool { task.skipIfBusy = busy }
+                    if let enabled = params["enabled"] as? Bool { task.enabled = enabled }
+                    if let fresh = params["freshSession"] as? Bool { task.freshSession = fresh }
+                }
+                let base = await store.webhookServer?.publicBaseURL()
+                return ["ok": true, "task": store.reply(for: updated, publicBase: base), "id": updated.id.uuidString]
             } catch { return fail(error.localizedDescription) }
         case "pause", "resume", "delete", "run_now":
             guard let rawID = params["id"] as? String, let id = UUID(uuidString: rawID) else {

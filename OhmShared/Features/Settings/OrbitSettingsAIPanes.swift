@@ -358,6 +358,11 @@ struct OrbitAIMemorySettingsPane: View {
             .task(id: scheduleStore?.webhookServer?.port) {
                 funnelURL = await scheduleStore?.webhookServer?.detectedFunnel()
             }
+            .task {
+                if let ask = ohm?.intelligence?.ask, ask.runsLocally, ask.providers.isEmpty {
+                    await ask.refreshProviders()
+                }
+            }
             .onReceive(
                 NotificationCenter.default.publisher(for: OhmScheduledTaskStore.tasksChanged).receive(
                     on: DispatchQueue.main)
@@ -373,7 +378,7 @@ struct OrbitAIMemorySettingsPane: View {
                     } ?? []
                 ScheduleEditor(
                     task: task, existing: tasks.contains(where: { $0.id == task.id }), threads: threads,
-                    save: saveSchedule)
+                    ask: ask, save: saveSchedule)
             }
             .sheet(isPresented: $showsWebhookAccess) {
                 if let server = scheduleStore?.webhookServer {
@@ -398,12 +403,22 @@ struct OrbitAIMemorySettingsPane: View {
             }
         }
 
+        private func modelBadge(_ task: OhmScheduledTask) -> String? {
+            guard task.providerID != nil || task.modelID != nil else { return nil }
+            let provider = ohm?.intelligence?.ask.provider(task.providerID, for: nil)
+            if let modelID = task.modelID {
+                return provider?.models.first { $0.id == modelID }?.title ?? modelID
+            }
+            return provider?.title ?? task.providerID
+        }
+
         private func scheduleRow(_ task: OhmScheduledTask) -> some View {
             HStack(spacing: 10) {
                 VStack(alignment: .leading, spacing: 5) {
                     Text(verbatim: task.title).font(.headline).lineLimit(1)
                     HStack(spacing: 5) {
                         badge(scheduleSummary(task.schedule))
+                        if let model = modelBadge(task) { badge(model) }
                         if task.gateCommand != nil { badge(String(localized: "Gate")) }
                         badge(status(task))
                     }
@@ -562,6 +577,7 @@ struct OrbitAIMemorySettingsPane: View {
         private struct ScheduleEditor: View {
             private enum Trigger { case interval, fixed, once, webhook }
             private let threads: [BrowserAskThread]
+            private let ask: AskSessionStore?
             private let original: OhmScheduledTask?
             private let save: (OhmScheduledTask, OhmScheduledTask?) throws -> Void
             @State private var task: OhmScheduledTask
@@ -574,14 +590,36 @@ struct OrbitAIMemorySettingsPane: View {
             @State private var header: String
             @State private var prefix: String
             @State private var secret = ""
+            @State private var showsModels = false
+            @State private var showsEffort = false
             @State private var failure: String?
             @Environment(\.dismiss) private var dismiss
 
+            private var providers: [BrowserAskProvider] { ask?.providers(for: nil) ?? [] }
+            private var selectedProvider: BrowserAskProvider? {
+                task.providerID.flatMap { id in providers.first { $0.id == id } }
+            }
+            private var selectedModel: BrowserAskModel? {
+                guard let modelID = task.modelID else { return nil }
+                return selectedProvider?.models.first { $0.id == modelID }
+            }
+            private var defaultChoiceTitle: String {
+                task.boundThreadID != nil ? String(localized: "Same as chat") : String(localized: "Default")
+            }
+            private var modelButtonTitle: String {
+                if let model = selectedModel { return model.title }
+                if let modelID = task.modelID { return modelID }
+                if let provider = selectedProvider { return provider.title }
+                if let providerID = task.providerID { return providerID }
+                return defaultChoiceTitle
+            }
+
             init(
-                task: OhmScheduledTask, existing: Bool, threads: [BrowserAskThread],
+                task: OhmScheduledTask, existing: Bool, threads: [BrowserAskThread], ask: AskSessionStore?,
                 save: @escaping (OhmScheduledTask, OhmScheduledTask?) throws -> Void
             ) {
                 self.threads = threads
+                self.ask = ask
                 original = existing ? task : nil
                 self.save = save
                 _task = State(initialValue: task)
@@ -621,6 +659,60 @@ struct OrbitAIMemorySettingsPane: View {
                                 task.workspacePath = threads.first { $0.id == id }?.workspacePath
                                 task.freshSession = id == nil
                                 if id == nil { task.skipIfBusy = false }
+                            }
+                        }
+                        LabeledContent("Model") {
+                            HStack(spacing: 8) {
+                                Button {
+                                    showsModels.toggle()
+                                } label: {
+                                    HStack(spacing: 4) {
+                                        if let providerID = task.providerID {
+                                            OrbitProviderIcon(
+                                                providerID: providerID,
+                                                fallbackSymbol: selectedProvider?.symbol ?? "sparkles")
+                                        }
+                                        Text(verbatim: modelButtonTitle)
+                                    }
+                                }
+                                .ohmPopover(isPresented: $showsModels, arrowEdge: .bottom) {
+                                    OrbitAskModelPicker(
+                                        providers: providers,
+                                        selectedProviderID: task.providerID,
+                                        selectedModelID: task.modelID,
+                                        onSelect: { provider, model in
+                                            task.providerID = provider.id
+                                            task.modelID = model.id
+                                            task.effortID =
+                                                ask?.effort(for: model, of: provider.id, on: nil)
+                                                ?? model.defaultEffortID
+                                        },
+                                        onDismiss: { showsModels = false },
+                                        defaultChoiceTitle: defaultChoiceTitle,
+                                        onSelectDefault: {
+                                            task.providerID = nil
+                                            task.modelID = nil
+                                            task.effortID = nil
+                                        })
+                                }
+                                if let model = selectedModel, model.efforts.count > 1 {
+                                    let activeEffort =
+                                        model.efforts.first { $0.id == task.effortID } ?? model.efforts.first
+                                    Button {
+                                        showsEffort.toggle()
+                                    } label: {
+                                        Text(verbatim: activeEffort?.title ?? "")
+                                    }
+                                    .ohmPopover(isPresented: $showsEffort, arrowEdge: .bottom) {
+                                        OrbitAskEffortPicker(
+                                            efforts: model.efforts,
+                                            selectedEffortID: activeEffort?.id,
+                                            onSelect: { task.effortID = $0.id },
+                                            onDismiss: { showsEffort = false })
+                                    }
+                                    .help("Change effort")
+                                    .accessibilityLabel(Text("Effort: \(activeEffort?.title ?? "")"))
+                                }
                             }
                         }
                         Section("Trigger") {

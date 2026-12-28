@@ -119,7 +119,8 @@ struct OhmCLI {
                      | screenshot <id> [--max-width <n>] [--format jpeg|png] [--out <path>] [--json]
                      | close <id> [--owner <name>] [--shutdown] [--json]
           ohm schedule list [--json]
-                       | create --title <t> --prompt <p> (--every <s> | --at <HH:MM> [--weekdays 1,2,...] | --once <iso8601> | --webhook) [--cwd <path>] [--gate <command>] [--gate-timeout <seconds>] [--thread <uuid>] [--skip-if-busy] [--json]
+                       | create --title <t> --prompt <p> (--every <s> | --at <HH:MM> [--weekdays 1,2,...] | --once <iso8601> | --webhook) [--provider <p>] [--model <m>] [--effort <e>] [--cwd <path>] [--gate <command>] [--gate-timeout <seconds>] [--thread <uuid>] [--skip-if-busy] [--json]
+                       | update <id> [--title <t>] [--prompt <p>] [--provider <p>] [--model <m|default>] [--effort <e>] [--every <s> | --at <HH:MM> [--weekdays 1,2,...] | --once <iso8601> | --webhook] [--cwd <path>] [--gate <command>] [--gate-timeout <seconds>] [--skip-if-busy] [--json]
                        | pause <id> [--json] | resume <id> [--json] | delete <id> [--json] | run <id> [--json]
           ohm mcp
           ohm connect [--install|--uninstall|--disconnect claude|codex|cursor|opencode|agy|pi|windsurf|zed|all]
@@ -1342,7 +1343,7 @@ struct OhmCLI {
             args, bools: ["--json", "--skip-if-busy", "--webhook"],
             valued: [
                 "--title", "--prompt", "--every", "--at", "--weekdays", "--once", "--gate", "--gate-timeout", "--cwd",
-                "--thread",
+                "--thread", "--provider", "--model", "--effort",
             ],
             usage: usage(for: "schedule"))
         let sub = parsed.positional.first ?? "list"
@@ -1351,6 +1352,45 @@ struct OhmCLI {
                 fail("ohm schedule \(sub): missing or invalid task UUID.", code: 2)
             }
             return requireUUID(parsed.positional[1], context: "ohm schedule \(sub)", label: "task UUID").uuidString
+        }
+        func applyTrigger(required: Bool, context: String) {
+            let triggers =
+                ["--at", "--once", "--every"].filter { parsed.value($0) != nil }.count
+                + (parsed.has("--webhook") ? 1 : 0)
+            guard required ? triggers == 1 : triggers <= 1 else {
+                fail("Specify one of --every, --at, --once or --webhook.", code: 2)
+            }
+            guard triggers == 1 else { return }
+            if parsed.has("--webhook") {
+                payload["scheduleType"] = "webhook"
+            } else if let secs = parsed.requireInt("--every", context: context) {
+                guard secs >= OhmTaskSchedule.minimumIntervalSeconds else {
+                    fail(
+                        "\(context): --every must be at least \(OhmTaskSchedule.minimumIntervalSeconds)s.",
+                        code: 2)
+                }
+                payload["scheduleType"] = "interval"
+                payload["everySeconds"] = secs
+            } else if let hhmm = parsed.value("--at") {
+                let parts = hhmm.split(separator: ":").compactMap { Int($0) }
+                guard parts.count == 2 else { fail("\(context): --at must be HH:MM.", code: 2) }
+                payload["scheduleType"] = "fixed_time"
+                payload["hour"] = parts[0]
+                payload["minute"] = parts[1]
+                if let rawDays = parsed.value("--weekdays") {
+                    let tokens = rawDays.split(separator: ",").map { $0.trimmingCharacters(in: .whitespaces) }
+                    let days = tokens.compactMap(Int.init)
+                    guard !tokens.isEmpty, days.count == tokens.count else {
+                        fail("\(context): invalid integer list for --weekdays: '\(rawDays)'", code: 2)
+                    }
+                    payload["weekdays"] = days
+                }
+            } else if let iso = parsed.value("--once"), ISO8601DateFormatter().date(from: iso) != nil {
+                payload["scheduleType"] = "once"
+                payload["runAt"] = iso
+            } else {
+                fail("Specify --every, --at HH:MM, --once <ISO-8601> or --webhook.", code: 2)
+            }
         }
         var payload: [String: Any] = ["action": "schedule", "verb": sub]
         switch sub {
@@ -1361,47 +1401,32 @@ struct OhmCLI {
             }
             payload["title"] = title
             payload["prompt"] = prompt
-            let triggers =
-                ["--at", "--once", "--every"].filter { parsed.value($0) != nil }.count
-                + (parsed.has("--webhook") ? 1 : 0)
-            guard triggers == 1 else { fail("Specify one of --every, --at, --once or --webhook.", code: 2) }
+            applyTrigger(required: true, context: "ohm schedule create")
             payload["gateCommand"] = parsed.value("--gate")
             payload["gateTimeoutSeconds"] = parsed.requireInt("--gate-timeout", context: "ohm schedule create")
             payload["skipIfBusy"] = parsed.has("--skip-if-busy")
+            payload["provider"] = parsed.value("--provider")
+            payload["model"] = parsed.value("--model")
+            payload["effort"] = parsed.value("--effort")
             if let thread = parsed.value("--thread") {
                 payload["threadID"] =
                     requireUUID(thread, context: "ohm schedule create", label: "thread UUID").uuidString
             }
-            if parsed.has("--webhook") {
-                payload["scheduleType"] = "webhook"
-            } else if let secs = parsed.requireInt("--every", context: "ohm schedule create") {
-                guard secs >= OhmTaskSchedule.minimumIntervalSeconds else {
-                    fail(
-                        "ohm schedule create: --every must be at least \(OhmTaskSchedule.minimumIntervalSeconds)s.",
-                        code: 2)
-                }
-                payload["scheduleType"] = "interval"
-                payload["everySeconds"] = secs
-            } else if let hhmm = parsed.value("--at") {
-                let parts = hhmm.split(separator: ":").compactMap { Int($0) }
-                guard parts.count == 2 else { fail("ohm schedule create: --at must be HH:MM.", code: 2) }
-                payload["scheduleType"] = "fixed_time"
-                payload["hour"] = parts[0]
-                payload["minute"] = parts[1]
-                if let rawDays = parsed.value("--weekdays") {
-                    let tokens = rawDays.split(separator: ",").map { $0.trimmingCharacters(in: .whitespaces) }
-                    let days = tokens.compactMap(Int.init)
-                    guard !tokens.isEmpty, days.count == tokens.count else {
-                        fail("ohm schedule create: invalid integer list for --weekdays: '\(rawDays)'", code: 2)
-                    }
-                    payload["weekdays"] = days
-                }
-            } else if let iso = parsed.value("--once"), ISO8601DateFormatter().date(from: iso) != nil {
-                payload["scheduleType"] = "once"
-                payload["runAt"] = iso
-            } else {
-                fail("Specify --every, --at HH:MM, --once <ISO-8601> or --webhook.", code: 2)
+            if let cwd = parsed.value("--cwd") {
+                payload["workspacePath"] =
+                    URL(fileURLWithPath: (cwd as NSString).expandingTildeInPath).standardizedFileURL.path
             }
+        case "update":
+            payload["id"] = taskID()
+            payload["title"] = parsed.value("--title")
+            payload["prompt"] = parsed.value("--prompt")
+            payload["provider"] = parsed.value("--provider")
+            payload["model"] = parsed.value("--model")
+            payload["effort"] = parsed.value("--effort")
+            payload["gateCommand"] = parsed.value("--gate")
+            payload["gateTimeoutSeconds"] = parsed.requireInt("--gate-timeout", context: "ohm schedule update")
+            if parsed.has("--skip-if-busy") { payload["skipIfBusy"] = true }
+            applyTrigger(required: false, context: "ohm schedule update")
             if let cwd = parsed.value("--cwd") {
                 payload["workspacePath"] =
                     URL(fileURLWithPath: (cwd as NSString).expandingTildeInPath).standardizedFileURL.path
@@ -1430,11 +1455,14 @@ struct OhmCLI {
                         (row["lastStatus"] as? String) == "failed"
                         ? "failed" : ((row["enabled"] as? Bool ?? false) ? "on" : "paused")
                     let note = (row["lastStatusNote"] as? String).map { " (\($0))" } ?? ""
+                    let model = [row["providerID"] as? String, row["modelID"] as? String].compactMap { $0 }.joined(
+                        separator: "/")
+                    let modelCol = model.isEmpty ? "" : "\t\(model)"
                     print(
-                        "\(row["id"] as? String ?? "?")\t\(status)\t\((row["webhookUrl"] as? String) ?? (row["nextRunAt"] as? String) ?? "-")\t\(row["title"] as? String ?? "")\(note)"
+                        "\(row["id"] as? String ?? "?")\t\(status)\t\((row["webhookUrl"] as? String) ?? (row["nextRunAt"] as? String) ?? "-")\(modelCol)\t\(row["title"] as? String ?? "")\(note)"
                     )
                 }
-            case "create":
+            case "create", "update":
                 print((reply["id"] as? String) ?? OhmJSON.prettyString(reply))
                 if let task = reply["task"] as? [String: Any], let url = task["webhookUrl"] as? String { print(url) }
             case "pause", "resume", "delete": print("\(sub)d \(payload["id"] ?? "")")

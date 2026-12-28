@@ -837,7 +837,8 @@ public enum AgentToolCatalog {
                     "maxDeliveryAgeMinutes": int(min: 1, max: 1440),
                     "hour": int(min: 0, max: 23), "minute": int(min: 0, max: 59), "weekdays": arr(int(min: 1, max: 7)),
                     "runAt": str("ISO-8601"), "enabled": b, "freshSession": t,
-                    "sendMode": en(["queue", "auto"], "queue"), "workspacePath": s,
+                    "sendMode": en(["queue", "auto"], "queue"), "provider": s, "model": s, "effort": s,
+                    "workspacePath": s,
                 ], required: ["action"]),
             schema(
                 "memory",
@@ -2351,6 +2352,31 @@ public actor AgentToolDispatcher {
         return .webhook(hook)
     }
 
+    private func resolvedTaskModel(
+        args: [String: Any], existing: OhmScheduledTask? = nil
+    ) async throws -> OhmScheduledTask.ModelSelection {
+        let rawProvider = Self.str("provider", args)
+        let rawModel = Self.str("model", args)
+        let rawEffort = Self.str("effort", args)
+        guard rawProvider != nil || rawModel != nil || rawEffort != nil else {
+            return .init(providerID: existing?.providerID, modelID: existing?.modelID, effortID: existing?.effortID)
+        }
+        let clearsModel =
+            rawModel?.trimmingCharacters(in: .whitespacesAndNewlines).lowercased() == "default"
+            || (rawModel == nil
+                && rawProvider?.trimmingCharacters(in: .whitespacesAndNewlines).lowercased() == "default")
+        if clearsModel {
+            return .init()
+        }
+        guard let host = orchestrationHost else {
+            throw Self.blocked("Provider list is unavailable to validate model selection.")
+        }
+        let caps = try await host.capabilities(search: nil)
+        let providers = (caps.macs.first(where: \.isLocal) ?? caps.macs.first)?.providers ?? []
+        return try OhmScheduledTask.resolveModel(
+            provider: rawProvider, model: rawModel, effort: rawEffort, existing: existing, in: providers)
+    }
+
     private func executeScheduleTask(args: [String: Any], context: AgentPolicyContext) async throws -> String {
         try requireNonPrivate(context)
         guard !context.effectiveMemoryAccess.isPrivateSpace, await context.currentPermissions().mode != .look else {
@@ -2400,6 +2426,7 @@ public actor AgentToolDispatcher {
             let defaultWorkspace = await workspaceService.boundWorkspaceURL?.path
             let workspace = try await validatedTaskWorkspace(Self.str("workspacePath", args)) ?? defaultWorkspace
             let command = Self.str("gateCommand", args)
+            let modelChoice = try await resolvedTaskModel(args: args)
             try await authorizeSchedule(
                 title: title, prompt: prompt, verb: "Create", schedule: schedule, command: command,
                 workspace: workspace, context: context)
@@ -2408,7 +2435,9 @@ public actor AgentToolDispatcher {
                     title: title, prompt: prompt, schedule: schedule,
                     enabled: Self.flag("enabled", args, true), boundThreadID: threadID, ownerThreadID: threadID,
                     ownerSpaceID: spaceID,
-                    freshSession: Self.flag("freshSession", args, true), sendMode: sendMode, gateCommand: command,
+                    freshSession: Self.flag("freshSession", args, true), sendMode: sendMode,
+                    providerID: modelChoice.providerID, modelID: modelChoice.modelID, effortID: modelChoice.effortID,
+                    gateCommand: command,
                     gateTimeoutSeconds: Self.int("gateTimeoutSeconds", args) ?? 30,
                     skipIfBusy: Self.flag("skipIfBusy", args), workspacePath: workspace))
         }
@@ -2429,6 +2458,7 @@ public actor AgentToolDispatcher {
             let command = raw == "" ? nil : raw
             let sendMode: OhmScheduledTaskSendMode? = try Self.optionalEnumArg(
                 "sendMode", in: args, error: "sendMode must be 'queue' or 'auto'")
+            let modelChoice = try await resolvedTaskModel(args: args, existing: existing)
             try await authorizeSchedule(
                 title: title, prompt: prompt, verb: "Update", schedule: schedule, command: command,
                 workspace: workspace, context: context)
@@ -2440,6 +2470,9 @@ public actor AgentToolDispatcher {
                     task.schedule = schedule
                     task.gateCommand = command
                     task.workspacePath = workspace
+                    task.providerID = modelChoice.providerID
+                    task.modelID = modelChoice.modelID
+                    task.effortID = modelChoice.effortID
                     if let timeout = Self.int("gateTimeoutSeconds", args) { task.gateTimeoutSeconds = timeout }
                     if let busy = args["skipIfBusy"] as? Bool { task.skipIfBusy = busy }
                     if let enabled = args["enabled"] as? Bool { task.enabled = enabled }

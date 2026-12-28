@@ -48,6 +48,9 @@ struct OrbitAskModelPicker: View {
     var onOpenDevices: (() -> Void)? = nil
     /// Closes only the picker popover when presented inside another sheet.
     var onDismiss: (() -> Void)?
+    /// Optional first row that clears an explicit choice back to the inherited or default model.
+    var defaultChoiceTitle: String? = nil
+    var onSelectDefault: (() -> Void)? = nil
 
     @Environment(\.dismiss) private var dismiss
     @Environment(\.ohmAccent) private var ohmAccent
@@ -197,7 +200,8 @@ struct OrbitAskModelPicker: View {
 
     @ViewBuilder
     private func list(_ choices: [Choice], highlighted: String?) -> some View {
-        if choices.isEmpty {
+        let showsDefault = trimmedQuery.isEmpty && defaultChoiceTitle != nil && onSelectDefault != nil
+        if choices.isEmpty && !showsDefault {
             VStack(spacing: 10) {
                 Text(emptyTitle).foregroundStyle(.secondary).multilineTextAlignment(.center)
                 if let shownProvider, !shownProvider.isReady, let onOpenSettings {
@@ -216,8 +220,19 @@ struct OrbitAskModelPicker: View {
             ScrollViewReader { proxy in
                 ScrollView {
                     LazyVStack(spacing: 0) {
+                        if let defaultChoiceTitle, let onSelectDefault, trimmedQuery.isEmpty {
+                            defaultRow(title: defaultChoiceTitle, onSelect: onSelectDefault)
+                            if !choices.isEmpty {
+                                Divider().padding(.horizontal, 10).padding(.vertical, 4)
+                            }
+                        }
                         ForEach(Array(choices.enumerated()), id: \.element.id) { index, choice in
                             row(choice, index: index, isHighlighted: choice.id == highlighted)
+                        }
+                        if choices.isEmpty {
+                            Text(emptyTitle).foregroundStyle(.secondary).multilineTextAlignment(.center)
+                                .padding()
+                                .frame(maxWidth: .infinity)
                         }
                     }
                     .padding(OrbitFlyout.inset)
@@ -232,6 +247,21 @@ struct OrbitAskModelPicker: View {
                 }
                 .onChange(of: highlighted, initial: true) { _, id in proxy.scrollTo(id) }
             }
+        }
+    }
+
+    private func defaultRow(title: String, onSelect: @escaping () -> Void) -> some View {
+        let isSelected = selectedProviderID == nil && selectedModelID == nil
+        return OrbitFlyoutRow(isSelected: isSelected, isHighlighted: hoveredID == "__default__") {
+            onSelect()
+            close()
+        } leading: {
+            Text(verbatim: title).lineLimit(1)
+        } trailing: {
+            if !isSelected { OrbitFlyoutCheckmarkSpace() }
+        }
+        .onHover { isInside in
+            hoveredID = isInside ? "__default__" : hoveredID == "__default__" ? nil : hoveredID
         }
     }
 
