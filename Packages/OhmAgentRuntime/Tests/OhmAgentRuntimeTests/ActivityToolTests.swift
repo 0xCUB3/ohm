@@ -144,7 +144,10 @@ struct ActivityToolTests {
         func search(_ args: String, privateSpace: Bool = false) async throws -> Data {
             let context = privateSpace ? AgentPolicyContext(isPrivateSpace: true, memoryAccess: access) : policy
             let result = await dispatcher.dispatch(
-                AgentToolCall(name: "activity_search", argumentsJSON: args), context: context)
+                AgentToolCall(
+                    name: "activity",
+                    argumentsJSON: args.replacing("{", with: #"{"action":"search","#, maxReplacements: 1)),
+                context: context)
             try #require(!result.isError, "\(result.contentJSON)")
             return Data(result.contentJSON.utf8)
         }

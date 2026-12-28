@@ -2798,6 +2798,8 @@ public actor AgentToolDispatcher {
                 )
             }
             target = .place(reference.place)
+        } else if args["place"] != nil {
+            throw Self.invalid("`place` is empty")
         } else {
             let shownID = try await bridge.showToPerson(tabID: tabID, reason: nil)
             return Self.json(["ok": true, "shown": true, "tabID": shownID.uuidString])
