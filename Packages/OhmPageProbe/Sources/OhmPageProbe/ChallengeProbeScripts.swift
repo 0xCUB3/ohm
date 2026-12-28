@@ -143,19 +143,29 @@ extension ProbeScript {
           const clickPoint = (element, kind) => {
             const rect = element.getBoundingClientRect();
             if (rect.width <= 0 || rect.height <= 0) return null;
+            if (rect.bottom <= 0 || rect.right <= 0 || rect.top >= window.innerHeight || rect.left >= window.innerWidth) {
+              return null;
+            }
+            let point;
             if (element.tagName === "IFRAME") {
               if (kind === "generic" && (rect.width > 500 || rect.height > 220)) {
-                return { x: rect.left + rect.width / 2, y: rect.top + rect.height / 2 };
+                point = { x: rect.left + rect.width / 2, y: rect.top + rect.height / 2 };
+              } else {
+                const offset = kind === "turnstile" || kind === "hcaptcha" || kind === "recaptcha" ? 30 : 24;
+                point = {
+                  x: rect.left + Math.min(offset, rect.width / 2),
+                  y: rect.top + Math.min(offset, rect.height / 2)
+                };
               }
-              const offset = kind === "turnstile" || kind === "hcaptcha" || kind === "recaptcha" ? 30 : 24;
-              return {
-                x: rect.left + Math.min(offset, rect.width / 2),
-                y: rect.top + Math.min(offset, rect.height / 2)
-              };
+            } else {
+              const iframe = element.querySelector?.("iframe");
+              if (iframe) return clickPoint(iframe, kind);
+              point = { x: rect.left + rect.width / 2, y: rect.top + rect.height / 2 };
             }
-            const iframe = element.querySelector?.("iframe");
-            if (iframe) return clickPoint(iframe, kind);
-            return { x: rect.left + rect.width / 2, y: rect.top + rect.height / 2 };
+            if (point.x < 0 || point.y < 0 || point.x >= window.innerWidth || point.y >= window.innerHeight) return null;
+            const hit = document.elementFromPoint(point.x, point.y);
+            if (!hit || (hit !== element && !element.contains(hit))) return null;
+            return point;
           };
           const lastClick = new Map();
           const clickCounts = new Map();
@@ -210,7 +220,7 @@ extension ProbeScript {
               });
               const input = inputs.find((candidate) => {
                 const hint = [candidate.name, candidate.id, candidate.placeholder, candidate.getAttribute("aria-label")].join(" ").toLowerCase();
-                return /captcha|code|verify|security|answer|response|human|check/.test(hint);
+                return /\b(captcha|verify|verification|answer|response|human|challenge)\b|security.?code|securimage/.test(hint);
               });
               if (input) return { image, input, scope };
             }
@@ -233,7 +243,8 @@ extension ProbeScript {
             const button = [...found.scope.querySelectorAll('button, input[type="submit"], [role="button"]')].find((candidate) => {
               if (!isVisible(candidate) || candidate.disabled) return false;
               const label = [candidate.textContent, candidate.value, candidate.getAttribute("aria-label")].join(" ").toLowerCase();
-              return /verify|submit|check|confirm|captcha|answer|code|done/.test(label);
+              if (/\b(checkout|purchase|order|payment|pay|buy|cart|book|subscribe|sign.?in|sign.?up)\b/.test(label)) return false;
+              return /\b(verify|submit|check|confirm|captcha|answer|done)\b/.test(label);
             });
             if (button) clickElement(button);
           };
