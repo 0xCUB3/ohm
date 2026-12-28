@@ -216,7 +216,11 @@ struct OrbitAskComposerView: View {
     @State private var isMovingToWorktree = false
     @State private var devErrors: PageDevToolsErrorSummary?
     @State private var cachedFolderProbe = FolderProbe(path: nil, exists: true, isGitRepo: false)
+    @State private var canDictate = OhmVoiceDictationController.isAvailable
     @AppStorage(AskFollowUpBehavior.storageKey) private var followUpBehavior = AskFollowUpBehavior.standard
+
+    private var dictation: OhmVoiceDictationController { OhmMenuBarWatcher.shared.dictation }
+    private var isDictatingHere: Bool { dictation.isDictatingIntoComposer && dictation.phase.isLive }
 
     private var attachments: [BrowserAskAttachment] { ask.attachments(for: chatID) }
     private var quotes: [ChatQuote] { ask.quotes(for: chatID) }
@@ -483,6 +487,7 @@ struct OrbitAskComposerView: View {
                     }
                     Spacer(minLength: 4)
                     modelControls
+                    if canDictate, !isShutOut { micButton }
                     submitButton(activeRow: commandRow, sendEnabled: sendEnabled)
                 }
             }
@@ -549,6 +554,7 @@ struct OrbitAskComposerView: View {
             if isShutOut {
                 mentionTabItems = []
                 mentionTabResultKey = nil
+                if isDictatingHere { dictation.cancel() }
                 ask.cancelScheduledPrewarm(clearDraftReservation: true)
             }
         }
@@ -556,12 +562,16 @@ struct OrbitAskComposerView: View {
             selectedRowID = nil
             selectedChipID = nil
             contextChipRowHeight = 0
+            if isDictatingHere { dictation.cancel() }
             if isVisible, thread?.hostDeviceID == nil { scheduleComposerPrewarm() }
         }
         .onChange(of: [folder, resolvedModelSelection.providerID, "\(ask.permissions)"]) { _, _ in
             if isComposerFocused { scheduleComposerPrewarm() }
         }
-        .onDisappear { ask.cancelScheduledPrewarm() }
+        .onDisappear {
+            if isDictatingHere { dictation.cancel() }
+            ask.cancelScheduledPrewarm()
+        }
         .task(id: localFolderPath) {
             guard let path = localFolderPath, !path.isEmpty else {
                 cachedFolderProbe = FolderProbe(path: localFolderPath, exists: localFolderPath == nil, isGitRepo: false)
@@ -1368,6 +1378,33 @@ struct OrbitAskComposerView: View {
     private func choose(_ model: BrowserAskModel, of provider: BrowserAskProvider, effortID: String?) {
         guard !isShutOut else { return }
         ask.setModel(providerID: provider.id, modelID: model.id, effortID: effortID, for: ensureActiveThread().id)
+    }
+
+    private var micButton: some View {
+        let isActive = isDictatingHere
+        let symbol = isActive ? "mic.fill" : "mic"
+        let title = isActive ? String(localized: "Stop Dictating") : String(localized: "Dictate")
+        let help = isActive ? String(localized: "Stop dictating") : String(localized: "Dictate prompt")
+        return Button(action: toggleDictation) {
+            Image(systemName: symbol)
+                .contentTransition(.symbolEffect(.replace))
+                .foregroundStyle(isActive ? OhmStatusTone.danger.color : Color.secondary)
+        }
+        .buttonStyle(BrowserFieldButtonStyle(symbolSize: 13, size: CGSize(width: 28, height: 28)))
+        .disabled(dictation.phase.isLive && !isActive)
+        .accessibilityLabel(title)
+        .accessibilityIdentifier("orbit-ask-mic-button")
+        .help(help)
+    }
+
+    private func toggleDictation() {
+        let origin = originCheck()
+        let baseDraft = draftText
+        isComposerFocused = true
+        dictation.toggleComposerDictation { spoken in
+            guard origin.isCurrent(), !isShutOut else { return }
+            replaceDraft(OhmVoiceDictationController.mergingDictation(spoken, onto: baseDraft))
+        }
     }
 
     /// One button throughout, so it turns from quiet to Send and from Send to Stop in place.

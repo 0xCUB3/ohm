@@ -23,7 +23,9 @@ final class OhmVoiceOverlayPanel {
 
     /// Opens, or closes, to match what there is to show.
     func update() {
-        let isNeeded = watcher.dictation.phase != .idle || watcher.showsMeetingOverlay
+        let isNeeded =
+            (watcher.dictation.phase != .idle && !watcher.dictation.isDictatingIntoComposer)
+            || watcher.showsMeetingOverlay
         guard isNeeded != (panel != nil) else { return }
         guard isNeeded else {
             panel?.close()
@@ -87,7 +89,9 @@ private struct OhmVoiceOverlayView: View {
     var body: some View {
         VStack(spacing: 10) {
             if watcher.showsMeetingOverlay { OhmVoiceMeetingCard(watcher: watcher) }
-            if watcher.dictation.phase != .idle { OhmVoiceDictationPill(dictation: watcher.dictation) }
+            if watcher.dictation.phase != .idle, !watcher.dictation.isDictatingIntoComposer {
+                OhmVoiceDictationPill(dictation: watcher.dictation)
+            }
         }
         .padding(Self.margin)
         .fixedSize()
