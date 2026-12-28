@@ -254,7 +254,9 @@ struct OrbitMobileAskConversation: View {
 
     private func transcript(of chat: BrowserAskThread, in ask: AskSessionStore) -> some View {
         let isRemoteActive =
-            viewedID == chat.id && scenePhase == .active && OhmAIFeatures.shared.isEnabled && chat.hostDeviceID != nil
+            viewedID == chat.id && scenePhase == .active && OhmAIFeatures.shared.isEnabled
+            && chat.hostDeviceID.map { hostID in model.pairedMacs.contains { $0.id == hostID && $0.isReachable } }
+                == true
         let pollKey = RemoteSurfacePollKey(
             chatID: chat.id, hostDeviceID: chat.hostDeviceID, remoteSessionID: chat.remoteSessionID,
             isRunning: chat.isRunning, isActive: isRemoteActive)
@@ -306,6 +308,7 @@ struct OrbitMobileAskConversation: View {
                         onOpenChat: { ask.visibleThread($0).map(open) },
                         onReportProblem: { model.reportProblem(turn: $0) }
                     )
+                    .equatable()
                     if UIDevice.current.userInterfaceIdiom == .pad,
                         index == totalTurns - 1,
                         !turn.state.isRunning,

@@ -97,10 +97,8 @@ final class OrbitAskScratchpadStore {
         }
         clear(source)
     }
-    func saveNow() {
-        saveSoon()
-        archive.flush()
-    }
+    /// Every change is already on its way to the file, so this only waits for it.
+    func saveNow() { archive.flush() }
     private func saveSoon() {
         let entries = drawings.compactMap { key, drawing -> PersistedState.Entry? in
             guard !drawing.strokes.isEmpty else { return nil }

@@ -65,8 +65,9 @@ struct OrbitIPhoneShellView: View {
     private var pageBottomInset: CGFloat {
         guard !barIsOnTop else { return 0 }
         return switch bars {
-        case .full, .field: OrbitMobileTokens.iphoneCapsuleHeight + 18
-        case .collapsed: OrbitMobileTokens.iphoneTuckedHeight + 12
+        // Keep WebKit's bottom overlay inset constant across bar collapse so
+        // scrolling never resizes or re-insets the page mid-flick.
+        case .full, .collapsed, .field: OrbitMobileTokens.iphoneCapsuleHeight + 18
         // The page leaves for its card, or gives its bottom to the keyboard.
         case .hidden: overview.phase.hidesPage ? OrbitMobileTokens.iphoneCapsuleHeight + 18 : 0
         }
@@ -83,7 +84,7 @@ struct OrbitIPhoneShellView: View {
 
             if overview.phase != .closed || hasTabsReady {
                 OrbitMobileTabOverview(model: model, hasDownloads: hasActiveDownloads)
-                    .zIndex(1)
+                    .zIndex(overview.phase.hidesPage ? 5 : 1)
             }
 
             OrbitMobilePageStage(

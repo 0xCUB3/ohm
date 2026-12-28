@@ -25,8 +25,15 @@ extension MobileBrowserPage {
     }
 
     func observeHandoffMovement(_ moved: @escaping @MainActor () -> Void) -> () -> Void {
-        let observation = webView.scrollView.observe(\.contentOffset) { _, _ in
-            MainActor.assumeIsolated { moved() }
+        let scrollView = webView.scrollView
+        var lastOffset = scrollView.contentOffset.y
+        let observation = scrollView.observe(\.contentOffset) { scrollView, _ in
+            MainActor.assumeIsolated {
+                let offset = scrollView.contentOffset.y
+                guard abs(offset - lastOffset) >= 24 else { return }
+                lastOffset = offset
+                moved()
+            }
         }
         return { observation.invalidate() }
     }

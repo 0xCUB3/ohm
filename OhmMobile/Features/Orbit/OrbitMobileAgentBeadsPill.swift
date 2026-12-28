@@ -70,8 +70,19 @@ private struct OrbitMobileAgentBeads: View {
         isBlocked: Bool
     ) -> Bool {
         guard !isBlocked, let ask = ohm?.intelligence?.ask else { return false }
-        let parents = activeParentThreadIDs(in: ask)
-        return ask.visibleThreads.contains { isLiveThread($0, parents: parents, in: ask) }
+        var activeParents: Set<UUID>?
+        for thread in ask.visibleThreads where !thread.isDelegatedChild {
+            if thread.isRunning || thread.lifecycleState == .needsInput
+                || thread.remoteHasChildPendingApproval || thread.remoteIsWaitingForBackgroundWork
+                || !ask.awaitedBackgroundTasks(for: thread.id).isEmpty
+            {
+                return true
+            }
+            let parents = activeParents ?? activeParentThreadIDs(in: ask)
+            activeParents = parents
+            if parents.contains(thread.id) { return true }
+        }
+        return false
     }
 
     @MainActor
