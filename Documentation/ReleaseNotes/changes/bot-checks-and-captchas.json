@@ -1,0 +1,21 @@
+{
+  "entries": [
+    {
+      "id": "captcha-and-bot-check-solving",
+      "category": "new",
+      "message": "Common bot checks, including Turnstile, reCAPTCHA, hCaptcha and text CAPTCHAs, are solved automatically.",
+      "platforms": [
+        "mac"
+      ]
+    },
+    {
+      "id": "stealth-page-fingerprints",
+      "category": "improved",
+      "message": "Websites see fewer Ohm-specific page signals, so fewer pages mistake the browser for an automated one.",
+      "platforms": [
+        "mac",
+        "ios"
+      ]
+    }
+  ]
+}

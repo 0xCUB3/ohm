@@ -321,11 +321,14 @@ extension ProbeScript {
     /// Shared WebAuthn `CredentialsContainer.prototype.get` / `.create` override that constructs
     /// prototype-linked `PublicKeyCredential` and `AuthenticatorAssertionResponse` /
     /// `AuthenticatorAttestationResponse` objects and delegates transport to `sendPayload`
-    /// without exposing `globalThis.__ohm*` globals.
-    private static func webAuthnOverrideBody(transportSetupJS: String) -> String {
+    /// without exposing `globalThis.__ohm*` globals. Every wrapper keeps the native
+    /// `Function.prototype.toString` result through the page's stealth registry.
+    private static func webAuthnOverrideBody(transportSetupJS: String, channelNonce: String? = nil) -> String {
         """
             (() => {
             if (!navigator.credentials) return;
+            const markNative = \(ProbeScript.encodeJSONString(channelNonce)) !== null && typeof globalThis[\(ProbeScript.encodeJSONString(channelNonce))] === 'function'
+            ? globalThis[\(ProbeScript.encodeJSONString(channelNonce))] : ((fn) => fn);
             const credsProto = globalThis.CredentialsContainer?.prototype;
             const getOwner = credsProto && Object.getOwnPropertyDescriptor(credsProto, 'get')
             ? credsProto : navigator.credentials;
@@ -448,6 +451,7 @@ extension ProbeScript {
             const native = descriptor?.value?.bind(PublicKeyCredential);
             if (!native) return;
             const wrapped = { async [name]() { return await answers(native, ours); } }[name];
+            markNative(wrapped, name);
             Object.defineProperty(PublicKeyCredential, name, {
             value: wrapped,
             configurable: descriptor.configurable,
@@ -489,6 +493,7 @@ extension ProbeScript {
             }, res.isDiscoverable ? { credProps: { rk: true } } : {});
             };
             const defineMethod = (owner, name, descriptor, fn) => {
+            markNative(fn, name);
             Object.defineProperty(fn, 'length', {
             value: descriptor.value.length,
             configurable: true,
@@ -576,8 +581,8 @@ extension ProbeScript {
     /// and Chromium). Negotiates a per-document random-nonce `CustomEvent` pair with
     /// `webAuthnIsolatedRelayScript` via a symmetric order-independent handshake.
     public static func webAuthnMainWorldRelayBridgeScript(channelNonce: String) -> String {
-        let handshakeEvent = ProbeScript.encodeJSONString("ohm-wa-hs-\(channelNonce)")
-        let readyEvent = ProbeScript.encodeJSONString("ohm-wa-rdy-\(channelNonce)")
+        let handshakeEvent = ProbeScript.encodeJSONString("wa-hs-\(channelNonce)")
+        let readyEvent = ProbeScript.encodeJSONString("wa-rdy-\(channelNonce)")
         let transport = """
             const HANDSHAKE_EVENT = \(handshakeEvent);
             const READY_EVENT = \(readyEvent);
@@ -619,7 +624,7 @@ extension ProbeScript {
             try {
             const raw = detailOf ? detailOf.call(ev) : ev.detail;
             const data = typeof raw === 'string' ? parse(raw) : raw;
-            if (data && data.__ohmAck === true) {
+            if (data && data.ack === true) {
             relayReady = true;
             remove.call(document, READY_EVENT, onRelayReady, true);
             flushToRelay();
@@ -646,7 +651,7 @@ extension ProbeScript {
             remove.call(document, READY_EVENT, onRelayReady, true);
             }
             """
-        return webAuthnOverrideBody(transportSetupJS: transport)
+        return webAuthnOverrideBody(transportSetupJS: transport, channelNonce: channelNonce)
     }
 
     /// Isolated-world relay script installed in `WKContentWorld.ohm` on WebKit and via
@@ -655,8 +660,8 @@ extension ProbeScript {
     /// events, forwards requests to native, and exposes `globalThis.__ohmResolveWebAuthnRelay`
     /// solely inside the isolated world.
     public static func webAuthnIsolatedRelayScript(channelNonce: String) -> String {
-        let handshakeEvent = ProbeScript.encodeJSONString("ohm-wa-hs-\(channelNonce)")
-        let readyEvent = ProbeScript.encodeJSONString("ohm-wa-rdy-\(channelNonce)")
+        let handshakeEvent = ProbeScript.encodeJSONString("wa-hs-\(channelNonce)")
+        let readyEvent = ProbeScript.encodeJSONString("wa-rdy-\(channelNonce)")
         return """
             (() => {
             if (globalThis.__ohmWebAuthnRelayInstalled) return;
@@ -707,7 +712,7 @@ extension ProbeScript {
             } catch (_) {}
             }, { capture: true });
             try {
-            dispatch.call(document, new CE(resEvent, { detail: stringify({ __ohmAck: true }) }));
+            dispatch.call(document, new CE(resEvent, { detail: stringify({ ack: true }) }));
             } catch (_) {}
             }, { capture: true });
             dispatch.call(document, new CE(READY_EVENT));

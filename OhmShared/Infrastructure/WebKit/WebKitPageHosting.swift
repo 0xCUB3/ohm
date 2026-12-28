@@ -29,4 +29,10 @@ protocol WebKitPageHosting: BrowserPromptPresenting {
     /// Answers a message from the cosmetic bridge in this page's web view,
     /// handed on the same way.
     func receiveCosmeticFilterMessage(_ message: WKScriptMessage)
+    /// Answers a message from the bot-check bridge in this page's web view.
+    func receiveChallengeMessage(_ message: WKScriptMessage)
+}
+
+extension WebKitPageHosting {
+    func receiveChallengeMessage(_ message: WKScriptMessage) {}
 }

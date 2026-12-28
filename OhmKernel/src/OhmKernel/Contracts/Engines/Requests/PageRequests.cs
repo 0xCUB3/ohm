@@ -258,10 +258,12 @@ public enum WebNotificationAnswer {
 
 #region Scripts
 
-/// Runs `Source` in Ohm's own isolated world of every document the page
-/// loads from now on, or of its main frame only. Its messages arrive as
+/// Runs `Source` in `World` of every document the page loads from now on, or
+/// of its main frame only. `Agent` is Ohm's own isolated world, which the
+/// page cannot see; `Page` is the page's own world. Its messages arrive as
 /// `ContentMessagePosted`.
-public sealed record AddContentScript(Guid PageId, string Source, bool MainFrameOnly) : PageRequest<bool>;
+public sealed record AddContentScript(Guid PageId, string Source, bool MainFrameOnly, PageScriptWorld World)
+    : PageRequest<bool>;
 
 /// Runs `Source` once in Ohm's isolated world of the frame `FrameId` names,
 /// in the document it shows now, and presents `ContentScriptEvaluated` with

@@ -328,7 +328,9 @@
             created = true
             for script in contentScripts {
                 pages?.request(
-                    AddContentScript(pageID: pageID, source: script.source, mainFrameOnly: script.mainFrameOnly))
+                    AddContentScript(
+                        pageID: pageID, source: script.source, mainFrameOnly: script.mainFrameOnly,
+                        world: script.world))
             }
             attachIfPossible()
         }
@@ -492,7 +494,9 @@
             contentReceivers[script.handlerName] = receive
             if created, let pages {
                 return pages.request(
-                    AddContentScript(pageID: pageID, source: script.source, mainFrameOnly: script.mainFrameOnly))
+                    AddContentScript(
+                        pageID: pageID, source: script.source, mainFrameOnly: script.mainFrameOnly,
+                        world: script.world))
             }
             return true
         }

@@ -349,6 +349,12 @@ class DesktopPageContent final
  public:
   bool Add(const engine::AddContentScript& request) {
     if (request.source.empty()) return false;
+    if (request.world == engine::PageScriptWorld::kPage) {
+      if (!registered_page_scripts_.emplace(request.source, request.main_frame_only).second) return true;
+      page_scripts_.emplace_back(request.source, request.main_frame_only);
+      InstallInLoadedFrames();
+      return true;
+    }
     if (!registered_scripts_.emplace(request.source, request.main_frame_only).second) return true;
     scripts_.emplace_back(
         "(() => {\n"
@@ -377,17 +383,28 @@ class DesktopPageContent final
         content_(contents, page, std::move(present)) {}
 
   void InstallInDocument(content::RenderFrameHost* frame) {
-    if (scripts_.empty() || !frame || !frame->IsActive() || !frame->IsRenderFrameLive() ||
-        frame->GetMainFrame() != web_contents()->GetPrimaryMainFrame()) {
+    if ((scripts_.empty() && page_scripts_.empty()) || !frame || !frame->IsActive() ||
+        !frame->IsRenderFrameLive() || frame->GetMainFrame() != web_contents()->GetPrimaryMainFrame()) {
       return;
     }
-    content_.DocumentAvailable(frame);
-    std::string script = "(() => { if (!globalThis.__ohmBridge) return;\n";
-    for (const auto& [source, main_frame_only] : scripts_) {
-      if (!main_frame_only || frame->IsInPrimaryMainFrame()) script += source;
+    if (!scripts_.empty()) content_.DocumentAvailable(frame);
+    if (!scripts_.empty()) {
+      std::string script = "(() => { if (!globalThis.__ohmBridge) return;\n";
+      for (const auto& [source, main_frame_only] : scripts_) {
+        if (!main_frame_only || frame->IsInPrimaryMainFrame()) script += source;
+      }
+      script += "})();";
+      frame->ExecuteJavaScriptInIsolatedWorld(base::UTF8ToUTF16(script), base::NullCallback(), kContentWorldID);
     }
-    script += "})();";
-    frame->ExecuteJavaScriptInIsolatedWorld(base::UTF8ToUTF16(script), base::NullCallback(), kContentWorldID);
+    if (!page_scripts_.empty()) {
+      std::string script;
+      for (const auto& [source, main_frame_only] : page_scripts_) {
+        if (!main_frame_only || frame->IsInPrimaryMainFrame()) script += source + "\n";
+      }
+      if (!script.empty()) {
+        frame->ExecuteJavaScriptInIsolatedWorld(base::UTF8ToUTF16(script), base::NullCallback(), 0);
+      }
+    }
   }
 
   void InstallInLoadedFrames() {
@@ -408,6 +425,8 @@ class DesktopPageContent final
   PageContent content_;
   std::set<std::pair<std::string, bool>> registered_scripts_;
   std::vector<std::pair<std::string, bool>> scripts_;
+  std::set<std::pair<std::string, bool>> registered_page_scripts_;
+  std::vector<std::pair<std::string, bool>> page_scripts_;
 };
 
 WEB_CONTENTS_USER_DATA_KEY_IMPL(DesktopPageContent);

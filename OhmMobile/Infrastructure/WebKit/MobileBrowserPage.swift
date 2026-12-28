@@ -1,4 +1,5 @@
 import Observation
+import OhmPageProbe
 import SwiftUI
 import UIKit
 import WebKit
@@ -15,6 +16,7 @@ final class MobileBrowserPage: NSObject, BrowserMediaSessionCommandEndpoint {
     @ObservationIgnored let webKitPage: WebKitEnginePage
     @ObservationIgnored let enginePage: EnginePage
     let webView: WKWebView
+    let webAuthnRelayNonce = UUID().uuidString.replacingOccurrences(of: "-", with: "")
     var webKitView: WKWebView? { webView }
     @ObservationIgnored let pageEngine: BrowserWebKitPageEngine
     weak var host: MobileBrowserPageStore?
@@ -250,6 +252,10 @@ final class MobileBrowserPage: NSObject, BrowserMediaSessionCommandEndpoint {
     private func installBridges(allowsCredentialAccess: Bool) {
         guard ownsUserContentController else { return }
         let controller = webView.configuration.userContentController
+        controller.addUserScript(
+            WKUserScript(
+                source: ProbeScript.stealthMainWorldScript(channelNonce: webAuthnRelayNonce),
+                injectionTime: .atDocumentStart, forMainFrameOnly: false, in: .page))
         _ = MobileLinkActivationContentBridge.install(in: controller) { [weak self] in
             self?.receiveLinkActivationMessage($0)
         }
@@ -272,7 +278,9 @@ final class MobileBrowserPage: NSObject, BrowserMediaSessionCommandEndpoint {
                 self?.receiveCredentialMessage($0)
             }
             if !Self.systemAnswersPasskeys() {
-                _ = Self.installPasskeyBridge(in: controller) { [weak self] in self?.receiveWebAuthnScriptMessage($0) }
+                _ = Self.installPasskeyBridge(in: controller, channelNonce: webAuthnRelayNonce) {
+                    [weak self] in self?.receiveWebAuthnScriptMessage($0)
+                }
             }
         }
     }

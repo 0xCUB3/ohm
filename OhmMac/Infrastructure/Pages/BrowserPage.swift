@@ -5,6 +5,7 @@ import Observation
 import OhmPageProbe
 import PDFKit
 import UniformTypeIdentifiers
+import WebKit
 import os
 
 @Observable
@@ -150,6 +151,7 @@ final class BrowserPage: NSObject, BrowserMediaSessionCommandEndpoint {
     @ObservationIgnored let serverTrustOverrides: BrowserServerTrustOverrideStore
     @ObservationIgnored let spaceID: UUID
     @ObservationIgnored var cosmeticFilters: BrowserCosmeticFilterSession?
+    @ObservationIgnored var challengeSession: BrowserChallengeSession?
     @ObservationIgnored let elementPicker = BrowserElementPicker()
     @ObservationIgnored private(set) lazy var scriptlets = BrowserPageScriptletSession(
         core: downloadCenter.core, spaceID: spaceID)
@@ -177,7 +179,7 @@ final class BrowserPage: NSObject, BrowserMediaSessionCommandEndpoint {
     @ObservationIgnored private(set) var userActivityHandler: (() -> Void)?
     @ObservationIgnored var awaitsInputSincePresented = false
     @ObservationIgnored let credentialSession: BrowserCredentialSession
-    @ObservationIgnored private let webAuthnRelayNonce = UUID().uuidString.replacingOccurrences(of: "-", with: "")
+    @ObservationIgnored let webAuthnRelayNonce = UUID().uuidString.replacingOccurrences(of: "-", with: "")
     @ObservationIgnored var isWebAuthnRequestInFlight = false
     @ObservationIgnored var explainedPasskeyDocument: Int?
     @ObservationIgnored private(set) var agentDocument: Int?
@@ -318,6 +320,18 @@ final class BrowserPage: NSObject, BrowserMediaSessionCommandEndpoint {
         sitePermissionSession.siteURL = { [weak self] in self?.pageEngine.currentURL ?? self?.live.documentURL }
         sitePermissionSession.siteDecisionDidChange = { [weak self] in self?.sitePermissionDidChange($0) }
         enginePage.zoom(to: pageZoom)
+        challengeSession = BrowserChallengeSession(
+            evaluate: { [weak self] body, arguments, frame in
+                guard let self else { return nil }
+                if let scripting = self.pageEngine.contentScripting {
+                    return try await scripting.callAsyncJavaScript(body, arguments: arguments, in: frame)
+                }
+                guard let webView = self.webKitView, let frameInfo = frame.handle as? WKFrameInfo else { return nil }
+                return try await webView.callAsyncJavaScript(
+                    body, arguments: arguments, in: frameInfo,
+                    contentWorld: BrowserChallengeContentBridge.contentWorld)
+            },
+            press: { [weak self] point in await self?.press(at: point) ?? false })
         engineAdapter.attach(to: self, allowsCredentialAccess: allowsCredentialAccess)
         engineAdapter.setPrivateBrowsing(isPrivateBrowsing)
         if let mediaSessionStore {
@@ -332,6 +346,17 @@ final class BrowserPage: NSObject, BrowserMediaSessionCommandEndpoint {
             _ = scripting.install(
                 BrowserContentScript(source: source, handlerName: name, mainFrameOnly: mainFrameOnly),
                 receive: receive)
+        }
+        _ = scripting.install(
+            BrowserContentScript(
+                source: ProbeScript.stealthMainWorldScript(channelNonce: webAuthnRelayNonce),
+                handlerName: "", mainFrameOnly: false, world: .page),
+            receive: { _ in })
+        install(
+            BrowserChallengeContentBridge.source, name: BrowserChallengeContentBridge.messageHandlerName,
+            mainFrameOnly: false
+        ) { [weak self] message in
+            self?.challengeSession?.receive(message.body, from: message.frame)
         }
         if allowsCredentialAccess {
             install(

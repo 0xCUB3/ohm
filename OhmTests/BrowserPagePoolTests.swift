@@ -57,7 +57,7 @@ final class BrowserPagePoolTests: XCTestCase {
             BrowserPictureInPictureScript.source, WebKitMediaActivityBridge.source,
             BrowserFirstPaintContentBridge.source, BrowserLinkHoverContentBridge.source,
             BrowserLinkDragContentBridge.source, BrowserLinkContextContentBridge.source,
-            BrowserCosmeticFilterContentBridge.source,
+            BrowserCosmeticFilterContentBridge.source, BrowserChallengeContentBridge.source,
         ]
         XCTAssertTrue(
             requiredSources.allSatisfy(scriptSources.contains)
@@ -70,7 +70,8 @@ final class BrowserPagePoolTests: XCTestCase {
             "Private pages allow browsing bridges, including link pulls and ad blocking, without credential or "
                 + "extension scripts. Local note rendering attaches lazily on file navigations."
         )
-        XCTAssertEqual(scriptSources.count, 11)
+        XCTAssertTrue(scriptSources.contains { $0.contains("navigator.webdriver") })
+        XCTAssertEqual(scriptSources.count, 13)
         XCTAssertEqual(pageWorldScripts.count, 2)
         XCTAssertTrue(
             pageWorldScripts.allSatisfy { !$0.contains("messageHandlers") && !$0.contains("globalThis.__ohm") })

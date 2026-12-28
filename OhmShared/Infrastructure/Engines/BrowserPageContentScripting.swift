@@ -57,6 +57,9 @@ struct BrowserContentScript {
     let source: String
     let handlerName: String
     let mainFrameOnly: Bool
+    /// Where the script runs: Ohm's isolated world, which the page cannot see,
+    /// or the page's own world.
+    var world: PageScriptWorld = .agent
 }
 
 /// Content bridges on an engine that runs them itself. The bridges live in an

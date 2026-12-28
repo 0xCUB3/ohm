@@ -146,6 +146,8 @@
 	<string>Websites can request your location when you choose to share it.</string>
 	<key>NSMicrophoneUsageDescription</key>
 	<string>Websites can request microphone access for calls and other browser features.</string>
+	<key>NSSpeechRecognitionUsageDescription</key>
+	<string>Ohm listens to a bot check's audio challenge to solve it.</string>
 	<key>NSPrincipalClass</key>
 	<string>NSApplication</string>
 	<key>NSUserActivityTypes</key>
