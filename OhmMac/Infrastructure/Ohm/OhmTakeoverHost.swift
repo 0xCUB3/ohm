@@ -358,7 +358,7 @@ final class OhmTakeoverHost {
         let workedTabIDs = Set(store.previewTabIDs[thread.id] ?? [])
         let usedApps = OhmUsedApps.shared.apps(of: thread.id)
         let spaces = unlockedShareableSpaces()
-        let deviceMap = Dictionary(uniqueKeysWithValues: devices.map { (token(forDevice: $0.id), $0) })
+        let deviceMap = Dictionary(devices.map { (token(forDevice: $0.id), $0) }) { first, _ in first }
 
         OhmPagePreviewCoordinator.shared.updateRemoteChat(
             peerFingerprint: peer.publicKeyFingerprint, sessionID: peer.sessionID, chatID: request.chatID,

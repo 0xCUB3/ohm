@@ -583,7 +583,6 @@ final class OhmTakeoverCapture {
     private var residency: CorePage.ResidencyHold?
     private var rendering: EnginePage.RenderingHold?
     private let liveDirtyID = UUID()
-    private var hasPendingPageChange = true
     private var windowPictures: OhmWindowPictures?
     private var keepAliveStream: SCStream?
     private var streamDelegate: StreamDelegate?
@@ -649,9 +648,7 @@ final class OhmTakeoverCapture {
                 ? page.viewportSize : Self.fallbackViewport
             // An agent that waits for the person lets its own hold go, and the page has to go on rendering then.
             rendering = page.enginePage.acquireRenderingHold(size: size)
-            hasPendingPageChange = true
             OhmPagePreviewCoordinator.shared.registerLiveDirtyListener(id: liveDirtyID, page: page) { [weak self] in
-                self?.hasPendingPageChange = true
                 self?.nudge()
             }
         case .desktop(let filter):
@@ -798,7 +795,6 @@ final class OhmTakeoverCapture {
     }
     func nudge() {
         lastActivity = .now
-        if case .browserPage = source { hasPendingPageChange = true }
         sleepTask?.cancel()
     }
     func requestKeyFrame() {
@@ -1025,37 +1021,19 @@ final class OhmTakeoverCapture {
             let refresh = forceNextKeyFrame
             forceNextKeyFrame = false
 
-            // For browser pages, once the frame and its sharp paint-over passes are sent, sleep silently
-            // until a real engine/agent/mutation signal wakes us (no fingerprint polling).
-            if case .browserPage = source, !refresh, !hasPendingPageChange {
-                if paintoverLeft > 0, let due = paintoverAt, let image = lastPicture, sentFirst, prefersH264 {
-                    if due > .now {
-                        let sleeper = Task<Void, Never> { try? await Task.sleep(until: due, clock: .continuous) }
-                        sleepTask = sleeper
-                        await sleeper.value
-                        sleepTask = nil
-                        continue
-                    }
-                    paintoverLeft -= 1
-                    paintoverAt = paintoverLeft > 0 ? .now + .milliseconds(35) : nil
-                    let refined = await Task.detached(priority: .userInitiated) { [encoder] in
-                        await encoder.encodePicture(
-                            image, prefersH264: true, forceKeyFrame: false, rate: 8, paintover: true)
-                    }.value
-                    guard !isStopped, !Task.isCancelled else { return }
-                    if let encoded = refined, frameIsCurrent, hasCredit() {
-                        _ = await onFrame(encoded, false)
-                    }
-                    continue
-                }
-                let sleeper = Task<Void, Never> { try? await Task.sleep(for: .seconds(86_400)) }
-                sleepTask = sleeper
-                await sleeper.value
-                sleepTask = nil
+            // A picture that stands still goes out again, sharper.
+            if !refresh, paintoverLeft > 0, let due = paintoverAt, due <= .now, let image = lastPicture {
+                paintoverLeft -= 1
+                paintoverAt = .now + .milliseconds(35)
+                let refined = await Task.detached(priority: .userInitiated) { [encoder] in
+                    await encoder.encodePicture(
+                        image, prefersH264: true, forceKeyFrame: false, rate: 8, paintover: true)
+                }.value
+                guard !isStopped, !Task.isCancelled else { return }
+                if let refined, frameIsCurrent, hasCredit() { _ = await onFrame(refined, false) }
                 continue
             }
 
-            if case .browserPage = source { hasPendingPageChange = false }
             let capture = await captureFrame(refresh: refresh)
             if case .picture(let image) = capture, frameIsCurrent, hasCredit() {
                 let previous = refresh ? nil : lastPicture
@@ -1077,13 +1055,8 @@ final class OhmTakeoverCapture {
                         needsIDR = encoded.encoding == .jpeg
                         sentFirst = true
                         lastActivity = .now
-                        if prefersH264, encoded.encoding == .h264AVCC {
-                            paintoverLeft = 3
-                            paintoverAt = .now + .milliseconds(150)
-                        } else if case .browserPage = source, prefersH264 {
-                            // First frame may be JPEG; schedule a sharp H.264 paint-over once settled.
-                            paintoverLeft = 3
-                            paintoverAt = .now + .milliseconds(150)
+                        if case .browserPage = source, prefersH264 {
+                            (paintoverLeft, paintoverAt) = (3, .now + .milliseconds(150))
                         }
                     } else {
                         forceNextKeyFrame = true
@@ -1095,7 +1068,6 @@ final class OhmTakeoverCapture {
                 if refresh { forceNextKeyFrame = true }
             }
             guard !isStopped, !Task.isCancelled else { return }
-            if case .browserPage = source { continue }
             let quiet = ContinuousClock.now - lastActivity
             let interval = pace(after: quiet)
             let nextDeadline = started + interval
@@ -1125,6 +1097,8 @@ final class OhmTakeoverCapture {
             : quiet < .seconds(1)
                 ? .milliseconds(80)
                 : quiet < .seconds(2) ? .milliseconds(200) : .milliseconds(650)
+        // A page says when it changes, but for what it draws in a canvas, an animation or a frame. Those looks find it.
+        if case .browserPage = source, quiet >= .seconds(2) { return quiet < .seconds(10) ? .seconds(1) : .seconds(3) }
         guard case .device(let device) = source else { return pace }
         // A simulator's framebuffer says for nothing whether it changed. Each look at an emulator runs a command.
         return device.isAppleSimulator ? min(pace, .milliseconds(80)) : max(pace, .milliseconds(150))
@@ -1162,8 +1136,8 @@ final class OhmTakeoverCapture {
         return .picture(image)
     }
 
-    /// Finding a page's secrets reads its whole document, twice for each picture. Dirty signals guarantee this
-    /// runs only when the page actually changed, scaled to fit the viewer's requested pixel dimensions.
+    /// Finding a page's secrets reads its whole document, twice for each picture. While the page looks the same, the
+    /// last picture still covers them, so a page at rest is only looked at and never asked.
     private func capturePage(_ page: BrowserPage, refresh: Bool) async -> Capture {
         let hostScale = max(1, page.nativeView.window?.backingScaleFactor ?? NSScreen.main?.backingScaleFactor ?? 2)
         let viewport = page.viewportSize
@@ -1177,6 +1151,11 @@ final class OhmTakeoverCapture {
         } else {
             width = max(1, maxWidth / hostScale)
         }
+        if !refresh, !isChanging, let shownFingerprint,
+            await page.pictureFingerprint(width: width) == shownFingerprint
+        {
+            return .unchanged
+        }
         guard !isStopped, let covered = await page.coveredPicture(width: width, for: audience, fingerprints: true),
             !isStopped
         else { return .unavailable }
@@ -1188,9 +1167,7 @@ final class OhmTakeoverCapture {
     private static func browserCGImage(from page: BrowserPage, width: CGFloat) async -> CGImage? {
         await page.coveredPicture(width: width, for: .anyone)?.image
     }
-    private static func shouldHold(_ page: BrowserPage) -> Bool {
-        page.nativeView.window == nil || page.nativeView.isHiddenOrHasHiddenAncestor
-    }
+
     /// Compare every visible byte. Unsupported formats always publish.
     nonisolated static func identical(_ a: CGImage, _ b: CGImage) -> Bool {
         guard a.width == b.width, a.height == b.height,

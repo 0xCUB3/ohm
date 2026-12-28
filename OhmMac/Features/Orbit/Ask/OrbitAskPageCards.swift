@@ -151,6 +151,8 @@ struct OrbitAskPagePicture: View {
 
     private struct WatchKey: Equatable {
         let tabID: UUID
+        /// Another one once the tab's page loads, or starts again.
+        let pageID: UUID?
         let isWatched: Bool
         let isLocked: Bool
         let pixelWidth: Int
@@ -173,7 +175,8 @@ struct OrbitAskPagePicture: View {
     private var watchKey: WatchKey {
         let scale = max(1, displayScale)
         return WatchKey(
-            tabID: entry.tab.id, isWatched: isWatched, isLocked: model.spaceAccess.isLocked(entry.space),
+            tabID: entry.tab.id, pageID: page()?.enginePage.id, isWatched: isWatched,
+            isLocked: model.spaceAccess.isLocked(entry.space),
             pixelWidth: max(64, Int((room.width * scale).rounded())),
             pixelHeight: max(64, Int((room.height * scale).rounded())))
     }

@@ -132,7 +132,8 @@ final class WebKitPagePreviewObserver {
         } else {
             handler = ControllerDirtyHandler(onDirty: onDirty)
             controllerHandlers[key] = handler
-            controller.removeScriptMessageHandler(forName: Self.handlerName)
+            controller.removeScriptMessageHandler(
+                forName: Self.handlerName, contentWorld: WebKitPageAgents.agentWorld)
             controller.add(handler, contentWorld: WebKitPageAgents.agentWorld, name: Self.handlerName)
         }
         handler.register(pageID: pageID, webView: webView)
@@ -154,7 +155,8 @@ final class WebKitPagePreviewObserver {
             if handler.isEmpty {
                 handler.stop()
                 controllerHandlers.removeValue(forKey: key)
-                controller.removeScriptMessageHandler(forName: Self.handlerName)
+                controller.removeScriptMessageHandler(
+                    forName: Self.handlerName, contentWorld: WebKitPageAgents.agentWorld)
             }
         }
         existing.evaluateJavaScript(Self.teardownScript, in: nil, in: WebKitPageAgents.agentWorld) { _ in }

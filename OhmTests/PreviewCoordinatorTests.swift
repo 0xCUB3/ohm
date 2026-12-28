@@ -143,6 +143,48 @@ final class PreviewCoordinatorTests: XCTestCase {
         XCTAssertEqual(coordinator.captureCount, stoppedCount)
     }
 
+    // MARK: - Actions - Live View
+
+    func testALivePageShowsWhatItDrawsWithoutSayingSoAndCanBeWatchedAgain() async throws {
+        let app = try BrowserMacApplication()
+        let space = try XCTUnwrap(app.browser.shownSpace)
+        let server = try await OhmHiddenCopyTests.Server(
+            html: """
+                <body style="margin:0"><canvas id="c" width="600" height="400"></canvas><script>
+                let n = 0;
+                window.draw = () => {
+                  const g = document.getElementById('c').getContext('2d');
+                  g.fillStyle = n++ % 2 ? '#c00' : '#00c'; g.fillRect(0, 0, 600, 400);
+                };
+                draw();
+                </script></body>
+                """)
+        defer { server.listener.cancel() }
+        let tabID = try XCTUnwrap(app.browser.openNewTab(url: server.url, in: space.id, selecting: false))
+        let page = try XCTUnwrap(app.pages.agentPage(for: try XCTUnwrap(space.tabs.model(tabID)), in: space))
+        try await Task.sleep(for: .milliseconds(600))
+        // The second one finds the page watched before.
+        for _ in 0..<2 {
+            var frames = 0
+            let capture = OhmTakeoverCapture(
+                source: .browserPage(page), maxWidth: 800, maxHeight: 600, prefersH264: false)
+            capture.start(
+                hasCredit: { true },
+                onFrame: { _, _ in
+                    frames += 1
+                    return true
+                })
+            try await Task.sleep(for: .milliseconds(900))
+            XCTAssertEqual(frames, 1, "A page that stands still goes out once.")
+            for _ in 0..<10 {
+                _ = try await page.webKitView?.evaluateJavaScript("draw(); 0")
+                try await Task.sleep(for: .milliseconds(150))
+            }
+            XCTAssertGreaterThan(frames, 5, "A canvas says nothing of what it draws, and still shows.")
+            capture.stop()
+        }
+    }
+
     // MARK: - Actions - Viewer Eviction & Wire Roundtrip
 
     func testViewerDropsPreviewWhenSurfaceDisappearsAndWireDecodesPreviewEvent() async throws {

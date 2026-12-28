@@ -351,7 +351,7 @@ private struct OrbitAskTabContent: View, Equatable {
     private var spaceID: UUID? { model?.browser.shownSpace?.id }
     private var activeThreadID: UUID? { thread?.id }
     private var isPreviewWatched: Bool {
-        appearsActive && !windowHidden && !isMacAsleep && !hidesPages && (!isDrawer || isDrawerPresented)
+        !windowHidden && !isMacAsleep && !hidesPages && (!isDrawer || isDrawerPresented)
     }
 
     private var visibleThreadID: UUID? {

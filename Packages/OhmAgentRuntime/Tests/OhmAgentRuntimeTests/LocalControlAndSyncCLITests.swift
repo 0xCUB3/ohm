@@ -111,6 +111,10 @@ struct LocalControlAndSyncCLITests {
 
         let bridge = CLIFlagTestBridge()
         let dispatcher = AgentToolDispatcher(bridge: bridge)
+        let repl = OhmJSREPL(dispatcher: dispatcher)
+        await dispatcher.setREPLEvaluator { code, policy, timeoutSeconds in
+            try await repl.evaluate(code, context: policy, timeoutSeconds: timeoutSeconds).reply
+        }
         let nonce = OhmUnixMCPServer.generate256BitNonce()
         let socketDir = URL(fileURLWithPath: "/tmp/ohm-f-\(UUID().uuidString.prefix(8))", isDirectory: true)
         try FileManager.default.createDirectory(
