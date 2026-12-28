@@ -88,8 +88,6 @@
 	<string>Websites can request your location while you use Ohm.</string>
 	<key>NSMicrophoneUsageDescription</key>
 	<string>Websites can request microphone access for calls and other browser features.</string>
-	<key>NSSpeechRecognitionUsageDescription</key>
-	<string>Ohm listens to a bot check's audio challenge to solve it.</string>
 	<key>NSPhotoLibraryAddUsageDescription</key>
 	<string>Save images you choose from webpages to your photo library.</string>
 	<key>NSSupportsLiveActivities</key>

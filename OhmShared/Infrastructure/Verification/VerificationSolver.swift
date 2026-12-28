@@ -3,16 +3,16 @@ import Foundation
 import Speech
 import Vision
 
-/// Solves the image and audio parts of the common bot checks. The live
+/// Solves the image and audio parts of common verification challenges. The live
 /// closures use Apple's Vision and Speech frameworks on device; tests replace
 /// them with fakes so the prompt matching and tile selection stay deterministic.
-struct CaptchaSolver: Sendable {
+struct VerificationSolver: Sendable {
     // MARK: - Static Variables
 
-    static let live = CaptchaSolver(
-        classify: { data in await CaptchaSolver.classify(data) },
-        recognizeText: { data in await CaptchaSolver.recognizeText(data) },
-        transcribe: { data in await CaptchaSolver.transcribe(data) }
+    static let live = VerificationSolver(
+        classify: { data in await VerificationSolver.classify(data) },
+        recognizeText: { data in await VerificationSolver.recognizeText(data) },
+        transcribe: { data in await VerificationSolver.transcribe(data) }
     )
 
     private static let synonyms: [String: [String]] = [
@@ -89,6 +89,18 @@ struct CaptchaSolver: Sendable {
         "hand": ["hand"],
         "person": ["person", "people", "human", "man", "woman"],
         "bicycle helmet": ["helmet"],
+        "vehicle": ["vehicle", "car", "truck", "bus", "van", "motorcycle", "bicycle", "automobile"],
+        "public transport": ["public transport", "bus", "train", "tram", "subway"],
+        "traffic": ["traffic", "traffic light", "car", "bus", "truck", "traffic jam"],
+        "street": ["street", "road", "sidewalk", "crosswalk", "sign", "traffic light"],
+        "building": ["building", "house", "skyscraper", "tower", "church", "bridge"],
+        "outdoor": ["outdoor", "sky", "tree", "road", "building", "mountain", "water"],
+        "water": ["water", "river", "lake", "ocean", "boat", "ship"],
+        "plant": ["plant", "tree", "flower", "leaf", "palm tree"],
+        "food": ["food", "pizza", "burger", "sandwich", "cake", "fruit"],
+        "animal": ["animal", "cat", "dog", "bird", "horse", "cow", "sheep", "elephant", "bear", "zebra", "giraffe"],
+        "sign": ["sign", "street sign", "traffic sign"],
+        "light": ["light", "traffic light", "streetlight", "lamp"],
     ]
 
     // MARK: - Variables
@@ -166,7 +178,8 @@ struct CaptchaSolver: Sendable {
         let singular = singularize(target)
         var variants = Set([target, singular, pluralize(singular)])
         if let extra = synonyms[singular] { variants.formUnion(extra) }
-        for (key, values) in synonyms where target.contains(key) || key.contains(singular) {
+        if let extra = synonyms[target] { variants.formUnion(extra) }
+        for (key, values) in synonyms where key == singular || key == target || pluralize(key) == singular {
             variants.formUnion(values)
         }
         return variants.filter { $0.count >= 2 }
@@ -215,6 +228,7 @@ struct CaptchaSolver: Sendable {
     private static func classify(_ data: Data) async -> [String: Double] {
         await Task.detached(priority: .userInitiated) {
             let request = VNClassifyImageRequest()
+            request.revision = VNClassifyImageRequestRevision2
             let handler = VNImageRequestHandler(data: data, options: [:])
             do { try handler.perform([request]) } catch { return [:] }
             var labels: [String: Double] = [:]

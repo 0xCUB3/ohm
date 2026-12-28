@@ -2,9 +2,9 @@ import XCTest
 
 @testable import Ohm
 
-final class CaptchaSolverTests: XCTestCase {
+final class VerificationSolverTests: XCTestCase {
     func testTilesSelectImagesMatchingThePromptAndSynonyms() async {
-        let solver = CaptchaSolver(
+        let solver = VerificationSolver(
             classify: { data in
                 switch String(decoding: data, as: UTF8.self) {
                 case "traffic": return ["traffic light": 0.92]
@@ -25,15 +25,15 @@ final class CaptchaSolverTests: XCTestCase {
     }
 
     func testTargetsStripPromptFramingAndSplitAlternatives() {
-        XCTAssertEqual(CaptchaSolver.targets(in: "Select all images with traffic lights"), ["traffic lights"])
+        XCTAssertEqual(VerificationSolver.targets(in: "Select all images with traffic lights"), ["traffic lights"])
         XCTAssertEqual(
-            CaptchaSolver.targets(in: "Please click each image containing a fire hydrant?"), ["fire hydrant"])
+            VerificationSolver.targets(in: "Please click each image containing a fire hydrant?"), ["fire hydrant"])
         XCTAssertEqual(
-            CaptchaSolver.targets(in: "Select all images with buses or taxis"), ["buses", "taxis"])
+            VerificationSolver.targets(in: "Select all images with buses or taxis"), ["buses", "taxis"])
     }
 
     func testTextAndWordsTrimAndRejectEmptyAnswers() async {
-        let solver = CaptchaSolver(
+        let solver = VerificationSolver(
             classify: { _ in [:] }, recognizeText: { _ in " 7x9k " }, transcribe: { _ in "  " })
         let text = await solver.text(in: Data("image".utf8))
         XCTAssertEqual(text, "7x9k")

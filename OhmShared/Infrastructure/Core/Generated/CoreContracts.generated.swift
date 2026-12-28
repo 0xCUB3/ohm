@@ -2898,7 +2898,6 @@ struct AddContentScript: PageRequest, Equatable, Sendable {
     let pageID: UUID
     let source: String
     let mainFrameOnly: Bool
-    let world: PageScriptWorld
 }
 
 struct AddCustomFilterList: Intent, Equatable, Sendable, Identifiable {

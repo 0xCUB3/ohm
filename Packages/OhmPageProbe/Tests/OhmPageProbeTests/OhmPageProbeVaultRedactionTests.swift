@@ -292,15 +292,6 @@ struct OhmPageProbeVaultRedactionTests {
                 in: isolatedWorld
             )
         )
-        config.userContentController.addUserScript(
-            WKUserScript(
-                source: ProbeScript.stealthMainWorldScript(channelNonce: channelNonce),
-                injectionTime: .atDocumentStart,
-                forMainFrameOnly: false,
-                in: .page
-            )
-        )
-
         let webView = WKWebView(frame: CGRect(x: 0, y: 0, width: 800, height: 600), configuration: config)
         let waiter = LoadWaiter()
         await waiter.load("<!doctype html><html><body>WebAuthn Relay Test</body></html>", in: webView)

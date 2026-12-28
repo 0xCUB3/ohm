@@ -73,8 +73,8 @@ PageContent::PageContent(content::WebContents* contents, const engine::Guid& pag
 
 PageContent::~PageContent() = default;
 
-void PageContent::Add(std::string source, bool main_frame_only, engine::PageScriptWorld world) {
-  scripts_.push_back(Script{std::move(source), main_frame_only, world});
+void PageContent::Add(std::string source, bool main_frame_only) {
+  scripts_.emplace_back(std::move(source), main_frame_only);
 }
 
 void PageContent::DocumentAvailable(content::RenderFrameHost* frame) {
@@ -86,26 +86,11 @@ void PageContent::DocumentAvailable(content::RenderFrameHost* frame) {
     return;
   }
   std::string script = "(() => { const doc = " + std::string(kBridgeShim) + " if (doc === null) return null;\n";
-  std::string page_script;
-  bool has_isolated = false;
-  for (const auto& entry : scripts_) {
-    if (entry.main_frame_only && !main) {
+  for (const auto& [source, main_frame_only] : scripts_) {
+    if (main_frame_only && !main) {
       continue;
     }
-    if (entry.world == engine::PageScriptWorld::kPage) {
-      page_script += "try {\n" + entry.source + "\n} catch (_) {}\n";
-    } else {
-      has_isolated = true;
-      script += "try {\n" + entry.source + "\n} catch (_) {}\n";
-    }
-  }
-  if (!page_script.empty()) {
-    // The page's own world sees its scripts and APIs. Run the page scripts
-    // without the bridge shim so Ohm's isolated globals never leak into it.
-    frame->ExecuteJavaScriptInIsolatedWorld(base::UTF8ToUTF16(page_script), base::NullCallback(), 0);
-  }
-  if (!has_isolated) {
-    return;
+    script += "try {\n" + source + "\n} catch (_) {}\n";
   }
   script += "return doc; })()";
   frame->ExecuteJavaScriptInIsolatedWorld(

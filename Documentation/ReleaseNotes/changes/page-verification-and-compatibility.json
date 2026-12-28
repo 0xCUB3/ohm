@@ -1,0 +1,20 @@
+{
+  "entries": [
+    {
+      "id": "verification-challenge-handling",
+      "category": "new",
+      "message": "Common page verification challenges, including Turnstile, reCAPTCHA, hCaptcha and text challenges, are handled automatically.",
+      "platforms": [
+        "mac"
+      ]
+    },
+    {
+      "id": "page-compatibility-signals",
+      "category": "improved",
+      "message": "Fewer Ohm-specific page details are exposed, so pages are less likely to treat the browser as automated.",
+      "platforms": [
+        "mac"
+      ]
+    }
+  ]
+}

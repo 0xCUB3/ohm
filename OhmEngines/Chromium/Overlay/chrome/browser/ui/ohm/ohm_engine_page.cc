@@ -1729,7 +1729,7 @@ bool EnginePage::Answer(const engine::AddContentScript& request) {
   if (!content_ || request.source.empty()) {
     return false;
   }
-  content_->Add(request.source, request.main_frame_only, request.world);
+  content_->Add(request.source, request.main_frame_only);
   return true;
 }
 

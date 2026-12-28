@@ -68,11 +68,11 @@ final class BrowserChallengeSession {
 
     private let evaluate: Evaluate
     private let press: Press
-    private let solver: CaptchaSolver
+    private let solver: VerificationSolver
 
     // MARK: - Initializers
 
-    init(evaluate: @escaping Evaluate, press: @escaping Press, solver: CaptchaSolver = .live) {
+    init(evaluate: @escaping Evaluate, press: @escaping Press, solver: VerificationSolver = .live) {
         self.evaluate = evaluate
         self.press = press
         self.solver = solver

@@ -29,7 +29,7 @@ namespace ohm::engine {
 // SHA-256 of the engine contract alone. A binding registers with it, so the
 // core refuses an engine built against any other contract.
 inline constexpr std::array<uint8_t, 32> kFingerprint = {
-    0xca, 0xe2, 0xcd, 0x71, 0x9f, 0x8f, 0x8c, 0x0a, 0xf1, 0xc7, 0xf9, 0x45, 0x1c, 0x53, 0xfc, 0x1b, 0xd1, 0x4c, 0x88, 0xac, 0x27, 0xe4, 0x20, 0x37, 0x97, 0xe1, 0xd3, 0xcb, 0xec, 0x79, 0xd9, 0xb4};
+    0xad, 0x9b, 0x95, 0x7b, 0x68, 0x21, 0x6a, 0x30, 0xe3, 0x40, 0x74, 0x51, 0x68, 0xdf, 0xcc, 0x2c, 0x2b, 0x3e, 0xa5, 0xf3, 0xde, 0xd0, 0x77, 0x5e, 0x73, 0xc4, 0x4a, 0x41, 0xd2, 0x54, 0x3d, 0x19};
 
 // A GUID in RFC 4122 byte order, as the wire carries it.
 using Guid = std::array<uint8_t, 16>;
@@ -797,7 +797,6 @@ struct AddContentScript {
   Guid page_id = {};
   std::string source;
   bool main_frame_only = false;
-  PageScriptWorld world = {};
 
   friend bool operator==(const AddContentScript&, const AddContentScript&) = default;
 };
@@ -805,13 +804,11 @@ inline void Write(WireWriter& writer, const AddContentScript& value) {
   Write(writer, value.page_id);
   Write(writer, value.source);
   Write(writer, value.main_frame_only);
-  Write(writer, value.world);
 }
 inline bool Read(WireReader& reader, AddContentScript& value) {
   return Read(reader, value.page_id)
       && Read(reader, value.source)
-      && Read(reader, value.main_frame_only)
-      && Read(reader, value.world);
+      && Read(reader, value.main_frame_only);
 }
 
 struct AdoptOfferedPage {

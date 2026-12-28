@@ -1,14 +1,14 @@
 import Foundation
 
 extension ProbeScript {
-    // MARK: - Actions - Bot-Check Detection and Solving
+    // MARK: - Actions - Verification Challenges
 
-    /// Detects and drives the common bot checks in every document of a page:
-    /// Turnstile, reCAPTCHA, hCaptcha, Cloudflare interstitials, DataDome,
-    /// PerimeterX, Arkose, GeeTest and text CAPTCHAs. The bridge runs in Ohm's
-    /// isolated world and asks native code for vision and speech answers; the
-    /// page never sees a global or handler it did not already have.
-    public static let captchaChallengeScript = #"""
+    /// Detects and drives the common page verification challenges in every
+    /// document of a page: Turnstile, reCAPTCHA, hCaptcha, Cloudflare
+    /// interstitials, Arkose, DataDome, PerimeterX, GeeTest, text challenges
+    /// and generic image grids or sliders. The bridge runs in Ohm's isolated
+    /// world and asks native code for image and speech answers.
+    public static let challengeScript = #"""
         (() => {
           "use strict";
           if (globalThis.__ohmChallengeInstalled) return;
@@ -88,12 +88,14 @@ extension ProbeScript {
             try { element.click(); return true; } catch (_) { return false; }
           };
           const inTop = window === window.top;
+          const providerPattern = /arkoselabs|funcaptcha|captcha-delivery|px-captcha|perimeterx|datadome|geetest|hcaptcha|recaptcha|turnstile|challenges\.cloudflare\.com|captcha\.com/i;
           const frameKind = (() => {
             const href = location.href;
             if (/recaptcha\/(api2|enterprise)\/bframe/.test(href) || document.querySelector("#rc-imageselect, .rc-imageselect")) return "recaptcha";
             if (/hcaptcha\.com/.test(href)) return "hcaptcha";
             if (/recaptcha\/(api2|enterprise)\/anchor/.test(href)) return "recaptcha-checkbox";
             if (/challenges\.cloudflare\.com/.test(href)) return "turnstile-checkbox";
+            if (providerPattern.test(href)) return "generic";
             return "";
           })();
 
@@ -101,22 +103,29 @@ extension ProbeScript {
 
           const challengeFrames = () => {
             const found = [];
-            const add = (selector, kind) => {
-              for (const element of document.querySelectorAll(selector)) {
-                if (!isVisible(element)) continue;
-                found.push({ kind, element });
-              }
+            const seen = new Set();
+            const add = (element, kind) => {
+              if (!isVisible(element) || seen.has(element)) return;
+              seen.add(element);
+              found.push({ kind, element });
             };
-            add('iframe[src*="challenges.cloudflare.com"]', "turnstile");
-            add('.cf-turnstile', "turnstile");
-            add('iframe[src*="recaptcha/api2/anchor"], iframe[src*="recaptcha/enterprise/anchor"]', "recaptcha");
-            add('.g-recaptcha', "recaptcha");
-            add('iframe[src*="hcaptcha.com"][src*="checkbox"], iframe[src*="hcaptcha.com"][src*="frame=checkbox"]', "hcaptcha");
-            add('.h-captcha', "hcaptcha");
-            add('iframe[src*="arkoselabs"], iframe[src*="funcaptcha"]', "arkose");
-            add('iframe[src*="captcha-delivery.com"]', "datadome");
-            add('#px-captcha, iframe[src*="px-captcha"]', "perimeterx");
-            add('.geetest_panel, .geetest_slider', "geetest");
+            const addAll = (selector, kind) => {
+              for (const element of document.querySelectorAll(selector)) add(element, kind);
+            };
+            addAll('iframe[src*="challenges.cloudflare.com"]', "turnstile");
+            addAll('.cf-turnstile', "turnstile");
+            addAll('iframe[src*="recaptcha/api2/anchor"], iframe[src*="recaptcha/enterprise/anchor"]', "recaptcha");
+            addAll('.g-recaptcha', "recaptcha");
+            addAll('iframe[src*="hcaptcha.com"][src*="checkbox"], iframe[src*="hcaptcha.com"][src*="frame=checkbox"]', "hcaptcha");
+            addAll('.h-captcha', "hcaptcha");
+            addAll('iframe[src*="arkoselabs"], iframe[src*="funcaptcha"]', "arkose");
+            addAll('iframe[src*="captcha-delivery.com"]', "datadome");
+            addAll('#px-captcha, iframe[src*="px-captcha"]', "perimeterx");
+            addAll('.geetest_panel, .geetest_slider', "geetest");
+            for (const element of document.querySelectorAll("iframe")) {
+              const hint = [element.src, element.title, element.name, element.id, element.className].join(" ");
+              if (providerPattern.test(hint) || /captcha|challenge|verification/i.test(hint)) add(element, "generic");
+            }
             return found;
           };
           const cloudflareInterstitial = () => {
@@ -128,6 +137,9 @@ extension ProbeScript {
             const rect = element.getBoundingClientRect();
             if (rect.width <= 0 || rect.height <= 0) return null;
             if (element.tagName === "IFRAME") {
+              if (kind === "generic" && (rect.width > 500 || rect.height > 220)) {
+                return { x: rect.left + rect.width / 2, y: rect.top + rect.height / 2 };
+              }
               const offset = kind === "turnstile" || kind === "hcaptcha" || kind === "recaptcha" ? 30 : 24;
               return {
                 x: rect.left + Math.min(offset, rect.width / 2),
@@ -157,6 +169,7 @@ extension ProbeScript {
               report("cloudflare");
               const frames = challengeFrames();
               if (frames.length) requestClick(frames[0].kind, clickPoint(frames[0].element, frames[0].kind));
+              await dragSlider();
               return;
             }
             for (const frame of challengeFrames()) {
@@ -294,6 +307,93 @@ extension ProbeScript {
             }
           };
 
+          const genericTiles = () => {
+            const candidates = [...document.querySelectorAll("img, div, button, a, td")]
+              .filter((element) => {
+                if (!isVisible(element)) return false;
+                const rect = element.getBoundingClientRect();
+                if (rect.width < 40 || rect.height < 40 || rect.width > 220 || rect.height > 220) return false;
+                const ratio = rect.width / rect.height;
+                if (ratio < 0.65 || ratio > 1.5) return false;
+                return !!elementImage(element);
+              });
+            return candidates
+              .filter((element) => !candidates.some((other) => other !== element && element.contains(other)))
+              .slice(0, 16);
+          };
+          const genericPrompt = () => {
+            const candidates = [...document.querySelectorAll('h1, h2, h3, [role="heading"], [class*="prompt"], [class*="instruction"], [class*="question"]')]
+              .filter((element) => isVisible(element) && /[a-z]/i.test(textOf(element)));
+            const text = candidates.map(textOf).find((value) => value.length >= 4 && value.length <= 180);
+            return text || "";
+          };
+          const genericSubmit = () => {
+            return [...document.querySelectorAll('button, input[type="submit"], [role="button"]')].find((candidate) => {
+              if (!isVisible(candidate)) return false;
+              const label = [candidate.textContent, candidate.value, candidate.getAttribute("aria-label")].join(" ").toLowerCase();
+              return /verify|submit|continue|check|confirm|next|done/.test(label) || candidate.type === "submit";
+            });
+          };
+          const solveGenericGrid = async () => {
+            for (let round = 0; round < 4; round++) {
+              const prompt = genericPrompt();
+              const tiles = genericTiles();
+              if (!prompt || tiles.length < 4) return false;
+              const images = [];
+              for (const tile of tiles) images.push(await toDataUrl(elementImage(tile)));
+              if (images.some((image) => !image)) return false;
+              const answer = await ask({ kind: "solveGrid", challenge: "generic", prompt, images });
+              const indices = Array.isArray(answer?.indices) ? answer.indices : [];
+              if (!indices.length) return false;
+              for (const index of indices) if (tiles[index]) clickElement(tiles[index]);
+              await wait(350);
+              const submit = genericSubmit();
+              if (submit) clickElement(submit);
+              await wait(1300);
+            }
+            return true;
+          };
+
+          const dragSlider = async () => {
+            const handles = [...document.querySelectorAll('.geetest_slider_button, [class*="slider"] [class*="button"], [class*="slider"] [class*="handle"], [role="slider"], [class*="drag"] [class*="handle"], [class*="slide"] button')]
+              .filter(isVisible);
+            const handle = handles[0];
+            if (!handle) return false;
+            const now = Date.now();
+            if (now - (lastClick.get("slider") || 0) < 3000) return true;
+            lastClick.set("slider", now);
+            report("slider");
+            const rect = handle.getBoundingClientRect();
+            const track = handle.closest('[class*="slider"], [class*="track"], [class*="drag"]') || handle.parentElement;
+            const trackRect = track?.getBoundingClientRect();
+            const start = { x: rect.left + rect.width / 2, y: rect.top + rect.height / 2 };
+            const endX = trackRect && trackRect.width > rect.width ? trackRect.right - rect.width / 2 : start.x + 220;
+            const end = { x: endX, y: start.y };
+            const fire = (type, x, y, target) => {
+              const base = {
+                bubbles: true, cancelable: true, clientX: x, clientY: y, button: 0,
+                buttons: type === "mouseup" || type === "pointerup" ? 0 : 1, view: window
+              };
+              if (typeof PointerEvent === "function") {
+                target.dispatchEvent(new PointerEvent(type.replace("mouse", "pointer"), {
+                  ...base, pointerId: 1, pointerType: "mouse", isPrimary: true
+                }));
+              }
+              target.dispatchEvent(new MouseEvent(type, base));
+            };
+            fire("mousedown", start.x, start.y, handle);
+            for (let step = 1; step <= 20; step++) {
+              const t = step / 20;
+              const x = start.x + (end.x - start.x) * t;
+              const y = start.y + Math.sin(t * Math.PI) * 2;
+              await wait(8 + Math.random() * 12);
+              fire("mousemove", x, y, document);
+            }
+            fire("mouseup", end.x, end.y, document);
+            await wait(800);
+            return true;
+          };
+
           const handleFrame = async () => {
             if (frameKind === "recaptcha-checkbox") {
               await wait(1500);
@@ -313,6 +413,11 @@ extension ProbeScript {
             }
             if (frameKind === "hcaptcha") {
               await solveHcaptchaFrame();
+              return;
+            }
+            if (frameKind === "generic") {
+              if (await solveGenericGrid()) return;
+              await dragSlider();
             }
           };
 
@@ -325,7 +430,7 @@ extension ProbeScript {
               const timer = setInterval(() => {
                 rounds += 1;
                 handleTop();
-                if (rounds >= 30) clearInterval(timer);
+                if (rounds >= 20) clearInterval(timer);
               }, 1500);
               window.addEventListener("pageshow", () => handleTop(), { once: true });
             } else if (frameKind) {
@@ -334,7 +439,7 @@ extension ProbeScript {
               const timer = setInterval(() => {
                 rounds += 1;
                 handleFrame();
-                if (rounds >= 20) clearInterval(timer);
+                if (rounds >= 15) clearInterval(timer);
               }, 1500);
             }
           };

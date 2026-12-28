@@ -50,9 +50,9 @@ extension BrowserPlatformPage {
     /// isolated-world relay in `WKContentWorld.ohm`, keeping `.page` free of
     /// Ohm message handlers and globals.
     static func installPasskeyBridge(
-        in controller: WKUserContentController, channelNonce: String,
-        receive: @escaping @MainActor (WKScriptMessage) -> Void
+        in controller: WKUserContentController, receive: @escaping @MainActor (WKScriptMessage) -> Void
     ) -> BrowserScriptMessageProxy {
+        let channelNonce = UUID().uuidString.replacingOccurrences(of: "-", with: "")
         let proxy = BrowserScriptMessageProxy(receive: receive)
         controller.add(proxy, contentWorld: .ohm, name: passkeyMessageHandlerName)
         controller.addUserScript(

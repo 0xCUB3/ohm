@@ -41,9 +41,8 @@ class PageContent final {
   ~PageContent();
 
   // Runs `source` in every document the page loads from now on, or in its
-  // main frame's only, in Ohm's isolated world unless `world` is the page's
-  // own world.
-  void Add(std::string source, bool main_frame_only, engine::PageScriptWorld world = engine::PageScriptWorld::kAgent);
+  // main frame's only.
+  void Add(std::string source, bool main_frame_only);
   // `frame`'s document can take the bridges.
   void DocumentAvailable(content::RenderFrameHost* frame);
   // Runs `source` once in the document `frame` names and presents what it
@@ -58,13 +57,9 @@ class PageContent final {
   const raw_ptr<content::WebContents> contents_;
   const engine::Guid page_;
   const Present present_;
-  struct Script {
-    std::string source;
-    bool main_frame_only;
-    engine::PageScriptWorld world;
-  };
-  // The scripts, in install order, and where each runs.
-  std::vector<Script> scripts_;
+  // The bridge sources, in install order, and whether each is limited to the
+  // main frame.
+  std::vector<std::pair<std::string, bool>> scripts_;
   base::WeakPtrFactory<PageContent> weak_factory_{this};
 };
 

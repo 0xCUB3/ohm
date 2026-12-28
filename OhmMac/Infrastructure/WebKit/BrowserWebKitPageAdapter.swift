@@ -150,15 +150,14 @@ final class BrowserWebKitPageAdapter: BrowserPageEngineAdapter {
         if ownsUserContentController {
             controller.addUserScript(
                 WKUserScript(
-                    source: ProbeScript.stealthMainWorldScript(channelNonce: page.webAuthnRelayNonce),
+                    source: ProbeScript.compatibilityMainWorldScript(),
                     injectionTime: .atDocumentStart, forMainFrameOnly: false, in: .page))
         }
         if allowsCredentialAccess, ownsUserContentController {
             _ = BrowserCredentialContentBridge.install(in: controller) { [weak page] message in
                 page?.receiveCredentialMessage(message)
             }
-            _ = BrowserPage.installPasskeyBridge(in: controller, channelNonce: page.webAuthnRelayNonce) {
-                [weak page] message in
+            _ = BrowserPage.installPasskeyBridge(in: controller) { [weak page] message in
                 page?.receiveWebAuthnScriptMessage(message)
             }
         }

@@ -179,7 +179,7 @@ final class BrowserPage: NSObject, BrowserMediaSessionCommandEndpoint {
     @ObservationIgnored private(set) var userActivityHandler: (() -> Void)?
     @ObservationIgnored var awaitsInputSincePresented = false
     @ObservationIgnored let credentialSession: BrowserCredentialSession
-    @ObservationIgnored let webAuthnRelayNonce = UUID().uuidString.replacingOccurrences(of: "-", with: "")
+    @ObservationIgnored private let webAuthnRelayNonce = UUID().uuidString.replacingOccurrences(of: "-", with: "")
     @ObservationIgnored var isWebAuthnRequestInFlight = false
     @ObservationIgnored var explainedPasskeyDocument: Int?
     @ObservationIgnored private(set) var agentDocument: Int?
@@ -347,11 +347,6 @@ final class BrowserPage: NSObject, BrowserMediaSessionCommandEndpoint {
                 BrowserContentScript(source: source, handlerName: name, mainFrameOnly: mainFrameOnly),
                 receive: receive)
         }
-        _ = scripting.install(
-            BrowserContentScript(
-                source: ProbeScript.stealthMainWorldScript(channelNonce: webAuthnRelayNonce),
-                handlerName: "", mainFrameOnly: false, world: .page),
-            receive: { _ in })
         install(
             BrowserChallengeContentBridge.source, name: BrowserChallengeContentBridge.messageHandlerName,
             mainFrameOnly: false

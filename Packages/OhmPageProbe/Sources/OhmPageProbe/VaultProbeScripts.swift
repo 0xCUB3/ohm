@@ -321,14 +321,13 @@ extension ProbeScript {
     /// Shared WebAuthn `CredentialsContainer.prototype.get` / `.create` override that constructs
     /// prototype-linked `PublicKeyCredential` and `AuthenticatorAssertionResponse` /
     /// `AuthenticatorAttestationResponse` objects and delegates transport to `sendPayload`
-    /// without exposing `globalThis.__ohm*` globals. Every wrapper keeps the native
-    /// `Function.prototype.toString` result through the page's stealth registry.
-    private static func webAuthnOverrideBody(transportSetupJS: String, channelNonce: String? = nil) -> String {
+    /// without exposing `globalThis.__ohm*` globals. The wrappers are Proxy
+    /// functions, so they keep the native `Function.prototype.toString` output
+    /// without replacing any standard function on the page.
+    private static func webAuthnOverrideBody(transportSetupJS: String) -> String {
         """
             (() => {
             if (!navigator.credentials) return;
-            const markNative = \(ProbeScript.encodeJSONString(channelNonce)) !== null && typeof globalThis[\(ProbeScript.encodeJSONString(channelNonce))] === 'function'
-            ? globalThis[\(ProbeScript.encodeJSONString(channelNonce))] : ((fn) => fn);
             const credsProto = globalThis.CredentialsContainer?.prototype;
             const getOwner = credsProto && Object.getOwnPropertyDescriptor(credsProto, 'get')
             ? credsProto : navigator.credentials;
@@ -448,10 +447,13 @@ extension ProbeScript {
             };
             const override = (name, ours) => {
             const descriptor = Object.getOwnPropertyDescriptor(PublicKeyCredential, name);
-            const native = descriptor?.value?.bind(PublicKeyCredential);
-            if (!native) return;
-            const wrapped = { async [name]() { return await answers(native, ours); } }[name];
-            markNative(wrapped, name);
+            if (typeof descriptor?.value !== 'function') return;
+            const original = descriptor.value;
+            const wrapped = new Proxy(original, {
+            apply(target, receiver, args) {
+            return answers(() => Reflect.apply(target, PublicKeyCredential, args), ours);
+            }
+            });
             Object.defineProperty(PublicKeyCredential, name, {
             value: wrapped,
             configurable: descriptor.configurable,
@@ -493,15 +495,13 @@ extension ProbeScript {
             }, res.isDiscoverable ? { credProps: { rk: true } } : {});
             };
             const defineMethod = (owner, name, descriptor, fn) => {
-            markNative(fn, name);
-            Object.defineProperty(fn, 'length', {
-            value: descriptor.value.length,
-            configurable: true,
-            enumerable: false,
-            writable: false
+            const wrapped = new Proxy(descriptor.value, {
+            apply(target, receiver, args) {
+            return fn.apply(receiver, args);
+            }
             });
             Object.defineProperty(owner, name, {
-            value: fn,
+            value: wrapped,
             configurable: descriptor.configurable,
             enumerable: descriptor.enumerable,
             writable: descriptor.writable
@@ -651,7 +651,7 @@ extension ProbeScript {
             remove.call(document, READY_EVENT, onRelayReady, true);
             }
             """
-        return webAuthnOverrideBody(transportSetupJS: transport, channelNonce: channelNonce)
+        return webAuthnOverrideBody(transportSetupJS: transport)
     }
 
     /// Isolated-world relay script installed in `WKContentWorld.ohm` on WebKit and via

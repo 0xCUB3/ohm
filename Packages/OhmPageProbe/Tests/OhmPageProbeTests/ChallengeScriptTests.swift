@@ -4,7 +4,7 @@ import WebKit
 
 @testable import OhmPageProbe
 
-@Suite("Bot-check stealth and challenge scripts")
+@Suite("Challenge and compatibility scripts")
 @MainActor
 struct BotChecksScriptTests {
     private final class LoadWaiter: NSObject, WKNavigationDelegate {
@@ -43,14 +43,12 @@ struct BotChecksScriptTests {
         }
     }
 
-    @Test("Stealth script keeps navigator.webdriver false and hides its native marking registry")
-    func stealthScriptHidesAutomationSignals() async throws {
-        let channelNonce = "stealthtest1234567890abcdef"
-        let key = ProbeScript.encodeJSONString(channelNonce)
+    @Test("Compatibility script keeps navigator.webdriver false without adding globals or replacing toString")
+    func compatibilityScriptKeepsSignalsClean() async throws {
         let config = WKWebViewConfiguration()
         config.userContentController.addUserScript(
             WKUserScript(
-                source: ProbeScript.stealthMainWorldScript(channelNonce: channelNonce),
+                source: ProbeScript.compatibilityMainWorldScript(),
                 injectionTime: .atDocumentStart,
                 forMainFrameOnly: false,
                 in: .page))
@@ -59,15 +57,10 @@ struct BotChecksScriptTests {
         let report =
             try await webView.callAsyncJavaScript(
                 """
-                const marked = function get() {};
-                const mark = globalThis[\(key)];
-                mark(marked, "get");
                 return {
                   webdriver: navigator.webdriver,
                   toStringSelf: Function.prototype.toString.call(Function.prototype.toString),
-                  toStringMarked: Function.prototype.toString.call(marked),
-                  ohmGlobals: Object.getOwnPropertyNames(globalThis).filter((name) => name.startsWith("__ohm")),
-                  keyEnumerable: Object.prototype.propertyIsEnumerable.call(globalThis, \(key))
+                  ohmGlobals: Object.getOwnPropertyNames(globalThis).filter((name) => name.startsWith("__ohm"))
                 };
                 """,
                 arguments: [:],
@@ -76,9 +69,7 @@ struct BotChecksScriptTests {
             ) as? [String: Any]
         #expect(report?["webdriver"] as? Bool == false)
         #expect((report?["toStringSelf"] as? String ?? "").contains("[native code]"))
-        #expect(report?["toStringMarked"] as? String == "function get() { [native code] }")
         #expect(report?["ohmGlobals"] as? [String] == [])
-        #expect(report?["keyEnumerable"] as? Bool == false)
     }
 
     @Test("Challenge script detects a Turnstile widget and asks for a trusted click")
@@ -89,7 +80,7 @@ struct BotChecksScriptTests {
         config.userContentController.add(handler, contentWorld: world, name: "ohmChallenge")
         config.userContentController.addUserScript(
             WKUserScript(
-                source: ProbeScript.captchaChallengeScript,
+                source: ProbeScript.challengeScript,
                 injectionTime: .atDocumentStart,
                 forMainFrameOnly: false,
                 in: world))
