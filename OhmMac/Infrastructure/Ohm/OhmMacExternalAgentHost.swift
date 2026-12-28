@@ -655,7 +655,7 @@ final class OhmMacExternalAgentHost {
             let rawGate = params["gateCommand"] as? String
             let command: String? =
                 if let rawGate { rawGate.isEmpty ? nil : rawGate } else { existing.gateCommand }
-            if let command, command != existing.gateCommand {
+            if let command, command != existing.gateCommand || workspace != existing.workspacePath {
                 let directory = workspace ?? FileManager.default.homeDirectoryForCurrentUser.path
                 guard OhmAskTrust.saved.dial != .look else { return fail("Read only mode blocks shell gates.") }
                 let approved =
