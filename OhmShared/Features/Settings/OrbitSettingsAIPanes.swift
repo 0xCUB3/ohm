@@ -512,7 +512,7 @@ struct OrbitAIMemorySettingsPane: View {
                                 OhmStatusTone.danger.color)
                         }
                         Toggle(
-                            "Share webhooks with Tailscale",
+                            "Open webhooks to the internet with Tailscale",
                             isOn: Binding(get: { enabled }, set: change)
                         )
                         .disabled(changing)
@@ -551,7 +551,7 @@ struct OrbitAIMemorySettingsPane: View {
                 failure = nil
                 Task {
                     do { try await server.setFunnel(value) } catch {
-                        failure = String(localized: "Check that Tailscale is running and ready.")
+                        failure = String(localized: "Check that Tailscale is running and that nothing else uses port 10000.")
                     }
                     await refresh()
                 }
