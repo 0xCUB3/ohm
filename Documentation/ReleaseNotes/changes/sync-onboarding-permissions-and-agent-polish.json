@@ -711,6 +711,15 @@
         "mac",
         "ios"
       ]
+    },
+    {
+      "id": "quieter-ask-timeline-accurate-live-activity-and-cli-auth",
+      "category": "improved",
+      "message": "iOS Live Activities now show the agent's real step, pause the clock when waiting for input, surface honest Stopped and No Update states, and clear once opened; Ask timelines keep memory quiet, use clearer step labels, collapse background mobile tab previews into chips, stop marking daily routines as waiting, allow longer browser_repl scripts up to 300s, and fix ohm CLI session-key auth inside Ask agents.",
+      "platforms": [
+        "mac",
+        "ios"
+      ]
     }
   ]
 }
