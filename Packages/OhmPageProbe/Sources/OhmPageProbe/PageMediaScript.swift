@@ -103,23 +103,22 @@ public enum PageMediaScript {
         return found.map((m) => [m, weight(m)]).sort((a, b) => b[1] - a[1]).map((pair) => pair[0]);
         };
         const mainMedia = (all) => all[0] && !all[0].paused && !all[0].muted ? all[0] : all.find((m) => m.textTracks && m.textTracks.length) || all[0];
-        const ytCaptionTracks = () => {
+        const ytVideoId = () => {
         const host = String(location.hostname || '').toLowerCase();
-        if (!host.endsWith('youtube.com') && host !== 'youtu.be') return [];
-        const fromPlayer = (() => {
-        try {
-        const p = document.querySelector('#movie_player');
-        const pr = (p && typeof p.getPlayerResponse === 'function' ? p.getPlayerResponse() : null) || window.ytInitialPlayerResponse;
-        const tracks = pr?.captions?.playerCaptionsTracklistRenderer?.captionTracks;
-        return Array.isArray(tracks) ? tracks : null;
-        } catch (_) { return null; }
-        })();
-        if (fromPlayer?.length) return fromPlayer;
-        try {
-        for (const s of document.scripts) {
-        const txt = s.textContent || '';
-        const idx = txt.indexOf('"captionTracks":');
-        if (idx < 0) continue;
+        if (!host.endsWith('youtube.com') && host !== 'youtu.be') return null;
+        if (host === 'youtu.be') return location.pathname.replace(/^\\//, '').split(/[/?#]/)[0] || null;
+        const fromQuery = new URLSearchParams(location.search).get('v');
+        if (fromQuery) return fromQuery;
+        const m = location.pathname.match(/^\\/(?:shorts|live|embed)\\/([^/?#]+)/);
+        return m ? m[1] : null;
+        };
+        const parseYTCaptionTracks = (txt, vid) => {
+        if (!txt) return [];
+        let from = 0;
+        while (true) {
+        const idx = txt.indexOf('"captionTracks":', from);
+        if (idx < 0) return [];
+        from = idx + 16;
         const start = txt.indexOf('[', idx);
         if (start < 0) continue;
         let depth = 0, inStr = false, esc = false, end = -1;
@@ -130,10 +129,34 @@ public enum PageMediaScript {
         else if (ch === '[') depth++;
         else if (ch === ']') { depth--; if (depth === 0) { end = i + 1; break; } }
         }
-        if (end > start) {
+        if (end <= start) continue;
+        try {
         const parsed = JSON.parse(txt.slice(start, end));
-        if (Array.isArray(parsed) && parsed.length) return parsed;
+        if (!Array.isArray(parsed) || !parsed.length) continue;
+        if (vid && parsed.some((t) => typeof t?.baseUrl === 'string' && t.baseUrl.includes('v=') && !t.baseUrl.includes('v=' + vid))) continue;
+        return parsed;
+        } catch (_) {}
         }
+        };
+        const ytCaptionTracks = () => {
+        const host = String(location.hostname || '').toLowerCase();
+        if (!host.endsWith('youtube.com') && host !== 'youtu.be') return [];
+        const vid = ytVideoId();
+        const fromPlayer = (() => {
+        try {
+        const p = document.querySelector('#movie_player');
+        const pr = (p && typeof p.getPlayerResponse === 'function' ? p.getPlayerResponse() : null) || window.ytInitialPlayerResponse;
+        const tracks = pr?.captions?.playerCaptionsTracklistRenderer?.captionTracks;
+        if (!Array.isArray(tracks) || !tracks.length) return null;
+        if (vid && tracks.some((t) => typeof t?.baseUrl === 'string' && t.baseUrl.includes('v=') && !t.baseUrl.includes('v=' + vid))) return null;
+        return tracks;
+        } catch (_) { return null; }
+        })();
+        if (fromPlayer?.length) return fromPlayer;
+        try {
+        for (const s of document.scripts) {
+        const tracks = parseYTCaptionTracks(s.textContent || '', vid);
+        if (tracks.length) return tracks;
         }
         } catch (_) {}
         return [];
@@ -227,7 +250,17 @@ public enum PageMediaScript {
         const base = (code) => String(code || '').toLowerCase().split('-')[0];
         const langOf = (t) => String(t.language || t.languageCode || '');
         const rank = (t) => (wanted && langOf(t).toLowerCase() === wanted.toLowerCase() ? 8 : 0) + (wanted && base(langOf(t)) === base(wanted) ? 4 : 0) + (!wanted && base(langOf(t)) === 'en' ? 3 : 0) + (t.kind !== 'asr' ? 2 : 0) + (t.mode === 'showing' ? 1 : 0);
-        const ordered = speechTracks(media).map((t, i) => [t, rank(t), i]).sort((a, b) => b[1] - a[1] || a[2] - b[2]).map((entry) => entry[0]);
+        let candidates = speechTracks(media);
+        if (!candidates.length) {
+        const vid = ytVideoId();
+        if (vid) {
+        try {
+        const reply = await fetch(location.href, { credentials: 'same-origin', signal: AbortSignal.timeout(4000) });
+        if (reply.ok) candidates = parseYTCaptionTracks(await reply.text(), vid);
+        } catch (_) {}
+        }
+        }
+        const ordered = candidates.map((t, i) => [t, rank(t), i]).sort((a, b) => b[1] - a[1] || a[2] - b[2]).map((entry) => entry[0]);
         for (const track of ordered) {
         const cues = (await read(track)).filter((cue) => cue.text);
         if (!cues.length) continue;

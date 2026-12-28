@@ -50,6 +50,17 @@ struct BrowserToolbarItem {
                 }
             }
         })
+    static let viewScreen = BrowserToolbarItem(
+        name: BrowserToolbarArrangement.viewScreen, title: String(localized: "View Screen"), symbol: "display",
+        isShown: { state in
+            !state.model.browser.isPrivateBrowsing
+                && (state.ohm?.intelligence?.deviceLink.pairedMacs.contains(where: \.isReachable) == true)
+        },
+        view: { $0.host(OrbitViewScreensButton()) },
+        menu: { state in
+            let macs = state.ohm?.intelligence?.deviceLink.pairedMacs.filter(\.isReachable) ?? []
+            return state.menu(OrbitViewScreensMenu(macs: macs))
+        })
     static let downloads = BrowserToolbarItem(
         name: "downloads", title: String(localized: "Downloads"), symbol: "arrow.down.circle",
         isShown: { OrbitDownloadsButton(model: $0.model).isShown },
@@ -112,8 +123,8 @@ struct BrowserToolbarItem {
         menu: { $0.askHeader.content?.actions() ?? NSMenu() })
 
     static let all = [
-        spaces, history, blocking, location, update, downloads, share, activity, askTab, ask, newTab, askHistory,
-        askNew, askExpand, askMore,
+        spaces, history, blocking, location, update, viewScreen, downloads, share, activity, askTab, ask, newTab,
+        askHistory, askNew, askExpand, askMore,
     ]
 
     // MARK: - Variables

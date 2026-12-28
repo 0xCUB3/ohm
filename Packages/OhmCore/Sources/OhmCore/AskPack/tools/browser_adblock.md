@@ -1,0 +1,1 @@
+Inspect or change Ohm's Ad Blocker and My Filters: `status` (default), `rule` (add custom cosmetic/network rules to My Filters), `remove_rule` (remove custom rules), `on`/`off`, `add`/`enable`/`disable`/`remove` filter lists, `update`, or `pause`/`resume` blocking on a site. Rules sync across your devices via iCloud.

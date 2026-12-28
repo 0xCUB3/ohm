@@ -764,6 +764,7 @@ public protocol OhmBrowserBridge: Sendable {
         _ changes: SpaceSetupChanges,
         remember: @Sendable (UUID) async throws -> (note: SpaceSetupReport.Item, forget: @Sendable () async -> Void)?
     ) async throws -> SpaceSetupReport
+    func controlAdBlocker(action: String, values: [String]) async throws -> String
     func evaluateScript(tabID: UUID, expression: String) async throws -> String
     func evaluateScript(tabID: UUID, expression: String, inPageWorld: Bool) async throws -> String
     /// Fails closed if the tab's live committed origin no longer equals `expectedOrigin` when non-nil.
@@ -956,5 +957,8 @@ extension OhmBrowserBridge {
         remember: @Sendable (UUID) async throws -> (note: SpaceSetupReport.Item, forget: @Sendable () async -> Void)?
     ) async throws -> SpaceSetupReport {
         throw BrowserBridgeError.unsupportedAction("browser_spaces")
+    }
+    public func controlAdBlocker(action: String, values: [String]) async throws -> String {
+        throw BrowserBridgeError.unsupportedAction("browser_adblock")
     }
 }

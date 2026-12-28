@@ -11,6 +11,13 @@ public struct AttachedTabGate: Sendable {
         return isWeb && known && !privateSpace && !locked
     }
 
+    // gdp: law Only a linked device hands off attached tabs: result implies linked
+    // gdp: law Without approval access no attached tabs are accepted: !canApprove implies !result
+    // gdp: law A linked device with approval access hands off attached tabs: (linked && canApprove) implies result
+    public func accepts(linked: Bool, canApprove: Bool) -> Bool {
+        return linked && canApprove
+    }
+
     // gdp: law Only a linked device is reached: result implies linked
     // gdp: law Only a Mac is reached: result implies isMac
     // gdp: law Without approval access nothing is reached: !canApprove implies !result

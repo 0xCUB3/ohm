@@ -572,26 +572,26 @@ final class OhmMacDeviceLinkHost: BrowserDeviceLinkHosting {
         let document = page.committedNavigationCount
         let scripts = OhmEnginePageScripts(page: page.enginePage, timeout: excerptTimeout)
         guard
-            let part = try? await OhmPageProbeExecutor(page: scripts).read(
+            let text = await OhmPageProbeExecutor(page: scripts).attachedExcerpt(
                 maxChars: RemoteChatAttachedTab.maxExcerptBytes),
             document == page.committedNavigationCount
         else { return nil }
-        let text = part.blocks.joined(separator: "\n\n")
         return MemoryRiskScanner.scrubSecrets(
             SecretRedactor.redact(text, knownSecrets: application.vault.recentSecrets(forTab: id))
         ).scrubbed
     }
 
-    /// The tabs a message brought, as open on the Mac at the other end of its authenticated link, whatever it claims.
+    /// The tabs a message brought from the linked device at the other end of its authenticated link.
     static func peerTabs(_ tabs: [RemoteChatAttachedTab]?, from peer: PeerContext?) -> [BrowserAskPeerTab] {
         guard let tabs, let peer,
-            AttachedTabGate().reaches(
-                linked: true, isMac: peer.peerKind.isMac, canApprove: peer.effectiveScope >= .approve)
+            AttachedTabGate().accepts(linked: true, canApprove: peer.effectiveScope >= .approve)
         else { return [] }
+        let isLive = AttachedTabGate().reaches(
+            linked: true, isMac: peer.peerKind.isMac, canApprove: peer.effectiveScope >= .approve)
         return RemoteChatAttachedTab.bounded(tabs).map {
             BrowserAskPeerTab(
                 id: $0.tabID, address: $0.url, title: $0.title, macID: peer.peerID, macName: peer.peerName,
-                excerpt: $0.excerpt)
+                isLive: isLive, excerpt: $0.excerpt)
         }
     }
 

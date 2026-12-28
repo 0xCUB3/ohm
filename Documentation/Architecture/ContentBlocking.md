@@ -24,8 +24,10 @@ The person's choices, not the lists' states, are what the device keeps, and
 only while they differ from how a list starts (`SetFilterList`). A kind's switch
 (`SetFilterKind`) turns its recommended lists on alone, or all of them off, and
 shows nothing the lists do not say. `FilterLists.IsCustomized` says any list
-differs, and `ResetFilterLists` forgets every choice about them. They are device
-preferences and do not sync. `OhmKernel/proofs/content-blocking` proves these
+differs, and `ResetFilterLists` forgets every choice about them. When Ad Blocker
+sync is on, filter choices, custom lists, My Filters and sites paused in open
+Spaces sync across your devices (`AdBlockerSettings`); sites paused in a locked
+Space stay on this device. `OhmKernel/proofs/content-blocking` proves these
 rules.
 
 A list applies everywhere, everywhere except on some sites, or on some sites

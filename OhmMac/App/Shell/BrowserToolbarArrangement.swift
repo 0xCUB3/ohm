@@ -21,6 +21,8 @@ final class BrowserToolbarArrangement {
     static let askToggle = "ask"
     /// Transient update pill, injected only while Sparkle offers or stages an update and never saved in `order`.
     static let softwareUpdate = "update"
+    /// Transient one-click Screen Share control, injected while paired Macs are reachable and never saved in `order`.
+    static let viewScreen = "viewScreen"
     /// Ask's own items, which only show above it and are no part of the person's order.
     static let askItems = ["ask.history", "ask.new", askExpand, "ask.more"]
     /// Opens Ask's sidebar in a tab, as the pill does where it ends the toolbar.
@@ -143,7 +145,7 @@ final class BrowserToolbarArrangement {
                 Array(items[..<divide])
                 + (closes ? order.dropLast().suffix(spaces) + [askToggle] : [])
         }
-        return items.filter { !askItems.contains($0) && $0 != softwareUpdate }
+        return items.filter { !askItems.contains($0) && $0 != softwareUpdate && $0 != viewScreen }
     }
 
     /// How many fixed spaces set the pill that opens Ask apart at the end of `items`.

@@ -781,6 +781,19 @@ public enum AgentToolCatalog {
                     "note": str("Memory note"), "sharesSignIns": bool(true, "Share sign-ins/history"),
                 ], additional: false, idempotent: true),
             schema(
+                "browser_adblock",
+                [
+                    "action": en(
+                        [
+                            "status", "rule", "remove_rule", "on", "off", "add", "enable", "disable", "remove",
+                            "update", "pause", "resume",
+                        ], "status"),
+                    "values": arr(
+                        s,
+                        "Filter rules (rule/remove_rule), list names or URLs (add/enable/disable/remove), or domains (pause/resume)"
+                    ),
+                ], additional: false, idempotent: true),
+            schema(
                 "computer",
                 [
                     "action": en([
@@ -1050,6 +1063,7 @@ public actor AgentToolDispatcher {
     private static let scriptEvaluationGate = "browser_evaluate_script"
     private static let computerControlGate = "computer_control"
     private static let spaceSetupGate = "browser_spaces setup"
+    private static let adBlockerGate = "browser_adblock change"
     private static let outlineChars = 30_000
     private static let jsonEncoder: JSONEncoder = {
         let encoder = JSONEncoder()
@@ -1412,10 +1426,13 @@ public actor AgentToolDispatcher {
             guard !peerTabs.tabs.isEmpty, !context.isPrivateSpace else { return own }
             let takenOut = await bridge.takenOutTabs()
             let theirs = peerTabs.tabs.filter { !takenOut.contains($0.id) }.map { tab in
-                Self.json([
-                    "id": tab.id.uuidString, "title": tab.title, "urlString": tab.address, "mac": tab.macName,
+                var entry: [String: Any] = [
+                    "id": tab.id.uuidString, "title": tab.title, "urlString": tab.address,
+                    "device": tab.macName, "isLive": tab.isLive,
                     "isAttached": true, "isUsedByDefault": tab.id == peerTabs.currentID,
-                ])
+                ]
+                if tab.isLive { entry["mac"] = tab.macName }
+                return Self.json(entry)
             }
             return "[" + (theirs + [String(own.dropFirst().dropLast())]).filter { !$0.isEmpty }.joined(separator: ",")
                 + "]"
@@ -1424,6 +1441,8 @@ public actor AgentToolDispatcher {
             return args.contains(where: { $0.key != "intent" })
                 ? try await executeSpaceSetup(args: args, bridge: bridge, context: context)
                 : try encodeCodable(await bridge.listSpaces())
+        case "browser_adblock":
+            return try await executeAdBlocker(args: args, bridge: try requireBridge(), context: context)
         case "browser_search": return try await executeSearch(args: args, context: context)
         case "browser_fetch": return try await executeFetch(args: args, context: context)
         case "browser_open": return try await executeOpen(args: args, context: context)
@@ -2092,7 +2111,16 @@ public actor AgentToolDispatcher {
             ["debug", "log", "logs", "console", "network", "http", "xhr", "fetch", "error"],
             ["browser_console", "browser_network", "device_logs"]
         ), (["remember", "recall", "forget", "note", "notes"], ["memory_"]),
-        (["history", "download", "downloads", "reader", "translate", "zoom", "settings", "menu"], ["browser_menu"]),
+        (
+            ["history", "download", "downloads", "reader", "translate", "zoom", "settings", "menu"],
+            ["browser_menu", "browser_adblock"]
+        ),
+        (
+            [
+                "adblock", "ad", "ads", "filter", "filters", "blocker", "block", "hide", "cosmetic", "banner",
+                "popup", "cookie", "annoyance", "rules", "myfilters",
+            ], ["browser_adblock"]
+        ),
         (["caption", "captions", "subtitle", "subtitles"], ["browser_transcript"]),
         (
             ["watch", "listen", "video", "audio", "music", "song", "podcast", "media", "youtube"],
@@ -3530,6 +3558,56 @@ public actor AgentToolDispatcher {
             asksAlways: true, context: context)
     }
 
+    // MARK: - Ad Blocker
+
+    private static let adBlockerActions: Set<String> = [
+        "status", "rule", "remove_rule", "on", "off", "add", "enable", "disable", "remove", "update", "pause",
+        "resume",
+    ]
+    private static let adBlockerActionsRequiringValues: Set<String> = [
+        "rule", "remove_rule", "add", "enable", "disable", "remove", "pause", "resume",
+    ]
+
+    private func executeAdBlocker(args: [String: Any], bridge: any OhmBrowserBridge, context: AgentPolicyContext)
+        async throws -> String
+    {
+        try requireNonPrivate(context)
+        let action = (Self.str("action", args) ?? "status").lowercased()
+        guard Self.adBlockerActions.contains(action) else {
+            throw Self.invalid(
+                "browser_adblock `action` must be one of \(Self.adBlockerActions.sorted().joined(separator: ", "))")
+        }
+        let values = (args["values"] as? [String] ?? [])
+            .map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }
+            .filter { !$0.isEmpty }
+        if Self.adBlockerActionsRequiringValues.contains(action), values.isEmpty {
+            throw Self.invalid("browser_adblock `\(action)` requires at least one entry in `values`.")
+        }
+        if action != "status" {
+            try enforceTrustDial(toolName: Self.adBlockerGate, mode: await context.currentPermissions().mode)
+            let summary: String =
+                switch action {
+                case "rule":
+                    values.count == 1
+                        ? "Add Ad Blocker filter rule: \(values[0])" : "Add \(values.count) Ad Blocker filter rules"
+                case "remove_rule":
+                    values.count == 1
+                        ? "Remove Ad Blocker filter rule: \(values[0])"
+                        : "Remove \(values.count) Ad Blocker filter rules"
+                case "on": "Turn Ad Blocker on"
+                case "off": "Turn Ad Blocker off"
+                case "update": "Update Ad Blocker filter lists"
+                default: "Change Ad Blocker (\(action): \(values.joined(separator: ", ")))"
+                }
+            _ = try await authorize(
+                AgentApprovalRequest(
+                    toolName: "browser_adblock", domain: "", actionSummary: summary, reversibility: .ohmCanUndo),
+                asksAlways: true, context: context)
+            try await checkStillAllowed(Self.adBlockerGate, context: context)
+        }
+        return try await bridge.controlAdBlocker(action: action, values: values)
+    }
+
     // MARK: - Computer Use
 
     private static func computerTargetKeys(_ args: [String: JSONValue]) -> [String: JSONValue] {
@@ -3830,6 +3908,10 @@ public actor AgentToolDispatcher {
         let bridge = try requireBridge()
         let tab = route.tab
         try await checkPeerRoute(route, bridge: bridge, context: context)
+        if !tab.isLive {
+            try await checkStillAllowed(name, context: context)
+            return serveSnapshotPeerTab(route, as: name, callID: callID)
+        }
         try await authorizeSending(to: route, context: context)
         try await checkStillAllowed(name, context: context)
         let reply: AgentPeerReply
@@ -3867,14 +3949,64 @@ public actor AgentToolDispatcher {
             contentJSON: page == nil ? content : Self.naming(tab.macName, as: "mac", in: content),
             source: page?["tab"] as? String)
     }
+    /// Answers a read or transcript call for a snapshot-only peer tab (iPhone/iPad) directly from the captured excerpt.
+    private func serveSnapshotPeerTab(
+        _ route: AgentPeerTabs.Route, as name: String, callID: String
+    ) -> AgentToolResult {
+        if let rawIDs = route.arguments["tabIDs"] as? [String], rawIDs.count > 1 {
+            let matched = rawIDs.compactMap { UUID(uuidString: $0).flatMap { peerTabs[$0] } }
+            var pages: [[String: Any]] = []
+            for item in matched {
+                var page: [String: Any] = [
+                    "tabID": item.id.uuidString, "title": item.title, "url": item.address,
+                    "device": item.macName, "capturedOnSend": true,
+                ]
+                if let excerpt = item.excerpt, !excerpt.isEmpty {
+                    page["text"] = excerpt
+                    recordPeerRead(page, of: item)
+                } else {
+                    page["note"] =
+                        "No live excerpt was captured when sent. Use browser_fetch or browser_copy with its url if it is a public page."
+                }
+                pages.append(page)
+            }
+            return AgentToolResult(
+                callID: callID, toolName: name, isError: false,
+                contentJSON: Self.json(["device": route.tab.macName, "capturedOnSend": true, "pages": pages]))
+        }
+        let tab = route.tab
+        let source = "“\(tab.title)” \(tab.address) [tabID: \(tab.id.uuidString)]"
+        guard let excerpt = tab.excerpt, !excerpt.isEmpty else {
+            let payload: [String: Any] = [
+                "tab": source, "title": tab.title, "url": tab.address, "device": tab.macName,
+                "openOnThisMac": false,
+                "note":
+                    "This tab is open on \(tab.macName), not on this Mac, and no live excerpt was captured when the message was sent. Pass its url to browser_fetch or browser_copy if it is a public page.",
+            ]
+            return AgentToolResult(
+                callID: callID, toolName: name, isError: true, contentJSON: Self.json(payload), source: source)
+        }
+        let payload: [String: Any] = [
+            "tab": source, "title": tab.title, "url": tab.address, "device": tab.macName,
+            "capturedOnSend": true, "text": excerpt,
+        ]
+        recordPeerRead(payload, of: tab)
+        return AgentToolResult(
+            callID: callID, toolName: name, isError: false, contentJSON: Self.json(payload), source: source)
+    }
+
     private func checkPeerRoute(
         _ route: AgentPeerTabs.Route, bridge: any OhmBrowserBridge, context: AgentPolicyContext
     ) async throws {
         let isTakenOut = await !bridge.takenOutTabs().isDisjoint(with: route.tabIDs)
+        let isServed =
+            route.tab.isLive
+            ? AgentPeerTabs.servedTools.contains(route.tool)
+            : AgentPeerTabs.snapshotTools.contains(route.tool)
         guard
             AgentPeerTabGate().routes(
                 attached: route.tabIDs.allSatisfy { peerTabs[$0] != nil },
-                served: AgentPeerTabs.servedTools.contains(route.tool),
+                served: isServed,
                 privateChat: context.isPrivateSpace, takenOut: isTakenOut)
         else {
             throw context.isPrivateSpace
@@ -3941,7 +4073,8 @@ public actor AgentToolDispatcher {
     ]
     private static let readOnlyTools: Set<String> = [
         "browser_tabs", "browser_search", "browser_fetch", "browser_snapshot", "browser_read", "browser_transcript",
-        "browser_media", "browser_screenshot", "browser_spaces", "browser_menu", "browser_repl", "browser_console",
+        "browser_media", "browser_screenshot", "browser_spaces", "browser_adblock", "browser_menu", "browser_repl",
+        "browser_console",
         "browser_network", "browser_inspect", "memory_recall", "memory_search", "memory_read", "activity_recent",
         "activity_search", "activity_read",
         "workspace_locate", "workspace_list", "workspace_read",

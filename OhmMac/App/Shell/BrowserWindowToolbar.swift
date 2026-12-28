@@ -145,6 +145,16 @@ final class BrowserWindowToolbar: NSObject {
                     }) ?? ordered.count
                 ordered.insert(BrowserToolbarArrangement.softwareUpdate, at: anchor)
             }
+            if !state.model.browser.isPrivateBrowsing,
+                state.ohm?.intelligence?.deviceLink.pairedMacs.contains(where: \.isReachable) == true,
+                !ordered.contains(BrowserToolbarArrangement.viewScreen)
+            {
+                let anchor =
+                    ordered.firstIndex(where: {
+                        ["downloads", "share", "activity", "newTab", BrowserToolbarArrangement.askToggle].contains($0)
+                    }) ?? ordered.count
+                ordered.insert(BrowserToolbarArrangement.viewScreen, at: anchor)
+            }
             arrange(ordered)
         }
         let items = toolbar.items

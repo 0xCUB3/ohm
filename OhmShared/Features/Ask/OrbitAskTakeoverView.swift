@@ -754,3 +754,63 @@ struct OrbitViewScreenButton: View {
         }
     }
 }
+
+/// One-click Screen Share control for paired reachable Macs: opens directly when one Mac is online, or lists them.
+struct OrbitViewScreensButton: View {
+    // MARK: - Variables
+
+    @Environment(OhmIntelligenceHost.self) private var ohm: OhmIntelligenceHost?
+    @Environment(\.liveSessionWindowID) private var windowID
+
+    private var reachableMacs: [BrowserLinkedDevice] {
+        ohm?.intelligence?.deviceLink.pairedMacs.filter(\.isReachable) ?? []
+    }
+
+    // MARK: - Body
+
+    var body: some View {
+        if reachableMacs.count == 1, let mac = reachableMacs.first {
+            Button {
+                ohm?.activate().ask.takeover.viewScreen(of: mac.id, named: mac.name, in: windowID)
+            } label: {
+                Image(systemName: "display")
+            }
+            .help(String(localized: "View \(mac.name)’s Screen"))
+            .accessibilityLabel(String(localized: "View \(mac.name)’s Screen"))
+            .accessibilityIdentifier("orbit-view-screen-button")
+        } else if reachableMacs.count > 1 {
+            Menu {
+                OrbitViewScreensMenu(macs: reachableMacs)
+            } label: {
+                Image(systemName: "display")
+            }
+            .menuIndicator(.hidden)
+            .help(String(localized: "View Screen"))
+            .accessibilityLabel(String(localized: "View Screen"))
+            .accessibilityIdentifier("orbit-view-screen-button")
+        }
+    }
+}
+
+/// Native menu rows listing reachable paired Macs for Screen Share.
+struct OrbitViewScreensMenu: View {
+    // MARK: - Variables
+
+    let macs: [BrowserLinkedDevice]
+
+    @Environment(OhmIntelligenceHost.self) private var ohm: OhmIntelligenceHost?
+    @Environment(\.liveSessionWindowID) private var windowID
+
+    // MARK: - Body
+
+    var body: some View {
+        ForEach(macs) { mac in
+            Button {
+                ohm?.activate().ask.takeover.viewScreen(of: mac.id, named: mac.name, in: windowID)
+            } label: {
+                Label(mac.name, systemImage: mac.symbol)
+            }
+        }
+        .labelStyle(.titleAndIcon)
+    }
+}

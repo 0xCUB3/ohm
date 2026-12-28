@@ -416,7 +416,7 @@ public final class OhmJSREPL: @unchecked Sendable {
 
     // MARK: - Static Variables
 
-    public static let defaultTimeoutSeconds: TimeInterval = 120
+    public static let defaultTimeoutSeconds: TimeInterval = 45
     static let maxOutputCharacters = 40_000
     static let maxJailedFileBytes = 16 * 1_024 * 1_024
     private static let terminationMessage = "JavaScript execution terminated."

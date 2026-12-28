@@ -529,7 +529,8 @@ final class OhmBrowserBridgeBoundaryTests: XCTestCase {
         XCTAssertTrue(hand.hiddenCopies.ids.isEmpty)
     }
 
-    /// Only what a Mac sends itself is taken as its own, and nothing of a private window ever leaves.
+    /// Linked devices with approval access hand off attached tabs (Macs live, iPhone/iPad snapshot-only), and nothing of
+    /// a private window ever leaves.
     func testAttachedTabsComeOnlyFromALinkedMacAndNeverFromAPrivateWindow() async throws {
         let tab = try XCTUnwrap(RemoteChatAttachedTab(tabID: UUID(), url: "https://a.ohm.test/", title: "A"))
         func peer(_ kind: DeviceKind, _ scope: DeviceLinkScope) -> PeerContext {
@@ -537,8 +538,14 @@ final class OhmBrowserBridgeBoundaryTests: XCTestCase {
                 peerID: UUID(), peerName: "Sender", peerKind: kind, publicKeyFingerprint: "key", effectiveScope: scope)
         }
         let mac = peer(.macBook, .approve)
-        XCTAssertEqual(OhmMacDeviceLinkHost.peerTabs([tab], from: mac).map(\.macID), [mac.peerID])
-        for sender in [nil, peer(.macBook, .tabsOnly), peer(.iPhone, .approve)] {
+        let macTabs = OhmMacDeviceLinkHost.peerTabs([tab], from: mac)
+        XCTAssertEqual(macTabs.map(\.macID), [mac.peerID])
+        XCTAssertEqual(macTabs.map(\.isLive), [true])
+        let phone = peer(.iPhone, .approve)
+        let phoneTabs = OhmMacDeviceLinkHost.peerTabs([tab], from: phone)
+        XCTAssertEqual(phoneTabs.map(\.macID), [phone.peerID])
+        XCTAssertEqual(phoneTabs.map(\.isLive), [false])
+        for sender in [nil, peer(.macBook, .tabsOnly), peer(.iPhone, .tabsOnly)] {
             XCTAssertTrue(OhmMacDeviceLinkHost.peerTabs([tab], from: sender).isEmpty)
         }
 

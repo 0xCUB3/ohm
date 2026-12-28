@@ -52,8 +52,8 @@ final class OhmOhmBrowserBridge: OhmBrowserBridge {
     // MARK: - Static Variables
 
     private static let scriptTimeout: Duration = .seconds(15)
-    private static let customScriptTimeout: Duration = .seconds(3600)
-    private static let loadTimeout: Duration = .seconds(8)
+    private static let customScriptTimeout: Duration = .seconds(20)
+    private static let loadTimeout: Duration = .seconds(6)
     private static let inputTimeout: Duration = .seconds(10)
     static var renderingHoldIdleTimeout: Duration = .seconds(6)
     private static let patience: Duration = .seconds(8)

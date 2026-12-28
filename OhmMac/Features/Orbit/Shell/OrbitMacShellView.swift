@@ -658,15 +658,24 @@ struct OrbitMacShellView: View {
     private func sidebarFooter() -> some View {
         let downloads = OrbitDownloadsButton(model: model, arrowEdge: .top)
         let showsUpdate = softwareUpdates?.showsIndicator == true
+        let showsViewScreen =
+            !model.browser.isPrivateBrowsing
+            && (ohm?.intelligence?.deviceLink.pairedMacs.contains(where: \.isReachable) == true)
         let activity = OrbitAgentBeadsButton(
             ohm: ohm, controller: agentBeads, currentSpaceID: model.browser.shownSpace?.id,
             arrowEdge: .top)
         let showsActivity = canShowAskDrawer && activity.isShown
         return SidebarFooterLayout(spacing: 8) {
-            if showsUpdate || downloads.isShown {
+            if showsUpdate || showsViewScreen || downloads.isShown {
                 HStack(spacing: 8) {
                     if showsUpdate {
                         OrbitSoftwareUpdateButton(style: .sidebar, arrowEdge: .top)
+                            .buttonStyle(BrowserFieldButtonStyle.titlebar)
+                            .modifier(OrbitTabStripSurface(isShown: true, isInteractive: true))
+                            .transition(OhmMotion.inPlaceTransition)
+                    }
+                    if showsViewScreen {
+                        OrbitViewScreensButton()
                             .buttonStyle(BrowserFieldButtonStyle.titlebar)
                             .modifier(OrbitTabStripSurface(isShown: true, isInteractive: true))
                             .transition(OhmMotion.inPlaceTransition)
@@ -677,6 +686,7 @@ struct OrbitMacShellView: View {
                     }
                 }
                 .animation(OhmMotion.resolved(OhmMotion.micro, reduceMotion: reduceMotion), value: showsUpdate)
+                .animation(OhmMotion.resolved(OhmMotion.micro, reduceMotion: reduceMotion), value: showsViewScreen)
                 .layoutValue(key: SidebarFooterSlot.self, value: .leading)
             }
             if hasMultipleVisibleSpaces {

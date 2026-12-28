@@ -154,6 +154,89 @@ struct AgentPeerTabTests {
         #expect(await bridge.localWork.isEmpty)
     }
 
+    @Test(
+        "A snapshot-only iPhone tab serves its captured excerpt and transcript directly, never reading this Mac's default tab"
+    )
+    func servesSnapshotPeerTabWithoutReadingLocalDefaultTab() async throws {
+        let bridge = TwoMacBridge()
+        let phoneID = UUID()
+        let video = AgentPeerTab(
+            id: UUID(), title: "AI News Video", address: "https://m.youtube.com/watch?v=abc123",
+            macID: phoneID, macName: "Alexander’s iPhone", isLive: false,
+            excerpt: "AI News Video\n\nTranscript (en, 5:12):\n[0:00] Welcome back to the show.")
+        let dispatcher = await dispatcher(bridge, [video])
+
+        // browser_read and browser_transcript with no tabID serve the captured excerpt immediately.
+        for tool in ["browser_read", "browser_transcript"] {
+            let reply = await call(dispatcher, tool)
+            #expect(!reply.isError, "\(reply.contentJSON)")
+            let obj = try #require(OhmJSON.parseObject(reply.contentJSON))
+            #expect(obj["device"] as? String == "Alexander’s iPhone")
+            #expect(obj["capturedOnSend"] as? Bool == true)
+            #expect((obj["text"] as? String)?.contains("Welcome back to the show.") == true)
+        }
+        #expect(await bridge.calls.isEmpty)
+        #expect(await bridge.localWork.isEmpty)
+
+        // Private chats and taken-out tabs still block snapshot peer tabs.
+        #expect(await call(dispatcher, "browser_read", isPrivate: true).isError)
+        await bridge.takeOut(video.id)
+        #expect(await call(dispatcher, "browser_read").isError)
+
+        // When no excerpt was captured, browser_read fails clearly instead of reading this Mac's default tab,
+        // while browser_open still works locally on this Mac.
+        let uncaptured = AgentPeerTab(
+            id: UUID(), title: "Docs", address: "https://docs.example.test/guide",
+            macID: phoneID, macName: "Alexander’s iPhone", isLive: false, excerpt: nil)
+        let fallbackDispatcher = await self.dispatcher(bridge, [uncaptured])
+        let missing = await call(fallbackDispatcher, "browser_read")
+        #expect(missing.isError)
+        #expect(missing.contentJSON.contains("Alexander’s iPhone"))
+        #expect(await bridge.localWork.isEmpty)
+        #expect(await !call(fallbackDispatcher, "browser_open", ["url": "https://docs.example.test/guide"]).isError)
+        #expect(await bridge.localWork == ["open https://docs.example.test/guide"])
+    }
+
+    @Test("browser_adblock respects Read Only, Ask, Full Access, and Private Space boundaries")
+    func adBlockerToolBoundaries() async throws {
+        let bridge = TwoMacBridge()
+        let dispatcher = AgentToolDispatcher(bridge: bridge)
+
+        // Status works in Read Only; mutations are blocked in Read Only.
+        let status = await call(dispatcher, "browser_adblock", ["action": "status"], mode: .look)
+        #expect(!status.isError, "\(status.contentJSON)")
+        let blocked = await call(
+            dispatcher, "browser_adblock", ["action": "rule", "values": ["reddit.com##shreddit-feed"]],
+            mode: .look)
+        #expect(blocked.isError)
+
+        // Ask requires approval; denied approval blocks mutation.
+        let denied = await call(
+            dispatcher, "browser_adblock", ["action": "rule", "values": ["reddit.com##shreddit-feed"]],
+            approves: false, mode: .ask)
+        #expect(denied.isError)
+        let approved = await call(
+            dispatcher, "browser_adblock", ["action": "rule", "values": ["reddit.com##shreddit-feed"]],
+            approves: true, mode: .ask)
+        #expect(!approved.isError, "\(approved.contentJSON)")
+
+        // Full Access runs immediately without asking.
+        let fullAccess = await call(
+            dispatcher, "browser_adblock", ["action": "remove_rule", "values": ["reddit.com##shreddit-feed"]],
+            approves: false, mode: .handsFree)
+        #expect(!fullAccess.isError, "\(fullAccess.contentJSON)")
+
+        // Private Space blocks Ad Blocker mutations and status.
+        let privateCall = await call(
+            dispatcher, "browser_adblock", ["action": "rule", "values": ["reddit.com##shreddit-feed"]],
+            isPrivate: true, mode: .handsFree)
+        #expect(privateCall.isError)
+        #expect(
+            await bridge.adBlockerCalls == [
+                "status:", "rule:reddit.com##shreddit-feed", "remove_rule:reddit.com##shreddit-feed",
+            ])
+    }
+
     @Test("The tools sent to another Mac are read by one device's dispatcher after it opened a tab there")
     func servesEveryTabAfterOpeningOne() async {
         let bridge = TwoMacBridge()
@@ -179,6 +262,7 @@ private actor TwoMacBridge: StubOhmBrowserBridge {
     let openedID = UUID()
     private(set) var calls: [Call] = []
     private(set) var localWork: [String] = []
+    private(set) var adBlockerCalls: [String] = []
     private var isConnected = true
     private var takenOut: Set<UUID> = []
     private var leaving: UUID?
@@ -210,6 +294,10 @@ private actor TwoMacBridge: StubOhmBrowserBridge {
             id: UUID(), title: "Opened", urlString: url.absoluteString, copiedURLString: url.absoluteString)
         opened.append(tab)
         return tab
+    }
+    func controlAdBlocker(action: String, values: [String]) async throws -> String {
+        adBlockerCalls.append("\(action):\(values.joined(separator: ","))")
+        return OhmJSON.string(["ok": true, "rules": values])
     }
     func runOnPeer(_ tool: String, argumentsJSON: String, macID: UUID) async throws -> AgentPeerReply {
         guard isConnected else { throw OutOfReach() }

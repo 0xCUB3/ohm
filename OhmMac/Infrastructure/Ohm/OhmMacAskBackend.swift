@@ -861,13 +861,14 @@ final class OhmMacAskBackend: BrowserAskBackend {
                 isPrivateSpace: contextIsPrivate)
             turnContext = Self.joined([told.text, pageContext, steerCue])
         } else {
+            let matchedPeer = peerTabs.tabs.first { $0.address == request.page?.address }
             let baseContext = OhmContextLayer.turnContext(
                 pageTitle: contextIsPrivate ? nil : (request.page?.title ?? tabMetadata.title),
                 pageAddress: contextIsPrivate ? nil : (request.page?.address ?? tabMetadata.address),
-                tabID: contextIsPrivate
-                    ? nil : peerTabs.tabs.first { $0.address == request.page?.address }?.id ?? targetTabID,
+                tabID: contextIsPrivate ? nil : matchedPeer?.id ?? targetTabID,
                 space: browser.spaceContext(for: request), peerTabs: peerTabs.context, memory: bundle.routed,
-                isPrivateSpace: contextIsPrivate, supportsHandwriting: request.supportsHandwriting)
+                isPrivateSpace: contextIsPrivate, supportsHandwriting: request.supportsHandwriting,
+                isSnapshotPage: matchedPeer?.isLive == false)
             turnContext = Self.joined([told.text, baseContext, contextIsPrivate ? nil : recentContext, steerCue])
         }
         // A private Space's turn carries no context, so the cue goes with the message itself.
@@ -1564,7 +1565,7 @@ final class OhmMacAskBackend: BrowserAskBackend {
             tabs.append(
                 AgentPeerTab(
                     id: tab.id, title: tab.title, address: tab.address, macID: tab.macID, macName: tab.macName,
-                    excerpt: isOwn ? tab.excerpt : nil))
+                    isLive: tab.isLive, excerpt: isOwn ? tab.excerpt : nil))
         }
         let latest = ([request.page].compactMap(\.self) + earlier).first {
             $0.tabID != nil || $0.peerTabs?.isEmpty == false

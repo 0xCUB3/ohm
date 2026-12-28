@@ -1326,23 +1326,51 @@ struct BrowserAskPageContext: Hashable, Sendable, Codable {
     }
 }
 
-/// A tab attached to a prompt from another Mac, where it stays open and signed in.
+/// A tab attached to a prompt from another device (another Mac, iPhone, or iPad).
 struct BrowserAskPeerTab: Hashable, Sendable, Codable, Identifiable {
     // MARK: - Types
 
     /// Leaves out the excerpt, which only the turn it came with uses.
-    private enum CodingKeys: String, CodingKey { case id, address, title, macID, macName }
+    private enum CodingKeys: String, CodingKey { case id, address, title, macID, macName, isLive }
 
     // MARK: - Variables
 
     let id: UUID
     let address: String
     let title: String
-    /// The Mac whose authenticated link the prompt came over. Never what a message says of itself.
+    /// The device whose authenticated link the prompt came over. Never what a message says of itself.
     let macID: UUID
     let macName: String
+    /// True when the sender runs Ohm's live browser tool host (another Mac); false for snapshot-only devices (iPhone/iPad).
+    let isLive: Bool
     /// What the page said as the prompt was sent. Kept in memory only.
     var excerpt: String?
+
+    // MARK: - Initializers
+
+    init(
+        id: UUID, address: String, title: String, macID: UUID, macName: String,
+        isLive: Bool = true, excerpt: String? = nil
+    ) {
+        self.id = id
+        self.address = address
+        self.title = title
+        self.macID = macID
+        self.macName = macName
+        self.isLive = isLive
+        self.excerpt = excerpt
+    }
+
+    init(from decoder: any Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        id = try c.decode(UUID.self, forKey: .id)
+        address = try c.decode(String.self, forKey: .address)
+        title = try c.decode(String.self, forKey: .title)
+        macID = try c.decode(UUID.self, forKey: .macID)
+        macName = try c.decode(String.self, forKey: .macName)
+        isLive = try c.decodeIfPresent(Bool.self, forKey: .isLive) ?? true
+        excerpt = nil
+    }
 }
 
 /// The errors a local dev page still has, which go with a prompt that asks to fix them.
