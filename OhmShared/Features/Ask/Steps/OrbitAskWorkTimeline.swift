@@ -132,9 +132,8 @@ struct OrbitAskWorkTimelineView: View, Equatable {
             return turn.isSteered
                 ? String(localized: "Continuing for \(elapsed)") : String(localized: "Working for \(elapsed)")
         }
-        if turn.endedByQuit { return String(localized: "Interrupted when Ohm quit") }
         let duration = turn.finishedAt.map { durationLabel(turn.worked(until: $0)) }
-        if turn.state == .stopped {
+        if turn.state == .stopped, !turn.endedByQuit {
             return duration.map { String(localized: "You stopped after \($0)") } ?? String(localized: "You stopped")
         }
         if let duration {

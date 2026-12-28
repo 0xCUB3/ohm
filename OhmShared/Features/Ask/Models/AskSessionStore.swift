@@ -486,7 +486,7 @@ final class AskSessionStore {
     @ObservationIgnored var restartedAt = Date.distantPast
     /// Waits for the windows, Spaces and agents to be there. Nil once they are.
     @ObservationIgnored var restartSettling: Task<Void, Never>?
-    @ObservationIgnored var restartSettleDelay: Duration = .milliseconds(1_500)
+    @ObservationIgnored var restartSettleDelay: Duration = .milliseconds(200)
     @ObservationIgnored var allowsRestartResume: () -> Bool = {
         OhmAIFeatures.shared.isEnabled && !BrowserLaunchEnvironment.current.requiresIsolation
             && UserDefaults.standard.object(forKey: AskRestartLedger.autoResumeDefaultsKey) as? Bool ?? true

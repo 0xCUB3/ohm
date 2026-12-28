@@ -318,15 +318,7 @@ struct OrbitAskTurnView: View, Equatable {
     private func statusAndFootnotes(showsTimeline: Bool) -> some View {
         switch turn.state {
         case .running:
-            if turn.isReconnecting {
-                HStack(spacing: 6) {
-                    OrbitQuietProgressRing(size: 11)
-                    Text("Reconnecting…")
-                }
-                .font(.orbitAsk(12, iOS: .caption))
-                .foregroundStyle(.secondary)
-                .accessibilityElement(children: .combine)
-            }
+            if turn.isReconnecting { quietProgress("Reconnecting…") }
         case .done:
             EmptyView()
         case .failed(let message):
@@ -369,27 +361,50 @@ struct OrbitAskTurnView: View, Equatable {
                 }
             }
         case .stopped:
-            if !showsTimeline || isLast {
-                HStack(spacing: 8) {
-                    if !showsTimeline {
-                        Text(turn.endedByQuit ? "Interrupted when Ohm quit" : "You stopped")
-                            .font(.orbitAsk(11.5, iOS: .caption))
-                            .foregroundStyle(.tertiary)
-                    }
-                    if isLast {
-                        if turn.endedByQuit {
-                            againButton("Continue") { ask.continueTurn(turn.id, in: thread.id) }
-                        } else {
-                            againButton("Retry", action: retry)
-                        }
+            if isLast, ask.isAboutToResume(turn, in: thread, at: .now) {
+                // Its Mac goes on by itself in a few seconds. Continue is for when it doesn't.
+                TimelineView(.periodic(from: .now, by: 5)) { context in
+                    if ask.isAboutToResume(turn, in: thread, at: context.date) {
+                        quietProgress("Picking up where it left off…")
+                    } else {
+                        stopped(showsTimeline: showsTimeline)
                     }
                 }
+            } else if !showsTimeline || isLast {
+                stopped(showsTimeline: showsTimeline)
             }
         case .redirected:
             if !showsTimeline {
                 Text(verbatim: turn.state.title)
                     .font(.orbitAsk(11.5, iOS: .caption))
                     .foregroundStyle(.tertiary)
+            }
+        }
+    }
+
+    private func quietProgress(_ words: LocalizedStringKey) -> some View {
+        HStack(spacing: 6) {
+            OrbitQuietProgressRing(size: 11)
+            Text(words)
+        }
+        .font(.orbitAsk(12, iOS: .caption))
+        .foregroundStyle(.secondary)
+        .accessibilityElement(children: .combine)
+    }
+
+    private func stopped(showsTimeline: Bool) -> some View {
+        HStack(spacing: 8) {
+            if !showsTimeline || turn.endedByQuit {
+                Text(turn.endedByQuit ? "Interrupted when Ohm quit" : "You stopped")
+                    .font(.orbitAsk(11.5, iOS: .caption))
+                    .foregroundStyle(.tertiary)
+            }
+            if isLast {
+                if turn.endedByQuit {
+                    againButton("Continue") { ask.continueTurn(turn.id, in: thread.id) }
+                } else {
+                    againButton("Retry", action: retry)
+                }
             }
         }
     }

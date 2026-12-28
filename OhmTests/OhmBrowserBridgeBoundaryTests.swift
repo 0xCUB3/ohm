@@ -315,6 +315,32 @@ final class OhmBrowserBridgeBoundaryTests: XCTestCase {
         }
     }
 
+    func testATurnThePersonBeganClosesTheTabsItLeftAlone() async throws {
+        let app = try makeApplication()
+        try await withNormalWindow(in: app) { model in
+            let space = try XCTUnwrap(app.browser.shownSpace)
+            let page = try Self.url("about:blank")
+            let chat = UUID()
+            let bridge = OhmOhmBrowserBridge(application: app).hand(for: chat)
+            bridge.homeSpaceID = space.id
+            let old = try XCTUnwrap(model.browser.openAgentTab(page, for: chat, in: space.id))
+            let used = try XCTUnwrap(model.browser.openAgentTab(page, for: chat, in: space.id))
+
+            // Ohm woke the chat, so what waits for the person stays.
+            bridge.begin()
+            bridge.release()
+            bridge.closeTabsLeftAlone()
+            XCTAssertNotNil(space.tabs.model(old))
+
+            bridge.begin(for: "Now the other one")
+            _ = try? bridge.page(used)
+            bridge.release()
+            bridge.closeTabsLeftAlone()
+            XCTAssertNil(space.tabs.model(old))
+            XCTAssertNotNil(space.tabs.model(used))
+        }
+    }
+
     func testModifiedLinksFollowTheOpeningTabsAgentUntilThePersonKeepsIt() async throws {
         let app = try BrowserMacApplication()
         let space = try XCTUnwrap(app.browser.shownSpace)

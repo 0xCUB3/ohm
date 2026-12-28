@@ -147,6 +147,7 @@ final class OhmOhmBrowserBridge: OhmBrowserBridge {
     private var lastNotice: ContinuousClock.Instant?
     private var marked: Set<UUID> = []
     private var isReleased = false
+    private var personsTurnStart: ContinuousClock.Instant?
     /// Whether tabs opened here become the person's once loaded (e.g. a one-shot `ohm` command).
     private let opensForPerson: Bool
     /// When true, background tabs opened here remain in `TabPlacement.Agent` after disconnect for CLI reuse.
@@ -182,8 +183,17 @@ final class OhmOhmBrowserBridge: OhmBrowserBridge {
 
     // MARK: - Actions - Turns
 
-    /// Lets the agent reach pages again, as its next turn starts.
-    func begin() { isReleased = false }
+    /// Lets the agent reach pages again, as its next turn starts, for `request` if the person asked for something.
+    func begin(for request: String = "") {
+        isReleased = false
+        personsTurnStart = request.contains { !$0.isWhitespace } ? .now : nil
+    }
+
+    /// Closes the agent's tabs that the turn which just ended left alone. Only one the person's message began does,
+    /// since that message answers whatever was left open for them. A turn Ohm woke the chat for leaves them be.
+    func closeTabsLeftAlone() {
+        if let personsTurnStart { reapIdleAgentTabs(unusedSince: personsTurnStart) }
+    }
 
     /// Releases every tab Ask held at turn end (stops rendering and activity observation).
     func release() {
@@ -315,13 +325,18 @@ final class OhmOhmBrowserBridge: OhmBrowserBridge {
 
     /// Reaps forgotten unseen `TabPlacement.Agent` tabs owned by this agent (or all agents under memory pressure).
     /// Never closes a tab that any live bridge is actively using or that was touched within the fresh grace window.
-    func reapIdleAgentTabs(in space: SpaceModel? = nil, keeping keepID: UUID? = nil, aggressively: Bool = false) {
+    /// With `unusedSince`, every one not touched since then goes, however few there are.
+    func reapIdleAgentTabs(
+        in space: SpaceModel? = nil, keeping keepID: UUID? = nil, aggressively: Bool = false,
+        unusedSince: ContinuousClock.Instant? = nil
+    ) {
         let now = ContinuousClock.now
         for targetSpace in space.map({ [$0] }) ?? spaces() {
             var candidates: [TabStateModel] = []
             for tab in targetSpace.tabs.models
             where tab.placement == .agent && tab.id != keepID && !isShown(tab.id) && !Self.isTabInUse(tab.id)
-                && (aggressively || (tab.agentID == agentID && !Self.keptWarm.contains(tab.id)))
+                && (aggressively
+                    || (tab.agentID == agentID && (unusedSince != nil || !Self.keptWarm.contains(tab.id))))
             {
                 candidates.append(tab)
             }
@@ -334,7 +349,8 @@ final class OhmOhmBrowserBridge: OhmBrowserBridge {
                 let touched = Self.lastTouchedByTab[tab.id]
                 let isFresh = touched.map { now - $0 < Self.freshAgentTabGrace } ?? false
                 let isExpired = touched.map { now - $0 > Self.idleAgentTabTTL } ?? false
-                guard !isFresh, aggressively || isExpired || idx < overflow else { continue }
+                let isUnused = unusedSince.map { start in touched.map { $0 < start } ?? true } ?? false
+                guard isUnused || !isFresh && (aggressively || isExpired || idx < overflow) else { continue }
                 if store?.closeSessionTab(tab.id, in: targetSpace.id) == true {
                     Self.lastTouchedByTab.removeValue(forKey: tab.id)
                     Self.keptWarm.remove(tab.id)

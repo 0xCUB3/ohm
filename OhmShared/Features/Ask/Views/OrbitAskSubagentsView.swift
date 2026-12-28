@@ -10,6 +10,7 @@ struct OrbitAskWaitingForBackgroundRow: View {
     private struct Waiting {
         let subagents: [AskSessionStore.AskSubagentItem]
         let tasks: [AskPendingBackgroundTask]
+        let isWorking: Bool
 
         var count: Int { subagents.count + tasks.count }
         var isSingle: Bool { count == 1 }
@@ -37,6 +38,15 @@ struct OrbitAskWaitingForBackgroundRow: View {
             return false
         }
 
+        /// The agent works on meanwhile, so nothing waits for these.
+        private var runningTitle: String {
+            if count == 1 {
+                return String(localized: "Running · \(onlySubagent?.displayTitle ?? onlyTask?.title ?? "")")
+            }
+            return tasks.allSatisfy { $0.source == .backgroundTask } && subagents.isEmpty
+                ? String(localized: "Running \(count) commands") : String(localized: "Running \(count) tasks")
+        }
+
         /// What is waited on by name, after a multi-item count label.
         var names: String { (subagents.map(\.displayTitle) + tasks.map(\.title)).joined(separator: ", ") }
 
@@ -49,6 +59,7 @@ struct OrbitAskWaitingForBackgroundRow: View {
             }
             // A paired Mac may say that a chat waits without saying what for.
             guard count > 0 else { return BrowserAskLifecycleState.waiting.title }
+            if isWorking { return runningTitle }
             if let onlySubagent {
                 return String(localized: "Waiting · \(onlySubagent.displayTitle)")
             }
@@ -91,7 +102,7 @@ struct OrbitAskWaitingForBackgroundRow: View {
         let isWorking = thread.isRunning
         let subagents = ask.subagents(of: thread.id).filter { $0.isActive && !isWorking || $0.needsApproval }
         let tasks = ask.awaitedBackgroundTasks(for: thread.id)
-        let waiting = Waiting(subagents: subagents, tasks: tasks)
+        let waiting = Waiting(subagents: subagents, tasks: tasks, isWorking: isWorking)
         if summary.showsPanel && !isWorking || waiting.count > 0 {
             let isExpanded =
                 waiting.hasDetails

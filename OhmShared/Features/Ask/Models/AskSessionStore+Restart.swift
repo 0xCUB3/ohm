@@ -6,8 +6,18 @@ extension AskSessionStore {
     // MARK: - Static Variables
 
     static let maxConcurrentRestarts = 3
+    /// How long after a quit a chat's Mac is given to go on by itself before the person is offered to.
+    private static let resumePatience: TimeInterval = 60
 
     // MARK: - Actions
+
+    /// Whether a quit cut `turn` short so lately that its Mac is about to go on with it.
+    func isAboutToResume(_ turn: BrowserAskTurn, in thread: BrowserAskThread, at date: Date) -> Bool {
+        guard turn.endedByQuit, turn.state == .stopped, let end = turn.finishedAt,
+            date.timeIntervalSince(end) < Self.resumePatience
+        else { return false }
+        return thread.hostDeviceID != nil || restartLedger?.entries[thread.id] != nil
+    }
 
     /// Goes on with every turn that was cut short and still may, once the windows, Spaces and agents are there.
     func resumeInterruptedTurns() {

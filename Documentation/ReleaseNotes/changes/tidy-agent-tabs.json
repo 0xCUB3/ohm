@@ -1,0 +1,15 @@
+{
+  "entries": [
+    {
+      "id": "agents-close-tabs-they-left",
+      "category": "improved",
+      "platforms": ["mac"],
+      "message": "Agents close the tabs they no longer use when they finish answering you."
+    },
+    {
+      "id": "chats-pick-up-after-restart",
+      "category": "improved",
+      "message": "Chats go on sooner after Ohm restarts, and say so instead of asking you to press Continue."
+    }
+  ]
+}

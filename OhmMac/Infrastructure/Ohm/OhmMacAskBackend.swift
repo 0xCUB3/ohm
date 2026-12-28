@@ -760,7 +760,7 @@ final class OhmMacAskBackend: BrowserAskBackend {
                     else { return false }
                     activated = true
                     host.activeTurn = (request.turnID, policy)
-                    host.hand.begin()
+                    host.hand.begin(for: request.personRequest)
                     host.hand.homeSpaceID = origin.spaceID
                     if !origin.access.isPrivateSpace {
                         host.hand.onWork = { tabID in
@@ -1689,6 +1689,7 @@ final class OhmMacAskBackend: BrowserAskBackend {
             host.excludedTools = []
         }
         if host.activeTurn == nil { host.hand.release() }
+        if ownsTurn { host.hand.closeTabsLeftAlone() }
         Task {
             if ownsTurn {
                 await host.dispatcher.setOrchestrationHost(nil)
