@@ -366,6 +366,7 @@ final class OhmTakeoverInput {
                         continue
                     }
                 }
+                page.notePersonInput()
                 await applyToBrowserPage(event, page: page)
             case .appWindow(let window):
                 guard event.secretOrigin == nil else { return false }
@@ -886,8 +887,7 @@ final class OhmTakeoverInput {
         _ type: NSEvent.EventType, at local: CGPoint, window: OhmMacComputerWindow,
         windowHeight: CGFloat? = nil, modifiers: NSEvent.ModifierFlags = [], clickCount: Int = 1, pressure: Float = 0
     ) {
-        let location = OhmMacComputerScreen.windowLocalLocation(
-            for: local, windowHeight: windowHeight ?? window.bounds.height)
+        let location = OhmMacComputerWindow.eventLocation(for: local)
         guard
             let mouse = NSEvent.mouseEvent(
                 with: type, location: location, modifierFlags: modifiers,

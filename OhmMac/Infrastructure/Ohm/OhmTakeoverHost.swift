@@ -408,6 +408,7 @@ final class OhmTakeoverHost {
             await releaseDevice(of: resolved.target)
             throw DeviceLinkError.transportClosed
         }
+        if case .tab(_, _, let page) = session.target.source { page.isWatchedRemotely = true }
         active = session
 
         showHostNotice(for: session)
@@ -687,6 +688,7 @@ final class OhmTakeoverHost {
     private func endSession(_ session: ActiveSession, reason: TakeoverEndReason, notifyPeer: Bool = true) async {
         guard active === session else { return }
         active = nil
+        if case .tab(_, _, let page) = session.target.source { page.isWatchedRemotely = false }
         session.focus?.stop()
         session.watchdogTask?.cancel()
         session.watchdogTask = nil

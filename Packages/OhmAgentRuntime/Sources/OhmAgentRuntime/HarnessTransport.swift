@@ -1134,6 +1134,11 @@ public enum HarnessToolKind: String, Sendable, Codable, Equatable, Hashable {
         return single.count > maxLength ? String(single.prefix(max(1, maxLength - 1))) + "…" : single
     }
 
+    /// What the agent says a call is for. A command's own description says it better than its code.
+    static func intent(in input: [String: Any]?, of kind: HarnessToolKind) -> String? {
+        intent(in: input) ?? (kind == .command ? intent(in: ["intent": input?["description"] ?? ""]) : nil)
+    }
+
     static func intent(in call: [String: Any]?) -> String? {
         guard let call else { return nil }
         if let raw = call["intent"] as? String {
@@ -1415,7 +1420,14 @@ public struct HarnessRequest: Sendable {
     var combinedSystemPrompt: String? { SubprocessLifecycle.joinedNonEmpty([systemPrompt, dynamicContextPrompt]) }
 
     private var browserGuide: String { "\(pack[.math]) \(pack[.visuals]) \(pack[.web])" }
-    private var fullAccessPreamble: String { "\(pack[.fullAccessAgent]) \(browserGuide)" }
+    private var folderPreamble: String {
+        let agent = "\(pack[.fullAccessAgent]) \(browserGuide)"
+        return isFullAccess ? "\(agent) \(pack[.fullAccessYes])" : agent
+    }
+    private var isFullAccess: Bool {
+        effectivePermissionMode == .fullAccess && policyContext.trustDialMode == .handsFree
+            && !policyContext.isPrivateSpace
+    }
     private var preamble: String {
         let agent = "\(pack[.browserAgent]) \(pack[.guardShell]) \(browserGuide)"
         return policyContext.isPrivateSpace ? agent : "\(agent) \(pack[.codingTask])"
@@ -1451,7 +1463,7 @@ public struct HarnessRequest: Sendable {
     private func ownInstructions(base: String?) -> String? {
         let prefix =
             isGuardBrowserTurn
-            ? preamble : (effectivePermissionMode != .guardMode && hasOhmMCP ? fullAccessPreamble : nil)
+            ? preamble : (effectivePermissionMode != .guardMode && hasOhmMCP ? folderPreamble : nil)
         guard let prefix else { return base }
         return base.map { "\(prefix)\n\n\($0)" } ?? prefix
     }

@@ -1009,7 +1009,7 @@ public final class OhmJSREPL: @unchecked Sendable {
                   return makePage(tab?.id, tab);
                 },
                 openBackgroundTab: (url) => globalThis.openTab(url, true),
-                signIn: (account, tabID) => __ohmDispatch('browser_sign_in', accountArgs(account, tabID)),
+                login: (args, tabID) => __ohmDispatch('browser_login', { ...(args || {}), ...(tabID ? { tabID } : {}) }),
                 vault: { newPassword: (account, tabID) => __ohmDispatch('vault_new_password', accountArgs(account, tabID)) },
                 withTab: async (url, fn) => {
                   needsFunction('withTab', fn);

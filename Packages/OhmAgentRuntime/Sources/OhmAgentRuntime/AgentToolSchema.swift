@@ -692,7 +692,13 @@ public enum AgentToolCatalog {
                 additional: false),
             schema("browser_close", additional: false, tab: true, destructive: true),
             schema("browser_focus", required: ["tabID"], additional: false, tab: true, idempotent: true),
-            schema("browser_sign_in", ["account": str("Named user/email")], additional: false, tab: true),
+            schema(
+                "browser_login",
+                [
+                    "id": str("Saved login or passkey id from listing"),
+                    "ref": str("Snapshot ref of one field, in any frame"),
+                    "field": en(["username", "password", "code"]),
+                ], additional: false, tab: true),
             schema(
                 "browser_navigate",
                 [
@@ -722,7 +728,11 @@ public enum AgentToolCatalog {
                 ], additional: false, tab: true),
             schema("browser_copy", openCopy, additional: false, tab: true),
             schema(
-                "browser_show", ["place": s, "ref": s, "to": en(["top", "bottom"])],
+                "browser_show",
+                [
+                    "place": s, "ref": s, "to": en(["top", "bottom"]),
+                    "reason": str("Show this live tab to the person for a step only they can do"),
+                ],
                 additional: false, tab: true, idempotent: true),
             schema("browser_act", actShot, required: ["action"], additional: false, tab: true),
             schema(
@@ -811,20 +821,16 @@ public enum AgentToolCatalog {
             schema(
                 "computer",
                 [
-                    "action": en([
-                        "apps", "windows", "open", "tree", "click", "type", "key", "scroll",
-                        "drag", "set", "select", "menu", "read", "wait", "screenshot", "steps",
-                    ]),
-                    "app": s, "bundleId": s, "windowId": i, "ref": str("Ref or exact name"), "x": n, "y": n,
-                    "button": en(["left", "right"]), "count": int(nil, "2=double"), "toRef": s, "toX": n, "toY": n,
-                    "text": s, "replace": b,
-                    "key": str(
-                        "Enter, Tab, s, etc. In Open or Save, use g with command and shift, type the path, then Return."
-                    ),
+                    "action": en(["state", "act", "steps", "windows"]),
+                    "do": en(["click", "type", "key", "set", "select", "scroll", "drag", "menu", "show"]),
+                    "app": s, "bundleId": s, "windowId": i, "state": s,
+                    "ref": s, "x": n, "y": n, "toRef": s, "toX": n, "toY": n,
+                    "button": en(["left", "right"]), "count": i,
                     "modifiers": arr(en(["command", "shift", "option", "control", "fn"])),
+                    "text": s, "replace": b, "key": s,
                     "direction": en(["up", "down", "left", "right", "top", "bottom"]), "pages": i,
-                    "path": arr(s, "Menu path"), "gone": b, "seconds": n, "full": b, "picture": b,
-                    "inPicture": bool(nil, "Use last screenshot px"), "region": arr(n, "x,y,w,h crop"),
+                    "path": arr(s), "picture": b, "full": b, "open": b, "query": s, "front": b,
+                    "region": arr(n), "gone": b, "seconds": n,
                     "steps": arr(obj(["action": s], required: ["action"])),
                 ], required: ["action"], destructive: true),
             schema("vault_new_password", ["account": s], tab: true),
@@ -1082,7 +1088,7 @@ public enum AgentToolCatalog {
     public static let coreToolNames: Set<String> = [
         "browser_tabs", "browser_open", "browser_close", "browser_copy", "browser_snapshot", "browser_act",
         "browser_batch", "browser_read", "browser_screenshot", "browser_navigate", "browser_inspect",
-        "browser_sign_in", "browser_fetch", "browser_search", "browser_repl", "orchestrator_capabilities",
+        "browser_login", "browser_fetch", "browser_search", "browser_repl", "orchestrator_capabilities",
         "delegate_task", "task_status", "task_cancel", "thread_read", "watch_background", "watch_pull_request",
         "schedule_task", "computer", "activity_search", "activity_recent", "activity_read", "browser_menu",
         "memory_recall", "memory_remember", "ask_question", "tool_search", "tool_call",
@@ -1206,7 +1212,6 @@ public actor AgentToolDispatcher {
     /// How each tab was last outlined. An outline after an action is taken the same way, so refs keep their numbers.
     private var latestInteractiveOnlyByTabID: [UUID: Bool] = [:]
     private var computerUse = ComputerUseSession()
-    private var computerTrees = ComputerTreeMemory()
     private var onComputerStopped: (@Sendable () async -> Void)?
 
     // MARK: - Initializers
@@ -1296,7 +1301,6 @@ public actor AgentToolDispatcher {
         credentialedOrigins.removeAll()
         signedInText.begin(personWords: personWords)
         computerUse.beginTask()
-        computerTrees.beginTask()
         scopeTaintGate = ScopeTaintGate()
         let count = isPrivate ? 0 : (attachedTabIDs.isEmpty ? (attachedTabID == nil ? 0 : 1) : attachedTabIDs.count)
         scopeTaintGate.configure(attachedTabs: count, isPrivate: isPrivate)
@@ -1530,12 +1534,10 @@ public actor AgentToolDispatcher {
             let ok = await bridge.focusTab(id: tabID)
             if ok { attachedTabID = tabID }
             return Self.json(["ok": ok, "tabID": tabID.uuidString])
-        case "browser_sign_in":
+        case "browser_login":
             guard !context.isPrivateSpace else { throw OhmVaultError.privateSpaceBlocked }
-            let (bridge, named) = try await tabToUse(from: args, uses: context)
-            return try await signIn(
-                tabID: try await bridge.tabToSignIn(for: named), account: Self.str("account", args),
-                bridge: bridge, context: context)
+            let (bridge, tabID) = try await tabToUse(from: args, uses: context)
+            return try await executeLogin(tabID: tabID, args: args, bridge: bridge, context: context)
         case "browser_navigate":
             let (bridge, tabID) = try await tabToUse(from: args, uses: context)
             let action = ((Self.str("action", args)) ?? "goto").lowercased()
@@ -1578,10 +1580,9 @@ public actor AgentToolDispatcher {
             }
             let result = try await bridge.navigate(tabID: tabID, action: action, url: targetURL)
             invalidatePendingGrantsOnMutation()
-            try await waitForHumanChallengeIfPresent(tabID: tabID, context: context)
             var payload = OhmJSON.object(result) as? [String: Any] ?? [:]
             await attachingNewErrors(&payload, tabID: tabID, bridge: bridge)
-            return await sayingSignIn(payload, tabID: tabID, bridge: bridge)
+            return Self.json(payload)
         case "browser_snapshot":
             let (bridge, tabID) = try await tabToUse(from: args)
             let targetTab = await visibleTabs(on: bridge).first(where: { $0.id == tabID })
@@ -1590,16 +1591,14 @@ public actor AgentToolDispatcher {
                     "Tab \(tabID.uuidString) is on an empty Start Page (\(targetTab.urlString.isEmpty ? "about:blank" : targetTab.urlString)) with no loaded web document. Navigate with browser_navigate or open a URL with browser_open first."
                 )
             }
-            try await waitForHumanChallengeIfPresent(tabID: tabID, context: context)
             let snap = try await captureAndRecordSnapshot(
                 tabID: tabID, interactiveOnly: Self.flag("interactiveOnly", args, true),
                 showHidden: Self.flag("showHidden", args), selector: Self.str("selector", args),
                 rootRef: Self.str("ref", args), bridge: bridge, context: context)
-            return await sayingSignIn(
+            return Self.json(
                 part(
                     of: snap, from: max(0, Self.int("offset", args) ?? 0),
-                    includeRefs: Self.flag("includeRefs", args)),
-                tabID: tabID, bridge: bridge)
+                    includeRefs: Self.flag("includeRefs", args)))
         case "browser_read":
             let bridge = try requireBridge()
             let asked = Self.readOptions(args)
@@ -1784,7 +1783,6 @@ public actor AgentToolDispatcher {
             throw Self.blocked("Another device can't take an annotated screenshot. Take it without `annotated`.")
         }
         let (bridge, tabID) = try await tabToUse(from: args)
-        try await waitForHumanChallengeIfPresent(tabID: tabID, context: context)
         if (Self.str("format", args))?.lowercased() == "pdf" {
             guard remote == nil else {
                 throw Self.blocked("Another device can't save a PDF on this Mac. Take a PNG or JPEG instead.")
@@ -2256,7 +2254,7 @@ public actor AgentToolDispatcher {
         ),
         (
             ["secret", "token", "apikey", "api", "pin", "credential", "key", "password", "auth", "login"],
-            ["request_secret", "vault_new_password", "browser_sign_in"]
+            ["request_secret", "vault_new_password", "browser_login", "browser_show"]
         ), (["mac", "desktop", "app", "finder", "notes", "native", "gui"], ["computer"]),
         (["discord", "slack", "gmail", "notion", "linear", "github"], ["browser_open", "browser_tabs"]),
         (["file", "repo", "code", "shell", "bash", "cmd", "command", "folder", "project", "dir"], ["workspace_"]),
@@ -2931,7 +2929,6 @@ public actor AgentToolDispatcher {
     /// told by a status, so what there is still comes back.
     private func executeMedia(args: [String: Any], context: AgentPolicyContext) async throws -> String {
         let (bridge, tabID) = try await tabToUse(from: args)
-        try await waitForHumanChallengeIfPresent(tabID: tabID, context: context)
         let around = Self.dbl("aroundSeconds", args)
         let window = Self.dbl("windowSeconds", args)
         let language = Self.optionalNonEmpty(Self.str("language", args)).map { String($0.prefix(35)) }
@@ -3031,6 +3028,14 @@ public actor AgentToolDispatcher {
     }
     private func executeShow(args: [String: Any], context: AgentPolicyContext) async throws -> String {
         let (bridge, tabID) = try await tabToUse(from: args, uses: context)
+        if let reason = Self.optionalNonEmpty(Self.str("reason", args)) {
+            let shownID = try await bridge.showToPerson(tabID: tabID, reason: reason)
+            return Self.json([
+                "ok": true, "shown": true, "tabID": shownID.uuidString, "reason": reason,
+                "note":
+                    "Tell the person in one short sentence what to do on the tab, then end your turn. Take a fresh snapshot of this same tab after they reply; do not reopen the URL.",
+            ])
+        }
         let target: AgentShowTarget
         if let raw = Self.optionalNonEmpty(Self.str("ref", args)) {
             target = .ref(latestRefsByTabID[tabID]?.first { Self.refMatches($0, target: raw) }?.raw ?? raw)
@@ -3059,13 +3064,11 @@ public actor AgentToolDispatcher {
         context: AgentPolicyContext
     ) async throws -> [String: Any] {
         let tabID = try await resolveAndAuthorizeTabID(from: args, bridge: bridge)
-        try await waitForHumanChallengeIfPresent(tabID: tabID, context: context)
         let page = try await bridge.readPage(tabID: tabID, options: options)
         await recordPageRead(page, in: tabID)
         var output = OhmJSON.object(page) as? [String: Any] ?? [:]
         if includeTabID { output["tabID"] = tabID.uuidString }
         output["cite"] = citation(of: page.url, tabID: tabID, as: Self.passageCitation)
-        output["signIn"] = await bridge.signInHint(tabID: tabID)
         return output
     }
     private static func integerMs(_ value: Double) -> Int64 {
@@ -3119,7 +3122,6 @@ public actor AgentToolDispatcher {
             throw Self.invalid("Missing 'action'")
         }
         let returnSnapshot = Self.flag("returnSnapshot", args, true)
-        try await waitForHumanChallengeIfPresent(tabID: tabID, context: context)
         let previousURL = await resolveTabURLString(tabID: tabID, bridge: bridge)
         let tabsBefore = Set(await visibleTabs(on: bridge).map(\.id))
         await takeUpCachedSnapshot(tabID: tabID, bridge: bridge, context: context)
@@ -3130,7 +3132,6 @@ public actor AgentToolDispatcher {
         if returnSnapshot, result.ok, !context.isPrivateSpace {
             let lowerAction = rawAction.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
             await settleAfterAction(mayNavigate: Self.mayNavigate(action: rawAction), tabID: tabID, bridge: bridge)
-            try await waitForHumanChallengeIfPresent(tabID: tabID, context: context)
             // A page it opened is where the work goes on.
             let opened = await visibleTabs(on: bridge).filter { !tabsBefore.contains($0.id) }
             var after = await outlineAfterAction(tabID: tabID, bridge: bridge, context: context)
@@ -3324,7 +3325,6 @@ public actor AgentToolDispatcher {
                 guard let rawAction = Self.optionalNonEmpty(Self.str("action", step)) else {
                     throw Self.invalid("Missing 'action' at batch step \(index)")
                 }
-                try await waitForHumanChallengeIfPresent(tabID: tabID, context: context)
                 let r = try await perform(
                     rawAction, step, toolName: "browser_batch", tabID: tabID, bridge: bridge, context: context)
                 if Self.mayNavigate(action: rawAction) { ranInteractiveTrigger = true }
@@ -3345,7 +3345,6 @@ public actor AgentToolDispatcher {
         if !context.isPrivateSpace, !Task.isCancelled {
             if completedCount > 0 {
                 await settleAfterAction(mayNavigate: ranInteractiveTrigger, tabID: tabID, bridge: bridge)
-                try? await waitForHumanChallengeIfPresent(tabID: tabID, context: context)
             }
             finalSnap = await outlineAfterAction(tabID: tabID, bridge: bridge, context: context)
         }
@@ -3744,9 +3743,6 @@ public actor AgentToolDispatcher {
 
     // MARK: - Computer Use
 
-    private static func computerTargetKeys(_ args: [String: JSONValue]) -> [String: JSONValue] {
-        args.filter { $0.key == "app" || $0.key == "bundleId" || $0.key == "windowId" }
-    }
     private func runComputerAction(args: [String: Any], context: AgentPolicyContext) async throws -> String {
         let bridge = try requireBridge()
         guard let action = (Self.str("action", args)).flatMap({ BrowserComputerAction(rawValue: $0.lowercased()) })
@@ -3758,81 +3754,35 @@ public actor AgentToolDispatcher {
             Self.jsonDecoder.decode([String: JSONValue].self, from: Data(Self.json(args).utf8)))
         guard arguments["app"] != nil || arguments["bundleId"] != nil else {
             let payload = try await bridge.computerAction(action: action.rawValue, arguments: arguments)
-            if action != .apps { scopeTaintGate.markReadUntrusted() }
+            scopeTaintGate.markReadUntrusted()
             return payload
         }
         await withCheckedContinuation { computerUse.enter($0) }
         defer { computerUse.leave() }
         var allowed: ComputerApp?
-        let payload =
-            action == .steps
-            ? try await runComputerSteps(arguments, allowed: &allowed, bridge: bridge, context: context)
-            : try await useComputer(action, arguments, allowed: &allowed, bridge: bridge, context: context)
-        guard !action.isReadOnly, let allowed else { return payload }
-        return await addingWhatChanged(to: payload, in: allowed, after: action, arguments, bridge: bridge)
-    }
-    private func addingWhatChanged(
-        to payload: String, in app: ComputerApp, after action: BrowserComputerAction, _ arguments: [String: JSONValue],
-        bridge: any OhmBrowserBridge
-    ) async -> String {
-        let opens = action == .open || BrowserComputerAction.steps(in: arguments).contains { $0.action == .open }
-        let windowID = arguments["windowId"]?.intValue
-        guard arguments["nodes"]?.boolValue != true, var reply = OhmJSON.parseObject(payload), reply["items"] == nil
-        else { return payload }
-        let target = Self.computerTargetKeys(arguments)
-        let began = ContinuousClock.now
-        var (changed, last): (ContinuousClock.Instant, String?) = (began, nil)
-        while computerUse.gate.acts, !Task.isCancelled {
-            let tree = try? await bridge.computerAction(action: "tree", arguments: target)
-            guard tree != nil || opens else { break }
-            let isAtRest = tree == last
-            last = tree
-            let hasCome =
-                tree.map {
-                    opens ? $0.contains(#""AXWindow""#) : !computerTrees.isShown($0, of: app, windowID: windowID)
-                } ?? false
-            if !isAtRest { changed = .now }
-            let patience: Duration = .milliseconds(hasCome ? 1_500 : opens ? 6_000 : 350)
-            if (isAtRest && hasCome) || (ContinuousClock.now - began) > patience { break }
-            if tree != nil, isAtRest, .now - changed > .milliseconds(800) { break }
-            try? await Task.sleep(for: .milliseconds(80))
+        if action == .steps {
+            return try await runComputerSteps(arguments, allowed: &allowed, bridge: bridge, context: context)
         }
-        guard let last else { return payload }
-        scopeTaintGate.markReadUntrusted()
-        scopeTaintGate.markReadCredentialed()
-        let seen = computerTrees.answer(last, of: app, windowID: windowID, isFull: false)
-        reply.merge(OhmJSON.parseObject(seen) ?? [:]) { $1 }
-        if reply["method"] as? String != ComputerOutcome.Method.front.rawValue { reply["method"] = nil }
-        for key in ["unchanged", "bundleId", "name", "pid", "isActive"] { reply[key] = nil }
-        return Self.json(reply)
+        return try await useComputer(action, arguments, allowed: &allowed, bridge: bridge, context: context)
     }
     private func useComputer(
-        _ action: BrowserComputerAction, _ given: [String: JSONValue], of call: [String: JSONValue]? = nil,
+        _ action: BrowserComputerAction, _ arguments: [String: JSONValue], of call: [String: JSONValue]? = nil,
         allowed: inout ComputerApp?, bridge: any OhmBrowserBridge, context: AgentPolicyContext
     ) async throws -> String {
-        let arguments = try computerTrees.placingOnScreen(given)
         try computerUse.propose(ComputerTarget(arguments))
-        if !action.isReadOnly { try await enforceDrivingSession(for: Self.computerControlGate, context: context) }
+        let mutates = action.isMutating(arguments)
+        if mutates { try await enforceDrivingSession(for: Self.computerControlGate, context: context) }
         var found: ComputerTarget
         var answered: ComputerTarget?
         while true {
             found = try await bridge.computerTarget(action: action, arguments: arguments) ?? ComputerTarget(arguments)
             try computerUse.propose(found)
-            if action == .screenshot, arguments["picture"]?.boolValue != true,
-                computerTrees.reasonAgainstPicture(of: found.app) != nil
-            {
-                let outline = try await useComputer(
-                    .tree, Self.computerTargetKeys(arguments), of: call, allowed: &allowed, bridge: bridge,
-                    context: context)
-                guard let reason = computerTrees.reasonAgainstPicture(of: found.app) else { continue }
-                return Self.json((OhmJSON.parseObject(outline) ?? [:]).merging(["note": reason]) { $1 })
-            }
             if found.missing != nil || allowed != found.app {
                 try await askAbout(found, for: call, bridge: bridge, context: context)
                 allowed = found.app
                 continue
             }
-            if action.isReadOnly || answered == found { break }
+            if !mutates || answered == found { break }
             try await authorizeComputer(action, arguments, on: found, of: call, context: context)
             answered = found
         }
@@ -3844,38 +3794,10 @@ public actor AgentToolDispatcher {
                 await self?.onComputerStopped?()
             })
         try computerUse.act()
-        let payload =
-            action == .wait
-            ? try await waitForComputer(arguments, in: found.app, bridge: bridge)
-            : try await bridge.computerAction(action: action.rawValue, arguments: arguments)
+        let payload = try await bridge.computerAction(action: action.rawValue, arguments: arguments)
         scopeTaintGate.markReadUntrusted()
-        if action.isReadOnly { scopeTaintGate.markReadCredentialed() } else { invalidatePendingGrantsOnMutation() }
-        if action == .screenshot {
-            computerTrees.keepPicture(payload, of: arguments)
-            return try saveComputerScreenshot(payload)
-        }
-        guard action == .tree || action == .wait else { return payload }
-        let isScript = arguments["nodes"]?.boolValue == true
-        let outline = computerTrees.answer(
-            payload, of: found.app, windowID: arguments["windowId"]?.intValue,
-            isFull: arguments["full"]?.boolValue == true, isShown: !isScript)
-        return isScript ? payload : outline
-    }
-    private func waitForComputer(
-        _ arguments: [String: JSONValue], in app: ComputerApp, bridge: any OhmBrowserBridge
-    ) async throws -> String {
-        let target = Self.computerTargetKeys(arguments)
-        let (text, isGone) = (arguments["text"]?.stringValue, arguments["gone"]?.boolValue == true)
-        let deadline = ContinuousClock.now + .seconds(max(0, arguments["seconds"]?.doubleValue ?? 10))
-        while true {
-            let tree = try await bridge.computerAction(action: "tree", arguments: target)
-            let isThere =
-                text.map { ComputerTreeMemory.shows($0, in: tree) != isGone }
-                ?? !computerTrees.isShown(tree, of: app, windowID: arguments["windowId"]?.intValue)
-            if isThere || ContinuousClock.now >= deadline { return tree }
-            try await Task.sleep(for: .milliseconds(300))
-            guard computerUse.gate.acts else { throw AgentDispatchError.sessionStopped }
-        }
+        if !mutates { scopeTaintGate.markReadCredentialed() } else { invalidatePendingGrantsOnMutation() }
+        return try saveComputerScreenshot(payload)
     }
     private func askAbout(
         _ target: ComputerTarget, for call: [String: JSONValue]?, bridge: any OhmBrowserBridge,
@@ -3901,8 +3823,9 @@ public actor AgentToolDispatcher {
     ) async throws {
         let app = target.app.name
         let texts = BrowserComputerAction.texts(typedBy: arguments) + (call.map(BrowserComputerAction.texts) ?? [])
-        let carried = action.entersText ? signedInTextCarried(by: texts, to: nil, target: target.app.bundleID) : nil
-        let runsCommands = target.protection == .alwaysAsk
+        let enters = arguments["do"]?.stringValue.flatMap(BrowserComputerActKind.init)?.entersText == true
+        let carried = enters ? signedInTextCarried(by: texts, to: nil, target: target.app.bundleID) : nil
+        let runsCommands = target.protection == .alwaysAsk || arguments["front"]?.boolValue == true
         guard runsCommands || target.pays || carried != nil else { return }
         var request = AgentApprovalRequest(
             toolName: "computer", domain: "",
@@ -3925,23 +3848,39 @@ public actor AgentToolDispatcher {
             do {
                 let payload = try await useComputer(
                     step.action, step.arguments, of: call, allowed: &allowed, bridge: bridge, context: context)
-                if step.action == .open { continue }
                 let result = OhmJSON.parseObject(payload) ?? ["reply": payload]
-                if result["ok"] as? Bool == false {
-                    throw BrowserBridgeError.scriptError(result["note"] as? String ?? "It did not happen.")
+                results.append(result)
+                if result["ok"] as? Bool == false || result["effect"] as? String == ComputerEffect.refused.rawValue
+                    || result["handoff"] as? Bool == true
+                {
+                    var reply: [String: Any] = ["ok": result["handoff"] as? Bool == true, "results": results]
+                    if result["handoff"] as? Bool != true {
+                        reply["failed"] =
+                            "Step \(index + 1) of \(steps.count), \(step.action.rawValue): \(result["note"] as? String ?? "refused"). Remaining steps did not run."
+                    }
+                    if let path = result["path"] as? String, let mime = result["mimeType"] as? String {
+                        reply["path"] = path
+                        reply["mimeType"] = mime
+                    }
+                    return Self.json(reply)
                 }
-                if result.count > 2 || result["ok"] == nil { results.append(result.filter { $0.key != "ok" }) }
             } catch AgentDispatchError.sessionStopped {
                 throw AgentDispatchError.sessionStopped
             } catch {
                 return Self.json([
                     "ok": false, "results": results,
                     "failed":
-                        "Step \(index + 1) of \(steps.count), \(step.action.rawValue): \(error.localizedDescription) The steps after it did not run.",
+                        "Step \(index + 1) of \(steps.count), \(step.action.rawValue): \(error.localizedDescription) Remaining steps did not run.",
                 ])
             }
         }
-        return Self.json(results.isEmpty ? ["ok": true] : ["ok": true, "results": results])
+        var reply: [String: Any] = ["ok": true, "results": results]
+        if let lastPic = results.reversed().compactMap({ $0 as? [String: Any] }).first(where: { $0["path"] is String })
+        {
+            reply["path"] = lastPic["path"]
+            reply["mimeType"] = lastPic["mimeType"]
+        }
+        return Self.json(reply)
     }
     private func saveComputerScreenshot(_ payload: String) throws -> String {
         guard var result = OhmJSON.parseObject(payload),
@@ -4609,128 +4548,67 @@ public actor AgentToolDispatcher {
             hasCardFields: names.contains { $0.contains("card number") || $0.contains("cvc") || $0.contains("cvv") })
     }
 
-    // MARK: - Signing In
+    // MARK: - Login
 
-    private func sayingSignIn(_ output: [String: Any], tabID: UUID, bridge: any OhmBrowserBridge) async -> String {
-        var output = output
-        output["signIn"] = await bridge.signInHint(tabID: tabID)
-        return Self.json(output)
-    }
-    private func signIn(tabID: UUID, account: String?, bridge: any OhmBrowserBridge, context: AgentPolicyContext)
-        async throws -> String
-    {
-        var turn = SignInTurn.begin(account: account)
-        var (attemptsByNeed, totalPersonWaits) = ([SignInNeed: Int](), 0)
+    private func executeLogin(
+        tabID: UUID, args: [String: Any], bridge: any OhmBrowserBridge, context: AgentPolicyContext
+    ) async throws -> String {
+        guard let rawID = Self.optionalNonEmpty(Self.str("id", args)) else {
+            guard case .listed(let options, let hasMatchingPasskey) = try await bridge.loginList(tabID: tabID) else {
+                return Self.json(["tabID": tabID.uuidString, "options": [], "hasMatchingPasskey": false])
+            }
+            var answer: [String: Any] = [
+                "tabID": tabID.uuidString,
+                "options": options.map { option -> [String: Any] in
+                    var entry: [String: Any] = [
+                        "id": option.id.uuidString, "site": option.site, "account": option.account,
+                        "fields": option.fields,
+                    ]
+                    if let provider = option.provider { entry["provider"] = provider }
+                    return entry
+                },
+                "hasMatchingPasskey": hasMatchingPasskey,
+            ]
+            if options.isEmpty { answer["note"] = "No saved login or passkey fits this page or its frames." }
+            return Self.json(answer)
+        }
+        guard let id = UUID(uuidString: rawID) else { throw Self.invalid("Invalid login `id`") }
+        let ref = Self.optionalNonEmpty(Self.str("ref", args))
+        let field = try Self.optionalNonEmpty(Self.str("field", args)).map { raw -> VaultLoginField in
+            guard let parsed = VaultLoginField(rawValue: raw) else {
+                throw Self.invalid("`field` must be username, password, or code")
+            }
+            return parsed
+        }
+        if (ref == nil) != (field == nil) {
+            throw Self.invalid("Pass both `ref` and `field` to fill a single field")
+        }
+        var allowed = false
         while true {
-            let outcome = try await bridge.signIn(tabID: tabID, turn)
+            let reply = try await bridge.loginFill(tabID: tabID, id: id, ref: ref, field: field, allowed: allowed)
             invalidatePendingGrantsOnMutation()
-            let url = await resolveTabURLString(tabID: tabID, bridge: bridge)
-            var answer: [String: Any] = ["tabID": tabID.uuidString, "url": url]
-            switch outcome {
-            case .signedIn(let way):
-                markCredentialed(origin: Self.strictCanonicalOrigin(forURLString: url))
-                if let way {
-                    answer["with"] = way.method
-                    answer["account"] = way.account
-                    await context.onVaultUsed?(
-                        VaultUse(
-                            kind: .signIn(method: way.method), site: URL(string: url)?.host ?? "",
-                            account: way.account))
-                }
-                answer["signedIn"] = true
-                return Self.json(answer)
-            case .asksFirst(let id, let way, let site):
+            switch reply {
+            case .listed:
+                return Self.json(["ok": false, "tabID": tabID.uuidString])
+            case .asksFirst(_, let site, let summary):
                 try await authorize(
                     AgentApprovalRequest(
-                        toolName: "browser_sign_in", domain: site, actionSummary: way.request(to: site),
+                        toolName: "browser_login", domain: site, actionSummary: summary,
                         reversibility: .siteCanUndo, tabID: tabID, targetOrigin: "https://\(site)", kind: .fill),
                     asksAlways: true, context: context)
-                turn = .allowed(id)
-            case .needsPerson(let need) where attemptsByNeed[need, default: 0] < 4 && totalPersonWaits < 8:
-                attemptsByNeed[need, default: 0] += 1
-                totalPersonWaits += 1
-                try await wait(for: need, tabID: tabID, site: url, bridge: bridge, context: context)
-                turn = .personDone
-            case .needsPerson(let need):
-                answer["signedIn"] = false
-                answer["needs"] = need.request
-                return Self.json(answer)
+                allowed = true
+            case .filled(let filled, let missed, let sent, let urlChanged, let url, let note):
+                markCredentialed(origin: Self.strictCanonicalOrigin(forURLString: url))
+                return Self.json([
+                    "tabID": tabID.uuidString, "filled": filled, "missed": missed, "sent": sent,
+                    "urlChanged": urlChanged, "url": url, "note": note,
+                ])
+            case .passkeyArmed(let note):
+                let url = await resolveTabURLString(tabID: tabID, bridge: bridge)
+                markCredentialed(origin: Self.strictCanonicalOrigin(forURLString: url))
+                return Self.json(["tabID": tabID.uuidString, "armed": true, "url": url, "note": note])
             }
         }
-    }
-    private func waitForPersonOrPoll(
-        toolName: String, need: SignInNeed, tabID: UUID, site: String, context: AgentPolicyContext,
-        poll: @escaping @Sendable () async -> Bool
-    ) async throws {
-        let request = AgentApprovalRequest(
-            toolName: toolName, domain: URL(string: site)?.host ?? "", actionSummary: need.request,
-            reversibility: .ohmCanUndo, tabID: tabID, targetOrigin: Self.strictCanonicalOrigin(forURLString: site),
-            reason: "Agents carry on automatically once you’re done.", signInNeed: need)
-        guard let handler = context.approvalHandler else { throw AgentDispatchError.approvalRequired(request) }
-        let answered = await waitingForPerson {
-            await withTaskGroup(of: Bool.self) { group in
-                group.addTask { await handler(request) }
-                group.addTask { await poll() }
-                let first = await group.next() ?? false
-                group.cancelAll()
-                return first
-            }
-        }
-        try Task.checkCancellation()
-        guard answered else { throw AgentDispatchError.declinedByPerson(request) }
-    }
-
-    private func wait(
-        for need: SignInNeed, tabID: UUID, site: String, bridge: any OhmBrowserBridge, context: AgentPolicyContext
-    ) async throws {
-        try await waitForPersonOrPoll(toolName: Self.signInTool, need: need, tabID: tabID, site: site, context: context)
-        {
-            await Self.notices(need, isMetIn: tabID, bridge: bridge)
-        }
-    }
-    private static func notices(_ need: SignInNeed, isMetIn tabID: UUID, bridge: any OhmBrowserBridge) async -> Bool {
-        var isMet = false
-        while !Task.isCancelled {
-            try? await Task.sleep(for: signInPollInterval)
-            let waits = await bridge.isWaiting(for: need, tabID: tabID) ?? true
-            if !waits, isMet, !Task.isCancelled { return true }
-            isMet = !waits
-        }
-        return false
-    }
-
-    /// Pauses when a read-only human-verification challenge is active on `tabID` so the person completes it directly.
-    /// Never attempts to click or solve the challenge; auto-resumes after 2 consecutive clean polls.
-    private func waitForHumanChallengeIfPresent(tabID: UUID, context: AgentPolicyContext) async throws {
-        guard !context.isPrivateSpace, !scopeTaintGate.isPrivateSpace, let bridge else { return }
-        for _ in 0..<Self.maxHumanChallengeWaits {
-            try Task.checkCancellation()
-            guard let need = await bridge.challengeNeed(tabID: tabID) else { return }
-            let site = await resolveTabURLString(tabID: tabID, bridge: bridge)
-            try await waitForPersonOrPoll(
-                toolName: Self.humanCheckTool, need: need, tabID: tabID, site: site, context: context
-            ) {
-                await Self.noticesChallengeCleared(tabID: tabID, bridge: bridge)
-            }
-            await bridge.acknowledgeHumanCheckCleared(tabID: tabID)
-        }
-        if let remaining = await bridge.challengeNeed(tabID: tabID) {
-            throw AgentDispatchError.blockedByPolicy(remaining.request)
-        }
-    }
-
-    private static func noticesChallengeCleared(tabID: UUID, bridge: any OhmBrowserBridge) async -> Bool {
-        var cleanPolls = 0
-        while !Task.isCancelled {
-            try? await Task.sleep(for: signInPollInterval)
-            if await bridge.challengeNeed(tabID: tabID) == nil {
-                cleanPolls += 1
-                if cleanPolls >= 2, !Task.isCancelled { return true }
-            } else {
-                cleanPolls = 0
-            }
-        }
-        return false
     }
 
     // MARK: - Snapshots & Actions Helpers
@@ -4846,13 +4724,6 @@ public actor AgentToolDispatcher {
         context: AgentPolicyContext
     ) async throws -> String {
         if Task.isCancelled { return try encodeCodable(tab) }
-        do {
-            try await waitForHumanChallengeIfPresent(tabID: tab.id, context: context)
-        } catch is CancellationError {
-            _ = await bridge.closeTab(id: tab.id)
-            forgetClosedTab(tab.id)
-            throw CancellationError()
-        }
         guard returnSnapshot || returnRead, !context.isPrivateSpace else { return try encodeCodable(tab) }
         var dict = OhmJSON.object(tab) as? [String: Any] ?? [:]
         if returnSnapshot,
@@ -4871,7 +4742,7 @@ public actor AgentToolDispatcher {
             dict["paragraphs"] = read.paragraphs
             if !read.links.isEmpty { dict["links"] = read.links.map { ["text": $0.text, "url": $0.url] } }
         }
-        return await sayingSignIn(dict, tabID: tab.id, bridge: bridge)
+        return Self.json(dict)
     }
     private func resolveActionText(
         rawAction: String, args: [String: Any], tabID: UUID, bridge: any OhmBrowserBridge, context: AgentPolicyContext
@@ -5285,12 +5156,8 @@ public actor AgentToolDispatcher {
         })()
         """
 
-    /// What a question about a step of signing in that only the person can do is called.
+    /// What a question about a step of signing in that only the person can do is called (kept for archived chats).
     public static let signInTool = "browser_wait_for_sign_in"
-    /// Standalone human-verification handoff approval tool name (surfaces as `.captcha` without sign-in framing).
-    public static let humanCheckTool = "browser_human_check"
-    private static let maxHumanChallengeWaits = 4
-    private static let signInPollInterval: Duration = .milliseconds(700)
 
     /// The size of what the page shows at once, in its own pixels.
     public static let viewportQuery = "JSON.stringify([innerWidth, innerHeight])"

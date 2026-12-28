@@ -99,4 +99,9 @@ struct BrowserNotice: Equatable, Hashable {
     static func failure(_ reason: String) -> BrowserNotice {
         BrowserNotice(message: reason, systemImage: "exclamationmark.triangle.fill")
     }
+
+    /// A transient note shown over the window (for example, a handoff or passkey refusal).
+    static func info(_ message: String) -> BrowserNotice {
+        BrowserNotice(message: message, systemImage: "person.fill")
+    }
 }

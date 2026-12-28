@@ -32,7 +32,7 @@ final class OhmUsedApp: Identifiable {
     /// The window as it looks, or as it last looked.
     private(set) var picture: NSImage?
     @ObservationIgnored fileprivate var stop: (@MainActor () -> Void)?
-    /// Has macOS itself say that the window is in use.
+    /// Holds macOS's own sharing mark while the agent works in a window.
     @ObservationIgnored private lazy var share = OhmWindowShare { [weak self] in
         if let self { OhmUsedApps.shared.remove(self) }
     }
@@ -64,7 +64,7 @@ final class OhmUsedApp: Identifiable {
     func open() {
         guard let running else { return }
         running.unhide()
-        if let window { OhmMacComputerScreen(running).raise(window) }
+        if let window { OhmMacComputer.shared.raise(window, of: running) }
         running.activate(options: .activateAllWindows)
     }
 
@@ -117,7 +117,7 @@ final class OhmUsedApp: Identifiable {
         (phase, mark, stop) = (.resting, nil, nil)
     }
 
-    /// Temporarily suspends the 16×16 marker stream while remote Live Page streams this window directly.
+    /// Suspends the 16×16 sharing stream while remote Live Page streams this window directly.
     func setRemoteStreamActive(_ active: Bool) {
         remoteStreamActive = active
         if active {

@@ -119,7 +119,7 @@ final class OhmOhmBrowserBridge: OhmBrowserBridge {
     }
     /// Whether this chat goes on without asking, as the person chose for its folder or for this Mac.
     var hasFullAccess: Bool { trust(of: agentID).dial == .handsFree }
-    private let outlines: Outlines
+    let outlines: Outlines
     private let sharesOutlines: Bool
     var renderingHoldIdleTimeout: Duration = OhmOhmBrowserBridge.renderingHoldIdleTimeout
     /// A turn can outlast its rendering timers, including when reading a visible page.
@@ -143,7 +143,6 @@ final class OhmOhmBrowserBridge: OhmBrowserBridge {
     private let personActivity = OhmPersonActivity()
     private var gates: [UUID: VisiblePageGate] = [:]
     var lastMoved: [UUID: ContinuousClock.Instant] = [:]
-    var signIns: [UUID: AgentSignIn] = [:]
     private var lastNotice: ContinuousClock.Instant?
     private var marked: Set<UUID> = []
     private var isReleased = false
@@ -666,9 +665,14 @@ final class OhmOhmBrowserBridge: OhmBrowserBridge {
         let page: BrowserPage
         let url: URL
         let origin: String
+        let pageURL: URL
+        let pageOrigin: String
+        let frame: (any EnginePageFrame)?
     }
 
-    func committedVaultTarget(tabID: UUID, in window: BrowserPage? = nil) throws -> VaultTarget {
+    func committedVaultTarget(tabID: UUID, in window: BrowserPage? = nil, frame: (any EnginePageFrame)? = nil) throws
+        -> VaultTarget
+    {
         guard !browser.isPrivateBrowsing else { throw OhmVaultError.privateSpaceBlocked }
         guard let (space, _) = locate(tabID), !application.spaceAccess.isLocked(space) else {
             throw BrowserBridgeError.tabNotFound(tabID)
@@ -677,11 +681,23 @@ final class OhmOhmBrowserBridge: OhmBrowserBridge {
         let page = window ?? own
         guard !page.isPrivateBrowsing, page.spaceID == own.spaceID else { throw OhmVaultError.privateSpaceBlocked }
         guard let committedURL = page.live.documentURL,
-            let expectedOrigin = ProbeScript.originString(for: committedURL), expectedOrigin != "null"
+            let pageOrigin = ProbeScript.originString(for: committedURL), pageOrigin != "null"
         else { throw OhmVaultError.insecureOrigin("") }
+        let targetURL: URL
+        let targetOrigin: String
+        if let frame {
+            guard let frameURL = URL(string: frame.origin),
+                let verifiedOrigin = ProbeScript.originString(for: frameURL), verifiedOrigin != "null"
+            else { throw OhmVaultError.insecureOrigin(frame.origin) }
+            targetURL = frameURL
+            targetOrigin = verifiedOrigin
+        } else {
+            targetURL = committedURL
+            targetOrigin = pageOrigin
+        }
         return VaultTarget(
             tabID: page === own ? tabID : page.corePage.id, ownerID: tabID, space: space, page: page,
-            url: committedURL, origin: expectedOrigin)
+            url: targetURL, origin: targetOrigin, pageURL: committedURL, pageOrigin: pageOrigin, frame: frame)
     }
 
     func audit(
@@ -731,12 +747,25 @@ final class OhmOhmBrowserBridge: OhmBrowserBridge {
         guard let (currentSpace, _) = locate(target.ownerID),
             currentSpace.id == spaceID, !application.spaceAccess.isLocked(currentSpace)
         else { throw BrowserBridgeError.tabNotFound(target.tabID) }
-        let currentOrigin = ProbeScript.originString(for: page.live.documentURL)
-        guard currentOrigin == target.origin else {
+        let currentPageOrigin = ProbeScript.originString(for: page.live.documentURL)
+        guard currentPageOrigin == target.pageOrigin else {
             await audit(
-                action, .denied, credentialID: credentialID, in: spaceID, origin: currentOrigin ?? "",
+                action, .denied, credentialID: credentialID, in: spaceID, origin: currentPageOrigin ?? "",
                 detail: "Origin changed during approval")
-            throw OhmVaultError.originMismatch(tabOrigin: currentOrigin ?? "", expectedOrigin: target.origin)
+            throw OhmVaultError.originMismatch(tabOrigin: currentPageOrigin ?? "", expectedOrigin: target.pageOrigin)
+        }
+        if let frame = target.frame {
+            let liveFrames = await page.enginePage.agentFrames()
+            guard
+                let matched = liveFrames.first(where: { $0.origin == target.origin && $0.url == frame.url }),
+                let liveFrameURL = URL(string: matched.origin),
+                ProbeScript.originString(for: liveFrameURL) == target.origin
+            else {
+                await audit(
+                    action, .denied, credentialID: credentialID, in: spaceID, origin: target.origin,
+                    detail: "Frame origin changed during approval")
+                throw OhmVaultError.originMismatch(tabOrigin: "", expectedOrigin: target.origin)
+            }
         }
         guard
             !application.vault.hasCustomEvaluationConflict(
@@ -747,11 +776,18 @@ final class OhmOhmBrowserBridge: OhmBrowserBridge {
         }
     }
 
-    private func fill(_ page: BrowserPage, with script: String) async throws -> [String: Any]? {
-        try await page.whileAgentActs { try await probe(page).evaluateJSON(script) as? [String: Any] }
+    func fill(_ target: VaultTarget, with script: String) async throws -> [String: Any]? {
+        if let frame = target.frame {
+            return try await target.page.whileAgentActs {
+                try await frameProbe(frame).evaluateJSON(script) as? [String: Any]
+            }
+        }
+        return try await target.page.whileAgentActs {
+            try await probe(target.page).evaluateJSON(script) as? [String: Any]
+        }
     }
 
-    private func credential(
+    func credential(
         _ id: UUID, for target: VaultTarget, action: VaultAuditEntry.Action
     ) async throws -> BrowserCredential {
         guard let credential = try await browser.credentialVault.credential(id: id) else {
@@ -762,7 +798,10 @@ final class OhmOhmBrowserBridge: OhmBrowserBridge {
                 VaultOriginMatcher.matchesForAgentFill(credentialURL: $0, pageURL: target.url)
             } ?? false
         }
-        guard matched else {
+        let frameAllowed =
+            target.frame == nil || VaultOriginMatcher.isSameSite(target.pageURL, target.url)
+            || OhmAgentVaultController.matchesSite(credential.descriptor, target.pageURL)
+        guard matched, frameAllowed else {
             await audit(
                 action, .denied, credentialID: id, in: target.space.id, origin: target.origin, detail: "Origin mismatch"
             )
@@ -772,14 +811,14 @@ final class OhmOhmBrowserBridge: OhmBrowserBridge {
         return credential
     }
 
-    private func refuseUnseenQuestion(about id: UUID, kept: VaultAgentPolicy? = nil) async throws {
+    func refuseUnseenQuestion(about id: UUID, kept: VaultAgentPolicy? = nil) async throws {
         try await application.vault.refuseUnseenQuestion(about: id, asker: vaultAsker, kept: kept)
     }
 
-    private func fill(
+    func fill(
         _ credential: BrowserCredential, into target: VaultTarget, action: VaultAuditEntry.Action, asking: String,
         secret: () -> String, script: (String) -> String
-    ) async throws -> Bool {
+    ) async throws -> (ok: Bool, filled: [String], missed: [String]) {
         let (id, page, spaceID) = (credential.descriptor.id, target.page, target.space.id)
         try await rejectIfCustomScriptRan(on: target, origin: target.origin, credentialID: id, action: action)
         try await refuseUnseenQuestion(about: id)
@@ -790,12 +829,13 @@ final class OhmOhmBrowserBridge: OhmBrowserBridge {
         let secret = secret()
         application.vault.markVaultFilled(forTab: target.tabID, documentToken: page.committedNavigationCount)
         application.vault.trackFilledSecret(secret, forTab: target.tabID)
-        let raw = try await fill(page, with: script(secret))
+        let raw = try await fill(target, with: script(secret))
         switch raw?["error"] as? String {
         case "custom_script_ran":
             throw await customScriptRefusal(action, credentialID: id, in: spaceID, origin: target.origin)
         case "origin_mismatch":
-            let observedOrigin = ProbeScript.originString(for: page.live.documentURL) ?? ""
+            let observedOrigin =
+                target.frame?.origin ?? ProbeScript.originString(for: page.live.documentURL) ?? ""
             await audit(
                 action, .denied, credentialID: id, in: spaceID, origin: observedOrigin, detail: "Origin mismatch")
             throw OhmVaultError.originMismatch(tabOrigin: observedOrigin, expectedOrigin: target.origin)
@@ -803,13 +843,16 @@ final class OhmOhmBrowserBridge: OhmBrowserBridge {
         }
         let ok = (raw?["ok"] as? Bool) ?? false
         let filled = (raw?["filled"] as? [String]) ?? []
+        let missed = (raw?["missed"] as? [String]) ?? []
         await audit(
             action, ok ? .allowed : .failed, credentialID: id, in: spaceID, origin: target.origin,
             detail: "filled=\(filled.joined(separator: ","))")
-        return ok
+        return (ok, filled, missed)
     }
 
-    func fillLogin(_ id: UUID, into target: VaultTarget) async throws -> Bool {
+    func fillLogin(
+        _ id: UUID, into target: VaultTarget
+    ) async throws -> (ok: Bool, filled: [String], missed: [String]) {
         let credential = try await credential(id, for: target, action: .fillPassword)
         let d = credential.descriptor
         return try await fill(
@@ -821,14 +864,42 @@ final class OhmOhmBrowserBridge: OhmBrowserBridge {
             })
     }
 
-    private func codes(of id: UUID) async -> VaultTOTPConfiguration? {
+    func fillField(
+        _ id: UUID, ref: String, field: VaultLoginField, into target: VaultTarget
+    ) async throws -> (ok: Bool, filled: [String], missed: [String]) {
+        let action: VaultAuditEntry.Action = field == .code ? .fillTOTP : .fillPassword
+        let credential = try await credential(id, for: target, action: action)
+        let d = credential.descriptor
+        let value: String
+        switch field {
+        case .username:
+            value = d.username
+        case .password:
+            value = credential.password
+        case .code:
+            guard let totp = await codes(of: id) else { return (false, [], ["code"]) }
+            value = totp.generateCode(at: Date())
+        }
+        return try await fill(
+            credential, into: target, action: action,
+            asking: String(localized: "Allow \(agentName) to fill \(field.rawValue) on \(target.origin)"),
+            secret: { value },
+            script: {
+                ProbeScript.vaultFillFieldScript(
+                    ref: ref, value: $0, field: field.rawValue, expectedOrigin: target.origin)
+            })
+    }
+
+    func codes(of id: UUID) async -> VaultTOTPConfiguration? {
         (try? await browser.credentialVault.extras(id: id))?.codeLink.flatMap(VaultTOTPConfiguration.init(otpauthURI:))
     }
 
     func makesCodes(_ id: UUID) async -> Bool { await codes(of: id) != nil }
 
-    func fillCode(_ id: UUID, into target: VaultTarget) async throws -> Bool {
-        guard let codes = await codes(of: id) else { return false }
+    func fillCode(
+        _ id: UUID, into target: VaultTarget
+    ) async throws -> (ok: Bool, filled: [String], missed: [String]) {
+        guard let codes = await codes(of: id) else { return (false, [], ["code"]) }
         let credential = try await credential(id, for: target, action: .fillTOTP)
         return try await fill(
             credential, into: target, action: .fillTOTP,
@@ -917,9 +988,9 @@ final class OhmOhmBrowserBridge: OhmBrowserBridge {
         var username = account?.nilIfEmpty ?? (form?["account"] as? String) ?? ""
         // Password-change forms fill the existing password before the new one is saved.
         if form?["asksForCurrent"] as? Bool == true,
-            let current = try await savedSignIns(at: target.url, named: username.nilIfEmpty).first(where: {
-                if case .login = $0 { $0.fits(target.url) } else { false }
-            })
+            let current = try await application.vault.loginOptions(
+                forPage: target.url, frames: [], asker: vaultAsker, browser: browser
+            ).options.first(where: { $0.fields.contains("password") && (username.isEmpty || $0.account == username) })
         {
             username = current.account
             if isAllowedInChat { application.vault.allow(current.id) }
@@ -932,7 +1003,7 @@ final class OhmOhmBrowserBridge: OhmBrowserBridge {
         application.vault.trackFilledSecret(password, forTab: tabID)
         let ok =
             (try await fill(
-                page, with: ProbeScript.vaultNewPasswordScript(password: password, expectedOrigin: expectedOrigin)))?[
+                target, with: ProbeScript.vaultNewPasswordScript(password: password, expectedOrigin: expectedOrigin)))?[
                 "ok"]
             as? Bool == true
         await audit(
@@ -1311,7 +1382,7 @@ final class OhmOhmBrowserBridge: OhmBrowserBridge {
             truncated: snapshot.truncated)
     }
 
-    private func frameScripts(of ref: PageRef?, tabID: UUID) -> OhmFrameScripts? {
+    func frameScripts(of ref: PageRef?, tabID: UUID) -> OhmFrameScripts? {
         guard let ref, ref.isInOtherSite, let found = outlines.frames[tabID],
             found.indices.contains(ref.frameID / PageRef.otherSiteFrames - 1)
         else { return nil }

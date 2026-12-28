@@ -1,0 +1,10 @@
+{
+  "entries": [
+    {
+      "id": "computer-use-state-and-background-fixes",
+      "category": "improved",
+      "platforms": ["mac"],
+      "message": "Rebuilt Mac computer use around per-window state IDs, fixed background click and drag coordinates, added sheet, minimized, hidden, menu bar, and Catalyst handling, prevented stale picture clicks, kept secret redaction working when single controls are unreadable, and added explicit app opening and handoff."
+    }
+  ]
+}
