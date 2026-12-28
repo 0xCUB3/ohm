@@ -1,0 +1,10 @@
+{
+  "entries": [
+    {
+      "id": "ask-messages-go-right-away",
+      "category": "improved",
+      "platforms": ["mac", "ios"],
+      "message": "A message sent while an agent is working now reaches it right away instead of waiting for the reply to finish. Press ⌘Return to have it wait, or change the default in Settings."
+    }
+  ]
+}

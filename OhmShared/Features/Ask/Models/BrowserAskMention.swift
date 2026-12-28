@@ -8,7 +8,7 @@ enum AskFollowUpBehavior: String, CaseIterable, Identifiable, Sendable {
     // MARK: - Static Variables
 
     static let storageKey = "ohm.ask.followUpBehavior"
-    static let standard: Self = .queue
+    static let standard: Self = .steer
 
     static func current(in defaults: UserDefaults = .standard) -> Self {
         defaults.string(forKey: storageKey).flatMap(Self.init(rawValue:)) ?? standard
