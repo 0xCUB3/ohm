@@ -1,4 +1,5 @@
 import Foundation
+
 #if canImport(UniformTypeIdentifiers)
     import UniformTypeIdentifiers
 #endif
@@ -56,9 +57,15 @@ public struct ChatFileLink: Sendable, Equatable, Hashable {
         "makefile", "dockerfile", "podfile", "gemfile", "rakefile", "justfile", "brewfile", ".gitignore",
         ".gitattributes", ".editorconfig", ".zshrc", ".bashrc", ".bash_profile", ".profile",
     ]
+    private static let leadingVerbPrefixes = [
+        "open ", "view ", "see ", "read ", "show ", "check ", "inspect ", "edit ", "reveal ", "jump to ", "go to ",
+    ]
     #if canImport(UniformTypeIdentifiers)
         private static let codeOrTextTypes: [UTType] = [
             .sourceCode, .text, .json, .yaml, .xml, .script, .shellScript,
+        ]
+        private static let browserTabTypes: [UTType] = [
+            .html, .pdf, .svg, .image, .movie, .audio,
         ]
     #endif
 
@@ -67,6 +74,7 @@ public struct ChatFileLink: Sendable, Equatable, Hashable {
     public let path: String
     public let page: Int?
     public let lineRange: ClosedRange<Int>?
+    public let column: Int?
     public let filename: String
 
     public var isPDF: Bool {
@@ -75,6 +83,38 @@ public struct ChatFileLink: Sendable, Equatable, Hashable {
 
     public var isImage: Bool {
         Self.isImagePath(path)
+    }
+
+    /// Whether a browser tab shows this file natively (PDF, HTML, SVG, pictures, video, audio), rather than an editor.
+    public var opensInBrowserTab: Bool {
+        let loweredName = filename.lowercased()
+        let ext = (loweredName as NSString).pathExtension
+        guard !ext.isEmpty else { return false }
+        if ["pdf", "html", "htm", "xhtml", "svg", "svgz"].contains(ext) || Self.extraImageExtensions.contains(ext) {
+            return true
+        }
+        // Source extensions such as `.ts` (which UTType maps to MPEG-2 transport stream) always belong in an editor.
+        if Self.codeOrTextFilenames.contains(loweredName) || Self.codeOrTextExtensions.contains(ext) {
+            return false
+        }
+        #if canImport(UniformTypeIdentifiers)
+            if let type = UTType(filenameExtension: ext) {
+                return Self.browserTabTypes.contains { type.conforms(to: $0) }
+            }
+        #endif
+        return [
+            "png", "jpg", "jpeg", "gif", "tif", "tiff", "bmp", "ico", "mp4", "mov", "webm", "m4v", "mp3", "m4a", "wav",
+        ]
+        .contains(ext)
+    }
+
+    /// Quiet inline suffix for a referenced line or range, such as `:39` or `:39-42`.
+    public var lineSuffix: String? {
+        guard let lineRange else { return nil }
+        if lineRange.lowerBound == lineRange.upperBound {
+            return ":\(lineRange.lowerBound)"
+        }
+        return ":\(lineRange.lowerBound)-\(lineRange.upperBound)"
     }
 
     public static func isImagePath(_ path: String) -> Bool {
@@ -143,11 +183,48 @@ public struct ChatFileLink: Sendable, Equatable, Hashable {
         else { return nil }
         self.path = clean
         self.page = Self.pageNumber(from: fragment)
-        self.lineRange = Self.lineRange(from: fragment) ?? split.lineRange
+        let fragmentLine = Self.lineRange(from: fragment)
+        self.lineRange = fragmentLine ?? split.lineRange
+        self.column = fragmentLine == nil ? split.column : nil
         self.filename = (clean as NSString).lastPathComponent
     }
 
     // MARK: - Actions
+
+    /// Label to display inline for this file. Strips generic verb phrases such as `Open lab06.py` or `View lab06.py:39`
+    /// when they add nothing beyond the file name and line number.
+    public func displayTitle(for rawLabel: String) -> String {
+        let trimmed = rawLabel.trimmingCharacters(in: .whitespacesAndNewlines)
+            .trimmingCharacters(in: CharacterSet(charactersIn: "`"))
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else { return filename }
+        if Self.matchesFileIdentity(trimmed, filename: filename, path: path) {
+            return filename
+        }
+        let lowered = trimmed.lowercased()
+        for prefix in Self.leadingVerbPrefixes where lowered.hasPrefix(prefix) {
+            let remainder = String(trimmed.dropFirst(prefix.count))
+                .trimmingCharacters(in: .whitespacesAndNewlines)
+                .trimmingCharacters(in: CharacterSet(charactersIn: "`"))
+                .trimmingCharacters(in: .whitespacesAndNewlines)
+            if Self.matchesFileIdentity(remainder, filename: filename, path: path) {
+                return filename
+            }
+        }
+        return rawLabel.trimmingCharacters(in: .whitespacesAndNewlines)
+    }
+
+    private static func matchesFileIdentity(_ candidate: String, filename: String, path: String) -> Bool {
+        let stripped =
+            candidate
+            .replacing(/#(?:[lL]\d+(?:-[lL]?\d+)?|line=\d+(?:-[lL]?\d+)?|page=\d+)$/, with: "")
+            .replacing(/:\d+(?:[:-]\d+)?$/, with: "")
+            .trimmingCharacters(in: CharacterSet(charactersIn: "`\"'“”"))
+        let lowered = stripped.lowercased()
+        let lowerFile = filename.lowercased()
+        let lowerPath = path.lowercased()
+        return lowered == lowerFile || lowered == lowerPath || lowered.hasSuffix("/" + lowerFile)
+    }
 
     /// Resolves `path` against `workspacePath` on the host. Absolute paths and `~/` resolve on their own;
     /// relative paths require an absolute `workspacePath`.
@@ -199,12 +276,13 @@ public struct ChatFileLink: Sendable, Equatable, Hashable {
         return nil
     }
 
-    private static func splitLineSuffix(_ path: String) -> (path: String, lineRange: ClosedRange<Int>?) {
-        guard let match = path.firstMatch(of: /:(\d+)(?:(?:-(\d+))|(?::\d+))?$/) else {
-            return (path, nil)
+    private static func splitLineSuffix(_ path: String) -> (path: String, lineRange: ClosedRange<Int>?, column: Int?) {
+        guard let match = path.firstMatch(of: /:(\d+)(?:(?:-(\d+))|(?::(\d+)))?$/) else {
+            return (path, nil, nil)
         }
         let stripped = String(path[..<match.range.lowerBound])
-        return (stripped, clampedLineRange(start: match.1, end: match.2))
+        let column = match.3.flatMap { Int($0) }.map { max(1, $0) }
+        return (stripped, clampedLineRange(start: match.1, end: match.2), column)
     }
 
     private static func clampedLineRange(start: Substring, end: Substring?) -> ClosedRange<Int>? {

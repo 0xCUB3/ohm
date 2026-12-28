@@ -190,14 +190,30 @@ extension OrbitAskTextView: UITextViewDelegate {
         guard case .link(let url) = item.content else {
             return UITextItem.MenuConfiguration(menu: defaultMenu)
         }
-        if ChatFileLink(url: url) != nil {
-            let open = UIAction(title: String(localized: "Open"), image: UIImage(systemName: "doc")) { [weak self] _ in
-                self?.openURL?(url)
+        if let fileLink = ChatFileLink(url: url) {
+            var actions: [UIMenuElement] = [
+                UIAction(
+                    title: fileLink.opensInBrowserTab
+                        ? String(localized: "Open in New Tab") : String(localized: "Open"),
+                    image: UIImage(systemName: fileLink.opensInBrowserTab ? "plus.square" : "eye")
+                ) { [weak self] _ in
+                    self?.openURL?(url)
+                },
+                UIAction(title: String(localized: "Copy Path"), image: UIImage(systemName: "link")) { _ in
+                    UIPasteboard.general.string = fileLink.path + (fileLink.lineSuffix ?? "")
+                },
+                UIAction(title: String(localized: "Copy Name"), image: UIImage(systemName: "textformat")) { _ in
+                    UIPasteboard.general.string = fileLink.filename
+                },
+            ]
+            if fileLink.isPDF || fileLink.isImage {
+                actions.append(
+                    UIAction(title: String(localized: "Share…"), image: UIImage(systemName: "square.and.arrow.up")) {
+                        [weak self] _ in
+                        self?.openURL?(url)
+                    })
             }
-            let copy = UIAction(title: String(localized: "Copy Link"), image: UIImage(systemName: "doc.on.doc")) { _ in
-                UIPasteboard.general.string = url.absoluteString
-            }
-            return UITextItem.MenuConfiguration(menu: UIMenu(children: [open, copy]))
+            return UITextItem.MenuConfiguration(menu: UIMenu(children: actions))
         }
         guard url.webScheme != nil else {
             return UITextItem.MenuConfiguration(menu: defaultMenu)

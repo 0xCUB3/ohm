@@ -6,6 +6,7 @@ final class OrbitAskTextView: OrbitAskPlatformTextView {
     // MARK: - Variables
 
     var openURL: ((URL) -> Void)?
+    var fileLinkActions: OrbitAskFileLinkActions?
     var links: OrbitAskLinks?
     /// The part of a turn it shows, which a selection runs over and a quote names.
     var source: OrbitAskSource?
@@ -204,6 +205,21 @@ final class OrbitAskTextView: OrbitAskPlatformTextView {
             lines(of: range).contains(where: { $0.contains(point) })
         else { return nil }
         return (link, range)
+    }
+
+    /// The inline file reference at `point`, if any.
+    func fileLink(at point: CGPoint) -> (mark: OrbitAskFileMark, url: URL, range: NSRange)? {
+        guard storage.length > 0 else { return nil }
+        let index = layout.characterIndex(for: point, in: container, fractionOfDistanceBetweenInsertionPoints: nil)
+        var range = NSRange()
+        guard index < storage.length,
+            let mark = storage.attribute(
+                .orbitFile, at: index, longestEffectiveRange: &range,
+                in: NSRange(location: 0, length: storage.length)) as? OrbitAskFileMark,
+            let url = storage.attribute(.link, at: index, effectiveRange: nil) as? URL,
+            lines(of: range).contains(where: { $0.insetBy(dx: -2, dy: -2).contains(point) })
+        else { return nil }
+        return (mark, url, range)
     }
 
     /// The letter nearest `point`, counted so that the end is one past the last.

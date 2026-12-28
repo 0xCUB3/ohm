@@ -912,8 +912,11 @@ struct OrbitAskComposerView: View {
                 Menu {
                     Group {
                         folderChoices
-                        if askFolder.path != nil {
+                        if let path = askFolder.path {
                             Divider()
+                            if askFolder.hostID == nil {
+                                OrbitAskOpenFolderMenu(path: path)
+                            }
                             if canMoveToWorktree {
                                 Button("Move to Worktree", systemImage: "arrow.triangle.branch", action: moveToWorktree)
                                     .disabled(isMovingToWorktree)

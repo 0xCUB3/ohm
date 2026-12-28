@@ -163,9 +163,7 @@ struct OrbitAskFolderHeader: View {
             Button("Folder Settings…", systemImage: "gearshape") { onEdit(folder) }
             #if os(macOS)
                 if folder.hostID == nil, let path = folder.path {
-                    Button("Reveal in Finder", systemImage: "arrow.up.forward.square") {
-                        NSWorkspace.shared.activateFileViewerSelecting([URL(filePath: path)])
-                    }
+                    OrbitAskOpenFolderMenu(path: path)
                 }
             #endif
         }

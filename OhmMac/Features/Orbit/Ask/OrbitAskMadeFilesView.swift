@@ -100,8 +100,17 @@ struct OrbitAskMadeFilesView: View {
     }
 
     private func pill(_ file: URL, change: GitChangedFile?) -> some View {
-        Button {
-            if file.opensAsPage, let open = tabs.open { open(file) } else { previewed = file }
+        let opensInTab = ChatFileLink(url: file)?.opensInBrowserTab == true
+        return Button {
+            if opensInTab, let open = tabs.open {
+                open(file)
+            } else if NSEvent.modifierFlags.contains(.option) {
+                previewed = file
+            } else if OrbitAskFileSafety.assess(url: file).allowsEditor {
+                OrbitAskEditorStore.shared.open(file, workspacePath: workspacePath)
+            } else {
+                OrbitAskEditorStore.shared.revealInFinder(file)
+            }
         } label: {
             HStack(spacing: 8) {
                 Group {
@@ -135,16 +144,13 @@ struct OrbitAskMadeFilesView: View {
         .help(file.path)
         .onDrag { NSItemProvider(contentsOf: file) ?? NSItemProvider() }
         .contextMenu {
-            Group {
-                Button("Quick Look", systemImage: "eye") { previewed = file }
-                if let git, let change {
-                    Button("Show Changes", systemImage: "plus.forwardslash.minus") { git.show(change) }
-                }
-                Button("Show in Finder", systemImage: "folder") {
-                    NSWorkspace.shared.activateFileViewerSelecting([file])
-                }
-            }
-            .labelStyle(.titleAndIcon)
+            OrbitAskFileContextMenuItems(
+                file: file,
+                workspacePath: workspacePath,
+                onOpenInTab: opensInTab ? tabs.open.map { open in { open(file) } } : nil,
+                onQuickLook: { previewed = file },
+                onShowChanges: change.flatMap { changed in git.map { g in { g.show(changed) } } }
+            )
         }
         .accessibilityIdentifier("orbit-ask-made-file")
     }

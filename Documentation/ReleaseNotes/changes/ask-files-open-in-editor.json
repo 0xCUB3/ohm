@@ -1,0 +1,22 @@
+{
+  "entries": [
+    {
+      "id": "ask-files-open-in-editor",
+      "category": "improved",
+      "message": "Text and code files in chats now open in your chosen editor at the referenced line and column, while PDFs, HTML, SVG, pictures, and videos open in a new tab. Option-click previews a local file in place.",
+      "platforms": ["mac"]
+    },
+    {
+      "id": "ask-file-chips-and-menu",
+      "category": "improved",
+      "message": "Files in chat replies show with their real icon, name, and line number instead of a blue underlined link, drag out as files, and open a Finder-style menu with Open With, Quick Look, Show in Finder, Copy, and Share. Chat folders also offer an Open in menu for installed editors and terminals.",
+      "platforms": ["mac", "ios"]
+    },
+    {
+      "id": "ask-file-preview-left-margin",
+      "category": "fixed",
+      "message": "The file preview sheet keeps line numbers aligned along the left edge when jumping to a line.",
+      "platforms": ["mac", "ios"]
+    }
+  ]
+}

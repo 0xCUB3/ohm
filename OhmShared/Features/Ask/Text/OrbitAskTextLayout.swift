@@ -1,3 +1,4 @@
+import OhmCore
 import SwiftUI
 
 extension NSAttributedString.Key {
@@ -7,8 +8,84 @@ extension NSAttributedString.Key {
     static let orbitChip = NSAttributedString.Key("ohm.ask.chip")
     /// The host of the site whose icon is drawn there.
     static let orbitSite = NSAttributedString.Key("ohm.ask.site")
+    /// An `OrbitAskFileMark` carried by every character of an inline file reference.
+    static let orbitFile = NSAttributedString.Key("ohm.ask.file")
+    /// An `OrbitAskFileMark` whose real icon is drawn in this kerned placeholder.
+    static let orbitFileIcon = NSAttributedString.Key("ohm.ask.fileIcon")
     /// What a list marker, an equation or a picture is copied as.
     static let orbitSource = NSAttributedString.Key("ohm.ask.source")
+}
+
+/// Describes an inline file reference rendered in Ask prose with its real icon and quiet line suffix.
+final class OrbitAskFileMark: NSObject, @unchecked Sendable {
+    // MARK: - Variables
+
+    let link: ChatFileLink
+    let resolvedPath: String?
+    let isRemote: Bool
+    let displayName: String
+
+    var fileURL: URL? {
+        guard !isRemote, let resolvedPath else { return nil }
+        return URL(filePath: resolvedPath).standardizedFileURL
+    }
+
+    var tooltip: String {
+        let base = resolvedPath ?? link.path
+        let suffix = link.lineSuffix ?? ""
+        return base + suffix
+    }
+
+    var spokenLabel: String {
+        var parts = [String(localized: "File"), displayName]
+        if let range = link.lineRange {
+            if range.lowerBound == range.upperBound {
+                parts.append(String(localized: "line \(range.lowerBound)"))
+            } else {
+                parts.append(String(localized: "lines \(range.lowerBound) to \(range.upperBound)"))
+            }
+        }
+        return parts.joined(separator: ", ")
+    }
+
+    // MARK: - Initializers
+
+    init(link: ChatFileLink, resolvedPath: String?, isRemote: Bool, displayName: String) {
+        self.link = link
+        self.resolvedPath = resolvedPath
+        self.isRemote = isRemote
+        self.displayName = displayName
+    }
+
+    // MARK: - Actions
+
+    static func iconText(
+        _ mark: OrbitAskFileMark, size: CGFloat, like look: [NSAttributedString.Key: Any]
+    ) -> NSAttributedString {
+        let font = look[.font] as? OrbitPlatformFont ?? .systemFont(ofSize: size)
+        return NSAttributedString(
+            string: OrbitAskSiteMark.letter,
+            attributes: look.merging([
+                .orbitFile: mark, .orbitFileIcon: mark, .orbitSource: "",
+                .kern: OrbitAskSiteMark.side(in: font) + (size * 0.25).rounded(),
+            ]) { $1 })
+    }
+
+    @MainActor
+    func draw(in box: CGRect) {
+        #if os(macOS)
+            let image = OrbitAskEditorStore.shared.icon(forFileAt: resolvedPath ?? link.filename, size: box.width)
+            image.draw(
+                in: box, from: .zero, operation: .sourceOver, fraction: 1, respectFlipped: true,
+                hints: [.interpolation: NSImageInterpolation.high.rawValue])
+        #else
+            let symbol = OrbitAskFileRow.symbol(for: link)
+            let color: UIColor = link.opensInBrowserTab ? .tintColor : .secondaryLabel
+            if let image = UIImage(systemName: symbol)?.withTintColor(color, renderingMode: .alwaysOriginal) {
+                image.draw(in: box)
+            }
+        #endif
+    }
 }
 
 /// What lies behind and beside a line: a diff's color, a line's numbers, a quote's bar.
@@ -287,6 +364,19 @@ final class OrbitAskTextLayout: NSLayoutManager {
                 y: origin.y + line.minY + place.y - (font.capHeight + side) / 2, width: side, height: side)
             // Text is only ever drawn there.
             MainActor.assumeIsolated { drawIcon(site, box) }
+        }
+        storage.enumerateAttribute(.orbitFileIcon, in: characters) { value, range, _ in
+            guard let mark = value as? OrbitAskFileMark,
+                let font = storage.attribute(.font, at: range.location, effectiveRange: nil) as? OrbitPlatformFont
+            else { return }
+            let glyph = self.glyphIndexForCharacter(at: range.location)
+            let line = self.lineFragmentRect(forGlyphAt: glyph, effectiveRange: nil)
+            let place = self.location(forGlyphAt: glyph)
+            let side = OrbitAskSiteMark.side(in: font)
+            let box = CGRect(
+                x: origin.x + line.minX + place.x,
+                y: origin.y + line.minY + place.y - (font.capHeight + side) / 2, width: side, height: side)
+            MainActor.assumeIsolated { mark.draw(in: box) }
         }
         storage.enumerateAttribute(.attachment, in: characters) { formula, range, _ in
             guard let shapes = (formula as? BrowserAskFormulaAttachment)?.shapes else { return }
