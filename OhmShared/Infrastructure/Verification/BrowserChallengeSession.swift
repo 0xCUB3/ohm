@@ -69,6 +69,7 @@ final class BrowserChallengeSession {
     private let evaluate: Evaluate
     private let press: Press
     private let solver: VerificationSolver
+    private let network: URLSession
 
     // MARK: - Initializers
 
@@ -76,6 +77,11 @@ final class BrowserChallengeSession {
         self.evaluate = evaluate
         self.press = press
         self.solver = solver
+        let configuration = URLSessionConfiguration.ephemeral
+        configuration.httpCookieStorage = nil
+        configuration.urlCache = nil
+        configuration.requestCachePolicy = .reloadIgnoringLocalCacheData
+        network = URLSession(configuration: configuration)
     }
 
     // MARK: - Actions - Messages
@@ -154,7 +160,7 @@ final class BrowserChallengeSession {
         else { return nil }
         var request = URLRequest(url: url)
         request.timeoutInterval = 15
-        guard let (data, _) = try? await URLSession.shared.data(for: request), data.count <= 8_388_608 else {
+        guard let (data, _) = try? await network.data(for: request), data.count <= 8_388_608 else {
             return nil
         }
         return data

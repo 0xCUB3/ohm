@@ -124,7 +124,7 @@ extension ProbeScript {
             addAll('.geetest_panel, .geetest_slider', "geetest");
             for (const element of document.querySelectorAll("iframe")) {
               const hint = [element.src, element.title, element.name, element.id, element.className].join(" ");
-              if (providerPattern.test(hint) || /captcha|challenge|verification/i.test(hint)) add(element, "generic");
+              if (providerPattern.test(hint)) add(element, "generic");
             }
             return found;
           };
@@ -151,6 +151,7 @@ extension ProbeScript {
             return { x: rect.left + rect.width / 2, y: rect.top + rect.height / 2 };
           };
           const lastClick = new Map();
+          const clickCounts = new Map();
           const reported = new Set();
           const report = (challenge) => {
             if (reported.has(challenge)) return;
@@ -160,8 +161,10 @@ extension ProbeScript {
           const requestClick = (kind, point) => {
             if (!point) return;
             const now = Date.now();
-            if (now - (lastClick.get(kind) || 0) < 2500) return;
+            if ((clickCounts.get(kind) || 0) >= 2) return;
+            if (now - (lastClick.get(kind) || 0) < 4000) return;
             lastClick.set(kind, now);
+            clickCounts.set(kind, (clickCounts.get(kind) || 0) + 1);
             post({ kind: "click", challenge: kind, x: Math.max(0, point.x), y: Math.max(0, point.y) });
           };
           const handleTop = async () => {
@@ -177,6 +180,7 @@ extension ProbeScript {
               requestClick(frame.kind, clickPoint(frame.element, frame.kind));
             }
             await handleTextCaptcha();
+            await dragSlider();
           };
 
           // MARK: - Text captchas
@@ -184,26 +188,35 @@ extension ProbeScript {
           const textCaptcha = () => {
             const images = [...document.querySelectorAll('img')].filter((img) => {
               if (!isVisible(img)) return false;
+              const rect = img.getBoundingClientRect();
+              if (rect.width < 40 || rect.height < 16) return false;
               const hint = [img.id, img.className, img.alt, img.name, img.src].join(" ").toLowerCase();
-              return /captcha|verify|securimage|security.?code/.test(hint);
+              return /captcha|securimage|security.?code|verification.?code|human.?check/.test(hint);
             });
             for (const image of images) {
               const scope = image.form || image.closest("form, section, div") || document;
-              const input = [...scope.querySelectorAll("input, textarea")].find((candidate) => {
+              const inputs = [...scope.querySelectorAll("input, textarea")].filter((candidate) => {
                 if (!isVisible(candidate) || candidate.type === "hidden") return false;
-                return ["text", "tel", "number", ""].includes((candidate.type || "").toLowerCase());
+                if (!["text", "tel", "number", ""].includes((candidate.type || "").toLowerCase())) return false;
+                return !candidate.value.trim();
               });
+              const named = inputs.find((candidate) => {
+                const hint = [candidate.name, candidate.id, candidate.placeholder, candidate.getAttribute("aria-label")].join(" ").toLowerCase();
+                return /captcha|code|verify|security|answer|response|human|check/.test(hint);
+              });
+              const input = named || (inputs.length === 1 ? inputs[0] : null);
               if (input) return { image, input, scope };
             }
             return null;
           };
+          const attemptedText = new Set();
           const handleTextCaptcha = async () => {
             const found = textCaptcha();
             if (!found) return;
+            const key = elementImage(found.image) + "|" + (found.input.name || found.input.id || "");
+            if (attemptedText.has(key)) return;
+            attemptedText.add(key);
             report("text");
-            const now = Date.now();
-            if (now - (lastClick.get("text") || 0) < 4000) return;
-            lastClick.set("text", now);
             const url = await toDataUrl(elementImage(found.image));
             if (!url) return;
             const answer = await ask({ kind: "readText", url });
@@ -212,7 +225,7 @@ extension ProbeScript {
             const button = [...found.scope.querySelectorAll('button, input[type="submit"], [role="button"]')].find((candidate) => {
               if (!isVisible(candidate)) return false;
               const label = [candidate.textContent, candidate.value, candidate.getAttribute("aria-label")].join(" ").toLowerCase();
-              return /verify|submit|continue|check|send|confirm|next/.test(label) || candidate.type === "submit";
+              return /verify|submit|continue|check|send|confirm|next/.test(label);
             });
             if (button) clickElement(button);
           };
