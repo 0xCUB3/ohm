@@ -12,6 +12,7 @@ final class BrowserPermissionGuide {
     static let shared = BrowserPermissionGuide()
 
     private static let settingsBundleID = "com.apple.systempreferences"
+    private static let lastAskingBuildKey = "ohm.permissions.lastAskingBuild"
     private static let standardSize = NSSize(width: 400, height: 224)
     private static let relaunchSize = NSSize(width: 408, height: 256)
     private static let gap: CGFloat = 10
@@ -45,6 +46,11 @@ final class BrowserPermissionGuide {
         NSApp.unhide(nil)
         NSApp.activate()
         following = Task { [weak self] in
+            // Its switch can be on and still hold for another copy of Ohm. Without the old answer, one more is enough.
+            // Once for each build, so that asking again never takes back what the person allowed meanwhile.
+            if permission == .accessibility, Self.isFirstRequestOfBuild() {
+                await Self.forgetAnswer(to: permission)
+            }
             guard !Task.isCancelled else { return }
             BrowserSystemPermissionMonitor.shared.source.requestSystemPrompt(permission)
             // Give macOS a moment to register the prompt for Accessibility before System Settings comes forward.
@@ -106,6 +112,13 @@ final class BrowserPermissionGuide {
 
     private static func isAllowed(_ permission: BrowserSystemPermission) -> Bool {
         BrowserSystemPermissionMonitor.shared.isAllowed(permission)
+    }
+
+    /// Whether this build asks for the first time, which it does only once.
+    private static func isFirstRequestOfBuild() -> Bool {
+        let build = Bundle.main.object(forInfoDictionaryKey: "CFBundleVersion") as? String ?? ""
+        defer { UserDefaults.standard.set(build, forKey: lastAskingBuildKey) }
+        return UserDefaults.standard.string(forKey: lastAskingBuildKey) != build
     }
 
     private static func forgetAnswer(to permission: BrowserSystemPermission) async {
