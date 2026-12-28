@@ -12,12 +12,11 @@ IMPORTANT: This file was signed by Sparkle. Any modifications to this file requi
       <sparkle:version>174</sparkle:version>
       <sparkle:shortVersionString>0.11.165</sparkle:shortVersionString>
       <sparkle:minimumSystemVersion>26.1</sparkle:minimumSystemVersion>
-      <sparkle:releaseNotesLink>https://github.com/0xCUB3/ohm/releases/tag/experimental-0.11.165-2026-12-27-3dc2225f</sparkle:releaseNotesLink>
       <description><![CDATA[<ul><li>Vertical sidebar Tabs/Agents switcher now slides and swipes with a native Liquid Glass thumb.</li><li>Subtle in-window update indicator in the sidebar footer and horizontal toolbar, plus a gentle update notice.</li></ul>]]></description>
       <enclosure url="https://github.com/0xCUB3/ohm/releases/download/experimental-0.11.165-2026-12-27-3dc2225f/Ohm-0.11.165-b174-3dc2225f-arm64.dmg" sparkle:edSignature="ISaplk2DkjlAvfBlxcCPH1XNsCJ5IRfypjfD2xYA3ZV+aSrHuN0UVPtcwzUygjoGdt+D0GEggeAWGy4Pyw29Bg==" length="240444864" type="application/octet-stream"></enclosure>
     </item>
   </channel>
 </rss><!-- sparkle-signatures:
-edSignature: +qLcvMOIkM6DD4iOguzdEp1iC50fMc9ehyZLbbUH8INPl14YnK5gwjEd3KHRptWu98MgzXA2i5yCcIuj12EoAg==
-length: 1756
+edSignature: WRrdEtr9eNeJYMIckXz76xmQqtuvQONx0C6lqn+REDC6Gfwam3aQAFyLljB1qXYFUTZKAeSWiqJFZGQ2IlQyCw==
+length: 1612
 -->
