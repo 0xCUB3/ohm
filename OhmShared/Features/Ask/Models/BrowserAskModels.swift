@@ -1561,6 +1561,9 @@ struct BrowserAskAttachment: Identifiable, Hashable, Sendable, Codable {
     let mimeType: String
     var path: String
 
+    /// Whether it is a picture, the only kind that goes along to a chat on another Mac.
+    var isPicture: Bool { ChatFileLink.isImagePath(filename) }
+
     init(id: UUID = UUID(), fileURL: URL) {
         self.id = id
         filename = fileURL.lastPathComponent

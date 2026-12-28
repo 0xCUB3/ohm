@@ -966,4 +966,30 @@ private actor ScriptedMac: LinkTransport {
         else { return }
         try? await session?.emit(event: wire, requiredScope: .approve)
     }
+
+    func testAPictureTooBigForAnotherMacGoesAlongSmaller() async throws {
+        let folder = FileManager.default.temporaryDirectory.appending(path: UUID().uuidString)
+        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: folder) }
+        // Noise, which no format makes small.
+        let side = 2_000
+        var bytes = [UInt8](repeating: 0, count: side * side * 4)
+        arc4random_buf(&bytes, bytes.count)
+        let provider = try XCTUnwrap(CGDataProvider(data: Data(bytes) as CFData))
+        let image = try XCTUnwrap(
+            CGImage(
+                width: side, height: side, bitsPerComponent: 8, bitsPerPixel: 32, bytesPerRow: side * 4,
+                space: CGColorSpaceCreateDeviceRGB(),
+                bitmapInfo: CGBitmapInfo(rawValue: CGImageAlphaInfo.noneSkipLast.rawValue), provider: provider,
+                decode: nil, shouldInterpolate: false, intent: .defaultIntent))
+        let shot = folder.appending(path: "Pasted Image.png")
+        try XCTUnwrap(NSBitmapImageRep(cgImage: image).representation(using: .png, properties: [:])).write(to: shot)
+        let notes = folder.appending(path: "notes.txt")
+        try Data("words".utf8).write(to: notes)
+
+        let sent = await RemoteChatAttachment.pictures(
+            of: [shot, shot, notes].map { BrowserAskAttachment(fileURL: $0) })
+        XCTAssertEqual(sent.map(\.filename), ["Pasted Image.jpg", "Pasted Image.jpg"])
+        XCTAssertTrue(RemoteChatAttachment.areValid(sent), "What goes along must be what the other Mac takes.")
+    }
 }

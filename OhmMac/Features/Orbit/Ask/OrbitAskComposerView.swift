@@ -1,6 +1,7 @@
 import AppKit
 import OhmAgentRuntime
 import OhmCore
+import OhmDeviceLink
 import OhmPageProbe
 import SwiftUI
 import UniformTypeIdentifiers
@@ -471,7 +472,7 @@ struct OrbitAskComposerView: View {
                         return ask.sendQueuedFollowUp(first.id, in: active.id)
                     },
                     onEscape: handleEscape, onKey: handleKey,
-                    onPaste: { thread?.hostDeviceID == nil && pasteAttachmentIfAvailable() }
+                    onPaste: pasteAttachmentIfAvailable
                 )
                 .frame(minWidth: 0, maxWidth: .infinity)
                 HStack(spacing: 8) {
@@ -700,10 +701,10 @@ struct OrbitAskComposerView: View {
         let attached = ask.attachedPage(for: chatID)
         return Menu {
             Group {
-                if isLocal {
-                    Button("Attach Files…", systemImage: "paperclip", action: chooseAttachments)
-                    Button("Capture Screen Area…", systemImage: "viewfinder", action: captureScreenArea)
-                }
+                Button(
+                    isLocal ? "Attach Files…" : "Attach Pictures…", systemImage: isLocal ? "paperclip" : "photo",
+                    action: chooseAttachments)
+                Button("Capture Screen Area…", systemImage: "viewfinder", action: captureScreenArea)
                 Menu("Folder", systemImage: "folder") { folderChoices }
                 if isLocal {
                     if let path = folder {
@@ -1009,8 +1010,19 @@ struct OrbitAskComposerView: View {
     private func attach(_ urls: [URL], to threadID: UUID?) {
         let current = ask.attachments(for: threadID)
         let known = Set(current.map(\.path))
-        ask.setAttachments(
-            current + urls.filter { !known.contains($0.path) }.map { BrowserAskAttachment(fileURL: $0) }, for: threadID)
+        let all = current + urls.filter { !known.contains($0.path) }.map { BrowserAskAttachment(fileURL: $0) }
+        if let refusal = refusal(of: all) { return BrowserNoticeCenter.shared.post(.failure(refusal)) }
+        ask.setAttachments(all, for: threadID)
+    }
+
+    /// Why `files` can't go along to the Mac this chat runs on, or nil when they can.
+    private func refusal(of files: [BrowserAskAttachment]) -> String? {
+        guard let mac = ask.host(of: thread), !mac.isLocal else { return nil }
+        if !files.allSatisfy(\.isPicture) {
+            return String(localized: "Only pictures can go along to \(mac.name).")
+        }
+        guard files.count > RemoteChatAttachment.maxCount else { return nil }
+        return String(localized: "Up to \(RemoteChatAttachment.maxCount) pictures can go along to \(mac.name).")
     }
 
     private func chooseAttachments() {
@@ -1070,7 +1082,6 @@ struct OrbitAskComposerView: View {
     }
 
     private func handleDrop(providers: [NSItemProvider]) -> Bool {
-        guard thread?.hostDeviceID == nil else { return false }
         var handled = false
         for provider in providers {
             if provider.hasItemConformingToTypeIdentifier(UTType.fileURL.identifier) {
@@ -1101,6 +1112,7 @@ struct OrbitAskComposerView: View {
             return true
         }
         if let text = board.string(forType: .string) {
+            guard thread?.hostDeviceID == nil else { return false }
             guard text.count > Self.longPaste.characters || text.split(separator: "\n").count > Self.longPaste.lines
             else { return false }
             let filename = String(localized: "Pasted Text") + ".txt"
@@ -1466,6 +1478,7 @@ struct OrbitAskComposerView: View {
             chatID, trimmedPrompt, quotes, pageTab, pageErrors
         )
         let files = attachments + elements.compactMap(\.picture)
+        if let refusal = refusal(of: files) { return BrowserNoticeCenter.shared.post(.failure(refusal)) }
         let elements = elements.map { element in
             var sent = element
             sent.picture = nil

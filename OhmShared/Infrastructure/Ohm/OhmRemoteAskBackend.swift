@@ -1,8 +1,10 @@
 import Foundation
+import ImageIO
 import OSLog
 import OhmCore
 import OhmDeviceLink
 import OhmMemory
+import UniformTypeIdentifiers
 import os
 
 /// Runs Ask turns on a paired Mac over Device Link: shows its live frames, and reads the chat again now and then for
@@ -161,15 +163,7 @@ final class OhmRemoteAskBackend: BrowserAskBackend {
         let sentPrompt =
             isRunningThere
             ? request.prompt : Self.handoffPrompt(for: request, isNewSession: request.remoteSessionID == nil)
-        let remoteAttachments = request.attachments.compactMap { attachment -> RemoteChatAttachment? in
-            guard RemoteChatAttachment.allowedMimeTypes.contains(attachment.mimeType),
-                let data = try? Data(contentsOf: URL(filePath: attachment.path)),
-                data.count <= RemoteChatAttachment.maxBytes
-            else { return nil }
-            let item = RemoteChatAttachment(
-                id: attachment.id, filename: attachment.filename, mimeType: attachment.mimeType, data: data)
-            return item.hasValidContent ? item : nil
-        }
+        let remoteAttachments = await RemoteChatAttachment.pictures(of: request.attachments)
         var attachedTabs: [RemoteChatAttachedTab] = []
         if !isRunningThere, let page = request.page { attachedTabs = await bridge.attachedTabs?(page) ?? [] }
         guard !Task.isCancelled, activeTurnsBySession[plannedSessionID] == turnID else { return }
@@ -184,8 +178,7 @@ final class OhmRemoteAskBackend: BrowserAskBackend {
                 RemoteChatSideContext(chatID: $0.chatID, spaceIDs: $0.spaceIDs, excerpt: $0.excerpt)
             },
             supportsHandwriting: request.supportsHandwriting ? true : nil,
-            attachments: !remoteAttachments.isEmpty && RemoteChatAttachment.areValid(remoteAttachments)
-                ? remoteAttachments : nil,
+            attachments: remoteAttachments.isEmpty ? nil : remoteAttachments,
             trustDial: request.trustDial,
             delegatedDepth: request.delegatedDepth, delegation: request.delegation,
             isOffloaded: request.isOffloaded ? true : nil, compactLimit: request.compactLimit?.tokens,
@@ -737,5 +730,43 @@ final class OhmRemoteAskBackend: BrowserAskBackend {
         let after = start.map { messages[messages.index(after: $0)...] } ?? messages[...]
         let replies = after.filter { $0.role == "assistant" }
         return (replies.map(\.text).joined(separator: "\n\n"), replies.last, replies.contains(where: \.isStreaming))
+    }
+}
+
+extension RemoteChatAttachment {
+    // MARK: - Actions
+
+    /// The pictures among `attachments` as another Mac takes them, made smaller where they are too big to go along.
+    @concurrent static func pictures(of attachments: [BrowserAskAttachment]) async -> [RemoteChatAttachment] {
+        let pictures = attachments.filter(\.isPicture).prefix(maxCount)
+        let limit = min(maxBytes, maxTotalBytes / max(1, pictures.count))
+        return pictures.compactMap { picture in
+            let file = URL(filePath: picture.path)
+            if let data = try? Data(contentsOf: file, options: .mappedIfSafe), data.count <= limit {
+                let whole = Self(id: picture.id, filename: picture.filename, mimeType: picture.mimeType, data: data)
+                if whole.hasValidContent { return whole }
+            }
+            guard let source = CGImageSourceCreateWithURL(file as CFURL, nil),
+                let data = [(2_400, 0.85), (1_800, 0.75), (1_200, 0.65), (800, 0.5)].lazy
+                    .compactMap({ jpeg(of: source, side: $0.0, quality: $0.1) }).first(where: { $0.count <= limit })
+            else { return nil }
+            let name = (picture.filename as NSString).deletingPathExtension + ".jpg"
+            return Self(id: picture.id, filename: name, mimeType: "image/jpeg", data: data)
+        }
+    }
+
+    private static func jpeg(of source: CGImageSource, side: Int, quality: Double) -> Data? {
+        let size =
+            [
+                kCGImageSourceCreateThumbnailFromImageAlways: true, kCGImageSourceCreateThumbnailWithTransform: true,
+                kCGImageSourceThumbnailMaxPixelSize: side,
+            ] as CFDictionary
+        let data = NSMutableData()
+        guard let image = CGImageSourceCreateThumbnailAtIndex(source, 0, size),
+            let file = CGImageDestinationCreateWithData(data, UTType.jpeg.identifier as CFString, 1, nil)
+        else { return nil }
+        CGImageDestinationAddImage(
+            file, image, [kCGImageDestinationLossyCompressionQuality: quality] as CFDictionary)
+        return CGImageDestinationFinalize(file) ? data as Data : nil
     }
 }

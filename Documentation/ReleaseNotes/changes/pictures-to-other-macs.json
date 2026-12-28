@@ -1,0 +1,10 @@
+{
+  "entries": [
+    {
+      "id": "pictures-to-other-macs",
+      "category": "new",
+      "platforms": ["mac"],
+      "message": "Paste, drop or capture a screenshot into a chat that runs on another Mac, and its agent sees it."
+    }
+  ]
+}
