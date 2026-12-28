@@ -562,58 +562,17 @@ public actor ActivityMemoryStore {
         }
     }
     private func exec(_ handle: OpaquePointer, _ sql: String) throws {
-        var errmsg: UnsafeMutablePointer<CChar>?
-        let code = sqlite3_exec(handle, sql, nil, nil, &errmsg)
-        guard code != SQLITE_OK else { return }
-        let message = errmsg.map { String(cString: $0) } ?? "exec error"
-        sqlite3_free(errmsg)
-        throw ActivityMemoryStoreError.sqlite(code: code, message: message)
-    }
-    private func withStatement<T>(
-        _ handle: OpaquePointer, _ sql: String, bind: (OpaquePointer) -> Void, body: (OpaquePointer) throws -> T
-    ) throws -> T {
-        let stmt: OpaquePointer
-        if let cached = handleBox.statementCache[sql] {
-            stmt = cached
-        } else {
-            var prepared: OpaquePointer?
-            let code = sqlite3_prepare_v3(handle, sql, -1, UInt32(SQLITE_PREPARE_PERSISTENT), &prepared, nil)
-            guard code == SQLITE_OK, let prepared else { throw stepError(handle, code) }
-            handleBox.statementCache[sql] = prepared
-            stmt = prepared
-        }
-        defer {
-            sqlite3_reset(stmt)
-            sqlite3_clear_bindings(stmt)
-        }
-        bind(stmt)
-        return try body(stmt)
-    }
-    private func stepError(_ handle: OpaquePointer, _ code: Int32) -> ActivityMemoryStoreError {
-        .sqlite(code: code, message: String(cString: sqlite3_errmsg(handle)))
+        try handleBox.exec(handle, sql) { ActivityMemoryStoreError.sqlite(code: $0, message: $1) }
     }
     private func write(_ handle: OpaquePointer, _ sql: String, bind: (OpaquePointer) -> Void) throws {
-        try withStatement(handle, sql, bind: bind) { stmt in
-            let code = sqlite3_step(stmt)
-            guard code == SQLITE_DONE else { throw stepError(handle, code) }
-        }
+        try handleBox.write(
+            handle, sql, makeError: { ActivityMemoryStoreError.sqlite(code: $0, message: $1) }, bind: bind)
     }
     private func queryRows<T>(
         _ handle: OpaquePointer, _ sql: String, bind: (OpaquePointer) -> Void, row: (OpaquePointer) -> T
     ) throws -> [T] {
-        try withStatement(handle, sql, bind: bind) { stmt in
-            var results: [T] = []
-            while true {
-                let code = sqlite3_step(stmt)
-                if code == SQLITE_ROW {
-                    results.append(row(stmt))
-                } else if code == SQLITE_DONE {
-                    return results
-                } else {
-                    throw stepError(handle, code)
-                }
-            }
-        }
+        try handleBox.queryRows(
+            handle, sql, makeError: { ActivityMemoryStoreError.sqlite(code: $0, message: $1) }, bind: bind, row: row)
     }
 
     private func readRecord(_ stmt: OpaquePointer) -> ActivityRecord {
@@ -640,11 +599,9 @@ public actor ActivityMemoryStore {
     }
 
     private func bindText(_ stmt: OpaquePointer, _ index: Int32, _ value: String) {
-        _ = value.withCString { sqlite3_bind_text(stmt, index, $0, -1, transient) }
+        SQLiteHandleBox.bindText(stmt, index, value)
     }
-    private func textColumn(_ stmt: OpaquePointer, _ col: Int32) -> String {
-        sqlite3_column_text(stmt, col).map { String(cString: $0) } ?? ""
-    }
+    private func textColumn(_ stmt: OpaquePointer, _ col: Int32) -> String { SQLiteHandleBox.textColumn(stmt, col) }
 
     // MARK: - Actions - Sanitization
 

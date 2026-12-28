@@ -95,11 +95,4 @@ final class BrowserShortcutTests: XCTestCase {
         XCTAssertNil(cycling.match(keyCode: 50, modifierFlags: [.command, .option]))
         XCTAssertNil(cycling.match(keyCode: 40, modifierFlags: .command))
     }
-
-    private func special(
-        _ key: ShortcutSpecialKey,
-        _ modifiers: ShortcutModifiers
-    ) -> BrowserShortcut {
-        BrowserShortcut(key: .special(key), modifiers: modifiers)
-    }
 }

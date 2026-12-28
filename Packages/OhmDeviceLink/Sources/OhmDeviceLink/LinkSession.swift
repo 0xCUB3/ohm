@@ -1049,7 +1049,6 @@ public struct DeviceLinkClient: Sendable {
     // MARK: - Variables
 
     private let session: LinkSession
-    public var isSessionOpen: Bool { get async { await session.isOpen } }
     public var isPeerRevoked: Bool { get async { await session.isPeerRevoked } }
 
     // MARK: - Initializers

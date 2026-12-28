@@ -269,11 +269,6 @@ final class BrowserStoredSessionHarness {
         return try body(connection)
     }
 
-    private static func execute(_ sql: String, in connection: OpaquePointer) throws {
-        let result = sqlite3_exec(connection, sql, nil, nil, nil)
-        guard result == SQLITE_OK else { throw HarnessError.sqlite(result) }
-    }
-
     /// Every stored part the session file in `directory` holds, by part.
     static func parts(in directory: URL) throws -> [String: Data] {
         let url = directory.appendingPathComponent("session.sqlite")

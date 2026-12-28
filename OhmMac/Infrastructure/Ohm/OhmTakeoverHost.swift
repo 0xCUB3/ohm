@@ -140,10 +140,6 @@ final class OhmTakeoverHost {
         }
     }
 
-    // MARK: - Static Variables
-
-    nonisolated private static let logger = Logger(subsystem: "app.ohm.browser", category: "TakeoverHost")
-
     // MARK: - Variables
 
     private unowned let application: BrowserMacApplication

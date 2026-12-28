@@ -30,9 +30,7 @@ struct MobileBrowserCommandContext {
         browser.shownSpace.map(BrowserSpaceRuntimeAssignment.init(space:))
     }
 
-    private var showsTransientPage: Bool {
-        showsPeek || transientBrowsing.quickWindowRequest != nil
-    }
+    private var showsTransientPage: Bool { showsPeek }
 
     // MARK: - Variables - Tabs
 

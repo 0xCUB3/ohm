@@ -318,7 +318,6 @@ final class BrowserPagePool:
         return runtime.page
     }
 
-    var hasActivePage: Bool { activePage?.live.documentURL != nil }
     var peekPage: BrowserPage? { activeTabID.flatMap { host.peekPage(over: $0, where: isPeekOpen) } }
     var commandPage: BrowserPage? { peekPage ?? activePage }
 

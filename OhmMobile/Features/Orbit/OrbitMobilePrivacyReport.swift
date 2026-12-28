@@ -57,7 +57,7 @@ struct OrbitMobilePrivacyReport: View {
                         if let most = report.trackers.first {
                             VStack(alignment: .leading, spacing: 2) {
                                 Text("Most contacted tracker")
-                                Text("\(most.domain) was blocked on \(most.related.count) websites")
+                                Text("\(most.domain) was blocked on ^[\(most.related.count) website](inflect: true)")
                                     .font(.subheadline)
                                     .foregroundStyle(.secondary)
                             }

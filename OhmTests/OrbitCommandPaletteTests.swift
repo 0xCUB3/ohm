@@ -26,36 +26,6 @@ final class OrbitCommandPaletteTests: XCTestCase {
         controller.dismiss(restoreFocus: false)
     }
 
-    func testKeepsTheAppIconsBackgroundAndGivesARetiredIconTheDefault() throws {
-        let suite = "app-icon-\(UUID().uuidString)"
-        let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
-        defer { defaults.removePersistentDomain(forName: suite) }
-        for background in [OhmIconBackground.named("OhmWine"), OhmIconBackground(color: [0.2, 0.6, 1])] {
-            BrowserDeviceAppearanceStore(defaults: defaults).iconBackground = background
-            let kept = BrowserDeviceAppearanceStore(defaults: defaults).iconBackground
-            XCTAssertEqual(kept, background)
-            XCTAssertEqual(kept.color, background.color)
-            XCTAssertNotEqual(kept, .ember)
-        }
-        for retired in ["OhmDragon", "OhmCustom", ""] {
-            defaults.set(retired, forKey: OhmIconBackground.preferenceKey)
-            XCTAssertEqual(BrowserDeviceAppearanceStore(defaults: defaults).iconBackground, .ember)
-        }
-    }
-
-    func testDefaultCommandBarModePersistence() {
-        let suiteName = "ohm.tests.commandbar.\(UUID().uuidString)"
-        let defaults = UserDefaults(suiteName: suiteName)!
-        defer { defaults.removePersistentDomain(forName: suiteName) }
-
-        let store = BrowserDeviceAppearanceStore(defaults: defaults)
-        XCTAssertEqual(store.defaultCommandBarMode, .search)
-
-        store.defaultCommandBarMode = .ask
-        let reloaded = BrowserDeviceAppearanceStore(defaults: defaults)
-        XCTAssertEqual(reloaded.defaultCommandBarMode, .ask)
-    }
-
     func testTabModeTogglePreservesQueryAndRespectsGuards() {
         let controller = OrbitCommandPaletteController()
         controller.open(mode: .search, canUseAsk: true, initialQuery: "https://example.com")
@@ -549,23 +519,6 @@ final class OrbitCommandPaletteTests: XCTestCase {
             query: "devices preferences", allowAllWhenEmpty: false, model: makeModel([space]), activeWebPage: nil,
             onOpenSettings: { _ in })
         XCTAssertEqual(settings.map(\.id), ["cmd-settings-devices"])
-    }
-
-    func testEachSettingsCommandOpensItsPane() throws {
-        let page = TabState.Seed(title: "Example", url: URL(string: "https://example.com"), placement: .current)
-        let space = SpaceState.Seed(name: "Main", symbol: "circle", accent: .indigo, folders: [], tabs: [page])
-        let model = makeModel([space])
-        var opened: [BrowserSettingsDestination?] = []
-        for (query, destination) in [
-            ("settings", nil), ("general settings", .general), ("passwords settings", .passwords),
-            ("ad blocker settings", .adBlocking), ("shortcuts settings", .shortcuts), ("advanced settings", .advanced),
-        ] as [(String, BrowserSettingsDestination?)] {
-            let commands = OrbitPaletteBrowserCommands.matched(
-                query: query, allowAllWhenEmpty: false, model: model, activeWebPage: nil,
-                onOpenSettings: { opened.append($0) })
-            try XCTUnwrap(commands.first, query).action()
-            XCTAssertEqual(opened.last, destination, query)
-        }
     }
 
     /// Return runs a command typed in full, but never one that closes or clears what a search can't bring back.

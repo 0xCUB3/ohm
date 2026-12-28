@@ -16,8 +16,11 @@ public protocol MemorySearchIndexSpy: Sendable {
 }
 
 final class SQLiteHandleBox: @unchecked Sendable {
+    static let transient = unsafeBitCast(-1, to: sqlite3_destructor_type.self)
+
     var pointer: OpaquePointer?
     var statementCache: [String: OpaquePointer] = [:]
+
     @discardableResult
     func close() -> Bool {
         for statement in statementCache.values { sqlite3_finalize(statement) }
@@ -27,6 +30,82 @@ final class SQLiteHandleBox: @unchecked Sendable {
         self.pointer = nil
         return true
     }
+
+    func exec(_ handle: OpaquePointer, _ sql: String, makeError: (Int32, String) -> any Error) throws {
+        var errmsg: UnsafeMutablePointer<CChar>?
+        let code = sqlite3_exec(handle, sql, nil, nil, &errmsg)
+        guard code == SQLITE_OK else {
+            let msg = errmsg.map { String(cString: $0) } ?? "exec error"
+            sqlite3_free(errmsg)
+            throw makeError(code, msg)
+        }
+    }
+
+    func preparedStatement(
+        _ handle: OpaquePointer, _ sql: String, makeError: (Int32, String) -> any Error
+    ) throws -> OpaquePointer {
+        if let cached = statementCache[sql] { return cached }
+        var stmt: OpaquePointer?
+        let code = sqlite3_prepare_v3(handle, sql, -1, UInt32(SQLITE_PREPARE_PERSISTENT), &stmt, nil)
+        guard code == SQLITE_OK, let stmt else {
+            throw makeError(code, String(cString: sqlite3_errmsg(handle)))
+        }
+        statementCache[sql] = stmt
+        return stmt
+    }
+
+    func withStatement<T>(
+        _ handle: OpaquePointer, _ sql: String, makeError: (Int32, String) -> any Error,
+        bind: (OpaquePointer) -> Void, _ body: (OpaquePointer) throws -> T
+    ) throws -> T {
+        let stmt = try preparedStatement(handle, sql, makeError: makeError)
+        defer {
+            sqlite3_reset(stmt)
+            sqlite3_clear_bindings(stmt)
+        }
+        bind(stmt)
+        return try body(stmt)
+    }
+
+    func write(
+        _ handle: OpaquePointer, _ sql: String, makeError: (Int32, String) -> any Error,
+        bind: (OpaquePointer) -> Void
+    ) throws {
+        try withStatement(handle, sql, makeError: makeError, bind: bind) { stmt in
+            let code = sqlite3_step(stmt)
+            guard code == SQLITE_DONE else {
+                throw makeError(code, String(cString: sqlite3_errmsg(handle)))
+            }
+        }
+    }
+
+    func queryRows<T>(
+        _ handle: OpaquePointer, _ sql: String, makeError: (Int32, String) -> any Error,
+        bind: (OpaquePointer) -> Void, row: (OpaquePointer) -> T
+    ) throws -> [T] {
+        try withStatement(handle, sql, makeError: makeError, bind: bind) { stmt in
+            var results: [T] = []
+            while true {
+                let code = sqlite3_step(stmt)
+                if code == SQLITE_ROW {
+                    results.append(row(stmt))
+                } else if code == SQLITE_DONE {
+                    return results
+                } else {
+                    throw makeError(code, String(cString: sqlite3_errmsg(handle)))
+                }
+            }
+        }
+    }
+
+    static func bindText(_ stmt: OpaquePointer, _ index: Int32, _ value: String) {
+        _ = value.withCString { sqlite3_bind_text(stmt, index, $0, -1, transient) }
+    }
+
+    static func textColumn(_ stmt: OpaquePointer, _ col: Int32) -> String {
+        sqlite3_column_text(stmt, col).map { String(cString: $0) } ?? ""
+    }
+
     deinit { close() }
 }
 
@@ -143,67 +222,25 @@ public actor MemorySearchIndex {
         }
     }
     func exec(_ handle: OpaquePointer, _ sql: String) throws {
-        var errmsg: UnsafeMutablePointer<CChar>?
-        let code = sqlite3_exec(handle, sql, nil, nil, &errmsg)
-        guard code == SQLITE_OK else {
-            let msg = errmsg.map { String(cString: $0) } ?? "exec error"
-            sqlite3_free(errmsg)
-            throw MemorySearchIndexError.sqlite(code: code, message: msg)
-        }
+        try handleBox.exec(handle, sql) { MemorySearchIndexError.sqlite(code: $0, message: $1) }
     }
     func preparedStatement(_ handle: OpaquePointer, _ sql: String) throws -> OpaquePointer {
-        if let cached = handleBox.statementCache[sql] { return cached }
-        var stmt: OpaquePointer?
-        let code = sqlite3_prepare_v3(handle, sql, -1, UInt32(SQLITE_PREPARE_PERSISTENT), &stmt, nil)
-        guard code == SQLITE_OK, let stmt else {
-            throw MemorySearchIndexError.sqlite(code: code, message: String(cString: sqlite3_errmsg(handle)))
-        }
-        handleBox.statementCache[sql] = stmt
-        return stmt
-    }
-    private func withStatement<T>(
-        _ handle: OpaquePointer, _ sql: String, bind: (OpaquePointer) -> Void, _ body: (OpaquePointer) throws -> T
-    ) throws -> T {
-        let stmt = try preparedStatement(handle, sql)
-        defer {
-            sqlite3_reset(stmt)
-            sqlite3_clear_bindings(stmt)
-        }
-        bind(stmt)
-        return try body(stmt)
+        try handleBox.preparedStatement(handle, sql) { MemorySearchIndexError.sqlite(code: $0, message: $1) }
     }
     func write(_ handle: OpaquePointer, _ sql: String, bind: (OpaquePointer) -> Void) throws {
-        try withStatement(handle, sql, bind: bind) { stmt in
-            let stepCode = sqlite3_step(stmt)
-            guard stepCode == SQLITE_DONE else {
-                throw MemorySearchIndexError.sqlite(code: stepCode, message: String(cString: sqlite3_errmsg(handle)))
-            }
-        }
+        try handleBox.write(
+            handle, sql, makeError: { MemorySearchIndexError.sqlite(code: $0, message: $1) }, bind: bind)
     }
     func queryRows<T>(
         _ handle: OpaquePointer, _ sql: String, bind: (OpaquePointer) -> Void, row: (OpaquePointer) -> T
     ) throws -> [T] {
-        try withStatement(handle, sql, bind: bind) { stmt in
-            var results: [T] = []
-            while true {
-                let stepCode = sqlite3_step(stmt)
-                if stepCode == SQLITE_ROW {
-                    results.append(row(stmt))
-                } else if stepCode == SQLITE_DONE {
-                    return results
-                } else {
-                    throw MemorySearchIndexError.sqlite(
-                        code: stepCode, message: String(cString: sqlite3_errmsg(handle)))
-                }
-            }
-        }
+        try handleBox.queryRows(
+            handle, sql, makeError: { MemorySearchIndexError.sqlite(code: $0, message: $1) }, bind: bind, row: row)
     }
     func bindText(_ stmt: OpaquePointer, _ index: Int32, _ value: String) {
-        _ = value.withCString { sqlite3_bind_text(stmt, index, $0, -1, transient) }
+        SQLiteHandleBox.bindText(stmt, index, value)
     }
-    func textColumn(_ stmt: OpaquePointer, _ col: Int32) -> String {
-        sqlite3_column_text(stmt, col).map { String(cString: $0) } ?? ""
-    }
+    func textColumn(_ stmt: OpaquePointer, _ col: Int32) -> String { SQLiteHandleBox.textColumn(stmt, col) }
 
     private static func alphanumericWords(in text: String) -> [String] {
         text.split { $0.unicodeScalars.contains { !CharacterSet.alphanumerics.contains($0) } }.map(String.init)

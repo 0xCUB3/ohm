@@ -162,21 +162,21 @@ final class AskRestartRecoveryTests: XCTestCase {
                 "completed",
                 { store, backend, id in
                     backend.complete(id)
-                    try await self.waitUntil { store.thread(id)?.isRunning == false }
+                    try await waitUntil { store.thread(id)?.isRunning == false }
                 }, nothing, 0
             ),
             (
                 "failed",
                 { store, backend, id in
                     backend.emit(.failed("There's an issue with the selected model"), in: id)
-                    try await self.waitUntil { store.thread(id)?.isRunning == false }
+                    try await waitUntil { store.thread(id)?.isRunning == false }
                 }, nothing, 0
             ),
             (
                 "awaiting approval",
                 { store, backend, id in
                     backend.emit(.approval(approval), in: id)
-                    try await self.waitUntil { store.thread(id)?.pendingApproval != nil }
+                    try await waitUntil { store.thread(id)?.pendingApproval != nil }
                 }, nothing, 0
             ),
             ("awaiting a secret", { store, _, id in store.setPendingSecretPrompt(secret, for: id) }, nothing, 0),
@@ -276,10 +276,6 @@ final class AskRestartRecoveryTests: XCTestCase {
         try await Task.sleep(for: .milliseconds(20))
     }
 
-    private func waitUntil(_ isTrue: @MainActor () -> Bool, line: UInt = #line) async throws {
-        for _ in 0..<400 where !isTrue() { try await Task.sleep(for: .milliseconds(5)) }
-        XCTAssertTrue(isTrue(), "Timed out", line: line)
-    }
 }
 
 @MainActor

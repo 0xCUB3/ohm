@@ -75,7 +75,6 @@ enum OhmMediaInspector {
         let elapsedMs: Int
 
         var byteCount: Int { jpegData.count }
-        var formattedTimestamps: [String] { timestamps.map(OhmMediaInspector.formatTimestamp) }
     }
 
     /// Self-describing outcome status for on-device audio transcription fallback.
@@ -189,34 +188,6 @@ enum OhmMediaInspector {
                 let value = try? JSONDecoder().decode(Self.self, from: data)
             else { return nil }
             self = value
-        }
-    }
-
-    /// Combined media inspection output for callers that consume storyboard + transcript metadata together.
-    struct InspectionResult: Sendable {
-        let moment: PageMediaMoment
-        let picture: BrowserPagePicture?
-        let storyboard: StoryboardResult?
-        let transcription: TranscriptionResult?
-        let transcriptSource: String
-
-        /// Structured JSON-safe metadata describing the upgraded storyboard and transcript fallback.
-        func metadataDictionary() -> [String: Any] {
-            var metadata: [String: Any] = ["transcriptSource": transcriptSource]
-            if let storyboard {
-                metadata["storyboardFrameCount"] = storyboard.frameCount
-                metadata["storyboardTimestamps"] = storyboard.formattedTimestamps
-                metadata["storyboardSource"] = storyboard.source.rawValue
-                metadata["storyboardWidth"] = storyboard.width
-                metadata["storyboardHeight"] = storyboard.height
-                metadata["storyboardBytes"] = storyboard.byteCount
-                metadata["storyboardElapsedMs"] = storyboard.elapsedMs
-            }
-            if let transcription {
-                metadata["onDeviceTranscriptStatus"] = transcription.status.rawValue
-                metadata["onDeviceTranscriptElapsedMs"] = transcription.elapsedMs
-            }
-            return metadata
         }
     }
 

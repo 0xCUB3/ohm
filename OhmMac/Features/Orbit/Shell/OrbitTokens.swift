@@ -25,8 +25,6 @@ enum OrbitTokens {
     static let webViewCornerRadius: CGFloat = windowCornerRadius - bezel
     /// Unified continuous corner radius for every floating card (Peek, Command Bar, popovers).
     static let floatCornerRadius: CGFloat = 12
-    /// Continuous corner radius for the floating Peek card.
-    static let peekCornerRadius: CGFloat = floatCornerRadius
     /// Continuous corner radius of Favorites tiles in Sidebar mode.
     static let favoriteTileRadius: CGFloat = 10
     /// Horizontal spacer width reserved for the three native traffic light buttons.

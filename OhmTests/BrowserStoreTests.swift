@@ -222,33 +222,6 @@ private final class RecordingSpaceDataDeleter: BrowserSpaceDataDeleting {
     }
 }
 
-@MainActor
-private func assertThrowsErrorAsync(
-    _ operation: () async throws -> Void,
-    file: StaticString = #filePath,
-    line: UInt = #line
-) async {
-    do {
-        try await operation()
-        XCTFail("Expected operation to throw", file: file, line: line)
-    } catch {}
-}
-
-@MainActor
-private func assertThrowsErrorAsync<T>(
-    expected: T,
-    _ operation: () async throws -> Void,
-    file: StaticString = #filePath,
-    line: UInt = #line
-) async where T: Error & Equatable {
-    do {
-        try await operation()
-        XCTFail("Expected operation to throw", file: file, line: line)
-    } catch {
-        XCTAssertEqual(error as? T, expected, file: file, line: line)
-    }
-}
-
 /// What page observations, history and organization edits change in the
 /// shared session, how often they stage sync, and what they refuse.
 @MainActor

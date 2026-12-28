@@ -1130,10 +1130,6 @@ final class WebKitAgentStageTests: XCTestCase {
         let space = try XCTUnwrap(app.browser.shownSpace)
         let tabID = try XCTUnwrap(app.browser.openNewTab(url: server.url, in: space.id, selecting: true))
         let page = try bridge.page(tabID)
-        func waitUntil(_ what: String, _ isTrue: () -> Bool) async throws {
-            for _ in 0..<200 where !isTrue() { try await Task.sleep(for: .milliseconds(25)) }
-            XCTAssertTrue(isTrue(), what)
-        }
         func fail(_ message: String) async throws {
             _ = try await page.webView.evaluateJavaScript("setTimeout(() => { throw new Error('\(message)') }); 1")
         }

@@ -17,7 +17,6 @@ final class BrowserTransientBrowsingCoordinator {
     @ObservationIgnored private var peeksStorage = [PeekPresentation]()
     var peekRequests: [BrowserPeekRequest] { peeks.map(\.request) }
     var peekRequest: BrowserPeekRequest? { peeks.last?.request }
-    private(set) var quickWindowRequest: BrowserQuickWindowRequest?
 
     func presentationPhase(for request: BrowserPeekRequest) -> BrowserPeekPresentationPhase? {
         peeks.first { $0.request == request }?.phase
@@ -38,7 +37,6 @@ final class BrowserTransientBrowsingCoordinator {
                 || ($0.request.assignment == request.assignment && $0.request.sourceTabID == request.sourceTabID)
         }
         peeks.append(PeekPresentation(request: request, phase: .staged))
-        quickWindowRequest = nil
     }
 
     func commitPeek(_ request: BrowserPeekRequest) {
@@ -98,11 +96,6 @@ final class BrowserTransientBrowsingCoordinator {
     /// Dismisses every Peek whose source tab left its Space.
     func reconcilePeeks(in browser: BrowserStore) {
         peeks.removeAll { !$0.request.hasSource(in: browser) }
-    }
-
-    func presentQuickWindow(_ request: BrowserQuickWindowRequest) {
-        quickWindowRequest = request
-        dismissPeek()
     }
 }
 

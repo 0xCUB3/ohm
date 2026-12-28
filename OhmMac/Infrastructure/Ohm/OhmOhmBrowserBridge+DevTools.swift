@@ -172,12 +172,6 @@ extension OhmOhmBrowserBridge {
         return items
     }
 
-    /// Compact summary of the errors a loopback dev tab still has, as the composer offers to fix them.
-    func loopbackErrorSummary(for tabID: UUID) async -> PageDevToolsErrorSummary? {
-        guard shouldKeepTelemetryAlive(for: tabID) else { return nil }
-        return application.pages.residentPage(ofTab: tabID)?.devErrorSummary()
-    }
-
     func clearDevToolsCursors(for tabID: UUID) {
         devErrorCursors.removeValue(forKey: tabID)
     }

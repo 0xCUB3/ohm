@@ -1565,10 +1565,6 @@ final class AskOrchestrationTests: XCTestCase {
         XCTAssertTrue(wakes(of: outer.child, in: store).isEmpty)
     }
 
-    private func waitUntil(_ isTrue: @MainActor () -> Bool, line: UInt = #line) async throws {
-        for _ in 0..<600 where !isTrue() { try await Task.sleep(for: .milliseconds(5)) }
-        XCTAssertTrue(isTrue(), "Timed out", line: line)
-    }
 }
 
 @MainActor

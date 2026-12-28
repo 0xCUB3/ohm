@@ -105,7 +105,6 @@ final class WebKitPageAgents {
     // MARK: - Static Variables
 
     static let agentWorld = WKContentWorld.world(name: "Ohm.Agent")
-    static let maximumKept = PageDevToolsScript.maxTelemetryEntries
     static let maximumText = PageDevToolsScript.maxTelemetryBytes
     private static let handlerName = "ohmAgentActivity"
     private static let loopbackHandlerName = PageDevToolsScript.loopbackHandlerName

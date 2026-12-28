@@ -4485,18 +4485,19 @@ public actor AgentToolDispatcher {
             }
         }
     }
-    private func wait(
-        for need: SignInNeed, tabID: UUID, site: String, bridge: any OhmBrowserBridge, context: AgentPolicyContext
+    private func waitForPersonOrPoll(
+        toolName: String, need: SignInNeed, tabID: UUID, site: String, context: AgentPolicyContext,
+        poll: @escaping @Sendable () async -> Bool
     ) async throws {
         let request = AgentApprovalRequest(
-            toolName: Self.signInTool, domain: URL(string: site)?.host ?? "", actionSummary: need.request,
+            toolName: toolName, domain: URL(string: site)?.host ?? "", actionSummary: need.request,
             reversibility: .ohmCanUndo, tabID: tabID, targetOrigin: Self.strictCanonicalOrigin(forURLString: site),
             reason: "Agents carry on automatically once you’re done.", signInNeed: need)
         guard let handler = context.approvalHandler else { throw AgentDispatchError.approvalRequired(request) }
         let answered = await waitingForPerson {
             await withTaskGroup(of: Bool.self) { group in
                 group.addTask { await handler(request) }
-                group.addTask { await Self.notices(need, isMetIn: tabID, bridge: bridge) }
+                group.addTask { await poll() }
                 let first = await group.next() ?? false
                 group.cancelAll()
                 return first
@@ -4504,6 +4505,15 @@ public actor AgentToolDispatcher {
         }
         try Task.checkCancellation()
         guard answered else { throw AgentDispatchError.declinedByPerson(request) }
+    }
+
+    private func wait(
+        for need: SignInNeed, tabID: UUID, site: String, bridge: any OhmBrowserBridge, context: AgentPolicyContext
+    ) async throws {
+        try await waitForPersonOrPoll(toolName: Self.signInTool, need: need, tabID: tabID, site: site, context: context)
+        {
+            await Self.notices(need, isMetIn: tabID, bridge: bridge)
+        }
     }
     private static func notices(_ need: SignInNeed, isMetIn tabID: UUID, bridge: any OhmBrowserBridge) async -> Bool {
         var isMet = false
@@ -4524,29 +4534,11 @@ public actor AgentToolDispatcher {
             try Task.checkCancellation()
             guard let need = await bridge.challengeNeed(tabID: tabID) else { return }
             let site = await resolveTabURLString(tabID: tabID, bridge: bridge)
-            let request = AgentApprovalRequest(
-                toolName: Self.humanCheckTool,
-                domain: URL(string: site)?.host ?? "",
-                actionSummary: need.request,
-                reversibility: .ohmCanUndo,
-                tabID: tabID,
-                targetOrigin: Self.strictCanonicalOrigin(forURLString: site),
-                reason: "Agents carry on automatically once you’re done.",
-                signInNeed: need)
-            guard let handler = context.approvalHandler else {
-                throw AgentDispatchError.approvalRequired(request)
+            try await waitForPersonOrPoll(
+                toolName: Self.humanCheckTool, need: need, tabID: tabID, site: site, context: context
+            ) {
+                await Self.noticesChallengeCleared(tabID: tabID, bridge: bridge)
             }
-            let answered = await waitingForPerson {
-                await withTaskGroup(of: Bool.self) { group in
-                    group.addTask { await handler(request) }
-                    group.addTask { await Self.noticesChallengeCleared(tabID: tabID, bridge: bridge) }
-                    let first = await group.next() ?? false
-                    group.cancelAll()
-                    return first
-                }
-            }
-            try Task.checkCancellation()
-            guard answered else { throw AgentDispatchError.declinedByPerson(request) }
             await bridge.acknowledgeHumanCheckCleared(tabID: tabID)
         }
         if let remaining = await bridge.challengeNeed(tabID: tabID) {

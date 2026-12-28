@@ -429,17 +429,12 @@ final class OhmTakeoverCapture {
         func stream(
             _ stream: SCStream, didOutputSampleBuffer sampleBuffer: CMSampleBuffer, of type: SCStreamOutputType
         ) {
-            guard type == .screen, sampleBuffer.isValid,
-                let info =
-                    (CMSampleBufferGetSampleAttachmentsArray(sampleBuffer, createIfNecessary: false)
-                    as? [[SCStreamFrameInfo: Any]])?.first,
-                let raw = info[.status] as? Int, let status = SCFrameStatus(rawValue: raw)
-            else { return }
-            if status == .blank || status == .suspended || status == .stopped {
+            guard let frame = OhmTakeoverCapture.screenFrameInfo(sampleBuffer, of: type) else { return }
+            if frame.status == .blank || frame.status == .suspended || frame.status == .stopped {
                 invalidate()
                 return failed()
             }
-            guard status == .complete, (info[.dirtyRects] as? NSArray)?.count != 0,
+            guard frame.status == .complete, frame.hasDirtyRects,
                 let buffer = sampleBuffer.imageBuffer, CVPixelBufferGetIOSurface(buffer) != nil,
                 CVPixelBufferGetPixelFormatType(buffer) == kCVPixelFormatType_420YpCbCr8BiPlanarVideoRange
             else { return }
@@ -502,16 +497,24 @@ final class OhmTakeoverCapture {
         func stream(
             _ stream: SCStream, didOutputSampleBuffer sampleBuffer: CMSampleBuffer, of type: SCStreamOutputType
         ) {
-            guard type == .screen, sampleBuffer.isValid,
-                let info =
-                    (CMSampleBufferGetSampleAttachmentsArray(sampleBuffer, createIfNecessary: false)
-                    as? [[SCStreamFrameInfo: Any]])?.first,
-                let raw = info[.status] as? Int, SCFrameStatus(rawValue: raw) == .complete,
-                (info[.dirtyRects] as? NSArray)?.count != 0
+            guard let frame = OhmTakeoverCapture.screenFrameInfo(sampleBuffer, of: type),
+                frame.status == .complete, frame.hasDirtyRects
             else { return }
             // Only a wake signal. The pixels must still go through both AX probes.
             dirty()
         }
+    }
+
+    private nonisolated static func screenFrameInfo(
+        _ sampleBuffer: CMSampleBuffer, of type: SCStreamOutputType
+    ) -> (status: SCFrameStatus, hasDirtyRects: Bool)? {
+        guard type == .screen, sampleBuffer.isValid,
+            let info =
+                (CMSampleBufferGetSampleAttachmentsArray(sampleBuffer, createIfNecessary: false)
+                as? [[SCStreamFrameInfo: Any]])?.first,
+            let raw = info[.status] as? Int, let status = SCFrameStatus(rawValue: raw)
+        else { return nil }
+        return (status, (info[.dirtyRects] as? NSArray)?.count != 0)
     }
 
     // MARK: - Static Variables

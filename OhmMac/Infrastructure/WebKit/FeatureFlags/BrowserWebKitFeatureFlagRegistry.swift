@@ -26,12 +26,6 @@ final class BrowserWebKitFeatureFlagRegistry:
             AnyObject,
             Selector
         ) -> Int
-    private typealias FeatureBooleanGetter =
-        @convention(c) (
-            AnyObject,
-            Selector,
-            AnyObject
-        ) -> Bool
     private typealias FeatureSetter =
         @convention(c) (
             AnyObject,

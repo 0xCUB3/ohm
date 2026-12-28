@@ -1147,13 +1147,9 @@ struct BrowserSetupView: View {
                 isDefaultBrowser = Self.checkDefaultBrowser()
             }
         #else
-            let raw: String
-            if #available(iOS 18.2, *) {
-                raw = UIApplication.openDefaultApplicationsSettingsURLString
-            } else {
-                raw = UIApplication.openSettingsURLString
+            if let url = URL(string: UIApplication.openDefaultApplicationsSettingsURLString) {
+                UIApplication.shared.open(url)
             }
-            if let url = URL(string: raw) { UIApplication.shared.open(url) }
         #endif
     }
 
@@ -1326,8 +1322,7 @@ struct BrowserSetupView: View {
         #if os(macOS)
             (try? BrowserPlatformDefaultBrowserSystem.checkStatus()) ?? false
         #else
-            if #available(iOS 18.2, *) { return (try? UIApplication.shared.isDefault(.webBrowser)) ?? false }
-            return false
+            (try? UIApplication.shared.isDefault(.webBrowser)) ?? false
         #endif
     }
 }

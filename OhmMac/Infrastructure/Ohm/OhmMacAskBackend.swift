@@ -576,32 +576,13 @@ final class OhmMacAskBackend: BrowserAskBackend {
         var pageSteps: [String: UUID?] = [:]
         for await event in stream {
             guard canContinue(threadID: request.threadID, turnID: request.turnID) else { break }
+            if forwardNonTerminalEvent(
+                event, continuation: continuation, isPrivateSpace: origin.access.isPrivateSpace,
+                spaceID: origin.spaceID, workingTabID: working, pageSteps: &pageSteps
+            ) {
+                continue
+            }
             switch event {
-            case .textDelta(let text): continuation.yield(.textDelta(text))
-            case .reasoningDelta(let text): continuation.yield(.reasoningDelta(text))
-            case .modelResolved(let model): continuation.yield(.modelResolved(catalog.displayName(for: model)))
-            case .toolCallStarted(let name, let callID):
-                continuation.yield(.stepStarted(id: callID, toolName: name))
-            case .toolCallDetail(let callID, let kind, let target, _, let intent):
-                continuation.yield(
-                    .stepDetail(
-                        id: callID, detail: target, kind: BrowserAskStepKind(rawValue: kind.rawValue), intent: intent))
-                if kind == .browser, pageSteps[callID] == nil { pageSteps[callID] = .some(nil) }
-            case .toolCallFinished(_, let callID, let isError, let failure):
-                continuation.yield(.stepFinished(id: callID, isError: isError, failure: failure))
-                if !origin.access.isPrivateSpace, let named = pageSteps.removeValue(forKey: callID),
-                    let page = browser.stepPage(ofTab: named ?? working, in: origin.spaceID)
-                {
-                    continuation.yield(.stepWork(id: callID, AgentStepWork(page: page)))
-                }
-            case .toolCallWork(let callID, let work):
-                if let tabID = work.page?.tabID { pageSteps[callID] = tabID }
-                continuation.yield(.stepWork(id: callID, work))
-            case .toolCallOutput(let callID, let chunk):
-                continuation.yield(.stepOutput(id: callID, chunk))
-            case .approvalRequired(let approval):
-                continuation.yield(.approval(OhmAskApprovalRouter.approval(approval)))
-            case .usage: break
             case .completed(let text):
                 sawTerminal = true
                 if turnTasks[request.threadID]?.turnID == request.turnID {
@@ -616,8 +597,72 @@ final class OhmMacAskBackend: BrowserAskBackend {
             case .failed(let message):
                 sawTerminal = true
                 continuation.yield(.failed(message))
+            default: break
             }
         }
+    }
+
+    /// Forwards streaming deltas, tool steps, work, output, approvals, and usage. Returns true when handled.
+    private func forwardNonTerminalEvent(
+        _ event: HarnessEvent,
+        continuation: AsyncStream<BrowserAskEvent>.Continuation,
+        isPrivateSpace: Bool,
+        spaceID: UUID?,
+        workingTabID: UUID?,
+        pageSteps: inout [String: UUID?],
+        sawOutput: inout Bool
+    ) -> Bool {
+        switch event {
+        case .textDelta(let text):
+            sawOutput = true
+            continuation.yield(.textDelta(text))
+        case .reasoningDelta(let text):
+            sawOutput = true
+            continuation.yield(.reasoningDelta(text))
+        case .modelResolved(let model):
+            continuation.yield(.modelResolved(catalog.displayName(for: model)))
+        case .toolCallStarted(let name, let callID):
+            sawOutput = true
+            continuation.yield(.stepStarted(id: callID, toolName: name))
+        case .toolCallDetail(let callID, let kind, let target, _, let intent):
+            continuation.yield(
+                .stepDetail(
+                    id: callID, detail: target, kind: BrowserAskStepKind(rawValue: kind.rawValue), intent: intent))
+            if kind == .browser, pageSteps[callID] == nil { pageSteps[callID] = .some(nil) }
+        case .toolCallFinished(_, let callID, let isError, let failure):
+            continuation.yield(.stepFinished(id: callID, isError: isError, failure: failure))
+            if !isPrivateSpace, let named = pageSteps.removeValue(forKey: callID),
+                let page = browser.stepPage(ofTab: named ?? workingTabID, in: spaceID)
+            {
+                continuation.yield(.stepWork(id: callID, AgentStepWork(page: page)))
+            }
+        case .toolCallWork(let callID, let work):
+            if let tabID = work.page?.tabID { pageSteps[callID] = tabID }
+            continuation.yield(.stepWork(id: callID, work))
+        case .toolCallOutput(let callID, let chunk):
+            continuation.yield(.stepOutput(id: callID, chunk))
+        case .approvalRequired(let approval):
+            continuation.yield(.approval(OhmAskApprovalRouter.approval(approval)))
+        case .usage:
+            break
+        case .completed, .failed:
+            return false
+        }
+        return true
+    }
+
+    private func forwardNonTerminalEvent(
+        _ event: HarnessEvent,
+        continuation: AsyncStream<BrowserAskEvent>.Continuation,
+        isPrivateSpace: Bool,
+        spaceID: UUID?,
+        workingTabID: UUID?,
+        pageSteps: inout [String: UUID?]
+    ) -> Bool {
+        var ignored = false
+        return forwardNonTerminalEvent(
+            event, continuation: continuation, isPrivateSpace: isPrivateSpace,
+            spaceID: spaceID, workingTabID: workingTabID, pageSteps: &pageSteps, sawOutput: &ignored)
     }
 
     private func run(_ request: BrowserAskTurnRequest, _ continuation: AsyncStream<BrowserAskEvent>.Continuation) async
@@ -910,36 +955,13 @@ final class OhmMacAskBackend: BrowserAskBackend {
                     transport: active.transport, sessionID: active.sessionID,
                     isPrivateSpace: origin.access.isPrivateSpace)
             }
+            if forwardNonTerminalEvent(
+                event, continuation: continuation, isPrivateSpace: origin.access.isPrivateSpace,
+                spaceID: origin.spaceID, workingTabID: working, pageSteps: &pageSteps, sawOutput: &sawOutput
+            ) {
+                continue
+            }
             switch event {
-            case .textDelta(let text):
-                sawOutput = true
-                continuation.yield(.textDelta(text))
-            case .reasoningDelta(let text):
-                sawOutput = true
-                continuation.yield(.reasoningDelta(text))
-            case .modelResolved(let model): continuation.yield(.modelResolved(catalog.displayName(for: model)))
-            case .toolCallStarted(let name, let callID):
-                sawOutput = true
-                continuation.yield(.stepStarted(id: callID, toolName: name))
-            case .toolCallDetail(let callID, let kind, let target, _, let intent):
-                continuation.yield(
-                    .stepDetail(
-                        id: callID, detail: target, kind: BrowserAskStepKind(rawValue: kind.rawValue), intent: intent))
-                if kind == .browser, pageSteps[callID] == nil { pageSteps[callID] = .some(nil) }
-            case .toolCallFinished(_, let callID, let isError, let failure):
-                continuation.yield(.stepFinished(id: callID, isError: isError, failure: failure))
-                if !origin.access.isPrivateSpace, let named = pageSteps.removeValue(forKey: callID),
-                    let page = browser.stepPage(ofTab: named ?? working, in: origin.spaceID)
-                {
-                    continuation.yield(.stepWork(id: callID, AgentStepWork(page: page)))
-                }
-            case .toolCallWork(let callID, let work):
-                if let tabID = work.page?.tabID { pageSteps[callID] = tabID }
-                continuation.yield(.stepWork(id: callID, work))
-            case .toolCallOutput(let callID, let chunk):
-                continuation.yield(.stepOutput(id: callID, chunk))
-            case .approvalRequired(let approval): continuation.yield(.approval(OhmAskApprovalRouter.approval(approval)))
-            case .usage: break
             case .completed(let text):
                 sawOutput = true
                 sawTerminal = true
@@ -1007,6 +1029,7 @@ final class OhmMacAskBackend: BrowserAskBackend {
                 sawTerminal = true
                 if active.transport.kind == .acp, !sawOutput { removeSavedSession(for: request.threadID) }
                 continuation.yield(.failed(message))
+            default: break
             }
         }
     }

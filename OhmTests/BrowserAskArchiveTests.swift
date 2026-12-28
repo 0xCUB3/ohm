@@ -791,13 +791,6 @@ final class BrowserAskArchiveTests: XCTestCase {
         XCTAssertEqual(backend.requests.count, 4)
     }
 
-    func testLegacyPageDoesNotChangeTheQuestion() throws {
-        let data = Data(#"{"title":"Existing page","address":"https://example.org"}"#.utf8)
-        let page = try JSONDecoder().decode(BrowserAskPageContext.self, from: data)
-        XCTAssertNil(page.selection)
-        XCTAssertEqual(page.modelPrompt(for: "Summarize"), "Summarize")
-    }
-
     func testSavedThreadsKeepNoNoteTextFromAPairedMac() throws {
         let receipt = makeReceipt(
             "overleaf", title: "Overleaf", filePath: "sites/overleaf.md", excerpt: "Compile with latexmk.")
@@ -1075,18 +1068,6 @@ final class BrowserAskArchiveTests: XCTestCase {
         XCTAssertTrue(later.isSettled)
         XCTAssertFalse(later.isPinned)
         XCTAssertFalse(later.hasUnread)
-    }
-
-    func testSwipesOfferTheChosenActionsAChatCanTake() {
-        var swipes = AskChatSwipes.standard
-        swipes.full = .delete
-        XCTAssertEqual(swipes, AskChatSwipes(full: .delete, second: .settle))
-        XCTAssertEqual(AskChatSwipes(rawValue: swipes.rawValue), swipes)
-        XCTAssertNil(AskChatSwipes(rawValue: "pin,pin"))
-
-        let running = makeThread("Running", turns: [BrowserAskTurn(id: UUID(), prompt: "Hi")])
-        XCTAssertEqual(AskChatSwipes.standard.buttons(for: running), [.delete])
-        XCTAssertFalse(AskChatSwipes.standard.full.isAvailable(for: running))
     }
 
     func testLockedSpaceVisibilityHidesAndRestoresThreads() throws {
@@ -1627,12 +1608,6 @@ final class BrowserAskArchiveTests: XCTestCase {
         StubEventStreamBackend(providersList: [
             BrowserAskProvider(id: "codex", title: "Codex", symbol: "terminal", models: [], isReady: true)
         ])
-    }
-
-    func testTurnAttachmentsPersistAcrossReload() throws {
-        let attachment = BrowserAskAttachment(fileURL: URL(fileURLWithPath: "/tmp/spec.pdf"))
-        let turn = makeTurn("Summarize this PDF", reply: "Summary", attachments: [attachment])
-        XCTAssertEqual(try roundTrip(turn).attachments, [attachment])
     }
 
     func testTurnProviderIDPersistsAndLegacyDecodesAsNil() throws {

@@ -41,7 +41,7 @@ struct MobileBrowserCommands: Commands {
 
     private var screenModel: MobileBrowserRootModel? {
         guard let context, !context.isPrivate, !context.model.selectedSpaceIsLocked,
-            context.model.presentation.sheet == nil, context.transientBrowsing.quickWindowRequest == nil
+            context.model.presentation.sheet == nil
         else { return nil }
         return context.model
     }
@@ -185,10 +185,8 @@ struct MobileBrowserShortcutAliases: View {
 
     @FocusedValue(\.mobileBrowserCommandContext) private var context
 
-    /// Whether the window's sheet or a Quick Window lies over it.
-    private var isCovered: Bool {
-        model.presentation.sheet != nil || context?.transientBrowsing.quickWindowRequest != nil
-    }
+    /// Whether a sheet lies over the window.
+    private var isCovered: Bool { model.presentation.sheet != nil }
     private var page: MobileBrowserPage? {
         isCovered || model.selectedSpaceIsLocked ? nil : context?.page
     }

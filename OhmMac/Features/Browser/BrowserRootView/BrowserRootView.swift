@@ -297,25 +297,15 @@ private final class OrbitMacHistoryCache {
     private static func buildHostFavicons(model: BrowserRootModel) -> [String: FaviconAssets.Image] {
         var map: [String: FaviconAssets.Image] = [:]
         let favicons = model.browser.core.state.favicons
+        func record(_ urlString: String?, tabID: UUID) {
+            guard let urlString, let url = URL(string: urlString), let host = displayHost(for: url),
+                map[host] == nil, let icon = favicons.icon(of: tabID)
+            else { return }
+            map[host] = icon
+        }
         for space in model.browser.spaceModels where !model.spaceAccess.isLocked(space) {
-            for tab in space.tabs.models {
-                guard let urlString = tab.url,
-                    let url = URL(string: urlString),
-                    let host = displayHost(for: url),
-                    map[host] == nil,
-                    let icon = favicons.icon(of: tab.id)
-                else { continue }
-                map[host] = icon
-            }
-            for archived in space.archive.entries {
-                guard let urlString = archived.tab.url,
-                    let url = URL(string: urlString),
-                    let host = displayHost(for: url),
-                    map[host] == nil,
-                    let icon = favicons.icon(of: archived.tab.id)
-                else { continue }
-                map[host] = icon
-            }
+            for tab in space.tabs.models { record(tab.url, tabID: tab.id) }
+            for archived in space.archive.entries { record(archived.tab.url, tabID: archived.tab.id) }
         }
         return map
     }

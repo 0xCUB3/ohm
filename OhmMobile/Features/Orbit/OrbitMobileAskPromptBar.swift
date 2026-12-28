@@ -396,72 +396,12 @@ struct OrbitMobilePromptOptions: View {
 
     @ViewBuilder
     private func mobileHostChoices(ask: AskSessionStore, selected: AskFolder) -> some View {
-        let hosts = ask.hosts
-        let recents = ask.recentFolders(on: Set(hosts.map(\.id)))
-        let current = ask.resolved(selected)
-        let movable = model.shownChat.map { ask.macs(toMove: $0.id) } ?? []
         let hasStarted = model.shownChat.map { !$0.turns.isEmpty || $0.remoteSessionID != nil } ?? false
         let lockedToHost = isRunning && model.shownChat?.lifecycleState != .unreachable
-        ForEach(hosts) { host in
-            if host.id == nil {
-                Section {
-                    Toggle(
-                        isOn: Binding(
-                            get: { current.hostID == nil },
-                            set: { _ in model.chooseFolder(AskFolder(hostID: nil)) })
-                    ) {
-                        Label(host.name, systemImage: host.symbol)
-                    }
-                }
-                .disabled((lockedToHost || hasStarted) && selected.hostID != nil)
-            } else {
-                let isUnavailable =
-                    host.id != selected.hostID
-                    && (lockedToHost || !host.isReachable || (hasStarted && selected.hostID == nil))
-                let used = recents.filter { $0.hostID == host.id }.prefix(8)
-                let isElsewhere = current.path == nil || current.hostID != host.id || used.contains(current)
-                let folders = isElsewhere ? Array(used) : [current] + used
-                Section {
-                    Group {
-                        if host.id != current.hostID, current.path != nil, let chatID = model.shownChat?.id,
-                            movable.contains(host)
-                        {
-                            Button("Move “\(ask.name(of: current))” Here", systemImage: "arrow.left.arrow.right") {
-                                ask.move(chatID, to: host)
-                            }
-                        }
-                        ForEach(folders) { item in
-                            Toggle(
-                                isOn: Binding(
-                                    get: { item == current },
-                                    set: { _ in model.chooseFolder(item) })
-                            ) {
-                                Text(verbatim: ask.name(of: item))
-                                if folders.count(where: { ask.name(of: $0) == ask.name(of: item) }) > 1 {
-                                    Text(verbatim: item.place)
-                                }
-                                OrbitAskFolderIcon(entry: ask.entry(of: item))
-                            }
-                        }
-                        Toggle(
-                            isOn: Binding(
-                                get: { AskFolder(hostID: host.id) == current },
-                                set: { _ in model.chooseFolder(AskFolder(hostID: host.id)) })
-                        ) {
-                            Label(ask.name(of: AskFolder(hostID: host.id)), systemImage: "circle.slash")
-                        }
-                        Button("Choose Other…", systemImage: "folder.badge.plus") { browsedMac = host }
-                    }
-                    .disabled(isUnavailable)
-                    // Seeing a Mac's screen has nothing to do with where this chat runs.
-                    if host.isReachable, let id = host.id {
-                        OrbitViewScreenButton(macID: id, macName: host.name)
-                    }
-                } header: {
-                    Text(verbatim: host.isReachable ? host.name : String(localized: "\(host.name) (Offline)"))
-                }
-            }
-        }
+        OrbitAskFolderChoices(
+            ask: ask, selected: selected, isRunning: lockedToHost, onSelect: model.chooseFolder,
+            chatID: model.shownChat?.id, locksLocalHostSwitch: hasStarted, showsViewScreen: true,
+            showsAutoOffloadToggle: false, onChooseOther: { browsedMac = $0 })
     }
 
     /// How far agents go on their own on the Mac that answers (that Mac's own setting across all its chats).

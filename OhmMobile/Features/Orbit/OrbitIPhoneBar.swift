@@ -118,9 +118,10 @@ struct OrbitIPhoneBar: View {
 
     private var historyControls: some View {
         HStack(spacing: 0) {
-            OrbitIPhoneBackButton(model: model, width: showsForward ? barHeight - 4 : barHeight, height: barHeight)
+            OrbitIPhoneHistoryButton(
+                model: model, isForward: false, width: showsForward ? barHeight - 4 : barHeight, height: barHeight)
             if showsForward {
-                OrbitIPhoneForwardButton(model: model, width: barHeight - 4, height: barHeight)
+                OrbitIPhoneHistoryButton(model: model, isForward: true, width: barHeight - 4, height: barHeight)
             }
         }
         .glassEffect(barGlass, in: .capsule)
@@ -310,46 +311,24 @@ private func barIcon(
         .contentShape(.rect)
 }
 
-private struct OrbitIPhoneBackButton: View {
+private struct OrbitIPhoneHistoryButton: View {
     let model: MobileBrowserRootModel
+    let isForward: Bool
     let width: CGFloat
     let height: CGFloat
     var body: some View {
         let page = model.selectedPage
-        Button(action: { model.selectedPage?.goBack() }) {
-            Image(systemName: "chevron.left").font(.title3.weight(.medium))
+        Button(action: { if isForward { model.selectedPage?.goForward() } else { model.selectedPage?.goBack() } }) {
+            Image(systemName: isForward ? "chevron.right" : "chevron.left").font(.title3.weight(.medium))
                 .frame(width: width, height: height)
         }
         .frame(width: width, height: height)
         .contentShape(.rect)
-        .buttonStyle(.plain).disabled(page?.live.canGoBack != true)
-        .accessibilityLabel("Back")
+        .buttonStyle(.plain).disabled((isForward ? page?.live.canGoForward : page?.live.canGoBack) != true)
+        .accessibilityLabel(isForward ? "Forward" : "Back")
         .contextMenu {
             if let page {
-                Group { OrbitMobileHistoryItems(model: model, page: page, isForward: false) }
-                    .labelStyle(.titleAndIcon)
-            }
-        }
-    }
-}
-
-private struct OrbitIPhoneForwardButton: View {
-    let model: MobileBrowserRootModel
-    let width: CGFloat
-    let height: CGFloat
-    var body: some View {
-        let page = model.selectedPage
-        Button(action: { model.selectedPage?.goForward() }) {
-            Image(systemName: "chevron.right").font(.title3.weight(.medium))
-                .frame(width: width, height: height)
-        }
-        .frame(width: width, height: height)
-        .contentShape(.rect)
-        .buttonStyle(.plain).disabled(page?.live.canGoForward != true)
-        .accessibilityLabel("Forward")
-        .contextMenu {
-            if let page {
-                Group { OrbitMobileHistoryItems(model: model, page: page, isForward: true) }
+                Group { OrbitMobileHistoryItems(model: model, page: page, isForward: isForward) }
                     .labelStyle(.titleAndIcon)
             }
         }

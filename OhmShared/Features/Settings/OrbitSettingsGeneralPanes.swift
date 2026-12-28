@@ -218,19 +218,14 @@ struct OrbitGeneralSettingsPane: View {
 
         @MainActor
         private static func checkMobileDefaultBrowser() -> Bool {
-            if #available(iOS 18.2, *) { return (try? UIApplication.shared.isDefault(.webBrowser)) ?? false }
-            return false
+            (try? UIApplication.shared.isDefault(.webBrowser)) ?? false
         }
 
         @MainActor
         private static func openMobileDefaultBrowserSettings() {
-            let urlString: String
-            if #available(iOS 18.2, *) {
-                urlString = UIApplication.openDefaultApplicationsSettingsURLString
-            } else {
-                urlString = UIApplication.openSettingsURLString
+            if let url = URL(string: UIApplication.openDefaultApplicationsSettingsURLString) {
+                UIApplication.shared.open(url)
             }
-            if let url = URL(string: urlString) { UIApplication.shared.open(url) }
         }
 
         private var focusesNewTabs: Binding<Bool> {

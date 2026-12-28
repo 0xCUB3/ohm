@@ -232,61 +232,6 @@ extension OhmOhmBrowserBridge {
             elapsedMs: raw.elapsedMs)
     }
 
-    /// Combined media inspection upgrading missing page captions with on-device speech recognition and upgrading
-    /// eligible video frames to a timestamped storyboard contact sheet.
-    func inspectMedia(
-        tabID: UUID, request: PageMediaMoment.Request, includeFrame: Bool, storyboardFrames: Int? = nil
-    ) async throws -> OhmMediaInspector.InspectionResult {
-        var moment = try await mediaMoment(tabID: tabID, request)
-        var transcriptSource = moment.cues.isEmpty ? "none" : "captions"
-        var transcription: OhmMediaInspector.TranscriptionResult?
-
-        let missingCaptions =
-            moment.cues.isEmpty
-            && (moment.transcriptStatus == .noCaptionTracks || moment.transcriptStatus == .unreadable
-                || moment.transcriptStatus == .nothingSaidHere)
-        if missingCaptions {
-            let fallback = try await transcribeMediaAudio(
-                tabID: tabID,
-                aroundSeconds: request.around ?? moment.around,
-                windowSeconds: request.window,
-                language: request.language,
-                maxChars: request.maxChars)
-            transcription = fallback
-            if fallback.status.hasTranscript, !fallback.cues.isEmpty {
-                transcriptSource = fallback.source
-                moment = PageMediaMoment(
-                    url: moment.url,
-                    title: moment.title,
-                    media: moment.media,
-                    around: moment.around,
-                    transcriptStatus: .available,
-                    language: fallback.language ?? moment.language,
-                    cues: fallback.cues,
-                    isTruncated: fallback.isTruncated)
-            }
-        }
-
-        var picture: BrowserPagePicture?
-        var storyboard: OhmMediaInspector.StoryboardResult?
-        if includeFrame, moment.hasVideo {
-            let captured = try await mediaPicture(
-                tabID: tabID,
-                aroundSeconds: request.around ?? moment.around,
-                windowSeconds: request.window,
-                storyboardFrames: storyboardFrames)
-            picture = captured.picture
-            storyboard = captured.storyboard
-        }
-
-        return OhmMediaInspector.InspectionResult(
-            moment: moment,
-            picture: picture,
-            storyboard: storyboard,
-            transcription: transcription,
-            transcriptSource: transcriptSource)
-    }
-
     private func probeDirectMedia(on page: BrowserPage) async -> OhmMediaInspector.DirectMediaInfo? {
         let raw = try? await probe(page, timeout: .seconds(2)).evaluateJSON(OhmMediaInspector.probeDirectMediaScript)
         return OhmMediaInspector.DirectMediaInfo(decoding: raw)

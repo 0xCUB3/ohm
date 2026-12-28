@@ -1217,19 +1217,6 @@ public enum HarnessEvent: Sendable, Equatable {
 extension HarnessEvent {
     private static let failureKeys = ["text", "error", "content", "structured_content"]
 
-    /// Returns a UTF-16-safe tail of at most `maxChars` code units without splitting surrogate pairs or leaving
-    /// an orphaned trailing surrogate at the start of projected tool output.
-    public static func truncateTail(_ text: String, maxChars: Int = 2_000) -> String {
-        guard maxChars > 0 else { return "" }
-        let utf16 = text.utf16
-        guard utf16.count > maxChars else { return text }
-        var start = utf16.index(utf16.endIndex, offsetBy: -maxChars)
-        while start < utf16.endIndex && (0xDC00...0xDFFF).contains(utf16[start]) { start = utf16.index(after: start) }
-        while start < utf16.endIndex && start.samePosition(in: text) == nil { start = utf16.index(after: start) }
-        guard start < utf16.endIndex, let scalarIndex = start.samePosition(in: text) else { return "" }
-        return String(text[scalarIndex...])
-    }
-
     /// Some agents send a whole message after streaming any number of its leading characters.
     static func unseenSuffix(of text: String, after prefix: String) -> String? {
         guard !text.isEmpty, text != prefix, text.hasPrefix(prefix) else { return nil }

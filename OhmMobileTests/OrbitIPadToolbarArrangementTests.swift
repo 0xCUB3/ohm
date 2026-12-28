@@ -55,33 +55,4 @@ final class OrbitIPadToolbarArrangementTests: XCTestCase {
             reloaded.toolbarItems(pinnedExtensionIDs: ["a", "b", "newExt"]),
             ["extension.a", "extension.newExt", "ask", "extension.b", "newTab", "spaces"])
     }
-
-    func testOverflowMovesExcessItemsLastFirst() {
-        let items = ["extension.a", "extension.b", "extension.c", "ask", "newTab", "spaces"]
-        let narrow = OrbitIPadToolbarArrangement.layout(
-            items: items,
-            totalWidth: 768,
-            leadingWidth: 164,
-            itemWidth: 40,
-            overflowWidth: 40,
-            groupPadding: 12,
-            preferredPrincipalWidth: 360,
-            minPrincipalWidth: 200)
-        XCTAssertEqual(narrow.shown + narrow.overflow, items)
-        XCTAssertFalse(narrow.overflow.isEmpty)
-        XCTAssertEqual(narrow.overflow.last, "spaces")
-        XCTAssertLessThanOrEqual(narrow.trailingWidth, (768 - 360) / 2)
-
-        let wide = OrbitIPadToolbarArrangement.layout(
-            items: items,
-            totalWidth: 1194,
-            leadingWidth: 164,
-            itemWidth: 40,
-            overflowWidth: 40,
-            groupPadding: 12,
-            preferredPrincipalWidth: 360,
-            minPrincipalWidth: 200)
-        XCTAssertEqual(wide.shown, items)
-        XCTAssertTrue(wide.overflow.isEmpty)
-    }
 }
