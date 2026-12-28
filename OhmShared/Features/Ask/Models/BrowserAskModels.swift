@@ -567,6 +567,9 @@ struct BrowserAskTurn: Identifiable, Hashable, Sendable, Codable {
     }
     /// Transient human-only handoff state derived from the active waiting approval; never archived.
     var humanRequest: AskHumanRequest? = nil
+    /// What the agent left to the person as it ended the turn, such as a check on a page only they can pass. Never
+    /// archived.
+    var leftToPerson: String? = nil
     var state = BrowserAskTurnState.running
     var providerID: String? = nil
     var modelID: String? = nil
@@ -986,6 +989,8 @@ struct BrowserAskThread: Identifiable, Hashable, Sendable, Codable {
     }
     /// Whether it waits for more than a yes or a no: a secret or the answer to a question.
     var hasPendingPrompt: Bool { hasPendingSecretPrompt || hasPendingQuestion }
+    /// What its agent left to the person, until they have seen it.
+    var leftToPerson: String? { isCold || isRunning || !hasUnread ? nil : turns.last?.leftToPerson }
     var isSettled: Bool { lifecycleState == .settled }
     var canSettle: Bool { !isSettled && lifecycleState.settleBlocker == nil }
     var hasCompletedRun: Bool {
@@ -997,6 +1002,7 @@ struct BrowserAskThread: Identifiable, Hashable, Sendable, Codable {
         if hostDeviceID != nil, runningTurn?.isReconnecting == true { return .unreachable }
         if pendingApproval != nil || hasPendingPrompt { return .needsInput }
         if isRunning { return .working }
+        if leftToPerson != nil { return .needsInput }
         if settledAt != nil { return .settled }
         if !hasTurns { return .draft }
         let lastState = activeColdSummary?.lastTurnState ?? turns.last?.state
@@ -1066,6 +1072,7 @@ struct BrowserAskThread: Identifiable, Hashable, Sendable, Codable {
         if let pendingApproval { return pendingApproval.summary }
         if hasPendingSecretPrompt { return String(localized: "Waiting for private input") }
         if let questionPreview { return questionPreview }
+        if let leftToPerson { return leftToPerson }
         if leaseHeldByUser { return String(localized: "You took over") }
         if let summary = activeColdSummary {
             guard summary.turnCount > 0 else { return String(localized: "Ready") }
@@ -1664,6 +1671,8 @@ enum BrowserAskEvent: Sendable {
     case paidUnasked(summary: String, site: String)
     case signInUsed(VaultUse)
     case previewTabs(Set<UUID>)
+    /// The agent handed the person a step only they can do.
+    case leftToPerson(String)
     case approval(BrowserAskApproval)
     case approvalResolved(UUID)
     case approvalExpired(UUID)

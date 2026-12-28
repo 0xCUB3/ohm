@@ -1768,6 +1768,26 @@ final class BrowserAskArchiveTests: XCTestCase {
         XCTAssertNil(store.previewTabIDs[thread.id])
     }
 
+    func testAStepLeftToThePersonCallsForThemOnEveryDeviceUntilTheySawIt() async throws {
+        let backend = StubEventStreamBackend()
+        let store = makeStore(local: backend)
+        let thread = store.startThread(in: nil, select: false)
+        store.send("Find a flight", in: thread.id)
+        await backend.waitForRun()
+        backend.emit(.leftToPerson("flights.test: Confirm you’re human"))
+        backend.emit(.completed("Please confirm on the page."))
+        backend.finishStream()
+        await waitUntil { store.thread(thread.id)?.turns.last?.state == .done }
+        store.update(thread.id, content: false) { $0.hasUnread = true }
+        let chat = try XCTUnwrap(store.thread(thread.id))
+        let run = try XCTUnwrap(AgentRun(chat, in: store, isHidden: false))
+        XCTAssertEqual(run.state, .needsYou)
+        XCTAssertEqual(run.words, "flights.test: Confirm you’re human")
+        XCTAssertEqual(try XCTUnwrap(AgentRun(chat, in: store, isHidden: true)).words, "")
+        store.update(thread.id, content: false) { $0.hasUnread = false }
+        XCTAssertEqual(store.thread(thread.id)?.lifecycleState, .active)
+    }
+
     func testWhatAStepRanIsKeptBesideTheChatsAndGoesWithTheLastOneThatShowsIt() async throws {
         let backend = StubEventStreamBackend()
         let store = makeStore(local: backend)

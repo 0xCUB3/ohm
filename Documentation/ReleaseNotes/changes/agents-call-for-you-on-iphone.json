@@ -1,0 +1,13 @@
+{
+  "entries": [
+    {
+      "id": "agents-call-for-you-on-iphone",
+      "category": "new",
+      "platforms": [
+        "mac",
+        "ios"
+      ],
+      "message": "When an agent reaches a step only you can do, like a check on a page, your iPhone and other devices tell you what it needs."
+    }
+  ]
+}

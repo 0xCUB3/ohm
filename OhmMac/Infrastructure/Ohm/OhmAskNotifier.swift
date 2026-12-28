@@ -287,7 +287,9 @@ final class OhmAskNotifier {
         content.title = hidden || run.title.isEmpty ? String(localized: "Agents") : run.title
         content.body =
             switch run.state {
-            case .needsYou: String(localized: "Needs your approval to go on.")
+            case .needsYou:
+                run.question == nil && !hidden && !run.words.isEmpty
+                    ? String(run.words.prefix(160)) : String(localized: "Needs your approval to go on.")
             case .failed: String(localized: "Couldn’t finish.")
             default: hidden || run.words.isEmpty ? String(localized: "Done") : String(run.words.prefix(160))
             }

@@ -3298,6 +3298,8 @@ final class AskSessionStore {
             let targetTurnID = stepOwnerTurnID(for: callID, currentTurnID: turnID, in: id) ?? turnID
             applyBufferedDeltas(text: "", reasoning: "", output: [callID: chunk], to: targetTurnID, in: id)
             return
+        case .leftToPerson(let step):
+            setTurn(turnID, in: id) { $0.leftToPerson = step }
         case .previewTabs(let ids):
             let previous = previewTabIDs[id, default: []].filter { !ids.contains($0) }
             previewTabIDs[id] = Array((ids.sorted { $0.uuidString < $1.uuidString } + previous).prefix(6))

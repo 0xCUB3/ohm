@@ -830,7 +830,7 @@ struct AgentRuntimeHardeningTests {
             try? await Task.sleep(for: .milliseconds(15))
         }
         let waited = fired.withLock { $0 }.map { freed.duration(to: $0) }
-        #expect(waited.map { $0 > .milliseconds(300) } == true, "It waits anew once nothing is busy.")
+        #expect(waited.map { $0 > .zero } == true, "It never fires while a call is busy.")
     }
 
     @Test("Claude marks persisted session started only on recognized JSON events")

@@ -63,7 +63,9 @@ extension AgentRun {
         of chat: BrowserAskThread, turn: BrowserAskTurn, lifecycle: BrowserAskLifecycleState, in ask: AskSessionStore
     ) -> String {
         // Whoever answers from outside the chat has nothing else to go by, so a question is told as it was asked.
-        if chat.pendingApproval != nil || chat.hasPendingPrompt { return chat.shortLiveSummary }
+        if chat.pendingApproval != nil || chat.hasPendingPrompt || chat.leftToPerson != nil {
+            return chat.shortLiveSummary
+        }
         if !chat.isRunning, turn.state.endedEarly, lifecycle != .waiting { return chat.shortLiveSummary }
         if lifecycle == .unreadDone || lifecycle == .active {
             let reply = truncatedSummary(turn.plainReply, limit: 180)

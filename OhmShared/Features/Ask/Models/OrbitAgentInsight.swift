@@ -27,7 +27,9 @@ struct OrbitAgentInsight {
         if let approval = thread.pendingApproval {
             text = Self.request(approval)
         } else if state == .needsInput {
-            if !thread.hasPendingPrompt { text = String(localized: "Subagent needs approval") }
+            if !thread.hasPendingPrompt, thread.leftToPerson == nil {
+                text = String(localized: "Subagent needs approval")
+            }
         } else if state == .waiting {
             wait(on: agentCount, job: job)
         } else if let turn = thread.turns.last, state != .unreachable {

@@ -608,6 +608,7 @@ final class OhmMacAskBackend: BrowserAskBackend {
                     working = tabID
                     continuation.yield(.previewTabs([tabID]))
                 }
+                host.hand.onLeftToPerson = { continuation.yield(.leftToPerson($0)) }
             }
             await host.dispatcher.setOrchestrationHost(makeOrchestrationHost?(request.threadID, request.turnID))
         }
@@ -770,6 +771,7 @@ final class OhmMacAskBackend: BrowserAskBackend {
                             working = tabID
                             continuation.yield(.previewTabs([tabID]))
                         }
+                        host.hand.onLeftToPerson = { continuation.yield(.leftToPerson($0)) }
                     }
                     await self.prepareDispatcher(
                         host.dispatcher, for: targetTabIDs, peerTabs: peerTabs, request: request)

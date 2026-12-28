@@ -154,6 +154,8 @@ final class OhmOhmBrowserBridge: OhmBrowserBridge {
     private var hasEnded = false
     var stopAgents: (@MainActor () -> Void)?
     var onWork: ((UUID) -> Void)?
+    /// Hears of a step the agent leaves to the person, on a page or in an app.
+    var onLeftToPerson: ((String) -> Void)?
 
     // MARK: - Initializers
 
@@ -224,7 +226,7 @@ final class OhmOhmBrowserBridge: OhmBrowserBridge {
         lastMoved.removeAll()
         for tabID in marked { OhmPageMarks.shared.marks[tabID] = nil }
         marked.removeAll()
-        onWork = nil
+        (onWork, onLeftToPerson) = (nil, nil)
         for hold in residency.values { hold.release() }
         residency.removeAll()
     }
@@ -650,7 +652,13 @@ final class OhmOhmBrowserBridge: OhmBrowserBridge {
     // MARK: - Actions - Computer
 
     func computerAction(action: String, arguments: [String: JSONValue]) async throws -> String {
-        try await OhmMacComputer.shared.execute(action: action, arguments: arguments, agentID: agentID)
+        let reply = try await OhmMacComputer.shared.execute(action: action, arguments: arguments, agentID: agentID)
+        if arguments["do"]?.stringValue == BrowserComputerActKind.show.rawValue,
+            let step = arguments["text"]?.stringValue
+        {
+            onLeftToPerson?(step)
+        }
+        return reply
     }
 
     func computerTarget(action: BrowserComputerAction, arguments: [String: JSONValue]) async throws -> ComputerTarget? {
