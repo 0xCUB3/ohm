@@ -57,6 +57,22 @@ final class OhmBrowserBridgeBoundaryTests: XCTestCase {
         XCTAssertTrue(try unloaded())
     }
 
+    func testAMessageJoiningARunningTurnGivesTheAgentItsPagesBack() async throws {
+        let app = try BrowserMacApplication()
+        let bridge = OhmOhmBrowserBridge(application: app)
+        defer { bridge.release() }
+        let server = try await OhmHiddenCopyTests.Server(html: "<title>Shared</title>")
+        defer { server.listener.cancel() }
+        bridge.begin(for: "Find it")
+        bridge.release()
+        let refused = try? await bridge.openTab(url: server.url, background: true)
+        XCTAssertNil(refused, "A tab that never loads must not pass for an open one.")
+        bridge.goOn()
+        let opened = try await bridge.openTab(url: server.url, background: true)
+        XCTAssertNoThrow(try bridge.page(opened.id))
+        XCTAssertEqual(opened.title, "Shared")
+    }
+
     func testAskBridgeTargetsActiveNormalWindowAndRespectsExplicitPageAndLocks() async throws {
         let app = try BrowserMacApplication()
         let bridge = OhmOhmBrowserBridge(application: app)

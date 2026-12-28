@@ -389,6 +389,8 @@ final class OhmMacAskBackend: BrowserAskBackend {
                     let host = self.threadHosts[request.threadID]
                     let previousActiveTurn = host?.activeTurn
                     host?.activeTurn = (request.turnID, policy)
+                    // The turn this message joins ended as it was sent, and let go of the pages the agent works with.
+                    host?.hand.goOn()
                     if let steeredStream = await cached.transport.steer(prompt: request.prompt) {
                         handledByLiveSteer = true
                         continuation.yield(.steeredLive)

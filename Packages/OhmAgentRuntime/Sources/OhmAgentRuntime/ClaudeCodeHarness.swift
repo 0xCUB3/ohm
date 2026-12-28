@@ -164,7 +164,8 @@ public actor ClaudeCodeHarness: WarmSessionHarness {
                 for item in content {
                     guard (item["type"] as? String) == "tool_use", let used = item["name"] as? String else { continue }
                     let id = (item["id"] as? String) ?? UUID().uuidString
-                    let (name, input) = HarnessToolKind.calledTool(used, item["input"] as? [String: Any])
+                    let input = item["input"] as? [String: Any]
+                    let name = HarnessToolKind.stepName(used, input)
                     let canonical = HarnessToolKind.canonicalOhmToolName(name)
                     let lowered = canonical.lowercased()
                     if lowered == "toolsearch" {

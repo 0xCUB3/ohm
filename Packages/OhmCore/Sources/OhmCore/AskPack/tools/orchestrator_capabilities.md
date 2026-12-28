@@ -1,1 +1,1 @@
-List available models on this chat's own provider first, plus other ready providers, linked Macs, and current delegation state. Use only if your provider's models are not already listed in turn context or you need another provider or Mac.
+List available models on this chat's own provider first, plus other ready providers, linked Macs, and current delegation state. Use only if the model isn't already listed in turn context or you need another Mac.

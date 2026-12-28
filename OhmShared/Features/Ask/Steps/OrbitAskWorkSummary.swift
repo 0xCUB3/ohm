@@ -61,6 +61,7 @@ struct OrbitAskWorkSummary: Equatable, Sendable {
                 ["workspace_run", "curl", "bash", "shell", "run", "exec", "terminal"],
                 .init(.command, "Ran command", "Running", "Ran")
             ),
+            (["visuals_guide"], .init(.read, "Read drawing guide", "Reading drawing guide")),
             (["memory"], .init(.memory, "Checked memory", "Checking memory")),
             (["activity"], .init(.read, "Checked activity", "Checking activity")),
             (["device"], .init(.other, "Used device", "Using device")),

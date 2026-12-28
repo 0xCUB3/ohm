@@ -1554,10 +1554,11 @@ public actor CodexHarness: WarmSessionHarness {
                 ?? HarnessToolKind.extractTarget(from: item["action"] as? [String: Any], keys: ["query"]).target
             return (query ?? "web_search", .webSearch, query, nil)
         case "mcp_tool_call", "mcpToolCall":
-            let (rawTool, args) = HarnessToolKind.calledTool(
-                (item["tool"] as? String) ?? (item["name"] as? String) ?? itemType,
-                (item["arguments"] as? [String: Any]) ?? (item["arguments"] as? String).flatMap(OhmJSON.parseObject))
+            let args =
+                (item["arguments"] as? [String: Any]) ?? (item["arguments"] as? String).flatMap(OhmJSON.parseObject)
             let server = SubprocessLifecycle.sanitizedNonEmpty(item["server"] as? String)
+            let rawTool = HarnessToolKind.stepName(
+                (item["tool"] as? String) ?? (item["name"] as? String) ?? itemType, args, server: server)
             let tool =
                 HarnessToolKind.isOhmToolName(rawTool, server: server)
                 ? HarnessToolKind.canonicalOhmToolName(rawTool)

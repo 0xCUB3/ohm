@@ -399,7 +399,10 @@ struct ExternalClientAccessTests {
     func liveClientKeyFile() {
         let plain = OhmSocketClient(environment: [:])
         #expect(plain.keyFileURL == OhmUnixMCPServer.defaultKeyURL)
-        #expect(OhmSocketClient(environment: ["OHM_MCP_NONCE": "k"]).keyFileURL == nil)
+        // A nonce belongs to the socket it came with, never to Ohm's own.
+        #expect(OhmSocketClient(environment: ["OHM_MCP_NONCE": "k"]).keyFileURL == OhmUnixMCPServer.defaultKeyURL)
+        let paired = ["OHM_MCP_NONCE": "k", "OHM_MCP_SOCKET": "/tmp/x.sock"]
+        #expect(OhmSocketClient(environment: paired).keyFileURL == nil)
         let targeted = OhmSocketClient(target: OhmLiveTarget(socketPath: "/tmp/x.sock"), environment: [:])
         #expect(targeted.keyFileURL == URL(fileURLWithPath: "/tmp/mcp.key"))
         #expect(OhmSocketClient(target: OhmLiveTarget(nonce: "abc"), environment: [:]).resolvedNonce() == "abc")

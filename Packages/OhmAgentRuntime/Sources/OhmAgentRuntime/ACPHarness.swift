@@ -854,7 +854,11 @@ public actor ACPHarness: WarmSessionHarness {
                 let sanitized =
                     !isAnyMCP && HarnessToolKind.isAgentRuntimePath(rawName)
                     ? (rawKind.isEmpty ? "tool" : rawKind) : rawName
-                let name = isNonOhmMCP ? sanitized : HarnessToolKind.canonicalOhmToolName(sanitized)
+                let name =
+                    isNonOhmMCP
+                    ? sanitized
+                    : HarnessToolKind.canonicalOhmToolName(
+                        HarnessToolKind.stepName(sanitized, ACPHarness.inputDict(in: update), server: explicitServer))
                 let hasDetail =
                     unwrappedMCP != nil || update["kind"] != nil
                     || (update["locations"] as? [[String: Any]])?.isEmpty == false
@@ -972,9 +976,8 @@ public actor ACPHarness: WarmSessionHarness {
         else { return nil }
         let server = mcpServerName(in: container)
         guard server != nil || ((update["name"] as? String)?.lowercased() == "call_mcp_tool") else { return nil }
-        return (
-            server, toolName, (container["Arguments"] as? [String: Any]) ?? (container["arguments"] as? [String: Any])
-        )
+        let arguments = (container["Arguments"] as? [String: Any]) ?? (container["arguments"] as? [String: Any])
+        return (server, HarnessToolKind.stepName(toolName, arguments, server: server), arguments)
     }
 
     private static func toolDetail(

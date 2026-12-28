@@ -236,14 +236,45 @@ public struct AgentPeerTabs: Sendable {
             tabs[index].update(title: page["title"] as? String, address: address(page))
         }
         let opened = route.tool == "browser_open" ? pages : pages.flatMap { $0["openedTabs"] as? [[String: Any]] ?? [] }
-        for page in opened {
-            guard let id = (page["id"] as? String).flatMap(UUID.init(uuidString:)), self[id] == nil else { continue }
-            tabs.append(
-                AgentPeerTab(
-                    id: id, title: page["title"] as? String ?? "", address: address(page) ?? "",
-                    macID: route.tab.macID, macName: route.tab.macName))
+        addOpened(opened, on: AgentPeerMac(id: route.tab.macID, name: route.tab.macName))
+    }
+
+    /// Takes the tabs a call that named no tab opened on `mac`, and has the next call mean the first of them.
+    mutating func takeOpened(_ answer: Any, on mac: AgentPeerMac) -> [(page: [String: Any], tab: AgentPeerTab)] {
+        let opened = addOpened((answer as? [Any] ?? [answer]).compactMap { $0 as? [String: Any] }, on: mac)
+        currentID = opened.first?.tab.id ?? currentID
+        return opened
+    }
+
+    @discardableResult
+    private mutating func addOpened(
+        _ pages: [[String: Any]], on mac: AgentPeerMac
+    ) -> [(page: [String: Any], tab: AgentPeerTab)] {
+        pages.compactMap { page in
+            guard let id = (page["id"] as? String).flatMap(UUID.init(uuidString:)), self[id] == nil else { return nil }
+            let tab = AgentPeerTab(
+                id: id, title: page["title"] as? String ?? "",
+                address: (page["url"] ?? page["urlString"]) as? String ?? "", macID: mac.id, macName: mac.name)
+            tabs.append(tab)
             openedIDs.insert(id)
+            return (page, tab)
         }
+    }
+
+    /// Has the tabs `arguments` names on `mac` join the others. False when it names none and none there is in use.
+    mutating func join(_ arguments: [String: Any], on mac: AgentPeerMac, except own: Set<UUID>) -> Bool {
+        let names =
+            arguments["tabIDs"] as? [String] ?? [AgentToolDispatcher.rawTabID(arguments)].compactMap(\.self)
+        guard !names.isEmpty else { return currentID.flatMap { self[$0] }?.macID == mac.id }
+        for name in names {
+            if let known = tab(named: name) {
+                guard known.macID == mac.id else { return false }
+            } else {
+                guard let id = UUID(uuidString: name), !own.contains(id) else { return false }
+                tabs.append(AgentPeerTab(id: id, title: mac.name, address: "", macID: mac.id, macName: mac.name))
+            }
+        }
+        return true
     }
 
     /// Goes on with the tabs the agent opened in `earlier` turns, on the Macs the person still has tabs attached from.

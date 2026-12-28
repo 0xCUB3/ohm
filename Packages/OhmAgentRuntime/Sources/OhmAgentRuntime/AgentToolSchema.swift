@@ -571,6 +571,7 @@ public enum AgentDispatchError: Error, Sendable, Equatable, CustomStringConverti
 public enum AgentToolCatalog {
     public static let requestSecretToolName = "request_secret"
     public static let askQuestionToolName = "ask_question"
+    public static let visualsGuideToolName = "visuals_guide"
 
     private static let intentDescription = "Short 3-6 word user-facing action shown in chat"
 
@@ -859,6 +860,7 @@ public enum AgentToolCatalog {
                 ]),
             requestSecretTool,
             askQuestionTool,
+            ro(visualsGuideToolName, additional: false),
         ]
     }()
 
@@ -950,10 +952,10 @@ public enum AgentToolCatalog {
     ]
     public static let askMCPToolNames: Set<String> = Set(allTools.map(\.name))
     public static let askMCPTools: [AgentToolDefinition] = allTools
-    /// External MCP agents have no chat to ask in and no Ask orchestration host.
+    /// External MCP agents have no chat to ask or draw in and no Ask orchestration host.
     public static let mcpToolNames: Set<String> =
         askMCPToolNames
-        .subtracting(orchestrationToolNames).subtracting([askQuestionToolName])
+        .subtracting(orchestrationToolNames).subtracting([askQuestionToolName, visualsGuideToolName])
     public static let mcpTools: [AgentToolDefinition] = allTools.filter { mcpToolNames.contains($0.name) }
     /// Accepted keys for strict `browser_*` argument validation (including internal/legacy aliases).
     fileprivate static let validBrowserArguments: [String: Set<String>] = {
@@ -1584,6 +1586,7 @@ public actor AgentToolDispatcher {
         case "watch": return try await executeWatchAction(args: args, context: context)
         case AgentToolCatalog.requestSecretToolName: return try await executeRequestSecret(args: args, context: context)
         case AgentToolCatalog.askQuestionToolName: return try await executeAskQuestion(args: args)
+        case AgentToolCatalog.visualsGuideToolName: return Self.json(["guide": pack[.visualsGuide]])
         case "device": return try await executeDeviceTool(args: args, context: context)
         case "schedule_task": return try await executeScheduleTask(args: args, context: context)
         case "vault_new_password":
@@ -3715,59 +3718,58 @@ public actor AgentToolDispatcher {
     private static let watchReadOnlyActions: Set<String> = ["list", "pr_list", "pr_watch", "pr_unwatch"]
     private static let memoryReadOnlyActions: Set<String> = ["recall", "search", "read"]
 
-    /// Runs a browser tool directly on another paired Mac named by `mac` (under that Mac's own rules and approvals).
+    /// Runs a browser tool on the paired Mac named `mac`. A tab named there joins the attached ones, so the same checks
+    /// hold for it and later calls need only its ID.
     private func runOnNamedMac(
-        _ macName: String, tool: String, args: [String: Any], callID: String, context: AgentPolicyContext
+        _ name: String, tool: String, args: [String: Any], callID: String, context: AgentPolicyContext
     ) async throws -> AgentToolResult {
         guard !context.isPrivateSpace else { throw AgentDispatchError.privateSpaceReadBlocked }
         guard remote == nil else { throw Self.blocked("Another device can't forward a call to a third Mac.") }
         let bridge = try requireBridge()
-        let peers = await bridge.peerMacs()
-        let lowered = macName.lowercased()
-        let matches: [AgentPeerMac]
-        if let id = UUID(uuidString: macName), let exact = peers.first(where: { $0.id == id }) {
-            matches = [exact]
-        } else {
-            let exact = peers.filter { $0.name.lowercased() == lowered }
-            matches = exact.isEmpty ? peers.filter { $0.name.lowercased().contains(lowered) } : exact
+        let mac = try await pairedMac(named: name, on: bridge)
+        var arguments = args
+        arguments["mac"] = nil
+        guard tool == "browser_tabs" || tool == "browser_open" else {
+            let own = await Set(bridge.listTabs(includePrivate: false).map(\.id))
+            guard peerTabs.join(arguments, on: mac, except: own),
+                let route = try peerTabs.route(tool, arguments, outlinedID: outlinedTabID)
+            else {
+                throw Self.invalid("Pass the tabID of a tab on \(mac.name), from browser_tabs(mac: \"\(mac.name)\").")
+            }
+            return try await runOnPeer(route, as: tool, callID: callID, context: context)
         }
-        guard let mac = matches.first, matches.count == 1 else {
-            let available = peers.map(\.name).sorted().joined(separator: ", ")
-            throw Self.blocked(
-                matches.isEmpty
-                    ? (available.isEmpty
-                        ? "No paired Mac named “\(macName)” is available."
-                        : "No paired Mac named “\(macName)”. Available: \(available).")
-                    : "More than one paired Mac matches “\(macName)”: \(matches.map(\.name).joined(separator: ", ")).")
-        }
-        var forwarded = args
-        forwarded["mac"] = nil
-        let addresses =
-            (forwarded["urls"] as? [String] ?? []) + [Self.str("url", forwarded)].compactMap(\.self)
+        let addresses = (arguments["urls"] as? [String] ?? []) + [Self.str("url", arguments)].compactMap(\.self)
         for url in addresses.compactMap(Self.address) {
             try await authorizeOutboundURL(url, toolName: tool, context: context)
         }
-        if let text = Self.str("text", forwarded),
-            let carried = signedInTextCarried(by: [text], to: nil, target: mac.name)
-        {
-            try await authorizeSending(
-                AgentApprovalRequest(
-                    toolName: tool, domain: mac.name, actionSummary: "Send text to \(mac.name)",
-                    reversibility: .irreversible, detail: text, kind: .submit,
-                    signedInTextSource: carried.site, reason: carried.reason(to: mac.name)),
-                target: mac.name, context: context)
-        }
         try await checkStillAllowed(tool, context: context)
-        let reply = try await bridge.runOnPeer(tool, argumentsJSON: Self.json(forwarded), macID: mac.id)
-        try Task.checkCancellation()
+        let reply = try await bridge.runOnPeer(tool, argumentsJSON: Self.json(arguments), macID: mac.id)
         guard !context.isPrivateSpace else { throw AgentDispatchError.privateSpaceReadBlocked }
-        if !Self.isReadOnlyCall(tool, args: forwarded) { invalidatePendingGrantsOnMutation() }
-        let content =
-            reply.contentJSON.hasPrefix("{") || reply.contentJSON.hasPrefix("[")
-            ? (reply.contentJSON.hasPrefix("{")
+        if tool == "browser_open", !reply.isError {
+            let answer = (try? JSONSerialization.jsonObject(with: Data(reply.contentJSON.utf8))) ?? [String: Any]()
+            for (page, tab) in peerTabs.takeOpened(answer, on: mac) {
+                if page["generation"] != nil { outlinedTabID = tab.id }
+                recordPeerRead(page, of: tab)
+            }
+            invalidatePendingGrantsOnMutation()
+        }
+        return AgentToolResult(
+            callID: callID, toolName: tool, isError: reply.isError,
+            contentJSON: reply.contentJSON.hasPrefix("{")
                 ? Self.naming(mac.name, as: "mac", in: reply.contentJSON) : reply.contentJSON)
-            : reply.contentJSON
-        return AgentToolResult(callID: callID, toolName: tool, isError: reply.isError, contentJSON: content)
+    }
+
+    private func pairedMac(named name: String, on bridge: any OhmBrowserBridge) async throws -> AgentPeerMac {
+        let (macs, wanted) = (await bridge.peerMacs(), name.lowercased())
+        let exact = macs.filter { [$0.id.uuidString.lowercased(), $0.name.lowercased()].contains(wanted) }
+        let matches = exact.isEmpty ? macs.filter { $0.name.lowercased().contains(wanted) } : exact
+        guard matches.count == 1 else {
+            let known = macs.map(\.name).sorted().joined(separator: ", ")
+            throw Self.blocked(
+                "\(matches.isEmpty ? "No paired Mac is" : "More than one paired Mac is") named “\(name)”."
+                    + (known.isEmpty ? "" : " Paired: \(known)."))
+        }
+        return matches[0]
     }
 
     // MARK: - Tabs on Other Macs
@@ -3948,7 +3950,7 @@ public actor AgentToolDispatcher {
         "browser_media", "browser_screenshot", "browser_spaces", "browser_adblock", "browser_menu", "browser_repl",
         "browser_console", "browser_network", "browser_inspect",
         "activity", "workspace_locate", "workspace_list", "workspace_read",
-        "orchestrator_capabilities", "delegate_task", "task_status", "ask_question",
+        "orchestrator_capabilities", "delegate_task", "task_status", "ask_question", "visuals_guide",
     ]
     private static func isReadOnlyCall(_ toolName: String, args: [String: Any]) -> Bool {
         if readOnlyTools.contains(toolName) { return true }

@@ -990,7 +990,7 @@ public enum HarnessToolKind: String, Sendable, Codable, Equatable, Hashable {
         "browser_", "vault_", "memory_", "workspace_", "thread_", "orchestrator_", "device_", "activity_",
     ]
     private static let exactOhmToolNames: Set<String> = [
-        "computer", "device", "thread", "watch", "memory", "activity",
+        "computer", "device", "thread", "watch", "memory", "activity", "visuals_guide",
         "delegate_task", "task_status", "task_cancel", "schedule_task", "request_secret", "ask_question",
     ]
     private static let shellNames: Set<String> = ["sh", "bash", "zsh", "fish", "dash", "ksh"]
@@ -1016,9 +1016,22 @@ public enum HarnessToolKind: String, Sendable, Codable, Equatable, Hashable {
         return trimmed
     }
 
-    /// The tool a call is for, with its arguments.
-    static func calledTool(_ raw: String, _ arguments: [String: Any]?) -> (name: String, arguments: [String: Any]?) {
-        (raw, arguments)
+    /// The name a call's step goes by: what a tool of several actions is asked to do, as `memory_remember`.
+    static func stepName(_ raw: String, _ arguments: [String: Any]?, server: String? = nil) -> String {
+        guard let arguments, isOhmToolName(raw, server: server) else { return raw }
+        let tool = canonicalOhmToolName(raw).lowercased()
+        let action = arguments["action"] as? String
+        switch tool {
+        case "memory": return "memory_\(action ?? "recall")"
+        case "activity": return "activity_\(action ?? "recent")"
+        case "thread": return action.map { "thread_\($0)" } ?? raw
+        case "watch": return action?.hasPrefix("pr_") == true ? "watch_pull_request" : "watch_background"
+        case "device":
+            guard let action else { return raw }
+            let ownStep = ["list", "open", "snapshot", "screenshot", "logs", "close"].contains(action)
+            return "device_\(ownStep ? action : "act")"
+        default: return raw
+        }
     }
 
     public static func isOhmToolName(_ raw: String, server: String? = nil) -> Bool {

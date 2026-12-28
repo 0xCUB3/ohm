@@ -289,4 +289,20 @@ struct ACPLatencyTests {
         #expect(events.isEmpty, "a stopped turn reports nothing")
         #expect(await harness.spawnCount == 1)
     }
+
+    @Test("A step goes by what a tool of several actions was asked to do")
+    func stepNames() {
+        for (tool, action, name) in [
+            ("mcp__ohm__memory", "remember", "memory_remember"), ("ohm__thread", "launch", "thread_launch"),
+            ("watch", "pr_watch", "watch_pull_request"), ("watch", "start", "watch_background"),
+            ("device", "tap", "device_act"), ("device", "open", "device_open"),
+            ("browser_navigate", "reload", "browser_navigate"),
+        ] {
+            #expect(HarnessToolKind.stepName(tool, ["action": action]) == name)
+        }
+        #expect(HarnessToolKind.stepName("memory", ["query": "x"]) == "memory_recall")
+        let shown = PiHarness.labelled(["code": "1", "display": #"{name:"Check the folder",description:"Look"}"#])
+        #expect(shown?["intent"] as? String == "Check the folder")
+        #expect(HarnessToolKind.stepName("memory", ["action": "remember"], server: "notes") == "memory")
+    }
 }

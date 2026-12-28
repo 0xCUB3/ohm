@@ -1,0 +1,1 @@
+How to write an `ohm-visual`: its HTML, stepper, worker and shader formats. Read it before the first one in a chat.

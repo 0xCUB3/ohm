@@ -184,9 +184,12 @@ final class OhmOhmBrowserBridge: OhmBrowserBridge {
 
     /// Lets the agent reach pages again, as its next turn starts, for `request` if the person asked for something.
     func begin(for request: String = "") {
-        isReleased = false
+        goOn()
         personsTurnStart = request.contains { !$0.isWhitespace } ? .now : nil
     }
+
+    /// Lets the agent go on with pages in a turn that a new message joins.
+    func goOn() { isReleased = false }
 
     /// Closes the agent's tabs that the turn which just ended left alone. Only one the person's message began does,
     /// since that message answers whatever was left open for them. A turn Ohm woke the chat for leaves them be.
@@ -443,6 +446,7 @@ final class OhmOhmBrowserBridge: OhmBrowserBridge {
     }
 
     private func openTab(url: URL, background: Bool, allowAgentTabReuse: Bool) async throws -> AgentTabSummary {
+        guard !isReleased else { throw CancellationError() }
         guard !hasEnded, let space = workingSpace, !application.spaceAccess.isLocked(space),
             let store = store(for: space)
         else { throw BrowserBridgeError.navigationFailed(url.absoluteString) }

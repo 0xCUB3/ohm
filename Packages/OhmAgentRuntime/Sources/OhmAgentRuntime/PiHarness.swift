@@ -563,6 +563,16 @@ public actor PiHarness: WarmSessionHarness {
 
     // MARK: - Actions - Stream Parsing
 
+    /// `input` with what a code tool of Pi's shows for the call, as `{name:"Check the folder"}`, as its intent.
+    static func labelled(_ input: [String: Any]?) -> [String: Any]? {
+        guard var input, input["intent"] == nil else { return input }
+        let label =
+            (input["display"] as? [String: Any])?["name"] as? String
+            ?? (input["display"] as? String)?.firstMatch(of: /"?name"?\s*:\s*"([^"]+)"/).map { String($0.1) }
+        input["intent"] = label
+        return input
+    }
+
     static func plainToolName(_ name: String) -> String {
         name.hasPrefix(toolPrefix) ? String(name.dropFirst(toolPrefix.count)) : name
     }
@@ -620,7 +630,7 @@ public actor PiHarness: WarmSessionHarness {
             case "tool_execution_start":
                 finalText = ""
                 let (name, callID) = call(in: record)
-                let input = record["args"] as? [String: Any]
+                let input = PiHarness.labelled(record["args"] as? [String: Any])
                 let detail = PiHarness.toolDetail(name: name, input: input)
                 return PiHarness.toolEventPair(
                     started: true, name: name, callID: callID, kind: detail.kind, target: detail.target,
@@ -640,7 +650,10 @@ public actor PiHarness: WarmSessionHarness {
         }
 
         private func call(in record: [String: Any]) -> (name: String, callID: String) {
-            (PiHarness.plainToolName(record["toolName"] as? String ?? "tool"), record["toolCallId"] as? String ?? "")
+            let name = PiHarness.plainToolName(record["toolName"] as? String ?? "tool")
+            return (
+                HarnessToolKind.stepName(name, record["args"] as? [String: Any]), record["toolCallId"] as? String ?? ""
+            )
         }
     }
 }

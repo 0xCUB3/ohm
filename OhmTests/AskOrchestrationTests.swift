@@ -82,10 +82,11 @@ final class AskOrchestrationTests: XCTestCase {
         let child = try XCTUnwrap(UUID(uuidString: result.childThreadId).flatMap(store.thread))
         XCTAssertEqual([child.providerID, child.modelID, child.effortID], ["codex", "gpt-6.2-astra", "high"])
 
-        // Own provider's models are listed directly for root chats and omitted for children.
+        // Models are listed directly for root chats, the own provider's first, and omitted for children.
         let modelList = try XCTUnwrap(store.subagentModels(for: parent.id))
         XCTAssertTrue(modelList.contains("gpt-6.2-astra"))
         XCTAssertTrue(modelList.contains("gpt-6.2-sol"))
+        XCTAssertTrue(modelList.contains("provider `claude`: Sonnet (`claude-sonnet`)"))
         XCTAssertNil(store.subagentModels(for: child.id))
 
         // Capabilities put the chat's current provider first.

@@ -1071,7 +1071,7 @@ public final class OhmJSREPL: @unchecked Sendable {
                   const args = typeof exprOrQuery === 'object' ? exprOrQuery : { [isQuery ? 'query' : 'expression']: str(exprOrQuery), ...(isObj(opts) ? opts : {}) };
                   return __ohmDispatch('browser_evaluate', args);
                 },
-                console: (opts) => __ohmDispatch('browser_console', isObj(opts) ? opts : {}),
+                console: Object.assign((opts) => __ohmDispatch('browser_console', isObj(opts) ? opts : {}), console),
                 network: (opts) => __ohmDispatch('browser_network', isObj(opts) ? opts : {}),
                 inspect: (opts) => __ohmDispatch('browser_inspect', isObj(opts) ? opts : {}),
                 transcript: (opts) => __ohmDispatch('browser_transcript', isObj(opts) ? opts : {}),

@@ -60,21 +60,27 @@ extension AskSessionStore {
             maxDelegationDepth: AgentDelegationLimits.maxDepth, macs: macs)
     }
 
-    /// The models of the chat's own provider, so it can pick a fitting one for `delegate_task` without an extra lookup.
+    /// The models a chat can give a subagent, its own provider's first, so that it knows the names the person uses for
+    /// them without an extra lookup.
     func subagentModels(for threadID: UUID) -> String? {
         guard let chat = threadMetadataSnapshot(threadID), chat.delegatedDepth == 0 else { return nil }
         let own = selection(of: chat)
-        guard let provider = provider(own.providerID, for: chat.hostDeviceID), provider.models.count > 1 else {
-            return nil
-        }
-        let models = provider.models.prefix(12).map { model in
+        let ready = providers(for: chat.hostDeviceID).filter { $0.id == own.providerID || $0.isReady }
+        let models = (ready.first { $0.id == own.providerID }?.models ?? []).prefix(12).map { model in
             let efforts = model.efforts.map(\.id).joined(separator: ", ")
             return "- \(model.title) (`\(model.id)`)\(efforts.isEmpty ? "" : ", effort \(efforts)")"
                 + (model.id == own.modelID ? ", this chat's own" : "")
         }
+        let others = ready.filter { $0.id != own.providerID && !$0.models.isEmpty }.map { provider in
+            "- provider `\(provider.id)`: "
+                + provider.models.prefix(8).map { "\($0.title) (`\($0.id)`)" }.joined(separator: ", ")
+        }
+        guard models.count > 1 || !others.isEmpty else { return nil }
         return
-            "Models for `delegate_task` on this provider (omit `target.model` to inherit this chat's model, or pick one that fits the subtask):\n"
+            "Models for `delegate_task` (omit `target.model` to inherit this chat's model, or pick one that fits the subtask):\n"
             + models.joined(separator: "\n")
+            + (others.isEmpty
+                ? "" : "\nOn other providers, with `target.provider` too:\n" + others.joined(separator: "\n"))
     }
 
     // MARK: - Actions - Target Resolution

