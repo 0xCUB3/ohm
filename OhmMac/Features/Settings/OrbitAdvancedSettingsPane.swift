@@ -6,7 +6,6 @@ struct OrbitAdvancedSettingsPane: View {
 
     let browser: BrowserStore
     /// Why the running Ohm can't listen for the command line tool, if it can't.
-    let commandLineFailure: String?
 
     @AppStorage(OrbitSettingsView.SectionID.showsFeatureFlagsKey) private var showsFeatureFlags = false
     @Bindable private var featureFlags = BrowserWebKitFeatureFlagStore.active
@@ -95,10 +94,6 @@ struct OrbitAdvancedSettingsPane: View {
                     ),
                     underCheckbox: true
                 )
-            }
-
-            if OhmAIFeatures.shared.isEnabled {
-                OrbitCommandLineSettings(failure: commandLineFailure)
             }
 
             OrbitSettingsRow("Data portability") {

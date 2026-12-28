@@ -52,7 +52,7 @@ extension BrowserSystemPermission {
         }
         return String(
             localized:
-                "Turn on \(appName) in \(title) so this continues automatically. If it’s already on from an older build, reset it below."
+                "Turn on \(appName) in \(title) so this continues automatically."
         )
     }
 

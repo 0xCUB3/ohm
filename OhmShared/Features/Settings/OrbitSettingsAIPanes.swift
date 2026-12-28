@@ -146,6 +146,9 @@ struct OrbitAIMemorySettingsPane: View {
                         ask: ask, settingsScope: macs.scope, focusedProviderID: $focusedProviderID
                     ) {
                         permissionRows(macs)
+                        if macs.scope == .thisMac {
+                            OrbitConnectedAgentsRows(failure: ohm?.commandLineFailure)
+                        }
                         chatRows(macs)
                         if macs.scope != .allMacs { managementRows }
                     }

@@ -157,6 +157,7 @@ final class OhmMacExternalAgentHost {
                     ?? Bundle.main.bundleURL.appending(path: "Contents/Helpers/ohm").path
                 let setup = ExternalAgentSetup()
                 if FileManager.default.isExecutableFile(atPath: bundled) {
+                    Task.detached(priority: .utility) { OhmConnectedAgents.keepUp(binary: bundled) }
                     switch setup.cliSymlinkHealth(expectedTarget: bundled) {
                     case .missing, .linked(_, true), .linkedElsewhere(_, true):
                         _ = try? setup.installCLISymlink(from: bundled)
@@ -276,26 +277,7 @@ final class OhmMacExternalAgentHost {
 
     var isStopped: Bool { server?.isStopped ?? false }
     var isListening: Bool { server != nil }
-    private var statusObservers: [UUID: @MainActor (Int, Bool) -> Void] = [:]
-
-    func observeStatus(_ handler: @escaping @MainActor (Int, Bool) -> Void) -> UUID {
-        let id = UUID()
-        statusObservers[id] = handler
-        handler(connectedClientCount, isStopped)
-        return id
-    }
-
-    func stopObservingStatus(_ id: UUID) {
-        statusObservers.removeValue(forKey: id)
-    }
-
-    func notifyStatusChanged() {
-        let count = connectedClientCount
-        let stopped = isStopped
-        for observer in statusObservers.values { observer(count, stopped) }
-    }
     var connectedClients: [MCPConnectedClient] { server?.connectedClients ?? [] }
-    var connectedClientCount: Int { server?.connectedClients.count ?? 0 }
 
     func stopAgents() {
         guard let server, !server.isStopped else { return }
@@ -309,7 +291,6 @@ final class OhmMacExternalAgentHost {
             }
         }
         clients.removeAll()
-        notifyStatusChanged()
         application.stackedWindowIDs.lazy.compactMap(application.windowCoordinator.existingModel).first?.chrome
             .showNotice(
                 BrowserNotice(
@@ -321,7 +302,6 @@ final class OhmMacExternalAgentHost {
 
     func letAgentsContinue() {
         server?.resumeClients()
-        notifyStatusChanged()
     }
 
     // MARK: - Actions - Clients
@@ -401,7 +381,6 @@ final class OhmMacExternalAgentHost {
             Task { await client.dispatcher.endComputerUse() }
             clients[id] = nil
         }
-        notifyStatusChanged()
     }
 
     // MARK: - Actions - Policy
@@ -410,7 +389,7 @@ final class OhmMacExternalAgentHost {
         guard !isStopped else { return AgentPolicyContext(isPrivateSpace: true, trustDialMode: .look) }
         return AgentPolicyContext(
             trustDialMode: OhmAskTrust.saved.dial,
-            computerUseEnabled: OhmMacComputer.isEnabledForCommandLine,
+            computerUseEnabled: OhmMacComputer.isEnabled,
             approvalHandler: { [weak self] request in await self?.approves(request) ?? false },
             workspaceApprovalHandler: { [weak self] request in
                 WorkspaceApprovalDecision(allowed: await self?.approves(request) ?? false)

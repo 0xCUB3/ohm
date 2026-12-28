@@ -1,0 +1,10 @@
+{
+  "entries": [
+    {
+      "id": "one-switch-for-other-agents",
+      "category": "improved",
+      "platforms": ["mac"],
+      "message": "One switch in Agents settings connects Claude Code, Codex and your other agents to Ohm. They follow the same permission as Ohm's own agents, in other apps too."
+    }
+  ]
+}

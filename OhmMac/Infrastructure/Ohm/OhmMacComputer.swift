@@ -85,8 +85,7 @@ final class OhmMacComputer: Sendable {
     // MARK: - Static Variables
 
     static let shared = OhmMacComputer()
-    static let askEnabledKey = "ohm.ask.computerUseEnabled"
-    static let commandLineEnabledKey = "ohm.cli.computerUseEnabled"
+    static let enabledKey = "ohm.ask.computerUseEnabled"
     private static let refLifetime: Duration = .seconds(300)
     private static let imageSide: CGFloat = 1_280
     private static let keyCodes: [String: Int] = [
@@ -103,14 +102,12 @@ final class OhmMacComputer: Sendable {
         "fn": .maskSecondaryFn,
     ]
 
-    static var isEnabled: Bool { isTurnedOn(askEnabledKey, otherwise: true) }
-    static var isEnabledForCommandLine: Bool { isTurnedOn(commandLineEnabledKey, otherwise: false) }
-
-    /// Isolated launches share installed preferences, so only the environment flag enables computer use there.
-    private static func isTurnedOn(_ key: String, otherwise unset: Bool) -> Bool {
+    /// Whether agents may use other apps at all. How far they go, and whether they ask, is their permission's to say.
+    /// Isolated launches share installed preferences, so only the environment flag turns it on there.
+    static var isEnabled: Bool {
         if ProcessInfo.processInfo.environment["OHM_ENABLE_COMPUTER_USE"] == "1" { return true }
         return !BrowserLaunchEnvironment.current.requiresIsolation
-            && UserDefaults.standard.object(forKey: key) as? Bool ?? unset
+            && UserDefaults.standard.object(forKey: enabledKey) as? Bool ?? true
     }
 
     // MARK: - Variables

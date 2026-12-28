@@ -357,7 +357,7 @@ struct OrbitSettingsView: View {
                 }
             case .devices: OrbitDevicesSettingsPane(ohm: ohm)
             case .shortcuts: OrbitShortcutsSettingsPane(shortcuts: shortcuts)
-            case .advanced: OrbitAdvancedSettingsPane(browser: browser, commandLineFailure: ohm?.commandLineFailure)
+            case .advanced: OrbitAdvancedSettingsPane(browser: browser)
             case .featureFlags: OrbitFeatureFlagsSettingsPane()
             }
         }
