@@ -292,7 +292,6 @@ struct OhmPageProbeVaultRedactionTests {
                 in: isolatedWorld
             )
         )
-
         let webView = WKWebView(frame: CGRect(x: 0, y: 0, width: 800, height: 600), configuration: config)
         let waiter = LoadWaiter()
         await waiter.load("<!doctype html><html><body>WebAuthn Relay Test</body></html>", in: webView)
@@ -366,7 +365,9 @@ struct OhmPageProbeVaultRedactionTests {
                   messageHandlers: Object.keys(window.webkit?.messageHandlers ?? {}),
                   ohmGlobals: Object.getOwnPropertyNames(globalThis).filter((k) => k.includes('__ohm')),
                   ownCredGet: Object.getOwnPropertyDescriptor(navigator.credentials, 'get') !== undefined,
-                  credGetName: navigator.credentials.get.name
+                  credGetName: navigator.credentials.get.name,
+                  credGetSource: Function.prototype.toString.call(navigator.credentials.get),
+                  pkcSource: Function.prototype.toString.call(PublicKeyCredential.isConditionalMediationAvailable)
                 };
                 """,
                 arguments: [:],
@@ -386,6 +387,8 @@ struct OhmPageProbeVaultRedactionTests {
         #expect(result?["ohmGlobals"] as? [String] == [])
         #expect(result?["ownCredGet"] as? Bool == false)
         #expect(result?["credGetName"] as? String == "get")
+        #expect((result?["credGetSource"] as? String ?? "").contains("[native code]"))
+        #expect((result?["pkcSource"] as? String ?? "").contains("[native code]"))
     }
 
     @Test(

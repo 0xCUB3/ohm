@@ -1,5 +1,6 @@
 import AppKit
 import Foundation
+import OhmPageProbe
 import WebKit
 
 /// The desktop WebKit adapter for one page: the `BrowserDesktopWebView`, its
@@ -146,6 +147,12 @@ final class BrowserWebKitPageAdapter: BrowserPageEngineAdapter {
         webView.allowsLinkPreview = true
         observeWebViewState()
         let controller = webView.configuration.userContentController
+        if ownsUserContentController {
+            controller.addUserScript(
+                WKUserScript(
+                    source: ProbeScript.compatibilityMainWorldScript(),
+                    injectionTime: .atDocumentStart, forMainFrameOnly: false, in: .page))
+        }
         if allowsCredentialAccess, ownsUserContentController {
             _ = BrowserCredentialContentBridge.install(in: controller) { [weak page] message in
                 page?.receiveCredentialMessage(message)
@@ -159,6 +166,9 @@ final class BrowserWebKitPageAdapter: BrowserPageEngineAdapter {
         // only gate is the shared-controller one every bridge has: a popup runs
         // its opener's scripts against its opener's handlers.
         if ownsUserContentController {
+            _ = BrowserChallengeContentBridge.install(in: controller) { [weak page] message in
+                page?.receiveChallengeMessage(message)
+            }
             BrowserLinkHoverContentBridge.install(in: controller)
             BrowserLinkDragContentBridge.install(in: controller)
             BrowserFirstPaintContentBridge.install(in: controller)
