@@ -1017,3 +1017,133 @@ private actor ResilientTestBridge: StubOhmBrowserBridge {
             fallbackNote: "Hidden copy")
     }
 }
+
+private actor SearchFallbackBridge: StubOhmBrowserBridge {
+    private(set) var openedURLs: [URL] = []
+    private(set) var closedIDs: [UUID] = []
+    private let searchURL: URL
+    private let readResult: AgentPageReadResult
+
+    init(searchURL: URL, readResult: AgentPageReadResult) {
+        self.searchURL = searchURL
+        self.readResult = readResult
+    }
+
+    func searchAddress(for query: String) async -> URL? { searchURL }
+    func openHiddenCopy(of url: URL, like source: UUID?) async throws -> AgentTabSummary {
+        openedURLs.append(url)
+        return AgentTabSummary(
+            id: UUID(), title: "Search", urlString: url.absoluteString, isBackground: true, isHiddenCopy: true)
+    }
+    func closeTab(id: UUID) async -> Bool {
+        closedIDs.append(id)
+        return true
+    }
+    func readPage(tabID: UUID) async throws -> AgentPageReadResult { readResult }
+}
+
+@Suite("browser_search hidden copy fallback")
+struct SearchFallbackTests {
+    @Test("Refused search uses default engine hidden copy, closes it, and skips in Private Space or same endpoint")
+    func fallbackReadsAndClosesAndRespectsBoundaries() async throws {
+        let searchPage = URL(string: "https://search.example/search?q=swift+testing")!
+        let read = AgentPageReadResult(
+            title: "Search",
+            url: searchPage.absoluteString,
+            paragraphs: [
+                "Swift Testing Docs",
+                "Write expressive tests with #expect macros and suites.",
+                "Forum thread on Swift concurrency tips",
+            ],
+            links: [
+                AgentPageLink(text: "Next page", url: "https://search.example/search?q=swift&page=2"),
+                AgentPageLink(text: "Swift Testing Docs", url: "https://developer.apple.com/documentation/testing"),
+                AgentPageLink(text: "Forum thread", url: "https://forums.swift.org/t/testing"),
+            ])
+        let bridge = SearchFallbackBridge(searchURL: searchPage, readResult: read)
+        let dispatcher = AgentToolDispatcher(bridge: bridge)
+        await dispatcher.setSearchRunner { queries, _, _, _, _ in
+            queries.map {
+                BrowserFetchService.SearchResponse(query: $0, hits: [], fetched: nil, error: "Search HTTP 202")
+            }
+        }
+        let publicContext = AgentPolicyContext(
+            isPrivateSpace: false, permissions: { AgentPermissions(mode: .handsFree) })
+        let firstResult = await dispatcher.dispatch(
+            AgentToolCall(
+                id: "s1", name: "browser_search",
+                argumentsJSON: #"{"query":"swift testing","fetchTop":0,"limit":5}"#),
+            context: publicContext)
+        #expect(!firstResult.isError, "\(firstResult.contentJSON)")
+        let raw = firstResult.contentJSON
+        let data = try #require(raw.data(using: .utf8))
+        let decoded = try JSONDecoder().decode(BrowserFetchService.SearchResponse.self, from: data)
+        #expect(decoded.error == nil)
+        #expect(decoded.hits.count == 2)
+        #expect(decoded.hits[0].url == "https://developer.apple.com/documentation/testing")
+        #expect(decoded.hits[0].snippet.contains("#expect"))
+        #expect(await bridge.openedURLs == [searchPage])
+        #expect(await bridge.closedIDs.count == 1)
+
+        // Private Space must not open a hidden copy.
+        let privateBridge = SearchFallbackBridge(searchURL: searchPage, readResult: read)
+        let privateDispatcher = AgentToolDispatcher(bridge: privateBridge)
+        await privateDispatcher.setSearchRunner { queries, _, _, _, _ in
+            queries.map {
+                BrowserFetchService.SearchResponse(query: $0, hits: [], fetched: nil, error: "Search HTTP 202")
+            }
+        }
+        let privateContext = AgentPolicyContext(
+            isPrivateSpace: true, permissions: { AgentPermissions(mode: .handsFree) })
+        let privateResult = await privateDispatcher.dispatch(
+            AgentToolCall(
+                id: "s2", name: "browser_search",
+                argumentsJSON: #"{"query":"swift testing","fetchTop":0}"#),
+            context: privateContext)
+        #expect(privateResult.isError)
+        #expect(await privateBridge.openedURLs.isEmpty)
+
+        // Same refused endpoint (lite.duckduckgo.com) must not retry in a hidden copy.
+        let sameEndpoint = URL(string: "https://lite.duckduckgo.com/lite/?q=swift")!
+        let sameBridge = SearchFallbackBridge(searchURL: sameEndpoint, readResult: read)
+        let sameDispatcher = AgentToolDispatcher(bridge: sameBridge)
+        await sameDispatcher.setSearchRunner { queries, _, _, _, _ in
+            queries.map {
+                BrowserFetchService.SearchResponse(query: $0, hits: [], fetched: nil, error: "Search HTTP 202")
+            }
+        }
+        _ = await sameDispatcher.dispatch(
+            AgentToolCall(
+                id: "s3", name: "browser_search",
+                argumentsJSON: #"{"query":"swift","fetchTop":0}"#),
+            context: publicContext)
+        #expect(await sameBridge.openedURLs.isEmpty)
+
+        // Robot check returns the original error plus a plain browser_open suggestion.
+        let captchaRead = AgentPageReadResult(
+            title: "Check",
+            url: searchPage.absoluteString,
+            paragraphs: ["Our systems have detected unusual traffic from your computer network."],
+            links: [])
+        let captchaBridge = SearchFallbackBridge(searchURL: searchPage, readResult: captchaRead)
+        let captchaDispatcher = AgentToolDispatcher(bridge: captchaBridge)
+        await captchaDispatcher.setSearchRunner { queries, _, _, _, _ in
+            queries.map {
+                BrowserFetchService.SearchResponse(query: $0, hits: [], fetched: nil, error: "Search HTTP 202")
+            }
+        }
+        let captchaResult = await captchaDispatcher.dispatch(
+            AgentToolCall(
+                id: "s4", name: "browser_search",
+                argumentsJSON: #"{"query":"swift testing","fetchTop":0}"#),
+            context: publicContext)
+        #expect(!captchaResult.isError, "\(captchaResult.contentJSON)")
+        let captchaRaw = captchaResult.contentJSON
+        let captchaDecoded = try JSONDecoder().decode(
+            BrowserFetchService.SearchResponse.self, from: try #require(captchaRaw.data(using: .utf8)))
+        #expect(captchaDecoded.hits.isEmpty)
+        #expect(captchaDecoded.error?.contains("Search HTTP 202") == true)
+        #expect(captchaDecoded.error?.contains("browser_open") == true)
+        #expect(await captchaBridge.closedIDs.count == 1)
+    }
+}

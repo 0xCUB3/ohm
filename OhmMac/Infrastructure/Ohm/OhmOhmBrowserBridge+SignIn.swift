@@ -72,13 +72,15 @@ extension OhmOhmBrowserBridge {
             let submit = try? await fill(target, with: ProbeScript.vaultSubmitFormScript(expectedOrigin: target.origin))
             sent = (submit?["submitted"] as? Bool) ?? false
             if sent {
-                for _ in 0..<10 {
-                    try? await Task.sleep(for: .milliseconds(150))
-                    if target.page.live.documentURL?.absoluteString != startURL {
-                        urlChanged = true
-                        break
-                    }
+                let startCompleted = target.page.completedNavigationCount
+                let hadFailure = target.page.live.failure != nil
+                _ = await target.page.waitUntil(timeout: .seconds(5)) {
+                    target.page.enginePage.closed
+                        || target.page.live.documentURL?.absoluteString != startURL
+                        || target.page.completedNavigationCount > startCompleted
+                        || (target.page.live.failure != nil && !hadFailure)
                 }
+                urlChanged = target.page.live.documentURL?.absoluteString != startURL
             }
         }
         let finalURL = target.page.live.documentURL?.absoluteString ?? startURL

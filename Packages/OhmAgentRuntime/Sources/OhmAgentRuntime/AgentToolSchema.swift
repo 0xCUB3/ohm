@@ -1095,6 +1095,21 @@ public actor AgentToolDispatcher {
         (self.ownedDeviceController, self.ownedScheduledTaskStore) = (deviceController, scheduledTaskStore)
     }
     public func setOnDeviceOpened(_ handler: (@Sendable (String) async -> Void)?) { onDeviceOpened = handler }
+    public typealias SearchRunner =
+        @Sendable (
+            _ queries: [String], _ limit: Int, _ fetchTop: Int, _ grep: String?, _ maxChars: Int
+        ) async -> [BrowserFetchService.SearchResponse]
+    private var searchRunner: SearchRunner = { queries, limit, fetchTop, grep, maxChars in
+        await BrowserFetchService.searchMany(
+            queries: queries, limit: limit, fetchTop: fetchTop, grep: grep, maxChars: maxChars)
+    }
+    public func setSearchRunner(_ runner: SearchRunner?) {
+        searchRunner =
+            runner ?? { queries, limit, fetchTop, grep, maxChars in
+                await BrowserFetchService.searchMany(
+                    queries: queries, limit: limit, fetchTop: fetchTop, grep: grep, maxChars: maxChars)
+            }
+    }
     public func setOtherAgentTabCheck(_ check: (@Sendable (UUID) async -> Bool)?) { isTabOwnedByOtherAgent = check }
     public func setAllowsUnthreadedScheduleAccess(_ allowed: Bool, spaces: (@Sendable () async -> Set<UUID>)? = nil) {
         allowsUnthreadedScheduleAccess = allowed
@@ -2490,12 +2505,30 @@ public actor AgentToolDispatcher {
             plural: "queries", singular: "query", in: args,
             error: "browser_search requires 'query' or non-empty 'queries'")
         try await authorizeOutboundSearch(queries, context: context)
+        let limit = min(max(Self.int("limit", args) ?? 8, 1), 30)
         let fetchTop = max(Self.int("fetchTop", args) ?? (queries.count > 1 ? 2 : 3), 0)
+        let grep = Self.optionalTrimmed(Self.str("grep", args))
         let maxChars = max(Self.int("maxChars", args) ?? (fetchTop > 1 ? 3_800 : 10_000), 1)
         let allowedOrigins = await redirectOrigins(context: context)
-        var responses = await BrowserFetchService.searchMany(
-            queries: queries, limit: min(max(Self.int("limit", args) ?? 8, 1), 30), fetchTop: fetchTop,
-            grep: Self.optionalTrimmed(Self.str("grep", args)), maxChars: maxChars)
+        var responses = await searchRunner(queries, limit, fetchTop, grep, maxChars)
+        if let bridge, !context.isPrivateSpace {
+            let refused = responses.enumerated().compactMap { index, response in
+                (response.error != nil || response.hits.isEmpty) ? (index, response) : nil
+            }
+            if !refused.isEmpty {
+                let recovered = await refused.concurrentMap { index, response in
+                    (
+                        index,
+                        await Self.searchInHiddenCopy(
+                            response, bridge: bridge, limit: limit, fetchTop: fetchTop, grep: grep,
+                            maxChars: maxChars, allowedOrigins: allowedOrigins)
+                    )
+                }
+                for (index, updated) in recovered {
+                    if let updated { responses[index] = updated }
+                }
+            }
+        }
         for index in responses.indices where responses[index].fetched != nil {
             await recoverBlockedPages(
                 in: &responses[index].fetched!, context: context, maxChars: maxChars, maxLinks: 12,
@@ -2505,6 +2538,82 @@ public actor AgentToolDispatcher {
         return args["queries"] != nil
             ? OhmJSON.string(responses.map(Self.compactSearchResponse))
             : Self.json(Self.compactSearchResponse(responses[0]))
+    }
+
+    private static func isSameSearchEndpoint(_ url: URL) -> Bool {
+        url.host?.lowercased() == "lite.duckduckgo.com"
+            && (url.path.isEmpty || url.path == "/" || url.path.hasPrefix("/lite"))
+    }
+
+    private static func isSearchEngineHost(_ host: String, matching engineHosts: [String]) -> Bool {
+        let lower = host.lowercased()
+        return engineHosts.contains { raw in
+            let base = raw.lowercased().replacingOccurrences(of: "www.", with: "")
+            return !base.isEmpty && (lower == base || lower.hasSuffix("." + base))
+        }
+    }
+
+    private static func searchInHiddenCopy(
+        _ response: BrowserFetchService.SearchResponse, bridge: any OhmBrowserBridge, limit: Int, fetchTop: Int,
+        grep: String?, maxChars: Int, allowedOrigins: Set<String>?
+    ) async -> BrowserFetchService.SearchResponse? {
+        guard let searchURL = await bridge.searchAddress(for: response.query),
+            let scheme = searchURL.scheme?.lowercased(), scheme == "http" || scheme == "https"
+        else { return nil }
+        if response.error != nil, isSameSearchEndpoint(searchURL) { return nil }
+        guard let tab = try? await bridge.openHiddenCopy(of: searchURL, like: nil) else { return nil }
+        let read = try? await bridge.readPage(tabID: tab.id)
+        _ = await bridge.closeTab(id: tab.id)
+        guard let read else { return nil }
+        let body = read.paragraphs.joined(separator: "\n")
+        let lowerBody = body.lowercased()
+        let isRobotCheck =
+            BrowserFetchService.containsChallengeMarker(in: body)
+            || lowerBody.contains("unusual traffic")
+            || lowerBody.contains("verify you are human")
+            || lowerBody.contains("are not a robot")
+            || lowerBody.contains("complete the captcha")
+        let engineHosts = [searchURL.host, URL(string: read.url)?.host].compactMap { $0 }
+        var seen: Set<String> = []
+        var hits: [BrowserFetchService.SearchHit] = []
+        if !isRobotCheck {
+            for link in read.links {
+                guard hits.count < limit,
+                    let url = URL(string: link.url),
+                    let linkScheme = url.scheme?.lowercased(), linkScheme == "http" || linkScheme == "https",
+                    let host = url.host, !isSearchEngineHost(host, matching: engineHosts),
+                    seen.insert(link.url).inserted
+                else { continue }
+                let title = link.text.trimmingCharacters(in: .whitespacesAndNewlines)
+                guard !title.isEmpty else { continue }
+                let snippet: String
+                if let idx = read.paragraphs.firstIndex(where: { $0.localizedCaseInsensitiveContains(title) }) {
+                    let match = read.paragraphs[idx].trimmingCharacters(in: .whitespacesAndNewlines)
+                    let text =
+                        match.count <= title.count + 4 && idx + 1 < read.paragraphs.count
+                        ? read.paragraphs[idx + 1].trimmingCharacters(in: .whitespacesAndNewlines) : match
+                    snippet = text.count > 240 ? String(text.prefix(239)) + "…" : text
+                } else {
+                    snippet = ""
+                }
+                hits.append(BrowserFetchService.SearchHit(title: title, url: link.url, snippet: snippet))
+            }
+        }
+        guard !isRobotCheck, !hits.isEmpty else {
+            let original = response.error ?? "No search results found."
+            return BrowserFetchService.SearchResponse(
+                query: response.query, hits: [], fetched: nil,
+                error: "\(original) Open the search with browser_open to view it directly.")
+        }
+        let fetchCount = max(0, min(fetchTop, min(4, hits.count)))
+        let fetched =
+            fetchCount > 0
+            ? await BrowserFetchService.fetchMany(
+                urls: hits.prefix(fetchCount).map(\.url), maxChars: maxChars, maxLinks: 12, grep: grep,
+                allowedOrigins: allowedOrigins, question: response.query)
+            : nil
+        return BrowserFetchService.SearchResponse(
+            query: response.query, hits: hits, fetched: fetched, error: nil)
     }
     private func executeFetch(args: [String: Any], context: AgentPolicyContext) async throws -> String {
         let rawURLs = try Self.stringListOrSingle(

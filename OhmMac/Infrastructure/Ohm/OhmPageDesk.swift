@@ -32,6 +32,8 @@ final class OhmPageDesk {
     private var lastAction: ContinuousClock.Instant?
     /// The actions under way, each until it ends or a dialog holds it up.
     private var waits: [UUID: CheckedContinuation<Void, Never>] = [:]
+    /// Waiters for the chooser to take the agent's files.
+    private var fileWaits: [UUID: CheckedContinuation<Void, Never>] = [:]
     /// Whether no window shows the page.
     private let isUnseen: () -> Bool
 
@@ -74,7 +76,42 @@ final class OhmPageDesk {
 
     func give(_ files: [URL]) { waiting = .files(files) }
 
-    func takeBackFiles() { if hasFiles { waiting = .nothing } }
+    func takeBackFiles() {
+        guard hasFiles else { return }
+        waiting = .nothing
+        resumeFileWaits()
+    }
+
+    /// Waits until the page's file chooser takes the given files, `timeout` elapses, or the task is cancelled.
+    func waitForFilesTaken(timeout: Duration) async {
+        guard hasFiles else { return }
+        let id = UUID()
+        let timer = Task { @MainActor [weak self] in
+            try? await Task.sleep(for: timeout)
+            self?.fileWaits.removeValue(forKey: id)?.resume()
+        }
+        defer { timer.cancel() }
+        await withTaskCancellationHandler {
+            await withCheckedContinuation { continuation in
+                guard hasFiles else {
+                    continuation.resume()
+                    return
+                }
+                fileWaits[id] = continuation
+            }
+        } onCancel: {
+            Task { @MainActor [weak self] in
+                self?.fileWaits.removeValue(forKey: id)?.resume()
+            }
+        }
+    }
+
+    private func resumeFileWaits() {
+        guard !fileWaits.isEmpty else { return }
+        let waiting = fileWaits
+        fileWaits = [:]
+        for continuation in waiting.values { continuation.resume() }
+    }
 
     /// Answers the page's dialog. False when it shows none.
     func answer(_ accepts: Bool, text: String?) -> Bool {
@@ -98,6 +135,7 @@ final class OhmPageDesk {
     func close() {
         _ = answer(false, text: nil)
         waiting = .nothing
+        resumeFileWaits()
     }
 
     // MARK: - Actions - The page
@@ -127,6 +165,7 @@ final class OhmPageDesk {
             return []
         }
         waiting = .nothing
+        resumeFileWaits()
         return files
     }
 }
