@@ -90,7 +90,7 @@ struct OrbitAskTurnView: View, Equatable {
         let hasReply = pace?.hasReply(turn) ?? !turn.reply.isEmpty
         // A reply that took no steps takes the place of its "Working" line, rather than losing it from above as it ends.
         let work = OrbitAskWorkSummary.withoutSilentSteps(turn)
-        let showsTimeline = work.hasWorkLog || !turn.memoryReceipts.isEmpty || (turn.state.isRunning && !hasReply)
+        let showsTimeline = work.hasWorkLog || (turn.state.isRunning && !hasReply)
         VStack(alignment: .leading, spacing: 14) {
             if let wake = turn.wakeNotification {
                 OrbitAskSystemWakeRow(wake: wake, startedAt: turn.startedAt)

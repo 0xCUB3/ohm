@@ -248,11 +248,15 @@ public struct OhmServiceManager: Sendable {
 
     private func resolveSessionNonce(override: String?) -> String? {
         if let override, !override.isEmpty { return override }
-        if let env = ProcessInfo.processInfo.environment["OHM_MCP_NONCE"], !env.isEmpty { return env }
+        // `ohm-app.sock` always validates against the persistent `mcp.key`; an inner Ask harness may export
+        // an ephemeral per-thread `OHM_MCP_NONCE` for its own socket, which must not shadow `mcp.key`.
         let keyURL = appControlSocketURL.deletingLastPathComponent().appendingPathComponent("mcp.key")
-        guard let raw = try? String(contentsOf: keyURL, encoding: .utf8) else { return nil }
-        let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
-        return trimmed.isEmpty ? nil : trimmed
+        if let raw = try? String(contentsOf: keyURL, encoding: .utf8) {
+            let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+            if !trimmed.isEmpty { return trimmed }
+        }
+        if let env = ProcessInfo.processInfo.environment["OHM_MCP_NONCE"], !env.isEmpty { return env }
+        return nil
     }
 
     private func callSocket(

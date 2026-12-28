@@ -1,1 +1,1 @@
-Run preset `query` (title, url, selection, headings, status_text, visible_text, links_count) or JS `expression` (`world: "page"` for page globals; awaits promises).
+Run preset `query` (title, url, selection, headings, status_text, visible_text, links_count) or JS `expression` (`world: "page"` for page globals; awaits promises). Always pass a short user-facing `intent` describing what you are checking.

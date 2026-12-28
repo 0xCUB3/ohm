@@ -561,7 +561,8 @@ public enum AgentToolCatalog {
     public static let requestSecretToolName = "request_secret"
     public static let askQuestionToolName = "ask_question"
 
-    private static let intentDescription = "Step label"
+    private static let intentDescription =
+        "Short 3-6 word user-facing action shown in the chat timeline (e.g. 'Sampling recent Discord messages')"
 
     private static func prop(
         _ type: String, _ desc: String? = nil, default dflt: Any? = nil, min: Int? = nil, max: Int? = nil,
@@ -2086,7 +2087,10 @@ public actor AgentToolDispatcher {
             ], ["device_"]
         ),
         (
-            ["cron", "timer", "remind", "reminder", "recurring", "schedule", "watcher", "poll", "later"],
+            [
+                "cron", "timer", "remind", "reminder", "recurring", "schedule", "routine", "routines",
+                "daily", "digest", "automation", "automate", "webhook", "watcher", "poll", "later",
+            ],
             ["schedule_task", "watch_pull_request"]
         ),
         (

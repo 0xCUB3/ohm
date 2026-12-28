@@ -40,8 +40,10 @@ public struct OhmSocketClient: Sendable {
         let explicit = target.socketPath ?? environment["OHM_MCP_SOCKET"].flatMap { $0.isEmpty ? nil : $0 }
         let resolved = explicit ?? Self.discoverLocalSocketURL().path
         (socketPath, socketIsExplicit) = (resolved, explicit != nil)
+        // Only inherit `OHM_MCP_NONCE` when paired with an explicit socket; default `mcp.sock` uses `mcp.key`.
+        let envNonce = explicit != nil ? environment["OHM_MCP_NONCE"] : nil
         (nonce, self.timeoutSeconds, chatID, spaceID) = (
-            target.nonce ?? environment["OHM_MCP_NONCE"], timeoutSeconds, target.chatID, target.spaceID
+            target.nonce ?? envNonce, timeoutSeconds, target.chatID, target.spaceID
         )
         keyFileURL =
             (nonce ?? "").isEmpty

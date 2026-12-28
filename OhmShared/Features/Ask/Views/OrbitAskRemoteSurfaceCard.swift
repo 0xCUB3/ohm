@@ -19,7 +19,11 @@ struct OrbitAskRemoteSurfaceDeck: View {
 
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @Environment(\.ohmAccent) private var ohmAccent
+    #if os(iOS)
+        @Environment(\.horizontalSizeClass) private var horizontalSizeClass
+    #endif
     @State private var selectedID: UUID?
+    @State private var isExpanded = false
     @State private var lastWorkingIDs: Set<UUID> = []
 
     /// What there is still a reason to show. A page is done with once the chat is, unless the person took it over and
@@ -44,6 +48,21 @@ struct OrbitAskRemoteSurfaceDeck: View {
         orderedSurfaces.map(\.id)
     }
 
+    /// Only expand the live preview card automatically when the person took over or an app/simulator needs attention.
+    /// Background browser tabs stay tucked into compact chips until tapped.
+    private var showsPreviewCard: Bool {
+        guard let active = selectedSurface else { return false }
+        return isExpanded || thread.leaseHeldByUser || active.kind != .tab
+    }
+
+    private var prefersCornerCard: Bool {
+        #if os(iOS)
+            horizontalSizeClass == .regular
+        #else
+            true
+        #endif
+    }
+
     /// The deck makes way for a waiting approval that shows or opens the page itself, and stays hidden
     /// when Remote Live Page is disabled on the host Mac.
     private var shouldShowDeck: Bool {
@@ -57,18 +76,20 @@ struct OrbitAskRemoteSurfaceDeck: View {
     var body: some View {
         Group {
             if shouldShowDeck, let active = selectedSurface {
-                VStack(alignment: .leading, spacing: 8) {
-                    if orderedSurfaces.count > 1 {
-                        surfaceSwitcher(selected: active)
+                VStack(alignment: prefersCornerCard ? .trailing : .leading, spacing: 8) {
+                    surfaceSwitcher(selected: active)
+                    if showsPreviewCard {
+                        OrbitAskRemoteSurfaceInlineCard(
+                            surface: active,
+                            thread: thread,
+                            ask: ask,
+                            hostName: hostName,
+                            hostSymbol: hostSymbol,
+                            openHere: openHere
+                        )
+                        .frame(maxWidth: prefersCornerCard ? 360 : .infinity, alignment: .leading)
+                        .transition(reduceMotion ? .opacity : OhmMotion.inPlaceTransition)
                     }
-                    OrbitAskRemoteSurfaceInlineCard(
-                        surface: active,
-                        thread: thread,
-                        ask: ask,
-                        hostName: hostName,
-                        hostSymbol: hostSymbol,
-                        openHere: openHere
-                    )
                 }
                 .transition(reduceMotion ? .opacity : OhmMotion.inPlaceTransition)
                 .onAppear {
@@ -104,6 +125,10 @@ struct OrbitAskRemoteSurfaceDeck: View {
             OhmMotion.resolved(OhmMotion.morph, reduceMotion: reduceMotion),
             value: surfaceIDs
         )
+        .animation(
+            OhmMotion.resolved(OhmMotion.micro, reduceMotion: reduceMotion),
+            value: showsPreviewCard
+        )
     }
 
     // MARK: - Actions - Subviews
@@ -112,10 +137,17 @@ struct OrbitAskRemoteSurfaceDeck: View {
         ScrollView(.horizontal, showsIndicators: false) {
             HStack(spacing: 6) {
                 ForEach(orderedSurfaces) { surface in
-                    let isSelected = surface.id == selected.id
+                    let isSelected = surface.id == selected.id && showsPreviewCard
                     Button {
                         withAnimation(OhmMotion.resolved(OhmMotion.micro, reduceMotion: reduceMotion)) {
-                            selectedID = surface.id
+                            if selectedID == surface.id, showsPreviewCard, !thread.leaseHeldByUser,
+                                surface.kind == .tab
+                            {
+                                isExpanded = false
+                            } else {
+                                selectedID = surface.id
+                                isExpanded = true
+                            }
                         }
                     } label: {
                         HStack(spacing: 5) {

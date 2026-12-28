@@ -1,1 +1,1 @@
-Run sandboxed Playwright-style JS on Ohm tabs (`page`, `page.locator`, `tabs.get`, `withTab`, `withTabs`, `snapshot`, `click`, `fill`, `fs`). Defaults to active attached/owned tab.
+Run sandboxed Playwright-style JS on Ohm tabs (`page`, `page.locator`, `tabs.get`, `withTab`, `withTabs`, `snapshot`, `click`, `fill`, `fs`). Defaults to active attached/owned tab. Always pass a short user-facing `intent` describing what this step is checking or doing.

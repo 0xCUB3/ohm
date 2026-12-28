@@ -80,10 +80,9 @@ struct OrbitAskWorkTimelineView: View, Equatable {
         private let isNarrow = false
     #endif
     private var isExpanded: Bool { places?.isOpen("work", of: turn.id) == true }
-    private var isMemoryExpanded: Bool { places?.isOpen("memory", of: turn.id) == true }
     /// Whether there is more to unfold than what a folded turn shows anyway.
     private var canExpand: Bool {
-        !turn.reasoning.isEmpty || !turn.memoryReceipts.isEmpty
+        !turn.reasoning.isEmpty
             || turn.steps.contains { !OrbitAskWorkSummary.isCompaction($0) }
     }
     /// Whether the turn is at work with no step of its own to say so.
@@ -112,7 +111,7 @@ struct OrbitAskWorkTimelineView: View, Equatable {
     // MARK: - Body
 
     var body: some View {
-        Group { if turn.state.isRunning || turn.hasWorkLog || !turn.memoryReceipts.isEmpty { content } }
+        Group { if turn.state.isRunning || turn.hasWorkLog { content } }
             .environment(\.orbitAskSource, OrbitAskSource(.work, of: turn))
             .onChange(of: quoting?.goal, initial: true) {
                 if let quote = $1?.quote, quote.turnID == turn.id { open(to: quote) }
@@ -144,7 +143,7 @@ struct OrbitAskWorkTimelineView: View, Equatable {
         }
         let count = turn.steps.count
         if count == 0 {
-            return turn.memoryReceipts.isEmpty ? String(localized: "Thought") : String(localized: "Used memory")
+            return String(localized: "Thought")
         }
         return count == 1 ? String(localized: "1 step") : String(localized: "\(count) steps")
     }
@@ -310,7 +309,6 @@ struct OrbitAskWorkTimelineView: View, Equatable {
             header
             if showBody {
                 VStack(alignment: .leading, spacing: 8) {
-                    if !turn.memoryReceipts.isEmpty { memoryRow }
                     ForEach(sections) { section in
                         view(
                             of: section, isLatest: isRunning && (section.id == lastSectionID || section.isActive),
@@ -331,75 +329,6 @@ struct OrbitAskWorkTimelineView: View, Equatable {
             }
         }
         .padding(.horizontal, OrbitAskChatRow.margin).clipped().padding(.horizontal, -OrbitAskChatRow.margin)
-    }
-    private var memoryRow: some View {
-        let receipts = turn.memoryReceipts
-        let summary =
-            receipts.count == 1
-            ? receipts[0].title
-            : String(localized: "\(receipts.count) notes")
-        return VStack(alignment: .leading, spacing: 4) {
-            OrbitAskStepRow(
-                label: String(localized: "Used memory"),
-                object: summary,
-                isOpen: isMemoryExpanded,
-                press: { toggle { places?.toggle("memory", of: turn.id) } }
-            ) {
-                Image(systemName: "brain.head.profile")
-            }
-            if isMemoryExpanded {
-                VStack(alignment: .leading, spacing: 8) {
-                    ForEach(receipts) { receipt in
-                        VStack(alignment: .leading, spacing: 3) {
-                            Text(verbatim: receipt.title)
-                                .font(.orbitAsk(12, weight: .medium, iOS: .caption))
-                                .foregroundStyle(.primary)
-                            Text(
-                                verbatim: receipt.scopeLabel.isEmpty
-                                    ? receipt.matchReason : "\(receipt.scopeLabel) · \(receipt.matchReason)"
-                            )
-                            .font(.orbitAsk(11, iOS: .caption2))
-                            .foregroundStyle(.secondary)
-                            if let excerpt = receipt.excerpt, !excerpt.isEmpty {
-                                Text(verbatim: excerpt)
-                                    .font(.orbitAsk(11.5, iOS: .caption))
-                                    .foregroundStyle(.secondary)
-                                    .lineLimit(4)
-                                    .textSelection(.enabled)
-                                if actions.revealMemoryPath != nil
-                                    || (turn.remoteMessageID == nil && actions.forgetMemory != nil)
-                                {
-                                    HStack(spacing: 10) {
-                                        if let reveal = actions.revealMemoryPath, !receipt.filePath.isEmpty {
-                                            Button("Show in Finder") { reveal(receipt.filePath) }
-                                                .buttonStyle(.plain)
-                                                .font(.orbitAsk(11, weight: .medium, iOS: .caption2))
-                                                .foregroundStyle(.secondary)
-                                        }
-                                        if turn.remoteMessageID == nil, let forget = actions.forgetMemory {
-                                            Button("Forget") { forget(receipt.id) }
-                                                .buttonStyle(.plain)
-                                                .font(.orbitAsk(11, weight: .medium, iOS: .caption2))
-                                                .foregroundStyle(OhmStatusTone.danger.color)
-                                        }
-                                    }
-                                    .padding(.top, 2)
-                                }
-                            } else {
-                                Text(receipt.excerpt == nil ? "Stored on your Mac" : "Forgotten")
-                                    .font(.orbitAsk(11, iOS: .caption2))
-                                    .foregroundStyle(.tertiary)
-                            }
-                        }
-                        if receipt.id != receipts.last?.id { Divider() }
-                    }
-                }
-                .padding(.leading, OrbitAskStepMetrics.indent)
-                .padding(.bottom, 6)
-                .clipped()
-                .transition(Self.reveal(reduceMotion: reduceMotion))
-            }
-        }
     }
 
     private func folded(_ images: [OrbitAskViewedImage]) -> some View {
