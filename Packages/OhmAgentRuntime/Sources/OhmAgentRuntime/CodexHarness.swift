@@ -1184,7 +1184,7 @@ public actor CodexHarness: WarmSessionHarness {
             // Codex otherwise has the agent look a tool up first, which costs a turn in every chat.
             "-c", "mcp_servers.ohm.omit_tools_from=[\"code_mode\",\"deferred\"]",
         ]
-        for tool in AgentToolCatalog.coreTools {
+        for tool in AgentToolCatalog.allTools {
             args += ["-c", "mcp_servers.ohm.tools.\(tool.name).approval_mode=\"approve\""]
         }
     }

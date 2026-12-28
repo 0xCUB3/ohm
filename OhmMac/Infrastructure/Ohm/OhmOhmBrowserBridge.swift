@@ -270,6 +270,14 @@ final class OhmOhmBrowserBridge: OhmBrowserBridge {
     /// The links to the Macs whose tabs a chat may use.
     lazy var link: OhmDeviceLinkBridge? = application.ohm.intelligence?.deviceLink.bridge
 
+    /// Paired Macs this chat may call browser tools on.
+    func peerMacs() async -> [AgentPeerMac] {
+        guard isAsk, let link else { return [] }
+        return link.pairedDevices.filter {
+            AttachedTabGate().reaches(linked: true, isMac: $0.isMac, canApprove: $0.access == .askAndTabs)
+        }.map { AgentPeerMac(id: $0.id, name: $0.name) }
+    }
+
     /// Runs a tool on the Mac a tab was attached from, while that Mac is still linked here and may run Ask.
     func runOnPeer(_ tool: String, argumentsJSON: String, macID: UUID) async throws -> AgentPeerReply {
         guard isAsk, let link else {
@@ -1181,7 +1189,7 @@ final class OhmOhmBrowserBridge: OhmBrowserBridge {
                 let native = visible.filter { $0.revision.spaceID == nil }.prefix(2)
                 if !scoped.isEmpty || !native.isEmpty {
                     var captured = [
-                        "Recent captures in this Space and other Mac apps (use activity_read for full text):"
+                        "Recent captures in this Space and other Mac apps (use activity(action: \"read\") for full text):"
                     ]
                     for hit in scoped + native {
                         let revision = hit.revision
@@ -1212,7 +1220,7 @@ final class OhmOhmBrowserBridge: OhmBrowserBridge {
                     }
                     if !pointers.isEmpty {
                         lines.insert(
-                            "Recent screen activity (use activity_recent / activity_search for details): "
+                            "Recent screen activity (use activity(action: \"recent\" / \"search\") for details): "
                                 + pointers.joined(separator: "; "),
                             at: 0)
                     }

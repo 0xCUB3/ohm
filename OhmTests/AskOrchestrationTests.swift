@@ -768,10 +768,10 @@ final class AskOrchestrationTests: XCTestCase {
     }
 
     func testCoreToolsIncludeOrchestratorCapabilitiesAndTaskCancel() {
-        XCTAssertTrue(AgentToolCatalog.coreToolNames.contains("orchestrator_capabilities"))
-        XCTAssertTrue(AgentToolCatalog.coreToolNames.contains("task_cancel"))
-        XCTAssertTrue(AgentToolCatalog.coreToolNames.contains("delegate_task"))
-        XCTAssertTrue(AgentToolCatalog.coreToolNames.contains("task_status"))
+        XCTAssertTrue(AgentToolCatalog.askMCPToolNames.contains("orchestrator_capabilities"))
+        XCTAssertTrue(AgentToolCatalog.askMCPToolNames.contains("task_cancel"))
+        XCTAssertTrue(AgentToolCatalog.askMCPToolNames.contains("delegate_task"))
+        XCTAssertTrue(AgentToolCatalog.askMCPToolNames.contains("task_status"))
     }
 
     func testFullSubagentReplyPreservedInStatusAndWakeWhileDividerSummaryIsPlainText() async throws {

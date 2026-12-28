@@ -214,17 +214,9 @@ struct ComputerHandTests {
 
     // MARK: - Actions - Tool discovery
 
-    @Test("Web app discovery and the compact computer summary direct agents to browser tools")
-    func webAppDiscovery() async throws {
-        let dispatcher = AgentToolDispatcher(artifactsDirectory: FileManager.default.temporaryDirectory)
-        let result = await dispatcher.dispatch(
-            AgentToolCall(name: "tool_search", argumentsJSON: #"{"query":"Discord","limit":1}"#))
-        let matches = try #require(OhmJSON.parseObject(result.contentJSON)?["matches"] as? [[String: Any]])
-        #expect((matches.first?["name"] as? String)?.hasPrefix("browser_") == true)
-
-        let catalog = await dispatcher.dispatch(AgentToolCall(name: "tool_search", argumentsJSON: #"{"query":"*"}"#))
-        let tools = try #require(OhmJSON.parseObject(catalog.contentJSON)?["tools"] as? [[String: String]])
-        let summary = try #require(tools.first { $0["name"] == "computer" }?["summary"])
+    @Test("The computer description directs agents to browser tools for websites")
+    func webAppDiscovery() throws {
+        let summary = AskPack.current.description(ofTool: "computer")
         #expect(summary.contains("browser_*"))
     }
 

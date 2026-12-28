@@ -266,8 +266,11 @@ private actor TwoMacBridge: StubOhmBrowserBridge {
     private var isConnected = true
     private var takenOut: Set<UUID> = []
     private var leaving: UUID?
+    private var peers: [AgentPeerMac] = []
     private var opened: [AgentTabSummary] = []
 
+    func setPeers(_ peers: [AgentPeerMac]) { self.peers = peers }
+    func peerMacs() async -> [AgentPeerMac] { peers }
     func disconnect() { isConnected = false }
     func takeOut(_ id: UUID) { takenOut.insert(id) }
     func takeOutDuringNextCall(_ id: UUID) { leaving = id }
@@ -315,5 +318,36 @@ private actor TwoMacBridge: StubOhmBrowserBridge {
                 "paragraphs": ["Ready to Submit. Order GPA.3312-4478-9921-55501"],
             ]
         return AgentPeerReply(isError: false, contentJSON: OhmJSON.string(answer))
+    }
+}
+
+extension AgentPeerTabTests {
+    @Test("Explicit mac parameter routes browser tools to the named paired Mac and fails closed")
+    func explicitMacParameterRoutesAndFailsClosed() async throws {
+        let miniID = UUID()
+        let bridge = TwoMacBridge()
+        await bridge.setPeers([AgentPeerMac(id: miniID, name: "Mac mini")])
+        let dispatcher = AgentToolDispatcher(bridge: bridge)
+        let res = await dispatcher.dispatch(
+            AgentToolCall(name: "browser_tabs", argumentsJSON: #"{"mac":"mini"}"#),
+            context: AgentPolicyContext(trustDialMode: .look))
+        #expect(!res.isError)
+        #expect(res.contentJSON.contains(#""mac":"Mac mini""#))
+        #expect(await bridge.calls.map(\.macID) == [miniID])
+        #expect(await bridge.localWork.isEmpty)
+
+        // Unknown Mac name fails closed without touching this Mac.
+        let missing = await dispatcher.dispatch(
+            AgentToolCall(name: "browser_tabs", argumentsJSON: #"{"mac":"studio"}"#),
+            context: AgentPolicyContext(trustDialMode: .look))
+        #expect(missing.isError && missing.contentJSON.contains("Mac mini"))
+        #expect(await bridge.calls.count == 1)
+
+        // Private Space blocks routing to another Mac.
+        let priv = await dispatcher.dispatch(
+            AgentToolCall(name: "browser_tabs", argumentsJSON: #"{"mac":"mini"}"#),
+            context: AgentPolicyContext(isPrivateSpace: true, trustDialMode: .look))
+        #expect(priv.isError)
+        #expect(await bridge.calls.count == 1)
     }
 }

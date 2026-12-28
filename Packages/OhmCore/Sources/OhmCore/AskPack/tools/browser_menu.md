@@ -1,1 +1,0 @@
-List Ohm commands (default), downloads, history, or saved pages (`query` filters), or run command `do` in `tabID` (Reader, translate, zoom, find, pin, save, mute, duplicate, split, reopen, adblock, clear cookies, print, inspect, Settings).

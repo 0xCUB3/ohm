@@ -283,7 +283,8 @@ struct SmartStdioBridgeTests {
             (try await bridge.request(4, "tools/list")["result"] as? [String: Any])?["tools"] as? [[String: Any]])
         let names = Set(tools.compactMap { $0["name"] as? String })
         #expect(names == AgentToolCatalog.mcpToolNames)
-        #expect(Set(["browser_evaluate", "browser_console", "browser_network"]).isSubset(of: names))
+        #expect(names.contains("browser_repl") && !names.contains("tool_search") && !names.contains("tool_call"))
+        #expect(!names.contains("browser_evaluate") && !names.contains("browser_console"))
 
         let resources = try #require(
             (try await bridge.request(5, "resources/list")["result"] as? [String: Any])?["resources"]
@@ -302,14 +303,14 @@ struct SmartStdioBridgeTests {
         #expect(await bridge.finish() == 0)
     }
 
-    @Test("Default-socket bridge serves the compact external catalog while Ohm is closed")
+    @Test("Default-socket bridge serves the unified external catalog while Ohm is closed")
     func defaultSocketOfflineCompactToolsList() async throws {
         let missing = "/tmp/ohm-absent-default-\(UUID().uuidString.prefix(8)).sock"
         let bridge = StdioHarness(options: .init(socketPath: missing, socketIsExplicit: false))
         let tools = try #require(
             (try await bridge.request(1, "tools/list")["result"] as? [String: Any])?["tools"] as? [[String: Any]])
         let names = Set(tools.compactMap { $0["name"] as? String })
-        #expect(names == AgentToolCatalog.coreToolNames.intersection(AgentToolCatalog.mcpToolNames))
+        #expect(names == AgentToolCatalog.mcpToolNames)
         #expect(!names.contains("delegate_task") && !names.contains("browser_console"))
         #expect(await bridge.finish() == 0)
     }
@@ -403,11 +404,9 @@ struct ExternalClientAccessTests {
         #expect(targeted.keyFileURL == URL(fileURLWithPath: "/tmp/mcp.key"))
         #expect(OhmSocketClient(target: OhmLiveTarget(nonce: "abc"), environment: [:]).resolvedNonce() == "abc")
         let options = OhmMCPStdioBridge.Options(client: plain)
-        #expect(
-            !options.socketIsExplicit && options.launchApp != nil && options.nonce == nil
-                && options.useCompactToolCatalog)
+        #expect(!options.socketIsExplicit && options.launchApp != nil && options.nonce == nil)
         let targetedOptions = OhmMCPStdioBridge.Options(client: targeted)
-        #expect(targetedOptions.launchApp == nil && !targetedOptions.useCompactToolCatalog)
+        #expect(targetedOptions.launchApp == nil)
     }
 
     @Test(
@@ -766,8 +765,9 @@ struct NewMCPToolTests {
         await #expect(throws: AgentDispatchError.self) { _ = try await vault.writeFiles(values: ["a/b": "x"]) }
         await #expect(throws: AgentDispatchError.self) { _ = try await vault.writeFiles(values: ["": "x"]) }
 
-        // browser_copy is promoted into coreToolNames.
-        #expect(AgentToolCatalog.coreToolNames.contains("browser_copy"))
+        // browser_copy is a REPL helper, not a top-level tool.
+        #expect(AgentToolCatalog.replOnlyToolNames.contains("browser_copy"))
+        #expect(!AgentToolCatalog.askMCPToolNames.contains("browser_copy"))
 
         // browser_snapshot rejects typo {"tab": ...} immediately and fast-fails on empty Start Page.
         let browser = DevToolsBridge()
@@ -890,7 +890,7 @@ struct NewMCPToolTests {
     }
 
     @Test(
-        "Compact external MCP catalog serves core tools, omits false annotations on read-only tools, and supports tool_search + tool_call"
+        "External MCP catalog serves the single list directly, keeps annotations accurate, and refuses hidden/search tools"
     )
     func compactExternalMCPCatalogAndAnnotations() async throws {
         try await withTempDir("ext-compact") { dir in
@@ -898,7 +898,7 @@ struct NewMCPToolTests {
             let browser = DevToolsBridge()
             let server = OhmUnixMCPServer(
                 socketURL: socketURL, dispatcher: AgentToolDispatcher(bridge: browser),
-                requireNonceHandshake: false, allowWorkspaceTools: false, useCompactToolCatalog: true)
+                requireNonceHandshake: false, allowWorkspaceTools: false)
             try await server.start()
             defer { Task { await server.stop() } }
             let fd = try connectRaw(socketURL.path)
@@ -907,8 +907,10 @@ struct NewMCPToolTests {
             let listReply = try await rawRPC(fd, ["jsonrpc": "2.0", "id": 1, "method": "tools/list"])
             let tools = try #require((listReply["result"] as? [String: Any])?["tools"] as? [[String: Any]])
             let names = Set(tools.compactMap { $0["name"] as? String })
-            #expect(names == AgentToolCatalog.coreToolNames.intersection(AgentToolCatalog.mcpToolNames))
+            #expect(names == AgentToolCatalog.mcpToolNames)
             #expect(!names.contains("delegate_task") && !names.contains("browser_console"))
+            #expect(!names.contains("tool_search") && !names.contains("tool_call"))
+            #expect(names.contains("device") && names.contains("memory") && names.contains("activity"))
             let openTool = try #require(tools.first { $0["name"] as? String == "browser_open" })
             let openAnnotations = try #require(openTool["annotations"] as? [String: Any])
             #expect(openAnnotations["readOnlyHint"] == nil)
@@ -919,50 +921,23 @@ struct NewMCPToolTests {
             #expect(tabsAnnotations["readOnlyHint"] as? Bool == true)
             #expect(tabsAnnotations["destructiveHint"] == nil && tabsAnnotations["openWorldHint"] == nil)
 
-            let searchReply = try await rawRPC(
-                fd,
-                [
-                    "jsonrpc": "2.0", "id": 2, "method": "tools/call",
-                    "params": ["name": "tool_search", "arguments": ["query": "device_act"]],
-                ])
-            let searchJSON = try #require(OhmJSON.parseObject(toolText(searchReply)))
-            let matches = try #require(searchJSON["matches"] as? [[String: Any]])
-            let deviceAct = try #require(matches.first { $0["name"] as? String == "device_act" })
-            #expect(deviceAct["summary"] as? String == AskPack.current.description(ofTool: "device_act"))
-            #expect(searchJSON["visualGuide"] == nil)
+            for refused in ["tool_search", "tool_call", "browser_console", "workspace_read", "device_act"] {
+                let reply = try await rawRPC(
+                    fd,
+                    [
+                        "jsonrpc": "2.0", "id": 2, "method": "tools/call",
+                        "params": ["name": refused, "arguments": [String: Any]()],
+                    ])
+                #expect((reply["error"] as? [String: Any])?["code"] as? Int == -32601, "\(refused)")
+            }
 
-            let visualReply = try await rawRPC(
-                fd,
-                [
-                    "jsonrpc": "2.0", "id": 4, "method": "tools/call",
-                    "params": ["name": "tool_search", "arguments": ["query": "ohm-visual"]],
-                ])
-            let visualJSON = try #require(OhmJSON.parseObject(toolText(visualReply)))
-            #expect((visualJSON["matches"] as? [[String: Any]])?.isEmpty == true)
-            #expect(visualJSON["available"] == nil)
-            let visualGuide = try #require(visualJSON["visualGuide"] as? String)
-            #expect(visualGuide == AskPack.current[.visualsGuide])
-            #expect(visualGuide.contains("text/ohm") && visualGuide.contains("text/glsl"))
-
-            let glslReply = try await rawRPC(
-                fd,
-                [
-                    "jsonrpc": "2.0", "id": 5, "method": "tools/call",
-                    "params": ["name": "tool_search", "arguments": ["query": "glsl shader"]],
-                ])
-            let glslJSON = try #require(OhmJSON.parseObject(toolText(glslReply)))
-            #expect(glslJSON["visualGuide"] as? String == AskPack.current[.visualsGuide])
-
-            let callReply = try await rawRPC(
+            let replReply = try await rawRPC(
                 fd,
                 [
                     "jsonrpc": "2.0", "id": 3, "method": "tools/call",
-                    "params": [
-                        "name": "tool_call",
-                        "arguments": ["name": "browser_console", "arguments": ["level": "error"]],
-                    ],
+                    "params": ["name": "browser_repl", "arguments": ["code": "await console({level:'error'})"]],
                 ])
-            #expect(!isToolError(callReply) && toolText(callReply).contains("Failed to load /api/user"))
+            #expect(replReply["error"] == nil)
         }
     }
 
@@ -1210,21 +1185,13 @@ struct AgentShellAdmissionTests {
             let fullAgainTools = (fullAgain["tools"] as? [[String: Any]]) ?? []
             #expect(OhmJSON.string(fullTools) == OhmJSON.string(fullAgainTools))
 
-            let expectedCompact = fullTools.filter {
-                guard let name = $0["name"] as? String else { return false }
-                return AgentToolCatalog.coreToolNames.contains(name)
-            }
-            let compact = OhmMCPProtocol.toolsListResult(includeWorkspaceTools: includeWorkspace, compactOnly: true)
-            let compactTools = (compact["tools"] as? [[String: Any]]) ?? []
-            #expect(OhmJSON.string(compactTools) == OhmJSON.string(expectedCompact))
-
-            let excluded = Set(compactTools.prefix(2).compactMap { $0["name"] as? String })
+            let excluded = Set(fullTools.prefix(2).compactMap { $0["name"] as? String })
             let filtered = OhmMCPProtocol.toolsListResult(
-                includeWorkspaceTools: includeWorkspace, excludedTools: excluded, compactOnly: true)
+                includeWorkspaceTools: includeWorkspace, excludedTools: excluded)
             let filteredNames = Set(
                 ((filtered["tools"] as? [[String: Any]]) ?? []).compactMap { $0["name"] as? String })
             #expect(filteredNames.isDisjoint(with: excluded))
-            #expect(filteredNames.count == compactTools.count - excluded.count)
+            #expect(filteredNames.count == fullTools.count - excluded.count)
         }
     }
 
@@ -1240,7 +1207,6 @@ struct AgentShellAdmissionTests {
             socketURL: sock,
             sessionNonce: nonce,
             requireNonceHandshake: true,
-            useCompactToolCatalog: true,
             dispatcherFactory: { _ in AgentToolDispatcher(bridge: MockBrowserBridge()) },
             clientAuthorizationHandler: { _ in
                 try? await Task.sleep(for: .milliseconds(10))

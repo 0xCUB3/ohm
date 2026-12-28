@@ -1,0 +1,1 @@
+Wait with zero tokens until something finishes. Background commands/downloads: `action` `start` (`command` or `downloadId`, `title`, `folder`, `timeoutSeconds`), `list`, or `stop` (`id`). Pull requests: `pr_watch` (`repository`, `prNumber`, `until`), `pr_unwatch` (`id` or `repository`+`prNumber`), or `pr_list`. End your turn after starting a watch.

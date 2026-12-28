@@ -990,8 +990,8 @@ public enum HarnessToolKind: String, Sendable, Codable, Equatable, Hashable {
         "browser_", "vault_", "memory_", "workspace_", "thread_", "orchestrator_", "device_", "activity_",
     ]
     private static let exactOhmToolNames: Set<String> = [
-        "computer", "delegate_task", "task_status", "task_cancel", "watch_pull_request", "watch_background",
-        "schedule_task", "request_secret", "ask_question", "worktree_handoff", "tool_search", "tool_call",
+        "computer", "device", "thread", "watch", "memory", "activity",
+        "delegate_task", "task_status", "task_cancel", "schedule_task", "request_secret", "ask_question",
     ]
     private static let shellNames: Set<String> = ["sh", "bash", "zsh", "fish", "dash", "ksh"]
     private static let agentRuntimePathFragments = [
@@ -1016,12 +1016,9 @@ public enum HarnessToolKind: String, Sendable, Codable, Equatable, Hashable {
         return trimmed
     }
 
-    /// The tool a call is really for, with what it is given, when it goes through Ohm's `tool_call`.
+    /// The tool a call is for, with its arguments.
     static func calledTool(_ raw: String, _ arguments: [String: Any]?) -> (name: String, arguments: [String: Any]?) {
-        guard canonicalOhmToolName(raw).lowercased() == "tool_call", let name = arguments?["name"] as? String,
-            !name.isEmpty
-        else { return (raw, arguments) }
-        return (name, arguments?["arguments"] as? [String: Any])
+        (raw, arguments)
     }
 
     public static func isOhmToolName(_ raw: String, server: String? = nil) -> Bool {
@@ -1043,7 +1040,8 @@ public enum HarnessToolKind: String, Sendable, Codable, Equatable, Hashable {
         case "workspace_read", "workspace_list", "workspace_locate": return .read
         case "workspace_write", "workspace_edit", "workspace_create": return .edit
         case "workspace_run": return .command
-        case "orchestrator_capabilities", "delegate_task", "task_status", "task_cancel": return .agent
+        case "orchestrator_capabilities", "delegate_task", "task_status", "task_cancel", "thread": return .agent
+        case "memory": return .memory
         case "computer": return .other
         default: break
         }

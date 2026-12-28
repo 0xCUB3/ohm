@@ -244,8 +244,7 @@ struct ACPLatencyTests {
                     return String(
                         arg.dropFirst("mcp_servers.ohm.tools.".count).dropLast(".approval_mode=\"approve\"".count))
                 })
-            #expect(approvedTools == AgentToolCatalog.coreToolNames)
-            #expect(approvedTools.contains("tool_call"))
+            #expect(approvedTools == AgentToolCatalog.askMCPToolNames)
         }
     }
 

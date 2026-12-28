@@ -211,11 +211,8 @@ public actor OhmUnixMCPServer {
     public var sessionNonce: String { serveContext.expectedNonce }
     public var requireNonceHandshake: Bool { serveContext.requireNonceHandshake }
     public var preAuthTimeoutSeconds: TimeInterval { serveContext.preAuthTimeoutSeconds }
-    /// Serves the `workspace_*` tools too. Only Ohm's per-thread Ask sockets set this; external clients never can.
+    /// Serves the Ask orchestration tools and `ask_question`. Only Ohm's per-thread Ask sockets set this.
     public var allowWorkspaceTools: Bool { serveContext.allowWorkspaceTools }
-    /// When true, `tools/list` returns only `AgentToolCatalog.coreToolNames` while `tools/call` still accepts every
-    /// allowed tool (discoverable via `tool_search`).
-    public var useCompactToolCatalog: Bool { serveContext.useCompactToolCatalog }
     private let serveContext: ServeContext
     private let acceptQueue = DispatchQueue(label: "ohm.unix.mcp.accept", attributes: .concurrent)
     private let registry = ClientRegistry()
@@ -240,7 +237,7 @@ public actor OhmUnixMCPServer {
     private init(
         socketURL: URL, dispatcher: AgentToolDispatcher?, dispatcherSource: DispatcherSource,
         sessionNonce: String, requireNonceHandshake: Bool, preAuthTimeoutSeconds: TimeInterval,
-        allowWorkspaceTools: Bool, useCompactToolCatalog: Bool,
+        allowWorkspaceTools: Bool,
         excludedToolNamesProvider: @escaping @Sendable () async -> Set<String>,
         policyContextProvider: @escaping @Sendable () async -> AgentPolicyContext,
         targetTabPolicyContextProvider: (@Sendable (UUID?) async -> AgentPolicyContext)?,
@@ -252,7 +249,7 @@ public actor OhmUnixMCPServer {
         self.dispatcher = dispatcher
         self.serveContext = ServeContext(
             registry: registry, acceptQueue: acceptQueue, dispatcherSource: dispatcherSource,
-            allowWorkspaceTools: allowWorkspaceTools, useCompactToolCatalog: useCompactToolCatalog,
+            allowWorkspaceTools: allowWorkspaceTools,
             excludedToolNamesProvider: excludedToolNamesProvider, expectedNonce: sessionNonce,
             requireNonceHandshake: requireNonceHandshake, preAuthTimeoutSeconds: max(0.05, preAuthTimeoutSeconds),
             policyContextProvider: policyContextProvider,
@@ -272,14 +269,13 @@ public actor OhmUnixMCPServer {
         clientAuthorizationHandler: (@Sendable (MCPClientIdentity) async -> MCPClientAuthDecision)? = nil,
         onClientConnectionsChanged: (@Sendable ([MCPConnectedClient]) -> Void)? = nil,
         allowWorkspaceTools: Bool = false,
-        useCompactToolCatalog: Bool = false,
         excludedToolNamesProvider: @escaping @Sendable () async -> Set<String> = { [] }
     ) {
         self.init(
             socketURL: socketURL, dispatcher: dispatcher, dispatcherSource: .shared(dispatcher),
             sessionNonce: sessionNonce, requireNonceHandshake: requireNonceHandshake,
             preAuthTimeoutSeconds: preAuthTimeoutSeconds, allowWorkspaceTools: allowWorkspaceTools,
-            useCompactToolCatalog: useCompactToolCatalog, excludedToolNamesProvider: excludedToolNamesProvider,
+            excludedToolNamesProvider: excludedToolNamesProvider,
             policyContextProvider: policyContextProvider,
             targetTabPolicyContextProvider: targetTabPolicyContextProvider,
             clientAuthorizationHandler: clientAuthorizationHandler,
@@ -294,7 +290,6 @@ public actor OhmUnixMCPServer {
         sessionNonce: String,
         requireNonceHandshake: Bool = true,
         preAuthTimeoutSeconds: TimeInterval = 5.0,
-        useCompactToolCatalog: Bool = false,
         dispatcherFactory: @escaping @Sendable (_ clientInfo: MCPClientIdentity) async -> AgentToolDispatcher,
         clientAuthorizationHandler: (@Sendable (MCPClientIdentity) async -> MCPClientAuthDecision)? = nil,
         onClientConnectionsChanged: (@Sendable ([MCPConnectedClient]) -> Void)? = nil,
@@ -306,7 +301,7 @@ public actor OhmUnixMCPServer {
             socketURL: socketURL, dispatcher: nil, dispatcherSource: .factory(dispatcherFactory),
             sessionNonce: sessionNonce, requireNonceHandshake: requireNonceHandshake,
             preAuthTimeoutSeconds: preAuthTimeoutSeconds, allowWorkspaceTools: false,
-            useCompactToolCatalog: useCompactToolCatalog, excludedToolNamesProvider: { [] },
+            excludedToolNamesProvider: { [] },
             policyContextProvider: policyContextProvider,
             targetTabPolicyContextProvider: targetTabPolicyContextProvider,
             clientAuthorizationHandler: clientAuthorizationHandler,
@@ -770,13 +765,13 @@ public actor OhmUnixMCPServer {
                 id: id,
                 OhmMCPProtocol.toolsListResult(
                     includeWorkspaceTools: context.allowWorkspaceTools, excludedTools: excluded,
-                    pack: context.pack, compactOnly: context.useCompactToolCatalog))
+                    pack: context.pack))
         case "resources/list":
             return OhmMCPProtocol.result(id: id, OhmMCPProtocol.resourcesListResult())
         case "resources/templates/list":
             return OhmMCPProtocol.result(id: id, OhmMCPProtocol.resourceTemplatesListResult())
         case "tools/call":
-            guard var name = params?["name"] as? String, !name.isEmpty else {
+            guard let name = params?["name"] as? String, !name.isEmpty else {
                 return OhmMCPProtocol.error(id: id, code: -32602, message: "Missing tool name")
             }
             let excluded = await context.excludedToolNamesProvider()
@@ -788,27 +783,11 @@ public actor OhmUnixMCPServer {
                 return OhmMCPProtocol.stoppedReply(id: id, method: method)
             }
             var args = (params?["arguments"] as? [String: Any]) ?? [:]
-            if name == "tool_call" {
-                guard let targetName = args["name"] as? String, !targetName.isEmpty, targetName != "tool_call" else {
-                    return OhmMCPProtocol.error(
-                        id: id, code: -32602, message: "tool_call requires a non-empty target 'name' (not 'tool_call')")
-                }
-                guard isAllowed(targetName) else {
-                    return OhmMCPProtocol.error(id: id, code: -32601, message: "Tool not found: \(targetName)")
-                }
-                if let rawArgs = args["arguments"] {
-                    guard let objectArgs = rawArgs as? [String: Any] else {
-                        return OhmMCPProtocol.error(
-                            id: id, code: -32602, message: "tool_call 'arguments' must be an object")
-                    }
-                    args = objectArgs
-                } else {
-                    args = [:]
-                }
-                name = targetName
-            }
             // MCP clients get compact JPEG screenshots unless they ask for PNG.
-            if name == "browser_screenshot" || name == "device_screenshot", args["format"] == nil {
+            if name == "browser_screenshot"
+                || (name == "device" && (args["action"] as? String)?.lowercased() == "screenshot"),
+                args["format"] == nil
+            {
                 args["format"] = "jpeg"
             }
             let targetTabID = ((args["tabID"] ?? args["tabId"] ?? args["tab_id"]) as? String).flatMap(
@@ -864,7 +843,6 @@ private struct ServeContext: Sendable {
     let acceptQueue: DispatchQueue
     let dispatcherSource: DispatcherSource
     let allowWorkspaceTools: Bool
-    let useCompactToolCatalog: Bool
     let excludedToolNamesProvider: @Sendable () async -> Set<String>
     let expectedNonce: String
     let requireNonceHandshake: Bool

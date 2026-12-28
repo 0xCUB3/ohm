@@ -276,7 +276,7 @@ struct AgentToolSchemaHardeningTests {
             }
         )
 
-        let result = await dispatcher.dispatch(
+        let result = await dispatcher.dispatchFromREPL(
             AgentToolCall(name: "browser_evaluate", argumentsJSON: #"{"expression":"1 + 1"}"#),
             context: context
         )
@@ -344,7 +344,7 @@ struct AgentToolSchemaHardeningTests {
             let bridge = HardeningTestBridge(url: rawURL)
             let dispatcher = AgentToolDispatcher(bridge: bridge)
             let context = AgentPolicyContext(trustDialMode: .handsFree)
-            let result = await dispatcher.dispatch(
+            let result = await dispatcher.dispatchFromREPL(
                 AgentToolCall(name: "browser_evaluate", argumentsJSON: #"{"expression":"1 + 1"}"#),
                 context: context
             )
@@ -441,7 +441,7 @@ struct AgentToolSchemaHardeningTests {
             )
         )
         _ = await dispatcher.dispatch(AgentToolCall(name: "browser_read", argumentsJSON: "{}"), context: context)
-        _ = await dispatcher.dispatch(
+        _ = await dispatcher.dispatchFromREPL(
             AgentToolCall(name: "browser_evaluate", argumentsJSON: #"{"expression":"1 + 1"}"#),
             context: context
         )
@@ -452,7 +452,7 @@ struct AgentToolSchemaHardeningTests {
         #expect(req.proposedAction.origin == "https://other.example")
 
         await dispatcher.resetScopeForNewRun()
-        _ = await dispatcher.dispatch(
+        _ = await dispatcher.dispatchFromREPL(
             AgentToolCall(name: "browser_evaluate", argumentsJSON: #"{"expression":"1 + 1"}"#),
             context: context
         )

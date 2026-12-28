@@ -208,13 +208,11 @@ public enum OhmMCPProtocol {
         let name: String
         let schema: Any
         let annotations: [String: Any]
-        let isCore: Bool
     }
 
     private struct CachedToolsList: @unchecked Sendable {
         let descriptions: [String]
         let full: [[String: Any]]
-        let compact: [[String: Any]]
     }
 
     private static let mcpToolSchemas: [CachedToolSchema] = decodeSchemas(AgentToolCatalog.mcpTools)
@@ -235,18 +233,15 @@ public enum OhmMCPProtocol {
                 annotations["openWorldHint"] = false
                 if def.isIdempotent { annotations["idempotentHint"] = true }
             }
-            return CachedToolSchema(
-                name: def.name, schema: schema, annotations: annotations,
-                isCore: AgentToolCatalog.coreToolNames.contains(def.name))
+            return CachedToolSchema(name: def.name, schema: schema, annotations: annotations)
         }
     }
 
-    /// `includeWorkspaceTools` adds the `workspace_*` and orchestration tools that only Ohm's own Ask harnesses may call.
+    /// `includeWorkspaceTools` selects the Ask agent tool list (adds orchestration and `ask_question`).
     public static func toolsListResult(
         includeWorkspaceTools: Bool = false,
         excludedTools: Set<String> = [],
-        pack: AskPack = .current,
-        compactOnly: Bool = false
+        pack: AskPack = .current
     ) -> [String: Any] {
         let schemas = includeWorkspaceTools ? askMCPToolSchemas : mcpToolSchemas
         let descriptions = schemas.map { pack.description(ofTool: $0.name) }
@@ -261,17 +256,13 @@ public enum OhmMCPProtocol {
                 if !entry.annotations.isEmpty { tool["annotations"] = entry.annotations }
                 return tool
             }
-            let compact: [[String: Any]] = zip(schemas, full).compactMap { entry, tool in
-                entry.isCore ? tool : nil
-            }
-            let built = CachedToolsList(descriptions: descriptions, full: full, compact: compact)
+            let built = CachedToolsList(descriptions: descriptions, full: full)
             cache[includeWorkspaceTools] = built
             return built
         }
-        let base = compactOnly ? cached.compact : cached.full
-        if excludedTools.isEmpty { return ["tools": base] }
+        if excludedTools.isEmpty { return ["tools": cached.full] }
         return [
-            "tools": base.filter {
+            "tools": cached.full.filter {
                 guard let name = $0["name"] as? String else { return false }
                 return !excludedTools.contains(name)
             }
@@ -311,7 +302,7 @@ public enum OhmMCPProtocol {
             : error(id: id, code: -32004, message: stoppedByUserMessage, data: payload)
     }
 
-    private static let pictureToolNames: Set<String> = ["browser_screenshot", "device_screenshot", "browser_media"]
+    private static let pictureToolNames: Set<String> = ["browser_screenshot", "device", "browser_media"]
 
     /// `tools/call` result for a dispatched tool. Pictures become a native MCP image block plus a metadata text
     /// block, never base64 stuffed in a string.

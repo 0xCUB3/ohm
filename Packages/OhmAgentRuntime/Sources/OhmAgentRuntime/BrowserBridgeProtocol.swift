@@ -700,12 +700,22 @@ public struct BrowserMediaAudioTranscript: Sendable {
     }
 }
 
+/// A paired Mac reachable over Device Link.
+public struct AgentPeerMac: Sendable, Equatable, Identifiable {
+    public let id: UUID
+    public let name: String
+
+    public init(id: UUID, name: String) { (self.id, self.name) = (id, name) }
+}
+
 // MARK: - Bridge Protocol
 
 /// Bridge protocol implemented by `Apps/OhmMac` (and test doubles) to expose live browser tabs to agents.
 public protocol OhmBrowserBridge: Sendable {
     func listTabs(includePrivate: Bool) async -> [AgentTabSummary]
     func takenOutTabs() async -> Set<UUID>
+    /// Paired Macs this chat may call browser tools on.
+    func peerMacs() async -> [AgentPeerMac]
     /// Runs `tool` on linked Mac `macID`, which must still be one this Mac may reach.
     func runOnPeer(_ tool: String, argumentsJSON: String, macID: UUID) async throws -> AgentPeerReply
     func activeTabID() async -> UUID?
@@ -811,6 +821,7 @@ public protocol OhmBrowserBridge: Sendable {
 
 extension OhmBrowserBridge {
     public func takenOutTabs() async -> Set<UUID> { [] }
+    public func peerMacs() async -> [AgentPeerMac] { [] }
     public func runOnPeer(_ tool: String, argumentsJSON: String, macID: UUID) async throws -> AgentPeerReply {
         throw BrowserBridgeError.unsupportedAction("Tabs on another Mac can't be reached from here.")
     }

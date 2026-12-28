@@ -350,14 +350,7 @@ struct OhmReactiveWatchersTests {
                 context: lookCtx)
             #expect(worktree.isError)
 
-            // P1 #24: tool_search in Look mode hides act-only tools.
-            let lookSearch = await dispatcher.dispatch(
-                AgentToolCall(name: "tool_search", argumentsJSON: #"{"query":"*"}"#), context: lookCtx)
-            for forbidden in ["workspace_write", "browser_act", "device_act", "schedule_task", "request_secret"] {
-                #expect(!lookSearch.contentJSON.contains("\"\(forbidden)\""))
-            }
-
-            // Numeric crash guards on device_act.
+            // Numeric crash guards on device.
             for badArgs in [
                 #"{"deviceId":"X","action":"tap","x":"NaN","y":1}"#,
                 #"{"deviceId":"X","action":"tap","x":"Infinity","y":1}"#,
@@ -366,7 +359,7 @@ struct OhmReactiveWatchersTests {
                 #"{"deviceId":"X","action":"longPress","x":10,"y":10,"durationMs":-1}"#,
                 #"{"deviceId":"X","action":"swipe","x":1,"y":1,"x2":2,"y2":2,"durationMs":99999}"#,
             ] {
-                let res = await dispatcher.dispatch(AgentToolCall(name: "device_act", argumentsJSON: badArgs))
+                let res = await dispatcher.dispatch(AgentToolCall(name: "device", argumentsJSON: badArgs))
                 #expect(res.isError)
             }
         }
@@ -374,7 +367,7 @@ struct OhmReactiveWatchersTests {
 
     // MARK: - Tool Wiring & Compact Catalog Tests
 
-    @Test("Reactive watcher tools, lifecycle tools, tool_search, and compact tools/list work end-to-end")
+    @Test("Reactive watcher tool works end-to-end in the single catalog and respects Private Spaces")
     func toolWiringAndCompactCatalog() async throws {
         try await withTempDir { dir in
             let threadID = UUID()
@@ -389,59 +382,30 @@ struct OhmReactiveWatchersTests {
             await dispatcher.setReactiveWatcherProviders(
                 threadID: threadID, pullRequestWatcher: { prWatcher })
 
-            let coreWatchers = ["watch_pull_request", "schedule_task"]
-            let secondary = ["thread_fork", "thread_merge_back", "worktree_handoff"]
-            for tool in coreWatchers {
-                #expect(AgentToolCatalog.coreToolNames.contains(tool))
+            for tool in ["watch", "schedule_task"] {
                 #expect(AgentToolCatalog.askMCPToolNames.contains(tool))
                 #expect(!AgentToolCatalog.mcpToolNames.contains(tool))
             }
-            for tool in secondary {
-                #expect(!AgentToolCatalog.coreToolNames.contains(tool))
-                #expect(AgentToolCatalog.askMCPToolNames.contains(tool))
-                #expect(!AgentToolCatalog.mcpToolNames.contains(tool))
-            }
-            for (query, expected) in [
-                ("watch", "watch_pull_request"), ("pr", "watch_pull_request"), ("timer", "schedule_task"),
-                ("background", "schedule_task"), ("fork", "thread_fork"), ("merge", "thread_merge_back"),
-                ("worktree", "worktree_handoff"),
-            ] {
-                let res = await dispatcher.dispatch(
-                    AgentToolCall(name: "tool_search", argumentsJSON: #"{"query":"\#(query)"}"#))
-                #expect(!res.isError && res.contentJSON.contains("\"\(expected)\""))
+            for removed in ["watch_pull_request", "watch_background", "thread_fork", "thread_merge_back", "worktree_handoff"] {
+                #expect(!AgentToolCatalog.askMCPToolNames.contains(removed))
             }
 
             let privateCtx = AgentPolicyContext(isPrivateSpace: true)
-            let privateSearch = await dispatcher.dispatch(
-                AgentToolCall(name: "tool_search", argumentsJSON: #"{"query":"*"}"#), context: privateCtx)
-            for tool in coreWatchers + secondary { #expect(!privateSearch.contentJSON.contains("\"\(tool)\"")) }
             #expect(
                 await dispatcher.dispatch(
-                    AgentToolCall(name: "watch_pull_request", argumentsJSON: #"{"action":"list"}"#), context: privateCtx
+                    AgentToolCall(name: "watch", argumentsJSON: #"{"action":"pr_list"}"#), context: privateCtx
                 ).isError)
 
             let prRes = await dispatcher.dispatch(
                 AgentToolCall(
-                    name: "watch_pull_request",
-                    argumentsJSON: #"{"action":"watch","repository":"ohm/ohm","prNumber":12,"until":"merged"}"#))
+                    name: "watch",
+                    argumentsJSON: #"{"action":"pr_watch","repository":"ohm/ohm","prNumber":12,"until":"merged"}"#))
             #expect(!prRes.isError && prWatcher.activeWatchCount == 1)
             let prUnwatch = await dispatcher.dispatch(
                 AgentToolCall(
-                    name: "watch_pull_request",
-                    argumentsJSON: #"{"action":"unwatch","repository":"ohm/ohm","prNumber":12}"#))
+                    name: "watch",
+                    argumentsJSON: #"{"action":"pr_unwatch","repository":"ohm/ohm","prNumber":12}"#))
             #expect(!prUnwatch.isError && prWatcher.activeWatchCount == 0)
-
-            for (name, args) in [
-                ("thread_fork", #"{"threadID":"\#(threadID.uuidString)","title":"Fork"}"#),
-                (
-                    "thread_merge_back",
-                    #"{"sourceThreadID":"\#(threadID.uuidString)","targetThreadID":"\#(UUID().uuidString)","summary":"done"}"#
-                ),
-                ("worktree_handoff", #"{"branch":"feat/live"}"#),
-            ] {
-                #expect(await !dispatcher.dispatch(AgentToolCall(name: name, argumentsJSON: args)).isError)
-            }
-            #expect(lifecycle.events.withLock { $0 == ["fork", "merge", "handoff:feat/live"] })
 
             // The folder an agent names on another Mac reaches the host that runs the task.
             _ = await dispatcher.dispatch(
@@ -456,8 +420,7 @@ struct OhmReactiveWatchersTests {
             defer { try? FileManager.default.removeItem(at: sockDir) }
             let sock = sockDir.appendingPathComponent("compact.sock")
             let server = OhmUnixMCPServer(
-                socketURL: sock, dispatcher: dispatcher, requireNonceHandshake: false,
-                allowWorkspaceTools: true, useCompactToolCatalog: true)
+                socketURL: sock, dispatcher: dispatcher, requireNonceHandshake: false, allowWorkspaceTools: true)
             try await server.start()
             defer { Task { await server.stop() } }
             let fd = try #require(OhmMCPStdioBridge.connectUnixSocket(path: sock.path))
@@ -470,17 +433,17 @@ struct OhmReactiveWatchersTests {
             }
             let listReply = try await rpc(["jsonrpc": "2.0", "id": 1, "method": "tools/list"])
             let listed = ((listReply["result"] as? [String: Any])?["tools"] as? [[String: Any]]) ?? []
-            #expect(Set(listed.compactMap { $0["name"] as? String }) == AgentToolCatalog.coreToolNames)
+            #expect(Set(listed.compactMap { $0["name"] as? String }) == AgentToolCatalog.askMCPToolNames)
 
             let callReply = try await rpc([
                 "jsonrpc": "2.0", "id": 2, "method": "tools/call",
-                "params": ["name": "watch_pull_request", "arguments": ["action": "list"]],
+                "params": ["name": "watch", "arguments": ["action": "pr_list"]],
             ])
             #expect(callReply["error"] == nil && (callReply["result"] as? [String: Any])?["isError"] as? Bool == false)
         }
     }
 
-    @Test("Allows watch_pull_request in Look mode while blocking Private Spaces")
+    @Test("Allows watch PR actions in Look mode while blocking Private Spaces")
     func pullRequestWatcherAllowedInLookModeAndBlockedInPrivateSpace() async throws {
         try await withTempDir { dir in
             let threadID = UUID()
@@ -498,22 +461,29 @@ struct OhmReactiveWatchersTests {
 
             let watchPR = await dispatcher.dispatch(
                 AgentToolCall(
-                    name: "watch_pull_request",
-                    argumentsJSON: #"{"action":"watch","repository":"ohm/ohm","prNumber":99,"until":"merged"}"#),
+                    name: "watch",
+                    argumentsJSON: #"{"action":"pr_watch","repository":"ohm/ohm","prNumber":99,"until":"merged"}"#),
                 context: lookCtx)
             #expect(!watchPR.isError && prWatcher.activeWatchCount == 1)
+
+            // Background start/stop stay blocked in Look mode.
+            #expect(
+                await dispatcher.dispatch(
+                    AgentToolCall(name: "watch", argumentsJSON: #"{"action":"start","command":"echo hi"}"#),
+                    context: lookCtx
+                ).isError)
 
             // Private Spaces still block it even in Look mode.
             #expect(
                 await dispatcher.dispatch(
-                    AgentToolCall(name: "watch_pull_request", argumentsJSON: #"{"action":"list"}"#),
+                    AgentToolCall(name: "watch", argumentsJSON: #"{"action":"pr_list"}"#),
                     context: privateLookCtx
                 ).isError)
             #expect(
                 await dispatcher.dispatch(
                     AgentToolCall(
-                        name: "watch_pull_request",
-                        argumentsJSON: #"{"action":"watch","repository":"ohm/ohm","prNumber":100,"until":"merged"}"#),
+                        name: "watch",
+                        argumentsJSON: #"{"action":"pr_watch","repository":"ohm/ohm","prNumber":100,"until":"merged"}"#),
                     context: privateLookCtx
                 ).isError)
             #expect(prWatcher.activeWatchCount == 1)

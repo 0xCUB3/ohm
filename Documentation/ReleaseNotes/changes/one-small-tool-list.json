@@ -1,0 +1,10 @@
+{
+  "entries": [
+    {
+      "id": "one-small-tool-list",
+      "category": "improved",
+      "platforms": ["mac", "ios"],
+      "message": "Agents now see Ohm's full set of 26 tools directly with no search step, including devices, chats, memory, activity, and paired Macs on browser tools."
+    }
+  ]
+}
