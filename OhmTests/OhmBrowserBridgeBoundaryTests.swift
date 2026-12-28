@@ -316,7 +316,7 @@ final class OhmBrowserBridgeBoundaryTests: XCTestCase {
     }
 
     func testATurnThePersonBeganClosesTheTabsItLeftAlone() async throws {
-        let app = try makeApplication()
+        let app = try BrowserMacApplication()
         try await withNormalWindow(in: app) { model in
             let space = try XCTUnwrap(app.browser.shownSpace)
             let page = try Self.url("about:blank")
