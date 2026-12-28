@@ -247,16 +247,18 @@ struct OrbitAskWorkTimelineView: View, Equatable {
         let active = entries.filter { $0.step?.isActive == true }
         return active.isEmpty && !hasReply ? entries.suffix(1).filter { $0.thought != nil } : active
     }
-    private static func viewedImages(in steps: [BrowserAskStep], folder: String?) -> [OrbitAskViewedImage] {
+    private static func viewedImages(in steps: [BrowserAskStep], folder: String?) -> [OrbitAskPictureItem] {
         var order: [String] = []
-        var byPath: [String: OrbitAskViewedImage] = [:]
+        var byPath: [String: OrbitAskPictureItem] = [:]
         for step in steps {
             guard let path = step.picture(in: folder) else { continue }
+            let name = step.pictureName(in: folder) ?? (path as NSString).lastPathComponent
             let size = step.pictureSize.map { CGSize(width: $0.width, height: $0.height) }
             let existing = byPath[path]
             if existing == nil { order.append(path) }
-            byPath[path] = OrbitAskViewedImage(
-                path: path, size: size ?? existing?.size, finishedAt: step.finishedAt ?? existing?.finishedAt)
+            byPath[path] = OrbitAskPictureItem(
+                name: name, source: path, knownSize: size ?? existing?.knownSize,
+                refreshID: step.finishedAt ?? existing?.refreshID)
         }
         return order.compactMap { byPath[$0] }
     }
@@ -300,11 +302,14 @@ struct OrbitAskWorkTimelineView: View, Equatable {
         let workSectionCount = sections.count(where: \.isWork)
         let tasks = showBody ? [] : turn.steps.filter(showsFolded)
         let compaction = showBody ? nil : turn.steps.last(where: OrbitAskWorkSummary.isCompaction)
-        let shownInReply = showBody ? Set<String>() : Set(OrbitAskMarkdown.files(in: turn.reply))
+        let shownInReply =
+            showBody
+            ? Set<String>()
+            : Set(OrbitAskMarkdown.files(in: turn.reply) + OrbitAskMarkdown.linkedImageFiles(in: turn.reply))
         let collapsedImages =
             showBody
             ? []
-            : Self.viewedImages(in: turn.steps, folder: actions.folder).filter { !shownInReply.contains($0.path) }
+            : Self.viewedImages(in: turn.steps, folder: actions.folder).filter { !shownInReply.contains($0.source) }
         return VStack(alignment: .leading, spacing: 0) {
             header
             if showBody {
@@ -331,13 +336,17 @@ struct OrbitAskWorkTimelineView: View, Equatable {
         .padding(.horizontal, OrbitAskChatRow.margin).clipped().padding(.horizontal, -OrbitAskChatRow.margin)
     }
 
-    private func folded(_ images: [OrbitAskViewedImage]) -> some View {
-        VStack(alignment: .leading, spacing: 4) {
-            OrbitAskViewedImagesView(images: Array(images.prefix(Self.maximumFoldedImages)))
+    private func folded(_ images: [OrbitAskPictureItem]) -> some View {
+        let showsAll = places?.isOpen("images", of: turn.id) == true
+        let visible = showsAll ? images : Array(images.prefix(Self.maximumFoldedImages))
+        return VStack(alignment: .leading, spacing: 4) {
+            OrbitAskViewedImagesView(images: visible, allImages: images)
             if images.count > Self.maximumFoldedImages {
-                Button("Show All \(images.count)") { toggle { places?.setOpen("work", of: turn.id) } }
-                    .buttonStyle(.plain).font(.orbitAsk(12, iOS: .caption)).foregroundStyle(.secondary)
-                    .contentShape(Rectangle().inset(by: OrbitAskStepMetrics.touchInset))
+                Button(showsAll ? String(localized: "Show Fewer") : String(localized: "Show All \(images.count)")) {
+                    toggle { places?.toggle("images", of: turn.id) }
+                }
+                .buttonStyle(.plain).font(.orbitAsk(12, iOS: .caption)).foregroundStyle(.secondary)
+                .contentShape(Rectangle().inset(by: OrbitAskStepMetrics.touchInset))
             }
         }
     }

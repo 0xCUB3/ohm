@@ -198,6 +198,11 @@ enum OrbitAskMarkdown {
         return result
     }
 
+    /// The raster image files that `text` links to, such as `[chart.png](charts/sales.png)`.
+    static func linkedImageFiles(in text: String) -> [String] {
+        linkedFiles(in: text).filter(ChatFileLink.isImagePath)
+    }
+
     /// Returns `(title, link)` when `line` is nothing but one standalone Markdown file link.
     static func standaloneFileLink(in line: String) -> (title: String, link: ChatFileLink)? {
         let trimmed = line.trimmingCharacters(in: .whitespaces)

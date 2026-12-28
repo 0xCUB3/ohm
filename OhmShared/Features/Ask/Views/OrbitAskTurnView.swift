@@ -476,12 +476,11 @@ private struct OrbitAskPromptView: View, Equatable {
             let pictures = turn.attachments.filter { $0.isImage && (!isRemote || !$0.path.isEmpty) }
             let files = turn.attachments.filter { !pictures.contains($0) }
             if !pictures.isEmpty {
-                HStack(spacing: 6) {
-                    ForEach(pictures) {
-                        OrbitAskPictureView(name: $0.filename, source: $0.path, tallest: 96)
-                            .environment(\.orbitAskHostFiles, nil)
-                    }
-                }
+                OrbitAskViewedImagesView(
+                    images: pictures.map { OrbitAskPictureItem(name: $0.filename, source: $0.path) },
+                    maxHeight: 96, singleMaxHeight: 120, spacing: 6
+                )
+                .environment(\.orbitAskHostFiles, nil)
             }
             ForEach(turn.elements) { element in
                 pill(element.title, symbol: "chevron.left.forwardslash.chevron.right").help(element.place)

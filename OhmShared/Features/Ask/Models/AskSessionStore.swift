@@ -4,6 +4,7 @@ import LocalAuthentication
 import Observation
 import OhmCore
 import OhmDeviceLink
+import UniformTypeIdentifiers
 
 #if os(macOS)
     import OhmAgentRuntime
@@ -3190,9 +3191,12 @@ final class AskSessionStore {
             previewTabIDs[id] = Array((ids.sorted { $0.uuidString < $1.uuidString } + previous).prefix(6))
         case .stepFinished(let callID, let isError, let failure):
             var pictureToMeasure: String?
+            var keptPictureToShrink: String?
             var finished: ProblemReportEvent?
             let workspacePath = threadMetadata(id)?.workspacePath
             let isLocalThread = threadMetadata(id)?.hostDeviceID == nil
+            let picturesRoot = picturesRootURL
+            let chatPicturesFolder = picturesDirectory(for: id)
             setTurn(turnID, in: id, syncsShell: false) { turn in
                 guard let index = turn.steps.firstIndex(where: { $0.id == callID }) else { return }
                 turn.steps[index].isFinished = true
@@ -3200,13 +3204,56 @@ final class AskSessionStore {
                 turn.steps[index].failure = failure
                 turn.steps[index].finishedAt = .now
                 keepWork(of: &turn.steps[index])
-                if isLocalThread, !isError, turn.steps[index].pictureSize == nil {
-                    pictureToMeasure = turn.steps[index].picture(in: workspacePath)
+                if isLocalThread, !isError {
+                    if let picturePath = turn.steps[index].originalPicture(in: workspacePath),
+                        turn.steps[index].keptPicture == nil
+                    {
+                        if Self.shouldKeepCopy(of: picturePath, excludingRoot: picturesRoot),
+                            let copied = Self.snapshotTemporaryPicture(
+                                at: picturePath, callID: callID, into: chatPicturesFolder)
+                        {
+                            turn.steps[index].keptPicture = copied
+                            keptPictureToShrink = copied
+                        } else if turn.steps[index].pictureSize == nil {
+                            pictureToMeasure = picturePath
+                        }
+                    } else if turn.steps[index].pictureSize == nil {
+                        pictureToMeasure = turn.steps[index].picture(in: workspacePath)
+                    }
                 }
                 finished = ProblemReportEvent(step: turn.steps[index])
             }
             if let finished { noteForReport(finished, in: id) }
-            if let picturePath = pictureToMeasure {
+            if let snapshotPath = keptPictureToShrink {
+                Task { [weak self] in
+                    let result = await Self.compactKeptPicture(at: snapshotPath, in: chatPicturesFolder)
+                    guard let self else { return }
+                    let stillExists =
+                        self.threadMetadata(id)?.turns.first(where: { $0.id == turnID })?
+                        .steps.contains(where: { $0.id == callID }) == true
+                    guard stillExists else {
+                        if let compacted = result.path, compacted != snapshotPath {
+                            try? FileManager.default.removeItem(atPath: compacted)
+                        }
+                        return
+                    }
+                    var oldToRemove: String?
+                    self.setTurn(turnID, in: id, syncsShell: false) { turn in
+                        guard let index = turn.steps.firstIndex(where: { $0.id == callID }) else { return }
+                        if let compacted = result.path, turn.steps[index].keptPicture == snapshotPath,
+                            compacted == snapshotPath || FileManager.default.fileExists(atPath: compacted)
+                        {
+                            if compacted != snapshotPath { oldToRemove = snapshotPath }
+                            turn.steps[index].keptPicture = compacted
+                        }
+                        if let measured = result.size, turn.steps[index].pictureSize == nil {
+                            turn.steps[index].pictureSize = measured
+                        }
+                    }
+                    if let oldToRemove { try? FileManager.default.removeItem(atPath: oldToRemove) }
+                    self.save()
+                }
+            } else if let picturePath = pictureToMeasure {
                 Task { [weak self] in
                     guard let measured = await Self.measureImageDimensions(at: picturePath) else { return }
                     self?.setTurn(turnID, in: id, syncsShell: false) { turn in
@@ -3709,12 +3756,20 @@ final class AskSessionStore {
         return isCurrent(mac, generation) ? work : nil
     }
 
+    private var picturesRootURL: URL {
+        archive.url.deletingLastPathComponent().appending(path: "Pictures", directoryHint: .isDirectory)
+    }
+
+    func picturesDirectory(for id: UUID) -> URL {
+        picturesRootURL.appending(path: id.uuidString, directoryHint: .isDirectory)
+    }
+
     private func forgetPictures(of id: UUID) {
         let fm = FileManager.default
         func contents(_ folder: URL) -> [URL] {
             (try? fm.contentsOfDirectory(at: folder, includingPropertiesForKeys: nil)) ?? []
         }
-        let folders = contents(archive.url.deletingLastPathComponent().appending(path: "Pictures")).filter { folder in
+        let folders = contents(picturesRootURL).filter { folder in
             UUID(uuidString: folder.lastPathComponent).map { $0 == id || threadMetadata($0) == nil } ?? false
         }
         guard !folders.isEmpty else { return }
@@ -3723,7 +3778,7 @@ final class AskSessionStore {
                 let turns = thread.isCold ? (threadArchive(for: thread.id).read()?.turns ?? []) : thread.turns
                 var copy = thread
                 copy.turns = turns
-                return copy.shownFiles
+                return copy.shownFiles + copy.turns.flatMap { OrbitAskMarkdown.linkedImageFiles(in: $0.reply) }
             }.map { ($0 as NSString).lastPathComponent })
         for folder in folders {
             let pictures = contents(folder)
@@ -4018,6 +4073,119 @@ final class AskSessionStore {
         let home = NSHomeDirectory()
         if path == home { return "~" }
         return path.hasPrefix(home + "/") ? "~" + String(path.dropFirst(home.count)) : path
+    }
+
+    nonisolated private static let maximumKeptPictureBytes = 50 * 1024 * 1024
+    nonisolated private static let maximumKeptPicturePixels = 1_600
+
+    nonisolated private static func shouldKeepCopy(of path: String, excludingRoot root: URL) -> Bool {
+        let rootPath = root.resolvingSymlinksInPath().path(percentEncoded: false)
+        let candidatePath = URL(filePath: path).resolvingSymlinksInPath().path(percentEncoded: false)
+        if candidatePath == rootPath || candidatePath.hasPrefix(rootPath + "/") { return false }
+        return BrowserAskStep.isTemporaryPath(path)
+    }
+
+    /// Snapshots a temporary image immediately via APFS copy before the agent can remove it in the next command.
+    nonisolated private static func snapshotTemporaryPicture(
+        at path: String, callID: String, into folder: URL
+    ) -> String? {
+        let fm = FileManager.default
+        let source = URL(filePath: path)
+        guard let values = try? source.resourceValues(forKeys: [.isRegularFileKey, .fileSizeKey]),
+            values.isRegularFile == true,
+            let size = values.fileSize, size > 0, size <= maximumKeptPictureBytes
+        else { return nil }
+        let ext = (path as NSString).pathExtension.lowercased()
+        let stem = ((path as NSString).lastPathComponent as NSString).deletingPathExtension
+            .replacing(/[^A-Za-z0-9._-]+/, with: "-").trimmingCharacters(in: CharacterSet(charactersIn: "-_."))
+        let safeStem = stem.isEmpty ? "image" : String(stem.prefix(48))
+        let digest = String(BrowserAskPageContext.fingerprint(of: "\(callID)|\(path)").prefix(12))
+        let targetName = ext.isEmpty ? "\(digest)-\(safeStem)" : "\(digest)-\(safeStem).\(ext)"
+        let target = folder.appending(path: targetName)
+        do {
+            try fm.createDirectory(at: folder, withIntermediateDirectories: true)
+            if fm.fileExists(atPath: target.path(percentEncoded: false)) {
+                try? fm.removeItem(at: target)
+            }
+            try fm.copyItem(at: source, to: target)
+            return target.path(percentEncoded: false)
+        } catch {
+            return nil
+        }
+    }
+
+    /// Measures and shrinks a snapshotted temporary image to a compact HEIC/JPEG/PNG copy when smaller.
+    nonisolated static func compactKeptPicture(
+        at path: String, in folder: URL
+    ) async -> (path: String?, size: BrowserAskStep.PictureSize?) {
+        await Task.detached(priority: .utility) {
+            let sourceURL = URL(filePath: path)
+            guard let source = CGImageSourceCreateWithURL(sourceURL as CFURL, nil),
+                let properties = CGImageSourceCopyPropertiesAtIndex(source, 0, nil) as? [CFString: Any],
+                let rawWidth = properties[kCGImagePropertyPixelWidth] as? Int,
+                let rawHeight = properties[kCGImagePropertyPixelHeight] as? Int,
+                rawWidth > 0, rawHeight > 0
+            else { return (nil, nil) }
+            let swapsAxes = (5...8).contains(properties[kCGImagePropertyOrientation] as? Int ?? 1)
+            let width = swapsAxes ? rawHeight : rawWidth
+            let height = swapsAxes ? rawWidth : rawHeight
+            let measured = BrowserAskStep.PictureSize(width: width, height: height)
+            let sourceSize =
+                (try? FileManager.default.attributesOfItem(atPath: path)[.size] as? Int) ?? Int.max
+            let isTall = Double(height) > 2.6 * Double(width)
+            let maxSide =
+                isTall
+                ? min(Int((Double(maximumKeptPicturePixels) * Double(height) / Double(width) / 2).rounded(.up)), 8_000)
+                : maximumKeptPicturePixels
+            let targetMax = min(max(width, height), maxSide)
+            let options: [CFString: Any] = [
+                kCGImageSourceCreateThumbnailFromImageAlways: true,
+                kCGImageSourceCreateThumbnailWithTransform: true,
+                kCGImageSourceThumbnailMaxPixelSize: max(1, targetMax),
+            ]
+            guard let thumbnail = CGImageSourceCreateThumbnailAtIndex(source, 0, options as CFDictionary) else {
+                return (nil, measured)
+            }
+            let hasAlpha = properties[kCGImagePropertyHasAlpha] as? Bool == true
+            let formats: [(UTType, String, Double?)] =
+                hasAlpha
+                ? [(.heic, "heic", 0.78), (.png, "png", nil)]
+                : [(.heic, "heic", 0.78), (.jpeg, "jpg", 0.78)]
+            var best: (data: Data, ext: String)?
+            for (type, ext, quality) in formats {
+                let data = NSMutableData()
+                guard let dest = CGImageDestinationCreateWithData(data, type.identifier as CFString, 1, nil) else {
+                    continue
+                }
+                let destProps: CFDictionary? = quality.map {
+                    [kCGImageDestinationLossyCompressionQuality: $0] as CFDictionary
+                }
+                CGImageDestinationAddImage(dest, thumbnail, destProps)
+                if CGImageDestinationFinalize(dest), data.length < sourceSize,
+                    best.map({ data.length < $0.data.count }) ?? true
+                {
+                    best = (data as Data, ext)
+                }
+            }
+            guard let best else { return (nil, measured) }
+            let stem = (sourceURL.deletingPathExtension().lastPathComponent)
+            let target = folder.appending(path: "\(stem).\(best.ext)")
+            if target.path(percentEncoded: false) == path {
+                do {
+                    try best.data.write(to: target, options: .atomic)
+                    return (path, measured)
+                } catch {
+                    return (nil, measured)
+                }
+            }
+            do {
+                try best.data.write(to: target, options: .atomic)
+                return (target.path(percentEncoded: false), measured)
+            } catch {
+                try? FileManager.default.removeItem(at: target)
+                return (nil, measured)
+            }
+        }.value
     }
 
     nonisolated static func measureImageDimensions(at path: String) async -> BrowserAskStep.PictureSize? {

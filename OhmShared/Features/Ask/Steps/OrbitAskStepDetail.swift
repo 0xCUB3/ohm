@@ -19,7 +19,10 @@ struct OrbitAskStepDetail: View {
 
     var body: some View {
         VStack(alignment: .leading, spacing: 8) {
-            if let picture { OrbitAskPictureView(name: "", source: picture, tallest: 260) }
+            if let picture {
+                OrbitAskPictureView(
+                    name: step.pictureName(in: actions.folder) ?? "", source: picture, tallest: 260)
+            }
             if let work {
                 if let command = work.command { commandCard(command, work) }
                 ForEach(work.changes, id: \.path) { change in changeCard(change) }
