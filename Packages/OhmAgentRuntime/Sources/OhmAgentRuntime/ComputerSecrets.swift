@@ -22,7 +22,7 @@ public struct ComputerSecretElement<Element> {
     }
 }
 
-/// Finds what a picture of an app's window must cover: passwords, card numbers and their codes.
+/// Finds and redacts passwords, card numbers, card codes, and one-time codes in pictures and outlines.
 /// One unreadable element never blocks the whole picture; only a known secret with no frame fails closed.
 public enum ComputerSecrets {
     // MARK: - Actions
@@ -54,6 +54,22 @@ public enum ComputerSecrets {
         return secrets
     }
 
+    /// True if `name` asks for a card number, security code, or one-time verification code.
+    public static func isSecretField(name: String) -> Bool {
+        ComputerCardNumber.isAskedFor(by: name)
+    }
+
+    /// Replaces card numbers, security-code field values, and OTP field values before they enter outlines or diffs.
+    public static func redactText(_ text: String, fieldName: String? = nil, isField: Bool = false) -> String {
+        if isField, let fieldName, ComputerCardNumber.isAskedFor(by: fieldName), !text.isEmpty {
+            return "[redacted]"
+        }
+        if ComputerCardNumber.isIn(text) {
+            return ComputerCardNumber.redact(text)
+        }
+        return text
+    }
+
     private static func isSecret<Element>(
         _ reading: ComputerSecretElement<Element>, _ element: Element, readValue: (Element) -> String?
     ) -> Bool {
@@ -66,26 +82,38 @@ public enum ComputerSecrets {
     }
 }
 
-/// How a card number and its code look, and what a field for one is called.
-enum ComputerCardNumber {
+/// How a card number, its code, and a one-time code field look.
+public enum ComputerCardNumber {
     // MARK: - Actions
 
-    static func isAskedFor(by name: String) -> Bool {
+    public static func isAskedFor(by name: String) -> Bool {
         name.lowercased().contains(
-            /card.?(number|num|no\b)|credit card|debit card|cvv|cvc|\bcsc\b|security.?code|card.?code|verification.?(code|value)/
+            /card.?(number|num|no\b)|credit card|debit card|cvv|cvc|\bcsc\b|security.?code|card.?code|verification.?(code|value)|one.?time.?(code|password)|\botp\b|passcode|pin\b/
         )
     }
 
     /// Whether `text` holds 13 to 19 digits that pass the Luhn check.
-    static func isIn(_ text: String) -> Bool {
+    public static func isIn(_ text: String) -> Bool {
         text.matches(of: /\d[\d \-\u{A0}]{11,22}\d/).contains { run in
             let digits = run.output.compactMap(\.wholeNumberValue)
-            guard (13...19).contains(digits.count), digits.contains(where: { $0 != 0 }) else { return false }
-            let sum = digits.reversed().enumerated().reduce(0) { sum, digit in
-                let doubled = digit.offset.isMultiple(of: 2) ? digit.element : digit.element * 2
-                return sum + (doubled > 9 ? doubled - 9 : doubled)
-            }
-            return sum.isMultiple(of: 10)
+            return isLuhnValid(digits)
         }
+    }
+
+    /// Masks any Luhn-valid card number runs inside `text`.
+    static func redact(_ text: String) -> String {
+        text.replacing(/\d[\d \-\u{A0}]{11,22}\d/) { match in
+            let digits = match.output.compactMap(\.wholeNumberValue)
+            return isLuhnValid(digits) ? "[redacted]" : String(match.output)
+        }
+    }
+
+    private static func isLuhnValid(_ digits: [Int]) -> Bool {
+        guard (13...19).contains(digits.count), digits.contains(where: { $0 != 0 }) else { return false }
+        let sum = digits.reversed().enumerated().reduce(0) { sum, digit in
+            let doubled = digit.offset.isMultiple(of: 2) ? digit.element : digit.element * 2
+            return sum + (doubled > 9 ? doubled - 9 : doubled)
+        }
+        return sum.isMultiple(of: 10)
     }
 }

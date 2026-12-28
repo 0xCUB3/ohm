@@ -32,16 +32,6 @@ struct OhmMacComputerWindow: Equatable {
         windows.first { $0.layer == 0 && $0.bounds.contains(point) && !$0.isPointer }?.id == id
     }
 
-    /// True if another app's window (above this one in z-order) covers `point`.
-    func coveringWindow(at point: CGPoint, among windows: [OhmMacComputerWindow] = onScreen()) -> OhmMacComputerWindow?
-    {
-        for other in windows where other.layer == 0 && !other.isPointer {
-            if other.id == id { return nil }
-            if other.pid != pid && other.bounds.contains(point) { return other }
-        }
-        return nil
-    }
-
     /// Converts a window-local top-left point into the coordinate system `NSEvent.mouseEvent(...).cgEvent` expects.
     /// macOS flips `cgEvent` Y against primary screen height, not window height.
     static func eventLocation(for topLeft: CGPoint, primaryScreenHeight: CGFloat? = nil) -> CGPoint {
@@ -108,7 +98,9 @@ struct OhmWindowPictures {
     // MARK: - Static Variables
 
     private static let cardSide: CGFloat = 420
+    private static let filterLifetime: Duration = .seconds(4)
     private static let queues = Mutex<[pid_t: DispatchQueue]>([:])
+    private static let filterCache = Mutex<[CGWindowID: (pid: pid_t, filter: SCContentFilter, at: ContinuousClock.Instant)]>([:])
 
     static func queue(for pid: pid_t) -> DispatchQueue {
         queues.withLock { map in
@@ -121,6 +113,13 @@ struct OhmWindowPictures {
 
     static func removeQueue(for pid: pid_t) {
         queues.withLock { _ = $0.removeValue(forKey: pid) }
+        filterCache.withLock { cache in
+            cache = cache.filter { $0.value.pid != pid }
+        }
+    }
+
+    static func invalidateFilter(for windowID: CGWindowID) {
+        filterCache.withLock { _ = $0.removeValue(forKey: windowID) }
     }
 
     // MARK: - Variables
@@ -149,35 +148,59 @@ struct OhmWindowPictures {
 
     // MARK: - Actions
 
-    static func filter(of window: OhmMacComputerWindow) async throws -> SCContentFilter {
+    static func filter(of window: OhmMacComputerWindow, useCache: Bool = true) async throws -> SCContentFilter {
+        if useCache,
+            let cached = filterCache.withLock({ $0[window.id] }),
+            cached.pid == window.pid,
+            ContinuousClock.now - cached.at < filterLifetime
+        {
+            return cached.filter
+        }
         let content = try await SCShareableContent.excludingDesktopWindows(true, onScreenWindowsOnly: false)
         guard
             let shared = content.windows.first(where: {
                 $0.windowID == window.id && $0.owningApplication?.processID == window.pid
             })
         else { throw Failure.windowGone }
-        return SCContentFilter(desktopIndependentWindow: shared)
+        let built = SCContentFilter(desktopIndependentWindow: shared)
+        filterCache.withLock { $0[window.id] = (window.pid, built, .now) }
+        return built
     }
 
     mutating func next() async throws -> CGImage? {
-        if bounds != window.boundsNow { self = try await Self(window, side: side) }
+        if bounds != window.boundsNow {
+            Self.invalidateFilter(for: window.id)
+            self = try await Self(window, side: side)
+        }
         return try await picture(of: nil)?.image
     }
 
     /// Captures the window (or `region` in screen points) with secret fields masked, reporting the real reason on failure.
     func picture(of region: CGRect?) async throws -> (image: CGImage, scale: CGFloat)? {
-        let result = try await captureWithReason(of: region)
-        return result
+        try await captureWithReason(of: region)
     }
 
-    func captureWithReason(of region: CGRect? = nil) async throws -> (image: CGImage, scale: CGFloat) {
+    /// Captures the window reusing pre-scanned normalized secret frames when supplied and only re-scanning
+    /// after capture if `didChange()` reports an AX notification during capture.
+    func captureWithReason(
+        of region: CGRect? = nil,
+        preScannedSecrets: [CGRect]? = nil,
+        hasPreScan: Bool = false,
+        didChange: (@Sendable () -> Bool)? = nil
+    ) async throws -> (image: CGImage, scale: CGFloat) {
         guard bounds == window.boundsNow else { throw Failure.boundsChanged }
-        let before = await secrets()
+        let before: [CGRect]?
+        if hasPreScan {
+            before = preScannedSecrets
+        } else {
+            before = await secrets()
+        }
         guard let before else { throw Failure.secretFrameUnknown }
         let whole: CGImage
         do {
             whole = try await SCScreenshotManager.captureImage(contentFilter: filter, configuration: configuration)
         } catch {
+            Self.invalidateFilter(for: window.id)
             if let fallback = OhmMacComputerSPI.captureWindow(window.id) {
                 whole = fallback
             } else {
@@ -185,9 +208,14 @@ struct OhmWindowPictures {
             }
         }
         guard bounds == window.boundsNow else { throw Failure.boundsChanged }
-        let after = await secrets()
+        let after: [CGRect]?
+        if hasPreScan, let didChange, !didChange() {
+            after = []
+        } else {
+            after = await secrets()
+        }
         guard let after else { throw Failure.secretFrameUnknown }
-        let image = Self.cover(before + after, on: whole) ?? whole
+        guard let image = Self.cover(before + after, on: whole) else { throw Failure.secretFrameUnknown }
         let scale = CGFloat(image.width) / max(bounds.width, 1)
         guard let region else { return (image, scale) }
         let part = region.offsetBy(dx: -bounds.minX, dy: -bounds.minY)

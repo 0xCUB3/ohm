@@ -1,5 +1,6 @@
 import CoreGraphics
 import Foundation
+import OhmCore
 
 // MARK: - Shared Types
 
@@ -40,9 +41,9 @@ public enum BrowserComputerActKind: String, Sendable, Codable, Hashable, CaseIte
     public var entersText: Bool { self == .type || self == .set }
 }
 
-/// Whether an action changed what it targeted, could not be verified, or was refused before sending.
+/// Whether an action was sent or refused before sending. The returned outline shows what changed.
 public enum ComputerEffect: String, Sendable, Codable, Equatable {
-    case confirmed, unclear, refused
+    case sent, refused
 }
 
 /// A single control in a window's outline. Password field values are never read or stored.
@@ -73,8 +74,9 @@ public struct ComputerNode: Codable, Sendable, Hashable {
         self.ref = ref
         self.depth = depth
         self.role = role
-        self.name = name
-        self.value = secure == true ? nil : value
+        self.name = name.map { ComputerSecrets.redactText($0) }
+        let isField = ["AXTextField", "AXTextArea", "AXComboBox"].contains(role)
+        self.value = secure == true ? nil : value.map { ComputerSecrets.redactText($0, fieldName: name, isField: isField) }
         self.enabled = enabled
         self.focused = focused
         self.secure = secure
@@ -158,7 +160,7 @@ public struct ComputerSnapshot: Codable, Sendable, Equatable {
         self.bundleID = bundleID
         self.pid = pid
         self.windowID = windowID
-        self.title = title
+        self.title = title.map { ComputerSecrets.redactText($0) }
         self.bounds = bounds
         self.nodes = nodes
         self.truncated = truncated
@@ -351,11 +353,11 @@ public struct ComputerReply: Codable, Sendable {
         self.app = app
         self.bundleId = bundleId
         self.windowId = windowId
-        self.title = title
+        self.title = title.map { ComputerSecrets.redactText($0) }
         self.bounds = bounds
         self.outline = outline
         self.changesOnly = changesOnly
-        self.note = note
+        self.note = note.map { ComputerSecrets.redactText($0) }
         self.path = path
         self.imageWidth = imageWidth
         self.imageHeight = imageHeight
@@ -457,10 +459,9 @@ public struct ComputerStateStore: Sendable {
         return snap
     }
 
-    /// Validates that a coordinate action's `state` still matches the live window and converts pixels to screen points.
+    /// Validates that a coordinate action's `state` is known, matches the live window size/position, and is in bounds.
     public func validatePoint(
-        stateID: String, x: Double, y: Double, liveWindowID: CGWindowID, liveBounds: ComputerBounds,
-        liveHash: UInt64? = nil
+        stateID: String, x: Double, y: Double, liveWindowID: CGWindowID, liveBounds: ComputerBounds
     ) -> Result<(snapshot: ComputerSnapshot, point: CGPoint), ComputerStateError> {
         guard let snap = snapshotsByID[stateID] else { return .failure(.unknownState(stateID)) }
         let latestSnap =
@@ -470,19 +471,11 @@ public struct ComputerStateStore: Sendable {
         guard snap.windowID == liveWindowID else {
             return .failure(.staleState(requested: stateID, latest: latestSnap.stateID, reason: "window changed"))
         }
-        if snap.stateID != latestSnap.stateID {
-            return .failure(
-                .staleState(requested: stateID, latest: latestSnap.stateID, reason: "a newer state exists"))
-        }
         if abs(snap.bounds.x - liveBounds.x) > 1 || abs(snap.bounds.y - liveBounds.y) > 1
             || abs(snap.bounds.width - liveBounds.width) > 1 || abs(snap.bounds.height - liveBounds.height) > 1
         {
             return .failure(
                 .staleState(requested: stateID, latest: latestSnap.stateID, reason: "window moved or resized"))
-        }
-        if let liveHash, snap.hasOutline, liveHash != snap.contentHash {
-            return .failure(
-                .staleState(requested: stateID, latest: latestSnap.stateID, reason: "window content changed"))
         }
         return snap.screenPoint(forPictureX: x, y: y).map { (snap, $0) }
     }
@@ -517,5 +510,35 @@ public struct ComputerStateStore: Sendable {
     /// Whether `text` appears in `outline` (or `none` when empty).
     public static func contains(_ needle: String, in outline: String) -> Bool {
         outline.localizedCaseInsensitiveContains(needle)
+    }
+}
+
+/// Evaluates whether a native Mac control, key press, or menu item would pay, reusing `AgentPaymentCheck`.
+public enum ComputerPaymentWeigher {
+    // MARK: - Actions
+
+    /// Checks whether clicking `controls` (target + up to 3 ancestors, leaf first) pays in a window showing `shownText`.
+    public static func pays(
+        clicking controls: [AgentPaymentCheck.Control],
+        windowTitle: String = "",
+        shownText: String = "",
+        hasCardFields: Bool = false
+    ) -> Bool {
+        let check = AgentPaymentCheck(url: "", title: windowTitle, text: shownText, hasCardFields: hasCardFields)
+        if controls.isEmpty { return check.pays(action: "click", text: nil, control: nil) }
+        return controls.contains { !$0.name.isEmpty && check.pays(action: "click", text: nil, control: $0) }
+    }
+
+    /// Checks whether pressing Return/Enter/Space (or typing a newline) pays given focused and default buttons.
+    public static func paysKey(
+        focused: AgentPaymentCheck.Control?,
+        defaultButton: AgentPaymentCheck.Control?,
+        windowTitle: String = "",
+        shownText: String = "",
+        hasCardFields: Bool = false
+    ) -> Bool {
+        let check = AgentPaymentCheck(url: "", title: windowTitle, text: shownText, hasCardFields: hasCardFields)
+        return check.pays(action: "press", text: "return", control: focused)
+            || (defaultButton.map { check.pays(action: "click", text: nil, control: $0) } ?? false)
     }
 }
