@@ -25,11 +25,13 @@ struct AgentPeerTabTests {
         _ dispatcher: AgentToolDispatcher, _ tool: String, _ arguments: [String: Any] = [:], isPrivate: Bool = false,
         approves: Bool = true, mode: TrustDialMode = .handsFree
     ) async -> AgentToolResult {
-        await dispatcher.dispatch(
-            AgentToolCall(name: tool, argumentsJSON: OhmJSON.string(arguments)),
-            context: AgentPolicyContext(
-                isPrivateSpace: isPrivate, approvalHandler: { _ in approves },
-                permissions: { AgentPermissions(mode: mode) }))
+        let call = AgentToolCall(name: tool, argumentsJSON: OhmJSON.string(arguments))
+        let context = AgentPolicyContext(
+            isPrivateSpace: isPrivate, approvalHandler: { _ in approves },
+            permissions: { AgentPermissions(mode: mode) })
+        return AgentToolCatalog.replOnlyToolNames.contains(tool)
+            ? await dispatcher.dispatchFromREPL(call, context: context)
+            : await dispatcher.dispatch(call, context: context)
     }
 
     @Test("A call that names no tab, or the attached one, runs on its own Mac and never on this one's Start Page")

@@ -969,23 +969,24 @@ struct OhmDeviceControllerTests {
 
         let opened = await dispatcher.dispatch(
             AgentToolCall(
-                id: "o1", name: "device_open",
-                argumentsJSON: #"{"deviceId":"emulator-5554","owner":"spoofed-owner"}"#))
+                id: "o1", name: "device",
+                argumentsJSON: #"{"action":"open","deviceId":"emulator-5554","owner":"spoofed-owner"}"#))
         #expect(!opened.isError && opened.contentJSON.contains(expectedOwner))
 
         let acted = await dispatcher.dispatch(
             AgentToolCall(
-                id: "a1", name: "device_act",
+                id: "a1", name: "device",
                 argumentsJSON: #"{"deviceId":"emulator-5554","action":"tap","x":0.5,"y":0.5,"owner":"spoofed-owner"}"#
             ))
         #expect(!acted.isError)
 
-        // Even when the caller passes a spoofed owner, device_close uses the thread's deterministic owner
+        // Even when the caller passes a spoofed owner, device close uses the thread's deterministic owner
         // and reports the actual shutdown outcome (false for a device Ohm did not boot).
         let closed = await dispatcher.dispatch(
             AgentToolCall(
-                id: "c1", name: "device_close",
-                argumentsJSON: #"{"deviceId":"emulator-5554","owner":"spoofed-owner","shutdown":true}"#))
+                id: "c1", name: "device",
+                argumentsJSON: #"{"action":"close","deviceId":"emulator-5554","owner":"spoofed-owner","shutdown":true}"#
+            ))
         #expect(!closed.isError && closed.contentJSON.contains("\"shutdown\":false"))
         #expect(await !devices.hasActiveLease(for: "emulator-5554"))
     }
@@ -1164,7 +1165,8 @@ struct OhmDeviceControllerTests {
             scheduledTaskStore: OhmScheduledTaskStore(storeURL: dir.appendingPathComponent("tasks.json")))
         await dispatcher.setReactiveWatcherProviders(threadID: UUID(), pullRequestWatcher: nil)
 
-        let devList = await dispatcher.dispatch(AgentToolCall(id: "d1", name: "device_list", argumentsJSON: "{}"))
+        let devList = await dispatcher.dispatch(
+            AgentToolCall(id: "d1", name: "device", argumentsJSON: #"{"action":"list"}"#))
         #expect(!devList.isError && devList.contentJSON.contains("\"devices\""))
 
         let needsApproval = await dispatcher.dispatch(

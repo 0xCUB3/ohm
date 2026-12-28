@@ -585,7 +585,10 @@ struct NewMCPToolTests {
         _ dispatcher: AgentToolDispatcher, _ name: String, _ args: [String: Any],
         _ context: AgentPolicyContext = AgentPolicyContext()
     ) async -> AgentToolResult {
-        await dispatcher.dispatch(AgentToolCall(name: name, argumentsJSON: OhmJSON.string(args)), context: context)
+        let call = AgentToolCall(name: name, argumentsJSON: OhmJSON.string(args))
+        return AgentToolCatalog.replOnlyToolNames.contains(name)
+            ? await dispatcher.dispatchFromREPL(call, context: context)
+            : await dispatcher.dispatch(call, context: context)
     }
 
     @Test("browser_screenshot becomes a native MCP image block (JPEG by default, PNG on request)")

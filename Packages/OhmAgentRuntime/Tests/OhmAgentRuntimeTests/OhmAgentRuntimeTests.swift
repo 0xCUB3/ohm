@@ -175,7 +175,9 @@ struct OhmAgentRuntimeCoreTests {
         for tool in [
             "browser_snapshot", "browser_read", "browser_screenshot", "memory", "workspace_list",
         ] {
-            let args = tool == "memory" ? #"{"action":"remember","text":"secret","kind":"fact"}"# : #"{"text":"secret","query":"title"}"#
+            let args =
+                tool == "memory"
+                ? #"{"action":"remember","text":"secret","kind":"fact"}"# : #"{"text":"secret","query":"title"}"#
             let res = await dispatcher.dispatch(
                 AgentToolCall(name: tool, argumentsJSON: args), context: privateCtx)
             #expect(res.isError, "\(tool) must fail in Private Space")

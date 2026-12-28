@@ -178,8 +178,11 @@ struct ReadAndActToolTests {
 
         await bridge.takeOut(true)
         for (name, arguments) in calls {
-            let result = await dispatcher.dispatch(
-                AgentToolCall(name: name, argumentsJSON: OhmJSON.string(arguments)), context: context)
+            let call = AgentToolCall(name: name, argumentsJSON: OhmJSON.string(arguments))
+            let result =
+                AgentToolCatalog.replOnlyToolNames.contains(name)
+                ? await dispatcher.dispatchFromREPL(call, context: context)
+                : await dispatcher.dispatch(call, context: context)
             #expect(result.contentJSON.contains("You took this page out of the chat."), "\(name) \(arguments)")
         }
         await #expect(throws: AgentDispatchError.tabTakenOut) {

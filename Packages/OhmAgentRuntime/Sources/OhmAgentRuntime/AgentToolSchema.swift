@@ -725,7 +725,10 @@ public enum AgentToolCatalog {
                 additional: false),
             schema(
                 "browser_login",
-                ["id": str("Saved login/passkey id"), "ref": str("Frame field ref"), "field": en(["username", "password", "code"])],
+                [
+                    "id": str("Saved login/passkey id"), "ref": str("Frame field ref"),
+                    "field": en(["username", "password", "code"]),
+                ],
                 additional: false, tab: true),
             schema(
                 "browser_show",
@@ -883,7 +886,8 @@ public enum AgentToolCatalog {
                     "do": s, "times": int(1), "query": s, "offset": i, "limit": int(50),
                     "list": en(["commands", "downloads", "history", "saved"]),
                 ], tab: true),
-            schema("browser_evaluate", ["query": s, "expression": s, "world": en(["agent", "page"], "agent")], tab: true),
+            schema(
+                "browser_evaluate", ["query": s, "expression": s, "world": en(["agent", "page"], "agent")], tab: true),
             ro("browser_console", ["level": s, "limit": int(50), "clear": f], tab: true),
             ro(
                 "browser_network",
@@ -947,7 +951,8 @@ public enum AgentToolCatalog {
     public static let askMCPToolNames: Set<String> = Set(allTools.map(\.name))
     public static let askMCPTools: [AgentToolDefinition] = allTools
     /// External MCP agents have no chat to ask in and no Ask orchestration host.
-    public static let mcpToolNames: Set<String> = askMCPToolNames
+    public static let mcpToolNames: Set<String> =
+        askMCPToolNames
         .subtracting(orchestrationToolNames).subtracting([askQuestionToolName])
     public static let mcpTools: [AgentToolDefinition] = allTools.filter { mcpToolNames.contains($0.name) }
     /// Accepted keys for strict `browser_*` argument validation (including internal/legacy aliases).

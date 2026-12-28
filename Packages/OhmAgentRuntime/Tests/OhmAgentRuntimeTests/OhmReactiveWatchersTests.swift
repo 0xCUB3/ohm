@@ -386,7 +386,9 @@ struct OhmReactiveWatchersTests {
                 #expect(AgentToolCatalog.askMCPToolNames.contains(tool))
                 #expect(!AgentToolCatalog.mcpToolNames.contains(tool))
             }
-            for removed in ["watch_pull_request", "watch_background", "thread_fork", "thread_merge_back", "worktree_handoff"] {
+            for removed in [
+                "watch_pull_request", "watch_background", "thread_fork", "thread_merge_back", "worktree_handoff",
+            ] {
                 #expect(!AgentToolCatalog.askMCPToolNames.contains(removed))
             }
 

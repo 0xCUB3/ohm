@@ -900,7 +900,9 @@ final class OnDeviceBrowser: Sendable {
     func recall(_ query: String) async -> String {
         let arguments: [String: Any] = ["query": query, "limit": 6]
         return await use(
-            AgentToolCall(name: "memory", argumentsJSON: OhmJSON.string(arguments.merging(["action": "recall"]) { $1 })), on: query
+            AgentToolCall(
+                name: "memory", argumentsJSON: OhmJSON.string(arguments.merging(["action": "recall"]) { $1 })),
+            on: query
         ) {
             let hits = Self.decode([RecallHit].self, from: $0) ?? []
             guard !hits.isEmpty else { return "Nothing in history, past chats or memory matches." }
