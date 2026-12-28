@@ -468,7 +468,7 @@ final class OhmDeviceLinkBridgeTests: XCTestCase {
 
     /// Typing and frames read the last answer at once, however long the page takes to give the next.
     func testFocusAnswersWithoutWaitingAndLooksAgainAfterAMove() async throws {
-        var asked: [CheckedContinuation<TakeoverPoint?, Never>] = []
+        var asked: [CheckedContinuation<TakeoverFocusedField?, Never>] = []
         var document = 1
         var changes = 0
         let focus = OhmTakeoverFocus(
@@ -484,7 +484,10 @@ final class OhmDeviceLinkBridgeTests: XCTestCase {
         focus.inputMovedFocus()
         asked[0].resume(returning: nil)
         try await settle(2)
-        let field = TakeoverPoint(u: 0.4, v: 0.3)
+        let field = TakeoverFocusedField(
+            point: TakeoverPoint(u: 0.4, v: 0.3),
+            rect: TakeoverRect(u: 0.2, v: 0.25, width: 0.4, height: 0.08),
+            kind: .username)
         asked[1].resume(returning: field)
         for _ in 0..<200 where focus.current == nil { try await Task.sleep(for: .milliseconds(5)) }
         XCTAssertEqual(focus.current, field)

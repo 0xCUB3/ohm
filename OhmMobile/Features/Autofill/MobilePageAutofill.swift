@@ -274,10 +274,11 @@ final class MobilePageAutofill: PageAutofilling {
     func hide() { offer = nil }
 }
 
-private struct MobileAutofillBar: View {
+struct MobileAutofillBar: View {
     // MARK: - Variables
 
     let offer: MobilePageAutofill.Offer
+    var showsPasswordsKey = true
     let take: (AutofillAccount) -> Void
     let takeStrongPassword: () -> Void
     let openPasswords: () -> Void
@@ -300,7 +301,7 @@ private struct MobileAutofillBar: View {
                         Text("Suggest New Password").font(.subheadline.weight(.medium))
                     }
                 }
-                passwordsKey
+                if showsPasswordsKey { passwordsKey }
             }
             .padding(.horizontal, 12)
         }

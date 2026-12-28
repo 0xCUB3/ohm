@@ -1,3 +1,4 @@
+import OhmDeviceLink
 import SwiftUI
 import UIKit
 
@@ -7,6 +8,7 @@ struct OrbitAskTakeoverSurface: UIViewRepresentable {
     // MARK: - Variables
 
     let controller: AskTakeoverController
+    let passwords: OrbitLivePasswords?
     let state: OrbitLiveSurfaceState
     @Binding var wantsKeyboard: Bool
     @Binding var zoomMode: OrbitLiveCanvas.ZoomMode
@@ -26,12 +28,59 @@ struct OrbitAskTakeoverSurface: UIViewRepresentable {
         view.onTap = onTap
         view.onKeyboardDismissed = { if wantsKeyboard { wantsKeyboard = false } }
         view.onZoomed = { zoomMode = $0 }
-        view.update(state, zoom: zoomMode)
+        let logins = passwords?.logins(for: state.fieldKind) ?? []
+        view.update(state, zoom: zoomMode, passwords: passwords, logins: logins)
         view.updateKeyboard(isShown: wantsKeyboard)
     }
 }
 
-final class TakeoverUIView: UIView, UIKeyInput, UIGestureRecognizerDelegate {
+/// Real `UITextField` backing remote typing so iOS gets native `textContentType`, hardware key forwarding, and local
+/// secure dots (`••••`) for password fields without ever keeping or logging secrets.
+private final class TakeoverInputField: UITextField {
+    var onDeleteWhenEmpty: (() -> Void)?
+    var onPressesBegan: ((Set<UIPress>, UIPressesEvent?) -> Void)?
+    var onPressesEnded: ((Set<UIPress>, UIPressesEvent?) -> Void)?
+    var onPressesCancelled: ((Set<UIPress>, UIPressesEvent?) -> Void)?
+
+    private let hiddenInput = UIView()
+    var showsSoftKeyboard = false {
+        didSet {
+            guard showsSoftKeyboard != oldValue else { return }
+            if isFirstResponder { reloadInputViews() }
+        }
+    }
+
+    override var inputView: UIView? {
+        get { showsSoftKeyboard ? nil : hiddenInput }
+        set {}
+    }
+
+    override func deleteBackward() {
+        let wasEmpty = (text ?? "").isEmpty
+        super.deleteBackward()
+        if wasEmpty { onDeleteWhenEmpty?() }
+    }
+
+    override func pressesBegan(_ presses: Set<UIPress>, with event: UIPressesEvent?) {
+        if let onPressesBegan {
+            onPressesBegan(presses, event)
+        } else {
+            super.pressesBegan(presses, with: event)
+        }
+    }
+
+    override func pressesEnded(_ presses: Set<UIPress>, with event: UIPressesEvent?) {
+        onPressesEnded?(presses, event)
+        super.pressesEnded(presses, with: event)
+    }
+
+    override func pressesCancelled(_ presses: Set<UIPress>, with event: UIPressesEvent?) {
+        onPressesCancelled?(presses, event)
+        super.pressesCancelled(presses, with: event)
+    }
+}
+
+final class TakeoverUIView: UIView, UITextFieldDelegate, UIGestureRecognizerDelegate {
     // MARK: - Static Variables
 
     private static let returnKeyCode: UInt16 = 36
@@ -92,20 +141,23 @@ final class TakeoverUIView: UIView, UIKeyInput, UIGestureRecognizerDelegate {
     /// Whether the drag under way moves the picture here, as it does for its whole length.
     private var dragsPicture = false
     private var showsKeyboard = false
-    private let noKeyboard = UIView()
+    private let inputField = TakeoverInputField()
+    private let secureBar = UIView()
+    private let secureBlur = UIVisualEffectView(effect: UIGlassEffect(style: .regular))
+    private let secureLock = UIImageView(image: UIImage(systemName: "lock.fill"))
+    private var secureBarBottom: NSLayoutConstraint?
+    private var autofillBar: UIView?
+    private var autofillBarBottom: NSLayoutConstraint?
+    private var assistantGroup: UIBarButtonItemGroup?
+    private var blockedNotice: UIView?
+    private var offeredOrigin: String?
+    private var offeredKind: TakeoverFieldKind?
+    private var offeredLogins: [OrbitLivePasswords.Login] = []
+    private var fillTask: Task<Void, Never>?
     private var repeating: (keyCode: UInt16, task: Task<Void, Never>)?
+    private var isFieldFocused: Bool { inputField.isFirstResponder }
 
-    override var canBecomeFirstResponder: Bool { true }
-    /// Nothing in place of the on-screen keyboard while only a hardware one is in use.
-    override var inputView: UIView? { showsKeyboard ? nil : noKeyboard }
-    var hasText: Bool { true }
-    var autocorrectionType: UITextAutocorrectionType = .no
-    var autocapitalizationType: UITextAutocapitalizationType = .none
-    var smartQuotesType: UITextSmartQuotesType = .no
-    var smartDashesType: UITextSmartDashesType = .no
-    var smartInsertDeleteType: UITextSmartInsertDeleteType = .no
-    var spellCheckingType: UITextSpellCheckingType = .no
-    var inlinePredictionType: UITextInlinePredictionType = .no
+    override var canBecomeFirstResponder: Bool { false }
 
     // MARK: - Initializers
 
@@ -117,6 +169,8 @@ final class TakeoverUIView: UIView, UIKeyInput, UIGestureRecognizerDelegate {
         layer.addSublayer(controller.picture.layer)
         isAccessibilityElement = true
         accessibilityTraits = [.image, .allowsDirectInteraction]
+
+        configureInputField()
 
         let tap = UITapGestureRecognizer(target: self, action: #selector(tapped))
         let secondaryTap = UITapGestureRecognizer(target: self, action: #selector(pressedLong))
@@ -146,8 +200,12 @@ final class TakeoverUIView: UIView, UIKeyInput, UIGestureRecognizerDelegate {
 
     // MARK: - Actions - Layout
 
-    func update(_ state: OrbitLiveSurfaceState, zoom asked: OrbitLiveCanvas.ZoomMode) {
+    func update(
+        _ state: OrbitLiveSurfaceState, zoom asked: OrbitLiveCanvas.ZoomMode,
+        passwords: OrbitLivePasswords? = nil, logins: [OrbitLivePasswords.Login] = []
+    ) {
         let field = self.state?.field
+        let previousKind = self.state?.fieldKind
         self.state = state
         accessibilityLabel = String(localized: "\(state.mac)’s screen")
         canvas.picture = state.picture
@@ -158,6 +216,10 @@ final class TakeoverUIView: UIView, UIKeyInput, UIGestureRecognizerDelegate {
         // The next field, as after Tab. One the person moved away from by hand stays where they left it.
         let isNextField = zoom == .typing && state.field != nil && state.field != field
         if isNextField { showField() } else { showWhole() }
+        if state.fieldKind != previousKind { applyFieldConfiguration(for: state.fieldKind) }
+        updateAutofill(passwords: passwords, logins: logins)
+        updateSecureBarVisibility()
+        updateBlockedNotice()
         place(over: isAsked || isNextField ? Self.zoomTime : 0)
     }
 
@@ -189,26 +251,280 @@ final class TakeoverUIView: UIView, UIKeyInput, UIGestureRecognizerDelegate {
         measure()
         canvas.settle()
         controller.picture.place(in: canvas.rect, over: UIAccessibility.isReduceMotionEnabled ? 0 : duration)
+        placeBlockedNotice()
         guard !isPinching else { return }
         controller.setViewport(canvas.pixelSize(scale: traitCollection.displayScale))
     }
 
     // MARK: - Actions - Keyboard
 
+    private func configureInputField() {
+        inputField.delegate = self
+        inputField.autocorrectionType = .no
+        inputField.autocapitalizationType = .none
+        inputField.smartQuotesType = .no
+        inputField.smartDashesType = .no
+        inputField.smartInsertDeleteType = .no
+        inputField.spellCheckingType = .no
+        inputField.inlinePredictionType = .no
+        inputField.returnKeyType = .default
+        inputField.textColor = .label
+        inputField.tintColor = .tintColor
+        inputField.font = .preferredFont(forTextStyle: .body)
+        inputField.placeholder = String(localized: "Password")
+        inputField.accessibilityIdentifier = "orbit-live-secure-field"
+        inputField.onDeleteWhenEmpty = { [weak self] in self?.press(Self.deleteKeyCode) }
+        inputField.onPressesBegan = { [weak self] presses, event in
+            self?.handlePressesBegan(presses, with: event)
+        }
+        inputField.onPressesEnded = { [weak self] presses, _ in self?.release(presses) }
+        inputField.onPressesCancelled = { [weak self] presses, _ in self?.release(presses) }
+
+        secureLock.tintColor = .secondaryLabel
+        secureLock.contentMode = .scaleAspectFit
+        secureLock.setContentHuggingPriority(.required, for: .horizontal)
+        secureLock.translatesAutoresizingMaskIntoConstraints = false
+        inputField.translatesAutoresizingMaskIntoConstraints = false
+
+        secureBlur.layer.cornerRadius = 22
+        secureBlur.clipsToBounds = true
+        secureBlur.translatesAutoresizingMaskIntoConstraints = false
+
+        secureBar.translatesAutoresizingMaskIntoConstraints = false
+        secureBar.isHidden = false
+        secureBar.isUserInteractionEnabled = false
+        secureBlur.alpha = 0
+        secureLock.alpha = 0
+        inputField.textColor = .clear
+        inputField.tintColor = .clear
+        inputField.placeholder = nil
+        secureBar.addSubview(secureBlur)
+        secureBar.addSubview(secureLock)
+        secureBar.addSubview(inputField)
+        addSubview(secureBar)
+
+        let bottom = secureBar.bottomAnchor.constraint(equalTo: keyboardLayoutGuide.topAnchor, constant: -8)
+        bottom.priority = .defaultHigh
+        secureBarBottom = bottom
+
+        NSLayoutConstraint.activate([
+            secureBar.leadingAnchor.constraint(equalTo: safeAreaLayoutGuide.leadingAnchor, constant: 16),
+            secureBar.trailingAnchor.constraint(equalTo: safeAreaLayoutGuide.trailingAnchor, constant: -16),
+            secureBar.heightAnchor.constraint(equalToConstant: 44),
+            bottom,
+            secureBlur.leadingAnchor.constraint(equalTo: secureBar.leadingAnchor),
+            secureBlur.trailingAnchor.constraint(equalTo: secureBar.trailingAnchor),
+            secureBlur.topAnchor.constraint(equalTo: secureBar.topAnchor),
+            secureBlur.bottomAnchor.constraint(equalTo: secureBar.bottomAnchor),
+            secureLock.leadingAnchor.constraint(equalTo: secureBar.leadingAnchor, constant: 14),
+            secureLock.centerYAnchor.constraint(equalTo: secureBar.centerYAnchor),
+            secureLock.widthAnchor.constraint(equalToConstant: 16),
+            secureLock.heightAnchor.constraint(equalToConstant: 16),
+            inputField.leadingAnchor.constraint(equalTo: secureLock.trailingAnchor, constant: 10),
+            inputField.trailingAnchor.constraint(equalTo: secureBar.trailingAnchor, constant: -14),
+            inputField.centerYAnchor.constraint(equalTo: secureBar.centerYAnchor),
+        ])
+    }
+
+    private func applyFieldConfiguration(for kind: TakeoverFieldKind?) {
+        clearInputField()
+        let contentType: UITextContentType? =
+            switch kind {
+            case .username: .username
+            case .currentPassword: .password
+            case .newPassword: .newPassword
+            case .oneTimeCode: .oneTimeCode
+            case .other, nil: nil
+            }
+        let isPassword = kind?.isPassword == true
+        inputField.textContentType = contentType
+        inputField.isSecureTextEntry = isPassword
+        inputField.keyboardType = .default
+        if isFieldFocused { inputField.reloadInputViews() }
+    }
+
+    private func updateSecureBarVisibility() {
+        let showDots = showsKeyboard && state?.acceptsInput == true && state?.fieldKind?.isPassword == true
+        secureBar.isHidden = false
+        secureBar.alpha = 1
+        secureBar.isUserInteractionEnabled = showDots
+        secureBlur.alpha = showDots ? 1 : 0
+        secureLock.alpha = showDots ? 1 : 0
+        inputField.textColor = showDots ? .label : .clear
+        inputField.tintColor = showDots ? .tintColor : .clear
+        inputField.placeholder = showDots ? String(localized: "Password") : nil
+        if !showDots { clearInputField() }
+        let barOffset: CGFloat = autofillBar != nil && traitCollection.userInterfaceIdiom != .pad ? -62 : -8
+        secureBarBottom?.constant = barOffset
+    }
+
+    private func clearInputField() {
+        inputField.text = ""
+    }
+
     /// Holds the keyboard all through Control, so a hardware one works at once, with or without the one on screen.
     func updateKeyboard(isShown: Bool) {
         if isShown != showsKeyboard {
             showsKeyboard = isShown
-            if isFirstResponder { reloadInputViews() }
-            // Nothing says where the keyboard went when an empty one takes its place.
-            if !isShown { makeRoom(forKeyboard: 0, over: Self.zoomTime) }
+            inputField.showsSoftKeyboard = isShown
+            if !isShown {
+                clearInputField()
+                makeRoom(forKeyboard: 0, over: Self.zoomTime)
+            }
+            updateSecureBarVisibility()
         }
         let holds = isShown || state?.isControlling == true
-        if holds, !isFirstResponder {
-            becomeFirstResponder()
-        } else if !holds, isFirstResponder {
-            resignFirstResponder()
+        if holds, !isFieldFocused {
+            inputField.becomeFirstResponder()
+        } else if !holds, isFieldFocused {
+            clearInputField()
+            inputField.resignFirstResponder()
         }
+    }
+
+    // MARK: - Actions - Autofill & Secure Input
+
+    private func updateAutofill(passwords: OrbitLivePasswords?, logins: [OrbitLivePasswords.Login]) {
+        guard let state, state.isShown, state.hasPicture, state.acceptsInput,
+            let passwords, let origin = state.siteOrigin, let kind = state.fieldKind, kind.isCredentialField,
+            !logins.isEmpty, showsKeyboard
+        else {
+            offeredOrigin = nil
+            offeredKind = nil
+            offeredLogins = []
+            hideAutofillBar()
+            return
+        }
+        guard offeredOrigin != origin || offeredKind != kind || offeredLogins != logins else { return }
+        offeredOrigin = origin
+        offeredKind = kind
+        offeredLogins = logins
+        showAutofillBar(logins: logins, kind: kind, passwords: passwords)
+    }
+
+    private func showAutofillBar(
+        logins: [OrbitLivePasswords.Login], kind: TakeoverFieldKind, passwords: OrbitLivePasswords
+    ) {
+        hideAutofillBar()
+        let accounts = logins.map {
+            AutofillAccount(
+                id: $0.id, mark: $0.mark(for: kind), username: $0.username,
+                host: $0.host, name: $0.title, usedAt: $0.usedAt)
+        }
+        let take: (AutofillAccount) -> Void = { [weak self, weak passwords] account in
+            guard let self, let passwords, let login = logins.first(where: { $0.id == account.id }) else { return }
+            self.clearInputField()
+            self.fillTask?.cancel()
+            self.fillTask = Task {
+                await passwords.fill(login, for: kind, into: self.controller)
+            }
+        }
+        if traitCollection.userInterfaceIdiom == .pad {
+            let items = iPadItems(for: accounts, take: take)
+            let group = UIBarButtonItemGroup(barButtonItems: items, representativeItem: nil)
+            inputField.inputAssistantItem.leadingBarButtonGroups.append(group)
+            assistantGroup = group
+            return
+        }
+        let view = UIHostingConfiguration {
+            MobileAutofillBar(
+                offer: .accounts(accounts), showsPasswordsKey: false,
+                take: take, takeStrongPassword: {}, openPasswords: {})
+        }
+        .margins(.all, 0).makeContentView()
+        view.backgroundColor = .clear
+        view.translatesAutoresizingMaskIntoConstraints = false
+        addSubview(view)
+        let aboveKeyboard = view.bottomAnchor.constraint(equalTo: keyboardLayoutGuide.topAnchor, constant: -8)
+        aboveKeyboard.priority = .defaultHigh
+        NSLayoutConstraint.activate([
+            view.leadingAnchor.constraint(equalTo: safeAreaLayoutGuide.leadingAnchor),
+            view.trailingAnchor.constraint(equalTo: safeAreaLayoutGuide.trailingAnchor),
+            aboveKeyboard,
+        ])
+        autofillBar = view
+        autofillBarBottom = aboveKeyboard
+        updateSecureBarVisibility()
+    }
+
+    private func iPadItems(
+        for accounts: [AutofillAccount], take: @escaping (AutofillAccount) -> Void
+    ) -> [UIBarButtonItem] {
+        guard let best = accounts.first else { return [] }
+        func action(_ account: AutofillAccount) -> UIAction {
+            UIAction(
+                title: account.title, subtitle: account.detail, image: UIImage(systemName: account.mark.symbol)
+            ) { _ in take(account) }
+        }
+        var look = UIButton.Configuration.plain()
+        let bestAction = action(best)
+        look.image = bestAction.image
+        look.title = bestAction.title
+        look.imagePadding = 6
+        look.titleLineBreakMode = .byTruncatingMiddle
+        look.baseForegroundColor = .label
+        look.preferredSymbolConfigurationForImage = .init(textStyle: .footnote)
+        let button = UIButton(configuration: look, primaryAction: bestAction)
+        button.accessibilityHint = String(localized: "Fills this page")
+        button.widthAnchor.constraint(lessThanOrEqualToConstant: 280).isActive = true
+        let primary = UIBarButtonItem(customView: button)
+        guard accounts.count > 1 else { return [primary] }
+        let more = UIBarButtonItem(
+            title: String(localized: "More Accounts"), image: UIImage(systemName: "chevron.up.chevron.down"),
+            menu: UIMenu(children: accounts.map(action)))
+        return [primary, more]
+    }
+
+    private func hideAutofillBar() {
+        autofillBar?.removeFromSuperview()
+        autofillBar = nil
+        autofillBarBottom = nil
+        if let assistantGroup {
+            inputField.inputAssistantItem.leadingBarButtonGroups.removeAll { $0 === assistantGroup }
+            self.assistantGroup = nil
+        }
+    }
+
+    private func updateBlockedNotice() {
+        guard let state, state.isShown, state.hasPicture, state.acceptsInput,
+            state.fieldBlocked, state.siteOrigin == nil
+        else {
+            blockedNotice?.removeFromSuperview()
+            blockedNotice = nil
+            return
+        }
+        if blockedNotice == nil {
+            let notice = UIHostingConfiguration {
+                HStack(spacing: 6) {
+                    Image(systemName: "lock.fill").font(.caption.weight(.semibold))
+                    Text("Typing is blocked by macOS secure input").font(.callout)
+                }
+                .padding(.horizontal, 12).padding(.vertical, 7)
+                .glassEffect(.regular, in: .capsule)
+                .accessibilityIdentifier("orbit-live-secure-input-notice")
+            }
+            .margins(.all, 0).makeContentView()
+            notice.backgroundColor = .clear
+            notice.isUserInteractionEnabled = false
+            addSubview(notice)
+            blockedNotice = notice
+        }
+        placeBlockedNotice()
+    }
+
+    private func placeBlockedNotice() {
+        guard let notice = blockedNotice else { return }
+        let size = notice.systemLayoutSizeFitting(UIView.layoutFittingCompressedSize)
+        let pic = canvas.rect
+        let anchor: CGPoint
+        if let point = tappedAt ?? state?.field {
+            anchor = CGPoint(x: pic.minX + point.x * pic.width, y: pic.minY + point.y * pic.height + 24)
+        } else {
+            anchor = CGPoint(x: pic.midX, y: pic.minY + 64)
+        }
+        let x = min(max(12, anchor.x - size.width / 2), max(12, bounds.width - size.width - 12))
+        let y = min(max(56, anchor.y), max(56, bounds.height - size.height - 12))
+        notice.frame = CGRect(origin: CGPoint(x: x.rounded(), y: y.rounded()), size: size)
     }
 
     @objc private func keyboardMoved(_ notification: Notification) {
@@ -260,15 +576,37 @@ final class TakeoverUIView: UIView, UIKeyInput, UIGestureRecognizerDelegate {
         }
     }
 
-    func insertText(_ text: String) {
-        if text == "\n" {
+    func textField(
+        _ textField: UITextField, shouldChangeCharactersIn range: NSRange, replacementString string: String
+    ) -> Bool {
+        if string == "\n" {
             press(Self.returnKeyCode)
-        } else {
-            controller.sendInput(AskTakeoverInput(kind: .text, text: text))
+            clearInputField()
+            return false
         }
+        if string.isEmpty, range.length > 0 {
+            for _ in 0..<range.length { press(Self.deleteKeyCode) }
+            return textField.isSecureTextEntry
+        }
+        if range.length > 0 {
+            for _ in 0..<range.length { press(Self.deleteKeyCode) }
+        }
+        if !string.isEmpty {
+            controller.sendInput(AskTakeoverInput(kind: .text, text: string))
+        }
+        return textField.isSecureTextEntry
     }
 
-    func deleteBackward() { press(Self.deleteKeyCode) }
+    func textFieldShouldReturn(_ textField: UITextField) -> Bool {
+        press(Self.returnKeyCode)
+        clearInputField()
+        return false
+    }
+
+    func textFieldDidEndEditing(_ textField: UITextField) {
+        releaseKeyboard()
+        onKeyboardDismissed?()
+    }
 
     override func didMoveToWindow() {
         super.didMoveToWindow()
@@ -276,18 +614,12 @@ final class TakeoverUIView: UIView, UIKeyInput, UIGestureRecognizerDelegate {
     }
 
     fileprivate func releaseKeyboard() {
+        fillTask?.cancel()
+        fillTask = nil
+        clearInputField()
+        hideAutofillBar()
         stopRepeating()
         controller.releaseInputs()
-    }
-
-    @discardableResult
-    override func resignFirstResponder() -> Bool {
-        let resigned = super.resignFirstResponder()
-        if resigned {
-            releaseKeyboard()
-            onKeyboardDismissed?()
-        }
-        return resigned
     }
 
     private func press(_ keyCode: UInt16, modifiers: UInt64 = 0, text: String? = nil) {
@@ -298,7 +630,7 @@ final class TakeoverUIView: UIView, UIKeyInput, UIGestureRecognizerDelegate {
     // MARK: - Actions - Hardware Keyboard
 
     /// Takes ⌘W, Tab and the rest for the other Mac before Ohm's own shortcuts do, and leaves typing to the system.
-    override func pressesBegan(_ presses: Set<UIPress>, with event: UIPressesEvent?) {
+    private func handlePressesBegan(_ presses: Set<UIPress>, with event: UIPressesEvent?) {
         let left = presses.filter { $0.key.map(take) != true }
         if !left.isEmpty { super.pressesBegan(left, with: event) }
     }

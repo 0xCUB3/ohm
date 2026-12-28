@@ -1,7 +1,16 @@
 import Foundation
 import OhmDeviceLink
 
-/// Whether a text field on a streamed page has the focus, as last seen.
+/// The focused text field on a streamed page: where it is and what kind of field it is, never what is in it.
+struct TakeoverFocusedField: Equatable, Sendable {
+    let point: TakeoverPoint
+    let rect: TakeoverRect
+    let kind: TakeoverFieldKind
+    var hasUsername = false
+    var hasPassword = false
+}
+
+/// Whether a text field on a streamed page has the focus, where it lies, and what kind of field it is, as last seen.
 ///
 /// The page is asked in the background, so neither typing nor a frame ever waits for its answer.
 @MainActor
@@ -15,20 +24,20 @@ final class OhmTakeoverFocus {
 
     // MARK: - Variables
 
-    /// Called once a field took the focus or lost it.
+    /// Called once a field took the focus, lost it, or changed kind.
     var onChange: (() -> Void)?
 
     private let document: () -> Int
-    private let look: () async -> TakeoverPoint?
-    private var field: TakeoverPoint?
+    private let look: () async -> TakeoverFocusedField?
+    private var field: TakeoverFocusedField?
     private var seenDocument: Int?
     private var expiry = ContinuousClock.now
     private var looking: Task<Void, Never>?
     /// Whether input may have moved the focus since the page was last asked.
     private var isMoved = false
 
-    /// Where the focused field was when it took the focus, or nil when none has it.
-    var current: TakeoverPoint? {
+    /// The focused field when it took the focus, or nil when none has it.
+    var current: TakeoverFocusedField? {
         let isSameDocument = seenDocument == document()
         if !isSameDocument || .now >= expiry { lookAgain() }
         return isSameDocument ? field : nil
@@ -37,7 +46,7 @@ final class OhmTakeoverFocus {
     // MARK: - Initializers
 
     /// `document` counts the page's documents, and `look` asks the page itself.
-    init(document: @escaping () -> Int, look: @escaping () async -> TakeoverPoint?) {
+    init(document: @escaping () -> Int, look: @escaping () async -> TakeoverFocusedField?) {
         self.document = document
         self.look = look
     }
@@ -71,12 +80,12 @@ final class OhmTakeoverFocus {
         }
     }
 
-    private func take(_ found: TakeoverPoint?, in asked: Int, afterMove moved: Bool) {
-        let had = seenDocument == asked && field != nil
+    private func take(_ found: TakeoverFocusedField?, in asked: Int, afterMove moved: Bool) {
+        let previous = seenDocument == asked ? field : nil
         // A field keeps the place it took the focus at while the page only scrolls under it.
-        if !had || found == nil || moved { field = found }
+        if previous == nil || found == nil || found?.kind != previous?.kind || moved { field = found }
         seenDocument = asked
         expiry = .now + (moved ? Self.settling : Self.lifetime)
-        if had != (found != nil) { onChange?() }
+        if (previous != nil) != (found != nil) || previous?.kind != found?.kind { onChange?() }
     }
 }

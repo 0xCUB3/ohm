@@ -383,13 +383,33 @@ struct LinkedTakeoverTests {
         let response = try JSONDecoder().decode(TakeoverUpdateResponse.self, from: Data(old.utf8))
         #expect(response == TakeoverUpdateResponse(accepted: true, geometryGeneration: 3, textInputFocused: true))
         #expect(response.siteOrigin == nil)
+        #expect(response.textInputKind == nil)
+        #expect(response.textInputRect == nil)
+        #expect(response.textInputBlocked == nil)
+        #expect(response.supportsCredentialFill == nil)
+
+        // An unknown future field kind falls back to nil without breaking the stream.
+        let futureKind =
+            #"{"accepted":true,"geometryGeneration":4,"textInputFocused":true,"rejectedStaleGeometry":false,"textInputKind":"futurePasskeyPrompt"}"#
+        let futureResponse = try JSONDecoder().decode(TakeoverUpdateResponse.self, from: Data(futureKind.utf8))
+        #expect(futureResponse.accepted && futureResponse.textInputKind == nil)
+
+        let rich = TakeoverUpdateResponse(
+            accepted: true, geometryGeneration: 5, textInputFocused: true,
+            textInputPoint: TakeoverPoint(u: 0.4, v: 0.3),
+            textInputRect: TakeoverRect(u: 0.2, v: 0.25, width: 0.4, height: 0.08),
+            textInputKind: .currentPassword, textInputHasUsername: true, textInputHasPassword: true,
+            textInputBlocked: false, siteHost: "example.com", siteOrigin: "https://example.com",
+            supportsCredentialFill: true)
+        #expect(try JSONDecoder().decode(TakeoverUpdateResponse.self, from: JSONEncoder().encode(rich)) == rich)
 
         struct OlderEvent: Decodable {
             let kind: TakeoverInputEvent.Kind
             let modifiers: UInt64
             let text: String?
         }
-        let event = TakeoverInputEvent(kind: .text, text: "a", secretOrigin: "https://example.com")
+        let event = TakeoverInputEvent(
+            kind: .text, text: "a", secretOrigin: "https://example.com", secretRole: .password)
         #expect(try JSONDecoder().decode(OlderEvent.self, from: JSONEncoder().encode(event)).text == "a")
         let typed = #"{"kind":"text","modifiers":0,"text":"a"}"#
         #expect(
