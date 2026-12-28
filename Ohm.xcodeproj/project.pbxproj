@@ -18084,7 +18084,7 @@
 					"@executable_path/../../../../Frameworks",
 				);
 				OHM_CREDENTIAL_PROVIDER_ENTITLEMENTS = "";
-				OHM_MAC_BUNDLE_IDENTIFIER = app.ohm.browser;
+				OHM_MAC_BUNDLE_IDENTIFIER = app.ohm.browser.debug;
 				PRODUCT_BUNDLE_IDENTIFIER = "$(OHM_MAC_BUNDLE_IDENTIFIER).credential-provider";
 				PRODUCT_MODULE_NAME = OhmCredentialProviderExtension;
 				PRODUCT_NAME = OhmCredentialProviderExtension;
@@ -18107,7 +18107,7 @@
 				LD_RUNPATH_SEARCH_PATHS = "$(inherited) @executable_path/../Frameworks";
 				OHM_CORE_LIBRARY_DIR = "$(BUILT_PRODUCTS_DIR)/OhmKernel";
 				OHM_DEFAULT_UPDATE_CHANNEL = development;
-				OHM_MAC_BUNDLE_IDENTIFIER = app.ohm.browser;
+				OHM_MAC_BUNDLE_IDENTIFIER = app.ohm.browser.debug;
 				OHM_MAC_ENTITLEMENTS = OhmMac/Configuration/Ohm.entitlements;
 				OTHER_LDFLAGS = "$(inherited) \"$(OHM_CORE_LIBRARY_DIR)/OhmKernel.Native.dylib\"";
 				PRODUCT_BUNDLE_IDENTIFIER = "$(OHM_MAC_BUNDLE_IDENTIFIER)";

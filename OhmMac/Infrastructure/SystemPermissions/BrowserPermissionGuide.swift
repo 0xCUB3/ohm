@@ -44,8 +44,11 @@ final class BrowserPermissionGuide {
         shownPermission = permission
         NSApp.unhide(nil)
         NSApp.activate()
-        BrowserSystemPermissionMonitor.shared.source.requestSystemPrompt(permission)
         following = Task { [weak self] in
+            // Its switch can be on and still hold for another copy of Ohm. Without the old answer, one more is enough.
+            if permission == .accessibility { await Self.forgetAnswer(to: permission) }
+            guard !Task.isCancelled else { return }
+            BrowserSystemPermissionMonitor.shared.source.requestSystemPrompt(permission)
             // Give macOS a moment to register the prompt for Accessibility before System Settings comes forward.
             if permission == .accessibility {
                 try? await Task.sleep(for: .milliseconds(250))
@@ -107,23 +110,24 @@ final class BrowserPermissionGuide {
         BrowserSystemPermissionMonitor.shared.isAllowed(permission)
     }
 
-    /// Clears a stale permission entry only when the person explicitly requests it,
-    /// then re-prompts and re-opens System Settings so the current build appears cleanly.
-    private static func resetAnswer(to permission: BrowserSystemPermission) {
+    private static func forgetAnswer(to permission: BrowserSystemPermission) async {
         guard let service = permission.tccService, let bundleID = Bundle.main.bundleIdentifier else { return }
+        await Task.detached {
+            let reset = Process()
+            reset.executableURL = URL(fileURLWithPath: "/usr/bin/tccutil")
+            reset.arguments = ["reset", service, bundleID]
+            guard (try? reset.run()) != nil else { return }
+            reset.waitUntilExit()
+        }.value
+    }
+
+    /// Starts over with `permission` when the person asks to.
+    private static func resetAnswer(to permission: BrowserSystemPermission) {
         Task {
-            await Task.detached {
-                let reset = Process()
-                reset.executableURL = URL(fileURLWithPath: "/usr/bin/tccutil")
-                reset.arguments = ["reset", service, bundleID]
-                guard (try? reset.run()) != nil else { return }
-                reset.waitUntilExit()
-            }.value
+            await forgetAnswer(to: permission)
             await BrowserSystemPermissionMonitor.shared.refresh()
             BrowserSystemPermissionMonitor.shared.source.requestSystemPrompt(permission)
-            if let url = permission.settingsURL {
-                NSWorkspace.shared.open(url)
-            }
+            if let url = permission.settingsURL { NSWorkspace.shared.open(url) }
         }
     }
 
@@ -283,7 +287,7 @@ private struct BrowserPermissionGuideView: View {
             .frame(height: 44)
             .background(.quaternary, in: RoundedRectangle(cornerRadius: 10, style: .continuous))
             HStack(spacing: 8) {
-                if permission.tccService != nil {
+                if permission.tccService != nil, permission != .accessibility {
                     if confirmsReset {
                         Button("Confirm Reset") {
                             confirmsReset = false
