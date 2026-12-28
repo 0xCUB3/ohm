@@ -199,6 +199,19 @@ final class AskSessionStore {
     /// Incremented only when the ordered list of `AskShellThreadSummary` values changes; never on streaming text deltas.
     private var shellStatusVersion: UInt64 = 0
     @ObservationIgnored private var lastShellStatusSnapshot: [AskShellThreadSummary] = []
+    /// O(1) lookup caches maintained whenever `_threads` order, membership, parent links, or archive flags change.
+    @ObservationIgnored private var threadIndexByID: [UUID: Int] = [:]
+    @ObservationIgnored private var childrenByParentID: [UUID: [Int]] = [:]
+    @ObservationIgnored private var indexesDirty = true
+    /// Per-thread streaming content signal so text/reasoning/output deltas only invalidate the transcript showing it.
+    @ObservationIgnored private var contentSignals: [UUID: ThreadContentSignal] = [:]
+    @ObservationIgnored var threadsNewsPause: Duration = .seconds(1)
+    @ObservationIgnored private var threadsNews: Task<Void, Never>?
+
+    @Observable
+    final class ThreadContentSignal {
+        var revision: UInt64 = 0
+    }
 
     /// Every thread, most recently used first. Cold threads hold a lightweight summary stub until opened.
     var threads: [BrowserAskThread] {
@@ -216,7 +229,53 @@ final class AskSessionStore {
         withMutation(keyPath: \.threads) {
             body(&_threads)
         }
+        indexesDirty = true
         syncShellStatusIfChanged()
+    }
+
+    private func ensureThreadIndexes() {
+        guard indexesDirty else { return }
+        var byID: [UUID: Int] = [:]
+        byID.reserveCapacity(_threads.count)
+        var byParent: [UUID: [Int]] = [:]
+        for index in _threads.indices {
+            let thread = _threads[index]
+            byID[thread.id] = index
+            if let parentID = thread.parentThreadID, !thread.isArchived {
+                byParent[parentID, default: []].append(index)
+            }
+        }
+        threadIndexByID = byID
+        childrenByParentID = byParent
+        indexesDirty = false
+    }
+
+    /// Subscribes the caller to streaming content deltas for `id` only, leaving all other threads and sidebars quiet.
+    func observeContent(of id: UUID) {
+        let signal: ThreadContentSignal
+        if let existing = contentSignals[id] {
+            signal = existing
+        } else {
+            let created = ThreadContentSignal()
+            contentSignals[id] = created
+            signal = created
+        }
+        _ = signal.revision
+    }
+
+    /// Tells whoever lists the chats of what is being written in them, once in a while and not with every word.
+    private func tellThreadsSoon() {
+        guard threadsNews == nil else { return }
+        threadsNews = Task { [weak self, threadsNewsPause] in
+            try? await Task.sleep(for: threadsNewsPause)
+            guard let self else { return }
+            threadsNews = nil
+            withMutation(keyPath: \.threads) {}
+        }
+    }
+
+    private func signalContentChanged(for id: UUID) {
+        contentSignals[id]?.revision &+= 1
     }
     private(set) var previewTabIDs: [UUID: [UUID]] = [:]
     var shown: [UUID: Shown] = [:]
@@ -504,6 +563,7 @@ final class AskSessionStore {
 
         let beforeCount = _threads.count
         _threads.removeAll { isBlank($0) }
+        indexesDirty = true
         if _threads.count != beforeCount {
             let remaining = Set(_threads.map(\.id))
             deletedThreadIDs.formUnion(persistedThreadIDs.subtracting(remaining))
@@ -553,6 +613,7 @@ final class AskSessionStore {
         migrated.sort { $0.updatedAt > $1.updatedAt }
         migrated.removeAll(where: isBlank)
         _threads = migrated
+        indexesDirty = true
         syncShellStatusIfChanged()
 
         let snapshots = migrated.map { (id: $0.id, url: threadArchive(for: $0.id).url, thread: $0.archived) }
@@ -1080,6 +1141,7 @@ final class AskSessionStore {
     /// Does not mutate observed `threads`, keeping SwiftUI view reads free of update loops.
     func thread(_ id: UUID) -> BrowserAskThread? {
         access(keyPath: \.threads)
+        observeContent(of: id)
         guard let index = threadIndex(id) else { return nil }
         let current = _threads[index]
         guard current.isCold else {
@@ -1149,6 +1211,7 @@ final class AskSessionStore {
         withMutation(keyPath: \.threads) {
             _threads.insert(forked, at: 0)
         }
+        indexesDirty = true
         syncShellStatusIfChanged()
         markDirty(forked.id, content: true)
         touchHydrated(forked.id)
@@ -1278,6 +1341,7 @@ final class AskSessionStore {
         withMutation(keyPath: \.threads) {
             _threads.insert(thread, at: 0)
         }
+        indexesDirty = true
         syncShellStatusIfChanged()
         markDirty(threadID, content: true)
         touchHydrated(threadID)
@@ -1683,7 +1747,7 @@ final class AskSessionStore {
         let lastTurn = thread.turns.last
         let lookup = spaceIDForTab ?? { _ in nil }
         let subagents = subagentSummary(for: thread.id)
-        let state = effectiveLifecycleState(of: thread)
+        let state = effectiveLifecycleState(of: thread, subagents: subagents)
         return AskShellThreadSummary(
             id: thread.id,
             title: thread.title,
@@ -1864,6 +1928,7 @@ final class AskSessionStore {
         withMutation(keyPath: \.threads) {
             _threads.removeAll { $0.id == id }
         }
+        indexesDirty = true
         syncShellStatusIfChanged()
         markDeleted(id)
         forgetPictures(of: id)
@@ -3028,6 +3093,7 @@ final class AskSessionStore {
             withMutation(keyPath: \.threads) {
                 _threads.insert(thread, at: 0)
             }
+            indexesDirty = true
             id = thread.id
             syncShellStatusIfChanged()
             markDirty(id, content: true)
@@ -3099,7 +3165,7 @@ final class AskSessionStore {
         guard let index = threadIndex(id),
             _threads[index].turns.first(where: { $0.id == turnID })?.state.isRunning == true
         else { return }
-        setTurn(turnID, in: id, syncsShell: false) { turn in
+        setTurn(turnID, in: id, syncsShell: false, notifiesThreads: false) { turn in
             if !reasoning.isEmpty { turn.reasoning += reasoning }
             if !text.isEmpty { turn.reply += text }
             for index in turn.steps.indices {
@@ -3125,28 +3191,32 @@ final class AskSessionStore {
             }
         guard state.isRunning || updatesSettled else { return }
         switch event {
-        case .textDelta(let text): setTurn(turnID, in: id, syncsShell: false) { $0.reply += text }
+        case .textDelta(let text):
+            setTurn(turnID, in: id, syncsShell: false, notifiesThreads: false) { $0.reply += text }
         case .reply(let text, let messageID):
-            setTurn(turnID, in: id, syncsShell: false) {
+            setTurn(turnID, in: id, syncsShell: false, notifiesThreads: false) {
                 $0.reply = text
                 $0.remoteMessageID = messageID ?? $0.remoteMessageID
             }
-        case .reasoningDelta(let text): setTurn(turnID, in: id, syncsShell: false) { $0.reasoning += text }
+        case .reasoningDelta(let text):
+            setTurn(turnID, in: id, syncsShell: false, notifiesThreads: false) { $0.reasoning += text }
         case .workSynced(let reasoning, let steps):
-            guard let own = threadMetadata(id)?.turns.first(where: { $0.id == turnID }),
+            guard let own = threadMetadataSnapshot(id)?.turns.first(where: { $0.id == turnID }),
                 steps.count >= own.steps.count
             else { break }
-            setTurn(turnID, in: id, syncsShell: false) { ($0.reasoning, $0.steps) = (reasoning, steps) }
+            setTurn(turnID, in: id, syncsShell: false, notifiesThreads: false) {
+                ($0.reasoning, $0.steps) = (reasoning, steps)
+            }
             let kept = Set(steps.compactMap(\.workID))
             if own.steps.contains(where: { $0.workID.map { !kept.contains($0) } == true }) { forgetWorks(of: [own]) }
         case .modelResolved(let title):
-            setTurn(turnID, in: id, syncsShell: false) { turn in
+            setTurn(turnID, in: id, syncsShell: false, notifiesThreads: false) { turn in
                 // A model known only to the live catalog can arrive here as its raw ID.
                 let models = provider(turn.providerID, for: turn.host?.deviceID)?.models
                 turn.modelTitle = models?.first { $0.id == title }?.title ?? title
             }
         case .stepStarted(let callID, let toolName):
-            setTurn(turnID, in: id, syncsShell: false) { turn in
+            setTurn(turnID, in: id, syncsShell: false, notifiesThreads: false) { turn in
                 if let index = turn.steps.firstIndex(where: { $0.id == callID }) {
                     turn.steps[index].toolName = toolName
                     return
@@ -3171,7 +3241,7 @@ final class AskSessionStore {
             }
         case .stepDetail(let callID, let detail, let kind, let intent):
             let targetTurnID = stepOwnerTurnID(for: callID, currentTurnID: turnID, in: id) ?? turnID
-            setTurn(targetTurnID, in: id, syncsShell: false) { turn in
+            setTurn(targetTurnID, in: id, syncsShell: false, notifiesThreads: false) { turn in
                 guard let index = turn.steps.firstIndex(where: { $0.id == callID }) else { return }
                 if let detail, !detail.isEmpty,
                     turn.steps[index].work?.command == nil || (kind ?? turn.steps[index].kind) != .command
@@ -3183,7 +3253,7 @@ final class AskSessionStore {
             }
         case .stepWork(let callID, let work):
             let targetTurnID = stepOwnerTurnID(for: callID, currentTurnID: turnID, in: id) ?? turnID
-            setTurn(targetTurnID, in: id, syncsShell: false) { turn in
+            setTurn(targetTurnID, in: id, syncsShell: false, notifiesThreads: false) { turn in
                 guard let index = turn.steps.firstIndex(where: { $0.id == callID }) else { return }
                 turn.steps[index].add(work)
                 if turn.steps[index].isFinished { keepWork(of: &turn.steps[index]) }
@@ -3199,12 +3269,12 @@ final class AskSessionStore {
             var pictureToMeasure: String?
             var keptPictureToShrink: String?
             var finished: ProblemReportEvent?
-            let workspacePath = threadMetadata(id)?.workspacePath
-            let isLocalThread = threadMetadata(id)?.hostDeviceID == nil
+            let workspacePath = threadMetadataSnapshot(id)?.workspacePath
+            let isLocalThread = threadMetadataSnapshot(id)?.hostDeviceID == nil
             let picturesRoot = picturesRootURL
             let chatPicturesFolder = picturesDirectory(for: id)
             let targetTurnID = stepOwnerTurnID(for: callID, currentTurnID: turnID, in: id) ?? turnID
-            setTurn(targetTurnID, in: id, syncsShell: false) { turn in
+            setTurn(targetTurnID, in: id, syncsShell: false, notifiesThreads: false) { turn in
                 guard let index = turn.steps.firstIndex(where: { $0.id == callID }) else { return }
                 turn.steps[index].isFinished = true
                 turn.steps[index].isError = isError
@@ -3245,7 +3315,7 @@ final class AskSessionStore {
                         return
                     }
                     var oldToRemove: String?
-                    self.setTurn(targetTurnID, in: id, syncsShell: false) { turn in
+                    self.setTurn(targetTurnID, in: id, syncsShell: false, notifiesThreads: false) { turn in
                         guard let index = turn.steps.firstIndex(where: { $0.id == callID }) else { return }
                         if let compacted = result.path, turn.steps[index].keptPicture == snapshotPath,
                             compacted == snapshotPath || FileManager.default.fileExists(atPath: compacted)
@@ -3263,7 +3333,7 @@ final class AskSessionStore {
             } else if let picturePath = pictureToMeasure {
                 Task { [weak self] in
                     guard let measured = await Self.measureImageDimensions(at: picturePath) else { return }
-                    self?.setTurn(targetTurnID, in: id, syncsShell: false) { turn in
+                    self?.setTurn(targetTurnID, in: id, syncsShell: false, notifiesThreads: false) { turn in
                         guard let index = turn.steps.firstIndex(where: { $0.id == callID }),
                             turn.steps[index].pictureSize == nil
                         else { return }
@@ -3278,7 +3348,7 @@ final class AskSessionStore {
                 self?.save()
             }
         case .signInUsed(let use):
-            setTurn(turnID, in: id, syncsShell: false) {
+            setTurn(turnID, in: id, syncsShell: false, notifiesThreads: false) {
                 $0.steps.append(
                     BrowserAskStep(
                         id: UUID().uuidString, toolName: "vault_used", detail: use.sentence, isFinished: true,
@@ -3314,7 +3384,7 @@ final class AskSessionStore {
             }
         case .questionSynced(let request): setPendingQuestion(request, for: id)
         case .actionReceiptsSynced(let receipts):
-            setTurn(turnID, in: id, syncsShell: false) { $0.actionReceipts = receipts }
+            setTurn(turnID, in: id, syncsShell: false, notifiesThreads: false) { $0.actionReceipts = receipts }
         case .spaceSynced(let spaceID): if threadMetadata(id)?.spaceID == nil { place(id, in: spaceID) }
         case .workspacePathSynced(let path):
             guard threadMetadata(id)?.turns.first(where: { $0.id == turnID })?.host?.isOffloaded != true else {
@@ -3350,12 +3420,15 @@ final class AskSessionStore {
                 $0.spaceID = spaceID
                 $0.memoryReceipts = receipts
             }
-        case .pageRead(let page): setTurn(turnID, in: id, syncsShell: false) { $0.readPage = page }
+        case .pageRead(let page):
+            setTurn(turnID, in: id, syncsShell: false, notifiesThreads: false) { $0.readPage = page }
         case .remoteSession(let sessionID):
             update(id, content: false) { $0.remoteSessionID = sessionID }
             if viewedThreadBySurface.values.contains(id) { deviceLink.bridge.publishPresence() }
         case .completed(let text):
-            if let text, !text.isEmpty { setTurn(turnID, in: id, syncsShell: false) { $0.reply = text } }
+            if let text, !text.isEmpty {
+                setTurn(turnID, in: id, syncsShell: false, notifiesThreads: false) { $0.reply = text }
+            }
             endTurn(turnID, in: id, as: .done, steps: .completed)
             syncDelegatedTask(of: id)
             markUnreadIfUnseen(id)
@@ -3545,10 +3618,42 @@ final class AskSessionStore {
         leaseGates[id] = gate
     }
 
-    func threadIndex(_ id: UUID) -> Int? { _threads.firstIndex { $0.id == id } }
+    func threadIndex(_ id: UUID) -> Int? {
+        ensureThreadIndexes()
+        guard let index = threadIndexByID[id], _threads.indices.contains(index), _threads[index].id == id else {
+            return _threads.firstIndex { $0.id == id }
+        }
+        return index
+    }
+
+    func childThreadIndices(of parentID: UUID) -> [Int] {
+        ensureThreadIndexes()
+        return childrenByParentID[parentID] ?? []
+    }
+
     func threadMetadata(_ id: UUID) -> BrowserAskThread? {
         access(keyPath: \.threads)
         return threadIndex(id).map { _threads[$0] }
+    }
+
+    /// Reads thread metadata without registering a SwiftUI observation dependency on `\.threads`.
+    func threadMetadataSnapshot(_ id: UUID) -> BrowserAskThread? {
+        threadIndex(id).map { _threads[$0] }
+    }
+
+    /// Reads the thread (hydrating cold turns without mutating `\.threads`) without registering `\.threads`.
+    func threadContentSnapshot(_ id: UUID) -> BrowserAskThread? {
+        guard let index = threadIndex(id) else { return nil }
+        let current = _threads[index]
+        guard current.isCold else {
+            touchHydrated(id)
+            return current
+        }
+        guard let turns = loadColdTurns(for: id) else { return current }
+        var hydrated = current
+        hydrated.turns = turns
+        hydrated.coldSummary = nil
+        return hydrated
     }
 
     func threadArchive(for id: UUID) -> OhmLocalArchive<BrowserAskThread> {
@@ -3573,6 +3678,7 @@ final class AskSessionStore {
         persistedThreadIDs.remove(id)
         hydratedOrder.removeAll { $0 == id }
         coldReadCache.removeValue(forKey: id)
+        contentSignals.removeValue(forKey: id)
         failedHydrationThreadIDs.remove(id)
         prefetchingThreadIDs.remove(id)
         deletedThreadIDs.insert(id)
@@ -3641,6 +3747,7 @@ final class AskSessionStore {
     }
 
     private func touchHydrated(_ id: UUID) {
+        if hydratedOrder.last == id { return }
         hydratedOrder.removeAll { $0 == id }
         hydratedOrder.append(id)
     }
@@ -3691,6 +3798,7 @@ final class AskSessionStore {
             _threads[index].turns = turns
             _threads[index].coldSummary = nil
         }
+        signalContentChanged(for: id)
         coldReadCache.removeValue(forKey: id)
         touchHydrated(id)
         syncShellStatusIfChanged()
@@ -3752,33 +3860,52 @@ final class AskSessionStore {
             if !wasArchived, _threads[index].isArchived { memoryLearner?.flushLearning(in: id) }
             if touch {
                 _threads[index].updatedAt = Date()
-                if index != 0 { _threads.insert(_threads.remove(at: index), at: 0) }
+                if index != 0 {
+                    _threads.insert(_threads.remove(at: index), at: 0)
+                    indexesDirty = true
+                }
             }
         }
-        if content { coldReadCache.removeValue(forKey: id) }
+        indexesDirty = true
+        if content {
+            signalContentChanged(for: id)
+            coldReadCache.removeValue(forKey: id)
+        }
         markDirty(id, content: content)
         syncShellStatusIfChanged()
         save()
     }
 
     func rememberVisual(_ state: OrbitAskVisualState, key: String, turnID: UUID, threadID: UUID) {
-        setTurn(turnID, in: threadID, syncsShell: false) { turn in
+        setTurn(turnID, in: threadID, syncsShell: false, notifiesThreads: false) { turn in
             turn.visualStates = turn.visualStates ?? [:]
             turn.visualStates?[key] = state
         }
         save()
     }
 
-    func setTurn(_ turnID: UUID, in id: UUID, syncsShell: Bool = true, _ change: (inout BrowserAskTurn) -> Void) {
+    func setTurn(
+        _ turnID: UUID, in id: UUID, syncsShell: Bool = true, notifiesThreads: Bool = true,
+        _ change: (inout BrowserAskTurn) -> Void
+    ) {
         hydrateInPlace(id, evict: false, waitForPendingWrite: true)
         guard let index = threadIndex(id), !_threads[index].isCold,
             let turn = _threads[index].turns.firstIndex(where: { $0.id == turnID })
         else { return }
         let wasRunning = _threads[index].turns[turn].state.isRunning
         let wasAsking = !_threads[index].turns[turn].pendingApprovals.isEmpty
-        withMutation(keyPath: \.threads) {
+        if notifiesThreads || syncsShell {
+            withMutation(keyPath: \.threads) {
+                change(&_threads[index].turns[turn])
+            }
+        } else {
             change(&_threads[index].turns[turn])
+            let isSame =
+                _threads[index].turns[turn].state.isRunning == wasRunning
+                && _threads[index].turns[turn].pendingApprovals.isEmpty != wasAsking
+            if isSame { tellThreadsSoon() } else { withMutation(keyPath: \.threads) {} }
         }
+        signalContentChanged(for: id)
         let isAsking = !_threads[index].turns[turn].pendingApprovals.isEmpty
         if wasRunning, !_threads[index].turns[turn].state.isRunning {
             if _threads[index].turns[turn].state == .done {
@@ -3870,7 +3997,7 @@ final class AskSessionStore {
     private struct SaveBatch: Sendable {
         var writes: [(id: UUID, url: URL, version: UInt64, turn: Int, thread: BrowserAskThread)]
         var deletes: [(id: UUID, url: URL, version: UInt64, turn: Int)]
-        var index: (url: URL, version: UInt64, turn: Int, snapshot: AskThreadIndex)?
+        var index: (url: URL, version: UInt64, turn: Int, threads: [BrowserAskThread])?
     }
 
     private struct SaveOutcome: Sendable {
@@ -3909,7 +4036,7 @@ final class AskSessionStore {
             writes.append(
                 (
                     id: id, url: url, version: version, turn: OhmLocalArchiveQueue.nextTurn(for: url),
-                    thread: _threads[index].archived
+                    thread: _threads[index]
                 ))
         }
         var deletes: [(id: UUID, url: URL, version: UInt64, turn: Int)] = []
@@ -3920,12 +4047,12 @@ final class AskSessionStore {
             deletes.append((id: id, url: url, version: version, turn: OhmLocalArchiveQueue.nextTurn(for: url)))
         }
         let allDirtyIncluded = dirtyThreadIDs.allSatisfy { id in writes.contains { $0.id == id } }
-        let index: (url: URL, version: UInt64, turn: Int, snapshot: AskThreadIndex)?
+        let index: (url: URL, version: UInt64, turn: Int, threads: [BrowserAskThread])?
         if wantsIndex, allDirtyIncluded {
             index = (
                 url: indexArchive.url, version: indexEditVersion,
                 turn: OhmLocalArchiveQueue.nextTurn(for: indexArchive.url),
-                snapshot: AskThreadIndex(threads: _threads.map(AskThreadSummary.init(of:)))
+                threads: _threads
             )
         } else {
             index = nil
@@ -3951,7 +4078,7 @@ final class AskSessionStore {
         for item in batch.writes {
             defer { OhmLocalArchiveQueue.markCompleted(item.url, turn: item.turn) }
             do {
-                try writeChecked(item.thread, to: item.url)
+                try writeChecked(item.thread.archived, to: item.url)
                 outcome.written.append((id: item.id, version: item.version))
             } catch {
                 outcome.failedWrites.append((id: item.id, version: item.version, error: error.localizedDescription))
@@ -3964,7 +4091,8 @@ final class AskSessionStore {
                 outcome.indexError = "Skipped index commit after thread write failure"
             } else {
                 do {
-                    try writeChecked(index.snapshot, to: index.url)
+                    let snapshot = AskThreadIndex(threads: index.threads.map(AskThreadSummary.init(of:)))
+                    try writeChecked(snapshot, to: index.url)
                     outcome.indexSavedVersion = index.version
                 } catch {
                     outcome.indexError = error.localizedDescription

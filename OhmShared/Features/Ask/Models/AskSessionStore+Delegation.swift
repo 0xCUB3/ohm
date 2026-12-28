@@ -169,7 +169,12 @@ extension AskSessionStore {
     }
 
     func childThreads(of parentID: UUID) -> [BrowserAskThread] {
-        threads.filter { $0.parentThreadID == parentID && !$0.isArchived }
+        access(keyPath: \.threads)
+        return childThreadIndices(of: parentID).map { threads[$0] }
+    }
+
+    func childThreadsSnapshot(of parentID: UUID) -> [BrowserAskThread] {
+        childThreadIndices(of: parentID).map { threads[$0] }
     }
 
     /// Whether `chat` runs on another Mac for one of this Mac's own, whose linked devices then find it here.
@@ -381,8 +386,10 @@ extension AskSessionStore {
     /// Snapshot of subagent activity, child approvals, and deterministic `waitingSince` for `threadID`.
     func subagentSummary(for threadID: UUID) -> AskSubagentSummary {
         _ = backgroundWorkRevision
-        guard let parent = threadMetadata(threadID) else { return .init() }
-        let children = childThreads(of: threadID)
+        access(keyPath: \.threads)
+        guard let index = threadIndex(threadID) else { return .init() }
+        let parent = threads[index]
+        let children = childThreadIndices(of: threadID).map { threads[$0] }
         let given = Dictionary(parent.delegatedTasks.map { ($0.childThreadID, $0) }, uniquingKeysWith: { $1 })
         var starts: [UUID: Date] = given.filter { $0.value.isOpen }.mapValues(\.startedAt)
         // A chat whose Mac is another one has its subagents here, but not the tasks it gave them.
@@ -423,8 +430,13 @@ extension AskSessionStore {
     /// Authoritative lifecycle state combining the thread's own turn state with live subagent
     /// approvals and background waiting state.
     func effectiveLifecycleState(of thread: BrowserAskThread) -> BrowserAskLifecycleState {
+        effectiveLifecycleState(of: thread, subagents: subagentSummary(for: thread.id))
+    }
+
+    func effectiveLifecycleState(
+        of thread: BrowserAskThread, subagents summary: AskSubagentSummary
+    ) -> BrowserAskLifecycleState {
         if thread.hostDeviceID != nil, thread.runningTurn?.isReconnecting == true { return .unreachable }
-        let summary = subagentSummary(for: thread.id)
         if thread.pendingApproval != nil || thread.hasPendingPrompt || summary.hasChildPendingApproval {
             return .needsInput
         }

@@ -254,7 +254,8 @@ private struct OrbitAskTabContent: View, Equatable {
         @ViewBuilder let content: (BrowserAskThread) -> Content
 
         var body: some View {
-            if let thread = ask.thread(id) {
+            let _ = ask.observeContent(of: id)
+            if let thread = ask.threadContentSnapshot(id) {
                 OrbitAskKept(key: key(thread)) { content(thread) }.equatable()
             }
         }
@@ -1302,7 +1303,7 @@ private struct OrbitAskTabContent: View, Equatable {
     private func reading(of id: UUID) -> OrbitAskReading {
         OrbitAskReading(
             turnID: { index in
-                let turns = ask.threadMetadata(id)?.turns ?? []
+                let turns = ask.threadMetadataSnapshot(id)?.turns ?? []
                 return turns.indices.contains(index) ? turns[index].id : nil
             },
             saved: { ask.readingPlaces[id] },

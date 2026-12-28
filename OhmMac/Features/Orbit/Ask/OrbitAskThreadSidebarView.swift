@@ -421,7 +421,11 @@ struct OrbitAskThreadSidebar: View {
     }
 
     private func key(of buckets: AskSessionStore.TriageBuckets, folders: [AskFolderGroup]) -> ListKey {
-        let chats = buckets.pinned + buckets.active + buckets.working + buckets.elsewhere + buckets.settled
+        let includeSettledRows = settledExpanded || !searchText.isEmpty
+        let visibleChats = buckets.pinned + buckets.active + buckets.working + buckets.elsewhere
+        let settledOpen =
+            includeSettledRows ? buckets.settled : buckets.settled.filter { $0.id == selectedThreadID }
+        let chats = visibleChats + settledOpen
         let now = Date()
         let minuteBucket = Int(now.timeIntervalSince1970 / 60)
         var rows: [OrbitAskSidebarRowSnapshot] = []
@@ -429,14 +433,17 @@ struct OrbitAskThreadSidebar: View {
         var headers: [RowHeader] = []
         headers.reserveCapacity(chats.count)
         for chat in chats {
-            rows.append(snapshot(of: chat, now: now, minuteBucket: minuteBucket))
+            let subagents = ask.subagentSummary(for: chat.id)
+            let state = ask.effectiveLifecycleState(of: chat, subagents: subagents)
+            rows.append(
+                snapshot(of: chat, now: now, minuteBucket: minuteBucket, subagents: subagents, state: state))
             headers.append(
                 RowHeader(
                     id: chat.id,
                     isPinned: chat.isPinned,
                     isSettled: chat.isSettled,
                     hasUnread: chat.hasUnread,
-                    lifecycleState: ask.effectiveLifecycleState(of: chat),
+                    lifecycleState: state,
                     hostDeviceID: chat.hostDeviceID,
                     workspacePath: chat.workspacePath,
                     leaseHeldByUser: chat.leaseHeldByUser))
@@ -452,13 +459,15 @@ struct OrbitAskThreadSidebar: View {
     }
 
     private func snapshot(
-        of item: BrowserAskThread, group: AskFolderGroup? = nil, now: Date = Date(), minuteBucket: Int? = nil
+        of item: BrowserAskThread, group: AskFolderGroup? = nil, now: Date = Date(), minuteBucket: Int? = nil,
+        subagents precomputedSubagents: AskSessionStore.AskSubagentSummary? = nil,
+        state precomputedState: BrowserAskLifecycleState? = nil
     ) -> OrbitAskSidebarRowSnapshot {
         let host = ask.host(of: item)
         let space = ask.spaceID(of: item).flatMap { $0 == spaceID ? nil : browser?.spaceModel($0) }
         let provider = OrbitAskSidebarRowSnapshot.provider(of: item, in: ask)
-        let subagents = ask.subagentSummary(for: item.id)
-        let state = ask.effectiveLifecycleState(of: item)
+        let subagents = precomputedSubagents ?? ask.subagentSummary(for: item.id)
+        let state = precomputedState ?? ask.effectiveLifecycleState(of: item, subagents: subagents)
         let signature = RowSnapshotCache.Signature(
             updatedAt: item.updatedAt, title: item.title, isPinned: item.isPinned, isSettled: state == .settled,
             hostIsReachable: host?.isReachable ?? false, status: state, providerSymbol: provider.symbol,
@@ -568,6 +577,7 @@ struct OrbitAskThreadSidebar: View {
                 }
         } else {
             let isHovered = item.id == hoveredThreadID && !rowsAreMoving
+            let settleBlocker = isHovered ? ask.effectiveLifecycleState(of: item).settleBlocker : nil
             OrbitAskSidebarRowContent(
                 snapshot: snapshot(of: item, group: group),
                 showHost: showHost,
@@ -586,12 +596,12 @@ struct OrbitAskThreadSidebar: View {
                 if isHovered {
                     AskChatActionButton(
                         action: .settle, chat: item, perform: actions.perform,
-                        settleBlocker: ask.effectiveLifecycleState(of: item).settleBlocker
+                        settleBlocker: settleBlocker
                     )
                     .labelStyle(.iconOnly)
                     .buttonStyle(.borderless)
                     .frame(height: 16)
-                    .foregroundStyle(ask.effectiveLifecycleState(of: item).settleBlocker == nil ? .primary : .tertiary)
+                    .foregroundStyle(settleBlocker == nil ? .primary : .tertiary)
                 }
             }
             .animation(OhmMotion.resolved(OhmMotion.hoverFade, reduceMotion: reduceMotion), value: isHovered)

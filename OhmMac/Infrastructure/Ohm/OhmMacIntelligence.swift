@@ -69,24 +69,18 @@ extension OhmIntelligenceHost {
                     tasks: { [weak localBackend, weak ask = intelligence.ask] threadID in
                         guard let store = localBackend?.liveScheduledTaskStore else { return [] }
                         let fallbackStart =
-                            ask?.threadMetadata(threadID)?.turns.last?.finishedAt
-                            ?? ask?.threadMetadata(threadID)?.updatedAt
+                            ask?.threadMetadataSnapshot(threadID)?.turns.last?.finishedAt
+                            ?? ask?.threadMetadataSnapshot(threadID)?.updatedAt
                             ?? Date.distantPast
-                        return store.allTasks().compactMap { task in
-                            guard task.enabled, task.nextRunAt != nil, task.boundThreadID == threadID,
-                                task.schedule.isOnce || !task.freshSession
-                            else { return nil }
-                            return AskPendingBackgroundTask(
+                        return store.activeWaitingTasks(for: threadID).map { task in
+                            AskPendingBackgroundTask(
                                 id: task.id.uuidString, source: .scheduledTask, title: task.title,
                                 startedAt: task.lastRunAt ?? fallbackStart)
                         }
                     },
                     cancelTask: { [weak localBackend] threadID, taskID in
                         guard let store = localBackend?.liveScheduledTaskStore, let uuid = UUID(uuidString: taskID),
-                            let task = store.allTasks().first(where: {
-                                $0.id == uuid && $0.boundThreadID == threadID
-                                    && ($0.schedule.isOnce || !$0.freshSession)
-                            })
+                            let task = store.activeWaitingTasks(for: threadID).first(where: { $0.id == uuid })
                         else { return false }
                         if task.schedule.isOnce {
                             return
@@ -100,10 +94,7 @@ extension OhmIntelligenceHost {
                     },
                     cancelAll: { [weak localBackend] threadID in
                         guard let store = localBackend?.liveScheduledTaskStore else { return }
-                        for task in store.allTasks()
-                        where task.enabled && task.boundThreadID == threadID
-                            && (task.schedule.isOnce || !task.freshSession)
-                        {
+                        for task in store.activeWaitingTasks(for: threadID) {
                             if task.schedule.isOnce {
                                 try? store.delete(
                                     id: task.id, ownerThreadID: task.ownerThreadID, ownerSpaceID: task.ownerSpaceID)

@@ -148,6 +148,7 @@ struct OrbitAskPagePicture: View {
     var width: CGFloat = 760
     var finishedSteps = 0
     var pointerSize: CGFloat = 15
+    @State private var lastCaptureUptime: TimeInterval = 0
 
     private var isLoading: Bool { page()?.live.isLoading == true }
 
@@ -174,12 +175,17 @@ struct OrbitAskPagePicture: View {
                 if isLive { try? await Task.sleep(for: .milliseconds(1_200)) }
             } while isLive && !Task.isCancelled
         }
-        .task(id: finishedSteps) { if isLive, finishedSteps > 0 { await look() } }
+        .task(id: finishedSteps) {
+            guard isLive, finishedSteps > 0, ProcessInfo.processInfo.systemUptime - lastCaptureUptime >= 0.8 else {
+                return
+            }
+            await look()
+        }
         .task(id: isLoading) {
-            guard !isLoading else { return }
+            guard isLive || picture == nil, !isLoading else { return }
             for wait in [0.3, 1.5] {
                 try? await Task.sleep(for: .seconds(wait))
-                if !Task.isCancelled { await look() }
+                if !Task.isCancelled, isLive || picture == nil { await look() }
             }
         }
         .onChange(of: model.spaceAccess.isLocked(entry.space)) { _, isLocked in if isLocked { picture = nil } }
@@ -190,6 +196,7 @@ struct OrbitAskPagePicture: View {
             let image = await page.coveredPicture(width: width),
             !Task.isCancelled, !model.spaceAccess.isLocked(entry.space)
         else { return }
+        lastCaptureUptime = ProcessInfo.processInfo.systemUptime
         withAnimation(picture == nil ? OhmMotion.hoverFade : nil) { picture = image }
     }
 
