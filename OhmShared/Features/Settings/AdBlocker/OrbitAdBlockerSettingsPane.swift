@@ -116,7 +116,7 @@ struct OrbitAdBlockerSettingsPane: View {
 
         private func simple(_ lists: FilterLists, active: [OrbitFilterListEntry]) -> some View {
             OrbitSettingsForm {
-                OrbitSettingsRow("Ad Blocker") { Toggle("Enable Ad Blocker", isOn: isOn) }
+                Toggle("Enable Ad Blocker", isOn: isOn)
                 OrbitSettingsRow("Block") { switches(for: lists.kinds.filter { $0.kind.group != .annoyances }) }
                     .disabled(!lists.isOn).orbitSettingsGroup()
                 OrbitSettingsRow("Hide") {
@@ -175,7 +175,7 @@ struct OrbitAdBlockerSettingsPane: View {
         }
 
         private var pausedSitesSheet: some View {
-            OrbitSettingsSheet {
+            OrbitSettingsSheet("Paused Sites") {
                 HStack {
                     TextField("Website", text: $newExceptionDomain, prompt: Text(verbatim: "example.com"))
                         .labelsHidden().autocorrectionDisabled().onSubmit(addException)

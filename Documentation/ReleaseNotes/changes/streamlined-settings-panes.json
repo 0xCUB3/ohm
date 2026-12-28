@@ -1,0 +1,22 @@
+{
+  "entries": [
+    {
+      "id": "streamlined-mac-settings-layout",
+      "category": "improved",
+      "platforms": ["mac"],
+      "message": "Settings panes share centered Safari-style alignment, consistent control widths, and titled sheets."
+    },
+    {
+      "id": "agents-settings-chats-sheet",
+      "category": "improved",
+      "platforms": ["mac"],
+      "message": "Agents settings groups chat preferences behind a Chats button so permissions, other agents, memory, schedules, context awareness, and voice all fit without scrolling."
+    },
+    {
+      "id": "calmer-privacy-permissions-list",
+      "category": "improved",
+      "platforms": ["mac", "ios"],
+      "message": "System permissions in Privacy now list items needing attention first and use quieter icons for allowed and system-managed entries."
+    }
+  ]
+}

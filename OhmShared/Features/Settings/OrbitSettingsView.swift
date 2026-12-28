@@ -146,7 +146,7 @@ struct OrbitSettingsView: View {
                 case .passwords:
                     [
                         "password", "passwords", "vault", "passkey", "passkeys", "totp", "2fa", "otp", "autofill",
-                        "credentials", "login", "keychain", "import", "cxf",
+                        "credentials", "login", "keychain", "import",
                     ]
                 case .privacy:
                     [
@@ -417,7 +417,7 @@ struct OrbitSettingsSpacePickerSection: View {
 
     var body: some View {
         if spaces.count > 1 {
-            Section("Space") {
+            Section {
                 Picker("Space", selection: $selection) {
                     ForEach(spaces) { Text($0.settings.name).tag(Optional($0.id)) }
                 }

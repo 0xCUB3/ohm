@@ -133,7 +133,7 @@ struct OrbitProviderSettingsPane<General: View>: View {
             switch self {
             case .signOut(let p):
                 Text(
-                    "Sign out of \(p.title)? This signs out of the \(p.title) CLI everywhere on this Mac unless a separate config directory is set."
+                    "Sign out of \(p.title)? This signs out of \(p.title) everywhere on this Mac unless a separate settings folder is set."
                 )
             case .remove(let p): Text("This removes \(p.title) from your Ohm provider list.")
             }
@@ -384,7 +384,7 @@ struct OrbitProviderSettingsPane<General: View>: View {
             || provider.customArguments?.isEmpty == false
             || (provider.authMethod?.isEmpty == false && provider.baseKindID != "antigravity")
             || provider.hasAPIKey
-        return OrbitSettingsSheet(height: nil) {
+        return OrbitSettingsSheet("Details", height: nil) {
             OrbitSettingsForm(margin: 0) {
                 fieldRow(.displayName, title: "Display name", placeholder: provider.title, provider: provider)
                 if isThisMac { localRows(provider) }
@@ -414,15 +414,15 @@ struct OrbitProviderSettingsPane<General: View>: View {
         } else {
             if ProviderDraft.homePathKinds.contains(provider.baseKindID) {
                 fieldRow(
-                    .homePath, title: "Config directory",
+                    .homePath, title: "Settings folder",
                     placeholder: provider.baseKindID == "codex" ? "~/.codex" : "~/.claude", provider: provider,
-                    resetHelp: "Use default config directory",
+                    resetHelp: "Use default folder",
                     showsReset: !draft[.homePath].isEmpty || provider.homePath != nil,
                     helpText: HarnessDiscovery.expandTildePath(draft[.homePath]) ?? "", directories: true)
             }
             fieldRow(
-                .customPath, title: "CLI path", placeholder: provider.detectedBinaryPath ?? "Auto-detected from PATH",
-                provider: provider, resetHelp: "Use auto-detected CLI path",
+                .customPath, title: "Program path", placeholder: provider.detectedBinaryPath ?? "Found automatically",
+                provider: provider, resetHelp: "Find automatically",
                 showsReset: !draft[.customPath].isEmpty || provider.customBinaryPath != nil,
                 helpText: HarnessDiscovery.expandTildePath(draft[.customPath]) ?? provider.detectedBinaryPath ?? "",
                 directories: false)
@@ -498,8 +498,8 @@ struct OrbitProviderSettingsPane<General: View>: View {
             }
         }
         if isAntigravity && agyMethod.supportsGCP {
-            fieldRow(.gcpProject, title: "GCP project", placeholder: "my-gcp-project", provider: provider)
-            fieldRow(.gcpLocation, title: "GCP location", placeholder: "us-central1", provider: provider)
+            fieldRow(.gcpProject, title: "Google Cloud project", placeholder: "my-project", provider: provider)
+            fieldRow(.gcpLocation, title: "Google Cloud region", placeholder: "us-central1", provider: provider)
         }
         VStack(alignment: .leading, spacing: 8) {
             HStack(spacing: 8) {
@@ -807,9 +807,9 @@ private struct CustomProviderSheet: View {
 
     var body: some View {
         OrbitSettingsFormSheet(title: "Add", isReady: !path.isEmpty, action: submit) {
-            field("Name", text: $name, prompt: "My ACP Agent")
-            field("CLI path", text: $binary, prompt: "/usr/local/bin/my-agent")
-            field("Arguments", text: $arguments, prompt: "acp")
+            field("Name", text: $name, prompt: "My Agent")
+            field("Program path", text: $binary, prompt: "/usr/local/bin/my-agent")
+            field("Arguments", text: $arguments, prompt: "serve")
         }
     }
 

@@ -75,7 +75,7 @@ struct OrbitBrowserImportSheet: View {
     // MARK: - Body
 
     var body: some View {
-        OrbitSettingsSheet(height: nil, closesOnReturn: isOver) {
+        OrbitSettingsSheet("Import from Browser", height: nil, closesOnReturn: isOver) {
             VStack(alignment: .leading, spacing: 12) {
                 switch phase {
                 case .completed(let summary):
@@ -146,13 +146,15 @@ struct OrbitBrowserImportSheet: View {
                         }
                     }
                     .labelsHidden()
-                    .orbitSettingsPopUpWidth(220)
+                    .orbitSettingsPopUpWidth(OrbitSettingsMetrics.fieldWidth)
                 }
                 .disabled(phase == .importing)
             } else if let selectedSource, let profile = selectedProfile, phase == .ready {
-                OrbitSettingsCaption(
-                    Text("Ready to import \(profile.name) from \(selectedSource.title) in one click.")
-                )
+                let message =
+                    profile.name.caseInsensitiveCompare(selectedSource.title) == .orderedSame
+                    ? String(localized: "Ready to import from \(selectedSource.title).")
+                    : String(localized: "Ready to import \(profile.name) from \(selectedSource.title).")
+                OrbitSettingsCaption(Text(verbatim: message))
             }
 
             if !foundExtensions.isEmpty {
@@ -166,7 +168,6 @@ struct OrbitBrowserImportSheet: View {
 
     private func sourceRow(_ source: ImportSource) -> some View {
         let cachedProfiles = profilesBySource[source.tag]
-        let singleProfile = cachedProfiles?.count == 1 ? cachedProfiles?.first : nil
         return HStack(spacing: 8) {
             Image(systemName: source.symbol)
                 .foregroundStyle(.secondary)
@@ -183,16 +184,7 @@ struct OrbitBrowserImportSheet: View {
                     .help("Includes passwords")
                     .accessibilityLabel("Includes passwords")
             }
-            if let singleProfile, phase == .ready {
-                Button("Import") {
-                    selectedSource = source
-                    profiles = [singleProfile]
-                    selectedProfileID = singleProfile.id
-                    startImport()
-                }
-                .controlSize(.small)
-                .buttonStyle(.bordered)
-            } else if let count = cachedProfiles?.count, count > 1 {
+            if let count = cachedProfiles?.count, count > 1 {
                 Text("\(count) profiles")
                     .font(.caption)
                     .foregroundStyle(.secondary)

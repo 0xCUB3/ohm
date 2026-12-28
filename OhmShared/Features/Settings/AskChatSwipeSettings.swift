@@ -13,10 +13,10 @@ struct AskChatSwipeSettings: View {
             OrbitSettingsRow("Swipe a chat left") {
                 HStack {
                     Picker("Full swipe", selection: $swipes.full) { options(AskChatAction.allCases) }
-                        .orbitSettingsPopUpWidth(145)
+                        .orbitSettingsPopUpWidth(OrbitSettingsMetrics.compactPopUpWidth)
                         .help("What a full swipe does, and the first button")
                     Picker("Second button", selection: $swipes.second) { options(seconds) }
-                        .orbitSettingsPopUpWidth(145)
+                        .orbitSettingsPopUpWidth(OrbitSettingsMetrics.compactPopUpWidth)
                         .help("The second button")
                 }
                 .labelsHidden()

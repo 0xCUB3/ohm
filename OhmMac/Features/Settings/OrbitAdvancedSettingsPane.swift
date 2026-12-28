@@ -41,7 +41,7 @@ struct OrbitAdvancedSettingsPane: View {
     // MARK: - Body
 
     var body: some View {
-        OrbitSettingsForm(labelWidth: OrbitSettingsMetrics.labelWidth) {
+        OrbitSettingsForm {
             if availableEngines.count > 1 {
                 OrbitSettingsRow("Default engine") {
                     HStack {
@@ -55,7 +55,7 @@ struct OrbitAdvancedSettingsPane: View {
                             ForEach(availableEngines, id: \.self) { Text($0.title).tag(Optional($0)) }
                         }
                         .labelsHidden()
-                        .orbitSettingsPopUpWidth(200)
+                        .orbitSettingsPopUpWidth(OrbitSettingsMetrics.compactPopUpWidth)
                         Button("Site Rules…") { showsSiteRules = true }
                     }
                 }
@@ -96,7 +96,7 @@ struct OrbitAdvancedSettingsPane: View {
                 )
             }
 
-            OrbitSettingsRow("Data portability") {
+            OrbitSettingsRow("Import") {
                 Button("Import from Browser…") { showsBrowserImport = true }
             }
             .orbitSettingsGroup()
@@ -111,11 +111,11 @@ struct OrbitAdvancedSettingsPane: View {
     private func enginePicker(_ selection: Binding<EngineKind>) -> some View {
         Picker("Engine", selection: selection) { ForEach(availableEngines, id: \.self) { Text($0.title).tag($0) } }
             .labelsHidden()
-            .orbitSettingsPopUpWidth(120)
+            .orbitSettingsPopUpWidth(OrbitSettingsMetrics.compactPopUpWidth)
     }
 
     private var siteRulesSheet: some View {
-        OrbitSettingsSheet {
+        OrbitSettingsSheet("Site Rules") {
             HStack {
                 TextField("Website", text: $newRuleDomain, prompt: Text(verbatim: "example.com"))
                     .labelsHidden()
