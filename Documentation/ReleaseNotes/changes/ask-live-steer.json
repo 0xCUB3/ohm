@@ -1,0 +1,10 @@
+{
+  "entries": [
+    {
+      "id": "ask-live-steer",
+      "category": "improved",
+      "platforms": ["mac", "ios"],
+      "message": "Messages sent while a supported agent (Claude Code, Antigravity, etc.) is working now reach it without stopping running commands and subagents, and these steps are no longer shown as interrupted."
+    }
+  ]
+}

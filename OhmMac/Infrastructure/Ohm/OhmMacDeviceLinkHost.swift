@@ -828,7 +828,7 @@ final class OhmMacDeviceLinkHost: BrowserDeviceLinkHosting {
         case .previewTabs, .reply, .workSynced, .approvalResolved, .approvalExpired, .approvalsSynced, .questionSynced,
             .actionReceiptsSynced, .workspacePathSynced, .spaceSynced, .workspaceBound, .paidUnasked, .signInUsed,
             .memoryUsed, .pageRead,
-            .remoteSession, .offloadUnavailable, .lost:
+            .remoteSession, .steeredLive, .offloadUnavailable, .lost:
             return nil
         }
     }

@@ -1916,6 +1916,61 @@ final class BrowserAskArchiveTests: XCTestCase {
         assertStep(recoveredTurn.steps[1], interrupted: true)
     }
 
+    func testLiveSteerKeepsRedirectedStepsActiveAndSettlesOnFinishOrStop() async throws {
+        let backend = StubEventStreamBackend()
+        let store = makeStore(local: backend)
+        let thread = store.startThread(in: nil)
+
+        store.send("Long command", in: thread.id)
+        let firstTurnID = try XCTUnwrap(store.thread(thread.id)?.turns.last?.id)
+        await backend.waitForRun()
+        backend.emit(.stepStarted(id: "call-fail", toolName: "workspace_write"))
+        backend.emit(.stepFinished(id: "call-fail", isError: true))
+        backend.emit(.stepStarted(id: "call-live", toolName: "bash"))
+        await waitUntil { store.thread(thread.id)?.turns.first { $0.id == firstTurnID }?.steps.count == 2 }
+
+        // Confirm live steer: running step must not stay marked interrupted and finishes on the steered stream.
+        store.send("Also say hi", in: thread.id)
+        let secondTurnID = try XCTUnwrap(store.thread(thread.id)?.turns.last?.id)
+        await backend.waitForRun()
+        backend.emit(.steeredLive)
+        await waitUntil {
+            store.thread(thread.id)?.turns.first { $0.id == firstTurnID }?.steps[1].isActive == true
+        }
+        let liveFirst = try XCTUnwrap(store.thread(thread.id)?.turns.first { $0.id == firstTurnID })
+        XCTAssertTrue(liveFirst.steps[0].isError)
+        XCTAssertNil(liveFirst.steps[1].wasInterrupted)
+        XCTAssertTrue(liveFirst.steps[1].isActive)
+
+        backend.emit(.stepFinished(id: "call-live", isError: false))
+        backend.emit(.completed("Hi and done"))
+        backend.finishStream()
+        await waitUntil { store.thread(thread.id)?.turns.first { $0.id == secondTurnID }?.state == .done }
+        let completedFirst = try XCTUnwrap(store.thread(thread.id)?.turns.first { $0.id == firstTurnID })
+        XCTAssertTrue(completedFirst.steps[1].isFinished)
+        XCTAssertFalse(completedFirst.steps[1].isError)
+        XCTAssertNil(completedFirst.steps[1].wasInterrupted)
+
+        // Explicit Stop while a live-steered step is still running settles it as interrupted.
+        store.send("Another command", in: thread.id)
+        let thirdTurnID = try XCTUnwrap(store.thread(thread.id)?.turns.last?.id)
+        await backend.waitForRun()
+        backend.emit(.stepStarted(id: "call-stop-live", toolName: "bash"))
+        await waitUntil { store.thread(thread.id)?.turns.first { $0.id == thirdTurnID }?.steps.count == 1 }
+        store.send("Say hi", in: thread.id)
+        let fourthTurnID = try XCTUnwrap(store.thread(thread.id)?.turns.last?.id)
+        await backend.waitForRun()
+        backend.emit(.steeredLive)
+        await waitUntil {
+            store.thread(thread.id)?.turns.first { $0.id == thirdTurnID }?.steps[0].isActive == true
+        }
+        store.stop(thread.id, turn: fourthTurnID)
+        let stoppedThird = try XCTUnwrap(store.thread(thread.id)?.turns.first { $0.id == thirdTurnID })
+        XCTAssertTrue(stoppedThird.steps[0].isFinished)
+        XCTAssertEqual(stoppedThird.steps[0].wasInterrupted, true)
+        backend.finishStream()
+    }
+
     func testPreToolNarrationMovesIntoReasoningAndBufferedDeltasFlushBeforeTerminalEvents() async throws {
         let backend = StubEventStreamBackend()
         let store = makeStore(local: backend)

@@ -679,7 +679,8 @@ public actor OhmWorkspaceService {
             OhmBackgroundCommandWatcher.maxTimeoutSeconds)
         guard isSandboxed else {
             let raw = SubprocessLifecycle.sanitizedNonEmpty(candidatePath)
-            let folder = raw.map { SubprocessLifecycle.expandingTilde($0, home: homeDirectory.path) }
+            let folder =
+                raw.map { SubprocessLifecycle.expandingTilde($0, home: homeDirectory.path) }
                 ?? boundWorkspaceURL?.path ?? homeDirectory.path
             guard Self.isDirectory(folder) else { throw WorkspaceError.notADirectory(folder) }
             return OhmBackgroundCommandSpec(

@@ -61,15 +61,29 @@ final class SteerableEventSink: Sendable {
 
 /// A turn an interrupt or live steer can reach: its process, and what to write there once the agent has named the turn.
 final class InterruptibleTurn: Sendable {
+    private enum SteerProtocol: Sendable {
+        case codex(threadID: String, turnID: String)
+        case prompt(sessionID: String, metaJSON: Data?, guardSlashCommands: Bool)
+        case claude(onSteer: @Sendable () -> Void)
+    }
     private struct SteerTarget {
-        let threadID: String
-        let turnID: String
+        let proto: SteerProtocol
         let sink: SteerableEventSink
     }
     private struct PendingSteer {
         var seq: Int = 0
         var target: SteerTarget?
         var waiting: [String: CheckedContinuation<Bool, Never>] = [:]
+        // ACP prompt steering state.
+        var activePromptID: String?
+        var promptStarted = false
+        var promptStartWaiters: [CheckedContinuation<Bool, Never>] = []
+        var promptMetaFallbacks: [String: (id: String, line: Data)] = [:]
+        var needsOutputReset = false
+        // Claude Code stream-json steering state.
+        var wasSteered = false
+        var allSteerUUIDs: Set<String> = []
+        var pendingClaudeSteers: Set<String> = []
     }
     private enum State {
         case starting
@@ -92,12 +106,71 @@ final class InterruptibleTurn: Sendable {
     init(child: SubprocessLifecycle.PersistentChild) { inWriteFD = child.inWriteFD }
     var isReadyOrSettled: Bool { state.withLock { if case .starting = $0 { false } else { true } } }
     var wasInterrupted: Bool { state.withLock(\.wasInterrupted) }
+    var wasSteered: Bool { steerState.withLock(\.wasSteered) }
+    var hasPendingClaudeSteers: Bool { steerState.withLock { !$0.pendingClaudeSteers.isEmpty } }
+    func isSteerUUID(_ uuid: String) -> Bool { steerState.withLock { $0.allSteerUUIDs.contains(uuid) } }
     func allowInterrupt(_ message: [String: Any]) {
         guard let line = SubprocessLifecycle.jsonLine(message) else { return }
         state.withLock { if case .starting = $0 { $0 = .running(stop: line) } }
     }
     func allowSteer(threadID: String, turnID: String, sink: SteerableEventSink) {
-        steerState.withLock { $0.target = SteerTarget(threadID: threadID, turnID: turnID, sink: sink) }
+        steerState.withLock {
+            $0.target = SteerTarget(proto: .codex(threadID: threadID, turnID: turnID), sink: sink)
+        }
+    }
+    func allowPromptSteer(
+        sessionID: String, initialPromptID: String, metaJSON: Data?, guardSlashCommands: Bool,
+        sink: SteerableEventSink
+    ) {
+        steerState.withLock {
+            $0.target = SteerTarget(
+                proto: .prompt(sessionID: sessionID, metaJSON: metaJSON, guardSlashCommands: guardSlashCommands),
+                sink: sink)
+            $0.activePromptID = initialPromptID
+        }
+    }
+    func allowClaudeSteer(sink: SteerableEventSink, onSteer: @escaping @Sendable () -> Void) {
+        steerState.withLock { $0.target = SteerTarget(proto: .claude(onSteer: onSteer), sink: sink) }
+    }
+    /// Marks that the ACP agent began working on the initial prompt, releasing any queued steer.
+    func markPromptStarted() {
+        let waiters = steerState.withLock { steer -> [CheckedContinuation<Bool, Never>] in
+            guard !steer.promptStarted else { return [] }
+            steer.promptStarted = true
+            let pending = steer.promptStartWaiters
+            steer.promptStartWaiters.removeAll()
+            return pending
+        }
+        for waiter in waiters { waiter.resume(returning: true) }
+    }
+    func takeOutputReset() -> Bool {
+        steerState.withLock { steer in
+            guard steer.needsOutputReset else { return false }
+            steer.needsOutputReset = false
+            return true
+        }
+    }
+    /// Returns true when `responseID` belongs to the currently active ACP prompt.
+    func isActivePromptResponse(_ responseID: String) -> Bool {
+        steerState.withLock { $0.activePromptID == nil || $0.activePromptID == responseID }
+    }
+    /// If `responseID` was a `_meta`-marked steer rejected with `-32600`, returns a plain retry line and activates it.
+    func consumePromptMetaFallback(for responseID: String, errorCode: Int?) -> Data? {
+        guard errorCode == -32600, state.withLock(\.isRunning) else {
+            steerState.withLock { _ = $0.promptMetaFallbacks.removeValue(forKey: responseID) }
+            return nil
+        }
+        return steerState.withLock { steer in
+            guard let fallback = steer.promptMetaFallbacks.removeValue(forKey: responseID),
+                steer.activePromptID == responseID
+            else { return nil }
+            steer.activePromptID = fallback.id
+            return fallback.line
+        }
+    }
+    /// Records that Claude started or finished reading `uuid` from `pendingClaudeSteers`.
+    func acknowledgeClaudeSteer(_ uuid: String) -> Bool {
+        steerState.withLock { $0.pendingClaudeSteers.remove(uuid) != nil }
     }
     func resolveSteer(id: String, accepted: Bool) -> Bool {
         let continuation = steerState.withLock { $0.waiting.removeValue(forKey: id) }
@@ -107,21 +180,36 @@ final class InterruptibleTurn: Sendable {
     }
     func steer(prompt: String) async -> AsyncStream<HarnessEvent>? {
         let trimmed = prompt.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !trimmed.isEmpty, state.withLock(\.isRunning) else { return nil }
-        let prepared: (id: String, target: SteerTarget, line: Data)? = steerState.withLock { steer in
-            guard let target = steer.target else { return nil }
+        guard !trimmed.isEmpty, state.withLock(\.isRunning),
+            let target = steerState.withLock(\.target)
+        else { return nil }
+        switch target.proto {
+        case .codex(let threadID, let turnID):
+            return await steerCodex(prompt: trimmed, threadID: threadID, turnID: turnID, sink: target.sink)
+        case .prompt(let sessionID, let metaJSON, let guardSlashCommands):
+            return await steerWithPrompt(
+                prompt: trimmed, sessionID: sessionID, metaJSON: metaJSON, guardSlashCommands: guardSlashCommands,
+                sink: target.sink)
+        case .claude(let onSteer):
+            return steerClaude(prompt: trimmed, sink: target.sink, onSteer: onSteer)
+        }
+    }
+    private func steerCodex(
+        prompt: String, threadID: String, turnID: String, sink: SteerableEventSink
+    ) async -> AsyncStream<HarnessEvent>? {
+        let prepared: (id: String, line: Data)? = steerState.withLock { steer in
             steer.seq &+= 1
             let id = "ohm-steer-\(steer.seq)"
             let payload: [String: Any] = [
                 "jsonrpc": "2.0", "id": id, "method": "turn/steer",
                 "params": [
-                    "threadId": target.threadID,
-                    "expectedTurnId": target.turnID,
-                    "input": [["type": "text", "text": trimmed]],
+                    "threadId": threadID,
+                    "expectedTurnId": turnID,
+                    "input": [["type": "text", "text": prompt]],
                 ],
             ]
             guard let line = SubprocessLifecycle.jsonLine(payload) else { return nil }
-            return (id, target, line)
+            return (id, line)
         }
         guard let prepared else { return nil }
         let timeoutTask = Task { [weak self] in
@@ -129,8 +217,7 @@ final class InterruptibleTurn: Sendable {
             _ = self?.resolveSteer(id: prepared.id, accepted: false)
         }
         let accepted = await withCheckedContinuation { (continuation: CheckedContinuation<Bool, Never>) in
-            let canSend = state.withLock(\.isRunning)
-            guard canSend else {
+            guard state.withLock(\.isRunning) else {
                 continuation.resume(returning: false)
                 return
             }
@@ -141,10 +228,121 @@ final class InterruptibleTurn: Sendable {
         }
         timeoutTask.cancel()
         guard accepted, state.withLock(\.isRunning) else { return nil }
+        return swapSink(sink)
+    }
+    private func steerWithPrompt(
+        prompt: String, sessionID: String, metaJSON: Data?, guardSlashCommands: Bool, sink: SteerableEventSink
+    ) async -> AsyncStream<HarnessEvent>? {
+        // agy accepts concurrent prompts in any order, so wait until the initial prompt has started working.
+        let started = await waitForPromptStart(timeout: .seconds(10))
+        guard started, state.withLock(\.isRunning) else { return nil }
+        let text =
+            guardSlashCommands && prompt.drop(while: \.isWhitespace).hasPrefix("/")
+            ? "## User Request\n\(prompt)" : prompt
         var nextContinuation: AsyncStream<HarnessEvent>.Continuation?
         let stream = AsyncStream<HarnessEvent> { nextContinuation = $0 }
         guard let nextContinuation else { return nil }
-        prepared.target.sink.swap(to: nextContinuation)
+        let meta = metaJSON.flatMap { (try? JSONSerialization.jsonObject(with: $0)) as? [String: Any] }
+        let written: Bool = steerState.withLock { steer in
+            guard state.withLock(\.isRunning), steer.activePromptID != nil else { return false }
+            steer.seq &+= 1
+            let id = "ohm-steer-\(steer.seq)"
+            var params: [String: Any] = ["sessionId": sessionID, "prompt": [["type": "text", "text": text]]]
+            let plainParams = params
+            if let meta { params["_meta"] = meta }
+            guard
+                let line = SubprocessLifecycle.jsonLine([
+                    "jsonrpc": "2.0", "id": id, "method": "session/prompt", "params": params,
+                ])
+            else { return false }
+            let previousID = steer.activePromptID
+            let previousFallback = steer.promptMetaFallbacks
+            steer.activePromptID = id
+            steer.wasSteered = true
+            steer.needsOutputReset = true
+            if meta != nil {
+                let plainID = "\(id)-plain"
+                if let plainLine = SubprocessLifecycle.jsonLine([
+                    "jsonrpc": "2.0", "id": plainID, "method": "session/prompt", "params": plainParams,
+                ]) {
+                    steer.promptMetaFallbacks[id] = (plainID, plainLine)
+                }
+            }
+            guard PrivateFile.writeAll(line, to: inWriteFD) else {
+                steer.activePromptID = previousID
+                steer.promptMetaFallbacks = previousFallback
+                return false
+            }
+            sink.swap(to: nextContinuation)
+            return true
+        }
+        return written ? stream : nil
+    }
+    private func steerClaude(
+        prompt: String, sink: SteerableEventSink, onSteer: @Sendable () -> Void
+    ) -> AsyncStream<HarnessEvent>? {
+        var nextContinuation: AsyncStream<HarnessEvent>.Continuation?
+        let stream = AsyncStream<HarnessEvent> { nextContinuation = $0 }
+        guard let nextContinuation else { return nil }
+        let uuid = UUID().uuidString
+        let payload: [String: Any] = [
+            "type": "user", "uuid": uuid, "priority": "next",
+            "message": ["role": "user", "content": prompt],
+        ]
+        guard let line = SubprocessLifecycle.jsonLine(payload) else { return nil }
+        // Register before writing so a concurrent result line sees the pending steer before settling.
+        let written: Bool = steerState.withLock { steer in
+            guard state.withLock(\.isRunning), steer.target != nil else { return false }
+            steer.allSteerUUIDs.insert(uuid)
+            steer.pendingClaudeSteers.insert(uuid)
+            steer.wasSteered = true
+            guard PrivateFile.writeAll(line, to: inWriteFD) else {
+                steer.pendingClaudeSteers.remove(uuid)
+                steer.allSteerUUIDs.remove(uuid)
+                return false
+            }
+            sink.swap(to: nextContinuation)
+            return true
+        }
+        guard written else { return nil }
+        onSteer()
+        return stream
+    }
+    private func waitForPromptStart(timeout: Duration) async -> Bool {
+        if steerState.withLock(\.promptStarted) { return true }
+        let timeoutTask = Task { [weak self] in
+            try? await Task.sleep(for: timeout)
+            self?.cancelPromptStartWaiters()
+        }
+        let started = await withCheckedContinuation { (continuation: CheckedContinuation<Bool, Never>) in
+            let already = steerState.withLock { steer -> Bool in
+                if steer.promptStarted { return true }
+                guard state.withLock(\.isRunning) else { return false }
+                steer.promptStartWaiters.append(continuation)
+                return false
+            }
+            if already {
+                continuation.resume(returning: true)
+                return
+            }
+            if !state.withLock(\.isRunning) { cancelPromptStartWaiters() }
+        }
+        timeoutTask.cancel()
+        return started
+    }
+    private func cancelPromptStartWaiters() {
+        let waiters = steerState.withLock { steer -> [CheckedContinuation<Bool, Never>] in
+            let pending = steer.promptStartWaiters
+            steer.promptStartWaiters.removeAll()
+            return pending
+        }
+        for waiter in waiters { waiter.resume(returning: false) }
+    }
+    private func swapSink(_ sink: SteerableEventSink) -> AsyncStream<HarnessEvent>? {
+        var nextContinuation: AsyncStream<HarnessEvent>.Continuation?
+        let stream = AsyncStream<HarnessEvent> { nextContinuation = $0 }
+        guard let nextContinuation else { return nil }
+        sink.swap(to: nextContinuation)
         return stream
     }
     func interrupt() -> Bool {
@@ -156,23 +354,34 @@ final class InterruptibleTurn: Sendable {
             case .starting, .settled: return nil
             }
         }
-        let pending = steerState.withLock { steer -> [CheckedContinuation<Bool, Never>] in
+        let (pending, startWaiters) = steerState.withLock {
+            steer -> ([CheckedContinuation<Bool, Never>], [CheckedContinuation<Bool, Never>]) in
             let waiting = Array(steer.waiting.values)
+            let start = steer.promptStartWaiters
             steer.waiting.removeAll()
-            return waiting
+            steer.promptStartWaiters.removeAll()
+            steer.promptMetaFallbacks.removeAll()
+            steer.pendingClaudeSteers.removeAll()
+            return (waiting, start)
         }
-        for continuation in pending { continuation.resume(returning: false) }
+        for continuation in pending + startWaiters { continuation.resume(returning: false) }
         return line.map { PrivateFile.writeAll($0, to: inWriteFD) } ?? false
     }
     func settle() {
         state.withLock { $0 = .settled(wasInterrupted: $0.wasInterrupted) }
-        let pending = steerState.withLock { steer -> [CheckedContinuation<Bool, Never>] in
+        let (pending, startWaiters) = steerState.withLock {
+            steer -> ([CheckedContinuation<Bool, Never>], [CheckedContinuation<Bool, Never>]) in
             let waiting = Array(steer.waiting.values)
+            let start = steer.promptStartWaiters
             steer.waiting.removeAll()
+            steer.promptStartWaiters.removeAll()
+            steer.promptMetaFallbacks.removeAll()
+            steer.pendingClaudeSteers.removeAll()
+            steer.activePromptID = nil
             steer.target = nil
-            return waiting
+            return (waiting, start)
         }
-        for continuation in pending { continuation.resume(returning: false) }
+        for continuation in pending + startWaiters { continuation.resume(returning: false) }
     }
 }
 

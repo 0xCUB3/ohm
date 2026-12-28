@@ -1369,4 +1369,210 @@ struct HarnessPrewarmAndSteerTests {
             #expect(decodeLines(codexLog, as: String.self) == ["HISTORY + short"])
         }
     }
+
+    @Test("ACP prompt steer waits for activity, preserves tools without cancel, retries fx -32600, and declines others")
+    func acpPromptSteerAndUnsupportedAgents() async throws {
+        try await withTempDir("ohm-acp-steer") { dir in
+            let logURL = dir.appendingPathComponent("agy.jsonl")
+            let readyURL = dir.appendingPathComponent("agy.ready")
+            let agyScript = try writeJSONLoop(
+                "mock-agy-steer.py", in: dir, imports: "json, sys, threading, time",
+                prelude: """
+                    log_path, ready_path = \(String(reflecting: logURL.path)), \(String(reflecting: readyURL.path))
+                    prompt_count = 0
+                    first_rid = None
+                    """,
+                handler: """
+                    open(log_path, "a").write(json.dumps(msg) + "\\n")
+                    if method == "initialize":
+                        send({"jsonrpc": "2.0", "id": rid, "result": {"protocolVersion": 1, "agentInfo": {"version": "1.6.4"}}})
+                    elif method == "session/new":
+                        send({"jsonrpc": "2.0", "id": rid, "result": {"sessionId": "agy-s1"}})
+                    elif method == "session/prompt":
+                        prompt_count += 1
+                        if prompt_count == 1:
+                            first_rid = rid
+                            open(ready_path, "w").close()
+                            def emit_activity():
+                                time.sleep(0.15)
+                                send({"jsonrpc": "2.0", "method": "session/update", "params": {"update": {"sessionUpdate": "tool_call", "toolCallId": "call-1", "kind": "execute", "title": "sleep 25", "status": "in_progress"}}})
+                            threading.Thread(target=emit_activity, daemon=True).start()
+                        else:
+                            send({"jsonrpc": "2.0", "id": first_rid, "result": {"stopReason": "end_turn"}})
+                            send({"jsonrpc": "2.0", "method": "session/update", "params": {"update": {"sessionUpdate": "tool_call_update", "toolCallId": "call-1", "status": "completed"}}})
+                            send({"jsonrpc": "2.0", "method": "session/update", "params": {"update": {"sessionUpdate": "agent_message_chunk", "content": {"text": "steered agy reply"}}}})
+                            send({"jsonrpc": "2.0", "id": rid, "result": {"stopReason": "end_turn"}})
+                    """)
+            let agy = ACPHarness(
+                executablePath: agyScript.path, displayName: "Antigravity", idleTimeoutSeconds: 10.0, guardSetup: nil)
+            let req = HarnessRequest(
+                sessionID: UUID(), prompt: "run slow", workingDirectory: dir,
+                policyContext: AgentPolicyContext(isPrivateSpace: false, trustDialMode: .handsFree),
+                permissionMode: .fullAccess, persistSession: true)
+            let firstStream = await agy.start(request: req)
+            #expect(await waitForFile(readyURL))
+            // Sent before the first tool_call arrives: must wait for activity before writing prompt 2.
+            let steeredStream = await agy.steer(prompt: "also say hi")
+            #expect(steeredStream != nil)
+            var steeredEvents: [HarnessEvent] = []
+            if let steeredStream {
+                for await event in steeredStream { steeredEvents.append(event) }
+            }
+            for await _ in firstStream {}
+            let sawFinished = steeredEvents.contains {
+                if case .toolCallFinished(_, "call-1", false, _) = $0 { true } else { false }
+            }
+            #expect(sawFinished)
+            #expect(completedText(in: steeredEvents) == "steered agy reply")
+            #expect(await agy.spawnCount == 1)
+            let logged = MockAgentScript.readJSONLines(at: logURL, as: [String: Any].self)
+            #expect(!logged.contains { $0["method"] as? String == "session/cancel" })
+            await agy.stop()
+
+            let fxLog = dir.appendingPathComponent("fx.jsonl")
+            let fxReady = dir.appendingPathComponent("fx.ready")
+            let fxScript = try writeJSONLoop(
+                "mock-fx-steer.py", in: dir, imports: "json, sys",
+                prelude:
+                    "log_path, ready_path, n = \(String(reflecting: fxLog.path)), \(String(reflecting: fxReady.path)), 0",
+                handler: """
+                    open(log_path, "a").write(json.dumps(msg) + "\\n")
+                    if method == "initialize":
+                        send({"jsonrpc": "2.0", "id": rid, "result": {"protocolVersion": 1, "agentCapabilities": {"_meta": {"fx": {"steering": True}}}}})
+                    elif method == "session/new":
+                        send({"jsonrpc": "2.0", "id": rid, "result": {"sessionId": "fx-s1"}})
+                    elif method == "session/prompt":
+                        n += 1
+                        if n == 1:
+                            send({"jsonrpc": "2.0", "method": "session/update", "params": {"update": {"sessionUpdate": "agent_thought_chunk", "content": {"text": "working"}}}})
+                            open(ready_path, "w").close()
+                        elif (msg.get("params") or {}).get("_meta"):
+                            send({"jsonrpc": "2.0", "id": rid, "error": {"code": -32600, "message": "turn ended"}})
+                        else:
+                            send({"jsonrpc": "2.0", "method": "session/update", "params": {"update": {"sessionUpdate": "agent_message_chunk", "content": {"text": "fx fallback ok"}}}})
+                            send({"jsonrpc": "2.0", "id": rid, "result": {"stopReason": "end_turn"}})
+                    """)
+            let fx = ACPHarness(
+                executablePath: fxScript.path, displayName: "fx", idleTimeoutSeconds: 10.0, guardSetup: nil)
+            let fxStream = await fx.start(
+                request: HarnessRequest(
+                    sessionID: UUID(), prompt: "go", workingDirectory: dir,
+                    policyContext: AgentPolicyContext(isPrivateSpace: false, trustDialMode: .handsFree),
+                    permissionMode: .fullAccess, persistSession: true))
+            #expect(await waitForFile(fxReady))
+            let fxSteered = await fx.steer(prompt: "hi")
+            #expect(fxSteered != nil)
+            var fxEvents: [HarnessEvent] = []
+            if let fxSteered { for await ev in fxSteered { fxEvents.append(ev) } }
+            for await _ in fxStream {}
+            #expect(completedText(in: fxEvents) == "fx fallback ok")
+            await fx.stop()
+
+            #expect(
+                !ACPHarness.steersWithPrompt(
+                    initializeResult: ["agentInfo": ["version": "1.4.9"]],
+                    displayName: "Antigravity", executablePath: "/usr/local/bin/agy"
+                ).supported)
+            #expect(
+                !ACPHarness.steersWithPrompt(
+                    initializeResult: ["agentInfo": ["version": "2.0.0"]],
+                    displayName: "OpenCode", executablePath: "/usr/local/bin/opencode"
+                ).supported)
+        }
+    }
+
+    @Test("Claude stream-json live steer handles mid-turn absorb, late two-result turn, and dropped steer")
+    func claudeStreamJSONLiveSteer() async throws {
+        try await withTempDir("ohm-claude-steer") { dir in
+            // (a) Absorbed mid-turn: single result echoes both prompt and steer UUIDs.
+            let absorbReady = dir.appendingPathComponent("absorb.ready")
+            let absorbScript = try writeJSONLoop(
+                "mock-claude-absorb.py", in: dir, imports: "json, sys",
+                prelude: "ready_path = \(String(reflecting: absorbReady.path))\nfirst_uuid = None",
+                handler: """
+                    if msg.get("type") == "user":
+                        uid = msg.get("uuid")
+                        if first_uuid is None:
+                            first_uuid = uid
+                            send({"type": "system", "subtype": "init", "session_id": "cs-1", "user_message_uuids": [uid]})
+                            send({**msg, "isReplay": True})
+                            send({"type": "assistant", "message": {"role": "assistant", "content": [{"type": "text", "text": "partial "}]}})
+                            open(ready_path, "w").close()
+                        else:
+                            send({"type": "command_lifecycle", "command_uuid": uid, "state": "queued"})
+                            send({"type": "user", "uuid": uid, "isReplay": True, "message": msg["message"]})
+                            send({"type": "command_lifecycle", "command_uuid": uid, "state": "started"})
+                            send({"type": "assistant", "message": {"role": "assistant", "content": [{"type": "text", "text": "absorbed answer"}]}})
+                            send({"type": "result", "subtype": "success", "is_error": False, "user_message_uuids": [first_uuid, uid], "result": "absorbed answer"})
+                    """)
+            let absorb = ClaudeCodeHarness(executablePath: absorbScript.path, idleTimeoutSeconds: 10.0)
+            let s1 = await absorb.start(request: HarnessRequest(sessionID: UUID(), prompt: "one", persistSession: true))
+            #expect(await waitForFile(absorbReady))
+            let steered1 = await absorb.steer(prompt: "two")
+            #expect(steered1 != nil)
+            var ev1: [HarnessEvent] = []
+            if let steered1 { for await ev in steered1 { ev1.append(ev) } }
+            for await _ in s1 {}
+            #expect(completedText(in: ev1) == "absorbed answer")
+            await absorb.stop()
+
+            // (b) Late steer: first result echoes only prompt 1, so it is held until prompt 2's result arrives.
+            let lateReady = dir.appendingPathComponent("late.ready")
+            let lateScript = try writeJSONLoop(
+                "mock-claude-late.py", in: dir, imports: "json, sys",
+                prelude: "ready_path = \(String(reflecting: lateReady.path))\nfirst_uuid = None",
+                handler: """
+                    if msg.get("type") == "user":
+                        uid = msg.get("uuid")
+                        if first_uuid is None:
+                            first_uuid = uid
+                            send({"type": "system", "subtype": "init", "session_id": "cs-2", "user_message_uuids": [uid]})
+                            send({**msg, "isReplay": True})
+                            open(ready_path, "w").close()
+                        else:
+                            send({"type": "result", "subtype": "success", "is_error": False, "user_message_uuids": [first_uuid], "result": "first reply"})
+                            send({"type": "command_lifecycle", "command_uuid": uid, "state": "started"})
+                            send({"type": "assistant", "message": {"role": "assistant", "content": [{"type": "text", "text": "second reply"}]}})
+                            send({"type": "result", "subtype": "success", "is_error": False, "user_message_uuids": [uid], "result": "second reply"})
+                    """)
+            let late = ClaudeCodeHarness(executablePath: lateScript.path, idleTimeoutSeconds: 10.0)
+            let s2 = await late.start(request: HarnessRequest(sessionID: UUID(), prompt: "one", persistSession: true))
+            #expect(await waitForFile(lateReady))
+            let steered2 = await late.steer(prompt: "two")
+            #expect(steered2 != nil)
+            var ev2: [HarnessEvent] = []
+            if let steered2 { for await ev in steered2 { ev2.append(ev) } }
+            for await _ in s2 {}
+            #expect(completedText(in: ev2) == "second reply")
+            await late.stop()
+
+            // (c) Dropped steer: cancelled lifecycle while result is held finishes with the held result.
+            let dropReady = dir.appendingPathComponent("drop.ready")
+            let dropScript = try writeJSONLoop(
+                "mock-claude-drop.py", in: dir, imports: "json, sys",
+                prelude: "ready_path = \(String(reflecting: dropReady.path))\nfirst_uuid = None",
+                handler: """
+                    if msg.get("type") == "user":
+                        uid = msg.get("uuid")
+                        if first_uuid is None:
+                            first_uuid = uid
+                            send({"type": "system", "subtype": "init", "session_id": "cs-3", "user_message_uuids": [uid]})
+                            send({**msg, "isReplay": True})
+                            open(ready_path, "w").close()
+                        else:
+                            send({"type": "result", "subtype": "success", "is_error": False, "user_message_uuids": [first_uuid], "result": "held reply"})
+                            send({"type": "command_lifecycle", "command_uuid": uid, "state": "cancelled"})
+                    """)
+            let drop = ClaudeCodeHarness(executablePath: dropScript.path, idleTimeoutSeconds: 10.0)
+            let s3 = await drop.start(request: HarnessRequest(sessionID: UUID(), prompt: "one", persistSession: true))
+            #expect(await waitForFile(dropReady))
+            let steered3 = await drop.steer(prompt: "two")
+            #expect(steered3 != nil)
+            var ev3: [HarnessEvent] = []
+            if let steered3 { for await ev in steered3 { ev3.append(ev) } }
+            for await _ in s3 {}
+            #expect(completedText(in: ev3) == "held reply")
+            await drop.stop()
+        }
+    }
 }

@@ -389,6 +389,7 @@ final class OhmMacAskBackend: BrowserAskBackend {
                     host?.activeTurn = (request.turnID, policy)
                     if let steeredStream = await cached.transport.steer(prompt: request.prompt) {
                         handledByLiveSteer = true
+                        continuation.yield(.steeredLive)
                         await self.runSteered(
                             request, stream: steeredStream, active: cached, origin: origin,
                             continuation: continuation)
