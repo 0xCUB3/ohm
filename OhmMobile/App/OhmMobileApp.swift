@@ -103,15 +103,16 @@ private final class BrowserMobileApplication {
         }
         let onDeviceAsk = OnDeviceAskBox()
         let ohm = OhmIntelligenceHost { [weak core, weak spaceAccess, onDeviceAsk] in
+            let isPrivateSpace: (UUID) -> Bool = { [weak core] spaceID in
+                guard let core else { return true }
+                return core.state.workspaces.values.contains {
+                    $0.kind.isPrivate && $0.spaces.model(spaceID) != nil
+                }
+            }
             let intelligence = OhmIntelligence(
                 local: { _, _ in
                     OhmFoundationModelsAskBackend(
-                        isPrivateSpace: { [weak core] spaceID in
-                            guard let core, let spaceID else { return false }
-                            return core.state.workspaces.values.contains {
-                                $0.kind.isPrivate && $0.spaces.model(spaceID) != nil
-                            }
-                        },
+                        isPrivateSpace: { $0.map(isPrivateSpace) ?? false },
                         readPageText: { await onDeviceAsk.read?($0) },
                         browserAccess: { onDeviceAsk.access?($0) }
                     )
@@ -121,6 +122,7 @@ private final class BrowserMobileApplication {
                 UIDevice.current.userInterfaceIdiom == .pad
                 ? (String(localized: "This iPad"), "ipad")
                 : (String(localized: "This iPhone"), "iphone")
+            intelligence.ask.isPrivateSpace = isPrivateSpace
             intelligence.ask.isSpaceLocked = { [weak core, weak spaceAccess] spaceID in
                 guard let core, let spaceAccess else { return true }
                 // A Space that is gone locks nothing, so its chats go on.

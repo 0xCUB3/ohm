@@ -4,6 +4,7 @@ struct OrbitEmptyWebView: View {
     // MARK: - Variables
 
     let onOpenCommandPalette: () -> Void
+    @Environment(OhmIntelligenceHost.self) private var ohm: OhmIntelligenceHost?
     @Environment(BrowserRootModel.self) private var model: BrowserRootModel?
 
     // MARK: - Body
@@ -29,9 +30,9 @@ struct OrbitEmptyWebView: View {
                                         model.pages.select()
                                     }
                                 },
-                                openAsk: {
-                                    if model.browser.openAsk() != nil { model.pages.select() }
-                                },
+                                openAsk: openAgents,
+                                onPerformChatAction: perform,
+                                onShowAllChats: openAgents,
                                 open: { url in
                                     if model.browser.openAddress(url, in: space.id) { model.pages.select() }
                                 },
@@ -45,6 +46,45 @@ struct OrbitEmptyWebView: View {
                 }
             }
             .accessibilityIdentifier("orbit-empty-canvas")
+    }
+
+    // MARK: - Actions - Chats
+
+    private func openAgents() {
+        guard let model, model.browser.openAsk() != nil else { return }
+        model.pages.select()
+    }
+
+    private func perform(_ action: AskChatAction, on chat: BrowserAskThread) {
+        guard let model, let ask = ohm?.intelligence?.ask,
+            ask.spaceID(of: chat) == model.browser.shownSpace?.id
+        else { return }
+        switch action {
+        case .settle:
+            if let notice = Self.settle(chat, in: ask) { model.chrome.showNotice(notice) }
+        case .pin: ask.togglePin(chat.id)
+        case .copy:
+            OrbitAskMarkdownView.copyString(chat.transcript)
+            model.chrome.showNotice(.copied)
+        case .fork:
+            if ask.forkThread(chat.id, select: true) != nil { openAgents() }
+        case .markUnread: ask.markUnread(chat.id)
+        case .delete: break
+        }
+    }
+
+    /// Home has no next chat to select. Undo belongs only to this settlement in this Space.
+    static func settle(_ chat: BrowserAskThread, in ask: AskSessionStore) -> BrowserNotice? {
+        let spaceID = ask.spaceID(of: chat)
+        guard ask.settleThread(chat.id), let receipt = ask.threadMetadata(chat.id)?.settledAt else { return nil }
+        let undo = BrowserNoticeAction(title: String(localized: "Undo")) { [weak ask] in
+            guard let ask, let current = ask.visibleThread(chat.id), !current.isArchived,
+                ask.spaceID(of: current) == spaceID, current.settledAt == receipt,
+                ask.effectiveLifecycleState(of: current) == .settled
+            else { return }
+            ask.undoSettle(of: chat)
+        }
+        return BrowserNotice(message: String(localized: "Settled"), systemImage: "checkmark.circle", action: undo)
     }
 }
 

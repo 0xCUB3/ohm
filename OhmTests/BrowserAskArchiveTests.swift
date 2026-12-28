@@ -1048,6 +1048,34 @@ final class BrowserAskArchiveTests: XCTestCase {
         XCTAssertNotNil(store.thread(running.id)?.lifecycleState.settleBlocker)
     }
 
+    func testHomeUndoOnlyRestoresTheSettlementItOffered() throws {
+        let space = UUID()
+        let chat = makeThread("Pinned", turns: [makeTurn()], spaceID: space, isPinned: true, hasUnread: true)
+        archive.write([chat])
+        let store = makeStore()
+        store.isSpaceLocked = { _ in false }
+        store.showNew(in: space)
+
+        let undo = try XCTUnwrap(OrbitEmptyWebView.settle(chat, in: store)?.action)
+        let settled = try XCTUnwrap(store.thread(chat.id))
+        XCTAssertTrue(settled.isSettled)
+        XCTAssertFalse(settled.isPinned)
+        XCTAssertFalse(settled.hasUnread)
+        undo.perform()
+        XCTAssertEqual(store.thread(chat.id)?.isPinned, true)
+        XCTAssertEqual(store.thread(chat.id)?.hasUnread, true)
+        XCTAssertNil(store.current(in: space))
+
+        store.togglePin(chat.id)
+        store.markRead(chat.id)
+        XCTAssertTrue(store.settleThread(chat.id))
+        undo.perform()
+        let later = try XCTUnwrap(store.thread(chat.id))
+        XCTAssertTrue(later.isSettled)
+        XCTAssertFalse(later.isPinned)
+        XCTAssertFalse(later.hasUnread)
+    }
+
     func testSwipesOfferTheChosenActionsAChatCanTake() {
         var swipes = AskChatSwipes.standard
         swipes.full = .delete

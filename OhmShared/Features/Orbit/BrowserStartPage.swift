@@ -19,6 +19,8 @@ struct BrowserStartPage<Favorites: View>: View {
     let openAsk: () -> Void
     /// Opens a specific recent chat directly, when the host tracks open chats separately from `openAsk`.
     var openChat: ((BrowserAskThread) -> Void)? = nil
+    var onPerformChatAction: ((AskChatAction, BrowserAskThread) -> Void)? = nil
+    var onShowAllChats: (() -> Void)? = nil
     /// Opens a page another device has open.
     let open: (URL) -> Void
     /// Answers a tap where the page has nothing to press.
@@ -59,21 +61,13 @@ struct BrowserStartPage<Favorites: View>: View {
         return space.archive.entries.filter(Self.canReopen).sorted { $0.archivedAt > $1.archivedAt }
     }
 
-    private var chats: [BrowserAskThread] {
-        guard OhmAIFeatures.shared.isEnabled, showsChats, !access.isLocked(space), let ask = ohm?.intelligence?.ask
-        else {
-            return []
-        }
-        return ask.chats(in: space.id)
-    }
-
     // MARK: - Body
 
     var body: some View {
         GeometryReader { size in
             let columns = min(3, max(1, Int(size.size.width / 320)))
             let tabs = closed
-            let threads = chats
+            let threads = recentChats(limit: columns * 3)
             let devices = devices
             let hasFavorites = showsFavorites && hasPins
             let hasDevices = sync != nil && !devices.isEmpty
@@ -111,24 +105,16 @@ struct BrowserStartPage<Favorites: View>: View {
                             }
                         }
                     }
-                    if !threads.isEmpty {
+                    if !threads.isEmpty, let ask = ohm?.intelligence?.ask {
                         VStack(alignment: .leading, spacing: 12) {
-                            Text("Recent Chats").font(Self.headingFont)
-                            LazyVGrid(columns: BrowserStartPageCard.gridColumns[columns - 1]) {
-                                ForEach(threads.prefix(columns * 3)) { thread in
-                                    row {
-                                        chatRow(thread)
-                                    } action: {
-                                        guard threads.contains(where: { $0.id == thread.id }) else { return }
-                                        if let openChat {
-                                            openChat(thread)
-                                        } else {
-                                            ohm?.intelligence?.ask.show(thread.id)
-                                            openAsk()
-                                        }
-                                    }
+                            HStack {
+                                Text("Recent Chats").font(Self.headingFont)
+                                Spacer()
+                                if let onShowAllChats {
+                                    Button("Show All", action: onShowAllChats).buttonStyle(.borderless)
                                 }
                             }
+                            chatGrid(threads, ask: ask, columns: columns)
                         }
                     }
                     #if os(iOS)
@@ -268,20 +254,159 @@ struct BrowserStartPage<Favorites: View>: View {
         }
     }
 
-    /// A chat with its state, when it last did something, and what it is doing or came to.
-    @ViewBuilder
-    private func chatRow(_ thread: BrowserAskThread) -> some View {
-        if let ask = ohm?.intelligence?.ask {
-            OrbitAskSidebarRowContent(
-                snapshot: .from(thread: thread, ask: ask), showHost: false, isSelected: false,
-                summary: thread.shortLiveSummary
-            )
-            .padding(.vertical, 8)
+    // MARK: - Actions - Chats
+
+    private func recentChats(limit: Int) -> [BrowserAskThread] {
+        guard OhmAIFeatures.shared.isEnabled, showsChats, !access.isLocked(space), let ask = ohm?.intelligence?.ask
+        else {
+            return []
         }
+        let active = ask.chats(in: space.id).lazy.filter { ask.effectiveLifecycleState(of: $0) != .settled }
+        return Array(active.prefix(limit))
+    }
+
+    @ViewBuilder
+    private func chatGrid(_ threads: [BrowserAskThread], ask: AskSessionStore, columns: Int) -> some View {
+        let grid = LazyVGrid(columns: BrowserStartPageCard.gridColumns[columns - 1]) {
+            ForEach(threads) { thread in
+                BrowserStartChatCard(
+                    thread: thread, ask: ask, spaceID: space.id, perform: onPerformChatAction
+                ) { chat in
+                    if let openChat {
+                        openChat(chat)
+                    } else {
+                        ask.show(chat.id)
+                        openAsk()
+                    }
+                }
+            }
+        }
+        #if os(iOS)
+            if #available(iOS 27, *) {
+                grid.swipeActionsContainer()
+            } else {
+                grid
+            }
+        #else
+            grid
+        #endif
     }
 
     private func row(@ViewBuilder content: () -> some View, action: @escaping () -> Void) -> some View {
         Button(action: action, label: content).buttonStyle(BrowserStartPageCardStyle())
+    }
+}
+
+/// The card and its actions are separate buttons so settling never opens the chat.
+private struct BrowserStartChatCard: View {
+    // MARK: - Variables
+
+    let thread: BrowserAskThread
+    let ask: AskSessionStore
+    let spaceID: UUID
+    let perform: ((AskChatAction, BrowserAskThread) -> Void)?
+    let open: (BrowserAskThread) -> Void
+
+    #if os(iOS)
+        @AppStorage(AskChatSwipes.storageKey) private var swipes = AskChatSwipes.standard
+        @Environment(\.ohmAccent) private var ohmAccent
+    #endif
+    @State private var isHovered = false
+    @State private var isRenaming = false
+    @State private var renameDraft = ""
+
+    /// Menus and swipes can outlive the row they were opened on.
+    private var current: BrowserAskThread? {
+        guard let chat = ask.visibleThread(thread.id), !chat.isArchived, chat.isListedChat, chat.hasTurns,
+            ask.spaceID(of: chat) == spaceID, ask.effectiveLifecycleState(of: chat) != .settled
+        else { return nil }
+        return chat
+    }
+
+    // MARK: - Body
+
+    var body: some View {
+        let snapshot = OrbitAskSidebarRowSnapshot.from(thread: thread, ask: ask)
+        let canSettle = perform != nil && ask.canSettle(thread)
+        let card = Button {
+            if let current { open(current) }
+        } label: {
+            OrbitAskSidebarRowContent(
+                snapshot: snapshot, showHost: false, isSelected: false,
+                hidesRelativeTime: isHovered && canSettle, summary: thread.shortLiveSummary
+            )
+            .padding(.vertical, 8)
+        }
+        .buttonStyle(BrowserStartPageCardStyle())
+        .contextMenu {
+            if perform != nil {
+                Section {
+                    ForEach(AskChatAction.allCases.filter { $0 != .delete }) { action in
+                        AskChatActionButton(
+                            action: action, chat: thread, perform: act, settleBlocker: snapshot.status.settleBlocker)
+                    }
+                    Button("Rename", systemImage: "pencil") {
+                        renameDraft = thread.title
+                        isRenaming = true
+                    }
+                } header: {
+                    if let blocker = snapshot.status.settleBlocker { Text(verbatim: blocker) }
+                }
+                .labelStyle(.titleAndIcon)
+            }
+        }
+        .alert("Rename Chat", isPresented: $isRenaming) {
+            TextField("Name", text: $renameDraft)
+            Button("Cancel", role: .cancel) {}
+            Button("Rename") {
+                if let current { ask.renameThread(current.id, to: renameDraft) }
+            }
+        }
+
+        #if os(macOS)
+            card.overlay(alignment: .topTrailing) {
+                if canSettle, isHovered {
+                    AskChatActionButton(action: .settle, chat: thread, perform: act)
+                        .labelStyle(.iconOnly).buttonStyle(.borderless)
+                        .padding(.trailing, 16).padding(.top, 8)
+                }
+            }
+            .onHover { isHovered = $0 }
+        #else
+            if !canSettle {
+                card
+            } else if #available(iOS 27, *) {
+                if swipes.full == .delete || swipes.second == .delete {
+                    // History includes Delete by default. Home offers only Settle in that case.
+                    card.swipeActions(edge: .trailing) {
+                        Button(AskChatAction.settle.title, systemImage: "checkmark", role: .destructive) {
+                            act(.settle, thread)
+                        }
+                        .tint(ohmAccent)
+                    }
+                } else {
+                    card.askChatSwipes(for: thread, perform: act)
+                }
+            } else {
+                HStack(spacing: 0) {
+                    card
+                    Button {
+                        act(.settle, thread)
+                    } label: {
+                        Label(AskChatAction.settle.title, systemImage: "checkmark.circle")
+                            .labelStyle(.iconOnly).frame(width: 44, height: 44).contentShape(.rect)
+                    }
+                    .buttonStyle(.borderless)
+                }
+            }
+        #endif
+    }
+
+    // MARK: - Actions - Chats
+
+    private func act(_ action: AskChatAction, _: BrowserAskThread) {
+        guard let current, action != .settle || ask.canSettle(current) else { return }
+        perform?(action, current)
     }
 }
 
