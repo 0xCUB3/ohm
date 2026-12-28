@@ -1,0 +1,12 @@
+{
+  "entries": [
+    {
+      "id": "routine-model-picker",
+      "category": "new",
+      "platforms": [
+        "mac"
+      ],
+      "message": "You can pick which provider and model each scheduled task runs on in Settings, from the command line, or from an agent."
+    }
+  ]
+}

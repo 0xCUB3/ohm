@@ -480,11 +480,42 @@ extension AskSessionStore {
         do { try checkScheduledWake(task) } catch { return false }
         let expectedWorkspace = Self.nonEmpty(task.workspacePath)
         let bound = task.boundThreadID.flatMap { thread($0) }
+        let hasTaskModel = task.providerID != nil || task.modelID != nil
         guard task.freshSession else {
             guard let target = bound else { return false }
+            if hasTaskModel {
+                let resolvedProvider =
+                    task.providerID ?? target.providerID ?? defaultSelection(for: target.hostDeviceID).providerID
+                update(target.id, touch: false, content: false) {
+                    $0.providerID = resolvedProvider
+                    $0.modelID = task.modelID
+                    $0.effortID = task.effortID
+                }
+            }
+            let isMoving: Bool
+            if let current = visibleThread(target.id), case .underway = moves[current.id] {
+                isMoving = true
+            } else {
+                isMoving = false
+            }
+            if hasTaskModel, let updated = visibleThread(target.id),
+                let host = host(of: updated), host.isReachable, !hasLockedAttachedPage(for: updated.id),
+                !isMoving,
+                blocker(in: updated) != nil
+                    || updated.providerID.map({ !mayRun($0, on: updated.hostDeviceID) }) == true
+            {
+                // Start the turn so the chat fails visibly with the normal message instead of falling back silently.
+                guard !updated.isRunning || task.sendMode == .auto else { return false }
+                send(
+                    task.prompt, in: updated.id, clearsPendingAttachments: false,
+                    wakeNotification: .init(
+                        source: .scheduledTask, outcome: "fired", summary: task.title, taskIDs: [task.id.uuidString]),
+                    allowsProviderFallback: false)
+                return true
+            }
             return deliverScheduledWake(
                 taskID: task.id.uuidString, title: task.title, prompt: task.prompt,
-                in: target.id, steerIfRunning: task.sendMode == .auto)
+                in: target.id, steerIfRunning: task.sendMode == .auto, allowsProviderFallback: !hasTaskModel)
         }
         guard let spaceID = task.ownerSpaceID ?? bound?.spaceID, isSpaceLocked?(spaceID) != true else { return false }
         let workspacePath = expectedWorkspace ?? bound?.workspacePath
@@ -492,7 +523,19 @@ extension AskSessionStore {
         let fresh = startThread(
             in: spaceID, on: bound?.hostDeviceID, workspacePath: workspacePath,
             select: false, adoptsUnsavedComposer: false)
-        if let bound {
+        if hasTaskModel {
+            let resolvedProvider =
+                task.providerID ?? bound?.providerID ?? defaultSelection(for: bound?.hostDeviceID).providerID
+            update(fresh.id, touch: false, content: false) {
+                $0.providerID = resolvedProvider
+                $0.modelID = task.modelID
+                $0.effortID = task.effortID
+                if let bound {
+                    $0.delegatedTrustCeiling = bound.delegatedTrustCeiling
+                    $0.isFolderAgents = bound.isFolderAgents
+                }
+            }
+        } else if let bound {
             update(fresh.id, touch: false, content: false) {
                 $0.providerID = bound.providerID
                 $0.modelID = bound.modelID
@@ -509,19 +552,23 @@ extension AskSessionStore {
         send(
             task.prompt, in: fresh.id, clearsPendingAttachments: false,
             wakeNotification: .init(
-                source: .scheduledTask, outcome: "fired", summary: task.title, taskIDs: [task.id.uuidString]))
+                source: .scheduledTask, outcome: "fired", summary: task.title, taskIDs: [task.id.uuidString]),
+            allowsProviderFallback: !hasTaskModel)
         return true
     }
 
     @discardableResult
     func deliverScheduledWake(
-        taskID: String, title: String, prompt: String, in threadID: UUID, steerIfRunning: Bool
+        taskID: String, title: String, prompt: String, in threadID: UUID, steerIfRunning: Bool,
+        allowsProviderFallback: Bool = true
     ) -> Bool {
         guard let target = visibleThread(threadID), sendBlocker(in: target) == nil else { return false }
         let notification = AskWakeNotification(
             source: .scheduledTask, outcome: "fired", summary: title, taskIDs: [taskID])
         if steerIfRunning, target.isRunning {
-            send(prompt, in: threadID, clearsPendingAttachments: false, wakeNotification: notification)
+            send(
+                prompt, in: threadID, clearsPendingAttachments: false, wakeNotification: notification,
+                allowsProviderFallback: allowsProviderFallback)
             return true
         }
         return enqueueWake(notification, prompt: prompt, in: threadID, mode: .queue) != nil

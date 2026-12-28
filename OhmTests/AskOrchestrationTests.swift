@@ -77,6 +77,61 @@ final class AskOrchestrationTests: XCTestCase {
         XCTAssertEqual(store.threads.first?.turns.last?.prompt, "Run digest")
     }
 
+    func testScheduledTaskUsesItsOwnModelOverBoundChatAndNeverFallsBackSilently() async throws {
+        let backend = makeBackend()
+        let store = makeStore(local: backend)
+        await store.refreshProviders()
+
+        let spaceID = UUID()
+        let bound = store.startThread(in: spaceID)
+        store.setModel(providerID: "claude", modelID: "claude-sonnet", effortID: "high", for: bound.id)
+
+        // Fresh session uses task's model over bound chat's.
+        let freshTask = OhmScheduledTask(
+            title: "Audit", prompt: "Run audit", schedule: .interval(everySeconds: 3_600),
+            boundThreadID: bound.id, ownerSpaceID: spaceID, freshSession: true,
+            providerID: "codex", modelID: "gpt-6.2-astra", effortID: "low")
+        let freshDelivered = await store.deliverScheduledTask(freshTask)
+        XCTAssertTrue(freshDelivered)
+        let fresh = try XCTUnwrap(store.threads.first { $0.id != bound.id })
+        XCTAssertEqual([fresh.providerID, fresh.modelID, fresh.effortID], ["codex", "gpt-6.2-astra", "low"])
+        await backend.waitForRun(threadID: fresh.id)
+        let freshReq = try XCTUnwrap(backend.lastRequest(for: fresh.id))
+        XCTAssertEqual(freshReq.providerID, "codex")
+        XCTAssertEqual(freshReq.modelID, "gpt-6.2-astra")
+        XCTAssertEqual(freshReq.effortID, "low")
+
+        // Same-chat task sets the model on the bound chat before waking it.
+        let sameChatTask = OhmScheduledTask(
+            title: "Follow up", prompt: "Check again", schedule: .interval(everySeconds: 3_600),
+            boundThreadID: bound.id, ownerSpaceID: spaceID, freshSession: false,
+            providerID: "codex", modelID: "gpt-6.2-sol", effortID: "medium")
+        let sameDelivered = await store.deliverScheduledTask(sameChatTask)
+        XCTAssertTrue(sameDelivered)
+        let updatedBound = try XCTUnwrap(store.thread(bound.id))
+        XCTAssertEqual(
+            [updatedBound.providerID, updatedBound.modelID, updatedBound.effortID],
+            ["codex", "gpt-6.2-sol", "medium"])
+        await backend.waitForRun(threadID: bound.id)
+        let boundReq = try XCTUnwrap(backend.lastRequest(for: bound.id))
+        XCTAssertEqual(boundReq.providerID, "codex")
+        XCTAssertEqual(boundReq.modelID, "gpt-6.2-sol")
+
+        // A chosen provider that is gone still starts a chat with that provider instead of falling back silently.
+        let missingTask = OhmScheduledTask(
+            title: "Missing", prompt: "Run missing", schedule: .interval(everySeconds: 3_600),
+            ownerSpaceID: spaceID, freshSession: true,
+            providerID: "removed-provider", modelID: "removed-model")
+        let missingDelivered = await store.deliverScheduledTask(missingTask)
+        XCTAssertTrue(missingDelivered)
+        let missingThread = try XCTUnwrap(store.threads.first { $0.id != bound.id && $0.id != fresh.id })
+        XCTAssertEqual(missingThread.providerID, "removed-provider")
+        await backend.waitForRun(threadID: missingThread.id)
+        let missingReq = try XCTUnwrap(backend.lastRequest(for: missingThread.id))
+        XCTAssertEqual(missingReq.providerID, "removed-provider")
+        XCTAssertEqual(missingReq.modelID, "removed-model")
+    }
+
     func testASubagentWorksOnTheChatsOwnModelUnlessAnotherIsNamed() async throws {
         let backend = makeBackend()
         let store = makeStore(local: backend)

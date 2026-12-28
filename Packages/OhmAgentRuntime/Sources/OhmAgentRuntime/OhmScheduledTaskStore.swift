@@ -118,6 +118,9 @@ public struct OhmScheduledTask: Sendable, Codable, Identifiable, Equatable {
     public var ownerSpaceID: UUID?
     public var freshSession: Bool
     public var sendMode: OhmScheduledTaskSendMode
+    public var providerID: String?
+    public var modelID: String?
+    public var effortID: String?
     public var workspacePath: String?
     public var gateCommand: String?
     public var gateTimeoutSeconds: Int
@@ -143,6 +146,9 @@ public struct OhmScheduledTask: Sendable, Codable, Identifiable, Equatable {
         ownerSpaceID: UUID? = nil,
         freshSession: Bool = true,
         sendMode: OhmScheduledTaskSendMode = .queue,
+        providerID: String? = nil,
+        modelID: String? = nil,
+        effortID: String? = nil,
         gateCommand: String? = nil,
         gateTimeoutSeconds: Int = 30,
         skipIfBusy: Bool = false,
@@ -163,6 +169,9 @@ public struct OhmScheduledTask: Sendable, Codable, Identifiable, Equatable {
         self.ownerSpaceID = ownerSpaceID
         self.freshSession = freshSession
         self.sendMode = sendMode
+        self.providerID = providerID
+        self.modelID = modelID
+        self.effortID = effortID
         self.gateCommand = gateCommand
         self.gateTimeoutSeconds = ScheduledTaskGatePolicy().timeout(seconds: gateTimeoutSeconds)
         self.skipIfBusy = skipIfBusy
@@ -193,6 +202,9 @@ public struct OhmScheduledTask: Sendable, Codable, Identifiable, Equatable {
         ownerSpaceID = try c.decodeIfPresent(UUID.self, forKey: .ownerSpaceID)
         freshSession = try c.decode(Bool.self, forKey: .freshSession)
         sendMode = try c.decodeIfPresent(OhmScheduledTaskSendMode.self, forKey: .sendMode) ?? .queue
+        providerID = try c.decodeIfPresent(String.self, forKey: .providerID)
+        modelID = try c.decodeIfPresent(String.self, forKey: .modelID)
+        effortID = try c.decodeIfPresent(String.self, forKey: .effortID)
         gateCommand = try c.decodeIfPresent(String.self, forKey: .gateCommand)
         gateTimeoutSeconds = ScheduledTaskGatePolicy().timeout(
             seconds: try c.decodeIfPresent(Int.self, forKey: .gateTimeoutSeconds) ?? 30)
@@ -212,6 +224,137 @@ public struct OhmScheduledTask: Sendable, Codable, Identifiable, Equatable {
         guard !gateCommand.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty, !gateCommand.utf8.contains(0),
             workspacePath.map({ $0.hasPrefix("/") && !$0.utf8.contains(0) }) ?? true
         else { throw OhmScheduledTaskError.invalidSchedule("Invalid gate command or workspace.") }
+    }
+
+    public struct ModelSelection: Sendable, Equatable {
+        public let providerID: String?
+        public let modelID: String?
+        public let effortID: String?
+
+        public init(providerID: String? = nil, modelID: String? = nil, effortID: String? = nil) {
+            self.providerID = providerID
+            self.modelID = modelID
+            self.effortID = effortID
+        }
+    }
+
+    /// Validates an optional provider/model/effort choice against available providers.
+    /// Passing `model: "default"` clears the saved choice.
+    public static func resolveModel(
+        provider rawProvider: String?,
+        model rawModel: String?,
+        effort rawEffort: String?,
+        existing: OhmScheduledTask? = nil,
+        in providers: [AgentOrchestratorProviderInfo]
+    ) throws -> ModelSelection {
+        func nonEmpty(_ value: String?) -> String? {
+            guard let trimmed = value?.trimmingCharacters(in: .whitespacesAndNewlines), !trimmed.isEmpty else {
+                return nil
+            }
+            return trimmed
+        }
+        let requestedProvider = nonEmpty(rawProvider)
+        let requestedModel = nonEmpty(rawModel)
+        let requestedEffort = nonEmpty(rawEffort)
+        if requestedModel?.lowercased() == "default"
+            || (requestedModel == nil && requestedProvider?.lowercased() == "default")
+        {
+            return .init()
+        }
+        guard requestedProvider != nil || requestedModel != nil || requestedEffort != nil else {
+            return .init(providerID: existing?.providerID, modelID: existing?.modelID, effortID: existing?.effortID)
+        }
+        let ready = providers.filter(\.isReady)
+        let chosenProvider: AgentOrchestratorProviderInfo
+        if let requestedProvider {
+            let lower = requestedProvider.lowercased()
+            guard
+                let match = providers.first(where: {
+                    $0.id.lowercased() == lower
+                        || $0.label.localizedCaseInsensitiveCompare(requestedProvider) == .orderedSame
+                })
+            else {
+                let names = ready.map(\.id).joined(separator: ", ")
+                let suffix = names.isEmpty ? "" : " Available: \(names)."
+                throw OhmScheduledTaskError.invalidSchedule("Unknown provider '\(requestedProvider)'.\(suffix)")
+            }
+            guard match.isReady else {
+                throw OhmScheduledTaskError.invalidSchedule("Provider '\(match.label)' is not ready.")
+            }
+            chosenProvider = match
+        } else if let requestedModel {
+            let matchesModel: (AgentOrchestratorProviderInfo) -> Bool = { provider in
+                provider.models.contains {
+                    $0.id == requestedModel || $0.label.localizedCaseInsensitiveCompare(requestedModel) == .orderedSame
+                }
+            }
+            if let existingID = existing?.providerID,
+                let current = ready.first(where: { $0.id == existingID && matchesModel($0) })
+            {
+                chosenProvider = current
+            } else {
+                let candidates = ready.filter(matchesModel)
+                guard candidates.count == 1, let match = candidates.first else {
+                    if candidates.count > 1 {
+                        let names = candidates.map(\.id).joined(separator: ", ")
+                        throw OhmScheduledTaskError.invalidSchedule(
+                            "Model '\(requestedModel)' matches multiple providers (\(names)). Specify provider.")
+                    }
+                    throw OhmScheduledTaskError.invalidSchedule("Unknown model '\(requestedModel)'.")
+                }
+                chosenProvider = match
+            }
+        } else {
+            guard let existingID = existing?.providerID,
+                let current = providers.first(where: { $0.id == existingID })
+            else {
+                throw OhmScheduledTaskError.invalidSchedule("Specify provider and model when setting effort.")
+            }
+            guard current.isReady else {
+                throw OhmScheduledTaskError.invalidSchedule("Provider '\(current.label)' is not ready.")
+            }
+            chosenProvider = current
+        }
+
+        let chosenModel: AgentOrchestratorModelInfo?
+        if let requestedModel {
+            guard
+                let match = chosenProvider.models.first(where: {
+                    $0.id == requestedModel || $0.label.localizedCaseInsensitiveCompare(requestedModel) == .orderedSame
+                })
+            else {
+                throw OhmScheduledTaskError.invalidSchedule(
+                    "Unknown model '\(requestedModel)' for \(chosenProvider.label).")
+            }
+            chosenModel = match
+        } else if requestedProvider == nil, let existingModelID = existing?.modelID {
+            chosenModel = chosenProvider.models.first { $0.id == existingModelID }
+        } else {
+            chosenModel = chosenProvider.models.first(where: \.isDefault) ?? chosenProvider.models.first
+        }
+
+        let resolvedEffort: String?
+        if let requestedEffort {
+            guard let chosenModel, !chosenModel.efforts.isEmpty else {
+                throw OhmScheduledTaskError.invalidSchedule(
+                    "Model '\(chosenModel?.label ?? requestedModel ?? chosenProvider.label)' has no effort options.")
+            }
+            let lower = requestedEffort.lowercased()
+            guard
+                let match = chosenModel.efforts.first(where: {
+                    $0.id.lowercased() == lower
+                        || $0.label.localizedCaseInsensitiveCompare(requestedEffort) == .orderedSame
+                })
+            else {
+                let names = chosenModel.efforts.map(\.id).joined(separator: ", ")
+                throw OhmScheduledTaskError.invalidSchedule(
+                    "Unknown effort '\(requestedEffort)' for \(chosenModel.label). Available: \(names).")
+            }
+            resolvedEffort = match.id
+        } else {
+            resolvedEffort = chosenModel?.defaultEffort
+        }
+        return .init(providerID: chosenProvider.id, modelID: chosenModel?.id, effortID: resolvedEffort)
     }
 }
 
@@ -364,6 +507,11 @@ public final class OhmScheduledTaskStore: Sendable {
         }
     }
 
+    private static func trimmedNonEmpty(_ value: String?) -> String? {
+        guard let trimmed = value?.trimmingCharacters(in: .whitespacesAndNewlines), !trimmed.isEmpty else { return nil }
+        return trimmed
+    }
+
     private static func sorted(_ tasks: some Sequence<OhmScheduledTask>) -> [OhmScheduledTask] {
         tasks.sorted { lhs, rhs in
             switch (lhs.nextRunAt, rhs.nextRunAt) {
@@ -395,7 +543,9 @@ public final class OhmScheduledTaskStore: Sendable {
         try create(
             id: draft.id, title: draft.title, prompt: draft.prompt, schedule: draft.schedule, enabled: draft.enabled,
             boundThreadID: draft.boundThreadID, ownerThreadID: draft.ownerThreadID, ownerSpaceID: draft.ownerSpaceID,
-            freshSession: draft.freshSession, sendMode: draft.sendMode, gateCommand: draft.gateCommand,
+            freshSession: draft.freshSession, sendMode: draft.sendMode,
+            providerID: draft.providerID, modelID: draft.modelID, effortID: draft.effortID,
+            gateCommand: draft.gateCommand,
             gateTimeoutSeconds: draft.gateTimeoutSeconds, skipIfBusy: draft.skipIfBusy,
             workspacePath: draft.workspacePath)
     }
@@ -413,6 +563,9 @@ public final class OhmScheduledTaskStore: Sendable {
         ownerSpaceID: UUID? = nil,
         freshSession: Bool = true,
         sendMode: OhmScheduledTaskSendMode = .queue,
+        providerID: String? = nil,
+        modelID: String? = nil,
+        effortID: String? = nil,
         gateCommand: String? = nil,
         gateTimeoutSeconds: Int = 30,
         skipIfBusy: Bool = false,
@@ -431,7 +584,9 @@ public final class OhmScheduledTaskStore: Sendable {
         let task = OhmScheduledTask(
             id: id, title: trimmedTitle, prompt: trimmedPrompt, schedule: schedule, enabled: effectiveEnabled,
             boundThreadID: boundThreadID, ownerThreadID: ownerThreadID ?? boundThreadID, ownerSpaceID: ownerSpaceID,
-            freshSession: freshSession, sendMode: sendMode, gateCommand: gateCommand,
+            freshSession: freshSession, sendMode: sendMode,
+            providerID: Self.trimmedNonEmpty(providerID), modelID: Self.trimmedNonEmpty(modelID),
+            effortID: Self.trimmedNonEmpty(effortID), gateCommand: gateCommand,
             gateTimeoutSeconds: gateTimeoutSeconds, skipIfBusy: skipIfBusy, workspacePath: workspacePath,
             lastRunAt: nil, nextRunAt: effectiveEnabled ? computedNext : nil, lastStatus: nil)
 
@@ -470,7 +625,11 @@ public final class OhmScheduledTaskStore: Sendable {
                 schedule: candidate.schedule, enabled: candidate.enabled,
                 boundThreadID: candidate.boundThreadID, ownerThreadID: existing.ownerThreadID,
                 ownerSpaceID: existing.ownerSpaceID, freshSession: candidate.freshSession,
-                sendMode: candidate.sendMode, gateCommand: candidate.gateCommand,
+                sendMode: candidate.sendMode,
+                providerID: Self.trimmedNonEmpty(candidate.providerID),
+                modelID: Self.trimmedNonEmpty(candidate.modelID),
+                effortID: Self.trimmedNonEmpty(candidate.effortID),
+                gateCommand: candidate.gateCommand,
                 gateTimeoutSeconds: candidate.gateTimeoutSeconds,
                 skipIfBusy: candidate.skipIfBusy, workspacePath: candidate.workspacePath,
                 lastRunAt: candidate.lastRunAt, nextRunAt: candidate.nextRunAt, lastStatus: candidate.lastStatus,
