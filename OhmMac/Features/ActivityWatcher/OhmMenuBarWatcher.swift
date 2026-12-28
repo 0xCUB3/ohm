@@ -1642,17 +1642,25 @@ struct ContextAwarenessStatusPill: View {
 
     var body: some View {
         let status = watcher.status
-        TimelineView(.everyMinute) { _ in
-            HStack(spacing: 5) {
-                Circle().fill(status.color).frame(width: 7, height: 7)
-                Text(verbatim: status.title(at: Date())).monospacedDigit()
-            }
-            .font(.subheadline.weight(.medium))
-            .padding(.horizontal, 8).padding(.vertical, 3)
-            .background(.quaternary, in: Capsule())
+        if case .paused = status {
+            TimelineView(.everyMinute) { _ in pill(status, at: Date()) }
+                .fixedSize()
+                .accessibilityElement(children: .combine)
+        } else {
+            pill(status, at: Date())
+                .fixedSize()
+                .accessibilityElement(children: .combine)
         }
-        .fixedSize()
-        .accessibilityElement(children: .combine)
+    }
+
+    private func pill(_ status: ContextAwarenessStatus, at date: Date) -> some View {
+        HStack(spacing: 5) {
+            Circle().fill(status.color).frame(width: 7, height: 7)
+            Text(verbatim: status.title(at: date)).monospacedDigit()
+        }
+        .font(.subheadline.weight(.medium))
+        .padding(.horizontal, 8).padding(.vertical, 3)
+        .background(.quaternary, in: Capsule())
     }
 }
 

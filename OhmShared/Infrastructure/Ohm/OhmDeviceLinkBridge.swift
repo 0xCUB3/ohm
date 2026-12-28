@@ -128,6 +128,13 @@ final class OhmDeviceLinkBridge {
     var screenControlChanged: ((UUID, Bool) -> Void)?
     private var screenShares: [UUID: ScreenSharePin] = [:]
     private var legacyViews: [UUID: UUID] = [:]
+    private struct SentPresence: Equatable {
+        let awake: Bool
+        let unlocked: Bool
+        let foreground: Bool
+        let viewed: Set<UUID>
+    }
+    private var sentPresence: [UUID: SentPresence] = [:]
 
     /// Called after the paired devices change.
     var onChange: (() -> Void)?
@@ -233,6 +240,7 @@ final class OhmDeviceLinkBridge {
         }
         reporting[id] = nil
         legacyViews[id] = nil
+        sentPresence[id] = nil
         if screenShares[id]?.reader == nil { screenShares[id] = nil }
         revocationGenerations[id, default: 0] &+= 1
         dialGenerations[id, default: 0] &+= 1
@@ -922,11 +930,12 @@ final class OhmDeviceLinkBridge {
         if changed || reporting[id] !== session {
             reporting[id] = session
             legacyViews[id] = nil
+            sentPresence[id] = nil
             publishPresence(to: id)
         }
     }
 
-    func publishPresence(to host: UUID? = nil, leaving: Bool = false) {
+    func publishPresence(to host: UUID? = nil, leaving: Bool = false, force: Bool = false) {
         guard leaving || OhmAIFeatures.shared.isEnabled, let ask else { return }
         for (id, session) in reporting where host == nil || host == id {
             guard links[id]?.session === session else { continue }
@@ -940,12 +949,16 @@ final class OhmDeviceLinkBridge {
                 continue
             }
             guard let state = localPresence?() else { continue }
+            let next = SentPresence(
+                awake: !leaving && state.awake, unlocked: !leaving && state.unlocked,
+                foreground: !leaving && state.foreground, viewed: state.foreground ? viewed : [])
+            guard force || sentPresence[id] != next else { continue }
+            sentPresence[id] = next
             presenceSequence &+= 1
             let report = DevicePresenceReport(
-                awake: !leaving && state.awake, unlocked: !leaving && state.unlocked,
-                foreground: !leaving && state.foreground,
+                awake: next.awake, unlocked: next.unlocked, foreground: next.foreground,
                 idleAge: state.idle.isFinite ? max(0, state.idle) : 86400,
-                viewedSessions: state.foreground ? viewed : [], sequence: presenceSequence)
+                viewedSessions: next.viewed, sequence: presenceSequence)
             Task { try? await client.reportPresence(report) }
         }
     }
@@ -988,7 +1001,7 @@ final class OhmDeviceLinkBridge {
                             return
                         }
                         self.seen(id)
-                        self.publishPresence(to: id)
+                        self.publishPresence(to: id, force: true)
                     }
                     do { try await Task.sleep(for: Self.presenceInterval) } catch { return }
                 }
@@ -1026,6 +1039,7 @@ final class OhmDeviceLinkBridge {
     func closeAll() async {
         reporting.removeAll()
         legacyViews.removeAll()
+        sentPresence.removeAll()
         screenShares = screenShares.filter { $0.value.reader != nil }
         closeEpoch &+= 1
         let pending = dials

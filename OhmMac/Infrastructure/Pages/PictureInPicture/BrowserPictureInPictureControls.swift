@@ -89,8 +89,16 @@ enum BrowserPictureInPictureControls {
         }
 
         var body: some View {
-            TimelineView(.periodic(from: .now, by: 0.25)) { context in
-                content(elapsed: scrubbed ?? playback.elapsed(at: context.date))
+            Group {
+                if playback.isLive {
+                    content(elapsed: 0)
+                } else if !playback.isPlaying {
+                    content(elapsed: scrubbed ?? playback.elapsed(at: Date()))
+                } else {
+                    TimelineView(.periodic(from: .now, by: 1.0)) { context in
+                        content(elapsed: scrubbed ?? playback.elapsed(at: context.date))
+                    }
+                }
             }
             .padding(.horizontal, 8)
             .frame(height: Self.height)

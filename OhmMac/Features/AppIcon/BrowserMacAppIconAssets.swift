@@ -50,8 +50,8 @@ final class BrowserMacAppIconAppearanceObserver: NSObject {
             self, selector: #selector(themeChanged),
             name: Notification.Name("AppleInterfaceThemeChangedNotification"), object: nil,
             suspensionBehavior: .deliverImmediately)
-        NSWorkspace.shared.notificationCenter.addObserver(
-            self, selector: #selector(readTheme), name: NSWorkspace.didActivateApplicationNotification, object: nil)
+        NotificationCenter.default.addObserver(
+            self, selector: #selector(readTheme), name: NSApplication.didBecomeActiveNotification, object: nil)
     }
 
     func stop() {
@@ -59,7 +59,7 @@ final class BrowserMacAppIconAppearanceObserver: NSObject {
         isObserving = false
         UserDefaults.standard.removeObserver(self, forKeyPath: BrowserMacAppIconAssets.systemAppearanceKey)
         DistributedNotificationCenter.default().removeObserver(self)
-        NSWorkspace.shared.notificationCenter.removeObserver(self)
+        NotificationCenter.default.removeObserver(self)
     }
 
     /// An app in the background hears that the theme changed only once it next

@@ -68,7 +68,11 @@ final class OhmAgentRunSender {
         guard bridge.pairedDevices.contains(where: { !$0.isMac }) else { return }
         latest = runs
         keepBeating(isOn && runs.contains(where: \.isOpen))
-        let outline = runs.map(\.outline)
+        let outline = runs.map { run -> AgentRun in
+            var copy = run.outline
+            if !copy.calls { copy.changedAt = .distantPast }
+            return copy
+        }
         if !rings.isEmpty || outline != told {
             cancelProgress()
             told = outline

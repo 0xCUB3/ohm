@@ -200,6 +200,7 @@ struct OrbitMacShellView: View {
             .onChange(of: model.selectedSpaceIsLocked, initial: true) { _, isLocked in
                 quickSwitcher.cancel()
                 if isLocked {
+                    quickSwitcher.forgetSnapshots(of: quickSwitcher.staleSnapshots(in: model))
                     putAwayDownloads()
                     agentBeads.close()
                     model.chrome.downloadPreviewURL = nil
@@ -627,13 +628,13 @@ struct OrbitMacShellView: View {
         .frame(height: OrbitTokens.titlebarHeight)
         // Only where it floats, as two of these would each have the buttons their own way.
         .background { if margin > 0, !isWindowFullScreen { WindowButtonsDrop(distance: margin) } }
-        .onReceive(NotificationCenter.default.publisher(for: NSWindow.didUpdateNotification)) { note in
-            guard isWindowFullScreen,
-                let window = note.object as? BrowserMacWindow, window.windowID == model.windowID
-            else { return }
-            let revealed = buttonsOverlapSidebar(in: window)
-            if windowButtonsRevealed != revealed { windowButtonsRevealed = revealed }
-        }
+        .modifier(
+            WindowButtonsOverlapObserver(
+                windowID: model.windowID, isActive: isWindowFullScreen,
+                overlap: { [self] window in buttonsOverlapSidebar(in: window) },
+                onChange: { revealed in if windowButtonsRevealed != revealed { windowButtonsRevealed = revealed } }
+            )
+        )
     }
 
     private func buttonsOverlapSidebar(in window: NSWindow) -> Bool {
@@ -647,78 +648,19 @@ struct OrbitMacShellView: View {
     private func sidebarActions() -> some View {
         VStack(alignment: .leading, spacing: 0) {
             WebKitExtensionActions(model: model).buttonStyle(.borderless).padding(.horizontal, 12)
-            sidebarFooter()
+            OrbitSidebarFooterView(
+                model: model,
+                ohm: ohm,
+                softwareUpdates: softwareUpdates,
+                agentBeads: agentBeads,
+                canUseAsk: canUseAsk,
+                canShowAskDrawer: canShowAskDrawer,
+                isAskDrawerVisible: isAskDrawerVisible,
+                offersAskSidebar: offersAskSidebar,
+                reduceMotion: reduceMotion,
+                toggleAsk: toggleAsk
+            )
         }
-    }
-
-    private var hasMultipleVisibleSpaces: Bool {
-        model.browser.spaceModels.count { !model.browser.isDeleting($0.id) } > 1
-    }
-
-    private func sidebarFooter() -> some View {
-        let downloads = OrbitDownloadsButton(model: model, arrowEdge: .top)
-        let showsUpdate = softwareUpdates?.showsIndicator == true
-        let isSpaceLocked = model.browser.shownSpace.map(model.spaceAccess.isLocked) ?? false
-        let showsViewScreen =
-            !model.browser.isPrivateBrowsing && !isSpaceLocked
-            && (ohm?.intelligence?.deviceLink.pairedMacs.contains(where: \.isReachable) == true)
-        let activity = OrbitAgentBeadsButton(
-            ohm: ohm, controller: agentBeads, currentSpaceID: model.browser.shownSpace?.id,
-            arrowEdge: .top)
-        let showsActivity = canShowAskDrawer && activity.isShown
-        return SidebarFooterLayout(spacing: 8) {
-            if showsUpdate || showsViewScreen || downloads.isShown {
-                HStack(spacing: 8) {
-                    if showsUpdate {
-                        OrbitSoftwareUpdateButton(style: .sidebar, arrowEdge: .top)
-                            .buttonStyle(BrowserFieldButtonStyle.titlebar)
-                            .modifier(OrbitTabStripSurface(isShown: true, isInteractive: true))
-                            .transition(OhmMotion.inPlaceTransition)
-                    }
-                    if showsViewScreen {
-                        OrbitViewScreensButton()
-                            .menuStyle(.button)
-                            .buttonStyle(BrowserFieldButtonStyle.titlebar)
-                            .modifier(OrbitTabStripSurface(isShown: true, isInteractive: true))
-                            .transition(OhmMotion.inPlaceTransition)
-                    }
-                    if downloads.isShown {
-                        downloads.buttonStyle(BrowserFieldButtonStyle.titlebar)
-                            .modifier(OrbitTabStripSurface(isShown: true, isInteractive: true))
-                    }
-                }
-                .animation(OhmMotion.resolved(OhmMotion.micro, reduceMotion: reduceMotion), value: showsUpdate)
-                .animation(OhmMotion.resolved(OhmMotion.micro, reduceMotion: reduceMotion), value: showsViewScreen)
-                .layoutValue(key: SidebarFooterSlot.self, value: .leading)
-            }
-            if hasMultipleVisibleSpaces {
-                SidebarSpaceIndicators(model: model)
-                    .padding(.horizontal, 10)
-                    .frame(height: 26)
-                    .clipShape(.capsule)
-                    .modifier(SidebarSpaceCapsuleSurface())
-                    .layoutValue(key: SidebarFooterSlot.self, value: .center)
-            }
-            if showsActivity || canUseAsk {
-                HStack(spacing: 8) {
-                    if showsActivity {
-                        activity.buttonStyle(BrowserFieldButtonStyle.titlebar)
-                            .modifier(OrbitTabStripSurface(isShown: true, isInteractive: true))
-                    }
-                    if canUseAsk {
-                        HStack(spacing: 0) {
-                            OrbitAskPlaceButtons(
-                                shown: model.isShowingAskSurface ? .tab : isAskDrawerVisible ? .sidebar : nil,
-                                offersSidebar: offersAskSidebar, toggle: toggleAsk)
-                        }
-                        .labelStyle(.iconOnly).buttonStyle(BrowserFieldButtonStyle.titlebar)
-                        .modifier(OrbitTabStripSurface(isShown: true, isInteractive: true))
-                    }
-                }
-                .layoutValue(key: SidebarFooterSlot.self, value: .trailing)
-            }
-        }
-        .padding(8)
     }
 
     private var browserDetail: some View {
@@ -1419,8 +1361,8 @@ private struct OrbitShellEventBridge: View {
             .onChange(of: model.pages.presentedTabIDs) { left, shown in
                 for tabID in left where !shown.contains(tabID) { quickSwitcher.capture(tabID, in: model) }
             }
-            .onChange(of: quickSwitcher.staleSnapshots(in: model)) { _, stale in
-                quickSwitcher.forgetSnapshots(of: stale)
+            .onChange(of: model.browser.sessionRevision) { _, _ in
+                quickSwitcher.forgetSnapshots(of: quickSwitcher.staleSnapshots(in: model))
             }
             .onChange(of: model.browser.shownSpace?.profileID) { _, _ in model.chrome.downloadPreviewURL = nil }
             .onChange(of: model.chrome.isDownloadsPresented) { _, isPresented in
@@ -2017,6 +1959,126 @@ private struct OrbitToolbarAccentBackground: View {
         (accent.map { Color(red: $0.red, green: $0.green, blue: $0.blue) } ?? .clear)
             .ignoresSafeArea(.container, edges: .top)
             .animation(reduceMotion ? nil : .easeOut(duration: 0.1), value: accent)
+    }
+}
+
+/// Shows the window's controls when fullscreen reveals them over the sidebar,
+/// subscribing to `NSWindow.didUpdateNotification` only while fullscreen is active.
+private struct WindowButtonsOverlapObserver: ViewModifier {
+    let windowID: UUID
+    let isActive: Bool
+    let overlap: (NSWindow) -> Bool
+    let onChange: (Bool) -> Void
+
+    @State private var observer: (any NSObjectProtocol)?
+
+    func body(content: Content) -> some View {
+        content
+            .onChange(of: isActive, initial: true) { _, active in
+                stop()
+                guard active else { return }
+                let target = NSApp.windows.first { ($0 as? BrowserMacWindow)?.windowID == windowID }
+                if let target { onChange(overlap(target)) }
+                observer = NotificationCenter.default.addObserver(
+                    forName: NSWindow.didUpdateNotification, object: target, queue: .main
+                ) { [weak target] _ in
+                    MainActor.assumeIsolated {
+                        guard let window = target else { return }
+                        onChange(overlap(window))
+                    }
+                }
+            }
+            .onDisappear(perform: stop)
+    }
+
+    private func stop() {
+        if let observer { NotificationCenter.default.removeObserver(observer) }
+        observer = nil
+    }
+}
+
+/// Isolated sidebar footer so download progress, paired Mac reachability, update
+/// indicators, and Space deletion counts never invalidate `OrbitMacShellView.body`.
+private struct OrbitSidebarFooterView: View {
+    let model: BrowserRootModel
+    let ohm: OhmIntelligenceHost?
+    let softwareUpdates: BrowserSoftwareUpdateService?
+    let agentBeads: OrbitAgentBeadsController
+    let canUseAsk: Bool
+    let canShowAskDrawer: Bool
+    let isAskDrawerVisible: Bool
+    let offersAskSidebar: Bool
+    let reduceMotion: Bool
+    let toggleAsk: @MainActor @Sendable (OrbitAskPlace) -> Void
+
+    private var hasMultipleVisibleSpaces: Bool {
+        model.browser.spaceModels.count { !model.browser.isDeleting($0.id) } > 1
+    }
+
+    var body: some View {
+        let downloads = OrbitDownloadsButton(model: model, arrowEdge: .top)
+        let showsUpdate = softwareUpdates?.showsIndicator == true
+        let isSpaceLocked = model.browser.shownSpace.map(model.spaceAccess.isLocked) ?? false
+        let showsViewScreen =
+            !model.browser.isPrivateBrowsing && !isSpaceLocked
+            && (ohm?.intelligence?.deviceLink.pairedMacs.contains(where: \.isReachable) == true)
+        let activity = OrbitAgentBeadsButton(
+            ohm: ohm, controller: agentBeads, currentSpaceID: model.browser.shownSpace?.id,
+            arrowEdge: .top)
+        let showsActivity = canShowAskDrawer && activity.isShown
+        return SidebarFooterLayout(spacing: 8) {
+            if showsUpdate || showsViewScreen || downloads.isShown {
+                HStack(spacing: 8) {
+                    if showsUpdate {
+                        OrbitSoftwareUpdateButton(style: .sidebar, arrowEdge: .top)
+                            .buttonStyle(BrowserFieldButtonStyle.titlebar)
+                            .modifier(OrbitTabStripSurface(isShown: true, isInteractive: true))
+                            .transition(OhmMotion.inPlaceTransition)
+                    }
+                    if showsViewScreen {
+                        OrbitViewScreensButton()
+                            .menuStyle(.button)
+                            .buttonStyle(BrowserFieldButtonStyle.titlebar)
+                            .modifier(OrbitTabStripSurface(isShown: true, isInteractive: true))
+                            .transition(OhmMotion.inPlaceTransition)
+                    }
+                    if downloads.isShown {
+                        downloads.buttonStyle(BrowserFieldButtonStyle.titlebar)
+                            .modifier(OrbitTabStripSurface(isShown: true, isInteractive: true))
+                    }
+                }
+                .animation(OhmMotion.resolved(OhmMotion.micro, reduceMotion: reduceMotion), value: showsUpdate)
+                .animation(OhmMotion.resolved(OhmMotion.micro, reduceMotion: reduceMotion), value: showsViewScreen)
+                .layoutValue(key: SidebarFooterSlot.self, value: .leading)
+            }
+            if hasMultipleVisibleSpaces {
+                SidebarSpaceIndicators(model: model)
+                    .padding(.horizontal, 10)
+                    .frame(height: 26)
+                    .clipShape(.capsule)
+                    .modifier(SidebarSpaceCapsuleSurface())
+                    .layoutValue(key: SidebarFooterSlot.self, value: .center)
+            }
+            if showsActivity || canUseAsk {
+                HStack(spacing: 8) {
+                    if showsActivity {
+                        activity.buttonStyle(BrowserFieldButtonStyle.titlebar)
+                            .modifier(OrbitTabStripSurface(isShown: true, isInteractive: true))
+                    }
+                    if canUseAsk {
+                        HStack(spacing: 0) {
+                            OrbitAskPlaceButtons(
+                                shown: model.isShowingAskSurface ? .tab : isAskDrawerVisible ? .sidebar : nil,
+                                offersSidebar: offersAskSidebar, toggle: toggleAsk)
+                        }
+                        .labelStyle(.iconOnly).buttonStyle(BrowserFieldButtonStyle.titlebar)
+                        .modifier(OrbitTabStripSurface(isShown: true, isInteractive: true))
+                    }
+                }
+                .layoutValue(key: SidebarFooterSlot.self, value: .trailing)
+            }
+        }
+        .padding(8)
     }
 }
 

@@ -5,7 +5,7 @@ import SwiftUI
 struct BrowserDefaultBrowserRow: View {
     // MARK: - Variables
 
-    @State private var isDefault = (try? BrowserPlatformDefaultBrowserSystem.checkStatus()) ?? false
+    @State private var isDefault = true
     @State private var failure: String?
 
     var body: some View {
@@ -28,6 +28,7 @@ struct BrowserDefaultBrowserRow: View {
                 .padding(.top, OrbitSettingsMetrics.margin)
             }
         }
+        .task { refresh() }
         .onReceive(NotificationCenter.default.publisher(for: NSApplication.didBecomeActiveNotification)) { _ in
             refresh()
         }

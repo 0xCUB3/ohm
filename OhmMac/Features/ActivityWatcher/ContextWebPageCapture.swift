@@ -176,20 +176,21 @@ final class ContextWebPageCapture {
         reader + #"""
             return await new Promise(resolve => {
               const stop = new AbortController();
-              let idle, hasWritten = false, hasScrolled = false;
+              let idle, scrollIdle, hasWritten = false, hasScrolled = false;
               const end = trigger => {
                 stop.abort();
                 clearTimeout(idle);
-                clearTimeout(quiet);
-                resolve(trigger ? read(trigger)
-                  : JSON.stringify({ trigger: null, host: location.hostname, text: '', isWhole: false, drafts: [] }));
+                clearTimeout(scrollIdle);
+                resolve(read(trigger));
               };
-              const quiet = setTimeout(
-                () => end(hasWritten ? 'typingIdle' : hasScrolled ? 'scroll' : null), \#(quietMilliseconds));
               const listen = (kind, act) =>
                 addEventListener(kind, act, { capture: true, passive: true, signal: stop.signal });
               listen('submit', () => end('formSubmit'));
-              listen('scroll', () => { hasScrolled = true; });
+              listen('scroll', () => {
+                hasScrolled = true;
+                clearTimeout(scrollIdle);
+                scrollIdle = setTimeout(() => end(hasWritten ? 'typingIdle' : 'scroll'), \#(quietMilliseconds));
+              });
               listen('input', () => {
                 hasWritten = true;
                 clearTimeout(idle);
@@ -257,9 +258,9 @@ final class ContextWebPageCapture {
 
     private func watch() {
         watching = Task(priority: .utility) { [weak self] in
-            let limit = Self.readingLimit + .milliseconds(Self.quietMilliseconds)
             while !Task.isCancelled, let source = self?.current, source.isOpen, let page = source.page {
-                guard let reading = await Self.decode(await page.readDocument(Self.readNext, within: limit)) else {
+                guard let reading = await Self.decode(await page.readDocument(Self.readNext, within: .seconds(60 * 60)))
+                else {
                     try? await Task.sleep(for: .milliseconds(Self.quietMilliseconds))
                     continue
                 }

@@ -255,6 +255,7 @@ final class BrowserWebHostView: NSView {
     private var replacedWebView: NSView?
     private var replacedFramesLeft = 0
     private var replacedDisplayLink: CADisplayLink?
+    var hasActiveReplacementDisplayLink: Bool { replacedDisplayLink != nil }
     private var cover: BrowserPageEngineCover?
     private var pageHold: PageHold?
 

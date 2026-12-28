@@ -46,6 +46,7 @@ struct OhmLocalArchive<Value: Codable & Sendable>: Sendable {
 
     /// Writes `value`, with any credential its strings hold replaced by `[REDACTED]`.
     func write(_ value: Value) {
+        OhmLocalArchiveQueue.cancelPendingWrite(for: url)
         OhmLocalArchiveQueue.queue.sync {
             let turn = OhmLocalArchiveQueue.nextTurn(for: url)
             save(value)
@@ -53,10 +54,11 @@ struct OhmLocalArchive<Value: Codable & Sendable>: Sendable {
         }
     }
 
-    /// Writes `value` while the app goes on, unless a newer one is asked for first.
+    /// Writes `value` shortly, in place of any that still waits for this file. `read()` and `flush()` don't wait.
     func writeSoon(_ value: Value) {
         let turn = OhmLocalArchiveQueue.nextTurn(for: url)
-        OhmLocalArchiveQueue.queue.async {
+        let url = self.url
+        OhmLocalArchiveQueue.scheduleWrite(for: url) {
             guard OhmLocalArchiveQueue.isLatest(url, turn: turn) else { return }
             save(value)
             OhmLocalArchiveQueue.markCompleted(url, turn: turn)
@@ -66,6 +68,7 @@ struct OhmLocalArchive<Value: Codable & Sendable>: Sendable {
     /// Removes the saved file after earlier queued writes, cancelling any stale write for it.
     func remove() {
         let turn = OhmLocalArchiveQueue.nextTurn(for: url)
+        OhmLocalArchiveQueue.cancelPendingWrite(for: url)
         OhmLocalArchiveQueue.queue.async {
             guard OhmLocalArchiveQueue.isLatest(url, turn: turn) else { return }
             try? FileManager.default.removeItem(at: url)
@@ -73,8 +76,8 @@ struct OhmLocalArchive<Value: Codable & Sendable>: Sendable {
         }
     }
 
-    /// Waits until everything asked for so far is written, as the app quits.
-    func flush() { OhmLocalArchiveQueue.queue.sync {} }
+    /// Waits until everything asked for so far is written.
+    func flush() { OhmLocalArchiveQueue.flushPendingWrite(for: url) }
 
     private func save(_ value: Value) {
         guard let encoded = try? OhmLocalArchiveQueue.encoder.encode(value) else { return }
@@ -98,8 +101,39 @@ enum OhmLocalArchiveQueue {
         decoder.dateDecodingStrategy = .iso8601
         return decoder
     }()
+    /// How long changes to a file gather before they are written.
+    private static let writePause: DispatchTimeInterval = .milliseconds(500)
     /// Tracks latest requested and last completed turn per file to drop superseded writes and avoid unneeded flushes.
     static let state = Mutex<(latest: [URL: Int], completed: [URL: Int])>(([:], [:]))
+    /// The newest write of each file that waits for its pause to end.
+    private static let pendingWrites = Mutex<[URL: @Sendable () -> Void]>([:])
+
+    /// Runs the newest `body` asked for within one pause. A later one takes its place without waiting longer, so
+    /// a file that changes all the time is still saved every pause.
+    static func scheduleWrite(for url: URL, body: @escaping @Sendable () -> Void) {
+        let isWaiting = pendingWrites.withLock { $0.updateValue(body, forKey: url) != nil }
+        guard !isWaiting else { return }
+        queue.asyncAfter(deadline: .now() + writePause) { takePendingWrite(for: url)?() }
+    }
+
+    static func cancelPendingWrite(for url: URL) { _ = takePendingWrite(for: url) }
+
+    static func flushPendingWrite(for url: URL) { queue.sync { takePendingWrite(for: url)?() } }
+
+    /// Writes all that waits, as the app quits or leaves the screen or the Mac sleeps.
+    static func flushAllPendingWrites() {
+        queue.sync {
+            let bodies = pendingWrites.withLock { pending in
+                defer { pending.removeAll() }
+                return Array(pending.values)
+            }
+            for body in bodies { body() }
+        }
+    }
+
+    private static func takePendingWrite(for url: URL) -> (@Sendable () -> Void)? {
+        pendingWrites.withLock { $0.removeValue(forKey: url) }
+    }
 
     static func nextTurn(for url: URL) -> Int {
         state.withLock {

@@ -152,6 +152,14 @@ final class BrowserMacShell {
                 MainActor.assumeIsolated { application?.sync.refresh() }
             }
         }
+        NSWorkspace.shared.notificationCenter.addObserver(
+            forName: NSWorkspace.willSleepNotification, object: nil, queue: .main
+        ) { [weak application] _ in
+            MainActor.assumeIsolated {
+                application?.intelligence?.ask.saveNow()
+                OhmLocalArchiveQueue.flushAllPendingWrites()
+            }
+        }
         if !background { NSApp.activate(ignoringOtherApps: true) }
         openPending()
     }

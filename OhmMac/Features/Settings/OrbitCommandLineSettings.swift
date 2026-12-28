@@ -43,6 +43,7 @@ struct OrbitCommandLineSettings: View {
     @State private var isTesting = false
     @State private var agentsStopped = false
     @State private var activeClientCount = 0
+    @State private var statusObserverID: UUID?
     @State private var actionFailure: String?
     @State private var testResult: StatusLabel?
     @State private var copiedTarget: String?
@@ -123,11 +124,19 @@ struct OrbitCommandLineSettings: View {
         .task {
             refreshPermissions()
             await refreshAll()
-            while !Task.isCancelled {
-                try? await Task.sleep(for: .seconds(1))
-                guard !Task.isCancelled else { break }
-                activeClientCount = commandLineHost?.connectedClientCount ?? 0
-                agentsStopped = commandLineHost?.isStopped ?? false
+        }
+        .onAppear {
+            if let host = commandLineHost, statusObserverID == nil {
+                statusObserverID = host.observeStatus { count, stopped in
+                    activeClientCount = count
+                    agentsStopped = stopped
+                }
+            }
+        }
+        .onDisappear {
+            if let id = statusObserverID {
+                commandLineHost?.stopObservingStatus(id)
+                statusObserverID = nil
             }
         }
         // The person comes back from System Settings with the answer changed.

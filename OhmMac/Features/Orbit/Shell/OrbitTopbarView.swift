@@ -124,6 +124,41 @@ private struct OrbitTabStripLayout: Layout {
 
     // MARK: - Actions - Sizing
 
+    struct Cache {
+        var key: [Int] = []
+        var availableWidth: CGFloat = -1
+        var minimumWidth: CGFloat = -1
+        var splitMemberMinimumWidth: CGFloat = -1
+        var heldCount: Int?
+        var extraWidth: CGFloat = -1
+        var selectedIndex: Int?
+        var widths: [CGFloat] = []
+    }
+
+    func makeCache(subviews: Subviews) -> Cache { Cache() }
+
+    private func widths(using cache: inout Cache) -> [CGFloat] {
+        if cache.key == entryMemberCounts, cache.availableWidth == availableWidth,
+            cache.minimumWidth == minimumWidth, cache.splitMemberMinimumWidth == splitMemberMinimumWidth,
+            cache.heldCount == heldCount, cache.extraWidth == extraWidth, cache.selectedIndex == selectedIndex
+        {
+            return cache.widths
+        }
+        let computed = Self.itemWidths(
+            entryMemberCounts: entryMemberCounts, availableWidth: availableWidth, minimumWidth: minimumWidth,
+            splitMemberMinimumWidth: splitMemberMinimumWidth, heldCount: heldCount, extraWidth: extraWidth,
+            selectedIndex: selectedIndex)
+        cache.key = entryMemberCounts
+        cache.availableWidth = availableWidth
+        cache.minimumWidth = minimumWidth
+        cache.splitMemberMinimumWidth = splitMemberMinimumWidth
+        cache.heldCount = heldCount
+        cache.extraWidth = extraWidth
+        cache.selectedIndex = selectedIndex
+        cache.widths = computed
+        return computed
+    }
+
     static func itemWidths(
         entryMemberCounts: [Int], availableWidth: CGFloat, minimumWidth: CGFloat, splitMemberMinimumWidth: CGFloat,
         heldCount: Int?, extraWidth: CGFloat, selectedIndex: Int?
@@ -160,20 +195,14 @@ private struct OrbitTabStripLayout: Layout {
         return widths
     }
 
-    func sizeThatFits(proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) -> CGSize {
-        let widths = Self.itemWidths(
-            entryMemberCounts: entryMemberCounts, availableWidth: availableWidth, minimumWidth: minimumWidth,
-            splitMemberMinimumWidth: splitMemberMinimumWidth, heldCount: heldCount, extraWidth: extraWidth,
-            selectedIndex: selectedIndex)
+    func sizeThatFits(proposal: ProposedViewSize, subviews: Subviews, cache: inout Cache) -> CGSize {
+        let widths = widths(using: &cache)
         let totalWidth = widths.reduce(0, +) + CGFloat(max(0, subviews.count - 1)) * Self.spacing
         return CGSize(width: totalWidth, height: height)
     }
 
-    func placeSubviews(in bounds: CGRect, proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) {
-        let widths = Self.itemWidths(
-            entryMemberCounts: entryMemberCounts, availableWidth: availableWidth, minimumWidth: minimumWidth,
-            splitMemberMinimumWidth: splitMemberMinimumWidth, heldCount: heldCount, extraWidth: extraWidth,
-            selectedIndex: selectedIndex)
+    func placeSubviews(in bounds: CGRect, proposal: ProposedViewSize, subviews: Subviews, cache: inout Cache) {
+        let widths = widths(using: &cache)
         var x = bounds.minX
         for (index, subview) in subviews.enumerated() {
             let width = index < widths.count ? widths[index] : minimumWidth
@@ -234,7 +263,28 @@ struct OrbitTopbarView: View {
     }
 
     static func needsStrip(in model: BrowserRootModel) -> Bool {
-        OrbitTabStripModel.make(in: model, ask: nil)?.needsStrip ?? false
+        guard let space = model.browser.shownSpace, !model.spaceAccess.isLocked(space) else { return false }
+        if !space.sidebar.section(.pinned).rows.isEmpty { return true }
+        if model.browser.shownCards.count > 1 { return true }
+        var count = 0
+        var visitedFolders: Set<UUID> = []
+        func hasMoreThanOne(_ rows: [SidebarRow]) -> Bool {
+            for row in rows {
+                if row.kind == .folder {
+                    guard visitedFolders.insert(row.id).inserted else { continue }
+                    if hasMoreThanOne(space.sidebar.inside(row.id).rows) { return true }
+                } else if row.kind == .split {
+                    return true
+                } else {
+                    count += 1
+                    if count > 1 { return true }
+                }
+            }
+            return false
+        }
+        if hasMoreThanOne(space.sidebar.section(.current).rows) { return true }
+        if count == 1, space.tabs.models.contains(where: { $0.placement == .agent }) { return true }
+        return false
     }
 
     // MARK: - Body

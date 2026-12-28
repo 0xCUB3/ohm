@@ -42,7 +42,10 @@ struct BrowserStartPage<Favorites: View>: View {
     /// The other devices whose tabs are all listed.
     @State private var expandedDevices: Set<UUID> = []
 
-    private var hasPins: Bool { space.shownPins.contains(where: showsPin) }
+    private var hasPins: Bool {
+        !space.pinSource.sidebar.section(.pinned).rows.isEmpty
+            && space.shownPins.contains(where: showsPin)
+    }
     private var showsFavorites: Bool { storedShowsFavorites ?? hasPins }
 
     private var showsFavoritesBinding: Binding<Bool> {

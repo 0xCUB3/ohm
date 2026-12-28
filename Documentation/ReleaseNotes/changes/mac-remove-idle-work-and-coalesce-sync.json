@@ -1,0 +1,12 @@
+{
+  "entries": [
+    {
+      "id": "mac-remove-idle-work-and-coalesce-sync",
+      "category": "improved",
+      "platforms": [
+        "mac"
+      ],
+      "message": "Ohm does far less in the background on Mac. Hidden windows rest, iCloud is asked less often, and chats are written to disk less while a reply comes in."
+    }
+  ]
+}
