@@ -33,6 +33,14 @@
         "mac"
       ],
       "message": "After filling a login or waiting for page loads, uploads, or translation, agents wake as soon as the page changes instead of polling on fixed timers."
+    },
+    {
+      "id": "search-fallback-hidden-copy",
+      "category": "fixed",
+      "platforms": [
+        "mac"
+      ],
+      "message": "When quick web search is temporarily rate-limited or empty, Ohm falls back to your default search engine in a temporary background page outside Private Spaces."
     }
   ]
 }

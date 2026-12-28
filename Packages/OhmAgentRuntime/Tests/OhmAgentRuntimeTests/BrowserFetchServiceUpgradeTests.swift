@@ -422,7 +422,9 @@ private enum TestZip {
         }
         return ~crc
     }
+}
 
+extension BrowserFetchServiceUpgradeTests {
     // MARK: - Shared Batch Budget & Light Reddit Fetches
 
     @Test func redditHostsRewriteToOldRedditAndOtherHostsStayUnchanged() {

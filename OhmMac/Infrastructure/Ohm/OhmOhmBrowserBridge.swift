@@ -512,6 +512,15 @@ final class OhmOhmBrowserBridge: OhmBrowserBridge {
         return summary
     }
 
+    func searchAddress(for query: String) async -> URL? {
+        guard !hasEnded, let space = workingSpace, !application.spaceAccess.isLocked(space),
+            let search = try? core.query(
+                SelectionSearch(workspaceID: browser.family.workspaceID, spaceID: space.id, text: query)),
+            let raw = search.url
+        else { return nil }
+        return URL(string: raw)
+    }
+
     /// Closes hidden copy `id` and lets go of everything kept for it.
     func closeCopy(_ id: UUID) {
         releaseRenderingHold(for: id)

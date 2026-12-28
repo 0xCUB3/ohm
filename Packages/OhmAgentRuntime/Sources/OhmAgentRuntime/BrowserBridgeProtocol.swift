@@ -821,6 +821,8 @@ public protocol OhmBrowserBridge: Sendable {
     ) async throws -> BrowserMediaAudioTranscript?
     func show(_ target: AgentShowTarget, tabID: UUID) async throws -> PageShowOutcome
     func openHiddenCopy(of url: URL, like source: UUID?) async throws -> AgentTabSummary
+    /// The search page address the person's default search engine opens for `query`, or nil when unavailable.
+    func searchAddress(for query: String) async -> URL?
     func act(tabID: UUID, ref: String, action: String, text: String?) async throws -> AgentActResult
     func act(tabID: UUID, ref: String, action: String, text: String?, clearFirst: Bool) async throws -> AgentActResult
     func act(tabID: UUID, ref: String, action: String, text: String?, clearFirst: Bool, expectedGeneration: Int?)
@@ -983,6 +985,7 @@ extension OhmBrowserBridge {
     public func openHiddenCopy(of url: URL, like source: UUID?) async throws -> AgentTabSummary {
         throw BrowserBridgeError.unsupportedAction("openHiddenCopy")
     }
+    public func searchAddress(for query: String) async -> URL? { nil }
     public func openBackgroundTab(url: URL) async throws -> AgentTabSummary {
         try await openTab(url: url, background: true).asBackgroundAgentTab()
     }
