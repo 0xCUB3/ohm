@@ -126,8 +126,10 @@ extension AskSessionStore {
         var hasChildPendingApproval: Bool = false
         var waitingSince: Date? = nil
         var isWaitingForBackground: Bool { waitingSince != nil }
-        /// Whether the panel below the last turn has something its timeline doesn't already show.
-        var showsPanel: Bool { isWaitingForBackground || hasChildPendingApproval || backgroundTaskCount > 0 }
+        /// Whether the quiet Waiting line below the last turn should appear — even while a turn runs.
+        var showsPanel: Bool {
+            isWaitingForBackground || hasChildPendingApproval || backgroundTaskCount > 0 || activeCount > 0
+        }
     }
 
     /// A live source of pending background work (process watches, PR watches, schedules, timers, etc.)
@@ -908,9 +910,10 @@ extension AskWakeSource {
         switch self {
         case .delegatedTask: "person.2"
         case .backgroundTask: "terminal"
-        case .monitor: "arrow.triangle.pull"
+        case .monitor: "waveform.path.ecg"
+        case .download: "arrow.down.circle"
         case .scheduledTask: "clock"
-        case .system: "arrow.triangle.2.circlepath"
+        case .system: "bolt.fill"
         }
     }
 
@@ -920,11 +923,13 @@ extension AskWakeSource {
         case .backgroundTask:
             count == 1 ? String(localized: "Waiting on 1 command") : String(localized: "Waiting on \(count) commands")
         case .monitor:
-            count == 1 ? String(localized: "Waiting on 1 PR") : String(localized: "Waiting on \(count) PRs")
+            count == 1 ? String(localized: "Waiting on 1 monitor") : String(localized: "Waiting on \(count) monitors")
+        case .download:
+            count == 1 ? String(localized: "Waiting on 1 download") : String(localized: "Waiting on \(count) downloads")
         case .scheduledTask:
             count == 1
-                ? String(localized: "Waiting on 1 scheduled task")
-                : String(localized: "Waiting on \(count) scheduled tasks")
+                ? String(localized: "Waiting on 1 timer")
+                : String(localized: "Waiting on \(count) timers")
         case .delegatedTask, .system:
             count == 1 ? String(localized: "Waiting on 1 task") : String(localized: "Waiting on \(count) tasks")
         }

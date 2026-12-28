@@ -230,7 +230,7 @@ struct OrbitAskStepDetail: View {
 }
 
 /// Text that shows its first lines, and the rest when asked.
-private struct OrbitAskFoldingText: View {
+struct OrbitAskFoldingText: View {
     // MARK: - Variables
 
     let parts: [NSAttributedString]

@@ -585,10 +585,24 @@ public actor ACPHarness: WarmSessionHarness {
         if Self.canOutliveTurn(update) {
             let title = update["title"] as? String ?? update["name"] as? String ?? ""
             let kind = Self.normalizedLower(update["kind"])
+            let input = update["rawInput"] as? [String: Any] ?? update["args"] as? [String: Any]
+            let command = (input?["CommandLine"] ?? input?["command"] ?? input?["cmd"]) as? String
+            let blocks = (update["content"] as? [[String: Any]] ?? []).compactMap {
+                ($0["content"] as? [String: Any])?["text"] as? String
+            }
+            let output = blocks.isEmpty ? nil : blocks.joined(separator: "\n")
+            let mappedKind =
+                Self.toolDetail(from: update, name: update["name"] as? String ?? "").kind == .agent
+                ? "subagent" : (Self.timerTitles.contains(Self.normalizedLower(update["title"])) ? "timer" : kind)
             backgroundTasks.callBegan(
                 HarnessBackgroundJob(
-                    id: id, title: Self.cleanACPTitle(title, rawKind: kind) ?? title, kind: kind,
+                    id: id, title: Self.cleanACPTitle(title, rawKind: kind) ?? title, kind: mappedKind,
+                    command: command, output: output,
                     stop: (params["sessionId"] as? String).map(Self.cancelNotice(for:))))
+        } else if let blocks = update["content"] as? [[String: Any]] {
+            let chunk =
+                blocks.compactMap { ($0["content"] as? [String: Any])?["text"] as? String }.joined(separator: "\n")
+            if !chunk.isEmpty { backgroundTasks.update(id: id, appendingOutput: chunk) }
         }
         return pendingBackgroundTasks.contains { $0.id == id }
     }

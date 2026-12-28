@@ -1,7 +1,8 @@
 import SwiftUI
 
-/// One quiet line below a chat's last turn on Mac, iPhone and iPad, for everything the chat waits on: subagents,
-/// commands, pull requests and schedules alike. Details lists them. The turn's own timeline tells of the rest.
+/// One quiet line below a chat's last turn on Mac, iPhone and iPad, matching T3 Code's waiting row:
+/// `◌ Waiting · <title>  5m 13s  Details  Stop`.
+/// Shows beside `Working for …` and `Thinking` while a turn runs too.
 struct OrbitAskWaitingForBackgroundRow: View {
     // MARK: - Types
 
@@ -11,12 +12,32 @@ struct OrbitAskWaitingForBackgroundRow: View {
         let tasks: [AskPendingBackgroundTask]
 
         var count: Int { subagents.count + tasks.count }
+        var isSingle: Bool { count == 1 }
+        var onlySubagent: AskSessionStore.AskSubagentItem? { isSingle ? subagents.first : nil }
+        var onlyTask: AskPendingBackgroundTask? { isSingle ? tasks.first : nil }
+
         /// The one subagent the title is about, if it is about one.
         var subject: AskSessionStore.AskSubagentItem? {
             let asking = subagents.filter(\.needsApproval)
             return asking.count == 1 ? asking[0] : asking.isEmpty && count == 1 ? subagents.first : nil
         }
-        /// What is waited on by name, after the label that counts it.
+
+        /// Earliest start across everything shown, driving the live clock on the line itself.
+        var earliestStart: Date? {
+            (subagents.compactMap(\.startedAt) + tasks.map(\.startedAt)).min()
+        }
+
+        /// Whether Details would show anything beyond what the single line already says.
+        var hasDetails: Bool {
+            if count > 1 { return true }
+            if onlySubagent != nil { return true }
+            if let onlyTask {
+                return Self.hasText(onlyTask.command) || Self.hasText(onlyTask.output)
+            }
+            return false
+        }
+
+        /// What is waited on by name, after a multi-item count label.
         var names: String { (subagents.map(\.displayTitle) + tasks.map(\.title)).joined(separator: ", ") }
 
         var title: String {
@@ -28,15 +49,25 @@ struct OrbitAskWaitingForBackgroundRow: View {
             }
             // A paired Mac may say that a chat waits without saying what for.
             guard count > 0 else { return BrowserAskLifecycleState.waiting.title }
+            if let onlySubagent {
+                return String(localized: "Waiting · \(onlySubagent.displayTitle)")
+            }
+            if let onlyTask {
+                return String(localized: "Waiting · \(onlyTask.title)")
+            }
             if tasks.isEmpty {
-                return count == 1
-                    ? String(localized: "Waiting on 1 subagent") : String(localized: "Waiting on \(count) subagents")
+                return String(localized: "Waiting on \(count) subagents")
             }
             let source = tasks[0].source
             guard subagents.isEmpty, tasks.allSatisfy({ $0.source == source }) else {
                 return String(localized: "Waiting on \(count) tasks")
             }
             return source.waitingTitle(count: count)
+        }
+
+        static func hasText(_ value: String?) -> Bool {
+            guard let value else { return false }
+            return value.contains(where: { !$0.isWhitespace })
         }
     }
 
@@ -56,17 +87,21 @@ struct OrbitAskWaitingForBackgroundRow: View {
 
     var body: some View {
         let summary = ask.subagentSummary(for: thread.id)
-        if summary.showsPanel {
-            // While the chat itself works, its timeline shows the subagents that need nothing.
-            let waiting = Waiting(
-                subagents: ask.subagents(of: thread.id).filter { thread.isRunning ? $0.needsApproval : $0.isActive },
-                tasks: ask.awaitedBackgroundTasks(for: thread.id))
+        let subagents = ask.subagents(of: thread.id).filter { $0.isActive || $0.needsApproval }
+        let tasks = ask.awaitedBackgroundTasks(for: thread.id)
+        let waiting = Waiting(subagents: subagents, tasks: tasks)
+        if summary.showsPanel || waiting.count > 0 {
             let isExpanded =
-                waiting.count > 0
+                waiting.hasDetails
                 && (choice.flatMap { $0.chatID == thread.id ? $0.isExpanded : nil } ?? summary.hasChildPendingApproval)
-            let stopsAll = summary.isWaitingForBackground && ask.canCancelPendingWork(in: thread)
+            let stopsAll = ask.canCancelPendingWork(in: thread)
             VStack(alignment: .leading, spacing: 0) {
-                bar(waiting, needsApproval: summary.hasChildPendingApproval, isExpanded: isExpanded, stopsAll: stopsAll)
+                bar(
+                    waiting,
+                    needsApproval: summary.hasChildPendingApproval,
+                    fallbackStart: summary.waitingSince,
+                    isExpanded: isExpanded,
+                    stopsAll: stopsAll)
                 if isExpanded {
                     // The bar's Stop is enough for a single row.
                     details(waiting, rowsStop: !stopsAll || waiting.count > 1)
@@ -84,9 +119,15 @@ struct OrbitAskWaitingForBackgroundRow: View {
 
     // MARK: - Actions - Bar
 
-    /// `◌ Waiting on 2 tasks  wBlock #1298, Local Swift tests …  Details  Stop`. A sidebar has no room for the names,
-    /// and takes smaller words.
-    private func bar(_ waiting: Waiting, needsApproval: Bool, isExpanded: Bool, stopsAll: Bool) -> some View {
+    /// `◌ Waiting · Profile Live Ohm Build 177 UI Lag on M4 MBP  5m 13s  Details  Stop`
+    private func bar(
+        _ waiting: Waiting,
+        needsApproval: Bool,
+        fallbackStart: Date?,
+        isExpanded: Bool,
+        stopsAll: Bool
+    ) -> some View {
+        let clockStart = waiting.earliestStart ?? fallbackStart
         func toggle() {
             withAnimation(OhmMotion.resolved(OhmMotion.chrome, reduceMotion: reduceMotion)) {
                 choice = (thread.id, !isExpanded)
@@ -94,16 +135,17 @@ struct OrbitAskWaitingForBackgroundRow: View {
         }
         func line(names: Bool, font: Font = OrbitAskStepMetrics.font, spacing: CGFloat = 12) -> some View {
             HStack(spacing: spacing) {
-                // The words go to the one subagent they are about, and otherwise list what they count.
+                // Single subagent opens its chat; single command with details toggles Details; multi toggles list.
                 Button(action: actions.opening(waiting.subject?.childThreadID) ?? toggle) {
                     HStack(spacing: 6) {
                         OrbitAskStatusMark(state: needsApproval ? .needsInput : .waiting)
+                            .foregroundStyle(needsApproval ? Color.primary : OrbitAskStepMetrics.quiet)
                             .frame(width: OrbitAskStepMetrics.iconWidth)
                             .accessibilityHidden(true)
                         Text(verbatim: waiting.title)
                             .foregroundStyle(OrbitAskStepMetrics.quiet)
-                            .minimumScaleFactor(0.8)
-                            .layoutPriority(1)
+                            .truncationMode(.tail)
+                            .layoutPriority(waiting.isSingle ? 0 : 1)
                         if names {
                             Text(verbatim: waiting.names)
                                 .foregroundStyle(.secondary)
@@ -115,12 +157,22 @@ struct OrbitAskWaitingForBackgroundRow: View {
                     .contentShape(Rectangle())
                 }
                 .buttonStyle(OrbitAskWaitingActionStyle(isPrimary: true, isFixed: false))
-                .allowsHitTesting(waiting.count > 0)
+                .allowsHitTesting(waiting.hasDetails || waiting.subject != nil)
                 .accessibilityElement(children: .combine)
-                if waiting.count > 0 {
+                if let clockStart {
+                    TimelineView(.periodic(from: .now, by: 1)) { context in
+                        Text(verbatim: AskSessionStore.elapsedClock(since: clockStart, relativeTo: context.date))
+                            .monospacedDigit()
+                    }
+                    .font(.orbitAsk(12.5, iOS: .caption))
+                    .foregroundStyle(.tertiary)
+                    .fixedSize()
+                }
+                if waiting.hasDetails {
                     Button(isExpanded ? "Hide" : "Details", action: toggle)
                         .buttonStyle(OrbitAskWaitingActionStyle(isPrimary: true))
                         .accessibilityValue(Text(isExpanded ? "Expanded" : "Collapsed"))
+                        .accessibilityIdentifier("orbit-ask-waiting-details")
                 }
                 if stopsAll {
                     Button("Stop") { ask.cancelAllPendingWork(in: thread.id) }
@@ -134,8 +186,7 @@ struct OrbitAskWaitingForBackgroundRow: View {
             .frame(minHeight: OrbitAskStepMetrics.rowHeight)
         }
         return ViewThatFits(in: .horizontal) {
-            // The open list names them all.
-            line(names: !isExpanded && waiting.count > 0)
+            line(names: !isExpanded && waiting.count > 1)
             line(names: false)
             line(names: false, font: .orbitAsk(12, iOS: .footnote), spacing: 8)
         }
@@ -144,7 +195,7 @@ struct OrbitAskWaitingForBackgroundRow: View {
     // MARK: - Actions - Details
 
     private func details(_ waiting: Waiting, rowsStop: Bool) -> some View {
-        VStack(alignment: .leading, spacing: 0) {
+        VStack(alignment: .leading, spacing: 6) {
             ForEach(waiting.subagents) { item in
                 HStack(spacing: 12) {
                     OrbitAskChatRow(item, actions: actions)
@@ -154,10 +205,18 @@ struct OrbitAskWaitingForBackgroundRow: View {
                 }
             }
             ForEach(waiting.tasks) { task in
-                HStack(spacing: 12) {
-                    taskRow(task, alignsWithChats: !waiting.subagents.isEmpty)
-                    if rowsStop, thread.hostDeviceID == nil {
-                        stopButton(task.title) { ask.cancelBackgroundTask(id: task.id, in: thread.id) }
+                VStack(alignment: .leading, spacing: 6) {
+                    // For a single task, the bar above already names it and shows the clock.
+                    if waiting.count > 1 {
+                        HStack(spacing: 12) {
+                            taskRow(task, alignsWithChats: !waiting.subagents.isEmpty)
+                            if rowsStop, thread.hostDeviceID == nil {
+                                stopButton(task.title) { ask.cancelBackgroundTask(id: task.id, in: thread.id) }
+                            }
+                        }
+                    }
+                    if Waiting.hasText(task.command) || Waiting.hasText(task.output) {
+                        taskDetailCard(task)
                     }
                 }
             }
@@ -166,6 +225,7 @@ struct OrbitAskWaitingForBackgroundRow: View {
         // In line with the words above, past the mark.
         .padding(.leading, OrbitAskStepMetrics.iconWidth + 6)
         .padding(.top, 2)
+        .padding(.bottom, 4)
     }
 
     private func taskRow(_ task: AskPendingBackgroundTask, alignsWithChats: Bool) -> some View {
@@ -189,6 +249,50 @@ struct OrbitAskWaitingForBackgroundRow: View {
         .lineLimit(1)
         .frame(minHeight: OrbitAskStepMetrics.rowHeight)
         .accessibilityElement(children: .combine)
+    }
+
+    private func taskDetailCard(_ task: AskPendingBackgroundTask) -> some View {
+        let size = OrbitAskStepMetrics.codeSize
+        let command = task.command?.trimmingCharacters(in: .whitespacesAndNewlines)
+        let output = task.output?.trimmingCharacters(in: .whitespacesAndNewlines)
+        return OrbitAskTextCard {
+            if let command, !command.isEmpty {
+                HStack(alignment: .top, spacing: 8) {
+                    Text(verbatim: "$")
+                        .font(.system(size: size, design: .monospaced))
+                        .foregroundStyle(.tertiary)
+                        .frame(height: (size * 1.5).rounded())
+                        .accessibilityHidden(true)
+                    OrbitAskFoldingText(
+                        parts: OrbitCodeText.code(command, in: .named("sh"), size: size),
+                        lineHeight: (size * 1.5).rounded())
+                    OrbitCopyButton(text: command)
+                }
+                .padding(.leading, 12)
+                .padding(.trailing, 6)
+                .padding(.vertical, 6)
+            } else {
+                HStack(spacing: 6) {
+                    Text(verbatim: task.title)
+                        .font(.system(size: 11, weight: .medium))
+                        .foregroundStyle(.secondary)
+                        .lineLimit(1)
+                    Spacer(minLength: 6)
+                    if let output, !output.isEmpty {
+                        OrbitCopyButton(text: output)
+                    }
+                }
+                .padding(.leading, 12)
+                .padding(.trailing, 6)
+                .padding(.vertical, 4)
+            }
+        } content: {
+            if let output, !output.isEmpty {
+                OrbitAskScrollingText(parts: OrbitCodeText.output(output, size: size), followsEnd: true)
+                    .accessibilityElement(children: .contain)
+                    .accessibilityLabel("Output")
+            }
+        }
     }
 
     private func stopButton(_ title: String, action: @escaping () -> Void) -> some View {

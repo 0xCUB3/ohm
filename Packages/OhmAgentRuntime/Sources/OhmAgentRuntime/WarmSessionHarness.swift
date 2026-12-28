@@ -178,12 +178,18 @@ final class InterruptibleTurn: Sendable {
 
 /// A job of an agent's, and what to write to the agent to end it.
 struct HarnessBackgroundJob: Sendable, Equatable {
-    let task: HarnessPendingBackgroundTask
+    var task: HarnessPendingBackgroundTask
     var stop: Data?
 
-    init(id: String, title: String?, kind: String, startedAt: Date = Date(), stop: [String: Any]?) {
+    init(
+        id: String, title: String?, kind: String, startedAt: Date = Date(),
+        command: String? = nil, output: String? = nil, stop: [String: Any]?
+    ) {
         let title = SubprocessLifecycle.sanitizedNonEmpty(title) ?? "Background command"
-        task = HarnessPendingBackgroundTask(id: id, title: title, kind: kind, startedAt: startedAt)
+        task = HarnessPendingBackgroundTask(
+            id: id, title: title, kind: kind, startedAt: startedAt,
+            command: SubprocessLifecycle.sanitizedNonEmpty(command),
+            output: SubprocessLifecycle.sanitizedNonEmpty(output))
         self.stop = stop.flatMap(SubprocessLifecycle.jsonLine)
     }
 }
@@ -296,6 +302,14 @@ final class HarnessBackgroundTasks: Sendable {
         for known in [\State.running, \State.calls] {
             guard let index = state[keyPath: known].firstIndex(where: { $0.task.id == job.task.id }) else { continue }
             if let stop = job.stop { state[keyPath: known][index].stop = stop }
+            let existing = state[keyPath: known][index].task
+            let command = job.task.command ?? existing.command
+            let output = job.task.output ?? existing.output
+            if command != existing.command || output != existing.output {
+                state[keyPath: known][index].task = HarnessPendingBackgroundTask(
+                    id: existing.id, title: existing.title, kind: existing.kind, startedAt: existing.startedAt,
+                    command: command, output: output)
+            }
             return
         }
         state[keyPath: list].append(job)
@@ -305,7 +319,39 @@ final class HarnessBackgroundTasks: Sendable {
     func reconcile(with jobs: [HarnessBackgroundJob]) {
         change { state in
             state.running = jobs.filter { !state.stopped.contains($0.task.id) }.map { job in
-                state.running.first { $0.task.id == job.task.id } ?? job
+                guard let existing = state.running.first(where: { $0.task.id == job.task.id }) else { return job }
+                var merged = existing
+                if let command = job.task.command, existing.task.command == nil {
+                    merged.task = HarnessPendingBackgroundTask(
+                        id: existing.task.id, title: existing.task.title, kind: existing.task.kind,
+                        startedAt: existing.task.startedAt, command: command, output: existing.task.output)
+                }
+                return merged
+            }
+        }
+    }
+
+    /// Updates a job's title, command, or live output tail without changing its identity.
+    func update(id: String, title: String? = nil, command: String? = nil, appendingOutput chunk: String? = nil) {
+        change { state in
+            for list in [\State.running, \State.calls] {
+                guard let index = state[keyPath: list].firstIndex(where: { $0.task.id == id }) else { continue }
+                let old = state[keyPath: list][index].task
+                let nextTitle = SubprocessLifecycle.sanitizedNonEmpty(title) ?? old.title
+                let nextCommand = SubprocessLifecycle.sanitizedNonEmpty(command) ?? old.command
+                let nextOutput: String?
+                if let chunk, !chunk.isEmpty {
+                    let combined = (old.output ?? "") + chunk
+                    nextOutput = combined.count > 8_192 ? String(combined.suffix(8_192)) : combined
+                } else {
+                    nextOutput = old.output
+                }
+                if nextTitle != old.title || nextCommand != old.command || nextOutput != old.output {
+                    state[keyPath: list][index].task = HarnessPendingBackgroundTask(
+                        id: old.id, title: nextTitle, kind: old.kind, startedAt: old.startedAt,
+                        command: nextCommand, output: nextOutput)
+                }
+                return
             }
         }
     }
@@ -327,11 +373,13 @@ final class HarnessBackgroundTasks: Sendable {
             state.calls.removeAll { $0.task.id == id }
             if state.stopped.remove(id) != nil { return (true, []) }
             guard let index = state.running.firstIndex(where: { $0.task.id == id }) else { return (false, []) }
-            let title = state.running.remove(at: index).task.title
+            let removed = state.running.remove(at: index).task
+            let title = removed.title
+            let finalOutput = SubprocessLifecycle.sanitizedNonEmpty(output) ?? removed.output
             let completion = HarnessBackgroundTaskCompletion(
                 taskID: id, title: title, outcome: outcome,
                 summary: SubprocessLifecycle.sanitizedNonEmpty(summary)
-                    ?? Self.summary(of: title, outcome: outcome, exitCode: exitCode, output: output))
+                    ?? Self.summary(of: title, outcome: outcome, exitCode: exitCode, output: finalOutput))
             if !wasStopped { state.ended.append((completion, state.isParked)) }
             return (true, state.isParked ? [completion] : [])
         }

@@ -442,11 +442,17 @@ public actor PiHarness: WarmSessionHarness {
         case "tool_execution_start" where record["parentToolCallId"] as? String == nil:
             let name = Self.plainToolName(record["toolName"] as? String ?? "tool")
             let command = (record["args"] as? [String: Any])?["command"] as? String
+            let kind = name.lowercased() == "subagent" ? "subagent" : name
             backgroundTasks.callBegan(
                 HarnessBackgroundJob(
-                    id: id, title: command.map { HarnessToolKind.readableCommandTitle($0) } ?? name, kind: name,
-                    stop: Self.abortCommand))
+                    id: id, title: command.map { HarnessToolKind.readableCommandTitle($0) } ?? name, kind: kind,
+                    command: command, stop: Self.abortCommand))
             return false
+        case "tool_execution_update":
+            let blocks = (record["partialResult"] as? [String: Any])?["content"] as? [[String: Any]] ?? []
+            let chunk = blocks.compactMap { $0["text"] as? String }.joined(separator: "\n")
+            if !chunk.isEmpty { backgroundTasks.update(id: id, appendingOutput: chunk) }
+            return pendingBackgroundTasks.contains { $0.id == id }
         case "tool_execution_end":
             let blocks = (record["result"] as? [String: Any])?["content"] as? [[String: Any]] ?? []
             return backgroundTasks.ended(

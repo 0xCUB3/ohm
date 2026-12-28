@@ -631,6 +631,11 @@ public actor CodexHarness: WarmSessionHarness {
         case ("item/started", true):
             if let job = item.flatMap({ Self.job(from: $0, inThread: threadID) }) { backgroundTasks.callBegan(job) }
             return false
+        case ("item/commandExecution/outputDelta", true):
+            if let id = params["itemId"] as? String, let chunk = params["delta"] as? String, !chunk.isEmpty {
+                backgroundTasks.update(id: id, appendingOutput: chunk)
+            }
+            return false
         case ("item/completed", true):
             guard let item, let id = item["id"] as? String else { return false }
             return backgroundTasks.ended(
@@ -649,15 +654,17 @@ public actor CodexHarness: WarmSessionHarness {
             return HarnessBackgroundJob(id: thread, title: name ?? "Subagent", kind: "subagent", stop: nil)
         }
         guard jobItemTypes.contains(type), item["status"] as? String ?? "inProgress" == "inProgress" else { return nil }
+        let rawCommand = item["command"] as? String
         let title =
-            (item["command"] as? String).map { HarnessToolKind.readableCommandTitle($0) }
+            rawCommand.map { HarnessToolKind.readableCommandTitle($0) }
             ?? codexToolDetail(itemType: type, item: item)?.target ?? item["tool"] as? String
         let stop = (item["processId"] as? String).map {
             rpc(
                 "ohm-stop", method: "thread/backgroundTerminals/terminate",
                 params: ["threadId": threadID, "processId": $0])
         }
-        return HarnessBackgroundJob(id: id, title: title, kind: type, stop: stop)
+        let kind = type == "collabAgentToolCall" ? "subagent" : type
+        return HarnessBackgroundJob(id: id, title: title, kind: kind, command: rawCommand, stop: stop)
     }
 
     private static func turnID(in params: [String: Any]?) -> String? {
@@ -899,6 +906,11 @@ public actor CodexHarness: WarmSessionHarness {
                 }
             case "item/started", "item/reasoning/summaryTextDelta", "item/reasoning/textDelta",
                 "item/agentMessage/delta", "item/completed", "item/commandExecution/outputDelta", "turn/plan/updated":
+                if method == "item/commandExecution/outputDelta",
+                    let id = params?["itemId"] as? String, let chunk = params?["delta"] as? String, !chunk.isEmpty
+                {
+                    backgroundTasks.update(id: id, appendingOutput: chunk)
+                }
                 for event in turnState.processNotification(method: method, params: params) + work.codex(method, params)
                 {
                     sink.yield(event)

@@ -1339,7 +1339,10 @@ final class OhmMacDeviceLinkHost: BrowserDeviceLinkHosting {
             summary.hasChildPendingApproval = subagents.hasChildPendingApproval ? true : nil
             let tasks = store.awaitedBackgroundTasks(for: thread.id).prefix(20).map {
                 RemotePendingBackgroundTask(
-                    id: $0.id, source: $0.source.rawValue, title: String($0.title.prefix(120)), startedAt: $0.startedAt)
+                    id: $0.id, source: $0.source.rawValue, title: String($0.title.prefix(120)),
+                    startedAt: $0.startedAt,
+                    command: $0.command.map { String($0.prefix(1_000)) },
+                    output: $0.output.map { String($0.suffix(4_000)) })
             }
             summary.pendingBackgroundTasks = tasks.isEmpty ? nil : tasks
         }
