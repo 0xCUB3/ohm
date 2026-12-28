@@ -450,7 +450,7 @@ final class OhmBrowserBridgeBoundaryTests: XCTestCase {
         defer { server.listener.cancel() }
         let device = UUID()
         let bridge = OhmOhmBrowserBridge(
-            application: app, agentClient: "ohm-device-link", agentID: device, opensForPerson: true,
+            application: app, agentClient: "ohm-device-link", agentID: device,
             keepsBackgroundAgentTabs: true)
         let dispatcher = AgentToolDispatcher(bridge: bridge, remote: AgentRemoteServing(linkToShare: { $0 }))
         let policy = AgentPolicyContext(permissions: { AgentPermissions(mode: .handsFree) })
