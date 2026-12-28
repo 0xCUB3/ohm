@@ -362,6 +362,8 @@ struct AskTakeoverInput: Sendable {
     var text: String?
     /// The origin a saved secret in `text` was chosen for. The other Mac types it nowhere else.
     var secretOrigin: String?
+    /// The role inside the focused form that `text` fills. Sent only to hosts advertising `supportsCredentialFill`.
+    var secretRole: TakeoverSecretRole?
 
     /// The other Mac takes the Home key for a simulator's Home button, and ⌘⌫ for an emulator's Back.
     static let deviceHome = press(115)
@@ -408,7 +410,7 @@ struct AskTakeoverInput: Sendable {
         return TakeoverInputEvent(
             kind: k, u: u, v: v, button: button, clickCount: clickCount, deltaX: deltaX, deltaY: deltaY,
             keyCode: keyCode, modifiers: TakeoverModifiers(rawValue: modifiers), text: text,
-            secretOrigin: secretOrigin)
+            secretOrigin: secretOrigin, secretRole: secretRole)
     }
 }
 
@@ -761,9 +763,20 @@ final class AskTakeoverController {
     private(set) var textInputFocused = false
     /// Where the field with the focus is on the picture, from 0 to 1 each way.
     private(set) var textInputPoint: CGPoint?
-    /// The site a handed over page is on now, which moves on as a sign-in does.
+    /// The focused field's bounds on the picture, from 0 to 1 each way.
+    private(set) var textInputRect: CGRect?
+    /// What kind of field has the focus, or nil when none or an older host doesn't say.
+    private(set) var textInputKind: TakeoverFieldKind?
+    /// Whether the focused field's form contains a visible editable username / password field.
+    private(set) var textInputHasUsername = false
+    private(set) var textInputHasPassword = false
+    /// True when macOS secure input blocks typing into a non-page field on the host.
+    private(set) var textInputBlocked = false
+    /// True when the host supports role-targeted form filling and exact-origin re-checking.
+    private(set) var supportsCredentialFill = false
+    /// The site a handed over page or shared browser tab is on now, which moves on as a sign-in does.
     private(set) var siteHost: String?
-    /// Its whole origin, or nil when the other Mac's Ohm is too old to say.
+    /// Its whole origin, or nil when the other Mac's Ohm is too old to say or the target isn't a browser page.
     private(set) var siteOrigin: String?
     private(set) var hasPicture = false
     /// The picture's own size, in pixels.
@@ -829,6 +842,7 @@ final class AskTakeoverController {
     @ObservationIgnored private var keyFrameRequested = false
     @ObservationIgnored private var noticing: Task<Void, Never>?
     @ObservationIgnored private var waitingToResume: Task<Void, Never>?
+    @ObservationIgnored private var focusPoll: Task<Void, Never>?
 
     // MARK: - Initializers
 
@@ -1443,11 +1457,11 @@ final class AskTakeoverController {
         inputGeneration &+= 1
         for task in [
             run, heartbeat, sending, switching, resizing, downgrading, pictureDeadline, acknowledging, ackDelay,
-            waitingToResume,
+            waitingToResume, focusPoll,
         ] {
             task?.cancel()
         }
-        (pictureDeadline, acknowledging, ackDelay, waitingToResume) = (nil, nil, nil, nil)
+        (pictureDeadline, acknowledging, ackDelay, waitingToResume, focusPoll) = (nil, nil, nil, nil, nil)
         (ackSent, keyFrameRequested, refreshing) = (0, false, false)
         sources = []
         notice = nil
@@ -1461,7 +1475,8 @@ final class AskTakeoverController {
         (awaitedGeneration, sentSize) = (nil, nil)
         (isReconnecting, lastPictureAt) = (false, nil)
         (pending, held, textInputFocused, hasPicture) = (InputQueue(), HeldInputs(), false, false)
-        (textInputPoint, siteHost, siteOrigin) = (nil, nil, nil)
+        clearFieldState()
+        (siteHost, siteOrigin, supportsCredentialFill) = (nil, nil, false)
         frameCount &+= 1
         latestStill = nil
         picture.clear()
@@ -1692,6 +1707,8 @@ final class AskTakeoverController {
                 target: next.target, viewportWidth: size.width, viewportHeight: size.height))
         try Task.checkCancellation()
         source = next
+        clearFieldState()
+        (siteHost, siteOrigin, supportsCredentialFill) = (nil, nil, false)
         remoteSize = CGSize(width: max(1, response.contentWidth), height: max(1, response.contentHeight))
         credits = max(1, min(response.initialCredits, TakeoverWire.maxUnackedFrames))
         firstGeneration = response.geometryGeneration
@@ -1738,7 +1755,10 @@ final class AskTakeoverController {
                 Task { [weak self] in await self?.decodeStills() }
             }
         }
-        if textInputFocused != frame.textInputFocused { textInputFocused = frame.textInputFocused }
+        if textInputFocused != frame.textInputFocused {
+            textInputFocused = frame.textInputFocused
+            scheduleFocusPoll(delay: .zero)
+        }
     }
 
     /// One worker survives source changes. Only the latest pending still retains its bytes.
@@ -1861,6 +1881,58 @@ final class AskTakeoverController {
         queue(AskTakeoverInput(kind: .text, text: secret, secretOrigin: origin))
     }
 
+    /// Fills a saved login into the focused form at `origin`, sending both username and password only when the host
+    /// supports role-targeted form filling and reports those fields exist. Older hosts receive at most the single field.
+    func sendLogin(username: String, password: String, for origin: String) {
+        guard acceptsInput, origin == siteOrigin else { return tell(Self.secretRefusal) }
+        guard supportsCredentialFill else {
+            if textInputKind == .username, !username.isEmpty {
+                return sendSecret(username, for: origin)
+            }
+            return sendSecret(password, for: origin)
+        }
+        let wantsUsername = !username.isEmpty && (textInputHasUsername || textInputKind == .username)
+        let wantsPassword = !password.isEmpty && (textInputHasPassword || textInputKind?.isPassword == true)
+        guard wantsUsername || wantsPassword else { return tell(Self.secretRefusal) }
+        if wantsUsername, username.utf16.count <= Self.batchText {
+            queue(AskTakeoverInput(kind: .text, text: username, secretOrigin: origin, secretRole: .username))
+        }
+        if wantsPassword, password.utf16.count <= Self.batchText {
+            queue(AskTakeoverInput(kind: .text, text: password, secretOrigin: origin, secretRole: .password))
+        }
+    }
+
+    /// Fills a one-time code into the focused code field at `origin`.
+    func sendCode(_ code: String, for origin: String) {
+        guard acceptsInput, origin == siteOrigin, !code.isEmpty, code.utf16.count <= Self.batchText else {
+            return tell(Self.secretRefusal)
+        }
+        queue(
+            AskTakeoverInput(
+                kind: .text, text: code, secretOrigin: origin, secretRole: supportsCredentialFill ? .code : nil))
+    }
+
+    private func clearFieldState() {
+        textInputPoint = nil
+        textInputRect = nil
+        textInputKind = nil
+        textInputHasUsername = false
+        textInputHasPassword = false
+        textInputBlocked = false
+    }
+
+    private func scheduleFocusPoll(delay: Duration = .milliseconds(220)) {
+        focusPoll?.cancel()
+        focusPoll = Task { [weak self] in
+            if delay > .zero {
+                guard (try? await Task.sleep(for: delay)) != nil else { return }
+            }
+            guard let self, !Task.isCancelled, phase == .live, takeoverID != nil else { return }
+            focusPoll = nil
+            await send()
+        }
+    }
+
     private static var secretRefusal: String { String(localized: "Tap the field on the page, then choose again.") }
 
     /// Lets go of every key and button, as when the view loses the keyboard.
@@ -1936,7 +2008,12 @@ final class AskTakeoverController {
             generation = response.geometryGeneration
             if phase == .live { interruptPicture() }
         }
-        if response.accepted { take(response) }
+        if response.accepted {
+            take(response)
+            if events.contains(where: { $0.kind == .pointerUp || ($0.kind == .keyDown && $0.keyCode == 48) }) {
+                scheduleFocusPoll()
+            }
+        }
         guard response.geometryGeneration > request.geometryGeneration else { return }
         guard response.rejectedStaleGeometry, phase == .live else { return }
         // What it showed changed size, and it took nothing from this update. It waits for the acknowledgment, and a
@@ -1951,10 +2028,26 @@ final class AskTakeoverController {
     private func take(_ page: TakeoverUpdateResponse) {
         // Where the field is comes first, since the keyboard opens for it as the focus does.
         let point = page.textInputPoint.map { CGPoint(x: $0.u, y: $0.v) }
+        let rect = page.textInputRect.map { CGRect(x: $0.u, y: $0.v, width: $0.width, height: $0.height) }
         if textInputPoint != point { textInputPoint = point }
+        if textInputRect != rect { textInputRect = rect }
+        if textInputKind != page.textInputKind { textInputKind = page.textInputKind }
+        let hasUser = page.textInputHasUsername ?? (page.textInputKind == .username)
+        let hasPass = page.textInputHasPassword ?? (page.textInputKind?.isPassword == true)
+        if textInputHasUsername != hasUser { textInputHasUsername = hasUser }
+        if textInputHasPassword != hasPass { textInputHasPassword = hasPass }
+        let blocked = page.textInputBlocked == true
+        if textInputBlocked != blocked { textInputBlocked = blocked }
+        let supportsFill = page.supportsCredentialFill == true
+        if supportsCredentialFill != supportsFill { supportsCredentialFill = supportsFill }
         if textInputFocused != page.textInputFocused { textInputFocused = page.textInputFocused }
-        if let host = page.siteHost?.nilIfEmpty, siteHost != host { siteHost = host }
+        let nextHost = page.siteHost?.nilIfEmpty
         if siteOrigin != page.siteOrigin { siteOrigin = page.siteOrigin }
+        if let nextHost {
+            if siteHost != nextHost { siteHost = nextHost }
+        } else if page.siteOrigin == nil, session?.isHandoff != true {
+            siteHost = nil
+        }
     }
 }
 

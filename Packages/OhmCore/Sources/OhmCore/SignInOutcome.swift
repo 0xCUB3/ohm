@@ -2,36 +2,7 @@ import Foundation
 
 // MARK: - Types
 
-/// How a page was signed in to, in words an agent may read: no secret is part of it.
-public struct SignInWay: Codable, Equatable, Sendable {
-    /// `password`, `passkey`, or who else's account it is, such as `Google`.
-    public let method: String
-    public let account: String
-
-    public init(method: String, account: String) {
-        self.method = method
-        self.account = account
-    }
-
-    /// What the person is asked before it is used.
-    public func request(to site: String) -> String {
-        let account = account.isEmpty ? "" : " as \(account)"
-        return switch method {
-        case "password": "Sign in to \(site)\(account)"
-        case "passkey": "Sign in to \(site)\(account) with a passkey"
-        default: "Sign in to \(site) with \(method)\(account)"
-        }
-    }
-
-    /// The way as one short phrase that doesn't spell out whose account it is.
-    public var hint: String {
-        let parts = account.split(separator: "@", maxSplits: 1).map(String.init)
-        guard let name = parts.first, let first = name.first else { return method }
-        return "\(method), \(first)…\(parts.count > 1 ? "@\(parts[1])" : "")"
-    }
-}
-
-/// What only the person can do before a sign-in goes on.
+/// What only the person can do before a sign-in goes on. Kept for archived chats and linked devices.
 public enum SignInNeed: String, Codable, Sendable {
     /// Nothing Ohm keeps signs in here.
     case account
@@ -56,20 +27,32 @@ public enum SignInNeed: String, Codable, Sendable {
     }
 }
 
-/// Where a sign-in an agent asked for stands.
-public enum SignInOutcome: Equatable, Sendable {
-    /// The page asks for no sign-in any more. The way is nil when it never did, or when the person signed in.
-    case signedIn(SignInWay?)
-    /// The person hasn't said that agents may use the saved sign-in `id` on `site`.
-    case asksFirst(id: UUID, way: SignInWay, site: String)
-    case needsPerson(SignInNeed)
+/// One field a login fill can target directly by snapshot ref.
+public enum VaultLoginField: String, Codable, Equatable, Sendable {
+    case username, password, code
 }
 
-/// What moves a sign-in on.
-public enum SignInTurn: Equatable, Sendable {
-    case begin(account: String?)
-    /// The person let it use the saved sign-in it asked for.
-    case allowed(UUID)
-    /// The person did what it needed them for.
-    case personDone
+/// Non-secret summary of a saved login or passkey that fits a page or one of its frames.
+public struct VaultLoginOption: Codable, Equatable, Sendable {
+    public let id: UUID
+    public let site: String
+    public let account: String
+    public let fields: [String]
+    public let provider: String?
+
+    public init(id: UUID, site: String, account: String, fields: [String], provider: String? = nil) {
+        self.id = id
+        self.site = site
+        self.account = account
+        self.fields = fields
+        self.provider = provider
+    }
+}
+
+/// Result of listing or using a saved login/passkey through `browser_login`. Never carries secrets.
+public enum VaultLoginResponse: Equatable, Sendable {
+    case listed(options: [VaultLoginOption], hasMatchingPasskey: Bool)
+    case asksFirst(id: UUID, site: String, summary: String)
+    case filled(filled: [String], missed: [String], sent: Bool, urlChanged: Bool, url: String, note: String)
+    case passkeyArmed(note: String)
 }

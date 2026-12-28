@@ -37,6 +37,7 @@ final class OhmTakeoverInput {
         var post: (CGEvent, pid_t?) -> Void = { event, pid in
             if let pid { event.postToPid(pid) } else { event.post(tap: .cgSessionEventTap) }
         }
+        var isSecureInputActive: () -> Bool = { IsSecureEventInputEnabled() }
     }
 
     // MARK: - Static Variables
@@ -45,9 +46,9 @@ final class OhmTakeoverInput {
     private static let mouseUp: [CGEventType] = [.leftMouseUp, .rightMouseUp, .otherMouseUp]
     private static let mouseDrag: [CGEventType] = [.leftMouseDragged, .rightMouseDragged, .otherMouseDragged]
     private static let inputTimeout: Duration = .seconds(2)
-    /// Where the text field with the focus is, through shadow roots and the site's own frames, or null for none. A long
-    /// field answers with where its text starts.
-    private static let focusQueryScript = """
+    /// Where the focused text field is and what kind of field it is, through shadow roots and same-origin frames,
+    /// or null for none. Never reads any field value.
+    static let focusQueryScript = """
         let el = document.activeElement, x = 0, y = 0;
         while (el) {
           let inner = el.shadowRoot?.activeElement;
@@ -62,14 +63,187 @@ final class OhmTakeoverInput {
         }
         if (!el) return null;
         const tag = (el.tagName || '').toUpperCase();
+        const type = (el.type || 'text').toLowerCase();
         const types = !el.disabled && !el.readOnly && (tag === 'TEXTAREA' || tag === 'INPUT'
           && !['button','submit','reset','checkbox','radio','file','image','range','color','hidden']
-            .includes((el.type || 'text').toLowerCase()));
+            .includes(type));
         if (!types && !el.isContentEditable) return null;
         const box = el.getBoundingClientRect();
-        const part = (at, size) => Math.min(1, Math.max(0, at / Math.max(1, size)));
-        return [part(x + box.x + Math.min(box.width / 2, 160), innerWidth),
-          part(y + box.y + Math.min(box.height / 2, 60), innerHeight)];
+        const vw = Math.max(1, innerWidth);
+        const vh = Math.max(1, innerHeight);
+        const part = (at, size) => Math.min(1, Math.max(0, at / size));
+        const left = part(x + box.x, vw);
+        const top = part(y + box.y, vh);
+        const right = part(x + box.x + Math.max(0, box.width), vw);
+        const bottom = part(y + box.y + Math.max(0, box.height), vh);
+        const u = part(x + box.x + Math.min(box.width / 2, 160), vw);
+        const v = part(y + box.y + Math.min(box.height / 2, 60), vh);
+        const tokens = (el.getAttribute('autocomplete') || '').toLowerCase().split(/\\s+/).filter(Boolean);
+        const hint = ((el.name || '') + ' ' + (el.id || '') + ' ' + (el.placeholder || '') + ' '
+          + (el.getAttribute('aria-label') || '')).toLowerCase();
+        const maxLen = parseInt(el.getAttribute('maxlength') || '0', 10);
+        const inputMode = (el.getAttribute('inputmode') || '').toLowerCase();
+        let kind = 'other';
+        if (tag === 'INPUT') {
+          if (type === 'password') {
+            if (tokens.includes('new-password')
+              || (!tokens.includes('current-password') && /\\b(new|confirm|create|repeat|verify).{0,12}pass/i.test(hint))) {
+              kind = 'newPassword';
+            } else {
+              kind = 'currentPassword';
+            }
+          } else if (tokens.includes('current-password')) {
+            kind = 'currentPassword';
+          } else if (tokens.includes('new-password')) {
+            kind = 'newPassword';
+          } else if (tokens.includes('one-time-code')
+            || (maxLen === 1 && (inputMode === 'numeric' || /\\d/.test(el.getAttribute('pattern') || '')))
+            || /\\b(otp|totp|2fa|mfa|one[-_\\s]?time|passcode|verification[-_\\s]?code|auth[-_\\s]?code|security[-_\\s]?code|authenticator)\\b/i.test(hint)
+            || (/\\bcode\\b/i.test(hint) && (inputMode === 'numeric' || type === 'tel' || (maxLen >= 4 && maxLen <= 8)))) {
+            kind = 'oneTimeCode';
+          } else if (tokens.includes('username') || tokens.includes('email') || type === 'email'
+            || ((type === 'text' || type === 'tel' || type === '')
+              && /\\b(user(name)?|e[-_]?mail|login|account|handle|identifier)\\b/i.test(hint))) {
+            kind = 'username';
+          } else if ((type === 'text' || type === 'tel' || type === '') && el.form) {
+            const pw = el.form.querySelector('input[type="password"]:not([disabled]):not([readonly])');
+            if (pw && (el.compareDocumentPosition(pw) & Node.DOCUMENT_POSITION_FOLLOWING)) {
+              const fields = Array.from(el.form.querySelectorAll('input'))
+                .filter(i => !i.disabled && !i.readOnly && ['text','email','tel',''].includes((i.type || 'text').toLowerCase()));
+              if (fields[0] === el) kind = 'username';
+            }
+          }
+        }
+        const doc = el.ownerDocument || document;
+        const win = doc.defaultView || window;
+        const scope = el.form || null;
+        function isVisibleInput(node) {
+          if (!node || node.disabled || node.readOnly) return false;
+          const r = node.getBoundingClientRect();
+          if (r.width <= 0 || r.height <= 0) return false;
+          const s = win.getComputedStyle(node);
+          return s.visibility !== 'hidden' && s.display !== 'none';
+        }
+        const root = scope || doc;
+        const allInputs = Array.from(root.querySelectorAll('input')).filter(isVisibleInput);
+        const pwInputs = allInputs.filter(i => (i.type || '').toLowerCase() === 'password');
+        const userInputs = allInputs.filter(i => {
+          const t = (i.type || 'text').toLowerCase();
+          if (!['text','email','tel',''].includes(t)) return false;
+          const ac = (i.getAttribute('autocomplete') || '').toLowerCase();
+          return !ac.includes('one-time-code');
+        });
+        const hasPassword = kind === 'currentPassword' || kind === 'newPassword'
+          || (scope ? pwInputs.length > 0 : pwInputs.length === 1);
+        const hasUsername = kind === 'username'
+          || (userInputs.some(i => {
+            const ac = (i.getAttribute('autocomplete') || '').toLowerCase();
+            const t = (i.type || '').toLowerCase();
+            return ac.includes('username') || ac.includes('email') || t === 'email';
+          }))
+          || (kind === 'currentPassword' && (scope
+            ? userInputs.some(i => i.compareDocumentPosition(el) & Node.DOCUMENT_POSITION_FOLLOWING)
+            : userInputs.filter(i => i.compareDocumentPosition(el) & Node.DOCUMENT_POSITION_FOLLOWING).length === 1));
+        return {
+          u, v, x: left, y: top, w: Math.max(0, right - left), h: Math.max(0, bottom - top),
+          kind, hasUsername, hasPassword
+        };
+        """
+
+    /// Fills one role (username, password, or one-time code) inside the focused field's same-origin form.
+    /// Cross-origin frames are never entered because `contentDocument` throws and leaves the iframe node.
+    static let fillSecretRoleScript = """
+        const role = String(secretRole ?? '');
+        const value = String(secretValue ?? '');
+        if (!role || !value) return false;
+        let el = document.activeElement;
+        while (el) {
+          let inner = el.shadowRoot?.activeElement;
+          if (!inner && (el.tagName === 'IFRAME' || el.tagName === 'FRAME')) {
+            try { inner = el.contentDocument?.activeElement; } catch {}
+          }
+          if (!inner) break;
+          el = inner;
+        }
+        if (!el || el.tagName !== 'INPUT' || el.disabled || el.readOnly) return false;
+        const doc = el.ownerDocument || document;
+        const win = doc.defaultView || window;
+        function isVisible(node) {
+          if (!node || node.disabled || node.readOnly) return false;
+          const r = node.getBoundingClientRect();
+          if (r.width <= 0 || r.height <= 0) return false;
+          const s = win.getComputedStyle(node);
+          return s.visibility !== 'hidden' && s.display !== 'none';
+        }
+        function setVal(input, text) {
+          const proto = win.HTMLInputElement?.prototype || HTMLInputElement.prototype;
+          const desc = Object.getOwnPropertyDescriptor(proto, 'value');
+          if (desc && desc.set) desc.set.call(input, text);
+          else input.value = text;
+          input.dispatchEvent(new win.Event('input', { bubbles: true }));
+          input.dispatchEvent(new win.Event('change', { bubbles: true }));
+        }
+        const scope = el.form || null;
+        if (role === 'code') {
+          const maxLen = parseInt(el.getAttribute('maxlength') || '0', 10);
+          if (maxLen === 1) {
+            const container = scope || doc;
+            const digits = Array.from(container.querySelectorAll('input')).filter(i =>
+              isVisible(i) && parseInt(i.getAttribute('maxlength') || '0', 10) === 1);
+            if (digits.length >= value.length) {
+              for (let i = 0; i < value.length; i++) {
+                digits[i].focus({ preventScroll: true });
+                setVal(digits[i], value[i]);
+              }
+              return true;
+            }
+          }
+          if (!isVisible(el)) return false;
+          setVal(el, value);
+          return true;
+        }
+        const activeType = (el.type || 'text').toLowerCase();
+        if (role === 'password') {
+          if (activeType === 'password' && isVisible(el)) {
+            setVal(el, value);
+            return true;
+          }
+          const root = scope || doc;
+          const passwords = Array.from(root.querySelectorAll('input[type="password"]')).filter(isVisible);
+          const target = scope ? passwords[0] : (passwords.length === 1 ? passwords[0] : null);
+          if (!target) return false;
+          setVal(target, value);
+          return true;
+        }
+        if (role === 'username') {
+          const tokens = (el.getAttribute('autocomplete') || '').toLowerCase().split(/\\s+/);
+          if (['text','email','tel',''].includes(activeType) && !tokens.includes('one-time-code') && isVisible(el)) {
+            setVal(el, value);
+            return true;
+          }
+          const root = scope || doc;
+          const candidates = Array.from(root.querySelectorAll('input')).filter(i => {
+            if (!isVisible(i)) return false;
+            const t = (i.type || 'text').toLowerCase();
+            if (!['text','email','tel',''].includes(t)) return false;
+            const ac = (i.getAttribute('autocomplete') || '').toLowerCase();
+            if (ac.includes('one-time-code')) return false;
+            return true;
+          });
+          let target = candidates.find(i => {
+            const ac = (i.getAttribute('autocomplete') || '').toLowerCase();
+            return ac.includes('username') || ac.includes('email') || (i.type || '').toLowerCase() === 'email';
+          });
+          if (!target && activeType === 'password') {
+            const before = candidates.filter(i => i.compareDocumentPosition(el) & Node.DOCUMENT_POSITION_FOLLOWING);
+            if (scope) target = before[before.length - 1] || null;
+            else if (before.length === 1) target = before[0];
+          }
+          if (!target) return false;
+          setVal(target, value);
+          return true;
+        }
+        return false;
         """
 
     private static let submitCodeScript = """
@@ -173,18 +347,30 @@ final class OhmTakeoverInput {
             if let count = event.clickCount, !(0...3).contains(count) { continue }
             switch target {
             case .display(let id):
+                guard event.secretOrigin == nil else { return false }
                 let destination = desktop.frontmostApplication()
                 guard permitsDesktopEvent?(event, destination) == true else { return false }
                 applyToDisplay(event, display: id, destination: destination)
             case .browserPage(let page):
                 if let origin = event.secretOrigin {
-                    guard event.kind == .text, await takesSecret(for: origin, on: page), await authorized(),
-                        !released, !Task.isCancelled
+                    guard event.kind == .text, let text = event.text, !text.isEmpty,
+                        await takesSecret(for: origin, on: page), await authorized(), !released, !Task.isCancelled
                     else { return false }
-                    keepFromAgents(event.text, typedInto: page)
+                    keepFromAgents(text, typedInto: page)
+                    if let role = event.secretRole {
+                        let filled =
+                            (try? await page.credentialMainFrameEvaluator?(
+                                Self.fillSecretRoleScript, ["secretRole": role.rawValue, "secretValue": text]))
+                            as? Bool
+                        guard filled == true else { return false }
+                        continue
+                    }
                 }
+                page.notePersonInput()
                 await applyToBrowserPage(event, page: page)
-            case .appWindow(let window): applyToAppWindow(event, window: window)
+            case .appWindow(let window):
+                guard event.secretOrigin == nil else { return false }
+                applyToAppWindow(event, window: window)
             case .device(let device):
                 // No device says which app its text goes to, so a saved secret never goes there.
                 guard event.secretOrigin == nil else { return false }
@@ -237,16 +423,38 @@ final class OhmTakeoverInput {
         return false
     }
 
+    /// Whether macOS's secure event input is currently blocking synthetic typing into a non-page target.
+    func isSecureInputBlocked(on target: Target) -> Bool {
+        switch target {
+        case .display, .appWindow: desktop.isSecureInputActive()
+        case .browserPage, .device: false
+        }
+    }
+
     func isTextInputFocused(on target: Target) async -> Bool { await focusedField(on: target) != nil }
 
-    /// Where the text field with the focus is on the page, or nil when none has it.
-    func focusedField(on target: Target) async -> TakeoverPoint? {
+    /// Where the focused text field is on the page and what kind it is, or nil when none has focus.
+    func focusedField(on target: Target) async -> TakeoverFocusedField? {
         guard case .browserPage(let page) = target else { return nil }
         let scripts = OhmEnginePageScripts(page: page.enginePage, timeout: .milliseconds(400))
-        guard let place = try? await scripts.runProbe(Self.focusQueryScript) as? [Double], place.count == 2 else {
-            return nil
-        }
-        return TakeoverPoint(u: place[0], v: place[1])
+        guard let result = try? await scripts.runProbe(Self.focusQueryScript) as? [String: Any],
+            let u = (result["u"] as? NSNumber)?.doubleValue,
+            let v = (result["v"] as? NSNumber)?.doubleValue,
+            let x = (result["x"] as? NSNumber)?.doubleValue,
+            let y = (result["y"] as? NSNumber)?.doubleValue,
+            let w = (result["w"] as? NSNumber)?.doubleValue,
+            let h = (result["h"] as? NSNumber)?.doubleValue,
+            [u, v, x, y, w, h].allSatisfy(\.isFinite),
+            (0...1).contains(u), (0...1).contains(v),
+            (0...1).contains(x), (0...1).contains(y), (0...1).contains(w), (0...1).contains(h)
+        else { return nil }
+        let kind = (result["kind"] as? String).flatMap(TakeoverFieldKind.init(rawValue:)) ?? .other
+        let hasUsername = (result["hasUsername"] as? Bool) ?? (kind == .username)
+        let hasPassword = (result["hasPassword"] as? Bool) ?? kind.isPassword
+        return TakeoverFocusedField(
+            point: TakeoverPoint(u: u, v: v),
+            rect: TakeoverRect(u: x, v: y, width: w, height: h),
+            kind: kind, hasUsername: hasUsername, hasPassword: hasPassword)
     }
 
     // MARK: - Actions - Saved Secrets
@@ -679,8 +887,7 @@ final class OhmTakeoverInput {
         _ type: NSEvent.EventType, at local: CGPoint, window: OhmMacComputerWindow,
         windowHeight: CGFloat? = nil, modifiers: NSEvent.ModifierFlags = [], clickCount: Int = 1, pressure: Float = 0
     ) {
-        let location = OhmMacComputerScreen.windowLocalLocation(
-            for: local, windowHeight: windowHeight ?? window.bounds.height)
+        let location = OhmMacComputerWindow.eventLocation(for: local)
         guard
             let mouse = NSEvent.mouseEvent(
                 with: type, location: location, modifierFlags: modifiers,

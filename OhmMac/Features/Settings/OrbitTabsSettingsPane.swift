@@ -10,7 +10,7 @@ struct OrbitTabsSettingsPane: View {
     @Environment(\.colorScheme) private var colorScheme
 
     var body: some View {
-        OrbitSettingsForm(labelWidth: OrbitSettingsMetrics.labelWidth) {
+        OrbitSettingsForm {
             OrbitSettingsPictures(title: "Tab layout", choices: BrowserTabLayout.all, selection: $layout) {
                 $0.title
             } picture: {

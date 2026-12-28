@@ -1,0 +1,247 @@
+import AppKit
+import ApplicationServices
+import OhmAgentRuntime
+@preconcurrency import ScreenCaptureKit
+import Synchronization
+
+/// A window as the window server lists it. Shared by computer use and live remote previews.
+struct OhmMacComputerWindow: Equatable {
+    // MARK: - Variables
+
+    let id: CGWindowID
+    let pid: pid_t
+    let layer: Int
+    let bounds: CGRect
+    let title: String?
+    let isOnScreen: Bool
+
+    var boundsNow: CGRect { Self.listed(.optionIncludingWindow, id).first?.bounds ?? bounds }
+    var isAlive: Bool {
+        guard let info = (CGWindowListCopyWindowInfo([.optionIncludingWindow], id) as? [[String: Any]])?.first else {
+            return false
+        }
+        let owner = info[kCGWindowOwnerPID as String] as? pid_t
+        let alpha = info[kCGWindowAlpha as String] as? Double ?? 1
+        return owner == pid && alpha > 0
+    }
+    var isPointer: Bool { OhmPointerPanel.numbers.withLock { $0.contains(Int(id)) } }
+
+    // MARK: - Actions
+
+    func isInSight(at point: CGPoint, among windows: [OhmMacComputerWindow] = onScreen()) -> Bool {
+        windows.first { $0.layer == 0 && $0.bounds.contains(point) && !$0.isPointer }?.id == id
+    }
+
+    /// True if another app's window (above this one in z-order) covers `point`.
+    func coveringWindow(at point: CGPoint, among windows: [OhmMacComputerWindow] = onScreen()) -> OhmMacComputerWindow?
+    {
+        for other in windows where other.layer == 0 && !other.isPointer {
+            if other.id == id { return nil }
+            if other.pid != pid && other.bounds.contains(point) { return other }
+        }
+        return nil
+    }
+
+    /// Converts a window-local top-left point into the coordinate system `NSEvent.mouseEvent(...).cgEvent` expects.
+    /// macOS flips `cgEvent` Y against primary screen height, not window height.
+    static func eventLocation(for topLeft: CGPoint, primaryScreenHeight: CGFloat? = nil) -> CGPoint {
+        let screenH = primaryScreenHeight ?? NSScreen.screens.first?.frame.height ?? 0
+        return CGPoint(x: topLeft.x, y: screenH - topLeft.y)
+    }
+
+    static func onScreen() -> [OhmMacComputerWindow] {
+        listed([.optionOnScreenOnly, .excludeDesktopElements], kCGNullWindowID)
+    }
+
+    static func windows(of pid: pid_t) -> [OhmMacComputerWindow] {
+        all(of: pid).filter { $0.isOnScreen || $0.title?.isEmpty == false }
+    }
+
+    static func all(of pid: pid_t? = nil) -> [OhmMacComputerWindow] {
+        var onScreen: [OhmMacComputerWindow] = []
+        var offScreen: [OhmMacComputerWindow] = []
+        for window in listed([.optionAll, .excludeDesktopElements], kCGNullWindowID)
+        where (pid == nil || (window.pid == pid && window.layer == 0))
+            && window.bounds.width > 40 && window.bounds.height > 40
+        {
+            if window.isOnScreen { onScreen.append(window) } else { offScreen.append(window) }
+        }
+        return onScreen + offScreen
+    }
+
+    static func listed(_ option: CGWindowListOption, _ window: CGWindowID) -> [OhmMacComputerWindow] {
+        (CGWindowListCopyWindowInfo(option, window) as? [[String: Any]] ?? []).compactMap { info in
+            guard let id = info[kCGWindowNumber as String] as? CGWindowID,
+                let pid = info[kCGWindowOwnerPID as String] as? pid_t,
+                let box = info[kCGWindowBounds as String] as? NSDictionary,
+                let bounds = CGRect(dictionaryRepresentation: box),
+                (info[kCGWindowAlpha as String] as? Double ?? 1) > 0
+            else { return nil }
+            return OhmMacComputerWindow(
+                id: id, pid: pid, layer: info[kCGWindowLayer as String] as? Int ?? 0, bounds: bounds,
+                title: info[kCGWindowName as String] as? String,
+                isOnScreen: info[kCGWindowIsOnscreen as String] as? Bool ?? false)
+        }
+    }
+}
+
+/// Pictures of one window of another app, never of anything over it, with known secret fields covered.
+struct OhmWindowPictures {
+    // MARK: - Types
+
+    enum Failure: LocalizedError {
+        case windowGone
+        case boundsChanged
+        case secretFrameUnknown
+        case captureFailed(String)
+
+        var errorDescription: String? {
+            switch self {
+            case .windowGone: "That window is gone."
+            case .boundsChanged: "The window moved or resized while capturing it."
+            case .secretFrameUnknown: "A secret field in that window reported no bounds, so no picture was taken."
+            case .captureFailed(let reason): "Could not capture the window: \(reason)."
+            }
+        }
+    }
+
+    // MARK: - Static Variables
+
+    private static let cardSide: CGFloat = 420
+    private static let queues = Mutex<[pid_t: DispatchQueue]>([:])
+
+    static func queue(for pid: pid_t) -> DispatchQueue {
+        queues.withLock { map in
+            if let existing = map[pid] { return existing }
+            let created = DispatchQueue(label: "app.ohm.window-pictures.\(pid)", qos: .utility)
+            map[pid] = created
+            return created
+        }
+    }
+
+    static func removeQueue(for pid: pid_t) {
+        queues.withLock { _ = $0.removeValue(forKey: pid) }
+    }
+
+    // MARK: - Variables
+
+    private let window: OhmMacComputerWindow
+    private let side: CGFloat
+    private let bounds: CGRect
+    private let filter: SCContentFilter
+    private let configuration = SCStreamConfiguration()
+
+    // MARK: - Initializers
+
+    init(_ window: OhmMacComputerWindow, side: CGFloat = cardSide) async throws {
+        self.window = window
+        self.side = side
+        bounds = window.boundsNow
+        filter = try await Self.filter(of: window)
+        let size = filter.contentRect.size
+        let scale = min(CGFloat(filter.pointPixelScale), side / max(size.width, size.height, 1))
+        configuration.width = max(1, Int(size.width * scale))
+        configuration.height = max(1, Int(size.height * scale))
+        configuration.showsCursor = false
+        configuration.ignoreShadowsSingleWindow = true
+        configuration.shouldBeOpaque = true
+    }
+
+    // MARK: - Actions
+
+    static func filter(of window: OhmMacComputerWindow) async throws -> SCContentFilter {
+        let content = try await SCShareableContent.excludingDesktopWindows(true, onScreenWindowsOnly: false)
+        guard
+            let shared = content.windows.first(where: {
+                $0.windowID == window.id && $0.owningApplication?.processID == window.pid
+            })
+        else { throw Failure.windowGone }
+        return SCContentFilter(desktopIndependentWindow: shared)
+    }
+
+    mutating func next() async throws -> CGImage? {
+        if bounds != window.boundsNow { self = try await Self(window, side: side) }
+        return try await picture(of: nil)?.image
+    }
+
+    /// Captures the window (or `region` in screen points) with secret fields masked, reporting the real reason on failure.
+    func picture(of region: CGRect?) async throws -> (image: CGImage, scale: CGFloat)? {
+        let result = try await captureWithReason(of: region)
+        return result
+    }
+
+    func captureWithReason(of region: CGRect? = nil) async throws -> (image: CGImage, scale: CGFloat) {
+        guard bounds == window.boundsNow else { throw Failure.boundsChanged }
+        let before = await secrets()
+        guard let before else { throw Failure.secretFrameUnknown }
+        let whole: CGImage
+        do {
+            whole = try await SCScreenshotManager.captureImage(contentFilter: filter, configuration: configuration)
+        } catch {
+            if let fallback = OhmMacComputerSPI.captureWindow(window.id) {
+                whole = fallback
+            } else {
+                throw Failure.captureFailed(error.localizedDescription)
+            }
+        }
+        guard bounds == window.boundsNow else { throw Failure.boundsChanged }
+        let after = await secrets()
+        guard let after else { throw Failure.secretFrameUnknown }
+        let image = Self.cover(before + after, on: whole) ?? whole
+        let scale = CGFloat(image.width) / max(bounds.width, 1)
+        guard let region else { return (image, scale) }
+        let part = region.offsetBy(dx: -bounds.minX, dy: -bounds.minY)
+        let pixels = CGRect(
+            x: part.minX * scale, y: part.minY * scale, width: part.width * scale, height: part.height * scale)
+        guard let cropped = image.cropping(to: pixels.integral) else {
+            throw Failure.captureFailed("region outside window")
+        }
+        return (cropped, scale)
+    }
+
+    private func secrets() async -> [CGRect]? {
+        guard AXIsProcessTrusted() else { return nil }
+        return await withCheckedContinuation { continuation in
+            Self.queue(for: window.pid).async {
+                guard let axWindow = OhmMacComputer.shared.axWindowElement(for: window.id, pid: window.pid) else {
+                    // Window exposes no AX element at all; callers already block password managers and system prompts.
+                    return continuation.resume(returning: [])
+                }
+                guard self.bounds.width > 0, self.bounds.height > 0 else {
+                    return continuation.resume(returning: [])
+                }
+                let frames = ComputerSecrets.secretFrames(
+                    in: axWindow,
+                    read: { OhmMacComputer.secretElement(for: $0) },
+                    readValue: { OhmMacComputer.string($0, kAXValueAttribute) })
+                continuation.resume(
+                    returning: frames?.map { frame in
+                        CGRect(
+                            x: (frame.minX - self.bounds.minX) / self.bounds.width,
+                            y: (frame.minY - self.bounds.minY) / self.bounds.height,
+                            width: frame.width / self.bounds.width,
+                            height: frame.height / self.bounds.height)
+                    })
+            }
+        }
+    }
+
+    private static func cover(_ places: [CGRect], on image: CGImage) -> CGImage? {
+        guard !places.isEmpty else { return image }
+        let (width, height) = (CGFloat(image.width), CGFloat(image.height))
+        guard
+            let context = CGContext(
+                data: nil, width: image.width, height: image.height, bitsPerComponent: 8, bytesPerRow: 0,
+                space: CGColorSpace(name: CGColorSpace.sRGB)!, bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue)
+        else { return nil }
+        context.draw(image, in: CGRect(x: 0, y: 0, width: width, height: height))
+        context.setFillColor(NSColor.gray.cgColor)
+        for place in places {
+            context.fill(
+                CGRect(
+                    x: place.minX * width, y: (1 - place.maxY) * height, width: place.width * width,
+                    height: place.height * height))
+        }
+        return context.makeImage()
+    }
+}

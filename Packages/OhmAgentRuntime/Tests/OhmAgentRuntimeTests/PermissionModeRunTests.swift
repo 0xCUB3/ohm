@@ -449,7 +449,7 @@ struct PermissionModeRunTests {
         #expect(result.isError && result.contentJSON.contains("user's own tab"))
         #expect(await run.bridge.url == RefundRunBridge.support)
         // Nor does a saved sign-in go into it, or the page move.
-        for name in ["browser_sign_in", "vault_new_password", "browser_show"] {
+        for name in ["browser_login", "vault_new_password", "browser_show"] {
             let result = await run.call(name, name == "browser_show" ? ["to": "top"] : [:])
             #expect(result.contentJSON.contains("user's own tab"), "\(name)")
         }

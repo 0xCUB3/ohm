@@ -60,6 +60,10 @@ final class OhmTakeoverHost {
             guard case .tab(_, _, let page) = source else { return nil }
             return page.live.documentURL.flatMap(CredentialOrigin.init(url:))?.description
         }
+        var supportsCredentialFill: Bool {
+            if case .tab = source { return true }
+            return false
+        }
         var captureSource: OhmTakeoverCapture.Source {
             switch source {
             case .tab(_, _, let page): .browserPage(page)
@@ -134,9 +138,14 @@ final class OhmTakeoverHost {
         /// What an update that was taken answers, without asking the page anything.
         func accepted() -> TakeoverUpdateResponse {
             let field = focus?.current
+            let blocked = input.isSecureInputBlocked(on: target.inputTarget)
             return TakeoverUpdateResponse(
                 accepted: true, geometryGeneration: geometryGeneration, textInputFocused: field != nil,
-                textInputPoint: field, siteHost: target.currentSiteHost, siteOrigin: target.currentSiteOrigin)
+                textInputPoint: field?.point, textInputRect: field?.rect, textInputKind: field?.kind,
+                textInputHasUsername: field?.hasUsername, textInputHasPassword: field?.hasPassword,
+                textInputBlocked: blocked ? true : nil, siteHost: target.currentSiteHost,
+                siteOrigin: target.currentSiteOrigin,
+                supportsCredentialFill: target.supportsCredentialFill ? true : nil)
         }
     }
 
@@ -516,6 +525,7 @@ final class OhmTakeoverHost {
             await releaseDevice(of: resolved.target)
             throw DeviceLinkError.transportClosed
         }
+        if case .tab(_, _, let page) = session.target.source { page.isWatchedRemotely = true }
         active = session
 
         showHostNotice(for: session)
@@ -797,6 +807,7 @@ final class OhmTakeoverHost {
     private func endSession(_ session: ActiveSession, reason: TakeoverEndReason, notifyPeer: Bool = true) async {
         guard active === session else { return }
         active = nil
+        if case .tab(_, _, let page) = session.target.source { page.isWatchedRemotely = false }
         session.focus?.stop()
         session.watchdogTask?.cancel()
         session.watchdogTask = nil

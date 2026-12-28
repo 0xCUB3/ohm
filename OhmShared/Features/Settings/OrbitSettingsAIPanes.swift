@@ -28,6 +28,7 @@ struct OrbitAIMemorySettingsPane: View {
     let ohm: OhmIntelligenceHost?
     #if os(macOS)
         @Binding var focusedProviderID: String?
+        @State private var showsChats = false
         @State private var showsSchedules = false
         @State private var showsActivityWatcher = false
         @State private var showsVoice = false
@@ -149,14 +150,18 @@ struct OrbitAIMemorySettingsPane: View {
                         if macs.scope == .thisMac {
                             OrbitConnectedAgentsRows(failure: ohm?.commandLineFailure)
                         }
-                        chatRows(macs)
-                        if macs.scope != .allMacs { managementRows }
+                        managementRows(macs)
                     }
                     .id(macs.scope)
                 }
                 .onChange(of: macs.scope) { scopeWarning = nil }
                 .onChange(of: focusedProviderID) { _, id in if id != nil { chosenScope = .thisMac } }
                 .task(id: scheduleVisibilityKey) { refreshSchedules() }
+                .sheet(isPresented: $showsChats) {
+                    OrbitSettingsSheet("Chats", height: nil) {
+                        OrbitSettingsForm(margin: 0) { chatRows(macs) }
+                    }
+                }
                 .sheet(isPresented: $showsSchedules) { schedulesSheet }
                 .sheet(isPresented: $showsActivityWatcher) {
                     OrbitSettingsSheet(height: nil) {
@@ -164,7 +169,7 @@ struct OrbitAIMemorySettingsPane: View {
                     }
                 }
                 .sheet(isPresented: $showsVoice) {
-                    OrbitSettingsSheet(height: 520) {
+                    OrbitSettingsSheet("Voice & Dictation", height: 520) {
                         ScrollView {
                             OhmVoiceSettings(watcher: OhmMenuBarWatcher.shared)
                                 .padding(.vertical, 4)
@@ -259,7 +264,7 @@ struct OrbitAIMemorySettingsPane: View {
                     Text("When a chat finishes or needs me").tag(ChatNews.all)
                     Text("Only when a chat needs me").tag(ChatNews.needed)
                     Text("Never").tag(ChatNews.none)
-                }.orbitSettingsGroup()
+                }
                 Toggle("Play sound when a chat finishes", isOn: $completionSound)
                     .padding(.leading, OrbitSettingsMetrics.checkboxIndent)
                     .onChange(of: completionSound) { _, on in
@@ -286,26 +291,29 @@ struct OrbitAIMemorySettingsPane: View {
         }
 
         @ViewBuilder
-        private var managementRows: some View {
-            if let memory = displayedMemory {
-                OrbitSettingsRow("Memory") { memoryControls(memory) }.orbitSettingsGroup()
+        private func managementRows(_ macs: OrbitAskMacScope) -> some View {
+            if macs.scope == .thisMac || macs.snapshot?.titleChoice != nil {
+                OrbitSettingsRow("Chats") { Button("Manage…") { showsChats = true } }.orbitSettingsGroup()
+            }
+            if macs.scope != .allMacs, let memory = displayedMemory {
+                OrbitSettingsRow("Memory") { memoryControls(memory) }
                 OrbitSettingsCaption(failure: memory.failure)
                 if let waiting = memory.summary?.proposals.count, waiting > 0 {
                     OrbitSettingsCaption(Text("\(waiting) to review"))
                 }
             }
-            if memoryTarget == .thisMac {
-                OrbitSettingsRow("Scheduled Tasks") {
+            if macs.scope != .allMacs, memoryTarget == .thisMac {
+                OrbitSettingsRow("Scheduled tasks") {
                     HStack(spacing: 8) {
-                        Text(verbatim: scheduleCountLabel).font(.subheadline).foregroundStyle(.secondary)
                         Button("Manage…") {
                             refreshSchedules()
                             showsSchedules = true
                         }
+                        Text(verbatim: scheduleCountLabel).font(.subheadline).foregroundStyle(.secondary)
                     }
                 }
-                OrbitSettingsRow("Context Awareness") { Button("Manage…") { showsActivityWatcher = true } }
-                OrbitSettingsRow("Voice & Dictation") { Button("Manage…") { showsVoice = true } }
+                OrbitSettingsRow("Context awareness") { Button("Manage…") { showsActivityWatcher = true } }
+                OrbitSettingsRow("Voice & dictation") { Button("Manage…") { showsVoice = true } }
             }
         }
 
@@ -328,8 +336,7 @@ struct OrbitAIMemorySettingsPane: View {
 
         private var schedulesSheet: some View {
             let tasks = visibleScheduledTasks
-            return OrbitSettingsSheet(height: 480) {
-                Text("Scheduled Tasks").font(.headline)
+            return OrbitSettingsSheet("Scheduled Tasks", height: 480) {
                 OrbitSettingsCaption(failure: scheduleError)
                 List { ForEach(tasks) { scheduleRow($0) } }
                     .orbitSettingsList(empty: tasks.isEmpty ? "No scheduled tasks" : nil)
@@ -505,12 +512,13 @@ struct OrbitAIMemorySettingsPane: View {
                                 OhmStatusTone.danger.color)
                         }
                         Toggle(
-                            "Expose webhooks with Tailscale Funnel on port 10000",
+                            "Open webhooks to the internet with Tailscale",
                             isOn: Binding(get: { enabled }, set: change)
                         )
                         .disabled(changing)
                         if let funnelURL { Text(verbatim: funnelURL.absoluteString).textSelection(.enabled) }
-                        Text("Anyone with a webhook URL can send events. Use HMAC to verify the sender.").font(.caption)
+                        Text("Anyone with a webhook link can send events. Verify signatures to confirm the sender.")
+                            .font(.caption)
                             .foregroundStyle(.secondary)
                         OrbitSettingsCaption(failure: failure)
                     }.formStyle(.grouped)
@@ -543,7 +551,8 @@ struct OrbitAIMemorySettingsPane: View {
                 failure = nil
                 Task {
                     do { try await server.setFunnel(value) } catch {
-                        failure = String(localized: "Check Tailscale and make sure port 10000 is available.")
+                        failure = String(
+                            localized: "Check that Tailscale is running and that nothing else uses port 10000.")
                     }
                     await refresh()
                 }
@@ -632,7 +641,7 @@ struct OrbitAIMemorySettingsPane: View {
                                 }
                             case .once: DatePicker("Run at", selection: $date)
                             case .webhook:
-                                Toggle("Verify HMAC-SHA256", isOn: $signed)
+                                Toggle("Verify signature", isOn: $signed)
                                 if signed {
                                     TextField("Signature header", text: $header)
                                     TextField("Prefix", text: $prefix)
@@ -648,7 +657,7 @@ struct OrbitAIMemorySettingsPane: View {
                                         ? String(localized: "None") : filters.map(\.path).joined(separator: ", "))
                             }
                         }
-                        Section("Zero-Token Gate") {
+                        Section("Check Before Running") {
                             TextField("Command", text: $command, axis: .vertical).font(.body.monospaced()).lineLimit(
                                 1...5)
                             if !command.isEmpty {
@@ -950,11 +959,11 @@ struct OrbitAIMemorySettingsPane: View {
 
     private func memoryControls(_ memory: MemorySessionStore) -> some View {
         HStack(spacing: 8) {
+            Button("Manage…") { showsMemory = true }
             if let summary = memory.summary {
                 Text("\(summary.sharedNotes) shared · \(summary.spaceNotes) in space")
                     .font(.subheadline).foregroundStyle(.secondary)
             }
-            Button("Manage Memory…") { showsMemory = true }
         }
     }
 

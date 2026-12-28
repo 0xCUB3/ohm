@@ -1,10 +1,6 @@
 import SwiftUI
 
 struct OrbitSearchSettingsPane: View {
-    // MARK: - Static Variables
-
-    private static let popUpWidth: CGFloat = 160
-
     // MARK: - Variables
 
     let searchCatalog: BrowserSearchCatalog
@@ -52,7 +48,7 @@ struct OrbitSearchSettingsPane: View {
                     }
                 }
             ),
-            width: Self.popUpWidth
+            width: OrbitSettingsMetrics.popUpWidth
         ) {
             ForEach(searchCatalog.defaultChoices, id: \.name) { Text(verbatim: $0.title).tag($0.name) }
         }

@@ -40,6 +40,17 @@ struct PasskeyChoiceCheck {
     }
 }
 
+/// Whether a yes to a sign-in is its owner's, given at the linked device they follow the chat from. Full Access says
+/// yes by itself, which is nobody's, so it never stands in for them where a login always asks.
+struct OwnersYesCheck {
+    // gdp: law Full Access is nobody's yes: hasFullAccess implies !result
+    // gdp: law At this Mac the vault asks by itself: isPersonHere implies !result
+    // gdp: law An answer from a linked device is its owner's: (!isPersonHere && !hasFullAccess) implies result
+    func stands(isPersonHere: Bool, hasFullAccess: Bool) -> Bool {
+        return !isPersonHere && !hasFullAccess
+    }
+}
+
 /// Whether Ask may use a saved sign-in for a chat the person follows from a linked device. Their yes there, which
 /// that device takes only from its owner, is the one thing that stands in for a touch or a password here.
 struct LinkedDeviceSignInCheck {
@@ -432,45 +443,70 @@ final class OhmAgentVaultController {
 
     // MARK: - Actions - Inventory
 
-    func signIns(
-        toSiteOf page: URL, named account: String?, asker: VaultAsker, browser: BrowserStore
-    ) async throws -> [SavedSignIn] {
+    /// Saved logins and passkeys that fit `pageURL` or any same-site/shared `frameURLs`, without secrets or Never items.
+    func loginOptions(
+        forPage pageURL: URL, frames frameURLs: [URL], asker: VaultAsker, browser: BrowserStore
+    ) async throws -> (options: [VaultLoginOption], hasMatchingPasskey: Bool) {
         guard !browser.isPrivateBrowsing else { throw OhmVaultError.privateSpaceBlocked }
-        let logins = try await browser.credentialVault.descriptors().compactMap { login -> SavedSignIn? in
-            login.scope == .webForm ? .login(login) : login.scope.provider == nil ? nil : .provider(login)
+        func isAllowed(_ id: UUID, kept: VaultAgentPolicy? = nil) -> Bool {
+            policyChoice(for: id, kept: kept).map { $0 != .never } ?? (asker != .agent)
         }
-        let usable = ((try await passkeyStore.passkeys()).map(SavedSignIn.passkey) + logins).filter {
-            $0.signsIn(toSiteOf: page)
-                && (policyChoice(for: $0.id, kept: $0.keptPolicy).map { $0 != .never } ?? (asker != .agent))
+        let origins = [pageURL] + frameURLs
+        let allLogins = try await browser.credentialVault.descriptors()
+        var options: [VaultLoginOption] = []
+        for login in allLogins where isAllowed(login.id) {
+            let fitsFrame = frameURLs.contains { frameURL in
+                let matchesFrame = login.origins.contains {
+                    URL(string: $0.description).map {
+                        VaultOriginMatcher.matchesForAgentFill(credentialURL: $0, pageURL: frameURL)
+                    } ?? false
+                }
+                guard matchesFrame else { return false }
+                return VaultOriginMatcher.isSameSite(pageURL, frameURL) || Self.matchesSite(login, pageURL)
+            }
+            let fitsPage =
+                login.origins.contains {
+                    URL(string: $0.description).map {
+                        VaultOriginMatcher.matchesForAgentFill(credentialURL: $0, pageURL: pageURL)
+                    } ?? false
+                } || (login.scope.provider != nil && Self.matchesSite(login, pageURL))
+            guard fitsPage || fitsFrame else { continue }
+            var fields: [String] = []
+            if login.scope == .webForm {
+                if !login.username.isEmpty { fields.append("username") }
+                fields.append("password")
+                if (try? await browser.credentialVault.extras(id: login.id))?.codeLink
+                    .flatMap(VaultTOTPConfiguration.init(otpauthURI:)) != nil
+                {
+                    fields.append("code")
+                }
+            }
+            options.append(
+                VaultLoginOption(
+                    id: login.id, site: login.origin.host ?? login.origin.description, account: login.username,
+                    fields: fields, provider: login.scope.provider?.title))
         }
-        guard !usable.isEmpty else { return [] }
-        let first = try await choice(of: usable, named: account)
-        return [first]
-            + usable.filter { $0.id != first.id && $0.account.caseInsensitiveCompare(first.account) == .orderedSame }
+        let passkeys = try await passkeyStore.passkeys().filter { passkey in
+            isAllowed(passkey.id, kept: passkey.agentPolicy)
+                && origins.contains {
+                    (try? VaultOriginMatcher.validateRPID(passkey.rpId, forTabOrigin: $0.absoluteString)) != nil
+                }
+        }
+        for passkey in passkeys {
+            options.append(
+                VaultLoginOption(
+                    id: passkey.id, site: passkey.rpId, account: passkey.userName, fields: ["passkey"]))
+        }
+        return (options, !passkeys.isEmpty)
     }
 
-    private func choice(of signIns: [SavedSignIn], named account: String?) async throws -> SavedSignIn {
-        var latestUses: [UUID: Date] = [:]
-        for entry in await auditLog.recent(limit: 500) where entry.outcome == .allowed && entry.action != .list {
-            if let id = entry.credentialID, latestUses[id] == nil { latestUses[id] = entry.timestamp }
-        }
-        let candidates = signIns.map { signIn in
-            let lastUsed =
-                latestUses[signIn.id].flatMap { used in signIn.lastUsedAt.map { max($0, used) } ?? used }
-                ?? signIn.lastUsedAt
-            return VaultAccountCandidate(id: signIn.id, account: signIn.account, lastUsedAt: lastUsed)
-        }
-        let chosen = try VaultAccountCandidate.choice(from: candidates, named: account)
-        guard let signIn = signIns.first(where: { $0.id == chosen.id }) else {
-            throw OhmVaultError.credentialNotFound(chosen.id)
-        }
-        return signIn
+    static func matchesSite(_ login: CredentialDescriptor, _ pageURL: URL) -> Bool {
+        login.origins.contains { VaultOriginMatcher.originsMatch(pageURL.absoluteString, $0.description) }
     }
 
-    /// Whether the chat has to ask the person before Ask uses `signIn`. On a locked device their yes would change
+    /// Whether the chat has to ask the person before Ask uses `id`. On a locked device their yes would change
     /// nothing, so none is asked for.
-    func asksFirst(for signIn: SavedSignIn, asker: VaultAsker) async -> Bool {
-        let (id, kept) = (signIn.id, signIn.keptPolicy)
+    func asksFirst(for id: UUID, kept: VaultAgentPolicy? = nil, asker: VaultAsker) async -> Bool {
         switch asker {
         case .agent, .fullAccess: return false
         case .ask: return policyChoice(for: id, kept: kept) == nil && !isAllowed(id)

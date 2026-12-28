@@ -15,7 +15,7 @@ struct OrbitMobileWebsitePermissions: View {
     }
 
     private func section(_ records: [SitePermissionRecordState]) -> some View {
-        Section("Website permissions") {
+        Section("Website Permissions") {
             ForEach(records) { record in
                 BrowserSitePermissionPicker(core: core, record: record) {
                     Label {

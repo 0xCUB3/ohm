@@ -701,30 +701,27 @@ final class OhmAgentVaultControllerTests: XCTestCase {
             try await browser.saveCredential(
                 username: username, password: "test-only", for: try XCTUnwrap(URL(string: address)), in: spaceID)
         }
-        let ada = try await save("ada", at: "https://login.shop.example")
+        let ada = try await save("ada", at: "https://shop.example")
         _ = try await save("ada", at: "https://shop.example.evil.test")
-        let page = try XCTUnwrap(URL(string: "https://www.shop.example/"))
-        func found(named account: String? = nil, asker: VaultAsker = .ask) async throws -> [UUID] {
-            try await controller.signIns(toSiteOf: page, named: account, asker: asker, browser: browser).map(\.id)
+        let page = try XCTUnwrap(URL(string: "https://shop.example/"))
+        func found(asker: VaultAsker = .ask) async throws -> [UUID] {
+            try await controller.loginOptions(forPage: page, frames: [], asker: asker, browser: browser)
+                .options.map(\.id)
         }
 
         let asks = try await found()
         XCTAssertEqual(asks, [ada.id])
-        let asksOnce = await controller.asksFirst(for: .login(ada), asker: .ask)
+        let asksOnce = await controller.asksFirst(for: ada.id, asker: .ask)
         XCTAssertTrue(asksOnce)
         let others = try await found(asker: .agent)
         XCTAssertEqual(others, [], "Another agent can't ask.")
         controller.allow(ada.id)
-        let asksAgain = await controller.asksFirst(for: .login(ada), asker: .ask)
+        let asksAgain = await controller.asksFirst(for: ada.id, asker: .ask)
         XCTAssertFalse(asksAgain)
 
         let bob = try await save("bob", at: "https://shop.example")
-        do {
-            _ = try await found()
-            XCTFail("Nothing says which account.")
-        } catch { XCTAssertEqual(error as? OhmVaultError, .severalAccounts(["ada", "bob"])) }
-        let named = try await found(named: "BOB")
-        XCTAssertEqual(named, [bob.id])
+        let both = try await found()
+        XCTAssertEqual(Set(both), [ada.id, bob.id])
 
         controller.setOwnPolicy(.never, of: ada.id)
         let kept = try await found()

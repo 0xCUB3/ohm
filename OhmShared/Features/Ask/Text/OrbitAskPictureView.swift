@@ -89,6 +89,8 @@ struct OrbitAskPictureView: View {
         stops: [.init(color: .black, location: 0.86), .init(color: .black.opacity(0.25), location: 1)],
         startPoint: .top, endPoint: .bottom)
     nonisolated private static let maxWholePixels = 4_096
+    /// What a picture from another Mac is enlarged at: all a screen shows, in a piece or two instead of the whole file.
+    fileprivate static let enlargedPixels = 2_560
     nonisolated(unsafe) private static let kept: NSCache<NSString, Shown> = {
         let cache = NSCache<NSString, Shown>()
         #if os(macOS)
@@ -266,7 +268,7 @@ struct OrbitAskPictureView: View {
             .onTapGesture {
                 guard hasPath else { return }
                 Task {
-                    guard let file = await original() else { return }
+                    guard let file = await enlarged() else { return }
                     if let onOpen {
                         onOpen(file, files)
                     } else {
@@ -333,11 +335,22 @@ struct OrbitAskPictureView: View {
         return .video(player, CGRect(origin: .zero, size: size).applying(turn).size)
     }
 
+    /// What opens when the picture is enlarged, which was fetched along with the small one unless the click came first.
+    private func enlarged() async -> URL? {
+        guard let files, let path else { return url }
+        if let ready = await files.kept(path, pixels: Self.enlargedPixels) { return ready }
+        return await fetch(path, from: files, pixels: Self.enlargedPixels)
+    }
+
     private func original() async -> URL? {
         guard let files, let path else { return url }
+        return await fetch(path, from: files, pixels: nil)
+    }
+
+    private func fetch(_ path: String, from files: OrbitAskHostFiles, pixels: Int?) async -> URL? {
         isOpening = true
         defer { isOpening = false }
-        if case .file(let whole) = await files.file(path, pixels: nil) { return whole }
+        if case .file(let file) = await files.file(path, pixels: pixels) { return file }
         return copy
     }
 
@@ -347,7 +360,9 @@ struct OrbitAskPictureView: View {
         if copy == nil, let kept = await files.kept(path, pixels: pixels) { await show(kept, asCopy: true) }
         switch await files.file(path, pixels: pixels) {
         case _ where Task.isCancelled: return
-        case .file(let file): if file != copy { await show(file, asCopy: true) }
+        case .file(let file):
+            if file != copy { await show(file, asCopy: true) }
+            if !isPlayable, !Task.isCancelled { _ = await files.file(path, pixels: Self.enlargedPixels) }
         case .away:
             if copy == nil { load = files.macName.map(Load.away) ?? .missing }
             guard files.isReachable, (try? await Task.sleep(for: .seconds(10))) != nil else { return }
@@ -507,8 +522,8 @@ struct OrbitAskViewedImagesView: View {
             if let files {
                 let path = OrbitAskMarkdown.path(of: item.source) ?? ChatFileLink(target: item.source)?.path
                 guard let path else { continue }
-                if let whole = await files.kept(path, pixels: nil) {
-                    items.append(whole)
+                if let large = await files.kept(path, pixels: OrbitAskPictureView.enlargedPixels) {
+                    items.append(large)
                 } else if let thumb = await files.kept(path, pixels: thumbPixels) {
                     items.append(thumb)
                 }

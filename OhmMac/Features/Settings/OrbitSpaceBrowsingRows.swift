@@ -14,7 +14,7 @@ struct OrbitSpaceBrowsingRows: View {
 
     // MARK: - Static Variables
 
-    static let controlWidth: CGFloat = 240
+    static let controlWidth: CGFloat = OrbitSettingsMetrics.fieldWidth
     private static let downloadsDirectory = FileManager.default.urls(
         for: .downloadsDirectory, in: .userDomainMask
     ).first

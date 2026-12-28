@@ -92,6 +92,7 @@ final class OhmScreenShareHost: NSObject, ScreenShareHosting {
         var size: CGSize
         var applying = false
         var desktop: DesktopProtection?
+        private(set) var focus: OhmTakeoverFocus?
 
         init(
             id: UUID, generation: Int, target: OhmTakeoverInput.Target, capture: OhmTakeoverCapture,
@@ -103,6 +104,12 @@ final class OhmScreenShareHost: NSObject, ScreenShareHosting {
             self.capture = capture
             self.eligible = eligible
             size = Self.contentSize(target)
+            guard case .browserPage(let page) = target else { return }
+            let focus = OhmTakeoverFocus(
+                document: { page.committedNavigationCount },
+                look: { [input] in await input.focusedField(on: .browserPage(page)) })
+            focus.onChange = { [weak capture] in capture?.requestKeyFrame() }
+            self.focus = focus
         }
 
         static func contentSize(_ target: OhmTakeoverInput.Target) -> CGSize {
@@ -116,6 +123,32 @@ final class OhmScreenShareHost: NSObject, ScreenShareHosting {
             }
         }
 
+        var currentSiteHost: String? {
+            guard case .browserPage(let page) = target else { return nil }
+            return page.live.documentURL?.host()
+        }
+
+        var currentSiteOrigin: String? {
+            guard case .browserPage(let page) = target else { return nil }
+            return page.live.documentURL.flatMap(CredentialOrigin.init(url:))?.description
+        }
+
+        var supportsCredentialFill: Bool {
+            if case .browserPage = target { return true }
+            return false
+        }
+
+        func accepted() -> TakeoverUpdateResponse {
+            let field = focus?.current
+            let blocked = input.isSecureInputBlocked(on: target)
+            return TakeoverUpdateResponse(
+                accepted: true, geometryGeneration: generation, textInputFocused: field != nil,
+                textInputPoint: field?.point, textInputRect: field?.rect, textInputKind: field?.kind,
+                textInputHasUsername: field?.hasUsername, textInputHasPassword: field?.hasPassword,
+                textInputBlocked: blocked ? true : nil, siteHost: currentSiteHost, siteOrigin: currentSiteOrigin,
+                supportsCredentialFill: supportsCredentialFill ? true : nil)
+        }
+
         func checkSize() {
             let current = Self.contentSize(target)
             guard size != current else { return }
@@ -125,6 +158,7 @@ final class OhmScreenShareHost: NSObject, ScreenShareHosting {
         }
 
         func close() {
+            focus?.stop()
             input.releaseHeldInputs(on: target)
             capture.stop()
         }
@@ -733,7 +767,8 @@ final class OhmScreenShareHost: NSObject, ScreenShareHosting {
         let event = TakeoverFrameEvent(
             takeoverID: stream.id, sequence: sequence, geometryGeneration: stream.generation,
             encoding: frame.encoding, isKeyFrame: frame.isKeyFrame, width: frame.width, height: frame.height,
-            sps: frame.sps, pps: frame.pps, payload: frame.payload)
+            sps: frame.sps, pps: frame.pps, payload: frame.payload,
+            textInputFocused: stream.focus?.current != nil)
         guard let wire = try? ScreenShareWire.encodeFrame(event),
             await server.emitUnicastEvent(
                 wire, toPeerFingerprint: peer.publicKeyFingerprint,
@@ -798,9 +833,12 @@ final class OhmScreenShareHost: NSObject, ScreenShareHosting {
                     accepted: false, geometryGeneration: stream.generation,
                     rejectedStaleGeometry: stream.generation != request.geometryGeneration)
             }
+            if request.events.contains(where: OhmTakeoverInput.canMoveFocus) { stream.focus?.inputMovedFocus() }
             stream.capture.nudge()
         }
-        return .init(accepted: active === stream, geometryGeneration: stream.generation)
+        return active === stream
+            ? stream.accepted()
+            : .init(accepted: false, geometryGeneration: stream.generation)
     }
 
     // MARK: - Actions - Lifetime

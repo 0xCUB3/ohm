@@ -431,20 +431,21 @@ struct ExternalCLISetupAndScriptTests {
         #expect(OhmCLIBrowseScript.splitReply("a\nb\n[1]").valueJSON == "[1]")
 
         let click = try OhmCLIArgParser.parseComputer(
-            ["click", "--app", "Notes", "--x", "-12.5", "--y", "40", "--modifiers", "cmd,shift"])
-        #expect(click.action == .click)
+            ["act", "--do", "click", "--app", "Notes", "--x", "-12.5", "--y", "40", "--modifiers", "cmd,shift"])
+        #expect(click.action == .act)
         #expect(
             click.arguments == [
-                "app": .string("Notes"), "x": .number(-12.5), "y": .number(40),
+                "do": .string("click"), "app": .string("Notes"), "x": .number(-12.5), "y": .number(40),
                 "modifiers": .array([.string("command"), .string("shift")]),
             ])
-        #expect(click.toolArguments["action"] as? String == "click")
+        #expect(click.toolArguments["action"] as? String == "act")
         #expect(
-            try OhmCLIArgParser.parseComputer(["tree", "--bundle-id", "com.apple.Notes", "--max-nodes", "9999"])
-                .arguments["maxNodes"] == .number(9_999))
+            try OhmCLIArgParser.parseComputer(["state", "--bundle-id", "com.apple.Notes", "--open", "true"])
+                .arguments["open"] == .bool(true))
         for bad in [
-            [], ["drag"], ["tree"], ["click", "--app", "Notes", "--x", "1"], ["type", "--app", "Notes"],
-            ["tree", "--app", "Notes", "--pid", "x"], ["apps", "--all", "1"], ["key", "--app", "Notes", "--key"],
+            [], ["act"], ["state"], ["act", "--do", "click", "--app", "Notes", "--x", "1"],
+            ["act", "--do", "type", "--app", "Notes"], ["state", "--app", "Notes", "--pid", "x"],
+            ["windows", "--all", "1"], ["act", "--do", "key", "--app", "Notes", "--key"],
         ] {
             #expect(throws: (any Error).self, "\(bad)") { try OhmCLIArgParser.parseComputer(bad) }
         }
@@ -629,24 +630,24 @@ struct ComputerToolGateTests {
                 })
         }
         let repl = OhmJSREPL(dispatcher: dispatcher, timeoutSeconds: 5)
-        #expect(try await repl.evaluate("(await computer('apps')).ok", context: context(false)).valueJSON == "true")
+        #expect(try await repl.evaluate("(await computer('windows')).ok", context: context(false)).valueJSON == "true")
         #expect(asked.withLock { $0.isEmpty })
 
-        let type = call(["action": "type", "app": "Notes", "bundleId": "com.apple.Notes", "text": "hello"])
+        let type = call(["action": "act", "do": "type", "app": "Notes", "bundleId": "com.apple.Notes", "text": "hello"])
         #expect(await dispatcher.dispatch(type, context: context(false)).isError)
-        #expect(await bridge.computerCalls.map(\.action) == ["apps"])
+        #expect(await bridge.computerCalls.map(\.action) == ["windows"])
         // A no holds until the person asks for something new.
         #expect(await dispatcher.dispatch(type, context: context(true)).isError)
         await dispatcher.resetScopeForNewRun()
         #expect(await !dispatcher.dispatch(type, context: context(true)).isError)
-        #expect(await bridge.computerActions == ["apps", "type"])
+        #expect(await bridge.computerActions == ["windows", "act"])
         let request = try #require(asked.withLock { $0.last })
         #expect(request.computer?.app == ComputerApp(name: "Notes", bundleID: "com.apple.Notes"))
         #expect(request.domain.isEmpty)
 
         // Stop ends computer use too.
         await dispatcher.stopComputerUse()
-        #expect(await dispatcher.dispatch(call(["action": "tree", "app": "Notes"]), context: context(true)).isError)
+        #expect(await dispatcher.dispatch(call(["action": "state", "app": "Notes"]), context: context(true)).isError)
         #expect(await bridge.computerActions.count == 2)
     }
 
@@ -659,18 +660,18 @@ struct ComputerToolGateTests {
             ["app": "Ohm"], ["bundleId": "app.ohm.browser"], ["app": "/System/Applications/Passwords.app"],
             ["app": "Notes", "bundleId": "com.1password.1password"], ["app": "com.apple.keychainaccess"],
         ] {
-            let result = await dispatcher.dispatch(call(target.merging(["action": "tree"]) { $1 }), context: handsFree)
+            let result = await dispatcher.dispatch(call(target.merging(["action": "state"]) { $1 }), context: handsFree)
             #expect(
                 result.isError && result.contentJSON.contains("Computer use never reaches Ohm itself"), "\(target)")
         }
         for target in [["app": "Terminal"], ["app": "Notes", "bundleId": "com.googlecode.iterm2"]] {
             let result = await dispatcher.dispatch(
-                call(target.merging(["action": "type", "text": "ls"]) { $1 }), context: handsFree)
+                call(target.merging(["action": "act", "do": "type", "text": "ls"]) { $1 }), context: handsFree)
             #expect(result.isError && result.contentJSON.contains("Approval required"), "\(target)")
         }
         #expect(await bridge.computerCalls.isEmpty)
         // An app is used only once someone who can answer allows it, whatever the mode.
-        let click = call(["action": "click", "app": "Notes", "ref": "e5"])
+        let click = call(["action": "act", "do": "click", "app": "Notes", "ref": "e5"])
         #expect(await dispatcher.dispatch(click, context: handsFree).isError)
         #expect(await bridge.computerCalls.isEmpty)
     }
@@ -691,10 +692,10 @@ struct ComputerToolGateTests {
         }
         let list: [[String: Any]] = [
             ["action": "click", "ref": "c1", "bundleId": "com.apple.Terminal"], ["action": "type", "text": "hello"],
-            ["action": "tree"],
+            ["action": "state"],
         ]
         #expect(await !dispatcher.dispatch(steps(list), context: context).isError)
-        #expect(await bridge.computerActions == ["click", "type"])
+        #expect(await bridge.computerActions == ["act", "act", "state"])
         #expect(await bridge.computerCalls.allSatisfy { $0.arguments["app"] == .string("Notes") })
         #expect(await bridge.computerCalls.allSatisfy { $0.arguments["bundleId"] == nil })
         let requests = asked.withLock { $0 }
@@ -704,16 +705,16 @@ struct ComputerToolGateTests {
         for bad: [[String: Any]] in [[], [["action": "steps"]], [["action": "apps"]], [["action": "click"]]] {
             #expect(await dispatcher.dispatch(steps(bad), context: context).isError)
         }
-        #expect(await bridge.computerActions.count == 2)
+        #expect(await bridge.computerActions.count == 3)
 
-        await bridge.setOnComputer { if $0 == "type" { throw BrowserBridgeError.scriptError("gone") } }
+        await bridge.setOnComputer { if $0 == "act" { throw BrowserBridgeError.scriptError("gone") } }
         let failed = await dispatcher.dispatch(steps(list + [["action": "key", "key": "Tab"]]), context: context)
-        #expect(failed.contentJSON.contains("Step 2 of 4"))
+        #expect(failed.contentJSON.contains("Step 1 of 4"))
         #expect(await bridge.computerActions.count == 4)
 
         await bridge.setOnComputer { _ in await dispatcher.stopComputerUse() }
         #expect(await dispatcher.dispatch(steps(Array(list.reversed())), context: context).isError)
-        #expect(await bridge.computerActions.count == 4)
+        #expect(await bridge.computerActions.count == 5)
     }
 
     @Test("A screenshot is saved as a private file, and its image never enters the reply")
@@ -725,7 +726,7 @@ struct ComputerToolGateTests {
             computerReply: OhmJSON.string(["base64PNG": image.base64EncodedString(), "width": 10]))
         let dispatcher = AgentToolDispatcher(bridge: bridge, artifactsDirectory: directory)
         let result = await dispatcher.dispatch(
-            call(["action": "screenshot", "app": "Notes", "picture": true]),
+            call(["action": "state", "app": "Notes", "picture": true]),
             context: AgentPolicyContext(computerUseEnabled: true, approvalHandler: { _ in true }))
         let reply = try #require(OhmJSON.parseObject(result.contentJSON))
         #expect(reply["base64PNG"] == nil && reply["width"] as? Int == 10)

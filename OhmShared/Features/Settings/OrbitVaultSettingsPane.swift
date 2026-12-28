@@ -41,7 +41,9 @@ struct OrbitVaultSettingsPane: View {
                         .orbitSettingsGroup()
                     }
                     if !browser.excludedPasswordSites.isEmpty {
-                        Button("Show Excluded Websites…") { showsExcluded = true }.buttonStyle(.link)
+                        OrbitSettingsRow("Excluded sites") {
+                            Button("Show Excluded Websites…") { showsExcluded = true }
+                        }
                     }
                     OrbitSettingsRow("Import and export") { OrbitVaultTransferControls(browser: browser, vault: vault) }
                         .orbitSettingsGroup()
@@ -50,7 +52,7 @@ struct OrbitVaultSettingsPane: View {
                             Picker("Agents can use passwords", selection: Bindable(vault).defaultPolicy) {
                                 policyChoices
                             }
-                            .labelsHidden().orbitSettingsPopUpWidth(180)
+                            .labelsHidden().orbitSettingsPopUpWidth(OrbitSettingsMetrics.compactPopUpWidth)
                             Button("Agent Activity…") { showsActivity = true }
                         }
                     }
@@ -61,7 +63,7 @@ struct OrbitVaultSettingsPane: View {
             .sheet(isPresented: $showsExcluded) { OrbitExcludedWebsitesSheet(browser: browser) }
             .sheet(isPresented: $showsActivity) {
                 if let vault {
-                    OrbitSettingsSheet {
+                    OrbitSettingsSheet("Agent Activity") {
                         List { activityRows }.orbitSettingsList(empty: auditEntries.isEmpty ? "No Agent Activity" : nil)
                     }
                     .task { await loadActivity(from: vault) }
@@ -104,10 +106,10 @@ struct OrbitVaultSettingsPane: View {
                             Text("Ohm doesn’t offer to save passwords for these websites.")
                         }
                     }
-                    Section("Import and export") { OrbitVaultTransferControls(browser: browser, vault: vault) }
+                    Section("Import and Export") { OrbitVaultTransferControls(browser: browser, vault: vault) }
                     Section {
                         Picker("Agents can use passwords", selection: Bindable(vault).defaultPolicy) { policyChoices }
-                        DisclosureGroup("Agent activity", isExpanded: $showsActivity) {
+                        DisclosureGroup("Agent Activity", isExpanded: $showsActivity) {
                             if auditEntries.isEmpty { Text("No Agent Activity").foregroundStyle(.secondary) }
                             activityRows
                         }
@@ -142,7 +144,7 @@ struct OrbitVaultSettingsPane: View {
     /// What the choice means, or what happens while there is none.
     private func policySummary(of vault: OhmAgentVaultController) -> Text {
         if let choice = vault.defaultPolicy { return Text(verbatim: choice.summary) }
-        return Text("Only Agents can sign in, and ask first unless \(TrustDialMode.handsFree.title) is on.")
+        return Text("Agents ask first unless \(TrustDialMode.handsFree.title) is on.")
     }
 
     private var activityRows: some View {
@@ -187,11 +189,8 @@ struct OrbitVaultSettingsPane: View {
 
         var body: some View {
             let sites = browser.excludedPasswordSites
-            OrbitSettingsSheet {
-                VStack(alignment: .leading, spacing: 2) {
-                    Text("Excluded Websites").font(.headline)
-                    Text("Ohm doesn’t offer to save passwords for these websites.").foregroundStyle(.secondary)
-                }
+            OrbitSettingsSheet("Excluded Websites") {
+                Text("Ohm doesn’t offer to save passwords for these websites.").foregroundStyle(.secondary)
                 List(sites, id: \.self, selection: $selection) { Text(verbatim: $0.shortName) }
                     .orbitSettingsList(empty: sites.isEmpty ? "No Excluded Websites" : nil)
                     .onDeleteCommand(perform: remove)

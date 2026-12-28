@@ -114,6 +114,33 @@ public struct TakeoverOpenResponse: Codable, Sendable, Equatable {
     }
 }
 
+/// Which kind of text field holds the focus on the streamed page. Never carries what is typed in it.
+public enum TakeoverFieldKind: String, Codable, Sendable, Equatable {
+    case username
+    case currentPassword
+    case newPassword
+    case oneTimeCode
+    case other
+
+    public var isCredentialField: Bool {
+        switch self {
+        case .username, .currentPassword, .newPassword, .oneTimeCode: true
+        case .other: false
+        }
+    }
+
+    public var isPassword: Bool {
+        self == .currentPassword || self == .newPassword
+    }
+}
+
+/// Which part of a saved login or code a host-checked secret fills inside the focused field's form.
+public enum TakeoverSecretRole: String, Codable, Sendable, Equatable {
+    case username
+    case password
+    case code
+}
+
 /// Device-independent modifier bitmask carried on takeover input events.
 public struct TakeoverModifiers: OptionSet, Codable, Sendable, Equatable, Hashable {
     public static let shift = Self(rawValue: 1 << 0)
@@ -150,6 +177,8 @@ public struct TakeoverInputEvent: Codable, Sendable, Equatable {
     public let text: String?
     /// The origin a saved secret in `text` was chosen for. The host types it only while the page is still there.
     public let secretOrigin: String?
+    /// The role inside the focused form that `text` fills. Sent only to hosts that advertise `supportsCredentialFill`.
+    public let secretRole: TakeoverSecretRole?
 
     public var modifierSet: TakeoverModifiers { TakeoverModifiers(rawValue: modifiers) }
 
@@ -161,12 +190,14 @@ public struct TakeoverInputEvent: Codable, Sendable, Equatable {
     public init(
         kind: Kind, u: Double? = nil, v: Double? = nil, button: Int? = nil, clickCount: Int? = nil,
         deltaX: Double? = nil, deltaY: Double? = nil, keyCode: UInt16? = nil, modifiers: TakeoverModifiers = [],
-        text: String? = nil, secretOrigin: String? = nil
+        text: String? = nil, secretOrigin: String? = nil, secretRole: TakeoverSecretRole? = nil
     ) {
         (self.kind, self.u, self.v, self.button, self.clickCount, self.deltaX, self.deltaY, self.keyCode) = (
             kind, u, v, button, clickCount, deltaX, deltaY, keyCode
         )
-        (self.modifiers, self.text, self.secretOrigin) = (modifiers.rawValue, text, secretOrigin)
+        (self.modifiers, self.text, self.secretOrigin, self.secretRole) = (
+            modifiers.rawValue, text, secretOrigin, secretRole
+        )
     }
 }
 
@@ -198,6 +229,18 @@ public struct TakeoverPoint: Codable, Sendable, Equatable {
     public init(u: Double, v: Double) { (self.u, self.v) = (u, v) }
 }
 
+/// A rectangle on the streamed target, from its top left in `[0, 1]` each way.
+public struct TakeoverRect: Codable, Sendable, Equatable {
+    public let u: Double
+    public let v: Double
+    public let width: Double
+    public let height: Double
+
+    public init(u: Double, v: Double, width: Double, height: Double) {
+        (self.u, self.v, self.width, self.height) = (u, v, width, height)
+    }
+}
+
 public struct TakeoverUpdateResponse: Codable, Sendable, Equatable {
     public let accepted: Bool
     public let geometryGeneration: Int
@@ -205,18 +248,54 @@ public struct TakeoverUpdateResponse: Codable, Sendable, Equatable {
     public let rejectedStaleGeometry: Bool
     /// Where the focused text field was when it took the focus. An older host sends none.
     public let textInputPoint: TakeoverPoint?
+    /// The focused text field's bounds in `[0, 1]` viewport coordinates. An older host sends none.
+    public let textInputRect: TakeoverRect?
+    /// What kind of text field has the focus. An older host sends none.
+    public let textInputKind: TakeoverFieldKind?
+    /// Whether the focused field's form contains a visible editable username / password field.
+    public let textInputHasUsername: Bool?
+    public let textInputHasPassword: Bool?
+    /// True when macOS secure input prevents typing into a non-page field on the host.
+    public let textInputBlocked: Bool?
     /// The site the page is on now, which a sign-in moves on from. An older host sends neither.
     public let siteHost: String?
     public let siteOrigin: String?
+    /// True when the host understands `TakeoverInputEvent.secretRole` and re-checks origins at fill time.
+    public let supportsCredentialFill: Bool?
 
     public init(
         accepted: Bool, geometryGeneration: Int, textInputFocused: Bool = false, rejectedStaleGeometry: Bool = false,
-        textInputPoint: TakeoverPoint? = nil, siteHost: String? = nil, siteOrigin: String? = nil
+        textInputPoint: TakeoverPoint? = nil, textInputRect: TakeoverRect? = nil,
+        textInputKind: TakeoverFieldKind? = nil, textInputHasUsername: Bool? = nil,
+        textInputHasPassword: Bool? = nil, textInputBlocked: Bool? = nil,
+        siteHost: String? = nil, siteOrigin: String? = nil, supportsCredentialFill: Bool? = nil
     ) {
         (self.accepted, self.geometryGeneration, self.textInputFocused, self.rejectedStaleGeometry) = (
             accepted, geometryGeneration, textInputFocused, rejectedStaleGeometry
         )
-        (self.textInputPoint, self.siteHost, self.siteOrigin) = (textInputPoint, siteHost, siteOrigin)
+        (self.textInputPoint, self.textInputRect, self.textInputKind, self.textInputBlocked) = (
+            textInputPoint, textInputRect, textInputKind, textInputBlocked
+        )
+        (self.textInputHasUsername, self.textInputHasPassword) = (textInputHasUsername, textInputHasPassword)
+        (self.siteHost, self.siteOrigin, self.supportsCredentialFill) = (siteHost, siteOrigin, supportsCredentialFill)
+    }
+
+    public init(from decoder: Decoder) throws {
+        let container = try decoder.container(keyedBy: CodingKeys.self)
+        accepted = try container.decode(Bool.self, forKey: .accepted)
+        geometryGeneration = try container.decode(Int.self, forKey: .geometryGeneration)
+        textInputFocused = try container.decode(Bool.self, forKey: .textInputFocused)
+        rejectedStaleGeometry = try container.decode(Bool.self, forKey: .rejectedStaleGeometry)
+        textInputPoint = try container.decodeIfPresent(TakeoverPoint.self, forKey: .textInputPoint)
+        textInputRect = try container.decodeIfPresent(TakeoverRect.self, forKey: .textInputRect)
+        // An unknown future field kind falls back to nil rather than breaking the live stream.
+        textInputKind = try? container.decodeIfPresent(TakeoverFieldKind.self, forKey: .textInputKind)
+        textInputHasUsername = try container.decodeIfPresent(Bool.self, forKey: .textInputHasUsername)
+        textInputHasPassword = try container.decodeIfPresent(Bool.self, forKey: .textInputHasPassword)
+        textInputBlocked = try container.decodeIfPresent(Bool.self, forKey: .textInputBlocked)
+        siteHost = try container.decodeIfPresent(String.self, forKey: .siteHost)
+        siteOrigin = try container.decodeIfPresent(String.self, forKey: .siteOrigin)
+        supportsCredentialFill = try container.decodeIfPresent(Bool.self, forKey: .supportsCredentialFill)
     }
 }
 

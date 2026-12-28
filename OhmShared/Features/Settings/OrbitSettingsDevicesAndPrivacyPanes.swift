@@ -604,11 +604,9 @@ struct OrbitPrivacySettingsPane: View {
                 }
                 OrbitSettingsRow("Permissions") {
                     OrbitSystemPermissionsSection()
+                        .frame(width: 470, alignment: .leading)
                 }
                 .orbitSettingsGroup()
-                OrbitSettingsCaption(
-                    Text("Updates automatically when you change a permission in System Settings."),
-                    underCheckbox: true)
             }
             .sheet(item: $sheet) { sheet in
                 if let space = selectedSpace {
@@ -625,7 +623,9 @@ struct OrbitPrivacySettingsPane: View {
             OrbitSettingsFormSheet(
                 title: "Clear Data…", isReady: !categories.isEmpty && !isClearing, action: { askToClear(space) }
             ) {
-                OrbitSettingsPopUp("Clear", selection: $range, width: 200) { rangeOptions }
+                OrbitSettingsPopUp("Clear", selection: $range, width: OrbitSettingsMetrics.compactPopUpWidth) {
+                    rangeOptions
+                }
                 categoryToggles
                 OrbitSettingsCaption(failure: clearOutcome)
             }
@@ -635,7 +635,7 @@ struct OrbitPrivacySettingsPane: View {
         private var websiteDataSheet: some View {
             let sites = websiteData?.sites(matching: websiteQuery) ?? []
             let isBusy = websiteData?.isRemoving != false
-            return OrbitSettingsSheet {
+            return OrbitSettingsSheet("Website Data") {
                 OrbitSettingsSearchField(text: $websiteQuery)
                 List(sites, id: \.site, selection: $selectedSites) { Text(verbatim: $0.site) }
                     .overlay { if websiteData?.sites == nil { ProgressView() } }

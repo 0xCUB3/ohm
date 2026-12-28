@@ -15,7 +15,7 @@ struct OrbitWebsitePermissionsSheet: View {
     }
 
     var body: some View {
-        OrbitSettingsSheet {
+        OrbitSettingsSheet("Website Permissions") {
             OrbitSettingsSearchField(text: $query)
             List(records, selection: $selected) { row($0) }
                 .orbitSettingsList(empty: records.isEmpty && query.isEmpty ? "No Website Permissions" : nil)
