@@ -28,9 +28,16 @@ public sealed class UrlScheme {
     /// file URL is asking to read the person's disk.
     public static readonly UrlScheme File = new("file", ExternalSchemeDisposition.Blocked,
         appInitiatedDisposition: ExternalSchemeDisposition.Engine);
+    /// Apple's Safari-escape schemes, used by sites to break out of an
+    /// embedded WebView; Ohm keeps the person in Ohm instead of prompting to
+    /// open Safari.
+    public static readonly UrlScheme XSafariHttp = new("x-safari-http", ExternalSchemeDisposition.Blocked);
+    public static readonly UrlScheme XSafariHttps = new("x-safari-https", ExternalSchemeDisposition.Blocked);
 
-    public static IReadOnlyList<UrlScheme> All { get; } =
-        [Http, Https, About, Blob, ChromeExtension, OhmExtension, Data, WebKitExtension, JavaScript, File];
+    public static IReadOnlyList<UrlScheme> All { get; } = [
+        Http, Https, About, Blob, ChromeExtension, OhmExtension, Data, WebKitExtension, JavaScript, File,
+        XSafariHttp, XSafariHttps
+    ];
 
     #endregion
 

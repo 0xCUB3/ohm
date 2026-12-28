@@ -46319,6 +46319,18 @@ struct UrlScheme: Hashable, Sendable {
         disposition: ExternalSchemeDisposition.blocked,
         appInitiatedDisposition: ExternalSchemeDisposition.engine
     )
+    static let xSafariHttp = UrlScheme(
+        tag: 10,
+        name: "x-safari-http",
+        disposition: ExternalSchemeDisposition.blocked,
+        appInitiatedDisposition: ExternalSchemeDisposition.blocked
+    )
+    static let xSafariHttps = UrlScheme(
+        tag: 11,
+        name: "x-safari-https",
+        disposition: ExternalSchemeDisposition.blocked,
+        appInitiatedDisposition: ExternalSchemeDisposition.blocked
+    )
 
     static let all: [UrlScheme] = [
         http,
@@ -46330,7 +46342,9 @@ struct UrlScheme: Hashable, Sendable {
         data,
         webKitExtension,
         javaScript,
-        file
+        file,
+        xSafariHttp,
+        xSafariHttps
     ]
 
     static func named(_ name: String?) -> UrlScheme? {
