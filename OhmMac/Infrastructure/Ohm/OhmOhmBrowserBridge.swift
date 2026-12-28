@@ -624,6 +624,7 @@ final class OhmOhmBrowserBridge: OhmBrowserBridge {
         if hiddenCopies.page(tabID) != nil { await silence(page) }
         // A Start Page only now shows a page.
         noteWork(on: tabID)
+        OhmPagePreviewCoordinator.shared.markPageDirty(page.enginePage.id)
         return try await summary(ofTab: tabID)
     }
 
@@ -2095,6 +2096,7 @@ final class OhmOhmBrowserBridge: OhmBrowserBridge {
         guard let mark = OhmAgentMark(gesture, at: rect, in: size) else { return }
         OhmPageMarks.shared.marks[tabID] = mark
         marked.insert(tabID)
+        OhmPagePreviewCoordinator.shared.markPageDirty(page.enginePage.id)
     }
 
     private enum InputDelivery {

@@ -386,11 +386,13 @@ struct OrbitMobileAskConversation: View {
             if pollKey.isRunning {
                 activeRunningChatIDs.insert(pollKey.chatID)
                 fetchedSettledSessionKeys.remove(sessionKey)
-                while !Task.isCancelled && OhmAIFeatures.shared.isEnabled {
+                while !Task.isCancelled && OhmAIFeatures.shared.isEnabled && scenePhase == .active {
+                    let needsLegacy = !ask.takeover.supportsPreviewStream(on: hostID)
                     await ask.takeover.refreshSurfaces(
-                        for: pollKey.chatID, remoteSessionID: sessionID, hostDeviceID: hostID, includePreviews: true)
-                    guard !Task.isCancelled, OhmAIFeatures.shared.isEnabled else { return }
-                    try? await Task.sleep(for: .milliseconds(1_500))
+                        for: pollKey.chatID, remoteSessionID: sessionID, hostDeviceID: hostID,
+                        includePreviews: needsLegacy)
+                    guard !Task.isCancelled, OhmAIFeatures.shared.isEnabled, scenePhase == .active else { return }
+                    try? await Task.sleep(for: .milliseconds(needsLegacy ? 1_500 : 3_000))
                 }
                 return
             }
@@ -398,8 +400,9 @@ struct OrbitMobileAskConversation: View {
             let justFinished = activeRunningChatIDs.contains(pollKey.chatID)
             let needsInitialFetch = !fetchedSettledSessionKeys.contains(sessionKey)
             guard justFinished || needsInitialFetch else { return }
+            let needsLegacy = !ask.takeover.supportsPreviewStream(on: hostID)
             let refreshed = await ask.takeover.refreshSurfaces(
-                for: pollKey.chatID, remoteSessionID: sessionID, hostDeviceID: hostID, includePreviews: true)
+                for: pollKey.chatID, remoteSessionID: sessionID, hostDeviceID: hostID, includePreviews: needsLegacy)
             guard refreshed, !Task.isCancelled else { return }
             activeRunningChatIDs.remove(pollKey.chatID)
             fetchedSettledSessionKeys.insert(sessionKey)
@@ -462,6 +465,7 @@ private struct OrbitMobileRemoteSurfaceSlot: View {
     let model: MobileBrowserRootModel
     let thread: BrowserAskThread
     let ask: AskSessionStore
+    @Environment(\.scenePhase) private var scenePhase
 
     // MARK: - Body
 
@@ -479,7 +483,8 @@ private struct OrbitMobileRemoteSurfaceSlot: View {
                     ask: ask,
                     hostName: ask.hostName(for: thread.hostDeviceID),
                     hostSymbol: ask.hosts.first { $0.id == thread.hostDeviceID }?.symbol ?? "desktopcomputer",
-                    openHere: { model.openLink($0, from: nil) }
+                    openHere: { model.openLink($0, from: nil) },
+                    isWatched: scenePhase == .active
                 )
             }
         }

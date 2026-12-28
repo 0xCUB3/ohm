@@ -778,6 +778,8 @@ final class OhmDeviceLinkBridge {
                     case .ended(let ended):
                         end = ended
                         break events
+                    case .preview:
+                        break
                     }
                 }
                 guard let pin, self?.screenShares[peerID] === pin else { return }
@@ -842,6 +844,25 @@ final class OhmDeviceLinkBridge {
         }
     }
 
+    func watchPreviews(_ request: PreviewWatchRequest, on id: UUID) async throws -> Bool {
+        try await call(id) { try await $0.watchPreviews(request) }
+    }
+
+    func subscribePreviewEvents(on id: UUID) async throws -> AsyncStream<PreviewImageEvent> {
+        let link = try await connect(try requireDevice(id))
+        let rawEvents = await link.session.subscribeEvents(capability: TakeoverWire.capabilityID, sessionID: nil)
+        return AsyncStream<PreviewImageEvent>(bufferingPolicy: .bufferingNewest(16)) { continuation in
+            let task = Task {
+                for await wire in rawEvents {
+                    guard case .preview(let preview) = TakeoverWire.decode(wire) else { continue }
+                    continuation.yield(preview)
+                }
+                continuation.finish()
+            }
+            continuation.onTermination = { _ in task.cancel() }
+        }
+    }
+
     func closeRemoteSurface(chatID: UUID, surfaceID: UUID, on id: UUID) async throws -> Bool {
         try await call(id) { try await $0.closeRemoteSurface(chatID: chatID, surfaceID: surfaceID) }
     }
@@ -860,6 +881,7 @@ final class OhmDeviceLinkBridge {
             let task = Task {
                 for await wire in rawEvents {
                     guard wire.sessionID == takeoverID, let event = TakeoverWire.decode(wire) else { continue }
+                    if case .preview = event { continue }
                     continuation.yield(event)
                     if case .ended = event { break }
                 }

@@ -1,0 +1,10 @@
+{
+  "entries": [
+    {
+      "id": "preview-cards-low-overhead",
+      "category": "improved",
+      "message": "Agent preview cards stay silent when nothing changes or nobody is looking, update at the card's exact display sharpness, and no longer wake hidden pages.",
+      "platforms": ["mac", "ios"]
+    }
+  ]
+}

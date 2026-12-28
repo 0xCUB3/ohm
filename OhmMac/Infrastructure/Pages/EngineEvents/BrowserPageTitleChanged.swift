@@ -4,5 +4,6 @@ struct BrowserPageTitleChanged: BrowserPageEngineEvent {
 
     func apply(to page: BrowserPage) {
         page.mediaSessionCoordinator?.ownerTitleDidChange()
+        OhmPagePreviewCoordinator.shared.markPageDirty(page.enginePage.id)
     }
 }

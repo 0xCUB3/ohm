@@ -41,6 +41,7 @@ final class OhmTakeoverEncoder: @unchecked Sendable {
     private var pool: CVPixelBufferPool?
     private var pooledSize = (0, 0)
     private var expectedRate = 0
+    private var paintoverActive = false
     private var lastEncoded: EncodedFrame?
     private var invalidated = false
 
@@ -126,16 +127,20 @@ final class OhmTakeoverEncoder: @unchecked Sendable {
     }
 
     /// Streaming waits for the output callback without draining VideoToolbox between frames.
-    func encodePicture(_ image: CGImage, prefersH264: Bool, forceKeyFrame: Bool, rate: Int) async -> EncodedFrame? {
+    func encodePicture(
+        _ image: CGImage, prefersH264: Bool, forceKeyFrame: Bool, rate: Int, paintover: Bool = false
+    ) async -> EncodedFrame? {
         let width = max(2, image.width / 2 * 2)
         let height = max(2, image.height / 2 * 2)
         if prefersH264, let buffer = makePixelBuffer(from: image, width: width, height: height),
-            case .frame(let frame) = await encode(.init(buffer: buffer), forceKeyFrame: forceKeyFrame, rate: rate),
+            case .frame(let frame) = await encode(
+                .init(buffer: buffer), forceKeyFrame: forceKeyFrame, rate: rate, paintover: paintover),
             !forceKeyFrame || frame.isKeyFrame
         {
             return frame
         }
-        return Self.encodeJPEG(image: image, maxBytes: Self.maxPayloadBytes)
+        return Self.encodeJPEG(
+            image: image, maxBytes: Self.maxPayloadBytes, initialQuality: paintover ? 0.90 : 0.72)
     }
 
     /// Keep the IOSurface alive without ever locking, drawing or copying its pixels.
@@ -149,16 +154,27 @@ final class OhmTakeoverEncoder: @unchecked Sendable {
         case dropped
     }
 
-    func encode(_ sample: DesktopSample, forceKeyFrame: Bool, rate: Int? = nil) async -> DesktopResult {
+    func encode(
+        _ sample: DesktopSample, forceKeyFrame: Bool, rate: Int? = nil, paintover: Bool = false
+    ) async -> DesktopResult {
         let buffer = sample.buffer
         let width = CVPixelBufferGetWidth(buffer)
         let height = CVPixelBufferGetHeight(buffer)
-        guard let session = ensureSession(width: width, height: height, desktop: rate == nil) else { return .dropped }
-        if let rate, expectedRate != rate {
+        let isDesktop = rate == nil
+        guard let session = ensureSession(width: width, height: height, desktop: isDesktop) else { return .dropped }
+        if let rate, expectedRate != rate || paintoverActive != paintover {
             expectedRate = rate
-            let bitrate = min(12_000_000, max(1_000_000, width * height * (rate + 10) / 8))
+            paintoverActive = paintover
+            let baseBitrate = min(12_000_000, max(1_000_000, width * height * (rate + 10) / 8))
+            let bitrate = paintover ? min(24_000_000, baseBitrate * 3) : baseBitrate
             VTSessionSetProperty(session, key: kVTCompressionPropertyKey_ExpectedFrameRate, value: rate as CFNumber)
             VTSessionSetProperty(session, key: kVTCompressionPropertyKey_AverageBitRate, value: bitrate as CFNumber)
+            Self.applyPaintover(paintover, to: session)
+        } else if isDesktop && paintoverActive != paintover {
+            paintoverActive = paintover
+            let bitrate = paintover ? min(40_000_000, desktopBitrate * 3) : desktopBitrate
+            Self.configureDesktopRate(session, bitrate: bitrate)
+            Self.applyPaintover(paintover, to: session)
         }
         let props: CFDictionary? =
             forceKeyFrame ? [kVTEncodeFrameOptionKey_ForceKeyFrame: kCFBooleanTrue] as CFDictionary : nil
@@ -177,6 +193,13 @@ final class OhmTakeoverEncoder: @unchecked Sendable {
             }
             if status != noErr { continuation.resume(returning: .dropped) }
         }
+    }
+
+    private static func applyPaintover(_ active: Bool, to session: VTCompressionSession) {
+        let quality: Double = active ? 0.95 : 0.65
+        VTSessionSetProperty(session, key: kVTCompressionPropertyKey_Quality, value: quality as CFNumber)
+        let maxQP: Int = active ? 14 : 38
+        VTSessionSetProperty(session, key: kVTCompressionPropertyKey_MaxAllowedFrameQP, value: maxQP as CFNumber)
     }
 
     private func ensureSession(width: Int, height: Int, desktop: Bool = false) -> VTCompressionSession? {
@@ -224,6 +247,7 @@ final class OhmTakeoverEncoder: @unchecked Sendable {
             }
             session = created
             expectedRate = 0
+            paintoverActive = false
             desktopBitrate = bitrate
             configuredSize = (width, height)
             return created
@@ -403,6 +427,7 @@ final class OhmTakeoverCapture {
         private let lock = NSLock()
         private var latest: OhmTakeoverEncoder.DesktopSample?
         private var dirty = false
+        private var nextIsPaintover = false
         private var refinement: Task<Void, Never>?
         private var invalidated = false
         private let failed: @Sendable () -> Void
@@ -446,6 +471,7 @@ final class OhmTakeoverCapture {
                 guard !invalidated else { return }
                 latest = sample
                 dirty = true
+                nextIsPaintover = false
                 refinement?.cancel()
                 // Never retain a surface in a timer. Each pass needs the usual credit and protection checks.
                 refinement = Task { [weak self] in
@@ -463,15 +489,22 @@ final class OhmTakeoverCapture {
             lock.withLock {
                 guard !Task.isCancelled, !invalidated, latest != nil else { return }
                 dirty = true
+                nextIsPaintover = true
                 wake.continuation.yield()
             }
         }
 
         func take(force: Bool) -> OhmTakeoverEncoder.DesktopSample? {
+            takeMarked(force: force)?.sample
+        }
+
+        func takeMarked(force: Bool) -> (sample: OhmTakeoverEncoder.DesktopSample, paintover: Bool)? {
             lock.withLock {
-                guard !invalidated, dirty || force else { return nil }
+                guard !invalidated, dirty || force, let latest else { return nil }
+                let paintover = dirty && nextIsPaintover && !force
                 dirty = false
-                return latest
+                nextIsPaintover = false
+                return (latest, paintover)
             }
         }
     }
@@ -545,9 +578,12 @@ final class OhmTakeoverCapture {
     private var forceNextKeyFrame = true
     var onFailure: (@MainActor () -> Void)?
     private var maxWidth: CGFloat
+    private var maxHeight: CGFloat?
     private var prefersH264: Bool
     private var residency: CorePage.ResidencyHold?
     private var rendering: EnginePage.RenderingHold?
+    private let liveDirtyID = UUID()
+    private var hasPendingPageChange = true
     private var windowPictures: OhmWindowPictures?
     private var keepAliveStream: SCStream?
     private var streamDelegate: StreamDelegate?
@@ -581,11 +617,13 @@ final class OhmTakeoverCapture {
     // MARK: - Initializers
 
     init(
-        source: Source, maxWidth: CGFloat, prefersH264: Bool, audience: SecretFieldCover.Audience = .anyone
+        source: Source, maxWidth: CGFloat, maxHeight: CGFloat? = nil, prefersH264: Bool,
+        audience: SecretFieldCover.Audience = .anyone
     ) {
         self.source = source
         self.audience = audience
         self.maxWidth = max(320, min(2560, maxWidth))
+        self.maxHeight = maxHeight.map { max(240, min(2560, $0)) }
         self.prefersH264 = prefersH264
         if case .browserPage(let page) = source {
             residency = page.corePage.acquireResidencyHold()
@@ -611,6 +649,11 @@ final class OhmTakeoverCapture {
                 ? page.viewportSize : Self.fallbackViewport
             // An agent that waits for the person lets its own hold go, and the page has to go on rendering then.
             rendering = page.enginePage.acquireRenderingHold(size: size)
+            hasPendingPageChange = true
+            OhmPagePreviewCoordinator.shared.registerLiveDirtyListener(id: liveDirtyID, page: page) { [weak self] in
+                self?.hasPendingPageChange = true
+                self?.nudge()
+            }
         case .desktop(let filter):
             let output = DesktopOutput { [weak self] in Task { @MainActor in self?.streamFailed() } }
             startDesktop(filter, output: output, hasCredit: hasCredit, onFrame: onFrame)
@@ -650,10 +693,11 @@ final class OhmTakeoverCapture {
             var drops = 0
             for await _ in output.wake.stream {
                 guard let self, !isStopped, !Task.isCancelled else { return }
-                guard hasCredit(), let sample = output.take(force: forceNextKeyFrame) else { continue }
+                guard hasCredit(), let taken = output.takeMarked(force: forceNextKeyFrame) else { continue }
                 let force = forceNextKeyFrame
                 forceNextKeyFrame = false
-                let result = await encoder.encode(sample, forceKeyFrame: force)
+                let result = await encoder.encode(
+                    taken.sample, forceKeyFrame: force, paintover: taken.paintover && !force)
                 guard !isStopped, !Task.isCancelled, output.isValid else { return }
                 switch result {
                 case .oversized:
@@ -724,15 +768,25 @@ final class OhmTakeoverCapture {
 
     private func configureSize(_ config: SCStreamConfiguration, filter: SCContentFilter) {
         let size = filter.contentRect.size
-        let scale = min(CGFloat(filter.pointPixelScale), maxWidth / max(1, size.width))
+        let widthScale = maxWidth / max(1, size.width)
+        let heightScale = maxHeight.map { $0 / max(1, size.height) } ?? .greatestFiniteMagnitude
+        let scale = min(CGFloat(filter.pointPixelScale), widthScale, heightScale)
         config.width = max(2, Int(size.width * scale) / 2 * 2)
         config.height = max(2, Int(size.height * scale) / 2 * 2)
     }
 
-    func updateViewport(width: CGFloat) {
-        let clamped = max(320, min(2560, width))
-        guard abs(clamped - maxWidth) >= 24 else { return }
-        maxWidth = clamped
+    func updateViewport(width: CGFloat, height: CGFloat? = nil) {
+        let clampedW = max(320, min(2560, width))
+        let clampedH = height.map { max(240, min(2560, $0)) }
+        let heightChanged =
+            switch (clampedH, maxHeight) {
+            case (let next?, let old?): abs(next - old) >= 24
+            case (nil, nil): false
+            default: true
+            }
+        guard abs(clampedW - maxWidth) >= 24 || heightChanged else { return }
+        maxWidth = clampedW
+        maxHeight = clampedH ?? maxHeight
         windowPictures = nil
         if case .desktop(let filter) = source, let config = desktopConfiguration, let stream = keepAliveStream {
             configureSize(config, filter: filter)
@@ -744,6 +798,7 @@ final class OhmTakeoverCapture {
     }
     func nudge() {
         lastActivity = .now
+        if case .browserPage = source { hasPendingPageChange = true }
         sleepTask?.cancel()
     }
     func requestKeyFrame() {
@@ -786,6 +841,7 @@ final class OhmTakeoverCapture {
         }
         switch source {
         case .browserPage(let page):
+            OhmPagePreviewCoordinator.shared.unregisterLiveDirtyListener(id: liveDirtyID)
             if let rendering { page.enginePage.releaseRendering(rendering) }
             rendering = nil
             residency?.release()
@@ -805,20 +861,111 @@ final class OhmTakeoverCapture {
         windowPictures = nil
     }
 
-    /// Captures a single redacted JPEG thumbnail for a remote agent surface card.
+    /// Captures a single redacted thumbnail for a remote agent surface card without waking hidden pages.
     static func snapshotPreview(for source: Source, width: CGFloat = 640) async -> Data? {
-        guard let cgImage = await captureOnce(for: source, width: width) else { return nil }
+        let clamped = max(64, Int(width.rounded()))
+        guard let cgImage = await snapshotPreviewImage(for: source, pixelWidth: clamped, pixelHeight: nil) else {
+            return nil
+        }
         return await Task.detached(priority: .utility) {
-            OhmTakeoverEncoder.encodeJPEG(
-                image: cgImage, maxBytes: TakeoverWire.maxPreviewPayloadBytes, initialQuality: 0.65)?.payload
+            encodePreview(cgImage, format: .jpeg)
         }.value
+    }
+
+    /// Captures a single redacted `CGImage` sized to exact target card pixels (`pixelWidth × pixelHeight`),
+    /// scaled once from the top without upscaling and without making hidden WebKit pages visible.
+    static func snapshotPreviewImage(
+        for source: Source, pixelWidth: Int, pixelHeight: Int?
+    ) async -> CGImage? {
+        let clampedWidth = max(64, min(1024, pixelWidth))
+        let clampedHeight = pixelHeight.map { max(64, min(1024, $0)) }
+        let pointWidth: CGFloat
+        switch source {
+        case .browserPage(let page):
+            let hostScale = max(1, page.nativeView.window?.backingScaleFactor ?? NSScreen.main?.backingScaleFactor ?? 2)
+            let desired = CGFloat(clampedWidth) / hostScale
+            let viewportWidth = page.viewportSize.width
+            pointWidth = viewportWidth > 0 ? min(viewportWidth, max(1, desired)) : max(1, desired)
+        case .appWindow:
+            pointWidth = CGFloat(clampedWidth)
+        case .device:
+            pointWidth = min(CGFloat(clampedWidth), devicePreviewWidth)
+        case .desktop:
+            return nil
+        }
+        guard let captured = await captureOnce(for: source, width: pointWidth) else { return nil }
+        guard let targetHeight = clampedHeight else { return captured }
+        return await Task.detached(priority: .utility) {
+            exactPreviewFit(captured, targetWidth: clampedWidth, targetHeight: targetHeight)
+        }.value
+    }
+
+    /// Encodes a preview thumbnail at quality tuned for crisp UI text and low CPU cost.
+    nonisolated static func encodePreview(
+        _ image: CGImage, format: PreviewImageFormat, maxBytes: Int = TakeoverWire.maxPreviewPayloadBytes
+    ) -> Data? {
+        switch format {
+        case .jpeg:
+            return OhmTakeoverEncoder.encodeJPEG(image: image, maxBytes: maxBytes, initialQuality: 0.78)?.payload
+        case .heic:
+            var quality: CGFloat = 0.75
+            for _ in 0..<4 {
+                let output = NSMutableData()
+                guard let dest = CGImageDestinationCreateWithData(output, "public.heic" as CFString, 1, nil) else {
+                    return nil
+                }
+                CGImageDestinationAddImage(
+                    dest, image, [kCGImageDestinationLossyCompressionQuality: quality] as CFDictionary)
+                if CGImageDestinationFinalize(dest), output.length > 0, output.length <= maxBytes {
+                    return output as Data
+                }
+                quality = max(0.4, quality - 0.12)
+            }
+            return nil
+        }
+    }
+
+    /// Fits `image` to exact `targetWidth × targetHeight` pixels aligned at the top edge.
+    /// Crops directly with zero resampling when already matching width; never upscales beyond source pixels.
+    nonisolated static func exactPreviewFit(_ image: CGImage, targetWidth: Int, targetHeight: Int) -> CGImage? {
+        guard image.width > 0, image.height > 0, targetWidth > 0, targetHeight > 0 else { return nil }
+        if image.width <= targetWidth {
+            let cropHeight = min(image.height, targetHeight)
+            if image.width == targetWidth && image.height == cropHeight { return image }
+            return image.cropping(to: CGRect(x: 0, y: 0, width: image.width, height: cropHeight)) ?? image
+        }
+        let scale = CGFloat(targetWidth) / CGFloat(image.width)
+        let scaledHeight = max(1, Int((CGFloat(image.height) * scale).rounded()))
+        let outWidth = targetWidth
+        let outHeight = min(targetHeight, scaledHeight)
+        let space =
+            image.colorSpace.flatMap { $0.model == .rgb && $0.supportsOutput ? $0 : nil }
+            ?? CGColorSpace(name: CGColorSpace.sRGB)!
+        guard
+            let context = CGContext(
+                data: nil, width: outWidth, height: outHeight, bitsPerComponent: 8, bytesPerRow: 0, space: space,
+                bitmapInfo: CGImageAlphaInfo.premultipliedFirst.rawValue | CGBitmapInfo.byteOrder32Little.rawValue)
+        else { return nil }
+        context.setBlendMode(.copy)
+        context.interpolationQuality = .high
+        // Top-align in Core Graphics bottom-left coordinates so top of page fills the card.
+        let drawY = CGFloat(outHeight) - CGFloat(scaledHeight)
+        context.draw(image, in: CGRect(x: 0, y: drawY, width: CGFloat(outWidth), height: CGFloat(scaledHeight)))
+        return context.makeImage()
+    }
+
+    static func ensureDetachedBounds(for page: BrowserPage) {
+        if page.nativeView.window == nil, page.nativeView.bounds.width < 1 || page.nativeView.bounds.height < 1 {
+            page.nativeView.frame = CGRect(origin: .zero, size: fallbackViewport)
+        }
     }
 
     private static func captureOnce(for source: Source, width: CGFloat) async -> CGImage? {
         switch source {
         case .browserPage(let page):
-            let held = shouldHold(page) && page.enginePage.holdRendering(true, size: fallbackViewport)
-            defer { if held { _ = page.enginePage.holdRendering(false, size: .zero) } }
+            // Never flip a hidden WebKit page visible just to snapshot it: detached snapshots work directly
+            // once the view has non-zero bounds.
+            ensureDetachedBounds(for: page)
             return await browserCGImage(from: page, width: width)
         case .desktop: return nil
         case .appWindow(_, let window):
@@ -859,6 +1006,8 @@ final class OhmTakeoverCapture {
         onFrame: @escaping @MainActor (OhmTakeoverEncoder.EncodedFrame, Bool) async -> Bool
     ) async {
         var sentFirst = false
+        var paintoverLeft = 0
+        var paintoverAt: ContinuousClock.Instant?
         while !Task.isCancelled && !isStopped {
             guard hasCredit() else {
                 guard !isStopped else { return }
@@ -875,6 +1024,38 @@ final class OhmTakeoverCapture {
             capturedDocument = document
             let refresh = forceNextKeyFrame
             forceNextKeyFrame = false
+
+            // For browser pages, once the frame and its sharp paint-over passes are sent, sleep silently
+            // until a real engine/agent/mutation signal wakes us (no fingerprint polling).
+            if case .browserPage = source, !refresh, !hasPendingPageChange {
+                if paintoverLeft > 0, let due = paintoverAt, let image = lastPicture, sentFirst, prefersH264 {
+                    if due > .now {
+                        let sleeper = Task<Void, Never> { try? await Task.sleep(until: due, clock: .continuous) }
+                        sleepTask = sleeper
+                        await sleeper.value
+                        sleepTask = nil
+                        continue
+                    }
+                    paintoverLeft -= 1
+                    paintoverAt = paintoverLeft > 0 ? .now + .milliseconds(35) : nil
+                    let refined = await Task.detached(priority: .userInitiated) { [encoder] in
+                        await encoder.encodePicture(
+                            image, prefersH264: true, forceKeyFrame: false, rate: 8, paintover: true)
+                    }.value
+                    guard !isStopped, !Task.isCancelled else { return }
+                    if let encoded = refined, frameIsCurrent, hasCredit() {
+                        _ = await onFrame(encoded, false)
+                    }
+                    continue
+                }
+                let sleeper = Task<Void, Never> { try? await Task.sleep(for: .seconds(86_400)) }
+                sleepTask = sleeper
+                await sleeper.value
+                sleepTask = nil
+                continue
+            }
+
+            if case .browserPage = source { hasPendingPageChange = false }
             let capture = await captureFrame(refresh: refresh)
             if case .picture(let image) = capture, frameIsCurrent, hasCredit() {
                 let previous = refresh ? nil : lastPicture
@@ -886,7 +1067,7 @@ final class OhmTakeoverCapture {
                         return (changed: false, frame: nil as OhmTakeoverEncoder.EncodedFrame?)
                     }
                     let frame = await encoder.encodePicture(
-                        image, prefersH264: useH264, forceKeyFrame: force, rate: rate)
+                        image, prefersH264: useH264, forceKeyFrame: force, rate: rate, paintover: false)
                     return (changed: true, frame: frame)
                 }.value
                 guard !isStopped, !Task.isCancelled else { return }
@@ -896,6 +1077,14 @@ final class OhmTakeoverCapture {
                         needsIDR = encoded.encoding == .jpeg
                         sentFirst = true
                         lastActivity = .now
+                        if prefersH264, encoded.encoding == .h264AVCC {
+                            paintoverLeft = 3
+                            paintoverAt = .now + .milliseconds(150)
+                        } else if case .browserPage = source, prefersH264 {
+                            // First frame may be JPEG; schedule a sharp H.264 paint-over once settled.
+                            paintoverLeft = 3
+                            paintoverAt = .now + .milliseconds(150)
+                        }
                     } else {
                         forceNextKeyFrame = true
                     }
@@ -906,6 +1095,7 @@ final class OhmTakeoverCapture {
                 if refresh { forceNextKeyFrame = true }
             }
             guard !isStopped, !Task.isCancelled else { return }
+            if case .browserPage = source { continue }
             let quiet = ContinuousClock.now - lastActivity
             let interval = pace(after: quiet)
             let nextDeadline = started + interval
@@ -972,15 +1162,20 @@ final class OhmTakeoverCapture {
         return .picture(image)
     }
 
-    /// Finding a page's secrets reads its whole document, twice for each picture. While the page looks the same, the
-    /// last picture still covers them, so a page at rest is only looked at and never asked.
+    /// Finding a page's secrets reads its whole document, twice for each picture. Dirty signals guarantee this
+    /// runs only when the page actually changed, scaled to fit the viewer's requested pixel dimensions.
     private func capturePage(_ page: BrowserPage, refresh: Bool) async -> Capture {
-        // The viewer asks for pixels, and an engine takes points.
-        let width = maxWidth / max(1, page.nativeView.window?.backingScaleFactor ?? 1)
-        if !refresh, !isChanging, let shownFingerprint,
-            await page.pictureFingerprint(width: width) == shownFingerprint
-        {
-            return .unchanged
+        let hostScale = max(1, page.nativeView.window?.backingScaleFactor ?? NSScreen.main?.backingScaleFactor ?? 2)
+        let viewport = page.viewportSize
+        let width: CGFloat
+        if let maxHeight, viewport.width > 0, viewport.height > 0 {
+            let fitScale = min(
+                1, min(maxWidth / (viewport.width * hostScale), maxHeight / (viewport.height * hostScale)))
+            width = max(1, viewport.width * fitScale)
+        } else if viewport.width > 0 {
+            width = max(1, min(viewport.width, maxWidth / hostScale))
+        } else {
+            width = max(1, maxWidth / hostScale)
         }
         guard !isStopped, let covered = await page.coveredPicture(width: width, for: audience, fingerprints: true),
             !isStopped

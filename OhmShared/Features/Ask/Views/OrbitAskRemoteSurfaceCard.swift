@@ -16,6 +16,7 @@ struct OrbitAskRemoteSurfaceDeck: View {
     let hostSymbol: String
     /// Opens a page's address on this device. Without one, the chat's own way of opening links does.
     var openHere: ((URL) -> Bool)? = nil
+    var isWatched: Bool = true
 
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @Environment(\.ohmAccent) private var ohmAccent
@@ -85,7 +86,8 @@ struct OrbitAskRemoteSurfaceDeck: View {
                             ask: ask,
                             hostName: hostName,
                             hostSymbol: hostSymbol,
-                            openHere: openHere
+                            openHere: openHere,
+                            isWatched: isWatched
                         )
                         .frame(maxWidth: prefersCornerCard ? 360 : .infinity, alignment: .leading)
                         .transition(reduceMotion ? .opacity : OhmMotion.inPlaceTransition)
@@ -194,6 +196,7 @@ struct OrbitAskRemoteSurfaceInlineCard: View {
     let hostName: String
     let hostSymbol: String
     var openHere: ((URL) -> Bool)? = nil
+    var isWatched: Bool = true
 
     @Environment(\.ohmAccent) private var ohmAccent
     @Environment(\.self) private var environment
@@ -348,16 +351,20 @@ struct OrbitAskRemoteSurfaceInlineCard: View {
         Button {
             openSurface()
         } label: {
-            OrbitAskRemotePreviewImage(surface: surface, symbolSize: 28, placeholderRingSize: 18)
-                .frame(maxWidth: .infinity)
-                .aspectRatio(surface.aspect ?? 16 / 10, contentMode: .fit)
-                .frame(maxWidth: surface.aspect.map { $0 * Self.tallestPreview } ?? .infinity)
-                .background(.background)
-                .clipShape(Self.previewShape)
-                .overlay {
-                    Self.previewShape.strokeBorder(.primary.opacity(isPreviewHovered ? 0.18 : 0.10), lineWidth: 0.5)
-                }
-                .contentShape(Self.previewShape)
+            OrbitAskRemotePreviewImage(
+                surface: surface, symbolSize: 28, placeholderRingSize: 18, takeover: ask.takeover,
+                threadID: thread.id, hostDeviceID: thread.hostDeviceID, remoteSessionID: thread.remoteSessionID,
+                isWatched: isWatched
+            )
+            .frame(maxWidth: .infinity)
+            .aspectRatio(surface.aspect ?? 16 / 10, contentMode: .fit)
+            .frame(maxWidth: surface.aspect.map { $0 * Self.tallestPreview } ?? .infinity)
+            .background(.background)
+            .clipShape(Self.previewShape)
+            .overlay {
+                Self.previewShape.strokeBorder(.primary.opacity(isPreviewHovered ? 0.18 : 0.10), lineWidth: 0.5)
+            }
+            .contentShape(Self.previewShape)
         }
         .buttonStyle(OrbitFavoriteTileButtonStyle(pressedScale: 0.985))
         .frame(maxWidth: .infinity)
@@ -391,48 +398,60 @@ struct OrbitAskRemoteSurfaceInlineCard: View {
 
 // MARK: - Shared Remote Preview Image
 
-/// Decodes and caches a remote surface's redacted JPEG thumbnail off the main thread.
-/// Fades in only for the first frame so live refreshes never flicker.
+/// Shows a remote surface's exact-pixel redacted thumbnail from the controller's event stream,
+/// keeping the previous frame while resizing and falling back to legacy inline JPEG bytes for older hosts.
 struct OrbitAskRemotePreviewImage: View {
-    // MARK: - Static Variables
+    // MARK: - Types
 
-    private static let previewCache: NSCache<NSString, CGImage> = {
-        let cache = NSCache<NSString, CGImage>()
-        cache.countLimit = 32
-        cache.totalCostLimit = 12 * 1024 * 1024
-        #if os(iOS)
-            NotificationCenter.default.addObserver(
-                forName: Notification.Name("UIApplicationDidReceiveMemoryWarningNotification"), object: nil,
-                queue: .main
-            ) { _ in
-                MainActor.assumeIsolated { Self.previewCache.removeAllObjects() }
-            }
-        #endif
-        return cache
-    }()
+    private struct WatchKey: Equatable {
+        let surfaceID: UUID
+        let threadID: UUID?
+        let hostDeviceID: UUID?
+        let remoteSessionID: UUID?
+        let pixelWidth: Int
+        let pixelHeight: Int
+        let isWatched: Bool
+    }
 
     // MARK: - Variables
 
     let surface: AskRemoteSurface
     var symbolSize: CGFloat = 24
     var placeholderRingSize: CGFloat = 18
+    var takeover: AskTakeoverController? = nil
+    var threadID: UUID? = nil
+    var hostDeviceID: UUID? = nil
+    var remoteSessionID: UUID? = nil
+    var isWatched: Bool = true
 
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
-    @State private var decodedImage: CGImage?
-    @State private var decodedSurfaceID: UUID?
+    @Environment(\.displayScale) private var displayScale
+    @State private var viewSize: CGSize = .zero
+    @State private var legacyImage: CGImage?
+    @State private var legacySurfaceID: UUID?
+
+    private var watchKey: WatchKey {
+        let scale = max(1, displayScale)
+        let pixelW = viewSize.width >= 1 ? max(64, Int((viewSize.width * scale).rounded())) : 0
+        let pixelH = viewSize.height >= 1 ? max(64, Int((viewSize.height * scale).rounded())) : 0
+        return WatchKey(
+            surfaceID: surface.id, threadID: threadID, hostDeviceID: hostDeviceID,
+            remoteSessionID: remoteSessionID, pixelWidth: pixelW, pixelHeight: pixelH, isWatched: isWatched)
+    }
+
+    private var streamedImage: CGImage? {
+        guard let takeover, let threadID else { return nil }
+        return takeover.previewSnapshot(for: surface.id, in: threadID)?.image
+    }
 
     // MARK: - Body
 
     var body: some View {
-        let key = surface.previewJPEG.flatMap { data in
-            data.isEmpty ? nil : Self.cacheKey(surfaceID: surface.id, data: data)
-        }
-        let cached = key.flatMap { Self.previewCache.object(forKey: $0) }
-        let shown = cached ?? (decodedSurfaceID == surface.id ? decodedImage : nil)
+        let shown = streamedImage ?? (legacySurfaceID == surface.id ? legacyImage : nil)
         Color.clear
             .overlay(alignment: shown == nil ? .center : .top) {
                 if let shown {
-                    Image(decorative: shown, scale: 1)
+                    Image(decorative: shown, scale: max(1, displayScale))
                         .resizable()
                         .aspectRatio(contentMode: .fill)
                 } else if surface.isWorking {
@@ -445,57 +464,52 @@ struct OrbitAskRemotePreviewImage: View {
                 }
             }
             .clipped()
-            .task(id: key) {
-                guard let key, let data = surface.previewJPEG, !data.isEmpty else {
-                    decodedSurfaceID = surface.id
-                    decodedImage = nil
+            .onGeometryChange(for: CGSize.self) { proxy in
+                proxy.size
+            } action: { newSize in
+                if abs(newSize.width - viewSize.width) >= 1 || abs(newSize.height - viewSize.height) >= 1 {
+                    viewSize = newSize
+                }
+            }
+            .task(id: watchKey) {
+                let key = watchKey
+                guard let takeover, let threadID = key.threadID, let hostID = key.hostDeviceID,
+                    let sessionID = key.remoteSessionID, key.isWatched, key.pixelWidth >= 64, key.pixelHeight >= 64
+                else {
+                    if let takeover, let threadID = key.threadID {
+                        takeover.removePreviewInterest(for: key.surfaceID, in: threadID)
+                    }
                     return
                 }
-                if let hit = Self.previewCache.object(forKey: key) {
-                    decodedSurfaceID = surface.id
-                    decodedImage = hit
+                takeover.setPreviewInterest(
+                    for: key.surfaceID, in: threadID, hostDeviceID: hostID, remoteSessionID: sessionID,
+                    pixelWidth: key.pixelWidth, pixelHeight: key.pixelHeight)
+            }
+            .onDisappear {
+                if let takeover, let threadID {
+                    takeover.removePreviewInterest(for: surface.id, in: threadID)
+                }
+            }
+            .task(id: surface.previewJPEG) {
+                guard streamedImage == nil else { return }
+                guard let data = surface.previewJPEG, !data.isEmpty else {
+                    if legacySurfaceID == surface.id { legacyImage = nil }
                     return
                 }
                 let decoded = await Task.detached(priority: .utility) {
                     AskTakeoverDecoder.decodeJPEG(data)
                 }.value
                 guard !Task.isCancelled else { return }
-                if let decoded {
-                    let cost = max(data.count, decoded.bytesPerRow * decoded.height)
-                    Self.previewCache.setObject(decoded, forKey: key, cost: cost)
-                }
-                let isFirstFrame = decodedSurfaceID != surface.id || decodedImage == nil
-                if isFirstFrame, decoded != nil {
+                let isFirst = legacySurfaceID != surface.id || legacyImage == nil
+                if isFirst, decoded != nil {
                     withAnimation(OhmMotion.resolved(OhmMotion.hoverFade, reduceMotion: reduceMotion)) {
-                        decodedSurfaceID = surface.id
-                        decodedImage = decoded
+                        legacySurfaceID = surface.id
+                        legacyImage = decoded
                     }
                 } else {
-                    decodedSurfaceID = surface.id
-                    decodedImage = decoded
+                    legacySurfaceID = surface.id
+                    legacyImage = decoded
                 }
             }
-    }
-
-    // MARK: - Actions
-
-    private static func cacheKey(surfaceID: UUID, data: Data) -> NSString {
-        var hash: UInt64 = 14_695_981_039_346_656_037
-        let prime: UInt64 = 1_099_511_628_211
-        data.withUnsafeBytes { buffer in
-            let count = buffer.count
-            let step = max(1, count / 64)
-            var index = 0
-            while index < count {
-                hash ^= UInt64(buffer[index])
-                hash &*= prime
-                index += step
-            }
-            if count > 1 {
-                hash ^= UInt64(buffer[count - 1])
-                hash &*= prime
-            }
-        }
-        return "\(surfaceID.uuidString)-\(data.count)-\(String(hash, radix: 16))" as NSString
     }
 }

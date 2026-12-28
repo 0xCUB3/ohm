@@ -349,16 +349,19 @@ final class OhmDeviceLinkBridgeTests: XCTestCase {
     }
 
     func testStoppedDesktopCannotReuseALateSampleForAForcedKeyFrame() async throws {
+        // Desktop refinement passes carry paintover = true; initial motion frame does not.
         let output = OhmTakeoverCapture.DesktopOutput(failed: {})
         var buffer: CVPixelBuffer?
         XCTAssertEqual(CVPixelBufferCreate(nil, 16, 16, kCVPixelFormatType_32BGRA, nil, &buffer), kCVReturnSuccess)
         let sample = OhmTakeoverEncoder.DesktopSample(buffer: try XCTUnwrap(buffer))
         output.store(sample)
-        XCTAssertNotNil(output.take(force: false))
+        let initial = try XCTUnwrap(output.takeMarked(force: false))
+        XCTAssertFalse(initial.paintover)
         XCTAssertNotNil(output.take(force: true))
         XCTAssertNil(output.take(force: false))
         try await Task.sleep(for: .milliseconds(180))
-        XCTAssertNotNil(output.take(force: false))
+        let refined = try XCTUnwrap(output.takeMarked(force: false))
+        XCTAssertTrue(refined.paintover)
         output.invalidate()
         output.store(sample)
         try await Task.sleep(for: .milliseconds(180))

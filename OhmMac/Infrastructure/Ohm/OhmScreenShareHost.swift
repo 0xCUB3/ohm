@@ -645,7 +645,9 @@ final class OhmScreenShareHost: NSObject, ScreenShareHosting {
                 sameProcess: sameProcess), eligible()
         else { throw ScreenShareAvailability.staleCatalog }
         // Releasing the previous hold can immediately evict an overdue tab.
-        let capture = OhmTakeoverCapture(source: source, maxWidth: CGFloat(request.viewportWidth), prefersH264: true)
+        let capture = OhmTakeoverCapture(
+            source: source, maxWidth: CGFloat(request.viewportWidth), maxHeight: CGFloat(request.viewportHeight),
+            prefersH264: true)
         guard capture.isActive else { throw ScreenShareAvailability.targetUnavailable }
         previous?.close()
         let stream = Stream(
@@ -804,7 +806,9 @@ final class OhmScreenShareHost: NSObject, ScreenShareHosting {
             stream.credits.acknowledge(ack)
             if blocked && stream.credits.hasCredit { stream.capture.creditAvailable() }
         }
-        if let width = request.viewportWidth { stream.capture.updateViewport(width: CGFloat(width)) }
+        if let width = request.viewportWidth {
+            stream.capture.updateViewport(width: CGFloat(width), height: request.viewportHeight.map(CGFloat.init))
+        }
         if request.requestKeyFrame { stream.capture.requestKeyFrame() }
         if !request.events.isEmpty {
             guard request.events.count <= 128,
