@@ -36,7 +36,7 @@ struct UnifiedGrammarTests {
                     ],
                     [
                         "type": "tool_use", "id": "t3", "name": "Bash",
-                        "input": ["command": "/usr/bin/swift test --filter Foo"],
+                        "input": ["description": "Run the tests", "command": "/usr/bin/swift test --filter Foo"],
                     ],
                     ["type": "tool_use", "id": "t4", "name": "Grep", "input": ["pattern": "HarnessEvent"]],
                     ["type": "tool_use", "id": "t5", "name": "WebSearch", "input": ["query": "swift testing"]],
@@ -54,7 +54,10 @@ struct UnifiedGrammarTests {
         #expect(events.contains(.reasoningDelta("Inspecting files first.")))
         #expect(events.contains(.toolCallDetail(callID: "t1", kind: .read, target: "/repo/Package.swift", count: nil)))
         #expect(events.contains(.toolCallDetail(callID: "t2", kind: .edit, target: "/repo/App.swift", count: nil)))
-        #expect(events.contains(.toolCallDetail(callID: "t3", kind: .command, target: "swift", count: nil)))
+        #expect(
+            events.contains(
+                .toolCallDetail(
+                    callID: "t3", kind: .command, target: "swift", count: nil, intent: "Run the tests")))
         #expect(events.contains(.toolCallDetail(callID: "t4", kind: .codeSearch, target: "HarnessEvent", count: nil)))
         #expect(events.contains(.toolCallDetail(callID: "t5", kind: .webSearch, target: "swift testing", count: nil)))
         #expect(events.contains(.toolCallDetail(callID: "t6", kind: .fetch, target: "https://example.com", count: nil)))

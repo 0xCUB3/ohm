@@ -949,7 +949,8 @@ extension WarmSessionHarness {
                 ? .toolCallStarted(name: name, callID: callID)
                 : .toolCallFinished(name: name, callID: callID, isError: isError, failure: failure),
             .toolCallDetail(
-                callID: callID, kind: kind, target: target, count: count, intent: HarnessToolKind.intent(in: input)),
+                callID: callID, kind: kind, target: target, count: count,
+                intent: HarnessToolKind.intent(in: input, of: kind)),
         ]
     }
     static func toolDetail(name: String, input: [String: Any]?) -> (kind: HarnessToolKind, target: String?, count: Int?)

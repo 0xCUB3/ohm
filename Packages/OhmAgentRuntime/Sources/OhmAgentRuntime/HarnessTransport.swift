@@ -1134,6 +1134,11 @@ public enum HarnessToolKind: String, Sendable, Codable, Equatable, Hashable {
         return single.count > maxLength ? String(single.prefix(max(1, maxLength - 1))) + "…" : single
     }
 
+    /// What the agent says a call is for. A command's own description says it better than its code.
+    static func intent(in input: [String: Any]?, of kind: HarnessToolKind) -> String? {
+        intent(in: input) ?? (kind == .command ? intent(in: ["intent": input?["description"] ?? ""]) : nil)
+    }
+
     static func intent(in call: [String: Any]?) -> String? {
         guard let call else { return nil }
         if let raw = call["intent"] as? String {
