@@ -328,7 +328,7 @@ final class OrbitAskTextScroller: NSScrollView {
         super.init(frame: .zero)
         drawsBackground = false
         hasVerticalScroller = true
-        hasHorizontalScroller = true
+        hasHorizontalScroller = !text.shape.wraps
         autohidesScrollers = true
         scrollerStyle = .overlay
         verticalScrollElasticity = .none

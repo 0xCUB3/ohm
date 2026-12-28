@@ -514,6 +514,7 @@ enum AskWakeSource: String, Codable, Hashable, Sendable {
     case delegatedTask
     case backgroundTask
     case monitor
+    case download
     case scheduledTask
     case system
 }
@@ -532,6 +533,9 @@ struct AskPendingBackgroundTask: Identifiable, Hashable, Sendable {
     var source = AskWakeSource.backgroundTask
     var title: String
     var startedAt = Date()
+    var command: String? = nil
+    var output: String? = nil
+    var childThreadID: UUID? = nil
 }
 
 /// Delivery strategy when enqueueing a reactive wake turn.
@@ -785,8 +789,9 @@ struct BrowserAskLifecycleState: Hashable, Sendable {
         id: "working", title: String(localized: "Working"), pluralSuffix: String(localized: "working"),
         tone: .working, shellRank: 1, settleBlocker: String(localized: "Stop it before settling"))
     static let waiting = Self(
-        id: "waiting", title: String(localized: "Waiting…"), pluralSuffix: String(localized: "waiting"),
-        tone: .working, shellRank: 1, settleBlocker: String(localized: "Stop it before settling"))
+        id: "waiting", title: String(localized: "Waiting"), pluralSuffix: String(localized: "waiting"),
+        symbol: "circle.dashed", tone: .neutral, shellRank: 1,
+        settleBlocker: String(localized: "Stop it before settling"))
     static let unreachable = Self(
         id: "unreachable", title: String(localized: "Offline"), symbol: "wifi.slash",
         settleBlocker: String(localized: "Connect to its Mac before settling"))
@@ -808,7 +813,7 @@ struct BrowserAskLifecycleState: Hashable, Sendable {
     var shellRank: Int?
     var settleBlocker: String?
 
-    var showsSpinner: Bool { self == .working || self == .waiting }
+    var showsSpinner: Bool { self == .working }
     var surfacesInShellStatus: Bool { shellRank != nil }
     var shellStatusRank: Int { shellRank ?? 99 }
     func summaryLabel(count: Int) -> String { count <= 1 ? title : "\(count) \(pluralSuffix)" }

@@ -438,9 +438,16 @@ public struct RemotePendingBackgroundTask: Identifiable, Codable, Sendable, Equa
     public let source: String
     public let title: String
     public let startedAt: Date
+    public var command: String?
+    public var output: String?
 
-    public init(id: String, source: String, title: String, startedAt: Date) {
-        (self.id, self.source, self.title, self.startedAt) = (id, source, title, startedAt)
+    public init(
+        id: String, source: String, title: String, startedAt: Date,
+        command: String? = nil, output: String? = nil
+    ) {
+        (self.id, self.source, self.title, self.startedAt, self.command, self.output) = (
+            id, source, title, startedAt, command, output
+        )
     }
 }
 

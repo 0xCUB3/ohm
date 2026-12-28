@@ -181,6 +181,28 @@ public struct SecretPromptResponse: Sendable {
     public init(approved: Bool, values: [String: String]) { (self.approved, self.values) = (approved, values) }
 }
 
+public struct AgentWatchedDownload: Codable, Sendable, Equatable {
+    public let id: UUID
+    public let downloadID: UUID
+    public let title: String
+    public let state: String
+    public let path: String?
+
+    public init(id: UUID, downloadID: UUID, title: String, state: String, path: String?) {
+        self.id = id
+        self.downloadID = downloadID
+        self.title = title
+        self.state = state
+        self.path = path
+    }
+}
+
+public protocol AgentDownloadWatchHost: Sendable {
+    func watchDownload(id: UUID, title: String?, threadID: UUID) async throws -> AgentWatchedDownload
+    func unwatchDownload(id: UUID, threadID: UUID) async -> Bool
+    func listWatchedDownloads(threadID: UUID) async -> [AgentWatchedDownload]
+}
+
 /// Optional extension for hosts supporting thread fork, merge-back, worktree handoff, and reactive wakes.
 public protocol AgentThreadLifecycleHost: Sendable {
     func forkThread(sourceThreadID: UUID, title: String?) async throws -> String
@@ -911,6 +933,17 @@ public enum AgentToolCatalog {
                 "thread_send", ["threadId": s, "message": s, "mode": en(["auto", "queue", "steer"], "auto")],
                 required: ["threadId", "message"]),
             schema(
+                "watch_background",
+                [
+                    "action": en(["start", "list", "stop"], "start"),
+                    "id": str("Watch UUID (for stop)"),
+                    "title": str("Short human label shown in the Waiting row"),
+                    "command": str("Shell command to run detached outside this turn"),
+                    "folder": str("Optional working folder (same approval rules as workspace_run)"),
+                    "downloadId": str("Ohm download UUID from browser_menu(list: \"downloads\")"),
+                    "timeoutSeconds": int(3_600, min: 1, max: 86_400, "Max runtime in seconds"),
+                ]),
+            schema(
                 "watch_pull_request",
                 [
                     "action": watch, "id": str("PR watch UUID (for unwatch)"), "repository": str("owner/repo"),
@@ -1006,7 +1039,8 @@ public enum AgentToolCatalog {
     public static let orchestrationToolNames: Set<String> = [
         "orchestrator_capabilities", "delegate_task", "task_status", "task_cancel",
         "thread_list", "thread_read", "thread_launch", "thread_send",
-        "watch_pull_request", "schedule_task", "thread_fork", "thread_merge_back", "worktree_handoff",
+        "watch_background", "watch_pull_request", "schedule_task", "thread_fork", "thread_merge_back",
+        "worktree_handoff",
     ]
     public static let askMCPToolNames: Set<String> = Set(allTools.map(\.name))
     public static let askMCPTools: [AgentToolDefinition] = allTools
@@ -1019,7 +1053,8 @@ public enum AgentToolCatalog {
         "browser_tabs", "browser_open", "browser_close", "browser_copy", "browser_snapshot", "browser_act",
         "browser_batch", "browser_read", "browser_screenshot", "browser_navigate", "browser_inspect",
         "browser_sign_in", "browser_fetch", "browser_search", "browser_repl", "orchestrator_capabilities",
-        "delegate_task", "task_status", "task_cancel", "thread_read", "watch_pull_request", "schedule_task",
+        "delegate_task", "task_status", "task_cancel", "thread_read", "watch_background", "watch_pull_request",
+        "schedule_task",
         "memory_recall", "memory_remember", "ask_question", "tool_search", "tool_call",
     ]
     /// Accepted keys for strict `browser_*` argument validation (including internal/legacy aliases).
@@ -1115,6 +1150,8 @@ public actor AgentToolDispatcher {
     private var scheduledTaskStoreProvider: (@Sendable () async -> OhmScheduledTaskStore?)?
     private var watcherThreadID: UUID?
     private var pullRequestWatcherProvider: (@Sendable () async -> OhmPullRequestWatcher?)?
+    private var backgroundCommandWatcherProvider: (@Sendable () async -> OhmBackgroundCommandWatcher?)?
+    private var downloadWatchHostProvider: (@Sendable () async -> (any AgentDownloadWatchHost)?)?
     private var onDeviceOpened: (@Sendable (String) async -> Void)?
     private var isTabOwnedByOtherAgent: (@Sendable (UUID) async -> Bool)?
     private var allowsUnthreadedScheduleAccess = false
@@ -1173,8 +1210,16 @@ public actor AgentToolDispatcher {
         scheduledTaskStoreProvider = provider
     }
     public func setReactiveWatcherProviders(
-        threadID: UUID, pullRequestWatcher: (@Sendable () async -> OhmPullRequestWatcher?)?
-    ) { (watcherThreadID, pullRequestWatcherProvider) = (threadID, pullRequestWatcher) }
+        threadID: UUID,
+        pullRequestWatcher: (@Sendable () async -> OhmPullRequestWatcher?)?,
+        backgroundCommandWatcher: (@Sendable () async -> OhmBackgroundCommandWatcher?)? = nil,
+        downloadWatchHost: (@Sendable () async -> (any AgentDownloadWatchHost)?)? = nil
+    ) {
+        watcherThreadID = threadID
+        pullRequestWatcherProvider = pullRequestWatcher
+        backgroundCommandWatcherProvider = backgroundCommandWatcher
+        downloadWatchHostProvider = downloadWatchHost
+    }
     private func resolvedDeviceController() -> OhmDeviceController { ownedDeviceController ?? .shared }
     private func resolvedScheduledTaskStore() async throws -> OhmScheduledTaskStore {
         if let existing = ownedScheduledTaskStore { return existing }
@@ -1666,6 +1711,7 @@ public actor AgentToolDispatcher {
                 threadId: try Self.uuid("threadId", args), message: try Self.req("message", args),
                 mode: (Self.str("mode", args)).flatMap(AgentThreadSendMode.init(rawValue:)) ?? .auto)
             return try encodeCodable(try await requireOrchestrationHost(context: context).threadSend(req))
+        case "watch_background": return try await executeWatchBackground(args: args, context: context)
         case "watch_pull_request": return try await executeWatchPullRequest(args: args, context: context)
         case "thread_fork":
             let host = try requireThreadLifecycleHost(context: context)
@@ -1960,6 +2006,92 @@ public actor AgentToolDispatcher {
         }
         return lifecycle
     }
+    private func executeWatchBackground(args: [String: Any], context: AgentPolicyContext) async throws -> String {
+        guard !context.isPrivateSpace else { throw AgentDispatchError.privateSpaceReadBlocked }
+        guard let threadID = watcherThreadID else {
+            throw Self.blocked("Background watching is unavailable in this session.")
+        }
+        let action = Self.str("action", args) ?? "start"
+        switch action {
+        case "list":
+            let commands = await backgroundCommandWatcherProvider?()?.snapshots(forThread: threadID) ?? []
+            let downloads = await downloadWatchHostProvider?()?.listWatchedDownloads(threadID: threadID) ?? []
+            let commandItems = commands.map {
+                [
+                    "id": $0.id.uuidString,
+                    "kind": "command",
+                    "title": $0.title,
+                    "command": $0.command,
+                    "output": $0.output,
+                ]
+            }
+            let downloadItems = downloads.map {
+                [
+                    "id": $0.id.uuidString,
+                    "kind": "download",
+                    "downloadId": $0.downloadID.uuidString,
+                    "title": $0.title,
+                    "state": $0.state,
+                    "path": $0.path ?? "",
+                ]
+            }
+            return Self.json(["items": commandItems + downloadItems])
+        case "stop":
+            let id = try Self.uuid("id", args)
+            let stoppedCommand = await backgroundCommandWatcherProvider?()?.stop(id: id) ?? false
+            let stoppedDownload =
+                stoppedCommand
+                ? false
+                : await downloadWatchHostProvider?()?.unwatchDownload(id: id, threadID: threadID) ?? false
+            return Self.json(["ok": stoppedCommand || stoppedDownload, "id": id.uuidString])
+        case "start":
+            let rawDownload = Self.trimmed(Self.str("downloadId", args) ?? "")
+            if !rawDownload.isEmpty {
+                guard let downloadID = UUID(uuidString: rawDownload) else {
+                    throw Self.invalid("downloadId must be a valid UUID from browser_menu(list: \"downloads\")")
+                }
+                guard let host = await downloadWatchHostProvider?() else {
+                    throw Self.blocked("Download watching is unavailable in this session.")
+                }
+                let watched = try await host.watchDownload(
+                    id: downloadID, title: Self.str("title", args), threadID: threadID)
+                return try encodeCodable(watched)
+            }
+            let command = Self.trimmed(Self.str("command", args) ?? "")
+            guard !command.isEmpty else {
+                throw Self.invalid("watch_background start requires 'command' or 'downloadId'")
+            }
+            guard let watcher = await backgroundCommandWatcherProvider?() else {
+                throw Self.blocked("Background command watching is unavailable in this session.")
+            }
+            let mode = await context.currentPermissions().mode
+            guard mode != .look else {
+                throw AgentDispatchError.deniedByTrustDial(mode: mode, tool: "watch_background")
+            }
+            let spec = try await workspaceService.prepareBackgroundCommand(
+                command: command,
+                candidatePath: Self.str("folder", args) ?? Self.str("candidatePath", args),
+                timeoutSeconds: Self.dbl("timeoutSeconds", args),
+                context: context,
+                maxTimeout: OhmBackgroundCommandWatcher.maxTimeoutSeconds)
+            let title = Self.trimmed(Self.str("title", args) ?? "")
+            let watch = try watcher.start(
+                threadID: threadID,
+                title: title.isEmpty ? HarnessToolKind.readableCommandTitle(command) : title,
+                command: command,
+                spec: spec)
+            return Self.json([
+                "id": watch.id.uuidString,
+                "kind": "command",
+                "title": watch.title,
+                "workingDirectory": watch.workingDirectory,
+                "status": "running",
+                "next":
+                    "Running detached outside this turn at zero tokens. End your turn now; Ohm wakes this chat immediately when it finishes.",
+            ])
+        default: throw Self.invalid("Unknown watch_background action '\(action)'")
+        }
+    }
     private func executeWatchPullRequest(args: [String: Any], context: AgentPolicyContext) async throws -> String {
         let (threadID, watcher) = try await requireWatcher(pullRequestWatcherProvider, context: context)
         let action = try Self.req("action", args)
@@ -2092,8 +2224,8 @@ public actor AgentToolDispatcher {
             ["schedule_task", "watch_pull_request"]
         ),
         (
-            ["watch", "job", "jobs", "background", "monitor"],
-            ["watch_pull_request", "schedule_task"]
+            ["watch", "job", "jobs", "background", "monitor", "download", "wait"],
+            ["watch_background", "watch_pull_request", "schedule_task"]
         ), (["pr", "pull", "github", "ci", "checks", "review", "reviews"], ["watch_pull_request"]),
         (
             ["fork", "clone", "branch", "merge", "worktree", "handoff"],

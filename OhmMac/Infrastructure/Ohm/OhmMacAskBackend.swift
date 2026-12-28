@@ -56,6 +56,36 @@ final class OhmMacAskBackend: BrowserAskBackend {
         var folder: (told: FolderInstructions, known: FolderInstructions, sent: FolderInstructions)?
     }
 
+    private struct WatchedDownload: Identifiable {
+        let id: UUID
+        let downloadID: UUID
+        let threadID: UUID
+        let title: String
+        let startedAt: Date
+        let generation: UInt64?
+        var progress: String?
+    }
+
+    @MainActor
+    private final class DownloadWatchHostAdapter: AgentDownloadWatchHost {
+        private weak var backend: OhmMacAskBackend?
+
+        init(_ backend: OhmMacAskBackend) { self.backend = backend }
+
+        func watchDownload(id: UUID, title: String?, threadID: UUID) async throws -> AgentWatchedDownload {
+            guard let backend else { throw AgentDispatchError.blockedByPolicy("Download watching is unavailable.") }
+            return try backend.watchDownload(id: id, title: title, threadID: threadID)
+        }
+
+        func unwatchDownload(id: UUID, threadID: UUID) async -> Bool {
+            backend?.cancelDownloadWatch(id: id.uuidString, in: threadID) ?? false
+        }
+
+        func listWatchedDownloads(threadID: UUID) async -> [AgentWatchedDownload] {
+            backend?.listWatchedDownloads(in: threadID) ?? []
+        }
+    }
+
     private struct SavedSession: Codable, Equatable, Sendable {
         let providerID: String
         let sessionID: String
@@ -145,8 +175,11 @@ final class OhmMacAskBackend: BrowserAskBackend {
         self?.turns.isActive(threadID: threadID, turnID: turnID) == true
     }
     private var pullRequestWatcherStorage: OhmPullRequestWatcher?
-    /// The cancellation generation each watched pull request began in, so one from before a Stop never wakes
-    /// its chat.
+    private var commandWatcherStorage: OhmBackgroundCommandWatcher?
+    private var watchedDownloads: [UUID: WatchedDownload] = [:]
+    private var isFollowingDownloads = false
+    /// The cancellation generation each watched pull request or command began in, so one from before a Stop never
+    /// wakes its chat.
     private var watchGenerations: [UUID: UInt64] = [:]
     private var watchGenerationByThread: [UUID: UInt64] = [:]
     private var scheduledTaskStoreStorage: OhmScheduledTaskStore?
@@ -1263,6 +1296,9 @@ final class OhmMacAskBackend: BrowserAskBackend {
         cancelPrompts()
         pullRequestWatcherStorage?.stop()
         pullRequestWatcherStorage = nil
+        commandWatcherStorage?.stopAll()
+        commandWatcherStorage = nil
+        watchedDownloads.removeAll()
         watchGenerations.removeAll()
         watchGenerationByThread.removeAll()
         scheduledTaskStoreStorage?.stopTimer()
@@ -1545,6 +1581,20 @@ final class OhmMacAskBackend: BrowserAskBackend {
                         self.beginWatches(in: threadID)
                         return watcher
                     }
+                },
+                backgroundCommandWatcher: { [weak self] in
+                    await MainActor.run {
+                        guard let self else { return nil }
+                        let watcher = self.backgroundCommandWatcher()
+                        self.beginWatches(in: threadID)
+                        return watcher
+                    }
+                },
+                downloadWatchHost: { [weak self] in
+                    await MainActor.run {
+                        guard let self else { return nil }
+                        return DownloadWatchHostAdapter(self)
+                    }
                 })
             await dispatcher.setSecretPromptHandler { [weak self] request in
                 guard let self else { return .cancelled }
@@ -1660,9 +1710,10 @@ final class OhmMacAskBackend: BrowserAskBackend {
     nonisolated static func hasPersistedBackgroundWork(
         scheduledTasksURL: URL = OhmScheduledTaskStore.defaultStoreURL,
         prWatchesURL: URL = OhmPullRequestWatcher.defaultStoreURL,
+        commandWatchesURL: URL = OhmBackgroundCommandWatcher.defaultStoreURL,
         restartLedgerURL: URL = AskRestartLedger.defaultStoreURL
     ) -> Bool {
-        [scheduledTasksURL, prWatchesURL, restartLedgerURL].contains(where: hasNonEmptyStore)
+        [scheduledTasksURL, prWatchesURL, commandWatchesURL, restartLedgerURL].contains(where: hasNonEmptyStore)
     }
 
     nonisolated private static func hasNonEmptyStore(at url: URL) -> Bool {
@@ -1685,6 +1736,11 @@ final class OhmMacAskBackend: BrowserAskBackend {
         {
             _ = pullRequestWatcher()
         }
+        if commandWatcherStorage == nil, OhmAIFeatures.shared.isEnabled,
+            Self.hasNonEmptyStore(at: OhmBackgroundCommandWatcher.defaultStoreURL)
+        {
+            _ = backgroundCommandWatcher()
+        }
     }
 
     func resumeBackgroundWork() {
@@ -1694,6 +1750,9 @@ final class OhmMacAskBackend: BrowserAskBackend {
         }
         if Self.hasNonEmptyStore(at: OhmPullRequestWatcher.defaultStoreURL) {
             _ = pullRequestWatcher()
+        }
+        if Self.hasNonEmptyStore(at: OhmBackgroundCommandWatcher.defaultStoreURL) {
+            _ = backgroundCommandWatcher()
         }
     }
 
@@ -1709,6 +1768,7 @@ final class OhmMacAskBackend: BrowserAskBackend {
 
     private func pinWatches(in threadID: UUID? = nil) {
         pin((pullRequestWatcherStorage?.watches(forThread: threadID) ?? []).map { ($0.id, $0.threadID) })
+        pin((commandWatcherStorage?.watches(forThread: threadID) ?? []).map { ($0.id, $0.threadID) })
     }
 
     private func pin(_ watches: [(id: UUID, threadID: UUID)]) {
@@ -1735,6 +1795,125 @@ final class OhmMacAskBackend: BrowserAskBackend {
         pullRequestWatcherStorage = created
         pin(created.watches().map { ($0.id, $0.threadID) })
         return created
+    }
+
+    private func backgroundCommandWatcher() -> OhmBackgroundCommandWatcher {
+        if let existing = commandWatcherStorage { return existing }
+        let created = OhmBackgroundCommandWatcher { [weak self] event in
+            Task { @MainActor [weak self] in
+                guard OhmAIFeatures.shared.isEnabled else { return }
+                await self?.handleCommandWatchEvent(event)
+            }
+        }
+        created.setChangeHandler { [weak self] in
+            Task { @MainActor [weak self] in self?.onBackgroundWorkChanged?() }
+        }
+        commandWatcherStorage = created
+        created.loadIfNeeded()
+        pin(created.watches().map { ($0.id, $0.threadID) })
+        return created
+    }
+
+    func commandWatchSnapshots(in threadID: UUID) -> [OhmWatchedCommandSnapshot] {
+        commandWatcherStorage?.snapshots(forThread: threadID) ?? []
+    }
+
+    func downloadWatchSnapshots(in threadID: UUID) -> [(id: UUID, title: String, startedAt: Date, progress: String?)] {
+        watchedDownloads.values
+            .filter { $0.threadID == threadID }
+            .sorted { $0.startedAt < $1.startedAt }
+            .map { ($0.id, $0.title, $0.startedAt, $0.progress) }
+    }
+
+    private func startFollowingDownloadsIfNeeded() {
+        guard !isFollowingDownloads else { return }
+        isFollowingDownloads = true
+        browser.application.browser.core.followDownloads(self) { [weak self] download in
+            Task { @MainActor [weak self] in self?.downloadChanged(download) }
+        }
+    }
+
+    private func watchDownload(id downloadID: UUID, title: String?, threadID: UUID) throws -> AgentWatchedDownload {
+        guard let download = browser.application.pages.downloadCenter.item(downloadID) else {
+            throw AgentDispatchError.invalidArguments("No download found with id \(downloadID.uuidString).")
+        }
+        let openSpaces = browser.spaces().filter { $0.profileID == download.profileID }
+        guard !openSpaces.isEmpty, openSpaces.allSatisfy({ !browser.application.spaceAccess.isLocked($0) }) else {
+            throw AgentDispatchError.privateSpaceReadBlocked
+        }
+        let cleanTitle =
+            title?.trimmingCharacters(in: .whitespacesAndNewlines).nilIfEmpty ?? download.filename
+        if !download.phase.isLive {
+            return AgentWatchedDownload(
+                id: download.id, downloadID: download.id, title: cleanTitle,
+                state: download.phase.name, path: download.destinationURL?.path ?? download.destination)
+        }
+        startFollowingDownloadsIfNeeded()
+        if let existing = watchedDownloads.values.first(where: {
+            $0.threadID == threadID && $0.downloadID == downloadID
+        }) {
+            return AgentWatchedDownload(
+                id: existing.id, downloadID: existing.downloadID, title: existing.title,
+                state: download.phase.name, path: download.destinationURL?.path ?? download.destination)
+        }
+        let watch = WatchedDownload(
+            id: UUID(), downloadID: downloadID, threadID: threadID, title: cleanTitle,
+            startedAt: Date(), generation: currentCancellationGeneration?(threadID),
+            progress: download.liveStatusSummary)
+        watchedDownloads[watch.id] = watch
+        onBackgroundWorkChanged?()
+        return AgentWatchedDownload(
+            id: watch.id, downloadID: watch.downloadID, title: watch.title,
+            state: download.phase.name, path: download.destinationURL?.path ?? download.destination)
+    }
+
+    private func listWatchedDownloads(in threadID: UUID) -> [AgentWatchedDownload] {
+        watchedDownloads.values
+            .filter { $0.threadID == threadID }
+            .sorted { $0.startedAt < $1.startedAt }
+            .map { watch in
+                let dl = browser.application.pages.downloadCenter.item(watch.downloadID)
+                return AgentWatchedDownload(
+                    id: watch.id, downloadID: watch.downloadID, title: watch.title,
+                    state: dl?.phase.name ?? "unknown", path: dl?.destinationURL?.path ?? dl?.destination)
+            }
+    }
+
+    private func downloadChanged(_ download: DownloadState) {
+        let matching = watchedDownloads.values.filter { $0.downloadID == download.id }
+        guard !matching.isEmpty else { return }
+        if download.phase.isLive {
+            var changed = false
+            let summary = download.liveStatusSummary
+            for watch in matching where watchedDownloads[watch.id]?.progress != summary {
+                watchedDownloads[watch.id]?.progress = summary
+                changed = true
+            }
+            if changed { onBackgroundWorkChanged?() }
+            return
+        }
+        let path = download.destinationURL?.path ?? download.destination
+        let outcome = download.phase.isComplete ? "completed" : "failed"
+        let headline =
+            download.phase.isComplete
+            ? "Download finished: \(download.filename)"
+            : "Download \(download.phase.name): \(download.filename)"
+        let prompt =
+            if download.phase.isComplete, let path, !path.isEmpty {
+                "\(headline)\nFile: \(path)\nSize: \(download.statusSummary)"
+            } else {
+                "\(headline)\nStatus: \(download.statusSummary)"
+            }
+        for watch in matching {
+            watchedDownloads.removeValue(forKey: watch.id)
+            onBackgroundWorkChanged?()
+            Task { @MainActor [weak self] in
+                guard OhmAIFeatures.shared.isEnabled, let self else { return }
+                await self.deliverWake(
+                    to: watch.threadID, from: .download, outcome: outcome, summary: headline,
+                    prompt: prompt, taskID: watch.id.uuidString, generation: watch.generation)
+            }
+        }
     }
 
     var liveScheduledTaskStore: OhmScheduledTaskStore? {
@@ -1772,11 +1951,49 @@ final class OhmMacAskBackend: BrowserAskBackend {
         transports[threadID]?.transport.pendingBackgroundTasks ?? []
     }
 
-    /// Stops the agent's own job `taskID` of chat `threadID`, or watching that pull request. False when the chat has no
-    /// such thing.
     @discardableResult
-    func cancelTrackedBackgroundTask(id taskID: String, in threadID: UUID) -> Bool {
-        if transports[threadID]?.transport.stopBackgroundTask(id: taskID) == true { return true }
+    func cancelHarnessBackgroundTask(id taskID: String, in threadID: UUID) -> Bool {
+        transports[threadID]?.transport.stopBackgroundTask(id: taskID) == true
+    }
+
+    func cancelAllHarnessBackgroundTasks(in threadID: UUID) {
+        transports[threadID]?.transport.stopAllBackgroundTasks()
+    }
+
+    @discardableResult
+    func cancelCommandWatch(id taskID: String, in threadID: UUID) -> Bool {
+        guard let id = UUID(uuidString: taskID),
+            commandWatcherStorage?.watches(forThread: threadID).contains(where: { $0.id == id }) == true
+        else { return false }
+        watchGenerations.removeValue(forKey: id)
+        return commandWatcherStorage?.stop(id: id) == true
+    }
+
+    func cancelAllCommandWatches(in threadID: UUID) {
+        for watch in commandWatcherStorage?.watches(forThread: threadID) ?? [] {
+            watchGenerations.removeValue(forKey: watch.id)
+        }
+        commandWatcherStorage?.stopAll(forThread: threadID)
+    }
+
+    @discardableResult
+    func cancelDownloadWatch(id taskID: String, in threadID: UUID) -> Bool {
+        guard let id = UUID(uuidString: taskID), let watch = watchedDownloads[id], watch.threadID == threadID
+        else { return false }
+        watchedDownloads.removeValue(forKey: id)
+        onBackgroundWorkChanged?()
+        return true
+    }
+
+    func cancelAllDownloadWatches(in threadID: UUID) {
+        let removed = watchedDownloads.values.filter { $0.threadID == threadID }.map(\.id)
+        guard !removed.isEmpty else { return }
+        for id in removed { watchedDownloads.removeValue(forKey: id) }
+        onBackgroundWorkChanged?()
+    }
+
+    @discardableResult
+    func cancelPRWatch(id taskID: String, in threadID: UUID) -> Bool {
         guard let id = UUID(uuidString: taskID),
             pullRequestWatcherStorage?.watches(forThread: threadID).contains(where: { $0.id == id }) == true
         else { return false }
@@ -1785,13 +2002,34 @@ final class OhmMacAskBackend: BrowserAskBackend {
         return true
     }
 
-    func cancelAllTrackedBackgroundTasks(in threadID: UUID) {
-        transports[threadID]?.transport.stopAllBackgroundTasks()
+    func cancelAllPRWatches(in threadID: UUID) {
         for watch in pullRequestWatcherStorage?.watches(forThread: threadID) ?? [] {
             watchGenerations.removeValue(forKey: watch.id)
         }
-        watchGenerationByThread.removeValue(forKey: threadID)
         pullRequestWatcherStorage?.unwatchAll(forThread: threadID)
+    }
+
+    /// Stops the agent's own job `taskID` of chat `threadID`, or watching that command/download/PR.
+    @discardableResult
+    func cancelTrackedBackgroundTask(id taskID: String, in threadID: UUID) -> Bool {
+        cancelHarnessBackgroundTask(id: taskID, in: threadID)
+            || cancelCommandWatch(id: taskID, in: threadID)
+            || cancelDownloadWatch(id: taskID, in: threadID)
+            || cancelPRWatch(id: taskID, in: threadID)
+    }
+
+    func cancelAllTrackedBackgroundTasks(in threadID: UUID) {
+        cancelAllHarnessBackgroundTasks(in: threadID)
+        cancelAllCommandWatches(in: threadID)
+        cancelAllDownloadWatches(in: threadID)
+        cancelAllPRWatches(in: threadID)
+        watchGenerationByThread.removeValue(forKey: threadID)
+    }
+
+    private func handleCommandWatchEvent(_ event: OhmWatchedCommandEvent) async {
+        await wake(
+            event.watch.threadID, from: .backgroundTask, outcome: event.outcome, summary: event.summary,
+            prompt: event.prompt, watchID: event.watch.id, isOver: true)
     }
 
     private func handleHarnessTaskCompletion(

@@ -990,7 +990,7 @@ public enum HarnessToolKind: String, Sendable, Codable, Equatable, Hashable {
         "browser_", "vault_", "memory_", "workspace_", "thread_", "orchestrator_", "device_", "activity_",
     ]
     private static let exactOhmToolNames: Set<String> = [
-        "computer", "delegate_task", "task_status", "task_cancel", "watch_pull_request",
+        "computer", "delegate_task", "task_status", "task_cancel", "watch_pull_request", "watch_background",
         "schedule_task", "request_secret", "ask_question", "worktree_handoff", "tool_search", "tool_call",
     ]
     private static let shellNames: Set<String> = ["sh", "bash", "zsh", "fish", "dash", "ksh"]
@@ -1459,12 +1459,18 @@ public struct HarnessPendingBackgroundTask: Sendable, Equatable, Identifiable {
     public let title: String
     public let kind: String
     public let startedAt: Date
+    public let command: String?
+    public let output: String?
 
-    public init(id: String, title: String, kind: String, startedAt: Date) {
+    public init(
+        id: String, title: String, kind: String, startedAt: Date, command: String? = nil, output: String? = nil
+    ) {
         self.id = id
         self.title = title
         self.kind = kind
         self.startedAt = startedAt
+        self.command = command
+        self.output = output
     }
 }
 

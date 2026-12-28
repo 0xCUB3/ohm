@@ -589,11 +589,12 @@ final class OhmRemoteAskBackend: BrowserAskBackend {
         thread.remotePendingBackgroundTasks = (summary.pendingBackgroundTasks ?? []).map {
             AskPendingBackgroundTask(
                 id: $0.id, source: AskWakeSource(rawValue: $0.source) ?? .backgroundTask,
-                title: $0.title, startedAt: $0.startedAt)
+                title: $0.title, startedAt: $0.startedAt, command: $0.command, output: $0.output)
         }
         let waitingStamp = summary.waitingSince?.timeIntervalSinceReferenceDate ?? 0
-        let pendingTasksStamp = thread.remotePendingBackgroundTasks.map { "\($0.id):\($0.title)" }.joined(
-            separator: ",")
+        let pendingTasksStamp = thread.remotePendingBackgroundTasks.map {
+            "\($0.id):\($0.title):\($0.command?.count ?? 0):\($0.output?.count ?? 0):\($0.output?.suffix(64) ?? "")"
+        }.joined(separator: ",")
         thread.remoteVersion =
             "\(summary.messageCount) \(summary.isRunning) \(thread.hasPendingSecretPrompt) "
             + "\(thread.remoteIsWaitingForBackgroundWork) \(thread.remoteHasChildPendingApproval) \(waitingStamp) "

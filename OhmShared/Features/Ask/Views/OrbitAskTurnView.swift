@@ -393,10 +393,11 @@ private struct OrbitAskSystemWakeRow: View, Equatable {
         let fallback: String =
             switch wake.source {
             case .delegatedTask: String(localized: "Delegated task finished")
-            case .backgroundTask: String(localized: "Background task finished")
+            case .backgroundTask: String(localized: "Background activity updated")
             case .monitor: String(localized: "Monitor update")
+            case .download: String(localized: "Download finished")
             case .scheduledTask: String(localized: "Scheduled task")
-            case .system: String(localized: "System update")
+            case .system: String(localized: "Background activity updated")
             }
         return AskSessionStore.cleanPlainSummary(from: wake.summary, fallback: fallback, maxLength: 140)
     }

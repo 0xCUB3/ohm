@@ -267,6 +267,7 @@ public actor ClaudeCodeHarness: WarmSessionHarness {
     public nonisolated let kind: HarnessKind = .claudeCode
     public nonisolated let offers = HarnessOffers()
     nonisolated let backgroundTasks = HarnessBackgroundTasks(answersEndedJobs: true)
+    private nonisolated let toolUseHints = Mutex<(monitors: Set<String>, commands: [String: String])>(([], [:]))
     private let executablePath: String
     private let ohmBinaryPath: String
     private let ohmMCPBaseArgs: [String]
@@ -604,23 +605,53 @@ public actor ClaudeCodeHarness: WarmSessionHarness {
             || ["assistant", "user", "stream_event"].contains(message["type"] as? String)
     }
 
+    private static let subagentTaskTypes: Set<String> = [
+        "local_agent", "remote_agent", "in_process_teammate", "local_workflow",
+    ]
+
     /// Notes what `message` says of Claude's background jobs, and answers whether it says nothing else.
     private nonisolated func hearsBackgroundTask(in message: [String: Any]) -> Bool {
         switch (message["type"] as? String, message["subtype"] as? String) {
+        case ("assistant", _):
+            if let blocks = (message["message"] as? [String: Any])?["content"] as? [[String: Any]] {
+                for block in blocks where block["type"] as? String == "tool_use" {
+                    guard let id = block["id"] as? String, let name = (block["name"] as? String)?.lowercased()
+                    else { continue }
+                    let input = block["input"] as? [String: Any]
+                    if name == "monitor" {
+                        toolUseHints.withLock { _ = $0.monitors.insert(id) }
+                    }
+                    if let cmd = SubprocessLifecycle.sanitizedNonEmpty(input?["command"] as? String) {
+                        toolUseHints.withLock { $0.commands[id] = cmd }
+                    }
+                }
+            }
+            return false
         case ("system", "task_started"):
             // A command in the foreground is told of as well, once it takes a few seconds.
-            if message["is_backgrounded"] as? Bool != false, let job = Self.backgroundJob(from: message) {
+            if message["is_backgrounded"] as? Bool != false, let job = backgroundJob(from: message) {
                 backgroundTasks.began(job)
             }
         case ("system", "background_tasks_changed"):
             guard let tasks = message["tasks"] as? [[String: Any]] else { break }
-            backgroundTasks.reconcile(with: tasks.compactMap(Self.backgroundJob(from:)))
+            backgroundTasks.reconcile(with: tasks.compactMap(backgroundJob(from:)))
         case ("system", "task_notification"):
             guard let id = message["task_id"] as? String else { break }
             let status = message["status"] as? String ?? "completed"
             backgroundTasks.ended(
                 id, outcome: status, summary: message["summary"] as? String, wasStopped: status == "stopped")
-        case ("system", "task_progress"), ("system", "task_updated"): break
+        case ("system", "task_progress"):
+            guard let id = message["task_id"] as? String else { break }
+            let description = (message["description"] as? String) ?? (message["summary"] as? String)
+            let chunk = (message["output"] as? String) ?? (message["delta"] as? String)
+            backgroundTasks.update(id: id, title: description, appendingOutput: chunk)
+        case ("system", "task_updated"):
+            guard let id = message["task_id"] as? String else { break }
+            let patch = message["patch"] as? [String: Any]
+            let description = (patch?["description"] as? String) ?? (message["description"] as? String)
+            let cmd = (patch?["command"] as? String) ?? (message["command"] as? String)
+            let chunk = (patch?["output"] as? String) ?? (message["output"] as? String)
+            backgroundTasks.update(id: id, title: description, command: cmd, appendingOutput: chunk)
         case ("system", "init"):
             // Claude names the prompts a turn is for, and none in a turn of its own.
             if message["user_message_uuids"] == nil {
@@ -640,18 +671,33 @@ public actor ClaudeCodeHarness: WarmSessionHarness {
     }
 
     /// The job `fields` describe, unless it is a subagent's, which hears of it itself.
-    private static func backgroundJob(from fields: [String: Any]) -> HarnessBackgroundJob? {
+    private nonisolated func backgroundJob(from fields: [String: Any]) -> HarnessBackgroundJob? {
         guard let id = fields["task_id"] as? String, !id.isEmpty, fields["owned_by_subagent"] as? Bool != true,
             fields["parent_task_id"] as? String == nil
         else { return nil }
-        let kind = fields["task_type"] as? String
+        let rawKind = (fields["task_type"] as? String)?.lowercased() ?? ""
+        let toolUseID = fields["tool_use_id"] as? String
+        let hints = toolUseHints.withLock { h -> (isMonitor: Bool, command: String?) in
+            guard let toolUseID else { return (false, nil) }
+            return (h.monitors.contains(toolUseID), h.commands[toolUseID])
+        }
+        let kind: String =
+            if hints.isMonitor {
+                "monitor"
+            } else if Self.subagentTaskTypes.contains(rawKind) {
+                "subagent"
+            } else {
+                rawKind
+            }
+        let command = SubprocessLifecycle.sanitizedNonEmpty(fields["command"] as? String) ?? hints.command
         let title =
             SubprocessLifecycle.sanitizedNonEmpty(fields["description"] as? String)
-            ?? SubprocessLifecycle.sanitizedNonEmpty(kind)
+            ?? command.map { HarnessToolKind.readableCommandTitle($0) }
+            ?? SubprocessLifecycle.sanitizedNonEmpty(rawKind)
         let startedAt = (fields["start_time"] as? Double).map { Date(timeIntervalSince1970: $0 / 1_000) }
         return HarnessBackgroundJob(
-            id: id, title: title, kind: kind ?? "", startedAt: startedAt ?? Date(),
-            stop: controlRequest(["subtype": "stop_task", "task_id": id]))
+            id: id, title: title, kind: kind, startedAt: startedAt ?? Date(), command: command,
+            stop: Self.controlRequest(["subtype": "stop_task", "task_id": id]))
     }
 
     private static func controlRequest(_ request: [String: Any]) -> [String: Any] {
