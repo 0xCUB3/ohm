@@ -530,7 +530,7 @@ private struct OrbitAskWrapLayout: Layout {
 
     func sizeThatFits(proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) -> CGSize {
         let extent = layout(subviews: subviews, width: proposal.width ?? .infinity, origin: nil)
-        return CGSize(width: proposal.width ?? extent.width, height: extent.height)
+        return CGSize(width: min(proposal.width ?? extent.width, extent.width), height: extent.height)
     }
 
     func placeSubviews(in bounds: CGRect, proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) {

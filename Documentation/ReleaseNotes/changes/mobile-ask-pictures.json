@@ -1,0 +1,10 @@
+{
+  "entries": [
+    {
+      "id": "mobile-ask-pictures",
+      "category": "new",
+      "message": "Attach screenshots and photos in Agents on iPhone and iPad from the + menu, Camera, Paste, or drag and drop.",
+      "platforms": ["ios"]
+    }
+  ]
+}

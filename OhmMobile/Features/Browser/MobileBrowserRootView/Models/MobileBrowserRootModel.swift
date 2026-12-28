@@ -82,7 +82,7 @@ extension MobileBrowserRootModel {
                     canAsk: !browser.isPrivateBrowsing && OhmAIFeatures.shared.isEnabled)))
     }
 
-    private var askDraftKey: UUID? {
+    var askDraftKey: UUID? {
         (!browser.isPrivateBrowsing && OhmAIFeatures.shared.isEnabled)
             ? (presentation.threadID ?? browser.shownSpace?.id) : nil
     }

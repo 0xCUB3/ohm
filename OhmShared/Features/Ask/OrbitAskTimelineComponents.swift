@@ -543,7 +543,7 @@ private struct QueuedFollowUpRow: View {
                         Spacer(minLength: 0)
                         Button("Cancel") { edit = nil }
                         Button("Save", action: save).disabled(
-                            item.page?.quotes == nil
+                            item.page?.quotes == nil && item.attachments.isEmpty
                                 && (edit ?? "").trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
                     }
                     .controlSize(.small)

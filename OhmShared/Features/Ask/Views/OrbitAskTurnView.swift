@@ -512,48 +512,50 @@ private struct OrbitAskPromptView: View, Equatable {
                     .background(.quaternary, in: Capsule())
             }
 
-            OrbitAskUserBubbleWidthLayout {
-                let displayPrompt = turn.displayPrompt
-                let checksHeight = Self.mayExceedFoldHeight(displayPrompt, fontSize: fontSize)
-                let isLong = checksHeight && height >= Self.foldedHeight * 2
-                VStack(alignment: .leading, spacing: 6) {
-                    ForEach(turn.quotes) { quote in OrbitAskQuoteCard(quote: quote) { quoting?.go(to: quote) } }
-                    if !displayPrompt.isEmpty {
-                        let textView = OrbitAskText(parts: [prose.plain(displayPrompt)], shape: .hug, found: found)
-                            .environment(\.orbitAskSource, OrbitAskSource(.prompt, of: turn))
-                            .environment(\.orbitAskTextActions, [resend])
-                        if checksHeight {
-                            textView
-                                .onGeometryChange(for: CGFloat.self, of: \.size.height) { height = $0 }
-                                .frame(height: isLong && !isOpen ? Self.foldedHeight : nil, alignment: .top)
-                                .clipped()
-                        } else {
-                            textView
+            let displayPrompt = turn.displayPrompt
+            if !displayPrompt.isEmpty || !turn.quotes.isEmpty {
+                OrbitAskUserBubbleWidthLayout {
+                    let checksHeight = Self.mayExceedFoldHeight(displayPrompt, fontSize: fontSize)
+                    let isLong = checksHeight && height >= Self.foldedHeight * 2
+                    VStack(alignment: .leading, spacing: 6) {
+                        ForEach(turn.quotes) { quote in OrbitAskQuoteCard(quote: quote) { quoting?.go(to: quote) } }
+                        if !displayPrompt.isEmpty {
+                            let textView = OrbitAskText(parts: [prose.plain(displayPrompt)], shape: .hug, found: found)
+                                .environment(\.orbitAskSource, OrbitAskSource(.prompt, of: turn))
+                                .environment(\.orbitAskTextActions, [resend])
+                            if checksHeight {
+                                textView
+                                    .onGeometryChange(for: CGFloat.self, of: \.size.height) { height = $0 }
+                                    .frame(height: isLong && !isOpen ? Self.foldedHeight : nil, alignment: .top)
+                                    .clipped()
+                            } else {
+                                textView
+                            }
+                        }
+                        if isLong {
+                            Button(isOpen ? "Show Less" : "Show More") {
+                                holdPlace()
+                                withAnimation(.smooth(duration: 0.22)) { places?.toggle("prompt", of: turn.id) }
+                            }
+                            .buttonStyle(.plain)
+                            .font(.orbitAsk(12, weight: .medium, iOS: .caption))
+                            .foregroundStyle(.secondary)
                         }
                     }
-                    if isLong {
-                        Button(isOpen ? "Show Less" : "Show More") {
-                            holdPlace()
-                            withAnimation(.smooth(duration: 0.22)) { places?.toggle("prompt", of: turn.id) }
+                    .padding(12)
+                    .background(.fill.tertiary, in: RoundedRectangle(cornerRadius: 16, style: .continuous))
+                    .contextMenu {
+                        Group {
+                            Button("Copy", systemImage: "doc.on.doc") {
+                                OrbitAskMarkdownView.copyString(turn.promptMarkdown)
+                            }
+                            Button(resend.title, systemImage: resend.symbol, action: resend.perform)
                         }
-                        .buttonStyle(.plain)
-                        .font(.orbitAsk(12, weight: .medium, iOS: .caption))
-                        .foregroundStyle(.secondary)
+                        .labelStyle(.titleAndIcon)
                     }
-                }
-                .padding(12)
-                .background(.fill.tertiary, in: RoundedRectangle(cornerRadius: 16, style: .continuous))
-                .contextMenu {
-                    Group {
-                        Button("Copy", systemImage: "doc.on.doc") {
-                            OrbitAskMarkdownView.copyString(turn.promptMarkdown)
-                        }
-                        Button(resend.title, systemImage: resend.symbol, action: resend.perform)
+                    .onChange(of: quoting?.leads(to: OrbitAskSource(.prompt, of: turn)) == true, initial: true) {
+                        if $1 { places?.setOpen("prompt", of: turn.id) }
                     }
-                    .labelStyle(.titleAndIcon)
-                }
-                .onChange(of: quoting?.leads(to: OrbitAskSource(.prompt, of: turn)) == true, initial: true) {
-                    if $1 { places?.setOpen("prompt", of: turn.id) }
                 }
             }
         } actions: {

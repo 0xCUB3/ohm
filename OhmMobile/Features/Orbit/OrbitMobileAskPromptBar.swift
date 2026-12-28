@@ -7,7 +7,8 @@ struct OrbitMobilePromptField: View {
     // MARK: - Variables
 
     let model: MobileBrowserRootModel
-    @FocusState private var isFocused: Bool
+    var onFocusTap: (() -> Void)?
+    @State private var isFocused = false
     @Environment(\.colorScheme) private var colorScheme
     @AppStorage(AskFollowUpBehavior.storageKey) private var followUpBehavior = AskFollowUpBehavior.standard
 
@@ -17,51 +18,50 @@ struct OrbitMobilePromptField: View {
         return model.shownChat?.turns.isEmpty == false
             ? String(localized: "Follow up…") : String(localized: "Ask anything, @ for tabs")
     }
-    private var promptColor: Color {
-        colorScheme == .dark ? Color(uiColor: .label).opacity(0.74) : Color(uiColor: .secondaryLabel)
+    private var promptColor: UIColor {
+        colorScheme == .dark ? UIColor.label.withAlphaComponent(0.74) : .secondaryLabel
     }
 
     // MARK: - Body
 
     var body: some View {
         let mentionSelection = OrbitMobileMentionSelection.state(for: model)
-        TextField(
-            prompt,
+        let importer = OrbitMobileAskAttachmentImporter.state(for: model)
+        OrbitMobilePromptEditor(
             text: Binding(get: { model.presentation.draft }, set: { model.send(.typedPrompt($0)) }),
-            prompt: Text(verbatim: prompt).foregroundStyle(promptColor),
-            axis: .vertical
-        )
-        .lineLimit(1...6)
-        .focused($isFocused)
-        .onKeyPress(keys: [.upArrow, .downArrow], phases: .down) { press in
-            guard press.modifiers.isEmpty else { return .ignored }
-            return mentionSelection.move(by: press.key == .upArrow ? -1 : 1, in: model) ? .handled : .ignored
-        }
-        .onKeyPress(keys: [.escape], phases: .down) { press in
-            guard press.modifiers.isEmpty else { return .ignored }
-            if mentionSelection.dismiss(for: model) { return .handled }
-            if isRunning {
+            placeholder: prompt,
+            placeholderColor: promptColor,
+            isFocused: $isFocused,
+            maxLines: 6,
+            onSubmit: { isAlternate in
+                if !isAlternate, let tab = mentionSelection.activeTab(for: model) {
+                    model.attachMentionedTab(tab.id)
+                    mentionSelection.reset()
+                } else {
+                    model.sendPrompt(steers: isRunning && followUpBehavior.resolved(alternate: isAlternate).steers)
+                }
+            },
+            onMoveSelection: { delta in
+                mentionSelection.move(by: delta, in: model)
+            },
+            onEscape: {
+                if mentionSelection.dismiss(for: model) { return true }
+                if isRunning {
+                    model.stopReply()
+                    return true
+                }
+                return false
+            },
+            onStop: {
+                guard isRunning else { return false }
                 model.stopReply()
-                return .handled
-            }
-            return .ignored
-        }
-        .onKeyPress(characters: CharacterSet(charactersIn: "."), phases: .down) { press in
-            guard press.modifiers == .command, isRunning else { return .ignored }
-            model.stopReply()
-            return .handled
-        }
-        .onKeyPress(keys: [.return], phases: .down) { press in
-            let isAlternate = press.modifiers == .command
-            guard press.modifiers.isEmpty || isAlternate else { return .ignored }
-            if !isAlternate, let tab = mentionSelection.activeTab(for: model) {
-                model.attachMentionedTab(tab.id)
-                mentionSelection.reset()
-            } else {
-                model.sendPrompt(steers: isRunning && followUpBehavior.resolved(alternate: isAlternate).steers)
-            }
-            return .handled
-        }
+                return true
+            },
+            onImportProviders: { providers in
+                importer.importProviders(providers, in: model)
+            },
+            onFocusTap: onFocusTap
+        )
         .onChange(of: model.presentation.draft) { _, draft in
             mentionSelection.sync(with: draft)
         }
@@ -552,7 +552,8 @@ struct OrbitMobileAskQuestion: View {
     }
 }
 
-/// Compact removable chips for restored files and picked elements in the mobile Ask composer draft.
+/// Removable picture thumbnails (with loading placeholders and full-screen preview) and chips for elements or files
+/// in the mobile Ask composer draft.
 struct OrbitMobileAskDraftAttachments: View {
     // MARK: - Variables
 
@@ -563,29 +564,45 @@ struct OrbitMobileAskDraftAttachments: View {
 
     var body: some View {
         if let ask = model.askStore {
-            let id = model.shownChat?.id
-            let elements = ask.elements(for: id)
-            let files = ask.attachments(for: id)
-            if !elements.isEmpty || !files.isEmpty {
-                ScrollView(.horizontal, showsIndicators: false) {
-                    HStack(spacing: 8) {
-                        ForEach(elements) { element in
-                            chip(
-                                title: element.title,
-                                symbol: "chevron.left.forwardslash.chevron.right"
-                            ) {
-                                ask.setElements(elements.filter { $0.id != element.id }, for: id)
+            let key = model.askDraftKey
+            let elements = ask.elements(for: key)
+            let files = ask.attachments(for: key)
+            let pictures = files.filter(\.isImage)
+            let otherFiles = files.filter { !$0.isImage }
+            let loading = OrbitMobileAskAttachmentImporter.state(for: model).loading(for: key)
+            if !pictures.isEmpty || !loading.isEmpty || !elements.isEmpty || !otherFiles.isEmpty {
+                VStack(alignment: .leading, spacing: 8) {
+                    if !pictures.isEmpty || !loading.isEmpty {
+                        OrbitMobileDraftImageStrip(
+                            pictures: pictures,
+                            loading: loading,
+                            edgeInset: edgeInset,
+                            onRemove: { model.removeDraftAttachment($0) }
+                        )
+                    }
+                    if !elements.isEmpty || !otherFiles.isEmpty {
+                        ScrollView(.horizontal, showsIndicators: false) {
+                            HStack(spacing: 8) {
+                                ForEach(elements) { element in
+                                    chip(
+                                        title: element.title,
+                                        symbol: "chevron.left.forwardslash.chevron.right"
+                                    ) {
+                                        ask.setElements(elements.filter { $0.id != element.id }, for: key)
+                                    }
+                                }
+                                ForEach(otherFiles) { file in
+                                    chip(title: file.filename, symbol: file.symbolName) {
+                                        model.removeDraftAttachment(file)
+                                    }
+                                }
                             }
                         }
-                        ForEach(files) { file in
-                            chip(title: file.filename, symbol: file.symbolName) {
-                                ask.setAttachments(files.filter { $0.id != file.id }, for: id)
-                            }
-                        }
+                        .contentMargins(.horizontal, edgeInset, for: .scrollContent)
+                        .scrollClipDisabled()
                     }
                 }
-                .contentMargins(.horizontal, edgeInset, for: .scrollContent)
-                .scrollClipDisabled()
+                .frame(maxWidth: .infinity, alignment: .leading)
             }
         }
     }

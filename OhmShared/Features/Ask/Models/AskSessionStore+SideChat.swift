@@ -138,6 +138,7 @@ extension AskSessionStore {
             return nil
         }
         composers[id] = .init(draft: draft(for: id))
+        saveDrafts()
         show(side.id)
         return thread(side.id)
     }

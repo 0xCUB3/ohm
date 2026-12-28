@@ -385,8 +385,11 @@ final class AskSessionStore {
     @ObservationIgnored private let indexArchive: OhmLocalArchive<AskThreadIndex>
     @ObservationIgnored private let threadsDirectory: URL
     @ObservationIgnored private let draftsArchive: OhmLocalArchive<[String: String]>
+    @ObservationIgnored private let draftAttachmentsArchive: OhmLocalArchive<[String: [BrowserAskAttachment]]>
     @ObservationIgnored private var persistedDrafts: [String: String] = [:]
+    @ObservationIgnored private var persistedDraftAttachments: [String: [BrowserAskAttachment]] = [:]
     @ObservationIgnored private var draftsDirty = false
+    @ObservationIgnored private var draftAttachmentsDirty = false
     @ObservationIgnored private let works: AskStepWorkArchive
     @ObservationIgnored let files: AskFileCache
     @ObservationIgnored var sites: OrbitAskSites?
@@ -516,6 +519,7 @@ final class AskSessionStore {
         threadsDirectory = folder.appending(
             path: isStandard ? "threads" : "\(stem).threads", directoryHint: .isDirectory)
         draftsArchive = OhmLocalArchive(url: folder.appending(path: "drafts.json"))
+        draftAttachmentsArchive = OhmLocalArchive(url: folder.appending(path: "draft-attachments.json"))
         macArchive = OhmLocalArchive(url: folder.appending(path: "mac-models.json"))
         works = AskStepWorkArchive(folder: folder.appending(path: "Work"))
         files = AskFileCache(folder: OhmLocalArchive<Data>(url: folder.appending(path: "Files")).cachesURL)
@@ -535,6 +539,16 @@ final class AskSessionStore {
             composers[key] = AskComposer(draft: text)
             persistedDrafts[rawKey] = text
         }
+        for (rawKey, savedAttachments) in draftAttachmentsArchive.read() ?? [:] {
+            let key: UUID? = rawKey == Self.newDraftKey ? nil : UUID(uuidString: rawKey)
+            guard rawKey == Self.newDraftKey || key != nil else { continue }
+            let existing = savedAttachments.filter { FileManager.default.fileExists(atPath: $0.path) }
+            if existing.count != savedAttachments.count { draftAttachmentsDirty = true }
+            guard !existing.isEmpty else { continue }
+            composers[key, default: .init()].files = existing
+            persistedDraftAttachments[rawKey] = existing
+        }
+        flushDrafts()
 
         Self.archiveQueue.sync {}
         if let index = indexArchive.read() {
@@ -1578,7 +1592,9 @@ final class AskSessionStore {
 
     func attachments(for id: UUID?) -> [BrowserAskAttachment] { composers[id]?.files ?? [] }
     func setAttachments(_ attachments: [BrowserAskAttachment], for id: UUID?) {
+        guard composers[id]?.files ?? [] != attachments else { return }
         composers[id, default: .init()].files = attachments
+        persistDraft(for: id)
     }
 
     struct TriageBuckets: Sendable {
@@ -2051,7 +2067,7 @@ final class AskSessionStore {
         startedBy starterID: UUID? = nil
     ) {
         let prompt = prompt.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard Self.saysSomething(prompt, page) else { return }
+        guard Self.saysSomething(prompt, page, attachments) else { return }
         hydrateInPlace(id, waitForPendingWrite: true)
         guard let thread = threadMetadata(id), !thread.isCold else { return }
         isSuspended = false
@@ -2063,6 +2079,7 @@ final class AskSessionStore {
         }
         if clearsPendingAttachments && wakeNotification == nil {
             composers[id] = .init(draft: draft(for: id))
+            persistDraft(for: id)
         }
         let replaced = thread.runningTurn
         if let replaced {
@@ -2097,7 +2114,9 @@ final class AskSessionStore {
             keep(settings, for: path)
         }
         update(id, content: true) {
-            if $0.turns.isEmpty, $0.awaitsTitle, wakeNotification == nil { $0.title = ChatTitle.local(for: prompt) }
+            if $0.turns.isEmpty, $0.awaitsTitle, wakeNotification == nil, !prompt.isEmpty {
+                $0.title = ChatTitle.local(for: prompt)
+            }
             $0.turns.append(turn)
             $0.isArchived = false
             $0.settledAt = nil
@@ -2162,8 +2181,10 @@ final class AskSessionStore {
         return priorTurns[start...]
     }
 
-    private static func saysSomething(_ prompt: String, _ page: BrowserAskPageContext?) -> Bool {
-        !prompt.isEmpty || page?.quotes?.isEmpty == false || page?.elements?.isEmpty == false
+    private static func saysSomething(
+        _ prompt: String, _ page: BrowserAskPageContext?, _ attachments: [BrowserAskAttachment] = []
+    ) -> Bool {
+        !prompt.isEmpty || page?.quotes?.isEmpty == false || page?.elements?.isEmpty == false || !attachments.isEmpty
     }
 
     func start(_ request: BrowserAskTurnRequest, tries: Int = 0, allowOffload: Bool = true) {
@@ -2377,7 +2398,7 @@ final class AskSessionStore {
         attachments: [BrowserAskAttachment] = [], boundTabID: UUID? = nil, supportsHandwriting: Bool = false
     ) -> Bool {
         let trimmed = prompt.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard Self.saysSomething(trimmed, page), let existing = threadMetadata(threadID),
+        guard Self.saysSomething(trimmed, page, attachments), let existing = threadMetadata(threadID),
             canSubmit(in: existing, page: page, boundTabID: boundTabID)
         else { return false }
         if let home = spaceID(of: existing), home != existing.spaceID { place(threadID, in: home) }
@@ -2407,7 +2428,9 @@ final class AskSessionStore {
         attachments: [BrowserAskAttachment] = []
     ) -> Bool {
         let trimmed = prompt.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard Self.saysSomething(trimmed, page), let thread = threadMetadata(threadID) else { return false }
+        guard Self.saysSomething(trimmed, page, attachments), let thread = threadMetadata(threadID) else {
+            return false
+        }
         if let waiting = thread.runningTurn?.pendingApprovals, !waiting.isEmpty {
             for approval in waiting { answer(approval.id, allowed: false) }
             send(trimmed, in: threadID, page: page, attachments: attachments)
@@ -2415,6 +2438,7 @@ final class AskSessionStore {
         }
         if thread.isRunning {
             composers[threadID] = .init(draft: draft(for: threadID))
+            persistDraft(for: threadID)
             changeQueue(of: threadID) {
                 $0.append(QueuedAskFollowUp(prompt: trimmed, page: page, attachments: attachments))
             }
@@ -2429,7 +2453,7 @@ final class AskSessionStore {
         let text = prompt.trimmingCharacters(in: .whitespacesAndNewlines)
         guard let thread = threadMetadata(threadID),
             let index = thread.queue.firstIndex(where: { $0.id == itemID }),
-            Self.saysSomething(text, thread.queue[index].page),
+            Self.saysSomething(text, thread.queue[index].page, thread.queue[index].attachments),
             canSubmit(in: thread, page: thread.queue[index].page)
         else { return false }
         changeQueue(of: threadID) { $0[index].prompt = text }
@@ -4180,21 +4204,39 @@ final class AskSessionStore {
         indexArchive.flush()
         flushDrafts()
         draftsArchive.flush()
+        draftAttachmentsArchive.flush()
     }
 
-    /// Incrementally updates only the changed composer key in `persistedDrafts` and enqueues a write only on change.
+    /// Incrementally updates only the changed composer key in persisted drafts and enqueues a write only on change.
     private func persistDraft(for id: UUID?) {
-        guard syncPersistedDraft(for: id) else { return }
-        draftsDirty = false
-        draftsArchive.writeSoon(persistedDrafts)
+        let textChanged = syncPersistedDraft(for: id)
+        let attachmentsChanged = syncPersistedDraftAttachments(for: id)
+        guard textChanged || attachmentsChanged else { return }
+        if textChanged {
+            draftsDirty = false
+            draftsArchive.writeSoon(persistedDrafts)
+        }
+        if attachmentsChanged {
+            draftAttachmentsDirty = false
+            draftAttachmentsArchive.writeSoon(persistedDraftAttachments)
+        }
     }
 
     private func persistDrafts(for ids: [UUID?]) {
-        var changed = false
-        for id in ids where syncPersistedDraft(for: id) { changed = true }
-        guard changed else { return }
-        draftsDirty = false
-        draftsArchive.writeSoon(persistedDrafts)
+        var textChanged = false
+        var attachmentsChanged = false
+        for id in ids {
+            if syncPersistedDraft(for: id) { textChanged = true }
+            if syncPersistedDraftAttachments(for: id) { attachmentsChanged = true }
+        }
+        if textChanged {
+            draftsDirty = false
+            draftsArchive.writeSoon(persistedDrafts)
+        }
+        if attachmentsChanged {
+            draftAttachmentsDirty = false
+            draftAttachmentsArchive.writeSoon(persistedDraftAttachments)
+        }
     }
 
     @discardableResult
@@ -4208,22 +4250,49 @@ final class AskSessionStore {
         return true
     }
 
-    private func flushDrafts() {
-        guard draftsDirty else { return }
-        draftsDirty = false
-        draftsArchive.writeSoon(persistedDrafts)
+    @discardableResult
+    private func syncPersistedDraftAttachments(for id: UUID?) -> Bool {
+        let key = id?.uuidString ?? Self.newDraftKey
+        let files = composers[id]?.files ?? []
+        let value = files.isEmpty ? nil : files
+        guard persistedDraftAttachments[key] != value else { return false }
+        persistedDraftAttachments[key] = value
+        draftAttachmentsDirty = true
+        return true
     }
 
-    /// Reconciles `persistedDrafts` with all composers after direct dictionary mutations in extensions.
+    private func flushDrafts() {
+        if draftsDirty {
+            draftsDirty = false
+            draftsArchive.writeSoon(persistedDrafts)
+        }
+        if draftAttachmentsDirty {
+            draftAttachmentsDirty = false
+            draftAttachmentsArchive.writeSoon(persistedDraftAttachments)
+        }
+    }
+
+    /// Reconciles persisted drafts and attachments with all composers after direct dictionary mutations in extensions.
     func saveDrafts() {
         var seen = Set<String>(minimumCapacity: composers.count)
+        var seenAttachments = Set<String>(minimumCapacity: composers.count)
         var changed = false
-        for (id, composer) in composers where Self.hasDraftText(composer.draft) {
+        var attachmentsChanged = false
+        for (id, composer) in composers {
             let key = id?.uuidString ?? Self.newDraftKey
-            seen.insert(key)
-            if persistedDrafts[key] != composer.draft {
-                persistedDrafts[key] = composer.draft
-                changed = true
+            if Self.hasDraftText(composer.draft) {
+                seen.insert(key)
+                if persistedDrafts[key] != composer.draft {
+                    persistedDrafts[key] = composer.draft
+                    changed = true
+                }
+            }
+            if !composer.files.isEmpty {
+                seenAttachments.insert(key)
+                if persistedDraftAttachments[key] != composer.files {
+                    persistedDraftAttachments[key] = composer.files
+                    attachmentsChanged = true
+                }
             }
         }
         if seen.count != persistedDrafts.count {
@@ -4232,9 +4301,20 @@ final class AskSessionStore {
                 changed = true
             }
         }
-        guard changed || draftsDirty else { return }
-        draftsDirty = false
-        draftsArchive.writeSoon(persistedDrafts)
+        if seenAttachments.count != persistedDraftAttachments.count {
+            for key in Array(persistedDraftAttachments.keys) where !seenAttachments.contains(key) {
+                persistedDraftAttachments.removeValue(forKey: key)
+                attachmentsChanged = true
+            }
+        }
+        if changed || draftsDirty {
+            draftsDirty = false
+            draftsArchive.writeSoon(persistedDrafts)
+        }
+        if attachmentsChanged || draftAttachmentsDirty {
+            draftAttachmentsDirty = false
+            draftAttachmentsArchive.writeSoon(persistedDraftAttachments)
+        }
     }
 
     private static func hasDraftText(_ text: String) -> Bool {
