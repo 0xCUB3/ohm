@@ -87,9 +87,16 @@ public enum OhmContextLayer {
         memory: MemoryBundle,
         isPrivateSpace: Bool,
         supportsHandwriting: Bool = false,
-        isSnapshotPage: Bool = false
+        isSnapshotPage: Bool = false,
+        hostName: String? = nil
     ) -> String? {
         guard !isPrivateSpace else { return nil }
+        let cleanHost = hostName?.trimmingCharacters(in: .whitespacesAndNewlines)
+        let hostLine = cleanHost.flatMap {
+            $0.isEmpty
+                ? nil
+                : "This agent is running locally on \($0); shell commands and file tools run directly on this Mac."
+        }
         let cleanTitle = pageTitle?.trimmingCharacters(in: .whitespacesAndNewlines)
         let cleanAddress = pageAddress?.trimmingCharacters(in: .whitespacesAndNewlines)
         let idSuffix = tabID.map { " [tabID: \($0.uuidString)]" } ?? ""
@@ -111,7 +118,7 @@ public enum OhmContextLayer {
         }
         let handwriting = supportsHandwriting ? AskPack.current[.ipadHandwriting] : nil
         let remembered = memory.isEmpty ? nil : memory.renderedPrompt
-        let parts = [space, fresh, peerTabs, handwriting, remembered].compactMap { $0 }
+        let parts = [hostLine, space, fresh, peerTabs, handwriting, remembered].compactMap { $0 }
         return parts.isEmpty ? nil : parts.joined(separator: "\n\n")
     }
 

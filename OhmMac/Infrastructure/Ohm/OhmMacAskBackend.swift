@@ -81,6 +81,11 @@ final class OhmMacAskBackend: BrowserAskBackend {
     static let maxWarmIdleTransports = 2
     private static let maxStopHookRetries = 3
     private static let maxOnDevicePageExcerptCharacters = 2_400
+    private static let localHostName: String? = {
+        let name = Host.current().localizedName?.trimmingCharacters(in: .whitespacesAndNewlines)
+        return name?.isEmpty == false ? name : nil
+    }()
+
     private static let maxPeerTabs = 16
     nonisolated private static let endedTurnPolicy = AgentPolicyContext(isPrivateSpace: true, trustDialMode: .look)
 
@@ -868,7 +873,7 @@ final class OhmMacAskBackend: BrowserAskBackend {
                 tabID: contextIsPrivate ? nil : matchedPeer?.id ?? targetTabID,
                 space: browser.spaceContext(for: request), peerTabs: peerTabs.context, memory: bundle.routed,
                 isPrivateSpace: contextIsPrivate, supportsHandwriting: request.supportsHandwriting,
-                isSnapshotPage: matchedPeer?.isLive == false)
+                isSnapshotPage: matchedPeer?.isLive == false, hostName: Self.localHostName)
             turnContext = Self.joined([told.text, baseContext, contextIsPrivate ? nil : recentContext, steerCue])
         }
         // A private Space's turn carries no context, so the cue goes with the message itself.
