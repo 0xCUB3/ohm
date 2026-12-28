@@ -118,7 +118,7 @@ struct OrbitGeneralSettingsPane: View {
                 }
                 Section("Tabs") {
                     if UIDevice.current.userInterfaceIdiom == .pad {
-                        Picker("Tab layout", selection: $tabLayout) {
+                        Picker("Tab Layout", selection: $tabLayout) {
                             ForEach([BrowserTabLayout.standard, .compact]) { Text(verbatim: $0.title).tag($0) }
                         }
                         .id(accentColor)
@@ -135,15 +135,15 @@ struct OrbitGeneralSettingsPane: View {
                     isDefaultBrowser = Self.checkMobileDefaultBrowser()
                 }
                 Section("Search") {
-                    engine("Search engine", searchCatalog.defaultProvider, choose: searchCatalog.setDefault)
+                    engine("Search Engine", searchCatalog.defaultProvider, choose: searchCatalog.setDefault)
                         .id(accentColor)
                     engine(
-                        "Private search engine", searchCatalog.privateDefaultProvider,
+                        "Private Search Engine", searchCatalog.privateDefaultProvider,
                         choose: searchCatalog.setPrivateDefault
                     )
                     .id(accentColor)
                     Toggle(
-                        "Search suggestions",
+                        "Search Suggestions",
                         isOn: Binding(
                             get: { searchCatalog.suggestionsEnabled },
                             set: { searchCatalog.setSuggestionsEnabled($0) }))
@@ -153,7 +153,7 @@ struct OrbitGeneralSettingsPane: View {
                 Section {
                     Toggle(isOn: aiFeaturesBinding) {
                         VStack(alignment: .leading, spacing: 2) {
-                            Text("AI features")
+                            Text("AI Features")
                             Text("Agents and memory").font(.footnote).foregroundStyle(.secondary)
                         }
                     }

@@ -106,10 +106,10 @@ struct OrbitVaultSettingsPane: View {
                             Text("Ohm doesn’t offer to save passwords for these websites.")
                         }
                     }
-                    Section("Import and export") { OrbitVaultTransferControls(browser: browser, vault: vault) }
+                    Section("Import and Export") { OrbitVaultTransferControls(browser: browser, vault: vault) }
                     Section {
                         Picker("Agents can use passwords", selection: Bindable(vault).defaultPolicy) { policyChoices }
-                        DisclosureGroup("Agent activity", isExpanded: $showsActivity) {
+                        DisclosureGroup("Agent Activity", isExpanded: $showsActivity) {
                             if auditEntries.isEmpty { Text("No Agent Activity").foregroundStyle(.secondary) }
                             activityRows
                         }

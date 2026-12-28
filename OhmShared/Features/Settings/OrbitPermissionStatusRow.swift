@@ -33,7 +33,9 @@ struct OrbitPermissionStatusRow: View {
                     Text(verbatim: permission.summary)
                         .font(.caption)
                         .foregroundStyle(.secondary)
-                        .lineLimit(2)
+                        #if os(macOS)
+                            .lineLimit(2)
+                        #endif
                         .fixedSize(horizontal: false, vertical: true)
                 }
             }
