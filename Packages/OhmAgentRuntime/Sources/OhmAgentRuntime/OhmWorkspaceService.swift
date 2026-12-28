@@ -819,6 +819,15 @@ public actor OhmWorkspaceService {
             && !isInside(canonical, root: home + "/Library")
     }
 
+    /// The folder at `raw` wherever it is, for an agent that may reach all of them.
+    public static func existingDirectory(_ raw: String) -> URL? {
+        let expanded = SubprocessLifecycle.expandingTilde(raw, home: NSHomeDirectory())
+        guard !raw.contains("\0"), expanded.hasPrefix("/"), let path = canonicalPath(expanded), isDirectory(path) else {
+            return nil
+        }
+        return URL(filePath: path, directoryHint: .isDirectory)
+    }
+
     public static func validatedWorkspaceDirectory(
         _ raw: String,
         homeDirectory: URL = FileManager.default.homeDirectoryForCurrentUser

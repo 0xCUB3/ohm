@@ -535,15 +535,15 @@ final class OhmMacAskBackend: BrowserAskBackend {
         let mcpSocketPath = await mcpSocketPathTask
         let mcpNonce = await mcpNonceTask
         guard isValid() else { return nil }
+        let folder = Self.folder(
+            chosen: chosenFolder, named: workspacePath, permissions: browser.trust(of: threadID).permissions,
+            isPrivateSpace: access.isPrivateSpace)
         // Never substitute another folder for the one the person chose.
-        if let path = workspacePath, chosenFolder == nil {
+        if let path = workspacePath, folder == nil {
             let name = URL(filePath: path).lastPathComponent
             onFailure?(String(localized: "Agents can’t work in “\(name)”. Choose the chat’s folder again on this Mac."))
             return nil
         }
-        let folder = Self.folder(
-            chosen: chosenFolder, permissions: browser.trust(of: threadID).permissions,
-            isPrivateSpace: access.isPrivateSpace)
         let mode = mode(of: threadID, in: folder, for: access)
         let spawnDirectoryPath = HarnessRequest.spawnDirectory(for: folder, in: mode).path
         guard let active = transport(for: threadID, providerID: providerID, spawnDirectoryPath: spawnDirectoryPath)
@@ -1120,8 +1120,14 @@ final class OhmMacAskBackend: BrowserAskBackend {
         return request.keeping(folder.told, known: folder.known)
     }
 
-    static func folder(chosen: URL?, permissions: AgentPermissions, isPrivateSpace: Bool) -> URL? {
-        chosen ?? (permissions.hasFullAccess && !isPrivateSpace ? .homeDirectory : nil)
+    static func folder(
+        chosen: URL?, named path: String?, permissions: AgentPermissions, isPrivateSpace: Bool
+    ) -> URL? {
+        if let chosen { return chosen }
+        guard permissions.hasFullAccess, !isPrivateSpace else { return nil }
+        guard let path else { return .homeDirectory }
+        // With Full Access an agent reaches every folder anyway, so it may start in the home folder or a hidden one.
+        return OhmWorkspaceService.existingDirectory(path)
     }
 
     private func mode(of id: UUID, in folder: URL?, for access: MemoryAccessContext) -> HarnessPermissionMode {

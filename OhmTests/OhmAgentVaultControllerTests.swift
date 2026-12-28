@@ -732,9 +732,11 @@ final class OhmAgentVaultControllerTests: XCTestCase {
     }
 
     func testAChatWithoutAFolderWorksFromHomeInFullAccessAlone() {
-        func folder(_ mode: TrustDialMode, chosen: URL? = nil, isPrivate: Bool = false) -> URL? {
+        func folder(
+            _ mode: TrustDialMode, chosen: URL? = nil, named path: String? = nil, isPrivate: Bool = false
+        ) -> URL? {
             OhmMacAskBackend.folder(
-                chosen: chosen, permissions: AgentPermissions(mode: mode), isPrivateSpace: isPrivate)
+                chosen: chosen, named: path, permissions: AgentPermissions(mode: mode), isPrivateSpace: isPrivate)
         }
         XCTAssertEqual(folder(.handsFree), .homeDirectory)
         XCTAssertNil(folder(.ask))
@@ -742,6 +744,12 @@ final class OhmAgentVaultControllerTests: XCTestCase {
         XCTAssertNil(folder(.handsFree, isPrivate: true))
         let project = URL(filePath: "/tmp/project")
         XCTAssertEqual(folder(.handsFree, chosen: project), project)
+
+        // One the folder list refuses, such as the home folder, is open to Full Access alone.
+        XCTAssertEqual(folder(.handsFree, named: "~")?.path, URL.homeDirectory.resolvingSymlinksInPath().path)
+        XCTAssertNil(folder(.ask, named: "~"))
+        XCTAssertNil(folder(.handsFree, named: "~", isPrivate: true))
+        XCTAssertNil(folder(.handsFree, named: "/no/such/folder"), "Nothing stands in for a folder that is gone")
     }
 
     func testAttachedFoldersAreWritableOutsideReadOnly() {
