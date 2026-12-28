@@ -505,8 +505,8 @@ struct OrbitMacShellView: View {
                 .background { OrbitWindowGround().ignoresSafeArea() }
                 .background {
                     OrbitShellDrawerAnchorView(
-                        hidesDivider: layout.showsSidebar, opensOnHover: false, onHide: sidebarClosed,
-                        onResize: { rememberSidebarWidth($0) }
+                        hidesDivider: layout.showsSidebar, opensOnHover: false, width: Double(clampedSidebarWidth),
+                        onHide: sidebarClosed, onResize: { rememberSidebarWidth($0) }
                     ) {
                         sidebarAnchor.view = $0
                     }
@@ -2390,7 +2390,10 @@ private struct OrbitShellDrawerAnchorView: NSViewRepresentable {
                 asked?.width != wantedWidth || asked?.room != split.bounds.width
             else { return }
             asked = (wantedWidth, split.bounds.width)
-            if index == split.arrangedSubviews.count - 1, index > 0 {
+            guard split.arrangedSubviews.count > 1 else { return }
+            if index == 0 {
+                split.setPosition(wantedWidth, ofDividerAt: 0)
+            } else if index == split.arrangedSubviews.count - 1 {
                 split.setPosition(split.bounds.width - wantedWidth, ofDividerAt: index - 1)
             }
         }
@@ -2610,7 +2613,7 @@ private struct EdgePeekHost<Panel: View>: View {
                 let ground = colorScheme == .light ? lightGround : Color(nsColor: .controlBackgroundColor)
                 VStack(spacing: 0) { panel(margin) }
                     .modifier(SidebarInk())
-                    .frame(maxWidth: width)
+                    .frame(width: width)
                     .frame(maxHeight: .infinity)
                     .clipShape(shape)
                     .background {

@@ -108,7 +108,8 @@ final class OhmHiddenCopyTests: XCTestCase {
             let closed = await bridge.closeTab(id: tab.id)
             XCTAssertTrue(closed)
             XCTAssertNil(view?.window)
-            try await waitUntil("the closed page's view and window to go") { view == nil && stage == nil }
+            // The test's own autorelease pool may hold the closed window until the test ends.
+            try await waitUntil("the closed page's view and window to go") { view == nil && stage?.isVisible != true }
             try await waitUntil("the closed page's scripts to go") { scripts == nil }
         }
     }

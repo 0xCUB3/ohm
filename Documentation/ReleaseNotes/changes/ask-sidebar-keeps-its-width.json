@@ -6,7 +6,7 @@
       "platforms": [
         "mac"
       ],
-      "message": "The Ask sidebar keeps the width you drag it to."
+      "message": "The sidebars keep the width you drag them to, also when they slide in on hover."
     }
   ]
 }
