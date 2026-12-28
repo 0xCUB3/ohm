@@ -1503,7 +1503,6 @@ struct OhmCLI {
         }
         let since = hoursAgo("--since-hours")
         let olderThan = hoursAgo("--older-than-hours")
-        let store = ActivityMemoryStore.shared
         let context = MemoryAccessContext(spaceID: nil, isPrivateSpace: parsed.has("--incognito"))
         let appFilter = parsed.value("--app")
         do {
@@ -1511,32 +1510,18 @@ struct OhmCLI {
             case "recent":
                 let blockRows = try await ContextBlockStore.shared.recent(
                     limit: limit, since: since, app: appFilter, context: context)
-                let legacyRows = try await store.recent(limit: limit, since: since, app: appFilter, context: context)
-                if !blockRows.isEmpty {
-                    printContextRevisions(
-                        blockRows, asJSON: asJSON, emptyMessage: "No recorded activity.", includeSummary: true)
-                } else {
-                    printActivityRows(
-                        legacyRows, asJSON: asJSON, emptyMessage: "No recorded activity.", includeSummary: true)
-                }
+                printContextRevisions(
+                    blockRows, asJSON: asJSON, emptyMessage: "No recorded activity.", includeSummary: true)
             case "search":
                 let query = parsed.positional.joined(separator: " ")
                 guard !query.isEmpty else { fail("Usage: ohm activity search <query>", code: 2) }
                 let blockHits = try await ContextBlockStore.shared.search(
                     query: query, limit: limit, since: since, app: appFilter, context: context)
-                if !blockHits.isEmpty {
-                    printContextRevisions(
-                        blockHits.map(\.revision), asJSON: asJSON, emptyMessage: "No matching activity.",
-                        includeSummary: true)
-                } else {
-                    let rows = try await store.search(
-                        query: query, limit: limit, since: since, app: appFilter, context: context)
-                    printActivityRows(
-                        rows, asJSON: asJSON, emptyMessage: "No matching activity.", includeSummary: false)
-                }
+                printContextRevisions(
+                    blockHits.map(\.revision), asJSON: asJSON, emptyMessage: "No matching activity.",
+                    includeSummary: true)
             case "status":
                 let prefs = ActivityWatcherPreferences.load()
-                let stats = try await store.stats()
                 let blockStats = try await ContextBlockStore.shared.stats()
                 if asJSON {
                     struct StatusPayload: Encodable {
@@ -1544,19 +1529,16 @@ struct OhmCLI {
                         let menuBarItem: Bool
                         let screenTextCapture: Bool
                         let retentionDays: Int
-                        let stats: ActivityStoreStats
                         let contextStats: ContextStoreStats
                     }
                     printJSON(
                         StatusPayload(
                             enabled: prefs.isEnabled, menuBarItem: prefs.showsMenuBarItem,
                             screenTextCapture: prefs.screenTextCaptureEnabled,
-                            retentionDays: prefs.retentionPeriod.days, stats: stats, contextStats: blockStats))
+                            retentionDays: prefs.retentionPeriod.days, contextStats: blockStats))
                 } else {
-                    let totalRows = blockStats.revisionCount + stats.rowCount
-                    let totalBytes = blockStats.databaseBytes + stats.databaseBytes
                     print(
-                        "Context Awareness: \(prefs.isEnabled ? "on" : "off") (menu bar: \(prefs.showsMenuBarItem ? "on" : "off"), retention: \(prefs.retentionPeriod.days)d, entries: \(totalRows), blocks: \(blockStats.blockCount), size: \(totalBytes) B)"
+                        "Context Awareness: \(prefs.isEnabled ? "on" : "off") (menu bar: \(prefs.showsMenuBarItem ? "on" : "off"), retention: \(prefs.retentionPeriod.days)d, entries: \(blockStats.revisionCount), blocks: \(blockStats.blockCount), size: \(blockStats.databaseBytes) B)"
                     )
                 }
             case "on", "off":
@@ -1569,13 +1551,12 @@ struct OhmCLI {
                 guard parsed.has("--yes") else {
                     fail("Usage: ohm activity clear [--older-than-hours H] --yes", code: 2)
                 }
-                let legacyCleared = try await store.clear(olderThan: olderThan)
                 if let olderThan {
                     let contextCleared = try await ContextBlockStore.shared.delete(olderThan: olderThan)
-                    print("Cleared \(legacyCleared + contextCleared) activity rows.")
+                    print("Cleared \(contextCleared) activity rows.")
                 } else {
                     try await ContextBlockStore.shared.delete(since: nil)
-                    print("Cleared \(legacyCleared) legacy activity rows and all context revisions.")
+                    print("Cleared all context revisions.")
                 }
             default: fail(usage, code: 2)
             }
@@ -2159,21 +2140,6 @@ struct OhmCLI {
             )
             if includeSummary, !row.previewText.isEmpty {
                 print("  \(row.previewText.replacingOccurrences(of: "\n", with: " ").prefix(160))")
-            }
-        }
-    }
-
-    private static func printActivityRows(
-        _ rows: [ActivityRecord], asJSON: Bool, emptyMessage: String, includeSummary: Bool
-    ) {
-        if asJSON { return printJSON(rows) }
-        guard !rows.isEmpty else { return print(emptyMessage) }
-        for row in rows {
-            print(
-                "\(row.lastSeenAt.ISO8601Format())\t\(row.appName)\t\(row.windowTitle)\(row.url.map { " (\($0))" } ?? "")"
-            )
-            if includeSummary, !row.summaryText.isEmpty {
-                print("  \(row.summaryText.replacingOccurrences(of: "\n", with: " ").prefix(160))")
             }
         }
     }

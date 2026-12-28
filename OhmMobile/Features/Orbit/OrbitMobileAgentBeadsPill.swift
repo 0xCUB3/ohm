@@ -235,29 +235,10 @@ private struct OrbitMobileAgentRow: View {
         Button {
             open(thread)
         } label: {
-            HStack(spacing: 12) {
-                OrbitProviderIcon(providerID: thread.providerID ?? thread.turns.last?.providerID, size: 28)
-                VStack(alignment: .leading, spacing: 2) {
-                    HStack(alignment: .firstTextBaseline, spacing: 8) {
-                        Text(verbatim: title(of: thread))
-                            .fontWeight(.medium)
-                            .foregroundStyle(.primary)
-                            .lineLimit(1)
-                            .truncationMode(.tail)
-                            .frame(maxWidth: .infinity, alignment: .leading)
-                        OrbitAgentTimer(
-                            turn: thread.turns.last,
-                            since: thread.isRunning ? nil : ask.waitingSince(for: thread.id)
-                        )
-                        .font(.footnote)
-                    }
-                    OrbitAgentActivity(
-                        thread: thread, state: ask.effectiveLifecycleState(of: thread), agentCount: agentCount,
-                        job: ask.awaitedBackgroundTasks(for: thread.id).first?.title, place: ask.place(of: thread)
-                    )
-                    .font(.subheadline)
-                }
-            }
+            OrbitAgentLiveChatContent(
+                thread: thread, ask: ask, title: title(of: thread), agentCount: agentCount,
+                iconSize: 28, spacing: 12, titleSpacing: 2, timerFont: .footnote, activityFont: .subheadline
+            )
             .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
@@ -270,18 +251,9 @@ private struct OrbitMobileAgentRow: View {
         Button {
             if let child { open(child) }
         } label: {
-            HStack(spacing: 8) {
-                OrbitProviderIcon(providerID: item.providerID, fallbackSymbol: "person.2", size: 16)
-                HStack(spacing: 0) {
-                    Text(verbatim: OrbitAgentInsight.title(item.title)).foregroundStyle(.primary)
-                    Text(verbatim: " · \(OrbitAgentInsight.summary(of: item, child: child, in: ask))").foregroundStyle(
-                        .secondary)
-                }
-                .lineLimit(1)
-                .truncationMode(.tail)
-                .frame(maxWidth: .infinity, alignment: .leading)
-                OrbitAgentTimer(since: item.startedAt)
-            }
+            OrbitAgentLiveSubagentContent(
+                item: item, child: child, ask: ask, iconSize: 16, spacing: 8, timerFont: nil
+            )
             .font(.footnote)
             .frame(minHeight: 30)
             .contentShape(Rectangle())

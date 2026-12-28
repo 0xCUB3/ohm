@@ -30,15 +30,14 @@ struct ActivityToolTests {
 
     // MARK: - Actions - Retrieval
 
-    @Test func scopedRecallAcrossBothStores() async throws {
+    @Test func scopedRecallRespectsSpacePrivacyAndLocks() async throws {
         let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
         defer { try? FileManager.default.removeItem(at: root) }
         let bridge = Bridge()
-        let legacy = ActivityMemoryStore(databaseURL: root.appendingPathComponent("legacy.sqlite"))
         let blocks = ContextBlockStore(
             databaseURL: root.appendingPathComponent("blocks.sqlite"),
             preferencesProvider: { .init(isEnabled: true) })
-        let dispatcher = AgentToolDispatcher(bridge: bridge, activityStore: legacy, contextStore: blocks)
+        let dispatcher = AgentToolDispatcher(bridge: bridge, contextStore: blocks)
         let access = MemoryAccessContext(spaceID: bridge.space.uuidString, isPrivateSpace: false)
         let policy = AgentPolicyContext(trustDialMode: .look, memoryAccess: access)
         let decoder = JSONDecoder()
@@ -51,14 +50,6 @@ struct ActivityToolTests {
             return Data(result.contentJSON.utf8)
         }
 
-        try await legacy.record(
-            ActivityObservation(
-                bundleID: "test.mail", appName: "Mail", windowTitle: "Legacy",
-                summaryText: "project"))
-        try await legacy.record(
-            ActivityObservation(
-                bundleID: "app.ohm.browser", appName: "Ohm", windowTitle: "Unscoped",
-                summaryText: "project"))
         let text = "project " + String(repeating: "draft text ", count: 3300)
         func draft(in space: UUID) -> ContextCapture {
             ContextCapture(
@@ -68,9 +59,9 @@ struct ActivityToolTests {
         let revision = try #require(try await blocks.record(draft(in: bridge.space)))
         let foreign = try #require(try await blocks.record(draft(in: UUID())))
         let recent = try decoder.decode([Row].self, from: await dispatch("activity_recent", "{}"))
-        #expect(recent.map(\.windowTitle) == ["Scoped", "Legacy"])
+        #expect(recent.map(\.windowTitle) == ["Scoped"])
         let hits = try decoder.decode([Row].self, from: await dispatch("activity_search", #"{"query":"project"}"#))
-        #expect(Set(hits.map(\.windowTitle)) == ["Scoped", "Legacy"])
+        #expect(hits.map(\.windowTitle) == ["Scoped"])
         for tool in ["activity_recent", "activity_search"] {
             let args =
                 tool == "activity_recent" ? #"{"kind":"draft_input"}"# : #"{"kind":"draft_input","query":"project"}"#
@@ -83,7 +74,7 @@ struct ActivityToolTests {
         }
         let overview = try decoder.decode(
             ActivityOverview.self, from: await dispatch("activity_recent", #"{"mode":"overview"}"#))
-        #expect(overview.total == 2 && overview.appCount == 2)
+        #expect(overview.total == 1 && overview.appCount == 1)
         let read = #"{"revisionId":\#(revision.id)}"#
         let first = try decoder.decode(ContextRevisionText.self, from: await dispatch("activity_read", read))
         #expect(first.text == String(text.prefix(8000)) && first.nextOffset == 8000)
@@ -93,7 +84,6 @@ struct ActivityToolTests {
         let wrong = #"{"revisionId":\#(foreign.id)}"#
         #expect(try await dispatch("activity_read", wrong) == Data("null".utf8))
         await blocks.relieveMemoryPressure()
-        await legacy.relieveMemoryPressure()
         let calls = [("activity_read", read), ("activity_recent", "{}"), ("activity_search", #"{"query":"project"}"#)]
         for (name, args) in calls {
             #expect(try await dispatch(name, args, privateSpace: true) == Data("[]".utf8))
@@ -103,6 +93,5 @@ struct ActivityToolTests {
             #expect(try await dispatch(name, args) == Data("[]".utf8))
         }
         #expect(await !blocks.isOpen)
-        #expect(await !legacy.isOpen)
     }
 }

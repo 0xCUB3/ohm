@@ -92,7 +92,6 @@ final class OhmMenuBarWatcher: NSObject {
     // MARK: - Variables
 
     @ObservationIgnored let store: ContextBlockStore
-    @ObservationIgnored let legacyStore: ActivityMemoryStore
     /// Supplies live Private Space and Locked Space state from Ohm's active window before every capture.
     @ObservationIgnored var browserPrivacyProvider: (@MainActor () -> (isPrivateSpace: Bool, isLockedSpace: Bool))?
     /// Opens Ohm Settings directly to the Agents pane.
@@ -209,12 +208,11 @@ final class OhmMenuBarWatcher: NSObject {
     // MARK: - Initializers
 
     init(
-        store: ContextBlockStore = .shared, legacyStore: ActivityMemoryStore = .shared,
+        store: ContextBlockStore = .shared,
         defaults: UserDefaults = ActivityWatcherPreferences.sharedDefaults,
         voiceDefaults: UserDefaults = ExternalMemoryPreferences.sharedDefaults
     ) {
         self.store = store
-        self.legacyStore = legacyStore
         self.defaults = defaults
         self.voiceDefaults = voiceDefaults
         preferences = ActivityWatcherPreferences.load(from: defaults)
@@ -255,7 +253,6 @@ final class OhmMenuBarWatcher: NSObject {
 
     private func closeStores() async {
         await store.relieveMemoryPressure()
-        await legacyStore.relieveMemoryPressure()
     }
 
     /// Looks again at what can change without a word: the Space Ohm shows, a pause that ended, the permissions.
@@ -379,25 +376,14 @@ final class OhmMenuBarWatcher: NSObject {
         before date: Date? = nil
     ) async -> [ContextEntry] {
         let context = accessContext
-        let found: [ContextEntry]
-        let legacy: [ContextEntry]
         if query.isEmpty {
-            found =
+            return
                 ((try? await store.recent(limit: limit, since: start, before: date, kinds: kinds, context: context))
                 ?? []).map(ContextEntry.init)
-            legacy =
-                ((try? await legacyStore.recent(limit: limit, since: start, before: date, context: context)) ?? [])
-                .map(ContextEntry.init)
-        } else {
-            found =
-                ((try? await store.search(query: query, limit: limit, kinds: kinds, context: context)) ?? [])
-                .map { ContextEntry($0.revision) }
-            legacy =
-                ((try? await legacyStore.search(query: query, limit: limit, context: context)) ?? [])
-                .map(ContextEntry.init)
         }
-        let merged = found + legacy.filter { kinds?.contains($0.kind) ?? true }
-        return Array(merged.sorted { $0.lastSeenAt > $1.lastSeenAt }.prefix(limit))
+        return
+            ((try? await store.search(query: query, limit: limit, kinds: kinds, context: context)) ?? [])
+            .map { ContextEntry($0.revision) }
     }
 
     /// A part of what `entry` holds, word for word, from `offset` on.
@@ -406,7 +392,6 @@ final class OhmMenuBarWatcher: NSObject {
         case .revision(let id):
             (try? await store.readRevision(id: id, offset: offset, maxChars: length, context: accessContext))
                 .map { ContextEntryText(text: $0.text, nextOffset: $0.nextOffset) }
-        case .legacy: ContextEntryText(text: entry.preview, nextOffset: nil)
         }
     }
 
@@ -418,13 +403,13 @@ final class OhmMenuBarWatcher: NSObject {
     }
 
     func stats() async -> ContextHistoryStats {
-        ContextHistoryStats(try? await store.stats(), legacy: try? await legacyStore.stats())
+        ContextHistoryStats(try? await store.stats())
     }
 
-    /// Clears both stores.
+    /// Clears recorded context history for `range`.
     func clearHistory(_ range: ActivityClearRange) async {
         forgetMeeting()
-        try? await range.clear(legacyStore)
+        try? await range.clear(store)
         if case .captured = lastEvent?.outcome { lastEvent = nil }
         historyDidChange()
     }
@@ -435,7 +420,6 @@ final class OhmMenuBarWatcher: NSObject {
         case .revision(let id):
             if id == meeting?.revisionID { forgetMeeting() }
             try? await store.forgetRevision(id: id)
-        case .legacy(let id): _ = try? await legacyStore.delete(id: id)
         }
         if case .captured(entry, _) = lastEvent?.outcome { lastEvent = nil }
         historyDidChange()
@@ -448,12 +432,6 @@ final class OhmMenuBarWatcher: NSObject {
         meetingAudio.forgetTranscript()
     }
 
-    /// Nothing is added to the earlier store any more, so its old entries go here.
-    private func removeOutdatedLegacyEntries() {
-        let oldest = Date().addingTimeInterval(-Double(preferences.retentionPeriod.days) * 24 * 60 * 60)
-        Task { [legacyStore] in _ = try? await legacyStore.clear(olderThan: oldest) }
-    }
-
     private func historyDidChange() {
         NotificationCenter.default.post(name: ActivityWatcherPreferences.historyDidChangeNotification, object: nil)
     }
@@ -461,7 +439,6 @@ final class OhmMenuBarWatcher: NSObject {
     // MARK: - Actions - Watching
 
     private func startWatching() {
-        removeOutdatedLegacyEntries()
         guard systemObservers.isEmpty else { return }
         let workspace = NSWorkspace.shared.notificationCenter
         let distributed = DistributedNotificationCenter.default()
@@ -1523,8 +1500,6 @@ struct ContextEntry: Identifiable, Equatable, Sendable {
 
     enum ID: Hashable, Sendable {
         case revision(ContextRevision.ID)
-        /// Recorded by a version that kept titles and short texts only.
-        case legacy(ActivityRecord.ID)
     }
 
     // MARK: - Variables
@@ -1586,17 +1561,6 @@ extension ContextEntry {
         (capturedAt, lastSeenAt) = (revision.capturedAt, revision.lastSeenAt)
         (seenCount, dwellSeconds) = (revision.seenCount, revision.dwellSeconds)
     }
-
-    init(_ record: ActivityRecord) {
-        id = .legacy(record.id)
-        app = ActivityApp(
-            bundleID: record.bundleID, name: record.appName.isEmpty ? record.bundleID : record.appName)
-        kind = record.bundleID == ActivityApp.current.bundleID ? .webPage : .nativeApp
-        (title, url, preview) = (record.windowTitle, record.url, record.summaryText)
-        (documentPath, sourceID) = (nil, nil)
-        (capturedAt, lastSeenAt) = (record.timestamp, record.lastSeenAt)
-        (seenCount, dwellSeconds) = (record.seenCount, 0)
-    }
 }
 
 /// A part of what an entry holds, and where the next one starts.
@@ -1625,10 +1589,10 @@ struct ContextHistoryStats: Equatable {
 
     init() {}
 
-    init(_ stats: ContextStoreStats?, legacy: ActivityStoreStats?) {
-        entryCount = (stats?.revisionCount ?? 0) + (legacy?.rowCount ?? 0)
+    init(_ stats: ContextStoreStats?) {
+        entryCount = stats?.revisionCount ?? 0
         blockCount = stats?.blockCount ?? 0
-        bytes = (stats?.compressedBytes ?? 0) + (legacy.map { $0.rowCount > 0 ? $0.databaseBytes : 0 } ?? 0)
+        bytes = stats?.compressedBytes ?? 0
     }
 }
 

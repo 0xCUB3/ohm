@@ -1128,25 +1128,6 @@ final class OhmOhmBrowserBridge: OhmBrowserBridge {
                 }
             }
             guard !frontmostWindowIsPrivate, allowsMemory(access) else { return nil }
-            if let records = try? await ActivityMemoryStore.shared.search(
-                query: keywordQuery, limit: 6, since: since, otherAppsOnly: true, context: access)
-            {
-                // Legacy Ohm observations have no Space ID.
-                let otherApps = records.filter {
-                    (ownBundleID == nil || $0.bundleID != ownBundleID) && $0.appName != ProductIdentity.name
-                }.prefix(2)
-                if !otherApps.isEmpty {
-                    lines.append("Recent Context Awareness on this Mac (other apps):")
-                    for record in otherApps {
-                        let app = Self.safeContextText(record.appName, limit: 40)
-                        let title = Self.safeContextText(record.windowTitle, limit: 100)
-                        let url = record.url.map { Self.safeContextText($0, limit: 180) } ?? ""
-                        let summary = Self.safeContextText(record.summaryText, limit: 140)
-                        let target = [app, title, url].filter { !$0.isEmpty }.joined(separator: " · ")
-                        lines.append(summary.isEmpty ? "- \(target)" : "- \(target): \(summary)")
-                    }
-                }
-            }
         }
 
         if let line = BrowsingRecall.line(for: frequentSites, cleaning: { Self.safeContextText($0, limit: $1) }) {

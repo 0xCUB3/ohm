@@ -112,229 +112,9 @@ private struct BrowserRootWindowTitle: ViewModifier {
 
 /// Cached sections and favicon lookup for `OrbitMacHistorySheet` so moving
 /// selection never re-sorts history, re-parses addresses, or rebuilds favicons.
-@MainActor
-@Observable
-private final class OrbitMacHistoryCache {
-    // MARK: - Types
-
-    struct DaySection: Identifiable {
-        let id: Date
-        let entries: [RowItem]
-    }
-
-    struct RowItem: Identifiable {
-        let id: UUID
-        let entry: HistoryEntryState
-        let url: URL
-        let host: String
-        let displayTitle: String
-    }
-
-    // MARK: - Variables
-
-    private(set) var sections: [DaySection] = []
-    private(set) var flatItems: [RowItem] = []
-    private(set) var favicons: [String: FaviconAssets.Image] = [:]
-    private(set) var hasAnyHistory = false
-    private(set) var canInspectHistory = false
-    private(set) var isLocked = false
-    private(set) var isPrivate = false
-    private(set) var shownSpace: SpaceModel?
-    private(set) var hasLoaded = false
-
-    @ObservationIgnored private var allDaySections: [DaySection] = []
-    @ObservationIgnored private var model: BrowserRootModel?
-    @ObservationIgnored private var query = ""
-    @ObservationIgnored private var isActive = false
-    @ObservationIgnored private var sectionsRefreshScheduled = false
-    @ObservationIgnored private var faviconsRefreshScheduled = false
-
-    // MARK: - Actions - Lifecycle
-
-    func activate(model: BrowserRootModel, query: String) {
-        self.model = model
-        self.query = query
-        guard !isActive else { return }
-        isActive = true
-        observeSections()
-        observeFavicons()
-    }
-
-    func deactivate() {
-        isActive = false
-        model = nil
-        sectionsRefreshScheduled = false
-        faviconsRefreshScheduled = false
-    }
-
-    func updateQuery(_ query: String) {
-        guard self.query != query else { return }
-        self.query = query
-        applyQuery()
-    }
-
-    // MARK: - Actions - Caching
-
-    private func observeSections() {
-        guard isActive, let model else { return }
-        let snapshot = withObservationTracking {
-            let space = model.browser.shownSpace
-            let locked = model.selectedSpaceIsLocked
-            let isPrivate = model.browser.isPrivateBrowsing
-            let canInspect = space != nil && !locked && !isPrivate
-            let entries = canInspect ? (space?.groupHistory ?? []) : []
-            return (space: space, locked: locked, isPrivate: isPrivate, canInspect: canInspect, entries: entries)
-        } onChange: { [weak self] in
-            Task { @MainActor [weak self] in
-                self?.refreshSections()
-            }
-        }
-
-        shownSpace = snapshot.space
-        isLocked = snapshot.locked
-        isPrivate = snapshot.isPrivate
-        canInspectHistory = snapshot.canInspect
-        allDaySections = snapshot.canInspect ? Self.buildDaySections(from: snapshot.entries) : []
-        hasAnyHistory = !allDaySections.isEmpty
-        hasLoaded = true
-        applyQuery()
-    }
-
-    private func observeFavicons() {
-        guard isActive, let model else { return }
-        let map = withObservationTracking { () -> [String: FaviconAssets.Image] in
-            let space = model.browser.shownSpace
-            let locked = model.selectedSpaceIsLocked
-            let isPrivate = model.browser.isPrivateBrowsing
-            guard space != nil && !locked && !isPrivate else { return [:] }
-            return Self.buildHostFavicons(model: model)
-        } onChange: { [weak self] in
-            Task { @MainActor [weak self] in
-                self?.refreshFavicons()
-            }
-        }
-        favicons = map
-    }
-
-    private func refreshSections() {
-        guard isActive, !sectionsRefreshScheduled else { return }
-        sectionsRefreshScheduled = true
-        defer { sectionsRefreshScheduled = false }
-        observeSections()
-    }
-
-    private func refreshFavicons() {
-        guard isActive, !faviconsRefreshScheduled else { return }
-        faviconsRefreshScheduled = true
-        defer { faviconsRefreshScheduled = false }
-        observeFavicons()
-    }
-
-    private func applyQuery() {
-        guard canInspectHistory else {
-            sections = []
-            flatItems = []
-            return
-        }
-        let terms = query.trimmingCharacters(in: .whitespacesAndNewlines)
-            .split(whereSeparator: \.isWhitespace)
-            .map(String.init)
-
-        let filtered: [DaySection]
-        if terms.isEmpty {
-            filtered = allDaySections
-        } else {
-            filtered = allDaySections.compactMap { section in
-                let matches = section.entries.filter { item in
-                    terms.allSatisfy { term in
-                        item.displayTitle.localizedCaseInsensitiveContains(term)
-                            || item.host.localizedCaseInsensitiveContains(term)
-                            || item.entry.url.localizedCaseInsensitiveContains(term)
-                    }
-                }
-                return matches.isEmpty ? nil : DaySection(id: section.id, entries: matches)
-            }
-        }
-
-        sections = filtered
-        flatItems = filtered.flatMap(\.entries)
-    }
-
-    // MARK: - Actions - Helpers
-
-    private static func buildDaySections(from entries: [HistoryEntryState]) -> [DaySection] {
-        let calendar = Calendar.current
-        var seenDayURLs = Set<String>()
-        var grouped: [Date: [RowItem]] = [:]
-
-        let sorted = entries.sorted { $0.lastVisitedAt > $1.lastVisitedAt }
-        for entry in sorted {
-            guard let url = URL(string: entry.url), url.webScheme != nil else { continue }
-            let day = calendar.startOfDay(for: entry.lastVisitedAt)
-            let dedupKey = "\(day.timeIntervalSinceReferenceDate)|\(deduplicationKey(for: entry.url))"
-            guard seenDayURLs.insert(dedupKey).inserted else { continue }
-
-            let host = displayHost(for: url) ?? entry.url
-            let trimmedTitle = entry.title.trimmingCharacters(in: .whitespacesAndNewlines)
-            let displayTitle = trimmedTitle.isEmpty ? host : trimmedTitle
-
-            let item = RowItem(
-                id: entry.id,
-                entry: entry,
-                url: url,
-                host: host,
-                displayTitle: displayTitle
-            )
-            grouped[day, default: []].append(item)
-        }
-
-        return
-            grouped
-            .map { DaySection(id: $0.key, entries: $0.value) }
-            .sorted { $0.id > $1.id }
-    }
-
-    private static func buildHostFavicons(model: BrowserRootModel) -> [String: FaviconAssets.Image] {
-        var map: [String: FaviconAssets.Image] = [:]
-        let favicons = model.browser.core.state.favicons
-        func record(_ urlString: String?, tabID: UUID) {
-            guard let urlString, let url = URL(string: urlString), let host = displayHost(for: url),
-                map[host] == nil, let icon = favicons.icon(of: tabID)
-            else { return }
-            map[host] = icon
-        }
-        for space in model.browser.spaceModels where !model.spaceAccess.isLocked(space) {
-            for tab in space.tabs.models { record(tab.url, tabID: tab.id) }
-            for archived in space.archive.entries { record(archived.tab.url, tabID: archived.tab.id) }
-        }
-        return map
-    }
-
-    static func displayHost(for url: URL) -> String? {
-        guard let host = url.host()?.lowercased(), !host.isEmpty else { return nil }
-        return host.hasPrefix("www.") ? String(host.dropFirst(4)) : host
-    }
-
-    static func deduplicationKey(for urlString: String) -> String {
-        let trimmed = urlString.trimmingCharacters(in: .whitespacesAndNewlines)
-        if let hash = trimmed.firstIndex(of: "#") {
-            return String(trimmed[..<hash])
-        }
-        return trimmed
-    }
-}
-
 /// Dedicated single-window History sheet for the shown Space on macOS.
 private struct OrbitMacHistorySheet: View {
     // MARK: - Static Variables
-
-    private static let dayFormatter: DateFormatter = {
-        let formatter = DateFormatter()
-        formatter.dateStyle = .full
-        formatter.timeStyle = .none
-        formatter.doesRelativeDateFormatting = true
-        return formatter
-    }()
 
     private static let clearRanges: [(range: BrowsingDataRange, symbol: String)] = [
         (.lastHour, "clock"),
@@ -351,7 +131,7 @@ private struct OrbitMacHistorySheet: View {
     @Environment(\.colorScheme) private var colorScheme
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
-    @State private var cache = OrbitMacHistoryCache()
+    @State private var cache = OrbitLibraryCache()
     @State private var query = ""
     @State private var selectedEntryID: UUID?
     @State private var isConfirmingClearAll = false
@@ -360,20 +140,25 @@ private struct OrbitMacHistorySheet: View {
     private var shownSpace: SpaceModel? { model.browser.shownSpace }
     private var isLocked: Bool { model.selectedSpaceIsLocked }
     private var isPrivate: Bool { model.browser.isPrivateBrowsing }
-    private var canInspectHistory: Bool {
-        guard let space = shownSpace, !isLocked, !isPrivate else { return false }
-        return cache.canInspectHistory && cache.shownSpace?.id == space.id
+    private var canInspectHistory: Bool { shownSpace != nil && !isLocked && !isPrivate }
+
+    private var history: [OrbitLibraryDay]? {
+        guard canInspectHistory, let space = shownSpace else { return nil }
+        return cache.days(of: space) { assignment in
+            canInspectHistory ? space.groupHistory.compactMap { OrbitLibraryPage($0, in: assignment) } : []
+        }
     }
 
     // MARK: - Body
 
     var body: some View {
-        let sections = canInspectHistory ? cache.sections : []
-        let flatItems = canInspectHistory ? cache.flatItems : []
-        let favicons = canInspectHistory ? cache.favicons : [:]
+        let allDays = history
+        let sections = allDays?.matching(query) ?? []
+        let flatItems = sections.flatMap(\.pages)
+        let favicons = allDays == nil ? [:] : cache.hostFavicons(in: model.browser, spaceAccess: model.spaceAccess)
 
         VStack(spacing: 0) {
-            headerBar(canClear: canInspectHistory && cache.hasAnyHistory)
+            headerBar(canClear: allDays?.isEmpty == false)
             Divider()
             searchBar(flatItems: flatItems)
             Divider()
@@ -384,17 +169,11 @@ private struct OrbitMacHistorySheet: View {
         .onKeyPress(keys: [.delete, .deleteForward], phases: .down) { press in
             handleDeleteKey(press, in: flatItems)
         }
-        .onAppear {
-            cache.activate(model: model, query: query)
-            isSearchFocused = true
-        }
-        .onDisappear {
-            cache.deactivate()
-        }
+        .onAppear { isSearchFocused = true }
+        .onReceive(OrbitLibraryCache.clockChanges) { _ in cache.clear() }
         .onChange(of: query) { _, newValue in
-            cache.updateQuery(newValue)
             let trimmed = newValue.trimmingCharacters(in: .whitespacesAndNewlines)
-            selectedEntryID = trimmed.isEmpty ? nil : cache.flatItems.first?.id
+            selectedEntryID = trimmed.isEmpty ? nil : (history?.matching(newValue).first?.pages.first?.id)
         }
         .confirmationDialog(
             "Clear All History?",
@@ -418,26 +197,10 @@ private struct OrbitMacHistorySheet: View {
             Spacer()
 
             Menu {
-                Group {
-                    ForEach(Self.clearRanges, id: \.range) { option in
-                        Button {
-                            clearHistory(option.range)
-                        } label: {
-                            Label {
-                                Text(option.range.title)
-                            } icon: {
-                                Image(systemName: option.symbol)
-                            }
-                        }
-                    }
-                    Divider()
-                    Button(role: .destructive) {
-                        isConfirmingClearAll = true
-                    } label: {
-                        Label("All History…", systemImage: "trash")
-                    }
-                }
-                .labelStyle(.titleAndIcon)
+                OrbitHistoryClearMenuItems(
+                    ranges: Self.clearRanges,
+                    onClear: clearHistory,
+                    onConfirmAll: { isConfirmingClearAll = true })
             } label: {
                 Label("Clear History…", systemImage: "trash")
                     .labelStyle(.titleAndIcon)
@@ -457,7 +220,7 @@ private struct OrbitMacHistorySheet: View {
         .padding(.vertical, 14)
     }
 
-    private func searchBar(flatItems: [OrbitMacHistoryCache.RowItem]) -> some View {
+    private func searchBar(flatItems: [OrbitLibraryPage]) -> some View {
         HStack(spacing: 8) {
             Image(systemName: "magnifyingglass")
                 .foregroundStyle(.secondary)
@@ -515,8 +278,8 @@ private struct OrbitMacHistorySheet: View {
 
     @ViewBuilder
     private func contentView(
-        sections: [OrbitMacHistoryCache.DaySection],
-        flatItems: [OrbitMacHistoryCache.RowItem],
+        sections: [OrbitLibraryDay],
+        flatItems: [OrbitLibraryPage],
         favicons: [String: FaviconAssets.Image]
     ) -> some View {
         if let space = shownSpace, isLocked {
@@ -532,9 +295,6 @@ private struct OrbitMacHistorySheet: View {
                 systemImage: "eye.slash"
             )
             .frame(maxWidth: .infinity, maxHeight: .infinity)
-        } else if !cache.hasLoaded {
-            Color.clear
-                .frame(maxWidth: .infinity, maxHeight: .infinity)
         } else if sections.isEmpty {
             Group {
                 if query.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
@@ -550,12 +310,12 @@ private struct OrbitMacHistorySheet: View {
                     LazyVStack(alignment: .leading, spacing: 0, pinnedViews: [.sectionHeaders]) {
                         ForEach(sections) { section in
                             Section {
-                                ForEach(section.entries) { item in
+                                ForEach(section.pages) { item in
                                     OrbitMacHistoryRow(
-                                        title: item.displayTitle,
-                                        host: item.host,
-                                        visitedAt: item.entry.lastVisitedAt,
-                                        favicon: favicons[item.host],
+                                        title: item.shownTitle,
+                                        host: item.host ?? item.address,
+                                        visitedAt: item.date,
+                                        favicon: item.faviconKey.flatMap { favicons[$0] },
                                         isSelected: selectedEntryID == item.id,
                                         colorScheme: colorScheme,
                                         reduceMotion: reduceMotion,
@@ -580,7 +340,7 @@ private struct OrbitMacHistorySheet: View {
                                 }
                             } header: {
                                 HStack {
-                                    Text(Self.dayFormatter.string(from: section.id))
+                                    Text(verbatim: section.title)
                                         .font(.subheadline.weight(.semibold))
                                         .foregroundStyle(.secondary)
                                     Spacer()
@@ -605,7 +365,7 @@ private struct OrbitMacHistorySheet: View {
 
     // MARK: - Actions
 
-    private func moveSelection(delta: Int, in items: [OrbitMacHistoryCache.RowItem]) {
+    private func moveSelection(delta: Int, in items: [OrbitLibraryPage]) {
         guard !items.isEmpty else { return }
         guard let currentID = selectedEntryID,
             let index = items.firstIndex(where: { $0.id == currentID })
@@ -617,7 +377,7 @@ private struct OrbitMacHistorySheet: View {
         selectedEntryID = items[nextIndex].id
     }
 
-    private func handleDeleteKey(_ press: KeyPress, in items: [OrbitMacHistoryCache.RowItem]) -> KeyPress.Result {
+    private func handleDeleteKey(_ press: KeyPress, in items: [OrbitLibraryPage]) -> KeyPress.Result {
         guard canInspectHistory else { return .ignored }
         let isCommandDelete = press.modifiers.contains(.command)
         let isPlainDelete = press.modifiers.isEmpty && query.isEmpty
@@ -630,33 +390,33 @@ private struct OrbitMacHistorySheet: View {
     }
 
     private func nextSelectionID(
-        afterRemoving item: OrbitMacHistoryCache.RowItem,
-        in items: [OrbitMacHistoryCache.RowItem]
+        afterRemoving item: OrbitLibraryPage,
+        in items: [OrbitLibraryPage]
     ) -> UUID? {
-        let removedKey = OrbitMacHistoryCache.deduplicationKey(for: item.entry.url)
+        let removedKey = OrbitLibraryPage.deduplicationKey(for: item.address)
         guard let index = items.firstIndex(where: { $0.id == item.id }) else { return nil }
         if let next = items[(index + 1)...].first(where: {
-            OrbitMacHistoryCache.deduplicationKey(for: $0.entry.url) != removedKey
+            OrbitLibraryPage.deduplicationKey(for: $0.address) != removedKey
         }) {
             return next.id
         }
         return items[..<index].last(where: {
-            OrbitMacHistoryCache.deduplicationKey(for: $0.entry.url) != removedKey
+            OrbitLibraryPage.deduplicationKey(for: $0.address) != removedKey
         })?.id
     }
 
-    private func open(_ item: OrbitMacHistoryCache.RowItem, inBackground: Bool) {
-        guard canInspectHistory else { return }
+    private func open(_ item: OrbitLibraryPage, inBackground: Bool) {
+        guard canInspectHistory, let url = item.webURL else { return }
         if inBackground {
             openInNewTab(item, background: true)
             return
         }
-        let address = item.url.absoluteString
+        let address = url.absoluteString
         if model.browser.shownTab == nil {
-            _ = model.browser.openNewTab(url: item.url)
+            _ = model.browser.openNewTab(url: url)
         } else if model.browser.shownTab?.surface.showsPage == false {
             if !model.browser.navigateSelectedTab(to: address) {
-                _ = model.browser.openNewTab(url: item.url)
+                _ = model.browser.openNewTab(url: url)
             }
         } else {
             model.pages.select()
@@ -666,33 +426,33 @@ private struct OrbitMacHistorySheet: View {
         dismiss()
     }
 
-    private func openInNewTab(_ item: OrbitMacHistoryCache.RowItem, background: Bool) {
-        guard canInspectHistory, let space = shownSpace else { return }
+    private func openInNewTab(_ item: OrbitLibraryPage, background: Bool) {
+        guard canInspectHistory, let space = shownSpace, let url = item.webURL else { return }
         if background {
-            _ = model.browser.openBackgroundTab(url: item.url, in: space.id)
+            _ = model.browser.openBackgroundTab(url: url, in: space.id)
         } else {
-            _ = model.browser.openNewTab(url: item.url, in: space.id)
+            _ = model.browser.openNewTab(url: url, in: space.id)
             model.paletteDidCommit()
             dismiss()
         }
     }
 
-    private func copyLink(for item: OrbitMacHistoryCache.RowItem) {
-        guard canInspectHistory else { return }
-        let link = model.browser.core.linkToCopy(item.url, title: item.displayTitle)
+    private func copyLink(for item: OrbitLibraryPage) {
+        guard canInspectHistory, let url = item.webURL else { return }
+        let link = model.browser.core.linkToCopy(url, title: item.shownTitle)
         if BrowserPageLinkClipboard.copy(link) {
             model.chrome.showURLCopiedFeedback()
         }
     }
 
-    private func remove(_ item: OrbitMacHistoryCache.RowItem, in items: [OrbitMacHistoryCache.RowItem]) {
+    private func remove(_ item: OrbitLibraryPage, in items: [OrbitLibraryPage]) {
         guard canInspectHistory, let space = shownSpace else { return }
-        let removedKey = OrbitMacHistoryCache.deduplicationKey(for: item.entry.url)
+        let removedKey = OrbitLibraryPage.deduplicationKey(for: item.address)
         let nextSelection: UUID?
         let movesSelection: Bool
         if let currentID = selectedEntryID,
             let currentItem = items.first(where: { $0.id == currentID }),
-            OrbitMacHistoryCache.deduplicationKey(for: currentItem.entry.url) == removedKey
+            OrbitLibraryPage.deduplicationKey(for: currentItem.address) == removedKey
         {
             nextSelection = nextSelectionID(afterRemoving: currentItem, in: items)
             movesSelection = true
@@ -701,7 +461,7 @@ private struct OrbitMacHistorySheet: View {
             movesSelection = false
         }
         withAnimation(OhmMotion.resolved(OhmMotion.micro, reduceMotion: reduceMotion)) {
-            if model.browser.removeHistoryAddress(item.entry.url, in: space.id), movesSelection {
+            if model.browser.removeHistoryAddress(item.address, in: space.id), movesSelection {
                 selectedEntryID = nextSelection
             }
         }

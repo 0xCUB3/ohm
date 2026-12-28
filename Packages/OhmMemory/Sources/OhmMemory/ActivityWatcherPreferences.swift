@@ -83,24 +83,9 @@ public struct ActivityClearRange: Identifiable, Sendable {
 
     // MARK: - Actions - Clearing
 
-    /// Deletes this range from `store` (and `ContextBlockStore.shared` when clearing the shared store),
-    /// ensuring an error in one store never prevents clearing the other.
-    public func clear(_ store: ActivityMemoryStore, now: Date = Date()) async throws {
-        let cutoff = start(now)
-        var firstError: (any Error)?
-        if store === ActivityMemoryStore.shared {
-            do {
-                try await ContextBlockStore.shared.delete(since: cutoff)
-            } catch {
-                firstError = error
-            }
-        }
-        do {
-            if let cutoff { try await store.clear(since: cutoff) } else { try await store.clear() }
-        } catch {
-            if firstError == nil { firstError = error }
-        }
-        if let firstError { throw firstError }
+    /// Deletes this range from `store`.
+    public func clear(_ store: ContextBlockStore, now: Date = Date()) async throws {
+        try await store.delete(since: start(now))
     }
 }
 

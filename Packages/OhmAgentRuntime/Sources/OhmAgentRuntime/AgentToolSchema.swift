@@ -42,17 +42,6 @@ private struct ActivityReadMode: Sendable {
 
     // MARK: - Actions - Rows
 
-    func row(_ record: ActivityRecord) -> ActivityToolRow {
-        ActivityToolRow(
-            id: record.id, revisionId: nil, lastSeenAt: record.lastSeenAt,
-            appName: compact && record.appName.isEmpty ? record.bundleID : record.appName,
-            windowTitle: compact ? String(record.windowTitle.prefix(120)) : record.windowTitle,
-            summaryText: compact ? String(record.summaryText.prefix(280)) : record.summaryText,
-            seenCount: record.seenCount, timestamp: compact ? nil : record.timestamp,
-            bundleID: compact ? nil : record.bundleID, url: compact ? nil : record.url,
-            contentHash: compact ? nil : record.contentHash, kind: nil, totalChars: nil, coverage: nil, readTool: nil)
-    }
-
     func row(_ revision: ContextRevisionSummary, snippet: String? = nil) -> ActivityToolRow {
         ActivityToolRow(
             id: nil, revisionId: revision.id, lastSeenAt: revision.lastSeenAt,
@@ -1097,7 +1086,6 @@ public actor AgentToolDispatcher {
 
     public let bridge: (any OhmBrowserBridge)?
     public let memoryVault: MemoryVault?
-    private let activityStore: ActivityMemoryStore
     private let contextStore: ContextBlockStore
     public let artifactsDirectory: URL
     public let picturesDirectory: URL?
@@ -1163,10 +1151,8 @@ public actor AgentToolDispatcher {
         picturesDirectory: URL? = nil, workspaceService: OhmWorkspaceService? = nil,
         allowedToolNames: Set<String>? = nil, pack: AskPack? = nil, secretVault: EphemeralSecretVault? = nil,
         deviceController: OhmDeviceController? = nil, scheduledTaskStore: OhmScheduledTaskStore? = nil,
-        remote: AgentRemoteServing? = nil, activityStore: ActivityMemoryStore = .shared,
-        contextStore: ContextBlockStore = .shared
+        remote: AgentRemoteServing? = nil, contextStore: ContextBlockStore = .shared
     ) {
-        self.activityStore = activityStore
         self.contextStore = contextStore
         self.remote = remote
         (self.bridge, self.memoryVault, self.artifactsDirectory, self.picturesDirectory) = (
@@ -3298,25 +3284,12 @@ public actor AgentToolDispatcher {
             let revisions = try await contextStore.recent(
                 limit: limit, since: filter.since, before: before, app: filter.app,
                 kinds: kinds, context: access)
-            var rows = revisions.map { mode.row($0) }
-            if kinds == nil, await activityAllowed(access) {
-                let legacy = try await activityStore.recent(
-                    limit: limit, since: filter.since, before: before, app: filter.app,
-                    otherAppsOnly: true, context: access)
-                rows += legacy.map(mode.row)
-                rows.sort { $0.lastSeenAt > $1.lastSeenAt }
-            }
-            return String(decoding: try encoder.encode(Array(rows.prefix(limit))), as: UTF8.self)
+            let rows = revisions.map { mode.row($0) }
+            return String(decoding: try encoder.encode(rows), as: UTF8.self)
         }
         var overview = try await contextStore.overview(
             since: filter.since, before: before, app: filter.app,
             kinds: kinds, context: access)
-        if kinds == nil, await activityAllowed(access) {
-            let legacy = try await activityStore.overview(
-                since: filter.since, before: before, app: filter.app,
-                otherAppsOnly: true, context: access)
-            overview = overview.merging(legacy)
-        }
         // Measure JSON bytes including escaping. Keep the totals and favor the two newest snippets.
         let data = try encoder.encode(overview)
         var bytes = data.count
@@ -3341,18 +3314,7 @@ public actor AgentToolDispatcher {
             kinds: kinds, context: access)
         let mode = ActivityReadMode.full
         let revisions = hits.map { mode.row($0.revision, snippet: $0.snippet) }
-        guard kinds == nil, await activityAllowed(access) else { return try encodeCodable(revisions) }
-        let legacy = try await activityStore.search(
-            query: query, limit: limit, since: filter.since, app: filter.app,
-            otherAppsOnly: true, context: access
-        ).map(mode.row)
-        // BM25 scores from different corpora are not comparable. Merge by rank and break ties by recency.
-        let ranked = Array(revisions.enumerated()) + Array(legacy.enumerated())
-        let merged = ranked.sorted { left, right in
-            left.offset == right.offset
-                ? left.element.lastSeenAt > right.element.lastSeenAt : left.offset < right.offset
-        }
-        return try encodeCodable(merged.prefix(limit).map(\.element))
+        return try encodeCodable(revisions)
     }
 
     private func executeMemoryRecall(args: [String: Any], context: AgentPolicyContext) async throws -> String {

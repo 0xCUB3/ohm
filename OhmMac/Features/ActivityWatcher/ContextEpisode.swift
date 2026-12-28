@@ -196,7 +196,6 @@ struct ContextEpisode: Identifiable, Equatable, Sendable {
         let key =
             switch entry.id {
             case .revision(let id): "revision-\(id)"
-            case .legacy(let id): "legacy-\(id)"
             }
         func contains(_ date: Date) -> Bool { day.start <= date && date < day.end }
         func latest(from start: Date) -> Moment {

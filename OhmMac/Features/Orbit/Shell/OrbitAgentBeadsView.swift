@@ -220,32 +220,15 @@ private struct OrbitAgentBeadRow: View {
     // MARK: - Actions - Rows
 
     private func chat(_ thread: BrowserAskThread, agentCount: Int) -> some View {
-        let state = ask.effectiveLifecycleState(of: thread)
-        return Button {
+        Button {
             open(thread.id)
         } label: {
-            HStack(spacing: 8) {
-                OrbitProviderIcon(providerID: thread.providerID ?? thread.turns.last?.providerID, size: 26)
-                VStack(alignment: .leading, spacing: 1) {
-                    HStack(alignment: .firstTextBaseline, spacing: 8) {
-                        Text(verbatim: OrbitAgentInsight.title(OrbitAgentBeadsController.taskTag(for: thread)))
-                            .fontWeight(.medium)
-                            .lineLimit(1)
-                            .truncationMode(.tail)
-                            .frame(maxWidth: .infinity, alignment: .leading)
-                        OrbitAgentTimer(
-                            turn: thread.turns.last,
-                            since: thread.isRunning ? nil : ask.waitingSince(for: thread.id)
-                        )
-                        .font(.system(size: 11))
-                    }
-                    OrbitAgentActivity(
-                        thread: thread, state: state, agentCount: agentCount,
-                        job: ask.awaitedBackgroundTasks(for: thread.id).first?.title, place: ask.place(of: thread)
-                    )
-                    .font(.system(size: 11.5))
-                }
-            }
+            OrbitAgentLiveChatContent(
+                thread: thread, ask: ask,
+                title: OrbitAgentInsight.title(OrbitAgentBeadsController.taskTag(for: thread)),
+                agentCount: agentCount, iconSize: 26, spacing: 8, titleSpacing: 1,
+                timerFont: .system(size: 11), activityFont: .system(size: 11.5)
+            )
             .padding(.leading, 6)
             .padding(.trailing, 32)
             .padding(.vertical, 8)
@@ -289,18 +272,9 @@ private struct OrbitAgentBeadRow: View {
         Button {
             if let child { open(child.id) }
         } label: {
-            HStack(spacing: 6) {
-                OrbitProviderIcon(providerID: item.providerID, fallbackSymbol: "person.2", size: 14)
-                HStack(spacing: 0) {
-                    Text(verbatim: OrbitAgentInsight.title(item.title))
-                    Text(verbatim: " · \(OrbitAgentInsight.summary(of: item, child: child, in: ask))").foregroundStyle(
-                        .secondary)
-                }
-                .lineLimit(1)
-                .truncationMode(.tail)
-                .frame(maxWidth: .infinity, alignment: .leading)
-                OrbitAgentTimer(since: item.startedAt).font(.system(size: 11))
-            }
+            OrbitAgentLiveSubagentContent(
+                item: item, child: child, ask: ask, iconSize: 14, spacing: 6, timerFont: .system(size: 11)
+            )
             .font(.system(size: 11.5))
             .padding(.leading, 6)
             .padding(.trailing, 32)

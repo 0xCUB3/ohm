@@ -174,7 +174,6 @@ final class OhmVoiceEngineTests: XCTestCase {
         let database = folder.appending(path: "context.sqlite")
         let watcher = OhmMenuBarWatcher(
             store: ContextBlockStore(databaseURL: database, preferencesProvider: { preferences }),
-            legacyStore: ActivityMemoryStore(databaseURL: folder.appending(path: "legacy.sqlite")),
             defaults: defaults, voiceDefaults: defaults)
         let notes = context("com.apple.Notes")
 

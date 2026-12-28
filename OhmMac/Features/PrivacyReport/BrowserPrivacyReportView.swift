@@ -32,38 +32,16 @@ struct BrowserPrivacyReportView: View {
         }
     }
 
-    private enum LoadState {
-        case loading
-        case loaded(PrivacyReport, BrowserSpaceRuntimeAssignment)
-        case failed
-    }
-
-    private struct RefreshKey: Equatable {
-        let assignment: BrowserSpaceRuntimeAssignment
-        let isLocked: Bool
-        let isActive: Bool
-    }
-
-    private enum Shown: Hashable {
-        case websites
-        case trackers
-    }
-
     // MARK: - Variables
 
     let browser: BrowserStore
     let space: SpaceModel
     let access: BrowserSpaceAccessController
     @Environment(\.scenePhase) private var scenePhase
-    @State private var loadState = LoadState.loading
-    @State private var list = Shown.websites
+    @State private var list = OrbitPrivacyReportSection.websites
     @State private var order = [KeyPathComparator(\Row.related, order: .reverse)]
 
     private var isLocked: Bool { access.isLocked(space) }
-    private var assignment: BrowserSpaceRuntimeAssignment { BrowserSpaceRuntimeAssignment(space: space) }
-    private var refreshKey: RefreshKey {
-        RefreshKey(assignment: assignment, isLocked: isLocked, isActive: scenePhase == .active)
-    }
 
     var body: some View {
         VStack(alignment: .leading, spacing: 0) {
@@ -88,28 +66,9 @@ struct BrowserPrivacyReportView: View {
                 }
                 .frame(maxWidth: .infinity, maxHeight: .infinity)
             } else {
-                switch loadState {
-                case .loading:
-                    ProgressView()
-                        .controlSize(.regular)
-                        .frame(maxWidth: .infinity, maxHeight: .infinity)
-                        .accessibilityLabel("Loading")
-                case .failed:
-                    ContentUnavailableView {
-                        Label("Couldn’t Load Report", systemImage: "exclamationmark.triangle")
-                    } actions: {
-                        Button("Try Again", action: refresh)
-                    }
-                    .frame(maxWidth: .infinity, maxHeight: .infinity)
-                case .loaded(_, let loadedAssignment) where loadedAssignment != assignment:
-                    ProgressView()
-                        .controlSize(.regular)
-                        .frame(maxWidth: .infinity, maxHeight: .infinity)
-                        .accessibilityLabel("Loading")
-                case .loaded(let report, _) where report.trackers.isEmpty && report.websites.isEmpty:
-                    ContentUnavailableView("No trackers blocked yet", systemImage: "shield")
-                        .frame(maxWidth: .infinity, maxHeight: .infinity)
-                case .loaded(let report, _):
+                OrbitPrivacyReportContent(
+                    browser: browser, space: space, reloadTrigger: AnyHashable(scenePhase == .active)
+                ) { report in
                     Text("Last 30 days").foregroundStyle(.secondary).padding(.leading, 20).padding(.bottom, 8)
                     summary(report)
                     table(report).padding(.top, 20)
@@ -121,8 +80,6 @@ struct BrowserPrivacyReportView: View {
         .padding(.bottom, 40)
         .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
         .background(Color(nsColor: .textBackgroundColor))
-        .task(id: refreshKey) { refresh() }
-        .onChange(of: space.history.entries.count) { refresh() }
     }
 
     // MARK: - Actions - Layout
@@ -161,8 +118,8 @@ struct BrowserPrivacyReportView: View {
         let rows = (list == .websites ? report.websites : report.trackers).map(Row.init).sorted(using: order)
         return VStack(spacing: 0) {
             Picker("Show", selection: $list) {
-                Text("Websites").tag(Shown.websites)
-                Text("Trackers").tag(Shown.trackers)
+                Text("Websites").tag(OrbitPrivacyReportSection.websites)
+                Text("Trackers").tag(OrbitPrivacyReportSection.trackers)
             }
             .pickerStyle(.segmented)
             .labelsHidden()
@@ -185,26 +142,5 @@ struct BrowserPrivacyReportView: View {
         }
         .clipShape(.rect(cornerRadius: 8, style: .continuous))
         .overlay { RoundedRectangle(cornerRadius: 8, style: .continuous).strokeBorder(.quaternary) }
-    }
-
-    // MARK: - Actions - Report
-
-    private func refresh() {
-        let currentAssignment = assignment
-        guard !isLocked else {
-            loadState = .loading
-            return
-        }
-        if case .loaded(_, let loadedAssignment) = loadState, loadedAssignment != currentAssignment {
-            loadState = .loading
-        }
-        do {
-            loadState = .loaded(
-                try browser.core.query(
-                    GetPrivacyReport(workspaceID: browser.family.workspaceID, spaceID: space.id)),
-                currentAssignment)
-        } catch {
-            loadState = .failed
-        }
     }
 }

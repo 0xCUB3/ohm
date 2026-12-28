@@ -88,6 +88,45 @@ public struct ContextRevisionSummary: Sendable, Codable, Identifiable, Equatable
 public typealias ContextRevision = ContextRevisionSummary
 public typealias ContextOverview = ActivityOverview
 
+/// Counts refer to stored timeline rows, including a repeated observation only once.
+public struct ActivityOverview: Sendable, Equatable, Codable {
+    // MARK: - Static Variables
+
+    public static let empty = ActivityOverview(
+        total: 0, emptyTextCount: 0, oldest: nil, newest: nil, appCount: 0, apps: [], recent: [])
+
+    // MARK: - Types
+
+    public struct App: Sendable, Equatable, Codable {
+        public let appName: String
+        public let count: Int
+        public let emptyTextCount: Int
+    }
+
+    public struct Entry: Sendable, Equatable, Codable {
+        public let lastSeenAt: Date
+        public let appName: String
+        public let windowTitle: String
+        public let summaryText: String
+    }
+
+    // MARK: - Variables
+
+    public let total: Int
+    public let emptyTextCount: Int
+    public let oldest: Date?
+    public let newest: Date?
+    public let appCount: Int
+    public var apps: [App]
+    public var recent: [Entry]
+}
+
+/// Errors thrown by `ContextBlockStore`.
+public enum ActivityMemoryStoreError: Error, Sendable, Equatable {
+    case sqlite(code: Int32, message: String)
+    case invalidDatabasePath(String)
+}
+
 public struct ContextSearchHit: Sendable, Codable, Equatable {
     public let revision: ContextRevisionSummary
     public let snippet: String
