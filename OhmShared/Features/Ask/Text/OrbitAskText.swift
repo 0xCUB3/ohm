@@ -1,3 +1,4 @@
+import OhmCore
 import SwiftUI
 
 /// The one view all of Ask's text is in: a reply's prose, code, what a command printed, a diff. It is selected as one
@@ -57,6 +58,7 @@ struct OrbitAskText {
     @MainActor
     func update(_ view: OrbitAskTextView, in environment: EnvironmentValues) {
         view.openURL = { environment.openURL($0) }
+        view.fileLinkActions = environment.orbitAskFileLinkActions
         view.source = environment.orbitAskSource
         view.quoting = environment.orbitAskQuoting
         view.actions = environment.orbitAskTextActions
@@ -84,6 +86,18 @@ struct OrbitAskTextAction {
     let perform: @MainActor () -> Void
 }
 
+/// Actions invoked when clicking, Option-clicking, or right-clicking an inline file reference in Ask prose.
+@MainActor
+struct OrbitAskFileLinkActions {
+    let workspacePath: String?
+    let isRemote: Bool
+    /// Opens the file; `prefersQuickLook` is true for Option-click.
+    let open: (ChatFileLink, URL, Bool) -> Void
+    let openInTab: ((ChatFileLink, URL) -> Void)?
+    let quickLook: (ChatFileLink, URL) -> Void
+}
+
 extension EnvironmentValues {
     @Entry var orbitAskTextActions: [OrbitAskTextAction] = []
+    @Entry var orbitAskFileLinkActions: OrbitAskFileLinkActions?
 }

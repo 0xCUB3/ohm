@@ -438,7 +438,8 @@ private struct OrbitAskTabContent: View, Equatable {
         .sheet(item: $previewedFile) { item in
             OrbitAskFilePreviewSheet(
                 file: item,
-                onOpenExternal: item.url.opensAsPage
+                workspacePath: current?.hostDeviceID == nil ? current?.workspacePath : nil,
+                onOpenExternal: item.link.opensInBrowserTab
                     ? { url in
                         Self.openLocalFile(url, fragment: item.link.page.map { "page=\($0)" }, in: model)
                     }
@@ -574,49 +575,100 @@ private struct OrbitAskTabContent: View, Equatable {
 
     // MARK: - Actions - Links
 
-    /// Opens what a reply links to. A file, named whole or from the chat's folder, opens in Ohm (preserving any
-    /// `#page=N` fragment or `#L` line range), previews remote Mac code/text files over Device Link, or shows in Finder.
+    /// Opens what a reply links to. A local text/code file opens in the chosen editor at its line/column,
+    /// browser-viewable files (PDF, HTML, SVG, pictures, video) open in an Ohm tab, Option-click or missing files
+    /// show the preview sheet, and paired-Mac files load over Device Link.
     private func openLink(_ link: URL, from page: BrowserAskReadPage?, in thread: BrowserAskThread) -> Bool {
         guard link.scheme == nil || link.isFileURL else { return ask.openLink?(link, page) == true }
-        let parsedLink = ChatFileLink(url: link) ?? ChatFileLink(target: link.absoluteString)
-        if thread.hostDeviceID != nil {
-            guard let parsedLink else {
+        guard let parsedLink = ChatFileLink(url: link) ?? ChatFileLink(target: link.absoluteString) else {
+            if thread.hostDeviceID != nil {
                 BrowserNoticeCenter.shared.post(.failure(String(localized: "Couldn’t open that file link.")))
                 return true
             }
+            let folder = thread.workspacePath.map { URL(filePath: $0, directoryHint: .isDirectory) }
+            let file = URL(filePath: link.path(percentEncoded: false), relativeTo: folder).standardizedFileURL
+            guard ExternalLocalDocument.accepts(file),
+                FileManager.default.fileExists(atPath: file.path(percentEncoded: false))
+            else {
+                BrowserNoticeCenter.shared.post(.failure(String(localized: "“\(file.lastPathComponent)” isn’t there.")))
+                return true
+            }
+            Self.openLocalFile(file, fragment: link.fragment(), in: model)
+            return true
+        }
+        openFileLink(parsedLink, url: link, prefersQuickLook: false, in: thread)
+        return true
+    }
+
+    private func openFileLink(
+        _ parsedLink: ChatFileLink, url: URL, prefersQuickLook: Bool, in thread: BrowserAskThread
+    ) {
+        if thread.hostDeviceID != nil {
             let mac = ask.host(of: thread)
             let hostFiles = OrbitAskHostFiles(
                 ask: ask, chat: AskFileCache.Chat(thread), macName: mac?.name,
                 isReachable: mac?.isReachable == true, isRunning: thread.isRunning)
             fileOpener.open(parsedLink, from: hostFiles, fromRow: false)
-            return true
+            return
         }
+        guard let file = resolvedLocalFile(for: parsedLink, url: url, in: thread) else {
+            BrowserNoticeCenter.shared.post(.failure(String(localized: "Couldn’t open that file link.")))
+            return
+        }
+        guard FileManager.default.fileExists(atPath: file.path(percentEncoded: false)) else {
+            previewedFile = OrbitAskPreviewedFile(url: file, link: parsedLink, hostName: nil, isRemote: false)
+            return
+        }
+        if prefersQuickLook {
+            previewedFile = OrbitAskPreviewedFile(url: file, link: parsedLink, hostName: nil, isRemote: false)
+            return
+        }
+        if parsedLink.opensInBrowserTab {
+            Self.openLocalFile(file, fragment: url.fragment() ?? parsedLink.page.map { "page=\($0)" }, in: model)
+            return
+        }
+        let safety = OrbitAskFileSafety.assess(url: file)
+        guard safety.allowsEditor else {
+            Self.reveal(file)
+            return
+        }
+        OrbitAskEditorStore.shared.open(
+            file,
+            line: parsedLink.lineRange?.lowerBound,
+            column: parsedLink.column,
+            workspacePath: thread.workspacePath)
+    }
+
+    private func openFileInTab(_ parsedLink: ChatFileLink, url: URL, in thread: BrowserAskThread) {
+        guard thread.hostDeviceID == nil, let file = resolvedLocalFile(for: parsedLink, url: url, in: thread),
+            FileManager.default.fileExists(atPath: file.path(percentEncoded: false)),
+            parsedLink.opensInBrowserTab
+        else { return }
+        Self.openLocalFile(file, fragment: url.fragment() ?? parsedLink.page.map { "page=\($0)" }, in: model)
+    }
+
+    private func quickLookFile(_ parsedLink: ChatFileLink, url: URL, in thread: BrowserAskThread) {
+        if thread.hostDeviceID != nil {
+            openFileLink(parsedLink, url: url, prefersQuickLook: true, in: thread)
+            return
+        }
+        guard let file = resolvedLocalFile(for: parsedLink, url: url, in: thread) else { return }
+        previewedFile = OrbitAskPreviewedFile(url: file, link: parsedLink, hostName: nil, isRemote: false)
+    }
+
+    private func resolvedLocalFile(
+        for parsedLink: ChatFileLink, url: URL, in thread: BrowserAskThread
+    ) -> URL? {
         let filePath: String
-        if let parsedLink, let resolved = ChatFileLink.resolve(parsedLink.path, in: thread.workspacePath) {
+        if let resolved = ChatFileLink.resolve(parsedLink.path, in: thread.workspacePath) {
             filePath = resolved
         } else {
             let folder = thread.workspacePath.map { URL(filePath: $0, directoryHint: .isDirectory) }
-            filePath = URL(filePath: link.path(percentEncoded: false), relativeTo: folder).standardizedFileURL
+            filePath = URL(filePath: url.path(percentEncoded: false), relativeTo: folder).standardizedFileURL
                 .path(percentEncoded: false)
         }
         let file = URL(filePath: filePath).standardizedFileURL
-        guard FileManager.default.fileExists(atPath: file.path(percentEncoded: false)) else {
-            BrowserNoticeCenter.shared.post(.failure(String(localized: "“\(file.lastPathComponent)” isn’t there.")))
-            return true
-        }
-        if let parsedLink, Self.prefersPreviewSheet(for: file, link: parsedLink) {
-            previewedFile = OrbitAskPreviewedFile(url: file, link: parsedLink, hostName: nil, isRemote: false)
-            return true
-        }
-        Self.openLocalFile(file, fragment: link.fragment(), in: model)
-        return true
-    }
-
-    private static func prefersPreviewSheet(for file: URL, link: ChatFileLink) -> Bool {
-        guard link.isCodeOrText else { return false }
-        let ext = file.pathExtension.lowercased()
-        if ["md", "markdown", "txt", "text"].contains(ext) { return true }
-        return !file.opensAsPage
+        return ExternalLocalDocument.accepts(file) ? file : nil
     }
 
     private static func openLocalFile(_ file: URL, fragment: String?, in model: BrowserRootModel?) {
@@ -1122,11 +1174,7 @@ private struct OrbitAskTabContent: View, Equatable {
                     }
                 }
                 if thread.hostDeviceID == nil, let workspacePath = thread.workspacePath {
-                    Button("Reveal in Finder", systemImage: "arrow.up.forward.square") {
-                        NSWorkspace.shared.activateFileViewerSelecting([
-                            URL(fileURLWithPath: workspacePath, isDirectory: true)
-                        ])
-                    }
+                    OrbitAskOpenFolderMenu(path: workspacePath)
                 }
                 Divider()
                 Button("Delete Chat", systemImage: "trash", role: .destructive) { chats.pendingDeletion = thread }
@@ -1255,6 +1303,9 @@ private struct OrbitAskTabContent: View, Equatable {
                             }
                         },
                         onOpenLink: { openLink($0, from: $1, in: thread) },
+                        onOpenFileLink: { openFileLink($0, url: $1, prefersQuickLook: $2, in: thread) },
+                        onOpenFileInTab: { openFileInTab($0, url: $1, in: thread) },
+                        onQuickLookFile: { quickLookFile($0, url: $1, in: thread) },
                         onOpenChat: actions.open,
                         onReportProblem: model.map { model in
                             {

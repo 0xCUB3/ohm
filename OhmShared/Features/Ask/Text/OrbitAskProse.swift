@@ -441,7 +441,49 @@ struct OrbitAskProse {
                         text.append(NSAttributedString(string: piece, attributes: look))
                         continue
                     }
+                    if let fileLink = ChatFileLink(url: link) {
+                        let isRemote =
+                            links.flatMap { $0.ask.threadMetadata($0.threadID)?.hostDeviceID != nil } ?? false
+                        let workspace =
+                            isRemote
+                            ? nil
+                            : links.flatMap { $0.ask.threadMetadata($0.threadID)?.workspacePath }
+                        let resolved =
+                            workspace.flatMap { ChatFileLink.resolve(fileLink.path, in: $0) }
+                            ?? (fileLink.path.hasPrefix("/") ? fileLink.path : nil)
+                            ?? (fileLink.path.hasPrefix("~/")
+                                ? (fileLink.path as NSString).expandingTildeInPath : nil)
+                        let displayName = fileLink.displayTitle(for: piece)
+                        let mark = OrbitAskFileMark(
+                            link: fileLink, resolvedPath: resolved, isRemote: isRemote, displayName: displayName)
+                        let nameColor: OrbitPlatformColor =
+                            fileLink.opensInBrowserTab ? .orbitAccent : color
+                        var fileLook: [NSAttributedString.Key: Any] = [
+                            .font: self.font(size, weight: .medium),
+                            .foregroundColor: nameColor,
+                            .link: link,
+                            .orbitFile: mark,
+                        ]
+                        #if os(macOS)
+                            fileLook[.toolTip] = mark.tooltip
+                        #endif
+                        if intent.contains(.strikethrough) {
+                            fileLook[.strikethroughStyle] = NSUnderlineStyle.single.rawValue
+                        }
+                        if link != last {
+                            text.append(OrbitAskFileMark.iconText(mark, size: size, like: fileLook))
+                        }
+                        text.append(NSAttributedString(string: displayName, attributes: fileLook))
+                        if let suffix = fileLink.lineSuffix, !displayName.hasSuffix(suffix) {
+                            var suffixLook = fileLook
+                            suffixLook[.font] = self.font(size, weight: .regular)
+                            suffixLook[.foregroundColor] = OrbitPlatformColor.orbitSecondary
+                            text.append(NSAttributedString(string: suffix, attributes: suffixLook))
+                        }
+                        continue
+                    }
                     look[.link] = link
+                    look[.foregroundColor] = OrbitPlatformColor.orbitAccent
                     if link != last, !isCode, !isMuted, let site = links?.site(of: link), sites.insert(site).inserted {
                         text.append(OrbitAskSiteMark.text(site, size: size, like: look))
                     }

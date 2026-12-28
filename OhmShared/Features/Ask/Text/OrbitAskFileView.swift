@@ -373,6 +373,7 @@ struct OrbitAskFilePreviewSheet: View {
     private enum LoadState: Sendable {
         case loading
         case loaded(LoadedFile)
+        case missing
         case binaryOrUnreadable(fileSize: Int64?)
     }
 
@@ -388,6 +389,7 @@ struct OrbitAskFilePreviewSheet: View {
     // MARK: - Variables
 
     let file: OrbitAskPreviewedFile
+    var workspacePath: String?
     var onOpenExternal: ((URL) -> Void)?
     var onRevealInFinder: ((URL) -> Void)?
     var onCopyText: ((String) -> Void)?
@@ -404,6 +406,7 @@ struct OrbitAskFilePreviewSheet: View {
     @State private var didCopyContents = false
     @State private var didInitialScroll = false
     @State private var scrollTarget: Int?
+    @State private var codeViewportWidth: CGFloat = 0
     /// Whether the find bar shows. ⌘F brings it out on the Mac, and touch always has it.
     #if os(macOS)
         @State private var showsFind = false
@@ -577,6 +580,8 @@ struct OrbitAskFilePreviewSheet: View {
                 ? String(localized: "1 line")
                 : String(localized: "\(loaded.totalLineCount) lines")
             parts.append(lineLabel)
+        case .missing:
+            parts.append(String(localized: "Not found"))
         case .binaryOrUnreadable(let fileSize):
             if let fileSize {
                 parts.append(ByteCountFormatter.string(fromByteCount: fileSize, countStyle: .file))
@@ -602,6 +607,30 @@ struct OrbitAskFilePreviewSheet: View {
                 #endif
             }
 
+            #if os(macOS)
+                if !file.isRemote, !isMissing, !file.link.opensInBrowserTab,
+                    OrbitAskFileSafety.assess(url: file.url).allowsEditor,
+                    let editor = OrbitAskEditorStore.shared.primaryApp(for: file.url)
+                {
+                    Button {
+                        OrbitAskEditorStore.shared.open(
+                            file.url,
+                            line: file.link.lineRange?.lowerBound,
+                            column: file.link.column,
+                            workspacePath: workspacePath,
+                            in: editor,
+                            rememberChoice: true)
+                    } label: {
+                        Label {
+                            Text(String(localized: "Open in \(editor.title)"))
+                        } icon: {
+                            Image(nsImage: OrbitAskEditorStore.shared.icon(forAppAt: editor.url))
+                        }
+                    }
+                    .controlSize(.small)
+                }
+            #endif
+
             Menu {
                 Group {
                     #if os(macOS)
@@ -610,11 +639,15 @@ struct OrbitAskFilePreviewSheet: View {
                         }
                     #endif
                     Button("Copy Path", systemImage: "link") { copyText(file.link.path) }
-                    if canReveal {
+                    Button("Copy Name", systemImage: "textformat") { copyText(file.link.filename) }
+                    if canReveal, !isMissing {
                         Button("Show in Finder", systemImage: "folder", action: revealFile)
                     }
-                    if canOpenExternal {
-                        Button("Open", systemImage: "arrow.up.forward.square", action: openExternal)
+                    if canOpenExternal, !isMissing {
+                        Button(
+                            file.link.opensInBrowserTab ? "Open in New Tab" : "Open",
+                            systemImage: file.link.opensInBrowserTab ? "plus.square" : "arrow.up.forward.square",
+                            action: openExternal)
                     }
                 }
                 .labelStyle(.titleAndIcon)
@@ -712,6 +745,29 @@ struct OrbitAskFilePreviewSheet: View {
                 ProgressView()
                     .controlSize(.regular)
                     .frame(maxWidth: .infinity, maxHeight: .infinity)
+            case .missing:
+                ContentUnavailableView {
+                    Label(file.link.filename, systemImage: "doc.questionmark")
+                } description: {
+                    Text(String(localized: "This file is no longer at \(file.link.path)."))
+                } actions: {
+                    HStack(spacing: 10) {
+                        Button("Copy Path", systemImage: "link") {
+                            copyText(file.link.path)
+                        }
+                        .buttonStyle(.bordered)
+                        #if os(macOS)
+                            let parent = file.url.deletingLastPathComponent()
+                            if FileManager.default.fileExists(atPath: parent.path(percentEncoded: false)) {
+                                Button("Show Folder in Finder", systemImage: "folder") {
+                                    NSWorkspace.shared.activateFileViewerSelecting([parent])
+                                }
+                                .buttonStyle(.bordered)
+                            }
+                        #endif
+                    }
+                }
+                .frame(maxWidth: .infinity, maxHeight: .infinity)
             case .binaryOrUnreadable(let fileSize):
                 ContentUnavailableView {
                     Label(file.link.filename, systemImage: OrbitAskFileRow.symbol(for: file.link))
@@ -767,19 +823,25 @@ struct OrbitAskFilePreviewSheet: View {
                     }
                 }
                 .padding(.vertical, 8)
-                .frame(maxWidth: .infinity, alignment: .leading)
+                .frame(minWidth: codeViewportWidth > 0 ? codeViewportWidth : nil, alignment: .leading)
+            }
+            .onGeometryChange(for: CGFloat.self) {
+                $0.size.width
+            } action: { width in
+                codeViewportWidth = width
             }
             .onChange(of: scrollTarget, initial: true) { _, target in
                 guard let target else { return }
                 Task { @MainActor in
                     await Task.yield()
                     let animation = OhmMotion.resolved(OhmMotion.hoverFade, reduceMotion: reduceMotion)
+                    let anchor = UnitPoint(x: 0, y: 0.5)
                     if let animation {
                         withAnimation(animation) {
-                            proxy.scrollTo(target, anchor: .center)
+                            proxy.scrollTo(target, anchor: anchor)
                         }
                     } else {
-                        proxy.scrollTo(target, anchor: .center)
+                        proxy.scrollTo(target, anchor: anchor)
                     }
                     if scrollTarget == target {
                         scrollTarget = nil
@@ -984,13 +1046,22 @@ struct OrbitAskFilePreviewSheet: View {
         #endif
     }
 
+    private var isMissing: Bool {
+        if case .missing = loadState { true } else { false }
+    }
+
     private func openExternal() {
         if let onOpenExternal {
             onOpenExternal(file.url)
             return
         }
         #if os(macOS)
-            NSWorkspace.shared.open(file.url)
+            guard OrbitAskFileSafety.assess(url: file.url) != .notRegular else { return }
+            OrbitAskEditorStore.shared.open(
+                file.url,
+                line: file.link.lineRange?.lowerBound,
+                column: file.link.column,
+                workspacePath: workspacePath)
         #endif
     }
 
@@ -1005,6 +1076,9 @@ struct OrbitAskFilePreviewSheet: View {
     private static func loadFile(at url: URL, filename: String) async -> LoadState {
         await Task.detached(priority: .userInitiated) {
             let path = url.path(percentEncoded: false)
+            guard FileManager.default.fileExists(atPath: path) else {
+                return .missing
+            }
             let attrs = try? FileManager.default.attributesOfItem(atPath: path)
             let fileSize = (attrs?[.size] as? Int64) ?? 0
             guard let handle = try? FileHandle(forReadingFrom: url) else {

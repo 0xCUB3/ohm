@@ -23,6 +23,10 @@ struct OrbitAskTurnView: View, Equatable {
     /// Opens a link in the reply, given the page the reply is about; false for
     /// one only the system opens, such as a mail address.
     var onOpenLink: ((URL, BrowserAskReadPage?) -> Bool)?
+    /// Opens an inline file reference; `prefersQuickLook` is true for Option-click.
+    var onOpenFileLink: ((ChatFileLink, URL, Bool) -> Void)?
+    var onOpenFileInTab: ((ChatFileLink, URL) -> Void)?
+    var onQuickLookFile: ((ChatFileLink, URL) -> Void)?
 
     /// Opens another chat, in its own Space.
     var onOpenChat: ((UUID) -> Void)?
@@ -184,6 +188,17 @@ struct OrbitAskTurnView: View, Equatable {
         .environment(\.orbitAskVisualHost, visualHost)
         .environment(\.orbitAskHostFiles, hostFiles)
         .environment(\.orbitAskLinks, ask.links(of: turn, in: thread))
+        .environment(
+            \.orbitAskFileLinkActions,
+            onOpenFileLink.map { open in
+                OrbitAskFileLinkActions(
+                    workspacePath: thread.workspacePath,
+                    isRemote: isRemoteTurn,
+                    open: open,
+                    openInTab: onOpenFileInTab,
+                    quickLook: onQuickLookFile ?? { link, url in open(link, url, true) })
+            }
+        )
         .environment(\.orbitAskPace, pace?.isComing(turn) == true ? pace : nil)
         .onChange(of: latest, initial: true) { pace?.follow(latest) }
     }
