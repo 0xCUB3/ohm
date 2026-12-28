@@ -45,12 +45,12 @@ struct OrbitGeneralSettingsPane: View {
         #if os(macOS)
             VStack(spacing: 0) {
                 BrowserDefaultBrowserRow()
-                OrbitSettingsForm(labelWidth: OrbitSettingsMetrics.labelWidth) {
+                OrbitSettingsForm {
                     OrbitSettingsPopUp(SettingsItem.startupBehavior.title, selection: $preferences.startupBehavior) {
                         ForEach([StartupBehavior.lastActiveTab, .showStartPage], id: \.self) { Text($0.title).tag($0) }
                     }
                     Toggle(isOn: $preferences.confirmsQuit) { Text(SettingsItem.confirmsQuit.title) }
-                    OrbitSettingsPopUp("Default Page Zoom", selection: $zoom.defaultZoom) { zoomOptions }
+                    OrbitSettingsPopUp("Default page zoom", selection: $zoom.defaultZoom) { zoomOptions }
                         .orbitSettingsGroup()
                     OrbitSettingsPictures(
                         title: "Appearance", choices: BrowserAppearanceMode.all, selection: $appearance.mode

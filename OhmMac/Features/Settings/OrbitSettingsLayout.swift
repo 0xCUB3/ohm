@@ -6,7 +6,8 @@ enum OrbitSettingsMetrics {
 
     static let paneWidth: CGFloat = 836
     static let margin: CGFloat = 20
-    static let popUpWidth: CGFloat = 299
+    static let popUpWidth: CGFloat = 280
+    static let compactPopUpWidth: CGFloat = 136
     static let fieldWidth: CGFloat = 260
     static let groupSpacing: CGFloat = 14
     static let captionWidth: CGFloat = 356
@@ -15,26 +16,20 @@ enum OrbitSettingsMetrics {
     static let listSpacing: CGFloat = 10
     static let listHeight: CGFloat = 443
     static let borderRadius: CGFloat = 6
-    static let labelWidth: CGFloat = 190
+    static let sheetWidth: CGFloat = 560
 }
 
 // MARK: - Form
 
-extension EnvironmentValues {
-    @Entry fileprivate var orbitSettingsLabelWidth: CGFloat? = nil
-}
-
 struct OrbitSettingsForm<Content: View>: View {
     var margin = OrbitSettingsMetrics.margin
-    var labelWidth: CGFloat? = nil
     @ViewBuilder let content: Content
     var body: some View {
         Form { content }
             .formStyle(.columns)
             .fixedSize()
-            .environment(\.orbitSettingsLabelWidth, labelWidth)
             .padding(margin)
-            .frame(maxWidth: .infinity, alignment: labelWidth == nil ? .center : .leading)
+            .frame(maxWidth: .infinity, alignment: .center)
     }
 }
 
@@ -43,7 +38,6 @@ struct OrbitSettingsRow<Content: View>: View {
 
     let title: String
     @ViewBuilder let content: Content
-    @Environment(\.orbitSettingsLabelWidth) private var labelWidth
 
     // MARK: - Initializers
 
@@ -55,11 +49,7 @@ struct OrbitSettingsRow<Content: View>: View {
         LabeledContent {
             content
         } label: {
-            if let labelWidth {
-                Text("\(title):").frame(width: labelWidth, alignment: .trailing)
-            } else {
-                Text("\(title):")
-            }
+            Text("\(title):")
         }
     }
 }
@@ -285,6 +275,7 @@ struct OrbitSettingsSearchField: NSViewRepresentable {
 struct OrbitSettingsSheet<Content: View, Actions: View>: View {
     // MARK: - Variables
 
+    let title: LocalizedStringResource?
     /// Nil lets content determine sheet height.
     let height: CGFloat?
     /// Whether Return closes the sheet. A sheet with an action of its own gives Return to that, and Escape closes it.
@@ -296,13 +287,16 @@ struct OrbitSettingsSheet<Content: View, Actions: View>: View {
     // MARK: - Initializers
 
     init(
-        height: CGFloat? = 420, closesOnReturn: Bool = true, @ViewBuilder content: () -> Content,
-        @ViewBuilder actions: () -> Actions
+        _ title: LocalizedStringResource? = nil, height: CGFloat? = 420, closesOnReturn: Bool = true,
+        @ViewBuilder content: () -> Content, @ViewBuilder actions: () -> Actions
     ) {
-        (self.height, self.closesOnReturn, self.content, self.actions) = (height, closesOnReturn, content(), actions())
+        (self.title, self.height, self.closesOnReturn, self.content, self.actions) = (
+            title, height, closesOnReturn, content(), actions()
+        )
     }
     var body: some View {
         VStack(alignment: .leading, spacing: 12) {
+            if let title { Text(title).font(.headline) }
             content.listStyle(.bordered)
             HStack {
                 actions
@@ -311,13 +305,13 @@ struct OrbitSettingsSheet<Content: View, Actions: View>: View {
             }
         }
         .padding(OrbitSettingsMetrics.margin)
-        .frame(width: 560, height: height)
+        .frame(width: OrbitSettingsMetrics.sheetWidth, height: height)
     }
 }
 
 extension OrbitSettingsSheet where Actions == EmptyView {
-    init(height: CGFloat? = 420, @ViewBuilder content: () -> Content) {
-        self.init(height: height, content: content) {}
+    init(_ title: LocalizedStringResource? = nil, height: CGFloat? = 420, @ViewBuilder content: () -> Content) {
+        self.init(title, height: height, content: content) {}
     }
 }
 

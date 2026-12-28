@@ -58,7 +58,7 @@ struct OrbitConnectedAgentsRows: View {
 
     /// The apps agents asked about, and the answer each has.
     private var appsSheet: some View {
-        OrbitSettingsSheet {
+        OrbitSettingsSheet("Other Apps") {
             List(apps) { entry in
                 HStack {
                     Text(verbatim: entry.app.name)
@@ -68,7 +68,8 @@ struct OrbitConnectedAgentsRows: View {
                         Text("Always Allow").tag(ComputerAppGrants.Answer?.some(.always))
                         Text("Never").tag(ComputerAppGrants.Answer?.some(.never))
                     }
-                    .labelsHidden().orbitSettingsPopUpWidth(130).disabled(isIsolated)
+                    .labelsHidden().orbitSettingsPopUpWidth(OrbitSettingsMetrics.compactPopUpWidth)
+                    .disabled(isIsolated)
                 }
             }
             .orbitSettingsList(empty: nil)
