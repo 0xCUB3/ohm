@@ -179,8 +179,9 @@ final class OhmScreenShareHost: NSObject, ScreenShareHosting {
         guard permitted(peer) else { return .init(availability: .disabled) }
         guard unlocked else { return .init(availability: .locked) }
         guard grant == nil else { return .init(availability: .busy) }
+        // Browser tabs can still be shared without Screen Recording; request() and sources() handle missing access.
         return .init(
-            availability: CGPreflightScreenCaptureAccess() ? .available : .screenRecordingRequired,
+            availability: .available,
             canControl: AXIsProcessTrusted() && SystemBrowserDeviceAuthenticator.isAvailable)
     }
 
@@ -191,11 +192,12 @@ final class OhmScreenShareHost: NSObject, ScreenShareHosting {
         guard permitted(peer), !Task.isCancelled else { return denied(.unauthorized) }
         guard unlocked else { return denied(.locked) }
         guard grant == nil else { return denied(.busy) }
+        let normalWindows = application.normalWindowModels().compactMap(\.window)
         guard
-            let window = application.normalWindowModels().compactMap(\.window).first(where: {
-                $0.isVisible && $0.attachedSheet == nil
-            })
+            let window = normalWindows.first(where: { $0.isVisible && $0.attachedSheet == nil })
+                ?? normalWindows.first(where: { $0.attachedSheet == nil })
         else { return denied(.busy) }
+        if !window.isVisible { window.makeKeyAndOrderFront(nil) }
         let pending = Grant(request: request, peer: peer)
         grant = pending
         observeSession()
@@ -218,14 +220,14 @@ final class OhmScreenShareHost: NSObject, ScreenShareHosting {
             info.append(
                 String(
                     localized:
-                        "Sharing a display or window requires permission in System Settings > Privacy & Security > Screen & System Audio Recording."
+                        "Sharing a display or window requires permission in \(BrowserPermissionGuide.Permission.screenRecording.settingsPath)."
                 ))
         }
         if request.mode == .control && !AXIsProcessTrusted() {
             info.append(
                 String(
                     localized:
-                        "Control requires permission in System Settings > Privacy & Security > Accessibility."
+                        "Control requires permission in \(BrowserPermissionGuide.Permission.accessibility.settingsPath)."
                 ))
         }
         alert.informativeText = info.joined(separator: "\n\n")
@@ -335,7 +337,7 @@ final class OhmScreenShareHost: NSObject, ScreenShareHosting {
         guard let owner = grant, owner.id == request.grantID, owner.peer.ownsScreenShare(peer), owner.mode != nil,
             !owner.changing
         else { throw ScreenShareAvailability.unauthorized }
-        let content = CGPreflightScreenCaptureAccess() ? try await content() : nil
+        let content = CGPreflightScreenCaptureAccess() ? try? await content() : nil
         guard authorized(owner, peer: peer, current: await current(peer), eligible: true), !owner.changing else {
             throw ScreenShareAvailability.unauthorized
         }
@@ -378,6 +380,9 @@ final class OhmScreenShareHost: NSObject, ScreenShareHosting {
                 let host = application.browser.core.linkToCopy(url, title: tab.displayTitle).url?.host() ?? ""
                 tabs.append(.init(id: id, title: tab.displayTitle, siteHost: host, spaceName: space.settings.name))
             }
+        }
+        if displays.isEmpty && windows.isEmpty && tabs.isEmpty && !CGPreflightScreenCaptureAccess() {
+            throw ScreenShareAvailability.screenRecordingRequired
         }
         let catalog = ScreenShareCatalog(owner: peer, grantID: owner.id, targets: Set(handles.keys))
         owner.catalog = catalog
@@ -734,18 +739,17 @@ final class OhmScreenShareHost: NSObject, ScreenShareHosting {
     @objc private func stopSharing() { end(.hostStopped) }
 
     private func observeSession() {
-        func observe(_ center: NotificationCenter, _ name: Notification.Name) {
+        func observe(_ center: NotificationCenter, _ name: Notification.Name, reason: TakeoverEndReason) {
             let observer = center.addObserver(forName: name, object: nil, queue: .main) { [weak self] _ in
-                MainActor.assumeIsolated { self?.end(.spaceLocked) }
+                MainActor.assumeIsolated { self?.end(reason) }
             }
             observers.append((center, observer))
         }
         let workspace = NSWorkspace.shared.notificationCenter
-        observe(workspace, NSWorkspace.screensDidSleepNotification)
-        observe(workspace, NSWorkspace.willSleepNotification)
-        observe(workspace, NSWorkspace.sessionDidResignActiveNotification)
-        observe(DistributedNotificationCenter.default(), .init("com.apple.screenIsLocked"))
-        observe(.default, NSApplication.willTerminateNotification)
+        observe(workspace, NSWorkspace.willSleepNotification, reason: .spaceLocked)
+        observe(workspace, NSWorkspace.sessionDidResignActiveNotification, reason: .spaceLocked)
+        observe(DistributedNotificationCenter.default(), .init("com.apple.screenIsLocked"), reason: .spaceLocked)
+        observe(.default, NSApplication.willTerminateNotification, reason: .hostStopped)
         watchdog = Task { [weak self] in
             while !Task.isCancelled {
                 do { try await Task.sleep(for: .seconds(1)) } catch { return }

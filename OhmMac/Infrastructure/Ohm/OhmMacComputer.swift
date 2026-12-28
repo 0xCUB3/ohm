@@ -736,7 +736,7 @@ final class OhmMacComputer: Sendable {
         guard CGPreflightScreenCaptureAccess() else {
             throw BrowserBridgeError.scriptError(
                 "Ohm needs Screen Recording access for screenshots. Ask the user to allow Ohm in "
-                    + "System Settings, Privacy & Security, Screen & System Audio Recording, then reopen Ohm.")
+                    + "\(BrowserPermissionGuide.Permission.screenRecording.settingsPath), then quit and reopen Ohm.")
         }
         let app = try resolve(arguments)
         guard let window = try window(arguments, of: app) ?? OhmMacComputerScreen(app).workingWindow else {
@@ -777,7 +777,7 @@ final class OhmMacComputer: Sendable {
         guard AXIsProcessTrusted() else {
             throw BrowserBridgeError.scriptError(
                 "Ohm needs Accessibility access to use other apps. Ask the user to allow Ohm in "
-                    + "System Settings, Privacy & Security, Accessibility.")
+                    + "\(BrowserPermissionGuide.Permission.accessibility.settingsPath).")
         }
     }
 

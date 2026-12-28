@@ -146,6 +146,8 @@
 	<string>Ohm finds and connects to your paired iPhone, iPad and other Macs on your local network.</string>
 	<key>NSLocationUsageDescription</key>
 	<string>Websites can request your location when you choose to share it.</string>
+	<key>NSLocationWhenInUseUsageDescription</key>
+	<string>Websites can request your location when you choose to share it.</string>
 	<key>NSMicrophoneUsageDescription</key>
 	<string>Websites can request microphone access for calls and other browser features, and Ohm listens while you dictate or record a meeting.</string>
 	<key>NSPrincipalClass</key>

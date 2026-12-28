@@ -232,7 +232,7 @@ struct BrowserStartPage<Favorites: View>: View {
             HStack {
                 Text(device.heading).font(Self.headingFont)
                 if let mac = reachableMac(for: device.device) {
-                    OrbitViewScreenButton(macID: mac.id, macName: mac.name)
+                    OrbitViewScreenButton(macID: mac.id, macName: mac.name, namesMac: true)
                         .labelStyle(.iconOnly).buttonStyle(.borderless).foregroundStyle(.secondary)
                         .help("View \(mac.name)’s Screen")
                 }

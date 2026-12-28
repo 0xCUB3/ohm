@@ -53,12 +53,12 @@ struct BrowserToolbarItem {
     static let viewScreen = BrowserToolbarItem(
         name: BrowserToolbarArrangement.viewScreen, title: String(localized: "View Screen"), symbol: "display",
         isShown: { state in
-            !state.model.browser.isPrivateBrowsing
+            !state.model.browser.isPrivateBrowsing && !state.isLocked
                 && (state.ohm?.intelligence?.deviceLink.pairedMacs.contains(where: \.isReachable) == true)
         },
         view: { $0.host(OrbitViewScreensButton()) },
         menu: { state in
-            let macs = state.ohm?.intelligence?.deviceLink.pairedMacs.filter(\.isReachable) ?? []
+            let macs = state.ohm?.intelligence?.deviceLink.pairedMacs ?? []
             return state.menu(OrbitViewScreensMenu(macs: macs))
         })
     static let downloads = BrowserToolbarItem(

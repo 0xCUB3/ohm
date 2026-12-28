@@ -200,8 +200,16 @@ struct OrbitMobileTabOverview: View {
                 Button("Downloads", systemImage: "arrow.down.circle", action: model.presentDownloads)
                 Button("Passwords", systemImage: "key") { model.openSettings(section: .passwords) }
                 Divider()
-                ForEach(model.pairedMacs.filter(\.isReachable)) { mac in
-                    OrbitViewScreenButton(macID: mac.id, macName: mac.name, namesMac: true)
+                if !model.browser.isPrivateBrowsing && !model.selectedSpaceIsLocked {
+                    let macs = model.pairedMacs
+                    if macs.count == 1, let mac = macs.first, mac.isReachable {
+                        OrbitViewScreenButton(macID: mac.id, macName: mac.name, namesMac: true)
+                    } else if macs.count > 1, macs.contains(where: \.isReachable) {
+                        Menu("View Screen", systemImage: "display") {
+                            OrbitViewScreensMenu(macs: macs)
+                        }
+                        .labelStyle(.titleAndIcon)
+                    }
                 }
                 OrbitMobilePrivateBrowsingButton(
                     isPrivate: model.browser.isPrivateBrowsing, toggle: model.togglePrivateTabs)

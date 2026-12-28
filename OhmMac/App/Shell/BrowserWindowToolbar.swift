@@ -145,7 +145,7 @@ final class BrowserWindowToolbar: NSObject {
                     }) ?? ordered.count
                 ordered.insert(BrowserToolbarArrangement.softwareUpdate, at: anchor)
             }
-            if !state.model.browser.isPrivateBrowsing,
+            if !state.model.browser.isPrivateBrowsing, !state.isLocked,
                 state.ohm?.intelligence?.deviceLink.pairedMacs.contains(where: \.isReachable) == true,
                 !ordered.contains(BrowserToolbarArrangement.viewScreen)
             {

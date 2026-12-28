@@ -164,8 +164,9 @@ struct OrbitAskFolderSettings: View {
             if await ask.change(settings, of: folder) { return dismiss() }
             isSaving = false
             settings.isRemoved = entry.settings.isRemoved
+            let target = host?.name ?? String(localized: "The host Mac")
             failure = String(
-                localized: "\(host?.name ?? "") couldn’t save this. Check that it’s online and has the latest Ohm.")
+                localized: "\(target) couldn’t save this. Check that it’s online and has the latest Ohm.")
         }
     }
 }

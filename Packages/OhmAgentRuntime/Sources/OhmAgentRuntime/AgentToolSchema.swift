@@ -3773,15 +3773,21 @@ public actor AgentToolDispatcher {
         guard let handler = context.approvalHandler else { throw AgentDispatchError.approvalRequired(request) }
         guard await waitingForPerson({ await handler(request) }) else { throw computerUse.decline(question) }
         if let missing = target.missing, !(await bridge.grantComputerPermission(missing)) {
+            let accessibilityPath: String = {
+                if #available(macOS 27, *) {
+                    return "System Settings > Privacy & Security > Device Control and Data Access"
+                }
+                return "System Settings > Privacy & Security > Accessibility"
+            }()
             let guidance =
                 switch missing {
                 case .accessibility:
-                    "Accessibility still isn't granted in System Settings > Privacy & Security > Accessibility. Enable Ohm there and try again."
+                    "Accessibility permission still isn't granted in \(accessibilityPath). Enable Ohm there and try again."
                 case .screenRecording:
-                    "Screen & System Audio Recording still isn't granted in System Settings > Privacy & Security > Screen & System Audio Recording. Enable Ohm there, then quit and reopen Ohm before retrying."
+                    "Screen & System Audio Recording permission still isn't granted in System Settings > Privacy & Security > Screen & System Audio Recording. Enable Ohm there, then quit and reopen Ohm before retrying."
                 }
             throw AgentDispatchError.computerUseBlocked(
-                "The user approved using \(target.app.name), but macOS \(guidance)")
+                "The user approved using \(target.app.name), but \(guidance)")
         }
     }
     private func authorizeComputer(

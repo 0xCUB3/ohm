@@ -106,8 +106,12 @@ final class OhmMenuBarWatcher: NSObject {
     private(set) var lastEvent: ActivityWatcherEvent?
     private(set) var hasScreenRecording = ActivitySnapshotReader.hasScreenRecordingPermission()
     private(set) var hasAccessibility = ActivitySnapshotReader.hasAccessibilityPermission()
+    private(set) var canPasteDictation =
+        ActivitySnapshotReader.hasAccessibilityPermission() && CGPreflightPostEventAccess()
     private(set) var hasMicrophone = ContextMeetingAudioCapture.hasMicrophone
+    private(set) var canAskForMicrophone = ContextMeetingAudioCapture.canAskForMicrophone
     private(set) var hasSpeechRecognition = ContextMeetingAudioCapture.hasSpeechRecognition
+    private(set) var canAskForSpeechRecognition = ContextMeetingAudioCapture.canAskForSpeechRecognition
     /// The Space Ohm shows, whose pages the person sees in the history beside what the rest of the Mac left there.
     private(set) var shownSpaceID: UUID?
     private var gate = ActivityWatcherGate()
@@ -271,11 +275,16 @@ final class OhmMenuBarWatcher: NSObject {
         )
         if hasScreenRecording != recording { hasScreenRecording = recording }
         if hasAccessibility != access { hasAccessibility = access }
-        let (microphone, speech) = (
-            ContextMeetingAudioCapture.hasMicrophone, ContextMeetingAudioCapture.hasSpeechRecognition
+        let pasteAllowed = access && CGPreflightPostEventAccess()
+        if canPasteDictation != pasteAllowed { canPasteDictation = pasteAllowed }
+        let (microphone, askMic, speech, askSpeech) = (
+            ContextMeetingAudioCapture.hasMicrophone, ContextMeetingAudioCapture.canAskForMicrophone,
+            ContextMeetingAudioCapture.hasSpeechRecognition, ContextMeetingAudioCapture.canAskForSpeechRecognition
         )
         if hasMicrophone != microphone { hasMicrophone = microphone }
+        if canAskForMicrophone != askMic { canAskForMicrophone = askMic }
         if hasSpeechRecognition != speech { hasSpeechRecognition = speech }
+        if canAskForSpeechRecognition != askSpeech { canAskForSpeechRecognition = askSpeech }
         if gate.isPrivateSpace || gate.isLockedSpace || gate.paused { cancelCapture() }
         followSources()
         updateStatusIcon()
@@ -1200,19 +1209,23 @@ final class OhmMenuBarWatcher: NSObject {
     /// Asks for the microphone, or opens the list in System Settings once macOS won't ask again.
     func allowMicrophone() {
         Task {
+            let wasNotDetermined = ContextMeetingAudioCapture.canAskForMicrophone
             let isAllowed = await ContextMeetingAudioCapture.requestMicrophone()
             refresh()
-            if !isAllowed, let settings = BrowserSystemSettingsPage.microphone { NSWorkspace.shared.open(settings) }
+            if !isAllowed, !wasNotDetermined, let settings = BrowserSystemSettingsPage.microphone {
+                NSWorkspace.shared.open(settings)
+            }
         }
     }
 
     func allowSpeechRecognition() {
         Task {
+            let wasNotDetermined = ContextMeetingAudioCapture.canAskForSpeechRecognition
             let isAllowed = await ContextMeetingAudioCapture.requestSpeechRecognition()
             refresh()
-            let list = URL(
-                string: "x-apple.systempreferences:com.apple.preference.security?Privacy_SpeechRecognition")
-            if !isAllowed, let list { NSWorkspace.shared.open(list) }
+            if !isAllowed, !wasNotDetermined, let settings = BrowserSystemSettingsPage.speechRecognition {
+                NSWorkspace.shared.open(settings)
+            }
         }
     }
 }

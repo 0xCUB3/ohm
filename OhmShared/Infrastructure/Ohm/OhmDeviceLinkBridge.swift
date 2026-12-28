@@ -54,6 +54,7 @@ final class OhmDeviceLinkBridge {
         case addressWithoutInvite
         case spentInvite
         case unknownDevice
+        case ownDevice
         case staysOnItsMac
         /// The Mac couldn't be reached, or stopped answering.
         case outOfReach(String)
@@ -68,6 +69,7 @@ final class OhmDeviceLinkBridge {
             case .spentInvite:
                 String(localized: "That invite link was already used or replaced. Copy a new one on the Mac.")
             case .unknownDevice: String(localized: "That device is no longer linked.")
+            case .ownDevice: String(localized: "This is the same device. Open this invite on another device.")
             case .staysOnItsMac: String(localized: "Accounts, keys and paths stay on the Mac they belong to.")
             case .outOfReach(let mac):
                 String(
@@ -173,8 +175,12 @@ final class OhmDeviceLinkBridge {
 
     var pairedDevices: [BrowserLinkedDevice] {
         reloadDevices()
-        return devices.map { device in
-            BrowserLinkedDevice(
+        let selfID = cachedIdentity?.deviceID
+        let selfFingerprint = cachedIdentity?.fingerprint
+        return devices.compactMap { device in
+            if let selfID, device.id == selfID { return nil }
+            if let selfFingerprint, device.publicKeyFingerprint == selfFingerprint { return nil }
+            return BrowserLinkedDevice(
                 id: device.id, name: device.name, symbol: device.kind.symbolName, isMac: device.kind.isMac,
                 access: device.grantedScope >= .approve ? .askAndTabs : .tabsOnly,
                 allowsRemoteTakeover: device.allowsRemoteTakeover, allowsScreenSharing: device.allowsScreenSharing,
@@ -326,6 +332,10 @@ final class OhmDeviceLinkBridge {
         switch UniversalLinkInputParser.parse(input) {
         case .invite(let invite)?:
             guard !invite.isExpired() else { throw DeviceLinkError.pairingExpired }
+            let local = await identity()
+            guard invite.hostID != local.deviceID && invite.fingerprint != local.fingerprint else {
+                throw Failure.ownDevice
+            }
             let device = LinkedDevice(
                 id: invite.hostID, name: invite.hostName, kind: invite.hostKind,
                 publicKeyFingerprint: invite.fingerprint,
@@ -557,6 +567,11 @@ final class OhmDeviceLinkBridge {
     ) async throws -> BrowserLinkedDevice {
         let epoch = expectedExisting?.epoch ?? closeEpoch
         let peer = await link.session.channel.peer
+        let local = await identity()
+        guard peer.deviceID != local.deviceID && peer.fingerprint != local.fingerprint else {
+            await link.session.close()
+            throw Failure.ownDevice
+        }
         try await ensureEpoch(epoch, closing: link.session)
         let paired: LinkedDevice
         if let expectedExisting {

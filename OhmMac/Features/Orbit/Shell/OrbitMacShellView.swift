@@ -658,8 +658,9 @@ struct OrbitMacShellView: View {
     private func sidebarFooter() -> some View {
         let downloads = OrbitDownloadsButton(model: model, arrowEdge: .top)
         let showsUpdate = softwareUpdates?.showsIndicator == true
+        let isSpaceLocked = model.browser.shownSpace.map(model.spaceAccess.isLocked) ?? false
         let showsViewScreen =
-            !model.browser.isPrivateBrowsing
+            !model.browser.isPrivateBrowsing && !isSpaceLocked
             && (ohm?.intelligence?.deviceLink.pairedMacs.contains(where: \.isReachable) == true)
         let activity = OrbitAgentBeadsButton(
             ohm: ohm, controller: agentBeads, currentSpaceID: model.browser.shownSpace?.id,
@@ -676,6 +677,7 @@ struct OrbitMacShellView: View {
                     }
                     if showsViewScreen {
                         OrbitViewScreensButton()
+                            .menuStyle(.button)
                             .buttonStyle(BrowserFieldButtonStyle.titlebar)
                             .modifier(OrbitTabStripSurface(isShown: true, isInteractive: true))
                             .transition(OhmMotion.inPlaceTransition)

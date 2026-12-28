@@ -658,6 +658,35 @@ final class OhmDeviceLinkBridgeTests: XCTestCase {
         XCTAssertNil(original.uniqueMatch(in: []))
     }
 
+    func testPairedDevicesExcludesLocalIdentityAndLiveProblemsClassifyRetryability() async throws {
+        let dir = FileManager.default.temporaryDirectory.appending(path: UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: dir) }
+        let archive = OhmLocalArchive<[LinkedDevice]>(url: dir.appending(path: "devices.json"))
+        let bridge = OhmDeviceLinkBridge(archive: archive)
+        let local = await bridge.identity()
+        let otherID = UUID()
+        let selfDevice = LinkedDevice(
+            id: local.deviceID, name: "Self Mac", kind: .macDesktop,
+            publicKeyFingerprint: local.fingerprint, publicKeyData: Data("self".utf8),
+            grantedScope: .approve, routes: [])
+        let remoteDevice = LinkedDevice(
+            id: otherID, name: "Other Mac", kind: .macDesktop,
+            publicKeyFingerprint: "other-fingerprint", publicKeyData: Data("other".utf8),
+            grantedScope: .approve, routes: [])
+        bridge.remember(selfDevice)
+        bridge.remember(remoteDevice)
+        XCTAssertEqual(bridge.pairedDevices.map(\.id), [otherID])
+
+        let doneProblem = AskLiveProblem(
+            .userDone,
+            session: .screen(AskScreenRequest(hostDeviceID: otherID, hostName: "Other Mac", windowID: nil)))
+        XCTAssertFalse(doneProblem.isRetryable)
+        let recordingProblem = AskLiveProblem(.screenRecordingRequired, mac: "Other Mac")
+        XCTAssertTrue(recordingProblem.isRetryable)
+        XCTAssertTrue(recordingProblem.detail?.contains("Other Mac") == true)
+        XCTAssertTrue(recordingProblem.detail?.contains("quit and reopen") == true)
+    }
+
     private func serverFinishedOrTimeout(_ transport: GatedDirectTransport) async {
         await transport.waitForServerHandshake()
     }

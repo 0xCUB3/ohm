@@ -218,25 +218,36 @@ struct AskLiveProblem: Error, Equatable, Sendable {
     let title: String
     var detail: String?
     var symbol = "rectangle.on.rectangle.slash"
+    var isRetryable = true
 
     // MARK: - Initializers
 
-    init(_ title: String, detail: String? = nil, symbol: String = "rectangle.on.rectangle.slash") {
-        (self.title, self.detail, self.symbol) = (title, detail, symbol)
+    init(
+        _ title: String, detail: String? = nil, symbol: String = "rectangle.on.rectangle.slash",
+        isRetryable: Bool = true
+    ) {
+        (self.title, self.detail, self.symbol, self.isRetryable) = (title, detail, symbol, isRetryable)
     }
 
-    fileprivate init(_ reason: ScreenShareAvailability, mac: String) {
+    init(_ reason: ScreenShareAvailability, mac: String) {
         switch reason {
-        case .disabled, .unauthorized:
+        case .disabled:
             self.init(
                 String(localized: "Screen Sharing is off on \(mac)"),
                 detail: String(
                     localized:
-                        "On that Mac, open Ohm Settings > Devices and turn on Allow Screen Sharing for this device."))
+                        "On \(mac), open Ohm Settings > Devices and turn on Allow Screen Sharing for this device."))
+        case .unauthorized:
+            self.init(
+                String(localized: "Screen Sharing isn’t allowed on \(mac)"),
+                detail: String(
+                    localized:
+                        "On \(mac), check Ohm Settings > Devices and make sure this device is allowed to view the screen."
+                ))
         case .busy:
             self.init(
                 String(localized: "\(mac) is busy"),
-                detail: String(localized: "It’s sharing its screen already, or has a question open."),
+                detail: String(localized: "It’s sharing its screen already, or has a prompt open."),
                 symbol: "hourglass")
         case .locked:
             self.init(
@@ -247,49 +258,61 @@ struct AskLiveProblem: Error, Equatable, Sendable {
                 String(localized: "Allow Screen Recording on \(mac)"),
                 detail: String(
                     localized:
-                        "On that Mac, open System Settings > Privacy & Security and allow Ohm to record the screen."
+                        "On \(mac), open System Settings > Privacy & Security > Screen & System Audio Recording, allow Ohm, then quit and reopen Ohm."
                 ), symbol: "record.circle")
         case .accessibilityRequired:
+            let path = AskFailure.macOSAccessibilityPath
             self.init(
                 String(localized: "Allow Accessibility on \(mac)"),
                 detail: String(
-                    localized: "On that Mac, open System Settings > Privacy & Security and allow Ohm to control it."),
+                    localized:
+                        "On \(mac), open \(path) and allow Ohm to control it."),
                 symbol: "accessibility")
-        case .declined, .authenticationFailed:
-            self.init(String(localized: "\(mac) didn’t allow it"), symbol: "hand.raised.fill")
-        case .cancelled, .expired:
+        case .declined:
+            self.init(String(localized: "\(mac) declined the request"), symbol: "hand.raised.fill")
+        case .authenticationFailed:
+            self.init(
+                String(localized: "Authentication failed on \(mac)"),
+                detail: String(localized: "Verify with Touch ID or password on \(mac), then try again."),
+                symbol: "hand.raised.fill")
+        case .cancelled:
+            self.init(String(localized: "Canceled on \(mac)"), symbol: "xmark.circle")
+        case .expired:
             self.init(String(localized: "Nobody answered on \(mac)"), symbol: "clock")
         case .available, .staleCatalog, .targetUnavailable:
             self.init(String(localized: "That isn’t available on \(mac) any more"))
         }
     }
 
-    fileprivate init(unreachable mac: String, _ error: any Error) {
+    init(unreachable mac: String, _ error: any Error) {
         self.init(
             String(localized: "Can’t connect to \(mac)"), detail: error.localizedDescription, symbol: "wifi.slash")
     }
 
-    fileprivate init(_ reason: TakeoverEndReason, session: AskLiveSession) {
+    init(_ reason: TakeoverEndReason, session: AskLiveSession) {
         let mac = session.hostName
         switch (reason, session.isHandoff) {
         case (.permissionRevoked, false):
             self.init(
                 String(localized: "\(mac) stopped sharing"),
-                detail: String(localized: "Screen Sharing was turned off there, or what you were viewing closed."))
+                detail: String(
+                    localized:
+                        "Screen Sharing or Accessibility permission changed on \(mac), or what you were viewing closed."
+                ))
         case (.spaceLocked, false): self.init(.locked, mac: mac)
         case (.timedOut, false): self.init(String(localized: "Screen Sharing timed out"), symbol: "clock")
-        case (.userDone, _): self.init(String(localized: "Done."), symbol: "checkmark.circle")
-        case (.userClosed, _): self.init(String(localized: "Closed."), symbol: "checkmark.circle")
-        case (.hostStopped, _): self.init(String(localized: "Stopped on \(mac)."))
-        case (.targetClosed, _): self.init(String(localized: "That page or window closed on \(mac)."))
+        case (.userDone, _): self.init(String(localized: "Done"), symbol: "checkmark.circle", isRetryable: false)
+        case (.userClosed, _): self.init(String(localized: "Closed"), symbol: "checkmark.circle", isRetryable: false)
+        case (.hostStopped, _): self.init(String(localized: "Stopped on \(mac)"))
+        case (.targetClosed, _): self.init(String(localized: "That page or window closed on \(mac)"))
         case (.permissionRevoked, true):
-            self.init(String(localized: "Live Page permission was turned off on \(mac)."))
+            self.init(String(localized: "Live Page permission was turned off on \(mac)"))
         case (.spaceLocked, true):
-            self.init(String(localized: "That Space was locked on \(mac)."), symbol: "lock.fill")
-        case (.timedOut, true): self.init(String(localized: "Live Page timed out."), symbol: "clock")
-        case (.sessionReplaced, _): self.init(String(localized: "Opened on another device."))
+            self.init(String(localized: "That Space was locked on \(mac)"), symbol: "lock.fill")
+        case (.timedOut, true): self.init(String(localized: "Live Page timed out"), symbol: "clock")
+        case (.sessionReplaced, _): self.init(String(localized: "Opened on another device"))
         case (.disconnected, _):
-            self.init(String(localized: "Lost connection to \(mac)."), symbol: "wifi.slash")
+            self.init(String(localized: "Lost connection to \(mac)"), symbol: "wifi.slash")
         }
     }
 }
@@ -938,6 +961,22 @@ final class AskTakeoverController {
             }
             return
         }
+        if case .screen(let screen) = session, !canControl {
+            Task { [weak self] in
+                guard let self else { return }
+                if let fresh = try? await bridge.screenShareStatus(on: screen.hostDeviceID), fresh.canControl {
+                    canControl = true
+                    if self.session?.id == session.id {
+                        begin(session, controls: true, resuming: source)
+                    }
+                    return
+                }
+                if self.session?.id == session.id {
+                    tell(String(localized: "To control \(session.hostName), allow Accessibility for Ohm there."))
+                }
+            }
+            return
+        }
         guard canControl else {
             return tell(String(localized: "To control \(session.hostName), allow Accessibility for Ohm there."))
         }
@@ -1162,6 +1201,7 @@ final class AskTakeoverController {
         downgrading = nil
         (run, heartbeat, sending, switching, resizing) = (nil, nil, nil, nil, nil)
         (takeoverID, grantID, catalogID) = (nil, nil, nil)
+        canControl = true
         (generation, firstGeneration, shownGeneration, lastSequence) = (0, 0, 0, 0)
         (awaitedGeneration, sentSize) = (nil, nil)
         (isReconnecting, lastPictureAt) = (false, nil)
@@ -1197,7 +1237,7 @@ final class AskTakeoverController {
             switch error {
             case let problem as AskLiveProblem: problem
             case let reason as ScreenShareAvailability: AskLiveProblem(reason, mac: mac)
-            case _ where !session.isHandoff && OhmDeviceLinkBridge.wasRefused(error):
+            case DeviceLinkError.peerRevoked, DeviceLinkError.unauthorizedScope:
                 AskLiveProblem(ScreenShareAvailability.disabled, mac: mac)
             default:
                 AskLiveProblem(unreachable: mac, error)
@@ -1233,9 +1273,10 @@ final class AskTakeoverController {
     #endif
 
     func showWatchOnlyHint() {
-        guard case .screen = session, phase == .live, hasPicture, !isReconnecting, !isControlling, notice == nil
+        guard case .screen(let screen) = session, phase == .live, hasPicture, !isReconnecting, !isControlling,
+            notice == nil
         else { return }
-        tell(String(localized: "Only watching. Choose Take Control to use this Mac."))
+        tell(String(localized: "Only watching. Choose Take Control to use \(screen.hostName)."))
     }
 
     /// Tells the person `message` for a moment.

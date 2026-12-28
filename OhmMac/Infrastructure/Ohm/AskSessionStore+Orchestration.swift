@@ -417,7 +417,11 @@ extension AskSessionStore {
         }
         if task.gateCommand != nil, permissions.dial == .look { throw CocoaError(.fileReadNoPermission) }
         guard let id = task.boundThreadID else { return }
-        guard let target = visibleThread(id), !touchesPrivateSpace(target),
+        guard let target = visibleThread(id) else {
+            if task.freshSession, task.ownerSpaceID != nil { return }
+            throw CocoaError(.fileReadNoPermission)
+        }
+        guard !touchesPrivateSpace(target),
             task.ownerSpaceID == nil || task.ownerSpaceID == target.spaceID,
             task.workspacePath.map({ Self.workspacesMatch(target.workspacePath, $0) }) ?? true
         else { throw CocoaError(.fileReadNoPermission) }

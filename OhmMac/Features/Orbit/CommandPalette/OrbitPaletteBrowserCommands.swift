@@ -252,7 +252,8 @@ enum OrbitPaletteBrowserCommands {
             )
         }
 
-        if let ohm, !model.browser.isPrivateBrowsing {
+        let isSpaceLocked = model.browser.shownSpace.map(model.spaceAccess.isLocked) ?? false
+        if let ohm, !model.browser.isPrivateBrowsing, !isSpaceLocked {
             for device in ohm.intelligence?.deviceLink.pairedMacs ?? [] where device.isReachable {
                 let macID = device.id
                 let macName = device.name

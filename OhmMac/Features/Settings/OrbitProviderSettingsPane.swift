@@ -314,15 +314,33 @@ struct OrbitProviderSettingsPane<General: View>: View {
         let activeModel =
             provider.models.first { $0.id == provider.defaultModelID }
             ?? provider.models.first(where: \.isDefault) ?? provider.models.first
+        let remoteTargetName: String? =
+            switch settingsScope {
+            case .thisMac: nil
+            case .linkedMac(let id):
+                ask.deviceLink.pairedMacs.first(where: { $0.id == id })?.name
+                    ?? String(localized: "that Mac")
+            case .allMacs: String(localized: "each Mac")
+            }
         if provider.state == .unavailable,
             let descriptor = HarnessProviderDescriptor.descriptor(forIDOrBinary: provider.baseKindID)
         {
-            Text(verbatim: descriptor.installHint).foregroundStyle(.secondary).textSelection(.enabled)
+            let hint =
+                if let remoteTargetName {
+                    String(localized: "On \(remoteTargetName): \(descriptor.installHint)")
+                } else {
+                    descriptor.installHint
+                }
+            Text(verbatim: hint).foregroundStyle(.secondary).textSelection(.enabled)
         }
         if isThisMac && ProviderDraft.inAppAuthKinds.contains(provider.baseKindID) {
             providerAuthRows(provider)
         } else if provider.state == .unauthenticated, let command = provider.signInHint {
-            Text("To sign in, run “\(command)” in Terminal.").foregroundStyle(.secondary)
+            if let remoteTargetName {
+                Text("On \(remoteTargetName), run “\(command)” in Terminal to sign in.").foregroundStyle(.secondary)
+            } else {
+                Text("To sign in, run “\(command)” in Terminal.").foregroundStyle(.secondary)
+            }
         }
         if !provider.models.isEmpty {
             popUp(

@@ -31,6 +31,10 @@ struct OhmVoiceSettings: View {
             .frame(maxWidth: .infinity, alignment: .leading)
         }
         .scrollBounceBehavior(.basedOnSize)
+        .onAppear { watcher.refresh() }
+        .onReceive(NotificationCenter.default.publisher(for: NSApplication.didBecomeActiveNotification)) { _ in
+            watcher.refresh()
+        }
     }
 
     private var dictating: some View {
@@ -83,12 +87,12 @@ struct OhmVoiceSettings: View {
         VStack(alignment: .leading, spacing: 8) {
             OrbitActivityPermissionRow(
                 String(localized: "Microphone"), isAllowed: watcher.hasMicrophone,
-                canAsk: ContextMeetingAudioCapture.canAskForMicrophone, allow: watcher.allowMicrophone)
+                canAsk: watcher.canAskForMicrophone, allow: watcher.allowMicrophone)
             OrbitActivityPermissionRow(
                 String(localized: "Speech Recognition"), isAllowed: watcher.hasSpeechRecognition,
-                canAsk: ContextMeetingAudioCapture.canAskForSpeechRecognition, allow: watcher.allowSpeechRecognition)
+                canAsk: watcher.canAskForSpeechRecognition, allow: watcher.allowSpeechRecognition)
             if dictation.preferences.isDictationEnabled {
-                OrbitActivityPermissionRow(.accessibility, isAllowed: watcher.hasAccessibility, watcher: watcher)
+                OrbitActivityPermissionRow(.accessibility, isAllowed: watcher.canPasteDictation, watcher: watcher)
             }
             if watcher.preferences.meetingAudioCaptureEnabled, dictation.preferences.capturesSystemAudio {
                 OrbitActivityPermissionRow(.screenRecording, isAllowed: watcher.hasScreenRecording, watcher: watcher)

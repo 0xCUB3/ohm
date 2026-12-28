@@ -24,7 +24,7 @@ final class BrowserPermissionGuide {
         static let accessibility = Permission(
             id: "Privacy_Accessibility", service: "Accessibility", title: String(localized: "Accessibility"),
             settingsPath: accessibilitySettingsPath,
-            settingsURL: URL(string: "x-apple.systempreferences:com.apple.preference.security?Privacy_Accessibility"),
+            settingsURL: BrowserSystemSettingsPage.accessibility,
             requiresRelaunch: false,
             isAllowed: { AXIsProcessTrusted() })
         static let screenRecording = Permission(
@@ -32,7 +32,7 @@ final class BrowserPermissionGuide {
             settingsPath: String(
                 localized: "System Settings > Privacy & Security > Screen & System Audio Recording"
             ),
-            settingsURL: URL(string: "x-apple.systempreferences:com.apple.preference.security?Privacy_ScreenCapture"),
+            settingsURL: BrowserSystemSettingsPage.screenRecording,
             requiresRelaunch: true,
             isAllowed: { CGPreflightScreenCaptureAccess() })
         static let fullDiskAccess = Permission(

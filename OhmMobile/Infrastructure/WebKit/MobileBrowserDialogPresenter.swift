@@ -91,13 +91,35 @@ enum MobileBrowserDialogPresenter {
         guard shouldOpen, await UIApplication.shared.open(settingsURL) else { return }
         // Waits for Ohm to step aside for Settings, then to come back.
         if UIApplication.shared.applicationState == .active {
-            for await _ in NotificationCenter.default.notifications(named: UIApplication.willResignActiveNotification) {
-                break
-            }
+            let resigned = await waitForNotification(UIApplication.willResignActiveNotification, timeout: .seconds(2))
+            guard resigned else { return }
         }
         if UIApplication.shared.applicationState != .active {
-            for await _ in NotificationCenter.default.notifications(named: UIApplication.didBecomeActiveNotification) {
-                break
+            _ = await waitForNotification(UIApplication.didBecomeActiveNotification, timeout: nil)
+        }
+    }
+
+    private static func waitForNotification(_ name: Notification.Name, timeout: Duration?) async -> Bool {
+        await withCheckedContinuation { continuation in
+            var done = false
+            var observer: NSObjectProtocol?
+            var timer: Task<Void, Never>?
+            let finish: @MainActor (Bool) -> Void = { matched in
+                guard !done else { return }
+                done = true
+                timer?.cancel()
+                if let observer { NotificationCenter.default.removeObserver(observer) }
+                observer = nil
+                continuation.resume(returning: matched)
+            }
+            observer = NotificationCenter.default.addObserver(forName: name, object: nil, queue: .main) { _ in
+                MainActor.assumeIsolated { finish(true) }
+            }
+            if let timeout {
+                timer = Task { @MainActor in
+                    try? await Task.sleep(for: timeout)
+                    finish(false)
+                }
             }
         }
     }

@@ -358,6 +358,11 @@ struct OrbitDevicesSettingsPane: View {
         if device.isMac {
             OrbitViewScreenButton(macID: device.id, macName: device.name)
                 .disabled(!device.isReachable)
+                .accessibilityLabel(
+                    device.isReachable
+                        ? String(localized: "View \(device.name)’s Screen")
+                        : String(localized: "\(device.name) is offline.")
+                )
                 .help(
                     device.isReachable
                         ? String(localized: "View Screen") : String(localized: "\(device.name) is offline."))

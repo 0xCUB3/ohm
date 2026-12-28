@@ -4,6 +4,11 @@ import Foundation
 enum BrowserSystemSettingsPage {
     // MARK: - Static Variables
 
+    static let accessibility = url("com.apple.preference.security?Privacy_Accessibility")
+    static let screenRecording = url("com.apple.preference.security?Privacy_ScreenCapture")
+    static let speechRecognition = url("com.apple.preference.security?Privacy_SpeechRecognition")
+    static let automation = url("com.apple.preference.security?Privacy_Automation")
+    static let inputMonitoring = url("com.apple.preference.security?Privacy_ListenEvent")
     static let camera = url("com.apple.preference.security?Privacy_Camera")
     static let microphone = url("com.apple.preference.security?Privacy_Microphone")
     static let location = url("com.apple.preference.security?Privacy_LocationServices")

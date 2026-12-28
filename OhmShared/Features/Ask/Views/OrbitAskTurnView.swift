@@ -320,12 +320,14 @@ struct OrbitAskTurnView: View, Equatable {
             let agentName =
                 ask.provider(turn.providerID ?? thread.providerID, for: thread.hostDeviceID)?.title
                 ?? String(localized: "The agent")
+            let remoteHostName = isRemoteHost ? ask.hostName(for: thread.hostDeviceID) : nil
+            let failureText = isRemoteAccessError ? message : failure.sentence(naming: agentName, on: remoteHostName)
             VStack(alignment: .leading, spacing: 6) {
                 HStack(spacing: 6) {
                     Image(systemName: "exclamationmark.triangle")
                         .font(.orbitAsk(11.5, iOS: .caption))
                         .foregroundStyle(OhmStatusTone.danger.color)
-                    Text(verbatim: isRemoteAccessError ? message : failure.sentence(naming: agentName))
+                    Text(verbatim: failureText)
                         .font(.orbitAsk(12, iOS: .caption))
                         .foregroundStyle(.secondary)
                         .lineLimit(3)

@@ -181,10 +181,13 @@ final class BrowserDialogPresenter {
         }
         let message =
             error.localizedDescription + " "
-            + String(localized: "Allow Ohm in Privacy & Security > Files and Folders, then choose the files again.")
+            + String(
+                localized:
+                    "Allow Ohm in System Settings > Privacy & Security > Files & Folders, then choose the files again."
+            )
         let alert = makeScriptAlert(
             message: message, request: request, display: nil,
-            buttons: [String(localized: "Open Files and Folders Settings"), String(localized: "OK")])
+            buttons: [String(localized: "Open Files & Folders Settings"), String(localized: "OK")])
         present(alert) { response in
             if response == .alertFirstButtonReturn, let url = BrowserSystemSettingsPage.files {
                 NSWorkspace.shared.open(url)
@@ -319,13 +322,35 @@ final class BrowserDialogPresenter {
 
     private func waitForApplicationReturn() async {
         if NSApp.isActive {
-            for await _ in NotificationCenter.default.notifications(named: NSApplication.didResignActiveNotification) {
-                break
-            }
+            let resigned = await waitForNotification(NSApplication.didResignActiveNotification, timeout: .seconds(2))
+            guard resigned else { return }
         }
         if !NSApp.isActive {
-            for await _ in NotificationCenter.default.notifications(named: NSApplication.didBecomeActiveNotification) {
-                break
+            _ = await waitForNotification(NSApplication.didBecomeActiveNotification, timeout: nil)
+        }
+    }
+
+    private func waitForNotification(_ name: Notification.Name, timeout: Duration?) async -> Bool {
+        await withCheckedContinuation { continuation in
+            var done = false
+            var observer: NSObjectProtocol?
+            var timer: Task<Void, Never>?
+            let finish: @MainActor (Bool) -> Void = { matched in
+                guard !done else { return }
+                done = true
+                timer?.cancel()
+                if let observer { NotificationCenter.default.removeObserver(observer) }
+                observer = nil
+                continuation.resume(returning: matched)
+            }
+            observer = NotificationCenter.default.addObserver(forName: name, object: nil, queue: .main) { _ in
+                MainActor.assumeIsolated { finish(true) }
+            }
+            if let timeout {
+                timer = Task { @MainActor in
+                    try? await Task.sleep(for: timeout)
+                    finish(false)
+                }
             }
         }
     }

@@ -30,8 +30,9 @@ final class OhmAskNotifier {
     private var sender: OhmAgentRunSender?
     /// The chats `sender` tells of, which exist once the person opened Ask.
     private weak var knownAsk: AskSessionStore?
-    private var isLocked = false
+    private var isLocked = OhmAskNotifier.currentSessionIsLocked()
     private var isAsleep = false
+    private var isDisplayAsleep = false
     private var followScheduled = false
     private var destinationExpiry: Task<Void, Never>?
     private var destinationSync: Task<Void, Never>?
@@ -197,7 +198,7 @@ final class OhmAskNotifier {
 
     /// Whether the person can see Ohm's windows.
     private var isPersonHere: Bool {
-        NSApp.isActive && !isLocked && !isAsleep
+        NSApp.isActive && !isLocked && !isAsleep && !isDisplayAsleep
             && application.normalWindowModels().contains {
                 guard let window = windows.window(for: $0.id) else { return false }
                 return window.isVisible && !window.isMiniaturized && window.occlusionState.contains(.visible)
@@ -220,11 +221,18 @@ final class OhmAskNotifier {
             observe(name, in: app) { _ in }
         }
         let screens = NSWorkspace.shared.notificationCenter
-        observe(NSWorkspace.screensDidSleepNotification, in: screens) { $0.isAsleep = true }
-        observe(NSWorkspace.screensDidWakeNotification, in: screens) { $0.isAsleep = false }
+        observe(NSWorkspace.screensDidSleepNotification, in: screens) { $0.isDisplayAsleep = true }
+        observe(NSWorkspace.screensDidWakeNotification, in: screens) { $0.isDisplayAsleep = false }
+        observe(NSWorkspace.willSleepNotification, in: screens) { $0.isAsleep = true }
+        observe(NSWorkspace.didWakeNotification, in: screens) { $0.isAsleep = false }
         let system = DistributedNotificationCenter.default()
         observe(.init("com.apple.screenIsLocked"), in: system) { $0.isLocked = true }
         observe(.init("com.apple.screenIsUnlocked"), in: system) { $0.isLocked = false }
+    }
+
+    private static func currentSessionIsLocked() -> Bool {
+        guard let session = CGSessionCopyCurrentDictionary() as? [String: Any] else { return false }
+        return (session["CGSSessionScreenIsLocked"] as? Bool) == true
     }
 
     private func observe(

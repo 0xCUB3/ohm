@@ -1,3 +1,4 @@
+import OhmAgentRuntime
 import OhmCore
 import OhmDeviceLink
 import OhmDeviceLinkHost
@@ -3376,6 +3377,38 @@ final class BrowserAskArchiveTests: XCTestCase {
 
         let otherWS = store.startThread(in: spaceID, workspacePath: dir.appending(path: "other").path)
         XCTAssertFalse(store.mergeBackThread(forked.id, into: otherWS.id, summary: "Should fail"))
+    }
+
+    func testAskFailureQualifiesRemoteHostAndAvoidsAccessibilityFalsePositive() {
+        let remoteScreen = AskFailure("Screen Recording permission missing")
+        let remoteSentence = remoteScreen.sentence(naming: "Codex", on: "Alexander’s Mac Mini")
+        XCTAssertEqual(remoteScreen.category, .screenRecordingAccess)
+        XCTAssertTrue(remoteSentence.contains("On Alexander’s Mac Mini"))
+
+        let webA11y = AskFailure("The page's accessibility tree was empty.")
+        XCTAssertEqual(webA11y.category, .other)
+        XCTAssertEqual(webA11y.sentence(naming: "Codex"), "The page's accessibility tree was empty.")
+
+        let macA11y = AskFailure("Ohm needs Accessibility access to control apps.")
+        XCTAssertEqual(macA11y.category, .accessibilityAccess)
+        XCTAssertTrue(macA11y.sentence(naming: "Codex", on: "Mac Mini").contains("On Mac Mini"))
+    }
+
+    func testFreshSessionScheduledWakeSurvivesDeletedCreatorThread() throws {
+        let spaceID = UUID()
+        let store = makeStore()
+        let creator = store.startThread(in: spaceID)
+        store.deleteThread(creator.id)
+
+        let freshTask = OhmScheduledTask(
+            title: "Daily digest", prompt: "Run digest", schedule: .fixedTime(hour: 17, minute: 0, weekdays: []),
+            boundThreadID: creator.id, ownerThreadID: creator.id, ownerSpaceID: spaceID, freshSession: true)
+        XCTAssertNoThrow(try store.checkScheduledWake(freshTask))
+
+        let boundTask = OhmScheduledTask(
+            title: "Same chat follow-up", prompt: "Continue", schedule: .fixedTime(hour: 17, minute: 0, weekdays: []),
+            boundThreadID: creator.id, ownerThreadID: creator.id, ownerSpaceID: spaceID, freshSession: false)
+        XCTAssertThrowsError(try store.checkScheduledWake(boundTask))
     }
 }
 

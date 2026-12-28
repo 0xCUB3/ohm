@@ -171,50 +171,6 @@ struct OrbitAskTakeoverView: View {
         let stays: Bool
     }
 
-    private enum PermissionIssue {
-        case screenRecording
-        case accessibility
-        case screenSharingDisabled
-
-        func detail(for mac: String) -> String {
-            switch self {
-            case .screenRecording:
-                String(
-                    localized:
-                        "On \(mac), open System Settings > Privacy & Security > Screen & System Audio Recording and allow Ohm."
-                )
-            case .accessibility:
-                String(
-                    localized:
-                        "On \(mac), open System Settings > Privacy & Security > Accessibility and allow Ohm.")
-            case .screenSharingDisabled:
-                String(
-                    localized:
-                        "On \(mac), open Ohm Settings > Devices and turn on Allow Screen Sharing for this device.")
-            }
-        }
-
-        #if os(macOS)
-            var actionTitle: LocalizedStringKey {
-                switch self {
-                case .screenRecording, .accessibility: "Open System Settings"
-                case .screenSharingDisabled: "Open Devices Settings"
-                }
-            }
-
-            var systemSettingsURL: URL? {
-                switch self {
-                case .screenRecording:
-                    URL(string: "x-apple.systempreferences:com.apple.preference.security?Privacy_ScreenCapture")
-                case .accessibility:
-                    URL(string: "x-apple.systempreferences:com.apple.preference.security?Privacy_Accessibility")
-                case .screenSharingDisabled:
-                    nil
-                }
-            }
-        #endif
-    }
-
     // MARK: - Static Variables
 
     #if os(macOS)
@@ -235,9 +191,6 @@ struct OrbitAskTakeoverView: View {
     let onDismiss: () -> Void
 
     @Environment(OhmAgentVaultController.self) private var vault: OhmAgentVaultController?
-    #if os(macOS)
-        @Environment(\.browserMacWindows) private var windows
-    #endif
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @Environment(\.accessibilityVoiceOverEnabled) private var voiceOver
     @Environment(\.horizontalSizeClass) private var horizontalSizeClass
@@ -327,7 +280,13 @@ struct OrbitAskTakeoverView: View {
                 }
             #endif
             if !isLive || !controller.hasPicture || controller.phase == .switching {
-                status.frame(maxWidth: .infinity, maxHeight: .infinity)
+                status
+                    .frame(maxWidth: .infinity, maxHeight: .infinity)
+                    .background {
+                        if controller.phase == .switching && controller.hasPicture {
+                            Color.black.opacity(0.45)
+                        }
+                    }
             }
             if isLive { controls }
         }
@@ -582,45 +541,44 @@ struct OrbitAskTakeoverView: View {
     @ViewBuilder private var status: some View {
         switch controller.phase {
         case .stopped(let problem):
-            let issue = permissionIssue(for: problem)
             ContentUnavailableView {
                 Label(problem.title, systemImage: problem.symbol).foregroundStyle(.primary)
             } description: {
-                if let detail = issue?.detail(for: mac) ?? problem.detail { Text(verbatim: detail) }
+                if let detail = problem.detail { Text(verbatim: detail) }
             } actions: {
                 HStack {
                     Button("Close", action: close)
-                    #if os(macOS)
-                        if let issue {
-                            Button(issue.actionTitle) { openSettings(for: issue) }
-                        }
-                    #endif
                     if offersResume {
                         Button("Resume", action: resume)
-                    } else {
+                    } else if problem.isRetryable {
                         Button("Try Again", action: controller.retry).keyboardShortcut(.defaultAction)
                     }
                 }
                 .buttonStyle(.bordered).buttonBorderShape(.capsule)
             }
         case .waitingForApproval:
-            waiting(Text("Waiting for approval on \(mac)…"), offersCancel: true)
+            waiting(
+                Text("Waiting for approval on \(mac)…"),
+                detail: Text("Approve the prompt in Ohm on \(mac)."),
+                offersCancel: true)
         case .idle, .connecting:
             waiting(Text("Connecting to \(mac)…"), offersCancel: true)
         case .live:
             VStack(spacing: 12) {
-                Text("Choose a source to continue.").font(.headline)
-                if !session.isHandoff { sourceMenu.modifier(OrbitLiveGlass(shape: .capsule)) }
+                Text("Choose a source above to continue.").font(.headline)
             }
         case .switching:
             waiting(Text("Switching sources…"), offersCancel: true)
         }
     }
 
-    private func waiting(_ title: Text, offersCancel: Bool) -> some View {
+    private func waiting(_ title: Text, detail: Text? = nil, offersCancel: Bool) -> some View {
         VStack(spacing: 12) {
             OrbitQuietProgressRing(size: 20)
             title.font(.headline)
+            if let detail {
+                detail.font(.subheadline).foregroundStyle(.secondary)
+            }
             if offersCancel {
                 Button("Cancel", action: close).buttonStyle(.bordered).buttonBorderShape(.capsule)
             }
@@ -628,32 +586,6 @@ struct OrbitAskTakeoverView: View {
     }
 
     // MARK: - Actions
-
-    private func permissionIssue(for problem: AskLiveProblem) -> PermissionIssue? {
-        guard !session.isHandoff else { return nil }
-        switch problem.symbol {
-        case "record.circle":
-            return .screenRecording
-        case "accessibility":
-            return .accessibility
-        default:
-            if problem.title == String(localized: "Screen Sharing is off on \(mac)") {
-                return .screenSharingDisabled
-            }
-            return nil
-        }
-    }
-
-    #if os(macOS)
-        private func openSettings(for issue: PermissionIssue) {
-            if let url = issue.systemSettingsURL {
-                OrbitSettingsPlatform.openURL(url)
-                return
-            }
-            guard let space = browser.shownSpace ?? browser.spaceModels.first else { return }
-            windows?.openSettings(.devices, for: BrowserSpaceRuntimeAssignment(space: space), in: browser.windowID)
-        }
-    #endif
 
     private func wake() {
         isPillShown = true
@@ -755,35 +687,38 @@ struct OrbitViewScreenButton: View {
     }
 }
 
-/// One-click Screen Share control for paired reachable Macs: opens directly when one Mac is online, or lists them.
+/// One-click Screen Share control for paired Macs: opens directly only when a single Mac is paired,
+/// otherwise presents a picker listing all paired Macs so the person chooses which Mac to view.
 struct OrbitViewScreensButton: View {
     // MARK: - Variables
 
     @Environment(OhmIntelligenceHost.self) private var ohm: OhmIntelligenceHost?
     @Environment(\.liveSessionWindowID) private var windowID
 
-    private var reachableMacs: [BrowserLinkedDevice] {
-        ohm?.intelligence?.deviceLink.pairedMacs.filter(\.isReachable) ?? []
+    private var pairedMacs: [BrowserLinkedDevice] {
+        ohm?.intelligence?.deviceLink.pairedMacs ?? []
     }
 
     // MARK: - Body
 
     var body: some View {
-        if reachableMacs.count == 1, let mac = reachableMacs.first {
+        if pairedMacs.count == 1, let mac = pairedMacs.first, mac.isReachable {
             Button {
                 ohm?.activate().ask.takeover.viewScreen(of: mac.id, named: mac.name, in: windowID)
             } label: {
-                Image(systemName: "display")
+                Label(String(localized: "View \(mac.name)’s Screen"), systemImage: "display")
             }
+            .labelStyle(.iconOnly)
             .help(String(localized: "View \(mac.name)’s Screen"))
             .accessibilityLabel(String(localized: "View \(mac.name)’s Screen"))
             .accessibilityIdentifier("orbit-view-screen-button")
-        } else if reachableMacs.count > 1 {
+        } else if pairedMacs.count > 1, pairedMacs.contains(where: \.isReachable) {
             Menu {
-                OrbitViewScreensMenu(macs: reachableMacs)
+                OrbitViewScreensMenu(macs: pairedMacs)
             } label: {
-                Image(systemName: "display")
+                Label("View Screen", systemImage: "display")
             }
+            .labelStyle(.iconOnly)
             .menuIndicator(.hidden)
             .help(String(localized: "View Screen"))
             .accessibilityLabel(String(localized: "View Screen"))
@@ -792,7 +727,7 @@ struct OrbitViewScreensButton: View {
     }
 }
 
-/// Native menu rows listing reachable paired Macs for Screen Share.
+/// Native menu rows listing paired Macs for Screen Share, with online Macs enabled first and offline Macs disabled.
 struct OrbitViewScreensMenu: View {
     // MARK: - Variables
 
@@ -801,15 +736,25 @@ struct OrbitViewScreensMenu: View {
     @Environment(OhmIntelligenceHost.self) private var ohm: OhmIntelligenceHost?
     @Environment(\.liveSessionWindowID) private var windowID
 
+    private var orderedMacs: [BrowserLinkedDevice] {
+        let connected = macs.filter(\.isConnected)
+        let reachable = macs.filter { $0.isReachable && !$0.isConnected }
+        let offline = macs.filter { !$0.isReachable }
+        return connected + reachable + offline
+    }
+
     // MARK: - Body
 
     var body: some View {
-        ForEach(macs) { mac in
+        ForEach(orderedMacs) { mac in
             Button {
                 ohm?.activate().ask.takeover.viewScreen(of: mac.id, named: mac.name, in: windowID)
             } label: {
-                Label(mac.name, systemImage: mac.symbol)
+                Label(
+                    mac.isReachable ? mac.name : String(localized: "\(mac.name) (Offline)"),
+                    systemImage: mac.symbol)
             }
+            .disabled(!mac.isReachable)
         }
         .labelStyle(.titleAndIcon)
     }
