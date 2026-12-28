@@ -268,6 +268,7 @@ final class BrowserPage: NSObject, BrowserMediaSessionCommandEndpoint {
         set { publish(newValue, into: \.isContentFullscreenStorage, as: \.isContentFullscreen) }
     }
     @ObservationIgnored private var isContentFullscreenStorage = false
+    @ObservationIgnored private var navigationWaiters: [UUID: () -> Void] = [:]
     var faviconData: Data?
     var themeColor: NSColor?
     @ObservationIgnored private(set) lazy var blockedRequests = BrowserBlockedRequests(page: corePage)
@@ -1372,6 +1373,57 @@ final class BrowserPage: NSObject, BrowserMediaSessionCommandEndpoint {
     }
 
     var navigationReporter: EnginePageReporter? { engineAdapter.reporter }
+
+    // MARK: - Actions - Navigation waits
+
+    /// Suspends until `condition` becomes true on observed page state, `timeout` elapses, or the task is cancelled.
+    /// Returns whether `condition` holds when the wait ends.
+    func waitUntil(timeout: Duration, _ condition: @escaping @MainActor () -> Bool) async -> Bool {
+        if condition() { return true }
+        guard timeout > .zero else { return false }
+        let id = UUID()
+        let timer = Task { @MainActor [weak self] in
+            try? await Task.sleep(for: timeout)
+            self?.finishNavigationWait(id)
+        }
+        defer {
+            timer.cancel()
+            navigationWaiters.removeValue(forKey: id)
+        }
+        return await withTaskCancellationHandler {
+            await withCheckedContinuation { continuation in
+                navigationWaiters[id] = {
+                    continuation.resume(returning: condition())
+                }
+                observeNavigationWait(id: id, condition: condition)
+            }
+        } onCancel: {
+            Task { @MainActor [weak self] in
+                self?.finishNavigationWait(id)
+            }
+        }
+    }
+
+    func wakeNavigationWaiters() {
+        let ids = Array(navigationWaiters.keys)
+        for id in ids { finishNavigationWait(id) }
+    }
+
+    private func observeNavigationWait(id: UUID, condition: @escaping @MainActor () -> Bool) {
+        guard navigationWaiters[id] != nil else { return }
+        let satisfied = withObservationTracking {
+            condition()
+        } onChange: { [weak self] in
+            Task { @MainActor in
+                self?.observeNavigationWait(id: id, condition: condition)
+            }
+        }
+        if satisfied { finishNavigationWait(id) }
+    }
+
+    private func finishNavigationWait(_ id: UUID) {
+        navigationWaiters.removeValue(forKey: id)?()
+    }
 
     // MARK: - Actions - Failure notices
 

@@ -1,0 +1,38 @@
+{
+  "entries": [
+    {
+      "id": "shorter-prioritized-page-outlines",
+      "category": "improved",
+      "platforms": [
+        "mac",
+        "ios"
+      ],
+      "message": "Agent page outlines stay under 16,000 characters by keeping visible controls, forms, and headings first, skipping long repeated rows early, and noting what was left out."
+    },
+    {
+      "id": "single-walk-editor-outlines",
+      "category": "improved",
+      "platforms": [
+        "mac"
+      ],
+      "message": "Pages with code editors are scanned once instead of twice when building an agent outline."
+    },
+    {
+      "id": "shared-batch-fetch-budget",
+      "category": "improved",
+      "platforms": [
+        "mac",
+        "ios"
+      ],
+      "message": "Fetching several web pages shares one 16,000-character budget fairly with the most relevant parts first, and Reddit links use the lighter old.reddit.com pages."
+    },
+    {
+      "id": "event-driven-agent-page-waits",
+      "category": "improved",
+      "platforms": [
+        "mac"
+      ],
+      "message": "After filling a login or waiting for page loads, uploads, or translation, agents wake as soon as the page changes instead of polling on fixed timers."
+    }
+  ]
+}

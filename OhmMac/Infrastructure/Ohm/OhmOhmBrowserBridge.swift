@@ -1267,17 +1267,10 @@ final class OhmOhmBrowserBridge: OhmBrowserBridge {
         }
         Self.nextSnapshotGeneration += 1
         let requestedGeneration = Self.nextSnapshotGeneration
+        let modelJSON = await editors(of: page, tabID: tabID)
         var snapshot = try await probe(page).snapshot(
             generation: requestedGeneration, interactiveOnly: interactiveOnly, showHidden: showHidden,
-            selector: selector, rootRef: rootRef, previousTree: outlines.trees[tabID], editors: "[]")
-        if snapshot.refs.contains(where: { $0.role == "editor" }) {
-            let modelJSON = await editors(of: page, tabID: tabID)
-            if modelJSON != "[]" {
-                snapshot = try await probe(page).snapshot(
-                    generation: requestedGeneration, interactiveOnly: interactiveOnly, showHidden: showHidden,
-                    selector: selector, rootRef: rootRef, previousTree: outlines.trees[tabID], editors: modelJSON)
-            }
-        }
+            selector: selector, rootRef: rootRef, previousTree: outlines.trees[tabID], editors: modelJSON)
         if rootRef == nil, selector == nil {
             snapshot = await addingFrames(
                 to: snapshot, of: page, tabID: tabID, interactiveOnly: interactiveOnly, showHidden: showHidden)
@@ -1662,7 +1655,7 @@ final class OhmOhmBrowserBridge: OhmBrowserBridge {
                     page: page, probe: probe, point: nil, frame: nil)
                 { native.0 } else { try await probe.act(ref: ref, action: .click, expectedOrigin: origin) }
             guard pressed.succeeded else { return pressed }
-            for _ in 0..<40 where desk.hasFiles { try await Task.sleep(for: .milliseconds(50)) }
+            await desk.waitForFilesTaken(timeout: .seconds(2))
             if !desk.hasFiles { return pressed }
         } else if !hasField {
             _ = try await agentScripts.evaluate(ProbeScript.catchFileField(opens: false))
@@ -2351,7 +2344,16 @@ final class OhmOhmBrowserBridge: OhmBrowserBridge {
                 throw BrowserBridgeError.scriptError(
                     "The person is using this page, so nothing was done to it. Work in a browser_copy, or ask them.")
             }
-            try? await Task.sleep(for: .milliseconds(150))
+            let pauseWait =
+                personActivity.lastUse(of: page).map {
+                    max(.milliseconds(20), ($0 + OhmPersonActivity.pause) - .now)
+                } ?? .milliseconds(150)
+            let remaining = max(.zero, deadline - .now)
+            let wait = min(pauseWait, remaining)
+            guard wait > .zero else { continue }
+            _ = await page.waitUntil(timeout: wait) {
+                page.isContentFullscreen != gate.isFullScreen
+            }
         }
         announce(on: page)
     }
@@ -2401,6 +2403,7 @@ final class OhmOhmBrowserBridge: OhmBrowserBridge {
             if page.enginePage.closed { break }
             if page.live.failure != nil, !page.live.isLoading, page.live.pendingURL == nil { break }
             let now = ContinuousClock.now
+            let stepLimit: Duration
             if page.committedNavigationCount > 0, page.live.pendingURL == nil {
                 if let since = committedSince {
                     if now - since >= .milliseconds(120), lastReadyCheck.map({ now - $0 >= .milliseconds(60) }) ?? true
@@ -2411,14 +2414,33 @@ final class OhmOhmBrowserBridge: OhmBrowserBridge {
                         {
                             break
                         }
+                        stepLimit = min(.milliseconds(60), max(.zero, deadline - .now))
+                    } else if now - since < .milliseconds(120) {
+                        stepLimit = min(.milliseconds(120) - (now - since), max(.zero, deadline - now))
+                    } else {
+                        let nextCheck = lastReadyCheck.map { $0 + .milliseconds(60) } ?? now
+                        stepLimit = min(max(.milliseconds(5), nextCheck - now), max(.zero, deadline - now))
                     }
                 } else {
                     committedSince = now
+                    stepLimit = min(.milliseconds(120), max(.zero, deadline - now))
                 }
             } else {
                 committedSince = nil
+                stepLimit = max(.zero, deadline - now)
             }
-            try? await Task.sleep(for: .milliseconds(10))
+            guard stepLimit > .zero else { break }
+            let navBefore = page.committedNavigationCount
+            let pendingBefore = page.live.pendingURL
+            let loadingBefore = page.live.isLoading
+            let failureBefore = page.live.failure != nil
+            _ = await page.waitUntil(timeout: stepLimit) {
+                page.enginePage.closed
+                    || page.committedNavigationCount != navBefore
+                    || page.live.pendingURL != pendingBefore
+                    || page.live.isLoading != loadingBefore
+                    || (page.live.failure != nil) != failureBefore
+            }
         }
     }
 

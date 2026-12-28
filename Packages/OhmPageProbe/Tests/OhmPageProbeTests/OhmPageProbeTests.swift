@@ -2203,6 +2203,32 @@ struct OhmPageProbeTests {
             #expect(secretDecoded.isSensitive)
             #expect(secretDecoded.name != "hunter2")
         }
+
+        @Test("Large table outlines stay within 16k chars, preserve post-table controls, and note omissions")
+        func largeOutlineBudgetPreservesControlsAndReportsOmissions() async throws {
+            let rows = (0..<1_500).map { i in
+                "<tr><td><input type=\"checkbox\" aria-label=\"Select \(i)\"></td>"
+                    + "<td><a href=\"/orders/\(i)\">ORD-\(i)</a></td>"
+                    + "<td>Customer \(i)</td><td>Pending</td><td>$99.00</td></tr>"
+            }.joined()
+            let html = """
+                <main><h1>Order Ledger</h1>
+                <form><input id="q" type="search" placeholder="Search orders"><button type="submit">Filter</button></form>
+                <table><thead><tr><th>Pick</th><th>Order</th><th>Customer</th><th>Status</th><th>Total</th></tr></thead>
+                <tbody>\(rows)</tbody></table>
+                <div class="pagination"><input id="page" type="number" value="1"><a href="?p=2">Next</a>
+                <button type="submit">Bulk Archive</button></div></main>
+                """
+            let page = await LiveProbePage(html: html)
+            let snap = try #require(await page.capture(interactiveOnly: false))
+            #expect(snap.tree.count <= ProbeScript.defaultMaxOutlineChars)
+            #expect(snap.truncated)
+            #expect(snap.tree.contains("Search orders"))
+            #expect(snap.tree.contains("Filter"))
+            #expect(snap.tree.contains("Bulk Archive"))
+            #expect(snap.tree.contains("# omitted "))
+            #expect(snap.tree.contains("browser_read"))
+        }
     }
 
     /// The short ref (`e3`) on the first snapshot line containing `needle`.

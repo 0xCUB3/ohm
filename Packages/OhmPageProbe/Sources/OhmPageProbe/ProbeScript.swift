@@ -7,6 +7,7 @@ public enum ProbeScript {
     // MARK: - Static Variables
 
     public static let redactedPlaceholder = "[REDACTED]"
+    public static let defaultMaxOutlineChars = 16_000
     public static let hasCaughtFileField = "globalThis.__ohmFileField ? 'yes' : 'no'"
 
     /// Gives the caught file field the files handed over before it.
@@ -231,8 +232,9 @@ public enum ProbeScript {
     private static let snapshotWalkerName = "__ohmSnapshotWalker_" + fnv1aHex(snapshotWalkerSource)
     /// The snapshot walker. Every piece of per-run state is declared inside it, so a cached walker starts fresh.
     private static let snapshotWalkerSource = """
-        (GEN, INTERACTIVE_ONLY, SHOW_HIDDEN, SELECTOR, PREV_TREE, ROOT_REF, FRAME_BASE, ASKED) => {
-        const REDACTED = "[REDACTED]", MAX_REFS = 20000, MAX_CONTENT_LINES = 20000, MAX_SUMMARY_LINES = 15, MAX_PRIORITY_SUMMARY = 8;
+        (GEN, INTERACTIVE_ONLY, SHOW_HIDDEN, SELECTOR, PREV_TREE, ROOT_REF, FRAME_BASE, ASKED, MAX_CHARS_RAW) => {
+        const REDACTED = "[REDACTED]", MAX_CHARS = Math.max(1000, Number(MAX_CHARS_RAW) || 16000);
+        const MAX_REFS = 1500, MAX_CONTENT_LINES = 1500, MAX_SUMMARY_LINES = 15, MAX_PRIORITY_SUMMARY = 12, MAX_SAME_PARENT_ROWS = 40;
         if (!(globalThis.__ohmProbeMap instanceof Map)) globalThis.__ohmProbeMap = new Map();
         const map = globalThis.__ohmProbeMap;
         const clean = (s) => (s ?? '').replace(/\\s+/g, ' ').trim();
@@ -553,12 +555,43 @@ public enum ProbeScript {
         nextFrameID = Math.max(nextFrameID, frameID);
         }
         } else { map.clear(); globalThis.__ohmLatestGen = GEN; }
-        const refs = [], treeLines = [], summaryLines = [], prioritySummaryLines = [], seenTexts = new Set(), summaryEls = [], controlRows = new Set(), hinted = new Set();
-        let contentLineCount = 0, busyLines = 0, partLines = 0, truncated = false;
-        const hintOnce = (key, text) => { if (!hinted.has(key)) { hinted.add(key); treeLines.push('# ' + key + ': ' + text); } };
+        const entries = [], summaryEntries = [], prioritySummaryLines = [], summaryLines = [], seenTexts = new Set(), summaryEls = [], controlRows = new Set(), hinted = new Set();
+        const seenRowsByParent = new WeakMap(), tierBytes = [0, 0, 0, 0, 0];
+        const omitted = { rows: 0, controls: 0, links: 0, headings: 0, text: 0, items: 0 };
+        let contentLineCount = 0, refCount = 0, busyLines = 0, partLines = 0, orderSeq = 0, truncated = false, omittedChars = 0;
+        const recordEntry = (tier, kind, line, extraLines, refObj, mapEntry, isSummary = false) => {
+        const extraCost = extraLines ? extraLines.reduce((s, l) => s + l.length + 1, 0) : 0;
+        const cost = line.length + 1 + extraCost;
+        const entry = { order: orderSeq++, tier, kind, line, extraLines, refObj, mapEntry, cost, isSummary };
+        if (isSummary) summaryEntries.push(entry); else entries.push(entry);
+        tierBytes[tier] += cost;
+        return entry;
+        };
+        const recordMeta = (line) => recordEntry(0, 'meta', line, null, null, null, false);
+        const hintOnce = (key, text) => { if (!hinted.has(key)) { hinted.add(key); recordMeta('# ' + key + ': ' + text); } };
+        const roughInView = (r, win, ox, oy) => {
+        const vw = win.innerWidth || 0, vh = win.innerHeight || 0;
+        if (vw <= 0 || vh <= 0 || (r.width <= 0 && r.height <= 0)) return false;
+        const x = r.x + ox, y = r.y + oy;
+        return y + r.height >= 0 && y <= vh && x + r.width >= 0 && x <= vw;
+        };
+        const FORM_ROLES = new Set(['textbox', 'searchbox', 'combobox', 'listbox', 'checkbox', 'radio', 'switch', 'slider', 'spinbutton', 'file', 'editor']);
+        const PRIORITY_ROW_SEL = 'textarea, select, [contenteditable="true"], input[type="text"], input[type="email"], input[type="search"], input[type="number"], input[type="password"], input[type="url"], input[type="tel"], button[type="submit"], h1, h2, h3, [role="alert"], [role="status"], .monaco-editor, .cm-editor, .CodeMirror, .ace_editor';
+        const isRepeatedRowEl = (el, tag, explicitRole) => (tag === 'tr' || explicitRole === 'row' || tag === 'li' || explicitRole === 'listitem') && !el.closest('thead');
+        const rowSkipCandidate = (el, tag, explicitRole, win, ox, oy) => {
+        if (!isRepeatedRowEl(el, tag, explicitRole) || !el.parentElement) return false;
+        const count = (seenRowsByParent.get(el.parentElement) || 0) + 1;
+        seenRowsByParent.set(el.parentElement, count);
+        const highBytes = tierBytes[0] + tierBytes[1] + tierBytes[2];
+        const cap = highBytes >= MAX_CHARS ? 20 : MAX_SAME_PARENT_ROWS;
+        if (count <= cap) return false;
+        if (roughInView(rectOf(el), win, ox, oy)) return false;
+        if (el.querySelector(PRIORITY_ROW_SEL)) return false;
+        return true;
+        };
         const chosen = SELECTOR && ROOT_REF === null ? startRoot : null;
         const cut = (text) => text.length > 120 ? text.slice(0, 120) + '… (' + (text.length - 120) + ' more characters)' : text;
-        const STATUS_WORD = /^(results?|success[a-z]*|confirm[a-z]*|submitted|thank[a-z]*|errors?|alerts?|status|toasts?|banners?|notices?|messages?)$/;
+        const STATUS_WORD = /^(results?|success[a-z]*|confirm[a-z]*|submitted|thank[a-z]*|errors?|alerts?|status|toasts?|banners?|notices?|messages?|total|subtotal|grandtotal|balance|due)$/;
         const isPriorityStatusEl = (el) => {
         const explicitRole = clean(el.getAttribute('role')).toLowerCase();
         if (explicitRole === 'alert' || explicitRole === 'status' || el.hasAttribute('aria-live')) return true;
@@ -569,10 +602,10 @@ public enum ProbeScript {
         return hint.split(/[^a-z]+/).some((w) => STATUS_WORD.test(w)) && !el.querySelector('input, select, textarea');
         };
         const walkDocument = (rootEl, frameID, doc, win, offsetX, offsetY, frameChain) => {
-        if (!rootEl || truncated) return;
+        if (!rootEl) return;
         const docOrigin = originForDocument(doc, topOriginStr);
         const visit = (el, parentTransparent) => {
-        if (!isElementLike(el) || truncated) return;
+        if (!isElementLike(el)) return;
         const tag = el.tagName ? el.tagName.toLowerCase() : '';
         if (SKIP_TAGS.has(tag)) return;
         let transparent = false;
@@ -597,23 +630,35 @@ public enum ProbeScript {
         }
         return;
         }
+        const explicitRole = clean(el.getAttribute('role')).toLowerCase();
+        if (!SHOW_HIDDEN && rowSkipCandidate(el, tag, explicitRole, win, offsetX, offsetY)) {
+        omitted.rows += 1;
+        omittedChars += 90;
+        truncated = true;
+        return;
+        }
         if (isVisibleEl(el, win)) {
+        const r = rectOf(el);
+        const inViewport = roughInView(r, win, offsetX, offsetY);
         const scrollableBox = isScrollableContainer(el, win), isEditor = isEditorRoot(el);
         const interactive = isEditor || el === chosen || isInteractiveEl(el, win);
         const part = isEditor ? '' : partlyKnown(el);
-        if (part && partLines++ < 5) treeLines.push('# only ' + part + ' are known; scroll it for others');
-        if (tag === 'canvas' && styleOf(el, win).pointerEvents !== 'none' && rectOf(el).width * rectOf(el).height > win.innerWidth * win.innerHeight / 4) {
+        if (part && partLines++ < 5) recordMeta('# only ' + part + ' are known; scroll it for others');
+        if (tag === 'canvas' && styleOf(el, win).pointerEvents !== 'none' && r.width * r.height > win.innerWidth * win.innerHeight / 4) {
         hintOnce('canvas', 'the page draws part of itself, which this outline has no text of; browser_screenshot shows it');
         }
-        const explicitRole = clean(el.getAttribute('role')).toLowerCase();
         const isHeading = HEADING_TAG.test(tag) || explicitRole === 'heading';
+        const budgetFullHigh = tierBytes[0] + tierBytes[1] + tierBytes[2] >= MAX_CHARS;
         let emitAsRef = interactive;
         if (!interactive && !transparent) {
         const sensitiveNonInteractive = isSensitiveElement(el);
-        if (INTERACTIVE_ONLY && tag === 'tr' && refs.length < MAX_REFS && !el.closest('thead') &&
+        if (INTERACTIVE_ONLY && tag === 'tr' && refCount < MAX_REFS && !el.closest('thead') &&
         !el.querySelector('tr') && el.querySelector('a[href], button, input, select, textarea')) {
+        if (!inViewport && budgetFullHigh) { omitted.rows += 1; omittedChars += 70; truncated = true; }
+        else {
         const txt = sensitiveNonInteractive ? REDACTED : extractSafeText(el, win).slice(0, 80);
-        if (txt) { controlRows.add(el); treeLines.push('row "' + escQuote(txt) + '"'); }
+        if (txt) { controlRows.add(el); recordEntry(inViewport ? 2 : 4, 'rows', 'row "' + escQuote(txt) + '"', null, null, null); }
+        }
         } else if (INTERACTIVE_ONLY) {
         const isPriority = isPriorityStatusEl(el);
         if (((isPriority && prioritySummaryLines.length < MAX_PRIORITY_SUMMARY) ||
@@ -623,43 +668,68 @@ public enum ProbeScript {
         if (txt && !seenTexts.has(txt) && !summaryEls.some(([s, t]) => s.contains(el) && t.includes(txt))) {
         seenTexts.add(txt); summaryEls.push([el, txt]);
         const line = formatContentLine(el, txt);
-        if (isPriority && prioritySummaryLines.length < MAX_PRIORITY_SUMMARY) prioritySummaryLines.push(line);
-        else if (summaryLines.length < MAX_SUMMARY_LINES) summaryLines.push(line);
+        if (isPriority && prioritySummaryLines.length < MAX_PRIORITY_SUMMARY) {
+        prioritySummaryLines.push(line);
+        recordEntry(0, 'text', line, null, null, null, true);
+        } else if (summaryLines.length < MAX_SUMMARY_LINES) {
+        summaryLines.push(line);
+        recordEntry(inViewport ? 2 : 4, 'text', line, null, null, null, true);
         }
         }
-        } else if (tag === 'img' && clean(el.getAttribute('alt')).length > 0 && refs.length < MAX_REFS) {
+        }
+        } else if (tag === 'img' && clean(el.getAttribute('alt')).length > 0 && refCount < MAX_REFS) {
         emitAsRef = true;
         } else if (!isHeading && inDataItem(el)) {
         } else if (isDataItem(el, tag, explicitRole)) {
         dataItems.add(el);
-        const isRow = tag === 'tr' || explicitRole === 'row', cells = isRow ? Array.from(inOrder(el)) : [];
+        const isRow = tag === 'tr' || explicitRole === 'row';
+        if (!inViewport && (contentLineCount >= MAX_CONTENT_LINES || budgetFullHigh)) {
+        omitted[isRow ? 'rows' : 'items'] += 1; omittedChars += 90; truncated = true;
+        } else {
+        const cells = isRow ? Array.from(inOrder(el)) : [];
         const txt = sensitiveNonInteractive ? REDACTED : (cells.length > 1 ? cells.map((c) => extractSafeText(c, win)).join(' | ') : extractSafeText(el, win)).slice(0, 400);
         if (txt.replace(/[\\s|]/g, '') && (isRow || (!seenTexts.has(txt) && !onlyControlText(el, win)))) {
         seenTexts.add(txt);
-        if (contentLineCount >= MAX_CONTENT_LINES) truncated = true;
-        else { contentLineCount += 1; treeLines.push(formatContentLine(el, txt, isRow ? 'row' : 'listitem')); }
+        contentLineCount += 1;
+        recordEntry(inViewport ? 2 : 4, isRow ? 'rows' : 'items', formatContentLine(el, txt, isRow ? 'row' : 'listitem'), null, null, null);
+        }
         }
         } else if (shouldEmitContentEl(el, false)) {
+        if (!isHeading && !inViewport && (contentLineCount >= MAX_CONTENT_LINES || budgetFullHigh)) {
+        omitted.text += 1; omittedChars += 80; truncated = true;
+        } else {
         const txt = sensitiveNonInteractive ? REDACTED : extractSafeText(el, win).slice(0, 200);
         if (txt && !seenTexts.has(txt)) {
         seenTexts.add(txt);
-        if (isHeading && refs.length < MAX_REFS) emitAsRef = true;
-        else if (contentLineCount >= MAX_CONTENT_LINES) truncated = true;
-        else { contentLineCount += 1; treeLines.push(formatContentLine(el, txt)); }
+        if (isHeading && refCount < MAX_REFS) emitAsRef = true;
+        else { contentLineCount += 1; recordEntry(inViewport ? 2 : 4, 'text', formatContentLine(el, txt), null, null, null); }
+        }
         }
         }
         }
         if (emitAsRef) {
-        if (refs.length >= MAX_REFS) { truncated = true; return; }
-        const known = knownRefs.get(el), idx = known?.frameID === frameID ? known.idx : (nextIndexByFrame.get(frameID) || 0) + 1;
-        if (idx > (nextIndexByFrame.get(frameID) || 0)) nextIndexByFrame.set(frameID, idx);
-        const shortRef = frameID === 0 ? ('e' + idx) : ('f' + frameID + 'e' + idx);
-        const raw = 'g' + REF_GEN + '-f' + frameID + '-e' + idx;
         const typeLower = tag === 'input' ? inputType(el) : '';
         const plainScroller = scrollableBox && roleOf(el) === tag && !el.isContentEditable;
         const proxied = tag === 'label' && el.control && ['radio', 'checkbox'].includes((el.control.type || '').toLowerCase()) ? el.control : null;
         const stateEl = proxied || el, choiceType = proxied ? proxied.type.toLowerCase() : typeLower;
         const role = isEditor ? 'editor' : plainScroller ? 'scrollbox' : roleOf(stateEl);
+        const submitLike = (tag === 'button' && !!el.form && (el.getAttribute('type') || 'submit').toLowerCase() === 'submit') ||
+        (tag === 'input' && (typeLower === 'submit' || typeLower === 'image'));
+        const inTableCell = (role === 'checkbox' || role === 'radio') && Boolean(el.closest('td, th'));
+        const isFormControl = !inTableCell && (FORM_ROLES.has(role) || submitLike || (role === 'button' && Boolean(el.form)));
+        const isStrongControl = isEditor || isFormControl || (role === 'button' && /^(save|submit|apply|send|delete|remove|post|place|confirm|checkout|next|continue|compose|export|archive|reply|approve|merge|search)\\b/i.test(clean(el.textContent || el.getAttribute('aria-label') || '')));
+        const tier = isEditor ? 0 : (inViewport && (isStrongControl || role === 'heading' || role === 'link' || role === 'button' || role === 'checkbox' || role === 'radio')) ? 0 : isStrongControl ? 1 : (role === 'heading' || inViewport) ? 2 : 3;
+        const omitKind = role === 'heading' ? 'headings' : (isFormControl || role === 'button' ? 'controls' : 'links');
+        if (tier >= 3 && (budgetFullHigh || refCount >= MAX_REFS)) {
+        omitted[omitKind] += 1; omittedChars += 70; truncated = true;
+        } else if (refCount >= MAX_REFS && tier >= 2) {
+        omitted[omitKind] += 1; omittedChars += 70; truncated = true;
+        } else {
+        refCount += 1;
+        const known = knownRefs.get(el), idx = known?.frameID === frameID ? known.idx : (nextIndexByFrame.get(frameID) || 0) + 1;
+        if (idx > (nextIndexByFrame.get(frameID) || 0)) nextIndexByFrame.set(frameID, idx);
+        const shortRef = frameID === 0 ? ('e' + idx) : ('f' + frameID + 'e' + idx);
+        const raw = 'g' + REF_GEN + '-f' + frameID + '-e' + idx;
         const rawHref = tag === 'a' ? (hrefOf(el) || null) : null;
         const sensitive = isSensitiveElement(el) || isSensitiveHref(rawHref);
         const rawHrefTrimmed = rawHref ? clean(rawHref) : null;
@@ -669,13 +739,11 @@ public enum ProbeScript {
         : isEditor ? (clean(el.getAttribute('aria-label')) || clean(el.id) || 'Code editor')
         : plainScroller ? (clean(el.getAttribute('aria-label')) || clean(el.id) || extractSafeText(el, win).slice(0, 40))
         : labelFor(el, doc, win);
-        const r = rectOf(el), absRect = { x: r.x + offsetX, y: r.y + offsetY, width: r.width, height: r.height };
+        const absRect = { x: r.x + offsetX, y: r.y + offsetY, width: r.width, height: r.height };
         const ariaRange = tag !== 'input' && ['slider', 'spinbutton'].includes(role) && el.hasAttribute('aria-valuenow');
         const held = !sensitive && (isEditor || (tag === 'textarea' && /\\n/.test(el.value))) ? heldBy(el) : null;
         const editable = !isDisabled(el) && !el.readOnly && !held?.locked && (isEditor || ariaRange || tag === 'textarea' || el.isContentEditable ||
         (tag === 'input' && !['button', 'submit', 'reset', 'checkbox', 'radio', 'hidden', 'file', 'image'].includes(typeLower)));
-        const submitLike = (tag === 'button' && !!el.form && (el.getAttribute('type') || 'submit').toLowerCase() === 'submit') ||
-        (tag === 'input' && (typeLower === 'submit' || typeLower === 'image'));
         let val = null;
         if (sensitive) { if (typeof el.value !== 'string' || el.value) val = REDACTED; }
         else if (held) {}
@@ -692,11 +760,10 @@ public enum ProbeScript {
         const ownsHiddenFileInput = !(tag === 'input' && typeLower === 'file') && Boolean(fileInputFor(el));
         if ((tag === 'input' && typeLower === 'file') || ownsHiddenFileInput) actions.push('upload');
         const fp = fingerprintFor(el, roleOf(el));
-        map.set(raw, { el, fingerprint: fp, origin: docOrigin, frameID, frameChain, text: clean(el.textContent).slice(0, 160), docX: r.x + win.scrollX, docY: r.y + win.scrollY });
+        const mapEntry = { el, fingerprint: fp, origin: docOrigin, frameID, frameChain, text: clean(el.textContent).slice(0, 160), docX: r.x + win.scrollX, docY: r.y + win.scrollY };
         const refObj = { raw, generation: REF_GEN, frameID, elementIndex: idx, role, name, tag, rect: absRect, fingerprint: fp, origin: docOrigin, isSensitive: sensitive, isEditable: editable, isSubmitLike: submitLike, actions };
         if (href != null) refObj.href = href;
         if (val != null) refObj.value = val;
-        refs.push(refObj);
         let line = '[' + shortRef + '] ' + role + (name ? ' "' + escQuote(name) + '"' : '');
         if (stateEl.required || el.getAttribute('aria-required') === 'true') line += ' required';
         let userInvalid = false;
@@ -731,20 +798,22 @@ public enum ProbeScript {
         if (href) line += ' href="' + escQuote(href) + '"';
         if (role === 'treeitem' && el.hasAttribute('aria-expanded')) hintOnce('tree', 'press ArrowRight on a collapsed treeitem to expand it, ArrowLeft to collapse (clicking one may only select or navigate)');
         if (ariaRange && editable) hintOnce(role, 'type a number into it to set its value');
-        treeLines.push(line + (held?.about || '') + (held?.locked && !states.includes('readonly') ? ' readonly' : ''));
-        if (held) for (const [number, text] of held.rows) treeLines.push(String(number).padStart(4) + '| ' + text);
-        if (held?.note) treeLines.push('# ' + held.note);
+        const extraLines = [];
+        if (held) for (const [number, text] of held.rows) extraLines.push(String(number).padStart(4) + '| ' + text);
+        if (held?.note) extraLines.push('# ' + held.note);
+        recordEntry(tier, omitKind, line + (held?.about || '') + (held?.locked && !states.includes('readonly') ? ' readonly' : ''), extraLines.length ? extraLines : null, refObj, mapEntry);
+        }
         } else if (el.getAttribute('aria-busy') === 'true' && !transparent && busyLines++ < 3) {
         const label = clean(el.getAttribute('aria-label')) || textOfIds(el, 'aria-labelledby'), busyId = sanitizeId(el.id);
-        treeLines.push('# busy ' + (explicitRole || tag) + (busyId ? '#' + busyId : '') + (label ? ' "' + escQuote(label.slice(0, 60)) + '"' : '') + ': still loading; wait before acting on it');
+        recordMeta('# busy ' + (explicitRole || tag) + (busyId ? '#' + busyId : '') + (label ? ' "' + escQuote(label.slice(0, 60)) + '"' : '') + ': still loading; wait before acting on it');
         }
         }
         if (isEditorRoot(el)) {
         for (const n of el.querySelectorAll('.find-widget, .suggest-widget, .zone-widget, .cm-panel, .CodeMirror-dialog, .ace_search')) visit(n, transparent);
         return;
         }
-        if (el.shadowRoot) for (const sc of el.shadowRoot.children) { if (truncated) break; visit(sc, transparent); }
-        for (const child of inOrder(el)) { if (truncated) break; visit(child, transparent); }
+        if (el.shadowRoot) for (const sc of el.shadowRoot.children) visit(sc, transparent);
+        for (const child of inOrder(el)) visit(child, transparent);
         };
         visit(rootEl, false);
         };
@@ -785,12 +854,75 @@ public enum ProbeScript {
         const name = clean(modal.getAttribute('aria-label')) ||
         (lb ? lb.split(/\\s+/).map((id) => clean(document.getElementById(id)?.textContent)).filter(Boolean).join(' ') : '') ||
         clean(modal.querySelector('h1, h2, h3, h4, [role="heading"]')?.textContent);
-        treeLines.push('# modal' + (name ? ' "' + escQuote(name.slice(0, 80)) + '"' : '') + ' open: the page behind it is blocked; close or finish it first');
+        recordMeta('# modal' + (name ? ' "' + escQuote(name.slice(0, 80)) + '"' : '') + ' open: the page behind it is blocked; close or finish it first');
         }
         }
         for (const root of walkRoots) walkDocument(root, startFrameID, startDoc, startWin, startOffset.x, startOffset.y, startFrameChain);
-        const allSummary = [...prioritySummaryLines, ...summaryLines];
-        const tree = (allSummary.length > 0 ? ['# summary', ...allSummary, ...treeLines] : treeLines).join('\\n');
+        const allEntries = [...summaryEntries, ...entries];
+        const totalAll = allEntries.reduce((s, e) => s + e.cost, 0) + (summaryEntries.length ? 10 : 0);
+        const noteReserve = (truncated || totalAll > MAX_CHARS) ? 180 : 0;
+        const limit = Math.max(400, MAX_CHARS - noteReserve);
+        let used = summaryEntries.length ? 10 : 0;
+        const kept = new Set();
+        const byTier = [[], [], [], [], []];
+        for (const e of allEntries) byTier[e.tier].push(e);
+        for (let t = 0; t <= 4; t++) {
+        for (const e of byTier[t]) {
+        if (e.cost <= limit - used) {
+        kept.add(e);
+        used += e.cost;
+        } else if (e.tier === 0 && e.extraLines && e.extraLines.length && used + e.line.length + 120 < limit) {
+        const room = limit - used - e.line.length - 80;
+        const keptExtra = [];
+        let extraUsed = 0;
+        for (const l of e.extraLines) {
+        if (extraUsed + l.length + 1 > room) break;
+        keptExtra.push(l); extraUsed += l.length + 1;
+        }
+        keptExtra.push('# editor lines cut to fit; browser_evaluate with world "page" can read the rest');
+        e.extraLines = keptExtra;
+        kept.add(e);
+        used += e.line.length + 1 + extraUsed;
+        truncated = true;
+        omittedChars += e.cost - (e.line.length + 1 + extraUsed);
+        } else {
+        if (e.kind !== 'meta') omitted[e.kind] = (omitted[e.kind] || 0) + 1;
+        omittedChars += e.cost;
+        truncated = true;
+        }
+        }
+        }
+        const finalSummary = [
+        ...summaryEntries.filter((e) => kept.has(e) && e.tier === 0),
+        ...summaryEntries.filter((e) => kept.has(e) && e.tier !== 0)
+        ];
+        const finalBody = entries.filter((e) => kept.has(e)).sort((a, b) => a.order - b.order);
+        const refs = [];
+        const treeLines = [];
+        if (finalSummary.length) {
+        treeLines.push('# summary');
+        for (const e of finalSummary) treeLines.push(e.line);
+        }
+        for (const e of finalBody) {
+        treeLines.push(e.line);
+        if (e.extraLines) for (const xl of e.extraLines) treeLines.push(xl);
+        if (e.refObj && e.mapEntry) {
+        refs.push(e.refObj);
+        map.set(e.refObj.raw, e.mapEntry);
+        }
+        }
+        if (truncated) {
+        const parts = [];
+        if (omitted.rows) parts.push(omitted.rows + (omitted.rows === 1 ? ' row' : ' rows'));
+        if (omitted.controls) parts.push(omitted.controls + (omitted.controls === 1 ? ' control' : ' controls'));
+        if (omitted.headings) parts.push(omitted.headings + (omitted.headings === 1 ? ' heading' : ' headings'));
+        if (omitted.links) parts.push(omitted.links + (omitted.links === 1 ? ' link' : ' links'));
+        if (omitted.items) parts.push(omitted.items + (omitted.items === 1 ? ' list item' : ' list items'));
+        if (omitted.text) parts.push(omitted.text + (omitted.text === 1 ? ' text line' : ' text lines'));
+        const summary = parts.length ? parts.join(', ') : 'additional lines';
+        treeLines.push('# omitted ' + summary + '; scroll to reveal more, pass selector or rootRef to narrow, or use browser_read for full text');
+        }
+        const tree = treeLines.join('\\n');
         return { generation: REF_GEN, url: location.href || '', title: clean(document.title), origin: topOriginStr, tree, diff: computeDiff(tree), refs, truncated };
         }
         """
@@ -1466,15 +1598,17 @@ public enum ProbeScript {
     /// The walker is compiled once per page/world and cached under a source-hash global name.
     public static func snapshotScript(
         generation: Int, interactiveOnly: Bool = false, showHidden: Bool = false, selector: String? = nil,
-        previousTree: String? = nil, rootRef: String? = nil, frameBase: Int = 0, editors: String = "[]"
+        previousTree: String? = nil, rootRef: String? = nil, frameBase: Int = 0, editors: String = "[]",
+        maxChars: Int = defaultMaxOutlineChars
     ) -> String {
         """
         (() => {
         const GEN = \(generation), INTERACTIVE_ONLY = \(interactiveOnly), SHOW_HIDDEN = \(showHidden);
         const SELECTOR = \(encodeJSONString(selector)), PREV_TREE = \(encodeJSONString(previousTree));
         const ROOT_REF = \(encodeJSONString(rootRef));
+        const MAX_CHARS = \(max(1_000, maxChars));
         const snapshotWalker = globalThis.\(snapshotWalkerName) ??= \(snapshotWalkerSource);
-        return snapshotWalker(GEN, INTERACTIVE_ONLY, SHOW_HIDDEN, SELECTOR, PREV_TREE, ROOT_REF, \(frameBase), \(editors));
+        return snapshotWalker(GEN, INTERACTIVE_ONLY, SHOW_HIDDEN, SELECTOR, PREV_TREE, ROOT_REF, \(frameBase), \(editors), MAX_CHARS);
         })()
         """
     }

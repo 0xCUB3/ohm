@@ -364,6 +364,7 @@ public enum BrowserFetchService {
     // MARK: - Static Variables
 
     public static let maxBatchConcurrency = 4
+    public static let sharedBatchMaxChars = 16_000
     public static let maxResponseBodyBytes = 512 * 1024 * 1024
     public static let maxTextResponseBodyBytes = 8 * 1024 * 1024
     private static let maxStructuredTables = 12
@@ -530,16 +531,173 @@ public enum BrowserFetchService {
             || isZipHeaderOrPath(contentType: contentType, paths: paths)
     }
 
+    private static let queryStopWords: Set<String> = [
+        "the", "and", "for", "that", "this", "with", "from", "what", "how", "why", "when", "where", "who",
+        "are", "was", "were", "can", "does", "did", "will", "would", "should", "could", "into", "about",
+        "have", "has", "had", "not", "but", "you", "your", "our", "their", "there", "then", "than", "also",
+        "more", "most", "some", "any", "all", "each", "only", "just", "over", "after", "before", "between",
+    ]
+
+    /// Rewrites modern JS-heavy Reddit hosts to `old.reddit.com` so fetched HTML is light and complete.
+    public static func rewriteForLightFetch(_ url: URL) -> URL {
+        guard var components = URLComponents(url: url, resolvingAgainstBaseURL: false),
+            let host = components.host?.lowercased(),
+            host == "reddit.com" || host == "www.reddit.com" || host == "sh.reddit.com" || host == "new.reddit.com"
+        else { return url }
+        components.host = "old.reddit.com"
+        return components.url ?? url
+    }
+
     public static func fetchMany(
         urls: [String], maxChars: Int = 12_000, maxLinks: Int = 40, grep: String? = nil, offset: Int = 0,
-        allowedOrigins: Set<String>? = nil
+        allowedOrigins: Set<String>? = nil, question: String? = nil, totalMaxChars: Int? = sharedBatchMaxChars
     ) async -> [FetchedPage] {
+        guard !urls.isEmpty else { return [] }
         let origins = lowercasedOrigins(allowedOrigins)
-        return await urls.concurrentMap(maxConcurrency: maxBatchConcurrency) {
+        if urls.count == 1 {
+            var single = await fetchOne(
+                rawURL: urls[0], maxChars: maxChars, maxLinks: maxLinks, grep: grep, offset: offset,
+                allowedOrigins: origins)
+            if let question, parseGrepTerms(grep).isEmpty, !single.text.isEmpty {
+                let budget = max(1_000, maxChars)
+                let ranked = rankExcerpts(single.text, for: question)
+                if ranked != single.text {
+                    single = trimFetchedPage(single, to: budget, text: ranked, reordered: true)
+                }
+            }
+            return [single]
+        }
+        let perURLFloor = max(1_000, maxChars)
+        let capSum = perURLFloor > Int.max / urls.count ? Int.max : perURLFloor * urls.count
+        let sharedBudget = max(1_000, totalMaxChars.map { min($0, capSum) } ?? capSum)
+        let extractBudget = min(sharedBudget, max(perURLFloor, sharedBudget))
+        var pages = await urls.concurrentMap(maxConcurrency: maxBatchConcurrency) {
             await fetchOne(
-                rawURL: $0, maxChars: maxChars, maxLinks: maxLinks, grep: grep, offset: offset,
+                rawURL: $0, maxChars: extractBudget, maxLinks: maxLinks, grep: grep, offset: offset,
                 allowedOrigins: origins)
         }
+        let reorderQuestion = parseGrepTerms(grep).isEmpty ? question : nil
+        balanceBatchBudget(&pages, totalBudget: sharedBudget, question: reorderQuestion)
+        return pages
+    }
+
+    /// Re-ranks page blocks for `question` when present and shares `totalBudget` fairly across `pages` (water-filling).
+    static func balanceBatchBudget(_ pages: inout [FetchedPage], totalBudget: Int, question: String? = nil) {
+        let budget = max(0, totalBudget)
+        var reordered = Array(repeating: false, count: pages.count)
+        if let question, !trim(question).isEmpty {
+            for i in pages.indices where pages[i].error == nil && !pages[i].text.isEmpty {
+                let ranked = rankExcerpts(pages[i].text, for: question)
+                if ranked != pages[i].text {
+                    pages[i] = FetchedPage(
+                        url: pages[i].url, finalURL: pages[i].finalURL, status: pages[i].status,
+                        contentType: pages[i].contentType, title: pages[i].title, text: ranked,
+                        links: pages[i].links, truncated: pages[i].truncated, error: pages[i].error,
+                        needsBrowserFallback: pages[i].needsBrowserFallback, nextOffset: nil)
+                    reordered[i] = true
+                }
+            }
+        }
+        let active = pages.indices
+            .filter { pages[$0].error == nil && !pages[$0].text.isEmpty }
+            .sorted { pages[$0].text.count < pages[$1].text.count }
+        guard !active.isEmpty else { return }
+        var remaining = budget
+        var left = active.count
+        for idx in active {
+            let share = max(0, remaining / left)
+            let currentLen = pages[idx].text.count
+            let allowed = min(currentLen, share)
+            if currentLen > allowed {
+                pages[idx] = trimFetchedPage(
+                    pages[idx], to: allowed, text: pages[idx].text, reordered: reordered[idx])
+            }
+            remaining -= pages[idx].text.count
+            left -= 1
+        }
+    }
+
+    private static func trimFetchedPage(
+        _ page: FetchedPage, to limit: Int, text: String, reordered: Bool
+    ) -> FetchedPage {
+        let clipped: String
+        if limit <= 0 {
+            clipped = ""
+        } else if text.count <= limit {
+            clipped = text
+        } else if limit == 1 {
+            clipped = "…"
+        } else {
+            let rawPrefix = text.prefix(limit - 1)
+            let cut: Substring
+            if let nl = rawPrefix.lastIndex(of: "\n"),
+                rawPrefix.distance(from: rawPrefix.startIndex, to: nl) > limit / 2
+            {
+                cut = rawPrefix[..<nl]
+            } else if let sp = rawPrefix.lastIndex(of: " "),
+                rawPrefix.distance(from: rawPrefix.startIndex, to: sp) > limit / 2
+            {
+                cut = rawPrefix[..<sp]
+            } else {
+                cut = rawPrefix
+            }
+            clipped = String(cut).trimmingCharacters(in: .whitespacesAndNewlines) + "…"
+        }
+        let didCut = text.count > limit
+        return FetchedPage(
+            url: page.url, finalURL: page.finalURL, status: page.status, contentType: page.contentType,
+            title: page.title, text: clipped, links: page.links,
+            truncated: page.truncated || didCut, error: page.error,
+            needsBrowserFallback: page.needsBrowserFallback,
+            nextOffset: (didCut || reordered) ? nil : page.nextOffset)
+    }
+
+    /// Re-orders paragraphs/lines so sections most relevant to `question` come first, preserving ties in document order.
+    static func rankExcerpts(_ text: String, for question: String) -> String {
+        let terms = Array(
+            Set(
+                question.lowercased()
+                    .split { !$0.isLetter && !$0.isNumber }
+                    .map(String.init)
+                    .filter { $0.count >= 2 && !queryStopWords.contains($0) }))
+        guard !terms.isEmpty else { return text }
+        let phrase =
+            terms.count >= 2
+            ? question.lowercased().split { !$0.isLetter && !$0.isNumber }.map(String.init)
+                .filter { $0.count >= 2 && !queryStopWords.contains($0) }.joined(separator: " ")
+            : ""
+        let doubleNewline = text.components(separatedBy: "\n\n").filter { !trim($0).isEmpty }
+        let useDouble = doubleNewline.count >= 3
+        let blocks = useDouble ? doubleNewline : text.components(separatedBy: "\n").filter { !trim($0).isEmpty }
+        guard blocks.count >= 2 else { return text }
+        let scored = blocks.enumerated().map { idx, block -> (idx: Int, score: Int, text: String) in
+            let lower = block.lowercased()
+            var distinct = 0
+            var hits = 0
+            for term in terms {
+                var count = 0
+                var searchRange = lower.startIndex..<lower.endIndex
+                while count < 3, let found = lower.range(of: term, range: searchRange) {
+                    count += 1
+                    searchRange = found.upperBound..<lower.endIndex
+                }
+                if count > 0 {
+                    distinct += 1
+                    hits += count
+                }
+            }
+            var score = distinct * 10 + hits * 2
+            if !phrase.isEmpty && lower.contains(phrase) { score += 3 }
+            if score > 0 && trim(block).hasPrefix("#") { score += 2 }
+            if idx == 0 && score > 0 { score += 1 }
+            return (idx, score, block)
+        }
+        guard scored.contains(where: { $0.score > 0 }) else { return text }
+        let ordered = scored.sorted { a, b in
+            if a.score != b.score { return a.score > b.score }
+            return a.idx < b.idx
+        }
+        return ordered.map(\.text).joined(separator: useDouble ? "\n\n" : "\n")
     }
 
     public static func fetchOne(
@@ -549,8 +707,12 @@ public enum BrowserFetchService {
         let budget = max(1_000, maxChars)
         let linkCap = offset > 0 ? 0 : max(5, maxLinks)
         let origins = lowercasedOrigins(allowedOrigins)
-        guard let url = parseURL(rawURL), let scheme = url.scheme?.lowercased(), scheme == "http" || scheme == "https"
+        guard let parsedURL = parseURL(rawURL), let scheme = parsedURL.scheme?.lowercased(),
+            scheme == "http" || scheme == "https"
         else { return page(rawURL, error: "Invalid http/https URL") }
+        let lightURL = rewriteForLightFetch(parsedURL)
+        let url =
+            (lightURL != parsedURL && isOriginAllowed(lightURL, allowedOrigins: origins)) ? lightURL : parsedURL
         guard isOriginAllowed(url, allowedOrigins: origins),
             await FetchTargetPolicy.isResolvedTargetAllowedAsync(initialURL: url, candidateURL: url)
         else { return page(rawURL, error: "Blocked private or disallowed host") }
@@ -1526,13 +1688,29 @@ public enum BrowserFetchService {
     public static func searchMany(
         queries: [String], limit: Int = 8, fetchTop: Int = 0, grep: String? = nil, maxChars: Int = 6_000
     ) async -> [SearchResponse] {
-        await queries.concurrentMap {
-            await searchOne(query: $0, limit: limit, fetchTop: fetchTop, grep: grep, maxChars: maxChars)
+        var responses = await queries.concurrentMap {
+            await searchOne(
+                query: $0, limit: limit, fetchTop: fetchTop, grep: grep, maxChars: maxChars,
+                totalMaxChars: sharedBatchMaxChars)
         }
+        if responses.count > 1, fetchTop > 0 {
+            let positions = responses.indices.flatMap { r in
+                (responses[r].fetched?.indices ?? 0..<0).map { (r, $0) }
+            }
+            if positions.count > 1 {
+                var allFetched = positions.map { responses[$0.0].fetched![$0.1] }
+                balanceBatchBudget(&allFetched, totalBudget: sharedBatchMaxChars)
+                for (offset, pos) in positions.enumerated() {
+                    responses[pos.0].fetched![pos.1] = allFetched[offset]
+                }
+            }
+        }
+        return responses
     }
 
     public static func searchOne(
-        query: String, limit: Int = 8, fetchTop: Int = 0, grep: String? = nil, maxChars: Int = 6_000
+        query: String, limit: Int = 8, fetchTop: Int = 0, grep: String? = nil, maxChars: Int = 6_000,
+        totalMaxChars: Int? = sharedBatchMaxChars
     ) async -> SearchResponse {
         guard let trimmed = SubprocessLifecycle.sanitizedNonEmpty(query),
             let endpoint = URL(string: "https://lite.duckduckgo.com/lite/")
@@ -1559,7 +1737,8 @@ public enum BrowserFetchService {
             let fetched =
                 fetchCount > 0
                 ? await fetchMany(
-                    urls: hits.prefix(fetchCount).map(\.url), maxChars: maxChars, maxLinks: 12, grep: grep)
+                    urls: hits.prefix(fetchCount).map(\.url), maxChars: maxChars, maxLinks: 12, grep: grep,
+                    question: trimmed, totalMaxChars: totalMaxChars)
                 : nil
             return SearchResponse(query: trimmed, hits: hits, fetched: fetched, error: nil)
         } catch {

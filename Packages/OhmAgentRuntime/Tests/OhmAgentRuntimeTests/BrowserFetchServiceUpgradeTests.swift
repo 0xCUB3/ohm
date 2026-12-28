@@ -422,4 +422,51 @@ private enum TestZip {
         }
         return ~crc
     }
+
+    // MARK: - Shared Batch Budget & Light Reddit Fetches
+
+    @Test func redditHostsRewriteToOldRedditAndOtherHostsStayUnchanged() {
+        let cases: [(String, String)] = [
+            (
+                "https://www.reddit.com/r/swift/comments/abc/title/",
+                "https://old.reddit.com/r/swift/comments/abc/title/"
+            ),
+            ("https://reddit.com/r/programming", "https://old.reddit.com/r/programming"),
+            ("https://sh.reddit.com/r/mac/hot?sort=top", "https://old.reddit.com/r/mac/hot?sort=top"),
+            ("https://new.reddit.com/r/browsers", "https://old.reddit.com/r/browsers"),
+            ("https://old.reddit.com/r/swift", "https://old.reddit.com/r/swift"),
+            ("https://notreddit.com/r/swift", "https://notreddit.com/r/swift"),
+        ]
+        for (input, expected) in cases {
+            let rewritten = BrowserFetchService.rewriteForLightFetch(URL(string: input)!)
+            #expect(rewritten.absoluteString == expected)
+        }
+    }
+
+    @Test func batchBudgetSharesFairlyAndReordersForQuestion() {
+        let short = BrowserFetchService.FetchedPage(
+            url: "https://a.test", finalURL: "https://a.test", status: 200, contentType: "text/html",
+            title: "Short", text: String(repeating: "a", count: 1_000), links: [], truncated: false, error: nil)
+        let longBody = [
+            "Intro paragraph about unrelated weather updates and seasonal forecasts.",
+            String(repeating: "filler sentence ", count: 500),
+            "Caching headers control revalidation and conditional GET requests across CDNs.",
+            String(repeating: "more filler ", count: 500),
+        ].joined(separator: "\n\n")
+        let long1 = BrowserFetchService.FetchedPage(
+            url: "https://b.test", finalURL: "https://b.test", status: 200, contentType: "text/html",
+            title: "Long 1", text: longBody, links: [], truncated: false, error: nil)
+        let long2 = BrowserFetchService.FetchedPage(
+            url: "https://c.test", finalURL: "https://c.test", status: 200, contentType: "text/html",
+            title: "Long 2", text: String(repeating: "c", count: 12_000), links: [], truncated: false, error: nil)
+        var pages = [short, long1, long2]
+        BrowserFetchService.balanceBatchBudget(&pages, totalBudget: 16_000, question: "caching headers revalidation")
+        #expect(pages.map(\.text.count).reduce(0, +) <= 16_000)
+        #expect(pages[0].text.count == 1_000)
+        #expect(!pages[0].truncated)
+        #expect(pages[1].text.hasPrefix("Caching headers control revalidation"))
+        #expect(pages[1].truncated)
+        #expect(pages[2].truncated)
+        #expect(abs(pages[1].text.count - pages[2].text.count) <= 100)
+    }
 }
