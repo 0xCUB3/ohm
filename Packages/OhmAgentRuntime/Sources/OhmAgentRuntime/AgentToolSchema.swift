@@ -934,8 +934,9 @@ public enum AgentToolCatalog {
                         "true restricts the child to read-only tools (cannot edit, submit, or navigate existing tabs)"),
                     "isolation": iso,
                     "mode": en(
-                        ["async", "wait"], "async",
-                        "async wakes this thread automatically with the child's full final summary; "
+                        ["async", "wait"], nil,
+                        "Omit it. `tasks` then waits up to 45 s and returns the results; one that takes longer, and a "
+                            + "single `task`, wakes this chat with its full summary later. async never waits; "
                             + "do not poll task_status or call thread_read unless you need earlier turns"),
                     "timeoutMs": int(min: 1_000, max: 45_000),
                 ]),
@@ -4292,7 +4293,10 @@ public actor AgentToolDispatcher {
         let defaultTarget = (args["target"] as? [String: Any]).map(Self.orchestrationTarget)
         let defaultIsolation =
             (Self.str("isolation", args)).flatMap(AgentDelegationIsolation.init(rawValue:)) ?? .shared
-        let defaultMode = (Self.str("mode", args)).flatMap(AgentDelegationMode.init(rawValue:)) ?? .async
+        // Subagents started together give their results together, as the agent would otherwise go on without them.
+        let defaultMode =
+            (Self.str("mode", args)).flatMap(AgentDelegationMode.init(rawValue:))
+            ?? (args["tasks"] is [[String: Any]] ? .wait : .async)
         let defaultReadOnly = Self.flag("readOnly", args, false)
         let timeoutMs = Self.int("timeoutMs", args)
         func combined(_ task: String) -> String {

@@ -87,10 +87,12 @@ struct OrbitAskWaitingForBackgroundRow: View {
 
     var body: some View {
         let summary = ask.subagentSummary(for: thread.id)
-        let subagents = ask.subagents(of: thread.id).filter { $0.isActive || $0.needsApproval }
+        // While the agent works, its steps show the subagents already.
+        let isWorking = thread.isRunning
+        let subagents = ask.subagents(of: thread.id).filter { $0.isActive && !isWorking || $0.needsApproval }
         let tasks = ask.awaitedBackgroundTasks(for: thread.id)
         let waiting = Waiting(subagents: subagents, tasks: tasks)
-        if summary.showsPanel || waiting.count > 0 {
+        if summary.showsPanel && !isWorking || waiting.count > 0 {
             let isExpanded =
                 waiting.hasDetails
                 && (choice.flatMap { $0.chatID == thread.id ? $0.isExpanded : nil } ?? summary.hasChildPendingApproval)

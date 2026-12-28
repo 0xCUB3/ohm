@@ -288,8 +288,9 @@ extension AskSessionStore {
         }
         if current.workState != DelegatedTaskProgress.resultAvailable.rawValue {
             current.next =
-                "Completion wakes this thread with the child's full final summary. Do not poll task_status or call "
-                + "thread_read unless you need earlier turns."
+                "Completion wakes this thread with the child's full final summary. If the rest depends on it, end your "
+                + "turn now and never start the same work again. Do not poll task_status or call thread_read unless "
+                + "you need earlier turns."
         }
         return current
     }

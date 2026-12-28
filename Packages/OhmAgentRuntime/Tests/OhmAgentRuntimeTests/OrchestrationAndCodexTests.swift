@@ -248,6 +248,7 @@ struct OrchestrationAndCodexTests {
         #expect(!result.isError)
         let recorded = await host.requests
         #expect(recorded.count == 2)
+        #expect(recorded.allSatisfy { $0.mode == .wait }, "A group's results come back together.")
         #expect(recorded.allSatisfy { $0.task.hasPrefix("Shared repo rules\n\nTask:\n") })
         let byTitle = Dictionary(uniqueKeysWithValues: recorded.map { ($0.title ?? "", $0) })
         #expect(byTitle["A"]?.readOnly == true)

@@ -1,4 +1,4 @@
-Delegate bounded, independent subtasks to fresh child agents (async by default; each wakes this chat once with its result).
+Delegate bounded, independent subtasks to fresh child agents (a group started with `tasks` returns its results; a single `task` wakes this chat once with its own).
 
 Use subagents in parallel when a request splits into independent parts, such as comparing multiple products or sites, reading and summarizing several separate docs pages, checking different policies, or running a separate review or read-only exploration. Keep work in the main chat when it touches a single page or one file, depends on the immediately previous step, is tightly coupled, or is just a URL loop a single `browser_fetch(urls: [...])` or `browser_repl` call handles.
 
