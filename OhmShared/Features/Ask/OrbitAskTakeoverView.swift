@@ -1,3 +1,4 @@
+import OhmDeviceLink
 import SwiftUI
 
 extension EnvironmentValues {
@@ -152,6 +153,14 @@ struct OrbitLiveSurfaceState: Equatable {
     var isHandoff = false
     /// Where the field being typed in is on the picture, when the other Mac says.
     var field: CGPoint?
+    /// Normalized `[0, 1]` bounds of the focused field on the picture, when the host reports them.
+    var fieldRect: CGRect? = nil
+    /// What kind of text field has the focus on the host.
+    var fieldKind: TakeoverFieldKind? = nil
+    /// True when macOS secure input blocks typing into a non-page field on the host.
+    var fieldBlocked = false
+    /// The host-reported origin of the browser page being viewed or controlled.
+    var siteOrigin: String? = nil
     /// How much of the top, below the safe area, the controls that stay take up.
     var controlsHeight: CGFloat = 0
     let mac: String
@@ -169,6 +178,12 @@ struct OrbitAskTakeoverView: View {
     private struct PillRest: Equatable {
         let wakes: Int
         let stays: Bool
+    }
+
+    private struct PasswordLoadKey: Equatable {
+        let origin: String?
+        let isPrivate: Bool
+        let lockedSpaces: Set<UUID>
     }
 
     // MARK: - Static Variables
@@ -190,12 +205,12 @@ struct OrbitAskTakeoverView: View {
     let spaceAccess: BrowserSpaceAccessController
     let onDismiss: () -> Void
 
-    @Environment(OhmAgentVaultController.self) private var vault: OhmAgentVaultController?
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @Environment(\.accessibilityVoiceOverEnabled) private var voiceOver
     @Environment(\.horizontalSizeClass) private var horizontalSizeClass
     @Environment(\.scenePhase) private var scenePhase
     @Environment(\.ohmAccent) private var ohmAccent
+    @State private var passwords: OrbitLivePasswords
     @State private var wantsKeyboard = false
     @State private var zoomMode = OrbitLiveCanvas.ZoomMode.fit
     @State private var isPillShown = true
@@ -241,6 +256,7 @@ struct OrbitAskTakeoverView: View {
     ) {
         (self.session, self.controller, self.ask, self.onDismiss) = (session, controller, ask, onDismiss)
         (self.browser, self.spaceAccess) = (browser, spaceAccess)
+        _passwords = State(initialValue: OrbitLivePasswords(browser: browser, spaceAccess: spaceAccess))
     }
 
     // MARK: - Body
@@ -250,12 +266,15 @@ struct OrbitAskTakeoverView: View {
             Color.black.ignoresSafeArea()
             OrbitAskTakeoverSurface(
                 controller: controller,
+                passwords: browser.isPrivateBrowsing ? nil : passwords,
                 state: OrbitLiveSurfaceState(
                     picture: controller.pictureSize, remote: controller.remoteSize,
                     isControlling: controller.isControlling, acceptsInput: controller.acceptsInput, isShown: isLive,
                     hasPicture: controller.hasPicture && controller.phase == .live,
                     showsRemoteCursor: controller.source?.kind == .display && !controller.isReconnecting,
                     isPillHovered: isPillHovered, isHandoff: session.isHandoff, field: controller.textInputPoint,
+                    fieldRect: controller.textInputRect, fieldKind: controller.textInputKind,
+                    fieldBlocked: controller.textInputBlocked, siteOrigin: controller.siteOrigin,
                     controlsHeight: session.isHandoff ? Self.pillInset + Self.pillHeight + Self.pillGap : 0, mac: mac),
                 wantsKeyboard: $wantsKeyboard, zoomMode: $zoomMode,
                 onTopEdge: { isAtTopEdge = $0 },
@@ -292,6 +311,13 @@ struct OrbitAskTakeoverView: View {
         }
         .environment(\.colorScheme, .dark)
         .task(id: session.id) { controller.start(session) }
+        .task(
+            id: PasswordLoadKey(
+                origin: controller.siteOrigin, isPrivate: browser.isPrivateBrowsing,
+                lockedSpaces: spaceAccess.lockedSpaceIDs)
+        ) {
+            await passwords.load(for: browser.isPrivateBrowsing ? nil : controller.siteOrigin)
+        }
         .onDisappear { Task { await controller.stop(session.id) } }
         .onChange(of: controller.textInputFocused) { _, isFocused in
             if isFocused && controller.acceptsInput { wantsKeyboard = true }
@@ -395,12 +421,6 @@ struct OrbitAskTakeoverView: View {
                 .accessibilityValue(controller.isControlling ? Text("Controlling") : Text("Watching"))
             }
             if let device { deviceButtons(for: device) }
-            if session.isHandoff, controller.siteOrigin != nil, let vault, !browser.isPrivateBrowsing {
-                OrbitLivePasswordsMenu(
-                    controller: controller, browser: browser, spaceAccess: spaceAccess, vault: vault
-                )
-                .buttonStyle(OrbitLivePillButtonStyle(height: Self.pillHeight - 8))
-            }
             #if os(iOS)
                 if horizontalSizeClass == .regular || zoomMode != .fit { sizeControl }
                 // The system's own button, since any other way to the clipboard asks the person first.

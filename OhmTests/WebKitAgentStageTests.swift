@@ -341,7 +341,7 @@ final class WebKitAgentStageTests: XCTestCase {
             try await Task.sleep(for: .milliseconds(20))
         }
         let place = await input.focusedField(on: target)
-        XCTAssertEqual(try XCTUnwrap(place).v, 0.1, accuracy: 0.05)
+        XCTAssertEqual(try XCTUnwrap(place).point.v, 0.1, accuracy: 0.05)
 
         var events: [TakeoverInputEvent] = []
         for letter in "aB3@'zażółć漢🙂mnopqr" {

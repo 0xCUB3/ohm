@@ -1,4 +1,5 @@
 import AppKit
+import OhmDeviceLink
 import SwiftUI
 
 /// The Mac's side of the live viewer: holds the picture and turns the pointer, scrolling and the keyboard into input for
@@ -12,6 +13,7 @@ struct OrbitAskTakeoverSurface: NSViewRepresentable {
     // MARK: - Variables
 
     let controller: AskTakeoverController
+    let passwords: OrbitLivePasswords?
     let state: OrbitLiveSurfaceState
     @Binding var wantsKeyboard: Bool
     @Binding var zoomMode: OrbitLiveCanvas.ZoomMode
@@ -30,7 +32,10 @@ struct OrbitAskTakeoverSurface: NSViewRepresentable {
     func updateNSView(_ view: TakeoverNSView, context: Context) {
         (view.onTopEdge, view.onTap, view.onEscape) = (onTopEdge, onTap, onEscape)
         view.onZoomed = { zoomMode = $0 ? .manual : .fit }
-        view.update(state, showsActualSize: zoomMode == .actual, manual: zoomMode == .manual)
+        let logins = passwords?.logins(for: state.fieldKind) ?? []
+        view.update(
+            state, showsActualSize: zoomMode == .actual, manual: zoomMode == .manual,
+            passwords: passwords, logins: logins)
     }
 }
 
@@ -71,6 +76,13 @@ final class TakeoverNSView: NSView, @preconcurrency NSTextInputClient {
     private var stalledAt: ContinuousClock.Instant?
 
     private let controller: AskTakeoverController
+    private let autofillMenu = AutofillMenu()
+    private var autofillOrigin: String?
+    private var autofillKind: TakeoverFieldKind?
+    private var autofillLogins: [OrbitLivePasswords.Login] = []
+    private var autofillTask: Task<Void, Never>?
+    private var blockedNoticeView: NSHostingView<TakeoverSecureInputNotice>?
+    private var lastClickPoint: CGPoint?
     private var state: OrbitLiveSurfaceState?
     private var canvas = OrbitLiveCanvas()
     private var showsActualSize = false
@@ -91,6 +103,18 @@ final class TakeoverNSView: NSView, @preconcurrency NSTextInputClient {
         layer?.addSublayer(controller.picture.layer)
         setAccessibilityElement(true)
         setAccessibilityRole(.image)
+        autofillMenu.chose = { [weak self] choice in
+            self?.autofillMenu.close()
+            guard let self, let origin = self.state?.siteOrigin,
+                let url = URL(string: origin),
+                let credentialOrigin = CredentialOrigin(url: url)
+            else { return }
+            let dummy = BrowserCredentialFillRequest(
+                id: UUID(), origin: credentialOrigin, topLevelOrigin: credentialOrigin,
+                usernameHint: nil, passwordKind: .current, isCrossOriginFrame: false, requestedAt: .now)
+            Task { try? await choice.take(dummy) }
+        }
+        autofillMenu.resized = { [weak self] in self?.placeAutofillMenu() }
     }
 
     @available(*, unavailable)
@@ -124,6 +148,10 @@ final class TakeoverNSView: NSView, @preconcurrency NSTextInputClient {
         pendingEscape = nil
         escapeHold?.cancel()
         escapeHold = nil
+        autofillTask?.cancel()
+        autofillTask = nil
+        autofillMenu.close()
+        hideBlockedNotice()
         restoreCursor()
         controller.releaseInputs()
     }
@@ -140,7 +168,10 @@ final class TakeoverNSView: NSView, @preconcurrency NSTextInputClient {
 
     // MARK: - Actions - Layout
 
-    func update(_ state: OrbitLiveSurfaceState, showsActualSize: Bool, manual: Bool = false) {
+    func update(
+        _ state: OrbitLiveSurfaceState, showsActualSize: Bool, manual: Bool = false,
+        passwords: OrbitLivePasswords? = nil, logins: [OrbitLivePasswords.Login] = []
+    ) {
         let isNewlyShown = state.isShown && self.state?.isShown != true
         if state.isControlling != self.state?.isControlling { capturesInput = state.isControlling }
         if !manual && !showsActualSize && !isPinching { canvas.show(at: 1) }
@@ -151,6 +182,8 @@ final class TakeoverNSView: NSView, @preconcurrency NSTextInputClient {
         }
         setAccessibilityLabel(String(localized: "\(state.mac)’s screen"))
         place()
+        updateAutofill(passwords: passwords, logins: logins)
+        updateBlockedNotice()
         if isNewlyShown { window?.makeFirstResponder(self) }
     }
 
@@ -185,6 +218,111 @@ final class TakeoverNSView: NSView, @preconcurrency NSTextInputClient {
         var rect = canvas.rect
         rect.origin.y = bounds.height - rect.maxY
         controller.picture.place(in: rect)
+        if autofillMenu.isShown { placeAutofillMenu() }
+        placeBlockedNotice()
+    }
+
+    // MARK: - Actions - Autofill & Secure Input
+
+    private func updateAutofill(passwords: OrbitLivePasswords?, logins: [OrbitLivePasswords.Login]) {
+        guard let state, state.isShown, state.hasPicture, state.acceptsInput,
+            let passwords, let origin = state.siteOrigin, let kind = state.fieldKind, kind.isCredentialField,
+            !logins.isEmpty, window?.isVisible == true
+        else {
+            autofillOrigin = nil
+            autofillKind = nil
+            autofillLogins = []
+            autofillMenu.close()
+            return
+        }
+        if autofillOrigin == origin, autofillKind == kind, autofillLogins == logins {
+            if autofillMenu.isShown { placeAutofillMenu() }
+            return
+        }
+        autofillOrigin = origin
+        autofillKind = kind
+        autofillLogins = logins
+        let host = CredentialOrigin(typed: origin)?.host
+        let choices = logins.map { login in
+            let mark = login.mark(for: kind)
+            return AutofillChoice(
+                id: login.id.uuidString, title: login.displayTitle, mark: mark, kind: mark.name,
+                site: login.host == host ? nil : login.host, opensMenu: true
+            ) { [weak self, weak passwords] _ in
+                guard let self, let passwords else { return }
+                self.autofillTask?.cancel()
+                self.autofillTask = Task {
+                    await passwords.fill(login, for: kind, into: self.controller)
+                }
+            }
+        }
+        autofillMenu.show(choices, selectsFirst: true)
+        placeAutofillMenu()
+    }
+
+    private func placeAutofillMenu() {
+        guard let window, let anchor = fieldScreenRect(in: window) else { return }
+        autofillMenu.place(below: anchor, of: window, listsAccounts: true)
+    }
+
+    private func fieldScreenRect(in window: NSWindow) -> CGRect? {
+        guard let state else { return nil }
+        let pic = canvas.rect
+        guard pic.width > 0, pic.height > 0 else { return nil }
+        let canvasRect: CGRect
+        if let norm = state.fieldRect, norm.width > 0, norm.height > 0 {
+            canvasRect = CGRect(
+                x: pic.minX + norm.minX * pic.width,
+                y: pic.minY + norm.minY * pic.height,
+                width: norm.width * pic.width,
+                height: norm.height * pic.height)
+        } else if let point = state.field {
+            canvasRect = CGRect(
+                x: pic.minX + point.x * pic.width - 80,
+                y: pic.minY + point.y * pic.height - 16,
+                width: 160, height: 32)
+        } else {
+            return nil
+        }
+        let viewRect = CGRect(
+            x: canvasRect.minX, y: bounds.height - canvasRect.maxY,
+            width: canvasRect.width, height: canvasRect.height)
+        return window.convertToScreen(convert(viewRect, to: nil))
+    }
+
+    private func updateBlockedNotice() {
+        guard let state, state.isShown, state.hasPicture, state.acceptsInput,
+            state.fieldBlocked, state.siteOrigin == nil
+        else { return hideBlockedNotice() }
+        if blockedNoticeView == nil {
+            let hosting = NSHostingView(rootView: TakeoverSecureInputNotice())
+            hosting.translatesAutoresizingMaskIntoConstraints = true
+            addSubview(hosting)
+            blockedNoticeView = hosting
+        }
+        placeBlockedNotice()
+    }
+
+    private func placeBlockedNotice() {
+        guard let notice = blockedNoticeView else { return }
+        notice.layoutSubtreeIfNeeded()
+        let size = notice.fittingSize
+        let pic = canvas.rect
+        let anchor: CGPoint
+        if let point = lastClickPoint ?? state?.field {
+            anchor = CGPoint(x: pic.minX + point.x * pic.width, y: pic.minY + point.y * pic.height + 24)
+        } else {
+            anchor = CGPoint(x: pic.midX, y: pic.minY + 64)
+        }
+        let x = min(max(12, anchor.x - size.width / 2), max(12, bounds.width - size.width - 12))
+        let topY = min(max(56, anchor.y), max(56, bounds.height - size.height - 12))
+        let y = bounds.height - topY - size.height
+        notice.frame = CGRect(origin: CGPoint(x: x.rounded(), y: y.rounded()), size: size)
+    }
+
+    private func hideBlockedNotice() {
+        blockedNoticeView?.removeFromSuperview()
+        blockedNoticeView = nil
     }
 
     // MARK: - Actions - Pointer
@@ -261,6 +399,10 @@ final class TakeoverNSView: NSView, @preconcurrency NSTextInputClient {
             return
         }
         if state?.acceptsInput == true, state?.hasPicture == true { capturesInput = true }
+        if let pt = canvas.point(at: location(of: event)) {
+            lastClickPoint = CGPoint(x: pt.u, y: pt.v)
+            placeBlockedNotice()
+        }
         send(.pointerDown, event, button: button)
     }
 
@@ -350,6 +492,22 @@ final class TakeoverNSView: NSView, @preconcurrency NSTextInputClient {
     }
 
     override func keyDown(with event: NSEvent) {
+        if autofillMenu.isShown, event.modifierFlags.isDisjoint(with: [.command, .control, .option]) {
+            switch event.keyCode {
+            case 125:
+                autofillMenu.move(by: 1)
+                return
+            case 126:
+                autofillMenu.move(by: -1)
+                return
+            case 36, 76:
+                if autofillMenu.chooseSelection() { return }
+            case Self.escapeKeyCode:
+                autofillMenu.close()
+                return
+            default: break
+            }
+        }
         if event.keyCode == Self.escapeKeyCode {
             if event.isARepeat || pendingEscape != nil { return }
             guard sendsKeysToRemote else {
@@ -448,4 +606,22 @@ final class TakeoverNSView: NSView, @preconcurrency NSTextInputClient {
     func characterIndex(for point: NSPoint) -> Int { NSNotFound }
     /// Every key that is a command went to the other Mac as a key already.
     override func doCommand(by selector: Selector) {}
+}
+
+private struct TakeoverSecureInputNotice: View {
+    var body: some View {
+        HStack(spacing: 6) {
+            Image(systemName: "lock.fill")
+                .font(.caption.weight(.semibold))
+            Text("Typing is blocked by macOS secure input")
+                .font(.callout)
+        }
+        .foregroundStyle(.primary)
+        .padding(.horizontal, 12)
+        .padding(.vertical, 7)
+        .orbitFloatingSurface(in: .capsule, prominence: .pill)
+        .fixedSize()
+        .accessibilityElement(children: .combine)
+        .accessibilityIdentifier("orbit-live-secure-input-notice")
+    }
 }

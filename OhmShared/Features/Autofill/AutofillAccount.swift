@@ -45,6 +45,15 @@ struct AutofillAccount: Equatable {
         usedAt = passkey.lastUsedAt ?? passkey.createdAt
     }
 
+    init(id: UUID, mark: AutofillMark, username: String, host: String, name: String?, usedAt: Date) {
+        self.id = id
+        self.mark = mark
+        self.username = username
+        self.host = host
+        self.name = name
+        self.usedAt = usedAt
+    }
+
     // MARK: - Actions - Order
 
     /// `accounts`, best match first: the one the person chose on the step

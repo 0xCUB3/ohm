@@ -143,7 +143,7 @@ final class VaultSecretsTests: XCTestCase {
         _ = try await fixture.add("other.example.org", password: "two")
         let access = BrowserSpaceAccessController(core: fixture.browser.core, authenticator: fixture.authenticator)
         let passwords = OrbitLivePasswords(
-            browser: fixture.browser, spaceAccess: access, secrets: fixture.secrets)
+            browser: fixture.browser, spaceAccess: access, authenticator: fixture.authenticator)
         await passwords.load(for: "https://login.example.com")
         XCTAssertEqual(passwords.logins.map(\.id), [id])
         XCTAssertEqual(passwords.logins.first?.hasCode, true)
@@ -180,7 +180,7 @@ final class VaultSecretsTests: XCTestCase {
         let id = try await fixture.add()
         let access = BrowserSpaceAccessController(core: fixture.browser.core, authenticator: fixture.authenticator)
         let passwords = OrbitLivePasswords(
-            browser: fixture.browser, spaceAccess: access, secrets: fixture.secrets)
+            browser: fixture.browser, spaceAccess: access, authenticator: fixture.authenticator)
         await passwords.load(for: "https://example.com")
         XCTAssertEqual(passwords.logins.map(\.id), [id])
         // It locks while the owner is asked, after the login was listed.
