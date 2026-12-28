@@ -12,7 +12,7 @@ final class BrowserSoftwareUpdateService {
         case idle
         case checking
         case upToDate(checkedAt: Date)
-        case available(version: String, build: String?, notesSummary: String?)
+        case available(version: String, notesSummary: String?)
         /// `fraction` is nil while there is nothing to measure, as when the update unpacks.
         case downloading(version: String, fraction: Double?)
         /// Installs when Ohm quits, or at once with `restartToInstall()`.
@@ -102,12 +102,12 @@ final class BrowserSoftwareUpdateService {
                 reply(.skip)
                 return
             }
-            version = appcastItem.displayVersionString
+            version = appcastItem.shownVersion
             statusDidChange?(
                 state.stage == .installing
                     ? .readyToInstall(version: version)
                     : .available(
-                        version: version, build: appcastItem.versionString,
+                        version: version,
                         // Notes in HTML are for Sparkle's own window, which can draw them.
                         notesSummary: appcastItem.itemDescriptionFormat == "plain-text"
                             ? appcastItem.itemDescription : nil))
@@ -264,7 +264,7 @@ final class BrowserSoftwareUpdateService {
         }
 
         func updater(_ updater: SPUUpdater, willDownloadUpdate item: SUAppcastItem, with request: NSMutableURLRequest) {
-            statusDidChange?(.downloading(version: item.displayVersionString, fraction: nil))
+            statusDidChange?(.downloading(version: item.shownVersion, fraction: nil))
         }
 
         /// Leaves the install to Sparkle, which finishes it when Ohm quits and lets later checks run.
@@ -273,7 +273,7 @@ final class BrowserSoftwareUpdateService {
             willInstallUpdateOnQuit item: SUAppcastItem,
             immediateInstallationBlock immediateInstallHandler: @escaping () -> Void
         ) -> Bool {
-            statusDidChange?(.readyToInstall(version: item.displayVersionString))
+            statusDidChange?(.readyToInstall(version: item.shownVersion))
             return false
         }
 
@@ -475,8 +475,8 @@ final class BrowserSoftwareUpdateService {
         let key: String
         let message: String
         switch status {
-        case .available(let version, let build, _):
-            key = "available:\(version):\(build ?? "")"
+        case .available(let version, _):
+            key = "available:\(version)"
             message = String(localized: "Ohm \(version) is available")
         case .readyToInstall(let version):
             key = "ready:\(version)"
@@ -521,4 +521,11 @@ final class BrowserSoftwareUpdateService {
             startErrorDescription = error.localizedDescription
         }
     }
+}
+
+extension SUAppcastItem {
+    // MARK: - Variables
+
+    /// The version with its build, since most updates change only the build.
+    fileprivate var shownVersion: String { "\(displayVersionString) (\(versionString))" }
 }

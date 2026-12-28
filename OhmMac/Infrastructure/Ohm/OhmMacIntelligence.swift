@@ -216,6 +216,7 @@ extension OhmIntelligenceHost {
                 }
                 ask?.setPendingSecretPrompt(prompt, for: threadID)
             }
+            intelligence.ask.onQuit = { [weak localBackend] in localBackend?.suspendBackgroundCommands() }
             intelligence.ask.answerSecretPrompt = { [weak localBackend] requestID, values, approved in
                 localBackend?.answerSecret(requestID: requestID, values: values, approved: approved)
             }

@@ -656,57 +656,56 @@ public actor OhmWorkspaceService {
     public func run(
         command: String, candidatePath: String?, timeoutSeconds: Double?, context: AgentPolicyContext
     ) async throws -> WorkspaceRunResult {
-        let spec = try await prepareBackgroundCommand(
-            command: command, candidatePath: candidatePath, timeoutSeconds: timeoutSeconds, context: context)
-        defer { if let scratch = spec.scratchDirectory { SubprocessLifecycle.removePrivateTempDir(scratch) } }
-        guard !Task.isCancelled else { throw WorkspaceError.cancelled }
-        let headBytes = Self.maxRunOutputBytes >= 3 ? min(Self.runOutputHeadBytes, Self.maxRunOutputBytes / 3) : nil
-        let res = await SubprocessLifecycle.runCaptured(
-            executable: spec.executable,
-            arguments: spec.arguments,
-            cwd: spec.workingDirectory,
-            environment: spec.environment,
-            timeoutSeconds: spec.timeoutSeconds,
-            maxOutputBytes: Self.maxRunOutputBytes,
-            headBytes: headBytes,
-            terminateProcessGroupOnExit: true)
-        guard res.spawnError == nil else { throw WorkspaceError.io("Could not start the command") }
-        guard !res.cancelled, !Task.isCancelled else { throw WorkspaceError.cancelled }
-        return WorkspaceRunResult(
-            exitCode: res.exitCode, stdout: res.stdoutText, stderr: res.stderrText, timedOut: res.timedOut,
-            outputTruncated: res.stdoutTruncated || res.stderrTruncated,
-            workingDirectory: spec.workingDirectory.path)
+        guard SubprocessLifecycle.sanitizedNonEmpty(command) != nil else {
+            throw WorkspaceError.invalidArguments("Missing 'command'")
+        }
+        let root = try await authorizedRoot(candidatePath: candidatePath, toolName: "workspace_run", context: context)
+        _ = try openRoot(root)
+        let timeout = min(max(timeoutSeconds ?? Self.defaultRunTimeout, 1), Self.maxRunTimeout)
+        return try await Self.runSandboxed(
+            command, in: root, home: homePath, timeout: timeout, outputCap: Self.maxRunOutputBytes)
     }
 
-    /// Authorizes `command` under the exact same folder, approval, and Seatbelt rules as `workspace_run`,
-    /// returning a launch specification for detached background execution.
-    public func prepareBackgroundCommand(
-        command: String, candidatePath: String?, timeoutSeconds: Double?, context: AgentPolicyContext,
-        maxTimeout: Double = OhmWorkspaceService.maxRunTimeout
+    /// How to start `command` outside a turn. Full Access runs it as the person's own shell would, as it does the
+    /// agents' own commands. Any other chat gets the folder question and the sandbox of `workspace_run`.
+    func prepareBackgroundCommand(
+        command: String, candidatePath: String?, timeoutSeconds: Double?, context: AgentPolicyContext, isSandboxed: Bool
     ) async throws -> OhmBackgroundCommandSpec {
         guard SubprocessLifecycle.sanitizedNonEmpty(command) != nil else {
             throw WorkspaceError.invalidArguments("Missing 'command'")
+        }
+        let timeout = min(
+            max(timeoutSeconds ?? OhmBackgroundCommandWatcher.defaultTimeoutSeconds, 1),
+            OhmBackgroundCommandWatcher.maxTimeoutSeconds)
+        guard isSandboxed else {
+            let raw = SubprocessLifecycle.sanitizedNonEmpty(candidatePath)
+            let folder = raw.map { SubprocessLifecycle.expandingTilde($0, home: homeDirectory.path) }
+                ?? boundWorkspaceURL?.path ?? homeDirectory.path
+            guard Self.isDirectory(folder) else { throw WorkspaceError.notADirectory(folder) }
+            return OhmBackgroundCommandSpec(
+                executable: "/bin/zsh", arguments: ["-c", command],
+                workingDirectory: URL(fileURLWithPath: folder, isDirectory: true),
+                environment: SubprocessLifecycle.loginEnvironment(), timeoutSeconds: timeout)
         }
         let root = try await authorizedRoot(candidatePath: candidatePath, toolName: "workspace_run", context: context)
         _ = try openRoot(root)
         guard access(Self.sandboxExecutable, X_OK) == 0 else { throw WorkspaceError.sandboxUnavailable }
         let scratchURL = try SubprocessLifecycle.makePrivateTempDir(prefix: "ohm-run")
         let scratch = Self.canonicalPath(scratchURL.path) ?? scratchURL.path
-        let profile: String
         do {
-            profile = try Self.seatbeltProfile(workspace: root, temporary: scratch, home: homePath)
+            return OhmBackgroundCommandSpec(
+                executable: Self.sandboxExecutable,
+                arguments: [
+                    "-p", try Self.seatbeltProfile(workspace: root, temporary: scratch, home: homePath), "/bin/sh",
+                    "-c", command,
+                ],
+                workingDirectory: URL(fileURLWithPath: root, isDirectory: true),
+                environment: Self.sandboxEnvironment(workspace: root, temporary: scratch), timeoutSeconds: timeout,
+                scratchDirectory: scratchURL)
         } catch {
             SubprocessLifecycle.removePrivateTempDir(scratchURL)
             throw error
         }
-        let timeout = min(max(timeoutSeconds ?? Self.defaultRunTimeout, 1), maxTimeout)
-        return OhmBackgroundCommandSpec(
-            executable: Self.sandboxExecutable,
-            arguments: ["-p", profile, "/bin/sh", "-c", command],
-            workingDirectory: URL(fileURLWithPath: root, isDirectory: true),
-            environment: Self.sandboxEnvironment(workspace: root, temporary: scratch),
-            timeoutSeconds: timeout,
-            scratchDirectory: scratchURL)
     }
 
     // MARK: - Authorization

@@ -176,6 +176,8 @@ final class AskSessionStore {
 
     // MARK: - Variables
 
+    /// Lets what runs outside of a turn know that the app quits, before its processes end.
+    @ObservationIgnored var onQuit: (() -> Void)?
     @ObservationIgnored var sendChat: ((ChatMoveRequest) async -> ChatMoveAnswer)?
     var moves: [UUID: Move] = [:]
     @ObservationIgnored var onTurnEvent: ((UUID, UUID, BrowserAskEvent) -> Void)?
@@ -2653,6 +2655,7 @@ final class AskSessionStore {
         restartSettling = nil
         pendingRestarts.removeAll()
         isSuspended = true
+        if goesOn { onQuit?() }
         for thread in _threads {
             guard let turn = thread.runningTurn else { continue }
             cancellationGeneration[thread.id] = currentCancellationGeneration(for: thread.id) &+ 1

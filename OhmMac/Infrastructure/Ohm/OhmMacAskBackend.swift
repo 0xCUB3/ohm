@@ -1291,6 +1291,9 @@ final class OhmMacAskBackend: BrowserAskBackend {
         }
     }
 
+    /// Before the app's processes end, so the next launch can tell chats what was cut short.
+    func suspendBackgroundCommands() { commandWatcherStorage?.suspend() }
+
     func shutdown() async {
         approvals.deny()
         cancelPrompts()
@@ -1966,7 +1969,7 @@ final class OhmMacAskBackend: BrowserAskBackend {
             commandWatcherStorage?.watches(forThread: threadID).contains(where: { $0.id == id }) == true
         else { return false }
         watchGenerations.removeValue(forKey: id)
-        return commandWatcherStorage?.stop(id: id) == true
+        return commandWatcherStorage?.stop(id: id, forThread: threadID) == true
     }
 
     func cancelAllCommandWatches(in threadID: UUID) {

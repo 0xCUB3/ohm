@@ -163,6 +163,7 @@ public final class OhmBackgroundCommandWatcher: Sendable {
         var loaded = false
         var watches: [UUID: OhmWatchedCommand] = [:]
         var live: [UUID: LiveEntry] = [:]
+        var isSuspended = false
         var onChange: (@Sendable () -> Void)?
     }
 
@@ -174,7 +175,6 @@ public final class OhmBackgroundCommandWatcher: Sendable {
     public static let defaultTimeoutSeconds: TimeInterval = 3_600
     public static let maxTimeoutSeconds: TimeInterval = 86_400
     private static let outputNotifyInterval: Duration = .milliseconds(250)
-    private static let pipeDrainGraceSeconds: TimeInterval = 0.25
 
     // MARK: - Variables
 
@@ -302,10 +302,15 @@ public final class OhmBackgroundCommandWatcher: Sendable {
         snapshots(forThread: threadID).map(\.watch)
     }
 
-    /// Stops one watched command and terminates its entire process group. Never wakes the chat.
+    /// Leaves what still runs on file as the app quits, so the next launch tells its chats that it was cut short.
+    public func suspend() {
+        state.withLock { $0.isSuspended = true }
+    }
+
+    /// Stops one watched command of `threadID` and terminates its entire process group. Never wakes the chat.
     @discardableResult
-    public func stop(id: UUID) -> Bool {
-        guard let entry = state.withLock({ $0.live[id] }) else { return false }
+    public func stop(id: UUID, forThread threadID: UUID) -> Bool {
+        guard let entry = state.withLock({ $0.live[id] }), entry.watch.threadID == threadID else { return false }
         settle(entry, as: .stopped)
         return true
     }
@@ -451,7 +456,7 @@ public final class OhmBackgroundCommandWatcher: Sendable {
                 timeoutItem: DispatchWorkItem?,
                 onChange: (@Sendable () -> Void)?
             )? in
-            guard !entry.settled else { return nil }
+            guard !entry.settled, !s.isSuspended else { return nil }
             entry.settled = true
             s.watches.removeValue(forKey: entry.watch.id)
             s.live.removeValue(forKey: entry.watch.id)
@@ -482,17 +487,8 @@ public final class OhmBackgroundCommandWatcher: Sendable {
         let stderrSource = transition.stderrSource
         let onChange = transition.onChange
 
-        // Wait briefly for trailing pipe output so the final line of stdout/stderr arrives before waking.
         let finishCleanup: @Sendable () -> Void = { [self] in
-            if case .exited = settlement {
-                let deadline = Date().addingTimeInterval(Self.pipeDrainGraceSeconds)
-                while Date() < deadline {
-                    let bothClosed = state.withLock { _ in entry.stdoutClosed && entry.stderrClosed }
-                    if bothClosed { break }
-                    usleep(5_000)
-                }
-            }
-            // Final non-blocking drain in case bytes are already queued in the kernel pipe buffer.
+            // The last output is still in the pipes. A child that outlived the command may hold them open.
             if !state.withLock({ _ in entry.stdoutClosed }) {
                 drainFD(entry.stdoutFD, entry: entry, isStdout: true, source: nil)
             }

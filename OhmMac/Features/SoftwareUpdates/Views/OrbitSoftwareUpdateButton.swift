@@ -59,7 +59,7 @@ struct OrbitSoftwareUpdateButton: View {
             }
 
             switch softwareUpdates.status {
-            case .available(_, _, let notesSummary):
+            case .available(_, let notesSummary):
                 if let notesSummary, !notesSummary.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
                     Text(notesSummary)
                         .font(.system(size: 12))
@@ -165,7 +165,7 @@ struct OrbitSoftwareUpdateButton: View {
 
     private func helpText(for status: BrowserSoftwareUpdateService.Status) -> String {
         switch status {
-        case .available(let version, _, _): String(localized: "Update available: Ohm \(version)")
+        case .available(let version, _): String(localized: "Update available: Ohm \(version)")
         case .downloading(let version, _): String(localized: "Downloading Ohm \(version)…")
         case .readyToInstall(let version): String(localized: "Restart to update to Ohm \(version)")
         case .idle, .checking, .upToDate, .failed: String(localized: "Check for Updates")
@@ -174,7 +174,7 @@ struct OrbitSoftwareUpdateButton: View {
 
     private func popoverTitle(for status: BrowserSoftwareUpdateService.Status) -> String {
         switch status {
-        case .available(let version, _, _): String(localized: "Ohm \(version) Available")
+        case .available(let version, _): String(localized: "Ohm \(version) Available")
         case .downloading(let version, _): String(localized: "Downloading Ohm \(version)…")
         case .readyToInstall(let version): String(localized: "Ohm \(version) Ready")
         case .idle, .checking, .upToDate, .failed: String(localized: "Software Update")
@@ -183,9 +183,7 @@ struct OrbitSoftwareUpdateButton: View {
 
     private func popoverSubtitle(for status: BrowserSoftwareUpdateService.Status) -> String? {
         switch status {
-        case .available(_, let build, _):
-            guard let build, !build.isEmpty else { return String(localized: "Ready to download and install") }
-            return String(localized: "Build \(build)")
+        case .available: return String(localized: "Ready to download and install")
         case .downloading(_, let fraction):
             guard let fraction else { return String(localized: "Preparing update…") }
             return "\(Int((min(max(fraction, 0), 1) * 100).rounded()))%"

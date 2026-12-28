@@ -94,7 +94,8 @@ struct OhmBackgroundCommandWatcherTests {
             environment: ["PATH": "/usr/bin:/bin"],
             timeoutSeconds: 60)
 
-        let watch = try watcher.start(threadID: UUID(), title: "Sleeper", command: "sleep 60", spec: spec)
+        let threadID = UUID()
+        let watch = try watcher.start(threadID: threadID, title: "Sleeper", command: "sleep 60", spec: spec)
         let started = await Self.waitUntil(timeout: .seconds(3)) {
             FileManager.default.fileExists(atPath: parentPIDFile.path)
                 && FileManager.default.fileExists(atPath: childPIDFile.path)
@@ -109,7 +110,8 @@ struct OhmBackgroundCommandWatcherTests {
         #expect(parentPID > 0)
         #expect(childPID > 0)
 
-        #expect(watcher.stop(id: watch.id))
+        #expect(!watcher.stop(id: watch.id, forThread: UUID()), "Another chat can't stop it.")
+        #expect(watcher.stop(id: watch.id, forThread: threadID))
         let dead = await Self.waitUntil(timeout: .seconds(2)) {
             !Self.processExists(parentPID) && !Self.processExists(childPID)
         }
@@ -156,5 +158,40 @@ struct OhmBackgroundCommandWatcherTests {
         #expect(watcher.watches().isEmpty)
         #expect(!FileManager.default.fileExists(atPath: storeURL.path))
         #expect(!FileManager.default.fileExists(atPath: logURL.path))
+    }
+
+    @Test("Quitting keeps a running command on file, and the next launch says it was cut short")
+    func quittingIsReportedAtTheNextLaunch() async throws {
+        let dir = try Self.makeTempDir("ohm-cmd-quit")
+        defer { try? FileManager.default.removeItem(at: dir) }
+        let storeURL = dir.appendingPathComponent("watched-commands.json")
+        let events = Mutex<[OhmWatchedCommandEvent]>([])
+        let quitting = OhmBackgroundCommandWatcher(storeURL: storeURL) { event in events.withLock { $0.append(event) } }
+        let spec = OhmBackgroundCommandSpec(
+            executable: "/bin/sh", arguments: ["-c", "sleep 60"], workingDirectory: dir,
+            environment: ["PATH": "/usr/bin:/bin"], timeoutSeconds: 60)
+        let watch = try quitting.start(threadID: UUID(), title: "Build", command: "sleep 60", spec: spec)
+        quitting.suspend()
+        kill(-(try #require(watch.pid)), SIGKILL)
+        try? await Task.sleep(for: .milliseconds(200))
+        #expect(events.withLock { $0.isEmpty })
+
+        OhmBackgroundCommandWatcher(storeURL: storeURL) { event in events.withLock { $0.append(event) } }.loadIfNeeded()
+        #expect(events.withLock { $0.map(\.outcome) } == ["interrupted"])
+    }
+
+    @Test("Only Full Access runs a command outside the sandbox")
+    func onlyFullAccessLeavesTheSandbox() async throws {
+        let dir = try Self.makeTempDir("ohm-cmd-access")
+        defer { try? FileManager.default.removeItem(at: dir) }
+        let service = OhmWorkspaceService()
+        let context = AgentPolicyContext(isPrivateSpace: false, trustDialMode: .ask)
+        let free = try await service.prepareBackgroundCommand(
+            command: "true", candidatePath: dir.path, timeoutSeconds: nil, context: context, isSandboxed: false)
+        #expect(free.executable == "/bin/zsh" && free.scratchDirectory == nil)
+        await #expect(throws: WorkspaceError.self) {
+            try await service.prepareBackgroundCommand(
+                command: "true", candidatePath: dir.path, timeoutSeconds: nil, context: context, isSandboxed: true)
+        }
     }
 }

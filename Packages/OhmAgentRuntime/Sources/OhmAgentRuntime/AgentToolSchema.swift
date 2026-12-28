@@ -939,7 +939,7 @@ public enum AgentToolCatalog {
                     "id": str("Watch UUID (for stop)"),
                     "title": str("Short human label shown in the Waiting row"),
                     "command": str("Shell command to run detached outside this turn"),
-                    "folder": str("Optional working folder (same approval rules as workspace_run)"),
+                    "folder": str("Working folder, the chat's own by default"),
                     "downloadId": str("Ohm download UUID from browser_menu(list: \"downloads\")"),
                     "timeoutSeconds": int(3_600, min: 1, max: 86_400, "Max runtime in seconds"),
                 ]),
@@ -2038,7 +2038,7 @@ public actor AgentToolDispatcher {
             return Self.json(["items": commandItems + downloadItems])
         case "stop":
             let id = try Self.uuid("id", args)
-            let stoppedCommand = await backgroundCommandWatcherProvider?()?.stop(id: id) ?? false
+            let stoppedCommand = await backgroundCommandWatcherProvider?()?.stop(id: id, forThread: threadID) ?? false
             let stoppedDownload =
                 stoppedCommand
                 ? false
@@ -2073,7 +2073,7 @@ public actor AgentToolDispatcher {
                 candidatePath: Self.str("folder", args) ?? Self.str("candidatePath", args),
                 timeoutSeconds: Self.dbl("timeoutSeconds", args),
                 context: context,
-                maxTimeout: OhmBackgroundCommandWatcher.maxTimeoutSeconds)
+                isSandboxed: mode != .handsFree)
             let title = Self.trimmed(Self.str("title", args) ?? "")
             let watch = try watcher.start(
                 threadID: threadID,

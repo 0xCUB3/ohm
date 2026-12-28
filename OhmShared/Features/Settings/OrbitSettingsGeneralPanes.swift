@@ -312,7 +312,7 @@ struct OrbitGeneralSettingsPane: View {
                 OrbitSettingsCaption(
                     Text("Up to date. Last checked \(checkedAt.formatted(date: .abbreviated, time: .shortened))."))
                 Button("Check for Updates…", action: updates.checkForUpdates)
-            case .available(let version, _, let notes):
+            case .available(let version, let notes):
                 VStack(alignment: .leading, spacing: 2) {
                     Text("Update Available")
                     OrbitSettingsCaption(Text("Version \(version)"))
