@@ -1106,12 +1106,12 @@ final class OhmBrowserBridgeBoundaryTests: XCTestCase {
 
         let target = try bridge.committedVaultTarget(tabID: tabID)
         let filled = try await bridge.fillLogin(own.id, into: target)
-        XCTAssertTrue(filled)
+        XCTAssertTrue(filled.ok)
         let typed = try await page.webView.evaluateJavaScript("document.getElementById('password').value")
         XCTAssertEqual(typed as? String, "test-only")
         // The password field still has focus, and no code goes there.
         let filledCode = try await bridge.fillCode(own.id, into: target)
-        XCTAssertFalse(filledCode)
+        XCTAssertFalse(filledCode.ok)
         let kept = try await page.webView.evaluateJavaScript("document.getElementById('password').value")
         XCTAssertEqual(kept as? String, "test-only")
         await assertThrows(OhmVaultError.originMismatch(tabOrigin: site, expectedOrigin: "https://other.test")) {
@@ -1256,7 +1256,7 @@ final class OhmBrowserBridgeBoundaryTests: XCTestCase {
                         tabID: tabID, statusMin: nil, urlContains: nil, limit: 10, clear: false)
                 }
             ),
-            ("signIn", { _ = try await bridge.signIn(tabID: tabID, .begin(account: nil)) }),
+            ("loginList", { _ = try await bridge.loginList(tabID: tabID) }),
         ]
         for (name, run) in tools { await assertRefused(name, file: file, line: line, run) }
     }

@@ -61,7 +61,7 @@ struct OrbitAskWorkSummary: Equatable, Sendable {
                 ["workspace_run", "curl", "bash", "shell", "run", "exec", "terminal"],
                 .init(.command, "Ran command", "Running", "Ran")
             ),
-            (["browser_sign_in"], .init(.login, "Signed in", "Signing in")),
+            (["browser_login", "browser_sign_in"], .init(.login, "Filled login", "Filling login")),
             (["vault_new_password"], .init(.login, "Made password", "Making password")),
             (["vault_used"], .init(.login, "Used Passwords", "Using Passwords")),
             (["memory_recall"], .init(.memory, "Checked memory", "Checking memory")),

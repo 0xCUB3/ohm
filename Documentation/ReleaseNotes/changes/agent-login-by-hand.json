@@ -1,0 +1,10 @@
+{
+  "entries": [
+    {
+      "id": "agent-login-by-hand",
+      "category": "improved",
+      "platforms": ["mac"],
+      "message": "Agents now sign in step by step using saved logins, one-time codes, passkeys, and forms inside frames, and hand over only human-only steps like phone prompts or checks."
+    }
+  ]
+}

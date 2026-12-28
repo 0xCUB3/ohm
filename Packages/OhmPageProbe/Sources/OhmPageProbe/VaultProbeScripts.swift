@@ -232,7 +232,70 @@ extension ProbeScript {
             setSecret(passwordInput, PASSWORD);
             filled.push('password');
             }
-            return { ok: filled.length > 0, filled };
+            const missed = [];
+            if (USERNAME && USERNAME.length > 0 && !usernameInput) missed.push('username');
+            if (PASSWORD && PASSWORD.length > 0 && !passwordInput) missed.push('password');
+            return { ok: filled.length > 0, filled, missed };
+            })()
+            """
+    }
+
+    /// Fills one specific field resolved from a snapshot `ref` inside the current document (main or child frame).
+    /// Secret fields (`password`, `code`) are recorded in the isolated-world `WeakSet` and never echoed.
+    public static func vaultFillFieldScript(
+        ref: String,
+        value: String,
+        field: String,
+        expectedOrigin: String
+    ) -> String {
+        let refLiteral = ProbeScript.encodeJSONString(ref)
+        let valLiteral = ProbeScript.encodeJSONString(value)
+        let fieldLiteral = ProbeScript.encodeJSONString(field)
+        return """
+            (() => {
+            \(vaultFillHelpers(expectedOrigin: expectedOrigin))
+            \(ProbeScript.resolveProbeEntryJSHelper)
+            const entry = resolveProbeEntry(globalThis.__ohmProbeMap, \(refLiteral));
+            const el = entry?.el;
+            if (!el || !el.isConnected || el.disabled || el.readOnly) return { ok: false, filled: [], missed: [\(fieldLiteral)] };
+            const FIELD = \(fieldLiteral);
+            const VALUE = \(valLiteral);
+            // A password goes only where a site takes one, never into a field whose text it would show or publish.
+            const isInput = el instanceof HTMLInputElement;
+            const tokens = (el.getAttribute('autocomplete') || '').toLowerCase().split(/\\s+/);
+            const takesPassword = isInput && (el.type === 'password' || tokens.includes('current-password'));
+            if (!isInput || (FIELD === 'password' && !takesPassword)) {
+            return { ok: false, filled: [], missed: [FIELD] };
+            }
+            if (FIELD === 'username') {
+            setNativeValue(el, VALUE);
+            } else {
+            setSecret(el, VALUE);
+            }
+            return { ok: true, filled: [FIELD], missed: [] };
+            })()
+            """
+    }
+
+    /// Submits the login or code form containing the focused/filled input when a clear submit control exists.
+    public static func vaultSubmitFormScript(expectedOrigin: String) -> String {
+        return """
+            (() => {
+            \(vaultPreamble(expectedOrigin: expectedOrigin))
+            const active = document.activeElement;
+            const field = (active instanceof HTMLInputElement && isVisible(active) ? active : null)
+              || inputs.find((el) => (el.type || '').toLowerCase() === 'password')
+              || inputs.find((el) => /username|email|one-time-code/i.test(el.getAttribute('autocomplete') || ''));
+            if (!field) return { submitted: false };
+            const form = field.form || field.closest('form');
+            const scope = form || document;
+            const controls = [...scope.querySelectorAll('button, input[type="submit"], input[type="image"], [role="button"]')]
+              .filter((el) => isVisible(el) && !el.disabled && el.getAttribute('aria-disabled') !== 'true');
+            const submit = controls.find((el) => el.type === 'submit' && !/passkey|security key/i.test(el.textContent || ''))
+              || controls.find((el) => /^(sign in|log in|login|continue|next|verify|submit|anmelden|weiter|se connecter|continuer|iniciar sesión|continuar|accedi|次へ|続行|登录|登入|继续|로그인|계속)$/i.test((el.getAttribute('aria-label') || el.innerText || el.value || '').trim()));
+            if (submit) { submit.click(); return { submitted: true }; }
+            if (form && typeof form.requestSubmit === 'function') { form.requestSubmit(); return { submitted: true }; }
+            return { submitted: false };
             })()
             """
     }

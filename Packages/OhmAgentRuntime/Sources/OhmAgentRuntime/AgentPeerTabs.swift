@@ -91,7 +91,7 @@ public struct AgentPeerTabs: Sendable {
     /// The tools that use a tab without being told which.
     private static let tabTools = servedTools.union([
         "browser_copy", "browser_batch", "browser_evaluate", "browser_transcript", "browser_media", "browser_show",
-        "browser_close", "browser_sign_in",
+        "browser_close", "browser_login",
     ])
     private static let elementArguments = ["ref", "selector", "role", "name"]
     private static let maxOpenedTabs = 16

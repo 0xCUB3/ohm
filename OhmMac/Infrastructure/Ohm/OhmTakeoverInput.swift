@@ -366,6 +366,7 @@ final class OhmTakeoverInput {
                         continue
                     }
                 }
+                page.notePersonInput()
                 await applyToBrowserPage(event, page: page)
             case .appWindow(let window):
                 guard event.secretOrigin == nil else { return false }

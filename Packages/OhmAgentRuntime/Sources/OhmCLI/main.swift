@@ -1153,7 +1153,7 @@ struct OhmCLI {
 
     private static func handleSignIn(_ args: [String], target: OhmLiveTarget) {
         let arguments: [String: Any] = parseOrFail("ohm sign-in") { try OhmCLIArgParser.parseSignIn(args) }
-        print(callTool("browser_sign_in", command: "sign-in", arguments: arguments, target: target))
+        print(callTool("browser_login", command: "sign-in", arguments: arguments, target: target))
     }
 
     // MARK: - Simulators, Devices & Schedule
