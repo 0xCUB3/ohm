@@ -2,7 +2,7 @@
   "entries": [
     {
       "id": "remote-simulator-device-panel",
-      "kind": "improved",
+      "category": "improved",
       "platforms": ["mac", "ios"],
       "message": "Remote simulators and emulators now open in the device panel beside chat on Mac with matching controls and quiet host labeling, and show as devices on iPhone and iPad."
     }

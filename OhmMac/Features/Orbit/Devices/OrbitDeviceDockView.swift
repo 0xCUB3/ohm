@@ -420,7 +420,7 @@ struct OrbitDeviceDockView: View {
                     }
                 }
             }
-            if takeover.isReconnecting {
+            if takeover.isReconnecting && takeover.hasPicture {
                 HStack(spacing: 6) {
                     ProgressView().controlSize(.mini)
                     Text("Reconnecting…").font(.caption).foregroundStyle(.secondary)
@@ -707,13 +707,7 @@ struct OrbitDeviceCompactPreviewCard: View {
                 .foregroundStyle(.primary)
                 .lineLimit(1)
                 .truncationMode(.tail)
-            if let remote {
-                Text(verbatim: remote.hostName)
-                    .font(.system(size: 9.5))
-                    .foregroundStyle(.secondary)
-                    .lineLimit(1)
-                    .truncationMode(.tail)
-            }
+                .layoutPriority(1)
             if showsAgentBadge {
                 Text("Agent")
                     .font(.system(size: 9, weight: .semibold))
@@ -738,6 +732,7 @@ struct OrbitDeviceCompactPreviewCard: View {
         .padding(.leading, 8)
         .padding(.trailing, 5)
         .frame(height: Self.headerHeight)
+        .help(remote.map { "\($0.device.title) · \($0.hostName)" } ?? displayName)
     }
 
     @ViewBuilder
