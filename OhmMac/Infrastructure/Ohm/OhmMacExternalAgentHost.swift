@@ -311,7 +311,7 @@ final class OhmMacExternalAgentHost {
         let bridge = OhmOhmBrowserBridge(
             application: application, agentName: String(localized: "Command Line"), agentClient: "ohm-cli",
             agentID: ownAgentID,
-            opensForPerson: identity.isOneCommand, keepsBackgroundAgentTabs: identity.isOneCommand,
+            keepsBackgroundAgentTabs: identity.isOneCommand,
             sharing: identity.isOneCommand ? commandOutlines : nil)
         bridge.homeSpaceID = identity.spaceID
         if let chatID = identity.chatID {

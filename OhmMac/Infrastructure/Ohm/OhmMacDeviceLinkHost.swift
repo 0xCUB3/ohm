@@ -608,7 +608,6 @@ final class OhmMacDeviceLinkHost: BrowserDeviceLinkHosting {
             agentName: peer.peerName,
             agentClient: "ohm-device-link",
             agentID: peer.peerID,
-            opensForPerson: true,
             keepsBackgroundAgentTabs: true)
         let dispatcher = AgentToolDispatcher(
             bridge: bridge,

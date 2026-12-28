@@ -71,6 +71,13 @@ final class OhmBrowserBridgeBoundaryTests: XCTestCase {
         let opened = try await bridge.openTab(url: server.url, background: true)
         XCTAssertNoThrow(try bridge.page(opened.id))
         XCTAssertEqual(opened.title, "Shared")
+
+        // A page the agent then shows is the person's own tab, in front.
+        let space = try XCTUnwrap(app.browser.shownSpace)
+        XCTAssertEqual(space.tabs.model(opened.id)?.placement, .agent)
+        _ = try await bridge.showToPerson(tabID: opened.id, reason: nil)
+        XCTAssertEqual(space.tabs.model(opened.id)?.placement, .current)
+        XCTAssertEqual(app.browser.selectedTabID(in: space.id), opened.id)
     }
 
     func testAskBridgeTargetsActiveNormalWindowAndRespectsExplicitPageAndLocks() async throws {

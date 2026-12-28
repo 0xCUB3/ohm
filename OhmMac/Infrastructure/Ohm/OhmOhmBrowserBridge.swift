@@ -147,8 +147,6 @@ final class OhmOhmBrowserBridge: OhmBrowserBridge {
     private var marked: Set<UUID> = []
     private var isReleased = false
     private var personsTurnStart: ContinuousClock.Instant?
-    /// Whether tabs opened here become the person's once loaded (e.g. a one-shot `ohm` command).
-    private let opensForPerson: Bool
     /// When true, background tabs opened here remain in `TabPlacement.Agent` after disconnect for CLI reuse.
     let keepsBackgroundAgentTabs: Bool
     var isRunningScript = false
@@ -161,13 +159,12 @@ final class OhmOhmBrowserBridge: OhmBrowserBridge {
 
     init(
         application: BrowserMacApplication, agentName: String = String(localized: "Ask"), agentClient: String? = nil,
-        agentID: UUID = UUID(), opensForPerson: Bool = false, keepsBackgroundAgentTabs: Bool = false,
+        agentID: UUID = UUID(), keepsBackgroundAgentTabs: Bool = false,
         sharing outlines: Outlines? = nil
     ) {
         self.outlines = outlines ?? Outlines()
         sharesOutlines = outlines != nil
         self.application = application
-        self.opensForPerson = opensForPerson
         self.keepsBackgroundAgentTabs = keepsBackgroundAgentTabs
         self.agentName = agentName
         self.agentClient = agentClient
@@ -254,7 +251,7 @@ final class OhmOhmBrowserBridge: OhmBrowserBridge {
         application.pages.reconcile()
     }
 
-    private func keep(_ tabID: UUID, in space: SpaceModel) {
+    func keep(_ tabID: UUID, in space: SpaceModel) {
         (normalWindowModels(over: space).first?.browser ?? application.browser).keepAgentTab(tabID, in: space.id)
     }
 
@@ -478,11 +475,7 @@ final class OhmOhmBrowserBridge: OhmBrowserBridge {
                         ?? "\(url.absoluteString) did not load.")
             }
         }
-        if !background, !isRunningScript,
-            opensForPerson || url.isFileURL || url.pathExtension.lowercased() == "pdf"
-        {
-            keep(id, in: space)
-        }
+        if !background, !isRunningScript { keep(id, in: space) }
         if background { reapIdleAgentTabs(in: space, keeping: id) }
         return try await summary(ofTab: id)
     }

@@ -1,0 +1,12 @@
+{
+  "entries": [
+    {
+      "id": "pages-for-you-open-in-front",
+      "category": "improved",
+      "platforms": [
+        "mac"
+      ],
+      "message": "When an agent opens a page for you, it opens in front as your own tab."
+    }
+  ]
+}

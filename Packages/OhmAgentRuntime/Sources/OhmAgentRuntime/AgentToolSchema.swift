@@ -692,7 +692,7 @@ public enum AgentToolCatalog {
                 "browser_open",
                 [
                     "url": s, "urls": arr(s), "returnSnapshot": t, "returnRead": f,
-                    "background": bool(true, "false shows tab when asked"),
+                    "background": bool(true, "false opens it in front, as the person's own tab"),
                 ],
                 additional: false, mac: true),
             schema("browser_close", additional: false, tab: true, destructive: true),
@@ -2799,7 +2799,8 @@ public actor AgentToolDispatcher {
             }
             target = .place(reference.place)
         } else {
-            throw Self.invalid("browser_show needs `place`, `ref` or `to`")
+            let shownID = try await bridge.showToPerson(tabID: tabID, reason: nil)
+            return Self.json(["ok": true, "shown": true, "tabID": shownID.uuidString])
         }
         let outcome = try await bridge.show(target, tabID: tabID)
         return Self.json(["ok": outcome == .shown, "outcome": outcome.rawValue, "tabID": tabID.uuidString])

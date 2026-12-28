@@ -86,14 +86,19 @@ extension OhmOhmBrowserBridge {
             filled: result.filled, missed: result.missed, sent: sent, urlChanged: urlChanged, url: finalURL, note: note)
     }
 
-    /// Shows the live tab to the person without reloading, opening a real tab if it was a hidden copy.
-    func showToPerson(tabID: UUID, reason: String) async throws -> UUID {
+    /// Shows the live tab to the person without reloading, opening a real tab if it was a hidden copy. Without a
+    /// `reason`, for a step only they can do, the page is for them to use, and the tab becomes theirs.
+    func showToPerson(tabID: UUID, reason: String?) async throws -> UUID {
         let shownID: UUID
         if let address = hiddenCopies.address(tabID) {
             shownID = try await openTab(url: address, background: false).id
         } else {
             shownID = tabID
             _ = await focusTab(id: tabID)
+        }
+        guard let reason else {
+            if let (space, tab) = locate(shownID), tab.placement == .agent { keep(shownID, in: space) }
+            return shownID
         }
         let host = (try? page(shownID).live.documentURL?.host()) ?? ""
         let prefix = host.isEmpty ? "" : "\(host): "
