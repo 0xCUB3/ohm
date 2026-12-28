@@ -7,6 +7,23 @@ IMPORTANT: This file was signed by Sparkle. Any modifications to this file requi
     <description>Signed experimental builds of Ohm for macOS.</description>
     <language>en</language>
     <item>
+      <title>Ohm 0.11.165 (Build 175)</title>
+      <pubDate>Mon, 28 Dec 2026 13:36:50 +0000</pubDate>
+      <sparkle:version>175</sparkle:version>
+      <sparkle:shortVersionString>0.11.165</sparkle:shortVersionString>
+      <sparkle:minimumSystemVersion>15.0</sparkle:minimumSystemVersion>
+      <description><![CDATA[
+        <ul>
+          <li>Native Liquid Glass agent question cards across Mac, iPhone, and iPad.</li>
+          <li>Instant iPhone/iPad-to-Mac tab handoff with page text and video transcripts.</li>
+          <li>Agents can add and remove Ad Blocker My Filters rules directly (synced via iCloud).</li>
+          <li>One-click View Screen button in the Mac sidebar footer and toolbar.</li>
+          <li>Start Page Recent Chats settling, faster script timeouts, and host self-identity fix.</li>
+        </ul>
+      ]]></description>
+      <enclosure url="https://github.com/0xCUB3/ohm/releases/download/experimental-0.11.165-2026-12-28-24a605f1/Ohm-0.11.165-b175-24a605f1-arm64.dmg" length="239753738" type="application/octet-stream" sparkle:edSignature="ZJL0wWOG6B8R2kFy+Xjo+BPDZgHWAzcw/9PDAS2KDxssJsP4ZixZfvfX+5nYrVdoHAy8+ANX42+G78x9ki3CDA==" />
+    </item>
+    <item>
       <title>Ohm 0.11.165 (174)</title>
       <pubDate>Mon, 28 Dec 2026 00:05:21 +0000</pubDate>
       <sparkle:version>174</sparkle:version>
@@ -16,7 +33,8 @@ IMPORTANT: This file was signed by Sparkle. Any modifications to this file requi
       <enclosure url="https://github.com/0xCUB3/ohm/releases/download/experimental-0.11.165-2026-12-27-3dc2225f/Ohm-0.11.165-b174-3dc2225f-arm64.dmg" sparkle:edSignature="ISaplk2DkjlAvfBlxcCPH1XNsCJ5IRfypjfD2xYA3ZV+aSrHuN0UVPtcwzUygjoGdt+D0GEggeAWGy4Pyw29Bg==" length="240444864" type="application/octet-stream"></enclosure>
     </item>
   </channel>
-</rss><!-- sparkle-signatures:
-edSignature: WRrdEtr9eNeJYMIckXz76xmQqtuvQONx0C6lqn+REDC6Gfwam3aQAFyLljB1qXYFUTZKAeSWiqJFZGQ2IlQyCw==
-length: 1612
+</rss>
+<!-- sparkle-signatures:
+edSignature: bQj2M3W/O07P8TAuiQ4jK6/OcirZ0yB4GqdlYnC2ci1ABmBOTtZy+iPTGWdo19V8CO+I7f+Q/1FLP+qdoRvECA==
+length: 2804
 -->
