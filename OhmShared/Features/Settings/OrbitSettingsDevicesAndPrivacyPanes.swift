@@ -31,6 +31,8 @@ struct OrbitDevicesSettingsPane: View {
     #if os(macOS)
         @State private var hasCopiedInvite = false
         @State private var permissionCheckToken = 0
+        @State private var screenRecordingAllowed = true
+        @State private var accessibilityAllowed = true
     #endif
 
     private var deviceLink: DeviceLinkSessionStore? { ohm?.intelligence?.deviceLink }
@@ -313,17 +315,27 @@ struct OrbitDevicesSettingsPane: View {
                     }
                 )
                 #if os(macOS)
-                    let _ = permissionCheckToken
-                    if !BrowserPermissionGuide.Permission.screenRecording.isAllowed() {
+                    if !screenRecordingAllowed {
                         screenSharePermissionRow(
                             "Screen Recording needed for displays and windows",
                             permission: .screenRecording)
                     }
-                    if device.allowsScreenControl && !BrowserPermissionGuide.Permission.accessibility.isAllowed() {
+                    if device.allowsScreenControl && !accessibilityAllowed {
                         screenSharePermissionRow(
                             "Accessibility needed for mouse and keyboard control",
                             permission: .accessibility)
                     }
+                    Color.clear.frame(width: 0, height: 0)
+                        .task(id: permissionCheckToken) {
+                            let screen = await Task.detached(priority: .utility) {
+                                BrowserPermissionGuide.Permission.screenRecording.isAllowed()
+                            }.value
+                            let access = await Task.detached(priority: .utility) {
+                                BrowserPermissionGuide.Permission.accessibility.isAllowed()
+                            }.value
+                            screenRecordingAllowed = screen
+                            accessibilityAllowed = access
+                        }
                 #endif
             }
             permissionToggle(

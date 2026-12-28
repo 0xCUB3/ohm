@@ -27,6 +27,8 @@ final class BrowserWindowToolbar: NSObject {
     private let titleBar = NSToolbar(identifier: "browser.titleBar.\(UUID().uuidString)")
     private weak var window: NSWindow?
     private var observations: [NSKeyValueObservation] = []
+    private var windowObservers: [any NSObjectProtocol] = []
+    private var needsUpdateWhileHidden = false
     private var popover: BrowserToolbarPopover?
     private weak var sidebarSplit: NSSplitView?
     private weak var askSplit: NSSplitView?
@@ -89,8 +91,29 @@ final class BrowserWindowToolbar: NSObject {
             window.observe(\.effectiveAppearance) { [weak self] _, _ in
                 MainActor.assumeIsolated { self?.dressAskItems() }
             })
+        let center = NotificationCenter.default
+        for name in [
+            NSWindow.didDeminiaturizeNotification, NSWindow.didChangeOcclusionStateNotification,
+            NSApplication.didUnhideNotification,
+        ] {
+            let object: Any? = name == NSApplication.didUnhideNotification ? NSApp : window
+            windowObservers.append(
+                center.addObserver(forName: name, object: object, queue: .main) { [weak self] _ in
+                    MainActor.assumeIsolated {
+                        guard let self, self.needsUpdateWhileHidden, self.isWindowShown else { return }
+                        self.needsUpdateWhileHidden = false
+                        self.dressAskItems()
+                        self.toolbar.items.forEach(self.fillOverflow)
+                    }
+                })
+        }
         measure(force: true)
         follow()
+    }
+
+    private var isWindowShown: Bool {
+        guard let window else { return false }
+        return window.isVisible && !window.isMiniaturized && window.occlusionState.contains(.visible)
     }
 
     func attachSplits(from anchor: NSView) {
@@ -159,7 +182,11 @@ final class BrowserWindowToolbar: NSObject {
         }
         let items = toolbar.items
         items.forEach(refresh)
-        if window?.isVisible == true, items.contains(where: { !$0.isVisible && !$0.isHidden }) {
+        guard isWindowShown else {
+            needsUpdateWhileHidden = true
+            return
+        }
+        if items.contains(where: { !$0.isVisible && !$0.isHidden }) {
             Task { items.forEach(fillOverflow) }
         }
         measure()

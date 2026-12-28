@@ -107,7 +107,7 @@ final class OhmMacExternalAgentHost {
         guard preferences == nil else { return }
         lastObservedEnabled = UserDefaults.standard.object(forKey: Self.enabledKey) as? Bool
         preferences = NotificationCenter.default.addObserver(
-            forName: UserDefaults.didChangeNotification, object: nil, queue: .main
+            forName: UserDefaults.didChangeNotification, object: UserDefaults.standard, queue: .main
         ) { [weak self] _ in
             MainActor.assumeIsolated {
                 guard let self else { return }
@@ -274,8 +274,26 @@ final class OhmMacExternalAgentHost {
 
     // MARK: - Actions - Stopping
 
-    var isListening: Bool { server != nil }
     var isStopped: Bool { server?.isStopped ?? false }
+    var isListening: Bool { server != nil }
+    private var statusObservers: [UUID: @MainActor (Int, Bool) -> Void] = [:]
+
+    func observeStatus(_ handler: @escaping @MainActor (Int, Bool) -> Void) -> UUID {
+        let id = UUID()
+        statusObservers[id] = handler
+        handler(connectedClientCount, isStopped)
+        return id
+    }
+
+    func stopObservingStatus(_ id: UUID) {
+        statusObservers.removeValue(forKey: id)
+    }
+
+    func notifyStatusChanged() {
+        let count = connectedClientCount
+        let stopped = isStopped
+        for observer in statusObservers.values { observer(count, stopped) }
+    }
     var connectedClients: [MCPConnectedClient] { server?.connectedClients ?? [] }
     var connectedClientCount: Int { server?.connectedClients.count ?? 0 }
 
@@ -291,6 +309,7 @@ final class OhmMacExternalAgentHost {
             }
         }
         clients.removeAll()
+        notifyStatusChanged()
         application.stackedWindowIDs.lazy.compactMap(application.windowCoordinator.existingModel).first?.chrome
             .showNotice(
                 BrowserNotice(
@@ -300,7 +319,10 @@ final class OhmMacExternalAgentHost {
                     }))
     }
 
-    func letAgentsContinue() { server?.resumeClients() }
+    func letAgentsContinue() {
+        server?.resumeClients()
+        notifyStatusChanged()
+    }
 
     // MARK: - Actions - Clients
 
@@ -379,6 +401,7 @@ final class OhmMacExternalAgentHost {
             Task { await client.dispatcher.endComputerUse() }
             clients[id] = nil
         }
+        notifyStatusChanged()
     }
 
     // MARK: - Actions - Policy
@@ -441,7 +464,35 @@ final class OhmMacExternalAgentHost {
         let isAllowed = await askApproval(action)
         if isAllowed, signsIn, let tabID = request.tabID {
             _ = await OhmOhmBrowserBridge(application: application).focusTab(id: tabID)
-            while !Task.isCancelled { try? await Task.sleep(for: .seconds(3600)) }
+            final class Waiter: @unchecked Sendable {
+                private let lock = NSLock()
+                private var continuation: CheckedContinuation<Void, Never>?
+                private var cancelled = false
+                func store(_ next: CheckedContinuation<Void, Never>) {
+                    lock.lock()
+                    if cancelled {
+                        lock.unlock()
+                        next.resume()
+                    } else {
+                        continuation = next
+                        lock.unlock()
+                    }
+                }
+                func cancel() {
+                    lock.lock()
+                    cancelled = true
+                    let pending = continuation
+                    continuation = nil
+                    lock.unlock()
+                    pending?.resume()
+                }
+            }
+            let waiter = Waiter()
+            await withTaskCancellationHandler {
+                await withCheckedContinuation { waiter.store($0) }
+            } onCancel: {
+                waiter.cancel()
+            }
         }
         if isAllowed, let question = request.computer { ComputerAppGrants.saved.allowInChat(question) }
         return isAllowed

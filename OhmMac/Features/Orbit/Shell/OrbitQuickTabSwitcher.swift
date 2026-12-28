@@ -119,6 +119,8 @@ final class OrbitQuickTabSwitcherController {
     func capture(_ tabID: UUID, in model: BrowserRootModel) {
         guard let page = model.pages.host.page(for: tabID), !page.isPrivateBrowsing,
             Self.mayPicture(tabID, in: page.spaceID, of: model),
+            let window = page.nativeView.window, window.isVisible, !window.isMiniaturized,
+            window.occlusionState.contains(.visible),
             page.nativeView.bounds.width >= 100, page.nativeView.bounds.height >= 100
         else { return }
         let (spaceID, url) = (page.spaceID, page.live.displayURL)

@@ -46,6 +46,7 @@ struct OhmLocalArchive<Value: Codable & Sendable>: Sendable {
 
     /// Writes `value`, with any credential its strings hold replaced by `[REDACTED]`.
     func write(_ value: Value) {
+        OhmLocalArchiveQueue.cancelPendingWrite(for: url)
         OhmLocalArchiveQueue.queue.sync {
             let turn = OhmLocalArchiveQueue.nextTurn(for: url)
             save(value)
@@ -53,10 +54,13 @@ struct OhmLocalArchive<Value: Codable & Sendable>: Sendable {
         }
     }
 
-    /// Writes `value` while the app goes on, unless a newer one is asked for first.
+    /// Writes `value` after a short coalescing pause while the app goes on,
+    /// replacing any earlier queued write for this file. `read()` and `flush()`
+    /// commit pending writes immediately.
     func writeSoon(_ value: Value) {
         let turn = OhmLocalArchiveQueue.nextTurn(for: url)
-        OhmLocalArchiveQueue.queue.async {
+        let url = self.url
+        OhmLocalArchiveQueue.scheduleWrite(for: url, turn: turn) {
             guard OhmLocalArchiveQueue.isLatest(url, turn: turn) else { return }
             save(value)
             OhmLocalArchiveQueue.markCompleted(url, turn: turn)
@@ -66,6 +70,7 @@ struct OhmLocalArchive<Value: Codable & Sendable>: Sendable {
     /// Removes the saved file after earlier queued writes, cancelling any stale write for it.
     func remove() {
         let turn = OhmLocalArchiveQueue.nextTurn(for: url)
+        OhmLocalArchiveQueue.cancelPendingWrite(for: url)
         OhmLocalArchiveQueue.queue.async {
             guard OhmLocalArchiveQueue.isLatest(url, turn: turn) else { return }
             try? FileManager.default.removeItem(at: url)
@@ -73,8 +78,11 @@ struct OhmLocalArchive<Value: Codable & Sendable>: Sendable {
         }
     }
 
-    /// Waits until everything asked for so far is written, as the app quits.
-    func flush() { OhmLocalArchiveQueue.queue.sync {} }
+    /// Commits any coalesced write for this file and waits until everything asked for so far is written.
+    func flush() {
+        OhmLocalArchiveQueue.flushPendingWrite(for: url)
+        OhmLocalArchiveQueue.queue.sync {}
+    }
 
     private func save(_ value: Value) {
         guard let encoded = try? OhmLocalArchiveQueue.encoder.encode(value) else { return }
@@ -98,8 +106,57 @@ enum OhmLocalArchiveQueue {
         decoder.dateDecodingStrategy = .iso8601
         return decoder
     }()
+    /// Coalescing pause before a `writeSoon` call writes to disk.
+    static let writeCoalesceDelay: Duration = .milliseconds(500)
     /// Tracks latest requested and last completed turn per file to drop superseded writes and avoid unneeded flushes.
     static let state = Mutex<(latest: [URL: Int], completed: [URL: Int])>(([:], [:]))
+    /// Pending coalesced writes waiting to run on `queue`, keyed by file URL.
+    private static let pendingWrites = Mutex<[URL: (turn: Int, task: Task<Void, Never>, body: @Sendable () -> Void)]>(
+        [:])
+
+    static func scheduleWrite(for url: URL, turn: Int, body: @escaping @Sendable () -> Void) {
+        let task = Task.detached(priority: .utility) {
+            do { try await Task.sleep(for: writeCoalesceDelay) } catch { return }
+            let removed = pendingWrites.withLock { pending -> (@Sendable () -> Void)? in
+                guard pending[url]?.turn == turn else { return nil }
+                return pending.removeValue(forKey: url)?.body
+            }
+            guard let removed else { return }
+            queue.async(execute: removed)
+        }
+        let previous = pendingWrites.withLock { pending -> Task<Void, Never>? in
+            let old = pending[url]?.task
+            pending[url] = (turn: turn, task: task, body: body)
+            return old
+        }
+        previous?.cancel()
+    }
+
+    static func cancelPendingWrite(for url: URL) {
+        let previous = pendingWrites.withLock { $0.removeValue(forKey: url)?.task }
+        previous?.cancel()
+    }
+
+    static func flushPendingWrite(for url: URL) {
+        let item = pendingWrites.withLock { $0.removeValue(forKey: url) }
+        guard let item else { return }
+        item.task.cancel()
+        queue.sync(execute: item.body)
+    }
+
+    static func flushAllPendingWrites() {
+        let items = pendingWrites.withLock {
+            pending -> [(turn: Int, task: Task<Void, Never>, body: @Sendable () -> Void)] in
+            let values = Array(pending.values)
+            pending.removeAll()
+            return values
+        }
+        guard !items.isEmpty else { return }
+        for item in items { item.task.cancel() }
+        queue.sync {
+            for item in items { item.body() }
+        }
+    }
 
     static func nextTurn(for url: URL) -> Int {
         state.withLock {

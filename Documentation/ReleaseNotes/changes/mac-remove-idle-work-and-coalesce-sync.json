@@ -1,0 +1,10 @@
+{
+  "entries": [
+    {
+      "id": "mac-remove-idle-work-and-coalesce-sync",
+      "category": "improved",
+      "platforms": ["mac"],
+      "message": "Reduced idle CPU, wakeups, and unnecessary iCloud sync and disk writes on Mac by pausing hidden toolbar and Picture in Picture work, making CLI status and page capture event-driven, moving default browser and permission checks off the main thread, coalescing rapid local archive writes, and throttling redundant iCloud refreshes and agent progress updates."
+    }
+  ]
+}

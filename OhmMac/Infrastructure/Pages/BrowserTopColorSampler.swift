@@ -92,7 +92,8 @@ final class BrowserTopColorSampler {
         sampling = Task { [weak self] in
             if delay > .zero { try? await Task.sleep(for: delay) }
             guard !Task.isCancelled, let self, let page = self.page,
-                page.nativeView.window != nil, !page.nativeView.isHiddenOrHasHiddenAncestor,
+                let window = page.nativeView.window, window.occlusionState.contains(.visible),
+                !page.nativeView.isHiddenOrHasHiddenAncestor,
                 (page.nativeView as? BrowserDesktopWebView)?.isBackSwiping != true,
                 page.nativeView.bounds.width > 1
             else { return }

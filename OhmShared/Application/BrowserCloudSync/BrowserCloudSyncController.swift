@@ -15,6 +15,8 @@ final class BrowserCloudSyncController {
     // MARK: - Static Variables
 
     static let launchDelay: Duration = .seconds(2)
+    static let defaultRefreshCooldown: Duration = .seconds(60)
+    static let defaultUploadCoalesceDelay: Duration = .zero
 
     // MARK: - Variables
 
@@ -46,12 +48,16 @@ final class BrowserCloudSyncController {
     @ObservationIgnored private let remoteService: (any BrowserCloudSyncRemoteService)?
     @ObservationIgnored private let transportFactory: (any BrowserCloudSyncTransportFactory)?
     @ObservationIgnored private let retryDelay: Duration
+    @ObservationIgnored private let refreshCooldown: Duration
+    @ObservationIgnored private let uploadCoalesceDelay: Duration
     @ObservationIgnored private let accountCheckDeadline: Duration
     @ObservationIgnored private var transport: (any BrowserCloudSyncTransport)?
     @ObservationIgnored private var comparedRecords: [SyncRecord] = []
     @ObservationIgnored private var comparedGeneration = 0
     @ObservationIgnored private var startTask: Task<Void, Never>?
     @ObservationIgnored private var retryTask: Task<Void, Never>?
+    @ObservationIgnored private var uploadCoalesceTask: Task<Void, Never>?
+    @ObservationIgnored private var lastRefreshAt: ContinuousClock.Instant?
     @ObservationIgnored private var retryCount = 0
     @ObservationIgnored private var accountObservation: (any NSObjectProtocol)?
     @ObservationIgnored private var isTransportStateOpen = false
@@ -65,6 +71,8 @@ final class BrowserCloudSyncController {
         core: OhmKernel, configuration: BrowserCloudSyncConfiguration?,
         legacyState: BrowserLegacyCloudSyncState? = nil, remoteService: (any BrowserCloudSyncRemoteService)?,
         transportFactory: (any BrowserCloudSyncTransportFactory)?, retryDelay: Duration = .seconds(30),
+        refreshCooldown: Duration = BrowserCloudSyncController.defaultRefreshCooldown,
+        uploadCoalesceDelay: Duration = BrowserCloudSyncController.defaultUploadCoalesceDelay,
         accountCheckDeadline: Duration = .seconds(10)
     ) {
         self.core = core
@@ -72,6 +80,8 @@ final class BrowserCloudSyncController {
         self.remoteService = remoteService
         self.transportFactory = transportFactory
         self.retryDelay = retryDelay
+        self.refreshCooldown = refreshCooldown
+        self.uploadCoalesceDelay = uploadCoalesceDelay
         self.accountCheckDeadline = accountCheckDeadline
         containerIdentifier = configuration?.containerIdentifier
         let configure = ConfigureCloudSync(
@@ -122,8 +132,36 @@ final class BrowserCloudSyncController {
         return .empty
     }
 
-    func refresh() async { await resetAndRun(RequestCloudSync()) }
-    func localChangesDidStage() async { await resetAndRun(NotifyCloudLocalChanges()) }
+    func refresh() async {
+        if let lastRefreshAt, lastRefreshAt.duration(to: .now) < refreshCooldown { return }
+        if uploadCoalesceTask != nil {
+            uploadCoalesceTask?.cancel()
+            uploadCoalesceTask = nil
+            await resetAndRun(NotifyCloudLocalChanges())
+        }
+        lastRefreshAt = .now
+        await resetAndRun(RequestCloudSync())
+    }
+    func localChangesDidStage() async {
+        guard uploadCoalesceDelay > .zero else {
+            await resetAndRun(NotifyCloudLocalChanges())
+            return
+        }
+        guard uploadCoalesceTask == nil else { return }
+        let delay = uploadCoalesceDelay
+        uploadCoalesceTask = Task { [weak self] in
+            do { try await Task.sleep(for: delay) } catch { return }
+            guard let self, !Task.isCancelled else { return }
+            self.uploadCoalesceTask = nil
+            await self.resetAndRun(NotifyCloudLocalChanges())
+        }
+    }
+    func flushPendingUploads() async {
+        guard uploadCoalesceTask != nil else { return }
+        uploadCoalesceTask?.cancel()
+        uploadCoalesceTask = nil
+        await resetAndRun(NotifyCloudLocalChanges())
+    }
     func resolveUsingThisDevice(matching token: UUID? = nil) async { await resolve(usesCloud: false, matching: token) }
     func resolveUsingICloud(matching token: UUID? = nil) async { await resolve(usesCloud: true, matching: token) }
 
@@ -346,13 +384,16 @@ extension BrowserCloudSyncController: CloudSyncStepPerformer {
 
     func discardStartedTransport(_ step: CloudSyncStep) async -> [CloudSyncStep] { [] }
     func stopTransport(_ step: CloudSyncStep) async -> [CloudSyncStep] {
+        uploadCoalesceTask?.cancel()
+        uploadCoalesceTask = nil
         let previous = transport
         transport = nil
         await previous?.stop()
         return []
     }
     func syncTransport(_ step: CloudSyncStep) async -> [CloudSyncStep] {
-        await reporting(step) { _ in
+        lastRefreshAt = .now
+        return await reporting(step) { _ in
             try await self.transport?.syncNow()
             return CloudTransportSynced(attempt: step.attempt, localChangesUnsaved: self.localErrorDescription != nil)
         }

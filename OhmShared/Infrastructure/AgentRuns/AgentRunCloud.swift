@@ -54,13 +54,15 @@ struct AgentRunCloud: Sendable {
 
     // MARK: - Actions - Runs
 
-    /// Makes Mac `macID`'s runs the ones every device sees, then rings when there is something to tell.
+    /// Makes Mac `macID`'s runs the ones every device sees, batching any bell updates in the same request.
     func write(_ runs: [AgentRun], of macID: UUID, rings: Set<String>) async throws {
-        try await save(runs, named: macID.uuidString, in: .runs)
+        var records = [try makeRecord(runs, named: macID.uuidString, in: .runs)]
         let routed = Set(runs.flatMap { $0.routedCallIDs ?? [] })
-        for call in rings.intersection(routed).sorted() {
-            try await save([call, UUID().uuidString], named: macID.uuidString, in: .bells)
+        let activeRings = rings.intersection(routed).sorted()
+        if let call = activeRings.last {
+            records.append(try makeRecord([call, UUID().uuidString], named: macID.uuidString, in: .bells))
         }
+        try await save(records)
     }
 
     /// Every Mac's runs, as it last wrote them.
@@ -118,21 +120,30 @@ struct AgentRunCloud: Sendable {
 
     // MARK: - Actions - Records
 
-    private func save(_ value: some Encodable, named name: String, in zone: Zone) async throws {
+    private func makeRecord(_ value: some Encodable, named name: String, in zone: Zone) throws -> CKRecord {
         let record = CKRecord(
             recordType: Self.recordType, recordID: CKRecord.ID(recordName: name, zoneID: zone.id))
         record.encryptedValues[Self.payload] = try JSONEncoder().encode(value) as CKRecordValue
+        return record
+    }
+
+    private func save(_ value: some Encodable, named name: String, in zone: Zone) async throws {
+        try await save([try makeRecord(value, named: name, in: zone)])
+    }
+
+    /// Writes `records` over whatever is there, creating missing zones once on demand.
+    private func save(_ records: [CKRecord]) async throws {
         do {
-            try await save(record)
+            try await modify(records)
         } catch let error as CKError where [.zoneNotFound, .userDeletedZone].contains(error.code) {
-            _ = try await database.modifyRecordZones(saving: [CKRecordZone(zoneID: zone.id)], deleting: [])
-            try await save(record)
+            let zones = Array(Set(records.map(\.recordID.zoneID))).map(CKRecordZone.init(zoneID:))
+            _ = try await database.modifyRecordZones(saving: zones, deleting: [])
+            try await modify(records)
         }
     }
 
-    /// Writes `record` over whatever is there, which only its one writer changes.
-    private func save(_ record: CKRecord) async throws {
-        let saved = try await database.modifyRecords(saving: [record], deleting: [], savePolicy: .allKeys)
+    private func modify(_ records: [CKRecord]) async throws {
+        let saved = try await database.modifyRecords(saving: records, deleting: [], savePolicy: .allKeys)
         for result in saved.saveResults.values { _ = try result.get() }
     }
 

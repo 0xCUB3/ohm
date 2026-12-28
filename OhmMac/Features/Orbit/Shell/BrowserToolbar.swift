@@ -701,6 +701,7 @@ struct BrowserHistoryMenu: View {
     private var canNavigate: Bool { !model.selectedSpaceIsLocked && direction.canNavigate(model.pages) }
 
     @State private var keptIcons: [String: NSImage] = [:]
+    @State private var menuOpenRevision = 0
 
     private var historyHosts: Set<String> {
         guard canNavigate, !model.browser.isPrivateBrowsing else { return [] }
@@ -715,7 +716,7 @@ struct BrowserHistoryMenu: View {
         func include(_ address: String?, id: UUID) {
             guard let address, let host = URL(string: address)?.host(), remaining.contains(host),
                 let icon = model.browser.core.state.favicons.icon(of: id),
-                let image = OrbitFaviconCache.shared.image(for: icon) ?? NSImage(data: icon.data)
+                let image = OrbitFaviconCache.shared.image(for: icon)
             else { return }
             found[host] = image
             remaining.remove(host)
@@ -769,14 +770,26 @@ struct BrowserHistoryMenu: View {
             direction.navigate(model.pages)
         }
         .disabled(!canNavigate).help(direction.title)
-        .task(id: historyHosts) {
+        .onAppear { menuOpenRevision &+= 1 }
+        .task(id: menuOpenRevision) {
             let hosts = historyHosts
-            keptIcons = keptIcons.filter { hosts.contains($0.key) }
-            for host in hosts where keptIcons[host] == nil {
-                let data = await BrowserSiteIconStore.shared.keptIcon(of: host)
-                guard !Task.isCancelled else { return }
-                if let data { keptIcons[host] = NSImage(data: data) }
+            guard !hosts.isEmpty else {
+                if !keptIcons.isEmpty { keptIcons = [:] }
+                return
             }
+            var updated = keptIcons.filter { hosts.contains($0.key) }
+            var changed = updated.count != keptIcons.count
+            for host in hosts where updated[host] == nil {
+                guard let data = await BrowserSiteIconStore.shared.keptIcon(of: host) else { continue }
+                guard !Task.isCancelled else { return }
+                let image = await Task.detached(priority: .utility) { NSImage(data: data) }.value
+                guard !Task.isCancelled else { return }
+                if let image {
+                    updated[host] = image
+                    changed = true
+                }
+            }
+            if changed { keptIcons = updated }
         }
     }
 }

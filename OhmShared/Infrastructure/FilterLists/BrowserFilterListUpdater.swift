@@ -63,7 +63,16 @@ final class BrowserFilterListUpdater {
     private var isChecking = false
     /// Whether a check came in while one ran.
     private var checksAgain = false
+    /// Backoff exponent for consecutive checks that still lack a subscribed list.
+    private var missingAttempts = 0
+    /// Continuation woken when connectivity returns while offline.
+    private var onlineWaiter: CheckedContinuation<Void, Never>?
     private let network = NWPathMonitor()
+
+    isolated deinit {
+        onlineWaiter?.resume()
+        onlineWaiter = nil
+    }
     /// Whether the device reaches the network, as far as the system knows.
     private(set) var isOnline = true
 
@@ -99,7 +108,12 @@ final class BrowserFilterListUpdater {
             Task { @MainActor [weak self] in
                 guard let self, self.isOnline != isOnline else { return }
                 self.isOnline = isOnline
-                if isOnline && self.hasStartedChecking { await self.check() }
+                if isOnline {
+                    self.missingAttempts = 0
+                    self.onlineWaiter?.resume()
+                    self.onlineWaiter = nil
+                    if self.hasStartedChecking { await self.check() }
+                }
             }
         }
         network.start(queue: .main)
@@ -120,8 +134,27 @@ final class BrowserFilterListUpdater {
             self?.hasStartedChecking = true
             self?.checkWhenListsChange()
             while !Task.isCancelled {
-                await self?.check()
-                guard let interval = self.map({ $0.lacksList ? Self.missingInterval : Self.interval }) else { return }
+                guard let self else { return }
+                if !self.isOnline {
+                    await withCheckedContinuation { continuation in
+                        if self.isOnline || Task.isCancelled {
+                            continuation.resume()
+                        } else {
+                            self.onlineWaiter = continuation
+                        }
+                    }
+                    continue
+                }
+                await self.check()
+                let interval: Duration
+                if self.lacksList {
+                    let shift = min(self.missingAttempts, 6)
+                    self.missingAttempts += 1
+                    interval = min(Self.interval, Self.missingInterval * (1 << shift))
+                } else {
+                    self.missingAttempts = 0
+                    interval = Self.interval
+                }
                 try? await Task.sleep(for: interval)
             }
         }
