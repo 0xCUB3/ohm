@@ -338,6 +338,15 @@ struct OrbitAskTakeoverView: View {
                     .padding(.horizontal, 16)
                     .allowsHitTesting(false)
                     .transition(reduceMotion ? .opacity : OhmMotion.inPlaceTransition)
+            } else if controller.hostScreenRecordingMissing {
+                Text("Screen Recording is off on \(mac). Turn it on and reopen Ohm there to see displays and windows.")
+                    .font(.callout)
+                    .multilineTextAlignment(.center)
+                    .padding(.horizontal, 14).padding(.vertical, 8)
+                    .modifier(OrbitLiveGlass(shape: .rect(cornerRadius: 18, style: .continuous)))
+                    .padding(.top, Self.pillHeight + Self.pillGap)
+                    .padding(.horizontal, 16)
+                    .allowsHitTesting(false)
             }
         }
         .padding(.top, Self.pillInset)
@@ -544,10 +553,18 @@ struct OrbitAskTakeoverView: View {
             ContentUnavailableView {
                 Label(problem.title, systemImage: problem.symbol).foregroundStyle(.primary)
             } description: {
-                if let detail = problem.detail { Text(verbatim: detail) }
+                VStack(spacing: 8) {
+                    if let detail = problem.detail { Text(verbatim: detail) }
+                    if problem.waitCondition != nil {
+                        HStack(spacing: 6) {
+                            OrbitQuietProgressRing(size: 14)
+                            Text("Waiting for \(mac)…").font(.caption).foregroundStyle(.secondary)
+                        }
+                    }
+                }
             } actions: {
                 HStack {
-                    Button("Close", action: close)
+                    Button(problem.waitCondition != nil ? "Cancel" : "Close", action: close)
                     if offersResume {
                         Button("Resume", action: resume)
                     } else {
@@ -563,8 +580,8 @@ struct OrbitAskTakeoverView: View {
             }
         case .waitingForApproval:
             waiting(
-                Text("Waiting for approval on \(mac)…"),
-                detail: Text("Approve the prompt in Ohm on \(mac)."),
+                Text("Waiting for someone at \(mac)…"),
+                detail: Text("Approve control in Ohm on \(mac) with Touch ID or its password."),
                 offersCancel: true)
         case .idle, .connecting:
             waiting(Text("Connecting to \(mac)…"), offersCancel: true)

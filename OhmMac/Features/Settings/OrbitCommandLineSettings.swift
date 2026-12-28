@@ -46,8 +46,7 @@ struct OrbitCommandLineSettings: View {
     @State private var actionFailure: String?
     @State private var testResult: StatusLabel?
     @State private var copiedTarget: String?
-    @State private var controlsApps = false
-    @State private var recordsScreen = false
+    @State private var permissionMonitor = BrowserSystemPermissionMonitor.shared
     @State private var appAnswers: [ComputerAppGrants.Entry] = []
     private let tool = Bundle.main.bundleURL.appending(path: "Contents/Helpers/ohm").path
     /// A test launch shares the person's preferences and home folder, so it never changes them.
@@ -156,8 +155,16 @@ struct OrbitCommandLineSettings: View {
             Text("Ohm asks once for each app. Password managers and password fields are never included."),
             underCheckbox: true)
         if askUsesComputer || agentsUseComputer {
-            if !controlsApps { permissionRow("Accessibility", .accessibility) }
-            if !recordsScreen { permissionRow("Screen Recording", .screenRecording) }
+            Group {
+                if !permissionMonitor.isAllowed(.accessibility) {
+                    OrbitPermissionStatusRow(permission: .accessibility)
+                }
+                if !permissionMonitor.isAllowed(.screenRecording) {
+                    OrbitPermissionStatusRow(permission: .screenRecording)
+                }
+            }
+            .onAppear { permissionMonitor.startObserving() }
+            .onDisappear { permissionMonitor.stopObserving() }
         }
     }
 
@@ -398,12 +405,6 @@ struct OrbitCommandLineSettings: View {
         }
     }
 
-    private func permissionRow(
-        _ title: LocalizedStringResource, _ permission: BrowserPermissionGuide.Permission
-    ) -> some View {
-        OrbitSettingsRow(title) { Button("Allow…") { BrowserPermissionGuide.shared.show(permission) } }
-    }
-
     private func copy(_ text: String, target: String) {
         NSPasteboard.general.clearContents()
         NSPasteboard.general.setString(text, forType: .string)
@@ -416,8 +417,7 @@ struct OrbitCommandLineSettings: View {
 
     private func refreshPermissions() {
         appAnswers = ComputerAppGrants.saved.entries
-        controlsApps = AXIsProcessTrusted()
-        recordsScreen = CGPreflightScreenCaptureAccess()
+        Task { await permissionMonitor.refresh() }
         activeClientCount = commandLineHost?.connectedClientCount ?? 0
         agentsStopped = commandLineHost?.isStopped ?? false
     }

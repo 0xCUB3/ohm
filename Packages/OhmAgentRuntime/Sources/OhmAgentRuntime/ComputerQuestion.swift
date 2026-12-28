@@ -18,6 +18,27 @@ public struct ComputerApp: Sendable, Hashable, Codable {
 /// A permission macOS holds, which only the person can give.
 public enum ComputerPermission: String, Sendable, Hashable, Codable {
     case accessibility, screenRecording
+
+    public var settingsPath: String {
+        switch self {
+        case .accessibility:
+            if #available(macOS 27, *) {
+                return "System Settings > Privacy & Security > Device Control and Data Access"
+            }
+            return "System Settings > Privacy & Security > Accessibility"
+        case .screenRecording:
+            return "System Settings > Privacy & Security > Screen & System Audio Recording"
+        }
+    }
+
+    public var missingGuidance: String {
+        switch self {
+        case .accessibility:
+            "Accessibility permission still isn't granted in \(settingsPath). Enable Ohm there and control will continue automatically."
+        case .screenRecording:
+            "Screen & System Audio Recording permission still isn't granted in \(settingsPath). Enable Ohm there, then quit and reopen Ohm before retrying."
+        }
+    }
 }
 
 /// What the person is asked before an agent uses an app.

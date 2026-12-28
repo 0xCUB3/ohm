@@ -298,6 +298,8 @@ final class MobileAgentRuns {
         if usesCloud() { setSubscribed(true) }
         guard !hasAskedPermission else { return }
         hasAskedPermission = true
+        let settings = await UNUserNotificationCenter.current().notificationSettings()
+        guard settings.authorizationStatus == .notDetermined else { return }
         _ = try? await UNUserNotificationCenter.current().requestAuthorization(options: [.alert, .sound, .badge])
     }
 

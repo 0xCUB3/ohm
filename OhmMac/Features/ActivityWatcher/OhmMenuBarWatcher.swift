@@ -268,15 +268,18 @@ final class OhmMenuBarWatcher: NSObject {
         }
         if gate.paused != (preferences.pauseEnd() != nil) { applyPreferences() }
         let (recording, access) = (
-            ActivitySnapshotReader.hasScreenRecordingPermission(), ActivitySnapshotReader.hasAccessibilityPermission()
+            BrowserSystemPermissionMonitor.shared.source.isAllowedSync(.screenRecording),
+            BrowserSystemPermissionMonitor.shared.source.isAllowedSync(.accessibility)
         )
         if hasScreenRecording != recording { hasScreenRecording = recording }
         if hasAccessibility != access { hasAccessibility = access }
         let pasteAllowed = access && CGPreflightPostEventAccess()
         if canPasteDictation != pasteAllowed { canPasteDictation = pasteAllowed }
         let (microphone, askMic, speech, askSpeech) = (
-            ContextMeetingAudioCapture.hasMicrophone, ContextMeetingAudioCapture.canAskForMicrophone,
-            ContextMeetingAudioCapture.hasSpeechRecognition, ContextMeetingAudioCapture.canAskForSpeechRecognition
+            BrowserSystemPermissionMonitor.shared.source.isAllowedSync(.microphone),
+            BrowserSystemPermissionMonitor.shared.canAsk(.microphone),
+            BrowserSystemPermissionMonitor.shared.source.isAllowedSync(.speechRecognition),
+            BrowserSystemPermissionMonitor.shared.canAsk(.speechRecognition)
         )
         if hasMicrophone != microphone { hasMicrophone = microphone }
         if canAskForMicrophone != askMic { canAskForMicrophone = askMic }
@@ -1178,7 +1181,7 @@ final class OhmMenuBarWatcher: NSObject {
     }
 
     /// Opens the list in System Settings that Ohm has to be turned on in, with a guide beside it.
-    func openSystemSettings(for permission: BrowserPermissionGuide.Permission = .screenRecording) {
+    func openSystemSettings(for permission: BrowserSystemPermission = .screenRecording) {
         popover?.close()
         BrowserPermissionGuide.shared.show(permission)
     }
@@ -1186,23 +1189,15 @@ final class OhmMenuBarWatcher: NSObject {
     /// Asks for the microphone, or opens the list in System Settings once macOS won't ask again.
     func allowMicrophone() {
         Task {
-            let wasNotDetermined = ContextMeetingAudioCapture.canAskForMicrophone
-            let isAllowed = await ContextMeetingAudioCapture.requestMicrophone()
+            _ = await BrowserSystemPermissionMonitor.shared.request(.microphone)
             refresh()
-            if !isAllowed, !wasNotDetermined, let settings = BrowserSystemSettingsPage.microphone {
-                NSWorkspace.shared.open(settings)
-            }
         }
     }
 
     func allowSpeechRecognition() {
         Task {
-            let wasNotDetermined = ContextMeetingAudioCapture.canAskForSpeechRecognition
-            let isAllowed = await ContextMeetingAudioCapture.requestSpeechRecognition()
+            _ = await BrowserSystemPermissionMonitor.shared.request(.speechRecognition)
             refresh()
-            if !isAllowed, !wasNotDetermined, let settings = BrowserSystemSettingsPage.speechRecognition {
-                NSWorkspace.shared.open(settings)
-            }
         }
     }
 }

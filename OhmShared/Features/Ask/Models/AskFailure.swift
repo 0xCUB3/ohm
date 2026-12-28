@@ -29,12 +29,7 @@ struct AskFailure: Sendable {
     // MARK: - Static Variables
 
     static var macOSAccessibilityPath: String {
-        #if os(macOS)
-            if #available(macOS 27, *) {
-                return String(localized: "System Settings > Privacy & Security > Device Control and Data Access")
-            }
-        #endif
-        return String(localized: "System Settings > Privacy & Security > Accessibility")
+        BrowserSystemPermission.macOSAccessibilityPath
     }
 
     /// In the order they are looked for: specific macOS permissions and CLI auth come before generic sign-in errors,

@@ -682,13 +682,102 @@ final class OhmDeviceLinkBridgeTests: XCTestCase {
             session: .screen(AskScreenRequest(hostDeviceID: otherID, hostName: "Other Mac", windowID: nil)))
         XCTAssertFalse(doneProblem.isRetryable)
         let recordingProblem = AskLiveProblem(.screenRecordingRequired, mac: "Other Mac")
-        XCTAssertTrue(recordingProblem.isRetryable)
+        XCTAssertFalse(recordingProblem.isRetryable)
+        XCTAssertEqual(recordingProblem.waitCondition, .screenRecording)
         XCTAssertTrue(recordingProblem.detail?.contains("Other Mac") == true)
-        XCTAssertTrue(recordingProblem.detail?.contains("quit and reopen") == true)
+        XCTAssertTrue(recordingProblem.detail?.contains("reopen Ohm") == true)
+        XCTAssertTrue(recordingProblem.detail?.contains("automatically") == true)
+
+        let accessibilityProblem = AskLiveProblem(.accessibilityRequired, mac: "Other Mac")
+        XCTAssertFalse(accessibilityProblem.isRetryable)
+        XCTAssertEqual(accessibilityProblem.waitCondition, .accessibility)
+        XCTAssertTrue(accessibilityProblem.canWatchOnly)
     }
 
     private func serverFinishedOrTimeout(_ transport: GatedDirectTransport) async {
         await transport.waitForServerHandshake()
+    }
+
+    func testScreenControlPersistsAcrossRestartAndClearsOnRevokeUnlinkOrKeyChange() {
+        let dir = FileManager.default.temporaryDirectory
+            .appendingPathComponent("ohm-devicelink-control-\(UUID().uuidString)", isDirectory: true)
+        try? FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: dir) }
+
+        let archive = OhmLocalArchive<[LinkedDevice]>(url: dir.appendingPathComponent("paired.json"))
+        let bridge = OhmDeviceLinkBridge(archive: archive)
+        let id = UUID()
+        let firstKey = "key-initial"
+        bridge.remember(
+            LinkedDevice(
+                id: id, name: "MacBook", kind: .macBook,
+                publicKeyFingerprint: firstKey, grantedScope: .approve))
+
+        var controlEvents: [(UUID, Bool)] = []
+        var shareEvents: [(UUID, Bool)] = []
+        bridge.screenControlChanged = { controlEvents.append(($0, $1)) }
+        bridge.screenSharingChanged = { shareEvents.append(($0, $1)) }
+
+        // Control cannot be enabled before Screen Sharing is enabled.
+        XCTAssertTrue(bridge.setAllowsScreenControl(true, for: id))
+        XCTAssertFalse(bridge.device(fingerprint: firstKey)?.allowsScreenControl ?? true)
+
+        // Enabling view permission never gives control.
+        XCTAssertTrue(bridge.setAllowsScreenSharing(true, for: id))
+        XCTAssertTrue(bridge.device(fingerprint: firstKey)?.allowsScreenSharing == true)
+        XCTAssertFalse(bridge.device(fingerprint: firstKey)?.allowsScreenControl ?? true)
+
+        // Enabling control persists across a fresh bridge reading the same archive (restart).
+        XCTAssertTrue(bridge.setAllowsScreenControl(true, for: id))
+        let restarted = OhmDeviceLinkBridge(archive: archive)
+        XCTAssertTrue(restarted.device(fingerprint: firstKey)?.allowsScreenControl == true)
+
+        // Revoking control clears it immediately and notifies observers.
+        controlEvents.removeAll()
+        XCTAssertTrue(bridge.setAllowsScreenControl(false, for: id))
+        XCTAssertFalse(bridge.device(fingerprint: firstKey)?.allowsScreenControl ?? true)
+        XCTAssertEqual(controlEvents.last?.0, id)
+        XCTAssertEqual(controlEvents.last?.1, false)
+
+        // Revoking Screen Sharing clears both view and control.
+        XCTAssertTrue(bridge.setAllowsScreenControl(true, for: id))
+        shareEvents.removeAll()
+        controlEvents.removeAll()
+        XCTAssertTrue(bridge.setAllowsScreenSharing(false, for: id))
+        XCTAssertFalse(bridge.device(fingerprint: firstKey)?.allowsScreenSharing ?? true)
+        XCTAssertFalse(bridge.device(fingerprint: firstKey)?.allowsScreenControl ?? true)
+        XCTAssertEqual(shareEvents.last?.1, false)
+        XCTAssertEqual(controlEvents.last?.1, false)
+
+        // Downgrading access to Tabs Only clears both and notifies observers.
+        XCTAssertTrue(bridge.setAllowsScreenSharing(true, for: id))
+        XCTAssertTrue(bridge.setAllowsScreenControl(true, for: id))
+        shareEvents.removeAll()
+        controlEvents.removeAll()
+        XCTAssertTrue(bridge.setAccess(.tabsOnly, for: id))
+        XCTAssertFalse(bridge.device(fingerprint: firstKey)?.allowsScreenSharing ?? true)
+        XCTAssertFalse(bridge.device(fingerprint: firstKey)?.allowsScreenControl ?? true)
+        XCTAssertEqual(shareEvents.last?.1, false)
+        XCTAssertEqual(controlEvents.last?.1, false)
+
+        // Re-pairing with a changed key clears both view and control.
+        XCTAssertTrue(bridge.setAccess(.askAndTabs, for: id))
+        XCTAssertTrue(bridge.setAllowsScreenSharing(true, for: id))
+        XCTAssertTrue(bridge.setAllowsScreenControl(true, for: id))
+        let changedKey = "key-rotated"
+        bridge.remember(
+            LinkedDevice(
+                id: id, name: "MacBook", kind: .macBook,
+                publicKeyFingerprint: changedKey, grantedScope: .approve))
+        XCTAssertNil(bridge.device(fingerprint: firstKey))
+        XCTAssertFalse(bridge.device(fingerprint: changedKey)?.allowsScreenSharing ?? true)
+        XCTAssertFalse(bridge.device(fingerprint: changedKey)?.allowsScreenControl ?? true)
+
+        // Unlinking removes the device permanently.
+        XCTAssertTrue(bridge.setAllowsScreenSharing(true, for: id))
+        XCTAssertTrue(bridge.setAllowsScreenControl(true, for: id))
+        XCTAssertTrue(bridge.detach(id).persisted)
+        XCTAssertNil(OhmDeviceLinkBridge(archive: archive).device(fingerprint: changedKey))
     }
 
     private func makeInviteURL(hostName: String, expiresAt: Date) throws -> URL {

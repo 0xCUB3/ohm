@@ -956,8 +956,8 @@
 
         private var permissions: some View {
             VStack(alignment: .leading, spacing: 8) {
-                OrbitActivityPermissionRow(.accessibility, isAllowed: watcher.hasAccessibility, watcher: watcher)
-                OrbitActivityPermissionRow(.screenRecording, isAllowed: watcher.hasScreenRecording, watcher: watcher)
+                OrbitPermissionStatusRow(permission: .accessibility)
+                OrbitPermissionStatusRow(permission: .screenRecording)
             }
         }
 
@@ -968,44 +968,6 @@
                 watcher.preferences[keyPath: keyPath]
             } set: { value in
                 watcher.update { $0[keyPath: keyPath] = value }
-            }
-        }
-    }
-
-    /// One thing macOS has to allow, and the way to allow it.
-    struct OrbitActivityPermissionRow: View {
-        // MARK: - Variables
-
-        let title: String
-        let isAllowed: Bool
-        let canAsk: Bool
-        let allow: () -> Void
-
-        // MARK: - Initializers
-
-        init(_ title: String, isAllowed: Bool, canAsk: Bool, allow: @escaping () -> Void) {
-            (self.title, self.isAllowed, self.canAsk, self.allow) = (title, isAllowed, canAsk, allow)
-        }
-
-        init(_ permission: BrowserPermissionGuide.Permission, isAllowed: Bool, watcher: OhmMenuBarWatcher) {
-            self.init(permission.title, isAllowed: isAllowed, canAsk: false) {
-                watcher.openSystemSettings(for: permission)
-            }
-        }
-
-        // MARK: - Body
-
-        var body: some View {
-            HStack(spacing: 8) {
-                Image(systemName: isAllowed ? "checkmark.circle" : "exclamationmark.triangle")
-                    .foregroundStyle(isAllowed ? OhmStatusTone.success.color : OhmStatusTone.warning.color)
-                Text(verbatim: title)
-                Spacer()
-                if isAllowed {
-                    Text("Allowed").foregroundStyle(.secondary)
-                } else {
-                    Button(canAsk ? "Allow" : "Open System Settings", action: allow)
-                }
             }
         }
     }

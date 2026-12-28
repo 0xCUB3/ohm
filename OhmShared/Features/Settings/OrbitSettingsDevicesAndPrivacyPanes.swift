@@ -30,7 +30,7 @@ struct OrbitDevicesSettingsPane: View {
     @State private var pendingCopy: CloudCopyChoice?
     #if os(macOS)
         @State private var hasCopiedInvite = false
-        @State private var permissionCheckToken = 0
+        @State private var permissionMonitor = BrowserSystemPermissionMonitor.shared
     #endif
 
     private var deviceLink: DeviceLinkSessionStore? { ohm?.intelligence?.deviceLink }
@@ -70,7 +70,15 @@ struct OrbitDevicesSettingsPane: View {
                 }
             }
             .task { ohm?.activate() }
-            .onDisappear { deviceLink?.stopLinking() }
+            #if os(macOS)
+                .onAppear { permissionMonitor.startObserving() }
+                .onDisappear {
+                    permissionMonitor.stopObserving()
+                    deviceLink?.stopLinking()
+                }
+            #else
+                .onDisappear { deviceLink?.stopLinking() }
+            #endif
     }
 
     #if os(macOS)
@@ -289,9 +297,9 @@ struct OrbitDevicesSettingsPane: View {
                 isOn: deviceBinding(runsAsk && device.allowsScreenSharing, current: device.allowsScreenSharing) {
                     let saved = await deviceLink.setAllowsScreenSharing($0, for: device.id)
                     #if os(macOS)
-                        if saved, $0, !BrowserPermissionGuide.Permission.screenRecording.isAllowed() {
+                        if saved, $0, !permissionMonitor.isAllowed(.screenRecording) {
                             _ = await BrowserPermissionGuide.shared.grant(.screenRecording)
-                            permissionCheckToken &+= 1
+                            await permissionMonitor.refresh()
                         }
                     #endif
                 }
@@ -305,24 +313,23 @@ struct OrbitDevicesSettingsPane: View {
                     isOn: deviceBinding(device.allowsScreenControl, current: device.allowsScreenControl) {
                         let saved = await deviceLink.setAllowsScreenControl($0, for: device.id)
                         #if os(macOS)
-                            if saved, $0, !BrowserPermissionGuide.Permission.accessibility.isAllowed() {
+                            if saved, $0, !permissionMonitor.isAllowed(.accessibility) {
                                 _ = await BrowserPermissionGuide.shared.grant(.accessibility)
-                                permissionCheckToken &+= 1
+                                await permissionMonitor.refresh()
                             }
                         #endif
                     }
                 )
                 #if os(macOS)
-                    let _ = permissionCheckToken
-                    if !BrowserPermissionGuide.Permission.screenRecording.isAllowed() {
-                        screenSharePermissionRow(
-                            "Screen Recording needed for displays and windows",
-                            permission: .screenRecording)
+                    if !permissionMonitor.isAllowed(.screenRecording) {
+                        OrbitPermissionStatusRow(
+                            permission: .screenRecording,
+                            detail: String(localized: "Needed for displays and windows."))
                     }
-                    if device.allowsScreenControl && !BrowserPermissionGuide.Permission.accessibility.isAllowed() {
-                        screenSharePermissionRow(
-                            "Accessibility needed for mouse and keyboard control",
-                            permission: .accessibility)
+                    if device.allowsScreenControl && !permissionMonitor.isAllowed(.accessibility) {
+                        OrbitPermissionStatusRow(
+                            permission: .accessibility,
+                            detail: String(localized: "Needed for mouse and keyboard control."))
                     }
                 #endif
             }
@@ -365,35 +372,6 @@ struct OrbitDevicesSettingsPane: View {
                 #endif
         }
     }
-
-    #if os(macOS)
-        private func screenSharePermissionRow(
-            _ title: LocalizedStringKey, permission: BrowserPermissionGuide.Permission
-        ) -> some View {
-            HStack(alignment: .center, spacing: 12) {
-                Label {
-                    Text(title)
-                        .font(.caption)
-                        .foregroundStyle(.secondary)
-                } icon: {
-                    Image(systemName: "exclamationmark.triangle")
-                        .font(.caption)
-                        .foregroundStyle(.secondary)
-                        .frame(width: 18)
-                        .accessibilityHidden(true)
-                }
-                Spacer(minLength: 12)
-                Button("Allow…") {
-                    Task {
-                        _ = await BrowserPermissionGuide.shared.grant(permission)
-                        permissionCheckToken &+= 1
-                    }
-                }
-                .controlSize(.small)
-                .buttonStyle(.bordered)
-            }
-        }
-    #endif
 
     private func deviceBinding<T: Equatable>(
         _ value: T, current: T? = nil, _ set: @escaping @MainActor (T) async -> Void
@@ -624,6 +602,13 @@ struct OrbitPrivacySettingsPane: View {
                         }
                     }
                 }
+                OrbitSettingsRow("Permissions") {
+                    OrbitSystemPermissionsSection()
+                }
+                .orbitSettingsGroup()
+                OrbitSettingsCaption(
+                    Text("Updates automatically when you change a permission in System Settings."),
+                    underCheckbox: true)
             }
             .sheet(item: $sheet) { sheet in
                 if let space = selectedSpace {
@@ -695,6 +680,7 @@ struct OrbitPrivacySettingsPane: View {
                         }
                     }
                 }
+                OrbitSystemPermissionsSection()
             }
             .formStyle(.grouped)
         }

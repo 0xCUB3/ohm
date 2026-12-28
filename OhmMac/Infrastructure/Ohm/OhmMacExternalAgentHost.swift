@@ -422,12 +422,10 @@ final class OhmMacExternalAgentHost {
     private func approves(_ request: AgentApprovalRequest) async -> Bool {
         guard !Task.isCancelled else { return false }
         let signsIn = request.toolName == AgentToolDispatcher.signInTool
-        if !signsIn, let question = request.computer {
-            switch ComputerAppGrants.saved.decision(
-                for: question, hasFullAccess: OhmAskTrust.saved.dial == .handsFree)
-            {
+        if !signsIn, request.computer != nil {
+            switch OhmAskTrust.saved.decision(on: request) {
             case .allow: return true
-            case .refuse: return false
+            case .block: return false
             case .ask: break
             }
         }

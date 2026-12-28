@@ -118,16 +118,12 @@ struct OrbitBrowserImportSheet: View {
     }
 
     private var fullDiskAccessNotice: some View {
-        VStack(alignment: .leading, spacing: 8) {
-            OrbitSettingsCaption(
-                Text(
-                    "macOS requires Full Disk Access to read this browser’s data. Turn on Ohm in System Settings > Privacy & Security > Full Disk Access, then quit and reopen Ohm."
-                ),
-                isError: true
-            )
-            Button("Open Full Disk Access Settings", action: openFullDiskAccessSettings)
-                .controlSize(.small)
-        }
+        OrbitPermissionStatusRow(
+            permission: .fullDiskAccess,
+            detail: String(
+                localized:
+                    "macOS requires Full Disk Access to read this browser’s data. Turn it on in System Settings, then quit and reopen Ohm."
+            ))
     }
 
     private var selectionView: some View {
@@ -335,10 +331,6 @@ struct OrbitBrowserImportSheet: View {
         } else {
             Task { await loadSources() }
         }
-    }
-
-    private func openFullDiskAccessSettings() {
-        BrowserPermissionGuide.shared.show(.fullDiskAccess)
     }
 
     private func applyEmptyProfiles(for source: ImportSource) {

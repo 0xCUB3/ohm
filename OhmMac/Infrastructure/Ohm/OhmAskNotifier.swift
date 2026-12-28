@@ -266,10 +266,12 @@ final class OhmAskNotifier {
         if remote {
             guard !isAsleep, !isLocked, idleAge < 120 else { return false }
             guard [.authorized, .provisional].contains(settings.authorizationStatus) else { return false }
-        } else {
+        } else if settings.authorizationStatus == .notDetermined {
             guard (try? await center.requestAuthorization(options: [.alert, .sound])) == true,
                 calls[run.id]?.callID == run.callID
             else { return false }
+        } else if ![.authorized, .provisional].contains(settings.authorizationStatus) {
+            return false
         }
         guard enabled(for: run) else { return false }
         let thread = ask.chat(for: run.destination, allowingParent: false)

@@ -1022,7 +1022,7 @@ struct OrbitAskComposerView: View {
     }
 
     private func captureScreenArea() {
-        guard CGPreflightScreenCaptureAccess() else {
+        guard BrowserSystemPermissionMonitor.shared.isAllowed(.screenRecording) else {
             BrowserPermissionGuide.shared.show(.screenRecording)
             return
         }
