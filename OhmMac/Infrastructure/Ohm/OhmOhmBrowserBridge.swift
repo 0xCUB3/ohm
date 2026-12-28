@@ -2833,9 +2833,7 @@ struct BrowsingRecall {
         in query: String, now: Date = .now, calendar: Calendar = .current
     ) -> (range: Range<Date>, remainingQuery: String)? {
         let weekdays: [String: Int] = [
-            "sunday": 1, "sun": 1, "monday": 2, "mon": 2, "tuesday": 3, "tue": 3, "tues": 3,
-            "wednesday": 4, "wed": 4, "thursday": 5, "thu": 5, "thur": 5, "thurs": 5,
-            "friday": 6, "fri": 6, "saturday": 7, "sat": 7,
+            "sunday": 1, "monday": 2, "tuesday": 3, "wednesday": 4, "thursday": 5, "friday": 6, "saturday": 7,
         ]
         let tokens = query.split(whereSeparator: \.isWhitespace).map(String.init)
         var matchedDay: Date?

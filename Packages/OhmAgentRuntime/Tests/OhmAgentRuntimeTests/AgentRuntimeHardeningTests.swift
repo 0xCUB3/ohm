@@ -811,26 +811,26 @@ struct AgentRuntimeHardeningTests {
     func watchdogPausesWhileToolCallBusy() async {
         let clock = ActivityClock()
         let busy = Mutex(true)
-        let fired = Mutex(false)
+        let fired = Mutex<ContinuousClock.Instant?>(nil)
         let watchdog = clock.startWatchdog(
             timeoutSeconds: 0.6,
             isBusy: { busy.withLock { $0 } },
-            onTimeout: { fired.withLock { $0 = true } }
+            onTimeout: { fired.withLock { $0 = .now } }
         )
         defer { watchdog.cancel() }
 
         try? await Task.sleep(for: .milliseconds(900))
-        #expect(!fired.withLock { $0 })
+        #expect(fired.withLock { $0 } == nil)
 
+        let freed = ContinuousClock.now
         busy.withLock { $0 = false }
-        try? await Task.sleep(for: .milliseconds(50))
-        #expect(!fired.withLock { $0 })
 
         let deadline = ContinuousClock().now.advanced(by: .seconds(2))
-        while !fired.withLock({ $0 }) && ContinuousClock().now < deadline {
+        while fired.withLock({ $0 }) == nil, ContinuousClock().now < deadline {
             try? await Task.sleep(for: .milliseconds(15))
         }
-        #expect(fired.withLock { $0 })
+        let waited = fired.withLock { $0 }.map { freed.duration(to: $0) }
+        #expect(waited.map { $0 > .milliseconds(300) } == true, "It waits anew once nothing is busy.")
     }
 
     @Test("Claude marks persisted session started only on recognized JSON events")

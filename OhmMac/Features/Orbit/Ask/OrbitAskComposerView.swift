@@ -216,7 +216,6 @@ struct OrbitAskComposerView: View {
     @State private var isMovingToWorktree = false
     @State private var devErrors: PageDevToolsErrorSummary?
     @State private var cachedFolderProbe = FolderProbe(path: nil, exists: true, isGitRepo: false)
-    @State private var canDictate = OhmVoiceDictationController.isAvailable
     @AppStorage(AskFollowUpBehavior.storageKey) private var followUpBehavior = AskFollowUpBehavior.standard
 
     private var dictation: OhmVoiceDictationController { OhmMenuBarWatcher.shared.dictation }
@@ -487,7 +486,7 @@ struct OrbitAskComposerView: View {
                     }
                     Spacer(minLength: 4)
                     modelControls
-                    if canDictate, !isShutOut { micButton }
+                    if OhmVoiceDictationController.isAvailable, !isShutOut { micButton }
                     submitButton(activeRow: commandRow, sendEnabled: sendEnabled)
                 }
             }
@@ -1400,10 +1399,13 @@ struct OrbitAskComposerView: View {
     private func toggleDictation() {
         let origin = originCheck()
         let baseDraft = draftText
+        var written = baseDraft
         isComposerFocused = true
         dictation.toggleComposerDictation { spoken in
-            guard origin.isCurrent(), !isShutOut else { return }
-            replaceDraft(OhmVoiceDictationController.mergingDictation(spoken, onto: baseDraft))
+            // Words sent or changed meanwhile are the person's, and end the dictation.
+            guard origin.isCurrent(), !isShutOut, draftText == written else { return dictation.cancel() }
+            written = OhmVoiceDictationController.mergingDictation(spoken, onto: baseDraft)
+            replaceDraft(written)
         }
     }
 

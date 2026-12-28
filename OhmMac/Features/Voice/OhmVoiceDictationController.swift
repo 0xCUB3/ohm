@@ -35,17 +35,19 @@ final class OhmVoiceDictationController {
     private static let resultDelay: Duration = .seconds(2.5)
     /// Silence after speech that ends composer dictation automatically.
     private static let composerSilenceTimeout: TimeInterval = 2.2
+    /// How long composer dictation waits for the first word.
+    private static let composerPatience: TimeInterval = 10
     private static let silenceCheckInterval: Duration = .milliseconds(250)
 
     /// Whether on-device dictation is supported on this Mac without asking for permission.
-    static var isAvailable: Bool {
+    static let isAvailable: Bool = {
         guard Bundle.main.object(forInfoDictionaryKey: "NSSpeechRecognitionUsageDescription") != nil,
             let recognizer = SFSpeechRecognizer(),
             recognizer.supportsOnDeviceRecognition,
             recognizer.isAvailable
         else { return false }
         return true
-    }
+    }()
 
     /// Joins `spoken` onto `base` without duplicating spaces when refining partial dictation results.
     static func mergingDictation(_ spoken: String, onto base: String) -> String {
@@ -281,11 +283,12 @@ final class OhmVoiceDictationController {
 
     private func startSilenceWatch() {
         composerStop?.cancel()
+        let giveUpAt = Date().addingTimeInterval(Self.composerPatience)
         composerStop = Task { [weak self] in
             while !Task.isCancelled {
                 try? await Task.sleep(for: Self.silenceCheckInterval)
                 guard let self, self.isDictatingIntoComposer, !Task.isCancelled else { return }
-                if let last = self.lastSpokenAt, Date().timeIntervalSince(last) >= Self.composerSilenceTimeout {
+                if Date() >= self.lastSpokenAt?.addingTimeInterval(Self.composerSilenceTimeout) ?? giveUpAt {
                     self.finish()
                     return
                 }
