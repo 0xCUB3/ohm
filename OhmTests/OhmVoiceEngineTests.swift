@@ -189,9 +189,8 @@ final class OhmVoiceEngineTests: XCTestCase {
         closed.isClosed = true
         let excluded = await watcher.keepDictation("never kept", in: closed)
         XCTAssertNil(excluded)
-        let isSecure = ActivitySnapshotReader.isSecureInputActive()
         let kept = await watcher.keepDictation("ship the build", in: notes)
-        XCTAssertEqual(kept?.kind, .meetingAudio, "secure input \(isSecure), \(watcher.status)")
+        XCTAssertEqual(kept?.kind, .meetingAudio)
         XCTAssertEqual(kept.map { ContextEntry($0).isDictation }, true)
         let files = try FileManager.default.contentsOfDirectory(atPath: folder.path)
         XCTAssertTrue(files.allSatisfy { $0.hasPrefix("context.sqlite") }, "\(files)")
