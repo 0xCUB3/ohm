@@ -337,8 +337,10 @@ extension ProbeScript {
           };
 
           const genericTiles = () => {
-            const candidates = [...document.querySelectorAll("img, div, button, a, td")]
+            const candidates = [...document.querySelectorAll("img, div, td, span, [role='img']")]
               .filter((element) => {
+                if (element.matches("button, a, [role='button'], input, select, textarea")) return false;
+                if (element.closest("button, a, [role='button']")) return false;
                 if (!isVisible(element)) return false;
                 const rect = element.getBoundingClientRect();
                 if (rect.width < 40 || rect.height < 40 || rect.width > 220 || rect.height > 220) return false;
