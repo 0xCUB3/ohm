@@ -96,7 +96,8 @@ struct OrbitAskWorkingCard: View {
     let thread: BrowserAskThread
     let ask: AskSessionStore
     let item: OrbitAskPageCards.Item
-    @State private var picture: NSImage?
+    var isWatched: Bool = true
+    @State private var picture: CGImage?
     @State private var isHovered = false
 
     // MARK: - Body
@@ -111,15 +112,19 @@ struct OrbitAskWorkingCard: View {
                     switch item {
                     case .page(let page):
                         OrbitAskPagePicture(
-                            picture: $picture, model: model, entry: (page.tab, page.space), isLive: true, width: 400,
-                            finishedSteps: thread.runningTurn?.steps.count { $0.isFinished } ?? 0, pointerSize: 11
+                            picture: $picture, model: model, entry: (page.tab, page.space), isWatched: isWatched,
+                            room: CGSize(width: 84, height: 52), isLive: true, pointerSize: 11
                         ).frame(width: 84, height: 52)
                     case .app(let app):
                         OrbitAskAppPicture(app: app, room: CGSize(width: 84, height: 52), pointerSize: 11)
                     case .remote(let surface):
                         let size = surface.pictureSize(in: CGSize(width: 84, height: 52))
-                        OrbitAskRemotePreviewImage(surface: surface, symbolSize: 13, placeholderRingSize: 12)
-                            .frame(width: size.width, height: size.height)
+                        OrbitAskRemotePreviewImage(
+                            surface: surface, symbolSize: 13, placeholderRingSize: 12, takeover: ask.takeover,
+                            threadID: thread.id, hostDeviceID: thread.hostDeviceID,
+                            remoteSessionID: thread.remoteSessionID, isWatched: isWatched
+                        )
+                        .frame(width: size.width, height: size.height)
                     }
                 }
                 .background(.background).clipShape(.rect(cornerRadius: 5))
@@ -139,29 +144,55 @@ struct OrbitAskWorkingCard: View {
     }
 }
 
-/// Periodically refreshed redacted picture of a page while it is live.
+/// Event-driven redacted picture of a local page supplied by `OhmPagePreviewCoordinator`.
+/// Takes zero captures when `isWatched` is false or while the page stands still.
 struct OrbitAskPagePicture: View {
-    @Binding var picture: NSImage?
+    // MARK: - Types
+
+    private struct WatchKey: Equatable {
+        let tabID: UUID
+        let isWatched: Bool
+        let isLocked: Bool
+        let pixelWidth: Int
+        let pixelHeight: Int
+    }
+
+    // MARK: - Variables
+
+    @Binding var picture: CGImage?
     let model: BrowserRootModel
     let entry: (tab: TabStateModel, space: SpaceModel)
+    let isWatched: Bool
+    let room: CGSize
     let isLive: Bool
-    var width: CGFloat = 760
-    var finishedSteps = 0
     var pointerSize: CGFloat = 15
-    @State private var lastCaptureUptime: TimeInterval = 0
 
-    private var isLoading: Bool { page()?.live.isLoading == true }
+    @Environment(\.displayScale) private var displayScale
+    @State private var watchID = UUID()
+
+    private var watchKey: WatchKey {
+        let scale = max(1, displayScale)
+        return WatchKey(
+            tabID: entry.tab.id, isWatched: isWatched, isLocked: model.spaceAccess.isLocked(entry.space),
+            pixelWidth: max(64, Int((room.width * scale).rounded())),
+            pixelHeight: max(64, Int((room.height * scale).rounded())))
+    }
+
+    // MARK: - Body
 
     var body: some View {
         ZStack {
             if let picture {
                 Color.clear.overlay(alignment: .top) {
-                    Image(nsImage: picture).resizable().aspectRatio(contentMode: .fill).overlay {
-                        if isLive {
-                            OhmAgentPointerView(
-                                mark: OhmPageMarks.shared.marks[entry.tab.id], size: pointerSize, stays: true)
+                    Image(decorative: picture, scale: max(1, displayScale))
+                        .resizable()
+                        .aspectRatio(contentMode: .fill)
+                        .overlay {
+                            if isLive {
+                                OhmAgentPointerView(
+                                    mark: OhmPageMarks.shared.marks[entry.tab.id], size: pointerSize, stays: true)
+                            }
                         }
-                    }
                 }.transition(.opacity)
             } else {
                 OrbitTabFaviconView(
@@ -169,36 +200,33 @@ struct OrbitAskPagePicture: View {
                 ).opacity(0.5).frame(maxWidth: .infinity, maxHeight: .infinity)
             }
         }
-        .task(id: isLive) {
-            repeat {
-                await look()
-                if isLive { try? await Task.sleep(for: .milliseconds(1_200)) }
-            } while isLive && !Task.isCancelled
-        }
-        .task(id: finishedSteps) {
-            guard isLive, finishedSteps > 0, ProcessInfo.processInfo.systemUptime - lastCaptureUptime >= 0.8 else {
+        .task(id: watchKey) {
+            let key = watchKey
+            guard key.isWatched, !key.isLocked, let targetPage = page(), !targetPage.isPrivateBrowsing else {
+                OhmPagePreviewCoordinator.shared.unregisterLocal(watchID: watchID)
+                if key.isLocked { picture = nil }
                 return
             }
-            await look()
+            let space = entry.space
+            OhmPagePreviewCoordinator.shared.registerLocal(
+                watchID: watchID, page: targetPage, pixelWidth: key.pixelWidth, pixelHeight: key.pixelHeight,
+                isAllowed: { [model] in !model.spaceAccess.isLocked(space) && !model.browser.isPrivateBrowsing },
+                deliver: { [self] image in
+                    withAnimation(picture == nil ? OhmMotion.hoverFade : nil) { picture = image }
+                })
         }
-        .task(id: isLoading) {
-            guard isLive || picture == nil, !isLoading else { return }
-            for wait in [0.3, 1.5] {
-                try? await Task.sleep(for: .seconds(wait))
-                if !Task.isCancelled, isLive || picture == nil { await look() }
+        .onDisappear {
+            OhmPagePreviewCoordinator.shared.unregisterLocal(watchID: watchID)
+        }
+        .onChange(of: model.spaceAccess.isLocked(entry.space)) { _, isLocked in
+            if isLocked {
+                OhmPagePreviewCoordinator.shared.unregisterLocal(watchID: watchID)
+                picture = nil
             }
         }
-        .onChange(of: model.spaceAccess.isLocked(entry.space)) { _, isLocked in if isLocked { picture = nil } }
     }
 
-    private func look() async {
-        guard let page = page(), !model.spaceAccess.isLocked(entry.space),
-            let image = await page.coveredPicture(width: width),
-            !Task.isCancelled, !model.spaceAccess.isLocked(entry.space)
-        else { return }
-        lastCaptureUptime = ProcessInfo.processInfo.systemUptime
-        withAnimation(picture == nil ? OhmMotion.hoverFade : nil) { picture = image }
-    }
+    // MARK: - Actions
 
     private func page() -> BrowserPage? {
         model.pages.residentPage(

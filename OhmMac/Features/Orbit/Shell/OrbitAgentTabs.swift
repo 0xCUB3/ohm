@@ -360,11 +360,14 @@ private struct OrbitAgentPreviewPicture: View {
 
     let item: OrbitAskPageCards.Item
     let model: BrowserRootModel
+    let thread: BrowserAskThread
+    let ask: AskSessionStore
     let room: CGSize
     let isLive: Bool
+    let isWatched: Bool
     var finishedSteps = 0
     var pointerSize: CGFloat = 15
-    @State private var picture: NSImage?
+    @State private var picture: CGImage?
     /// The last click made while the picture shows.
     @State private var click: OhmAgentMark?
 
@@ -374,14 +377,16 @@ private struct OrbitAgentPreviewPicture: View {
         switch item {
         case .page(let page):
             OrbitAskPagePicture(
-                picture: $picture, model: model, entry: (page.tab, page.space), isLive: isLive,
-                finishedSteps: finishedSteps, pointerSize: pointerSize
+                picture: $picture, model: model, entry: (page.tab, page.space), isWatched: isWatched,
+                room: room, isLive: isLive, pointerSize: pointerSize
             )
             .frame(width: room.width, height: room.height)
             .overlay {
                 if isLive, let picture, let click {
                     OrbitAgentClickPulse(size: pointerSize * 2)
-                        .position(Self.place(click.place, of: picture.size, in: room))
+                        .position(
+                            Self.place(click.place, of: CGSize(width: picture.width, height: picture.height), in: room)
+                        )
                         .id(click.id)
                 }
             }
@@ -392,8 +397,12 @@ private struct OrbitAgentPreviewPicture: View {
             OrbitAskAppPicture(app: app, room: room, pointerSize: pointerSize).frame(width: room.width)
         case .remote(let surface):
             let size = surface.pictureSize(in: room)
-            OrbitAskRemotePreviewImage(surface: surface, symbolSize: 24, placeholderRingSize: 16)
-                .frame(width: size.width, height: size.height).frame(width: room.width)
+            OrbitAskRemotePreviewImage(
+                surface: surface, symbolSize: 24, placeholderRingSize: 16, takeover: ask.takeover,
+                threadID: thread.id, hostDeviceID: thread.hostDeviceID, remoteSessionID: thread.remoteSessionID,
+                isWatched: isWatched
+            )
+            .frame(width: size.width, height: size.height).frame(width: room.width)
         }
     }
 
@@ -589,7 +598,8 @@ private struct OrbitAgentPreviewCard: View {
                 .frame(height: Self.headerHeight)
                 Rectangle().fill(.separator).frame(height: 0.5)
                 OrbitAgentPreviewPicture(
-                    item: item, model: model, room: room, isLive: isWorking && isWatched,
+                    item: item, model: model, thread: thread, ask: ask, room: room,
+                    isLive: isWorking && isWatched, isWatched: isWatched,
                     finishedSteps: thread.runningTurn?.steps.count { $0.isFinished } ?? 0
                 )
                 .clipped()

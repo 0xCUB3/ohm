@@ -81,7 +81,7 @@ struct OrbitApprovalCard: View {
         guard showsRemotePreview else { return nil }
         return ask.takeover.surfaces(
             for: thread.id, hostDeviceID: thread.hostDeviceID, remoteSessionID: thread.remoteSessionID
-        ).first(where: { $0.previewJPEG != nil })?.previewJPEG
+        ).compactMap { ask.takeover.previewData(for: $0.id, in: thread.id) ?? $0.previewJPEG }.first
     }
     private var errorMessage: String? {
         if let codeError { return codeError }

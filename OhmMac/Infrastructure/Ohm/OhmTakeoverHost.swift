@@ -172,6 +172,9 @@ final class OhmTakeoverHost {
             onCloseSurface: { [weak self] request, peer in
                 await self?.closeSurface(request, peer: peer) ?? false
             },
+            onWatchPreviews: { [weak self] request, peer in
+                await self?.watchPreviews(request, peer: peer) ?? false
+            },
             onOpen: { [weak self] request, peer in
                 guard let self else { throw DeviceLinkError.transportClosed }
                 return try await self.open(request, peer: peer)
@@ -324,6 +327,120 @@ final class OhmTakeoverHost {
             surfaces.append(item.surface)
         }
         return RemoteAgentSurfacesResponse(surfaces: surfaces)
+    }
+
+    private func watchPreviews(_ request: PreviewWatchRequest, peer: PeerContext) async -> Bool {
+        if request.entries.isEmpty {
+            OhmPagePreviewCoordinator.shared.updateRemoteChat(
+                peerFingerprint: peer.publicKeyFingerprint, sessionID: peer.sessionID, chatID: request.chatID,
+                entries: [], resolve: { _ in nil })
+            return true
+        }
+        guard await isSessionCurrent(for: peer), shareableThread(request.chatID, for: peer) != nil else {
+            OhmPagePreviewCoordinator.shared.updateRemoteChat(
+                peerFingerprint: peer.publicKeyFingerprint, sessionID: peer.sessionID, chatID: request.chatID,
+                entries: [], resolve: { _ in nil })
+            return false
+        }
+        let devices = await Self.devices(of: request.chatID)
+        guard await isSessionCurrent(for: peer), let (store, thread) = shareableThread(request.chatID, for: peer) else {
+            return false
+        }
+        let workedTabIDs = Set(store.previewTabIDs[thread.id] ?? [])
+        let usedApps = OhmUsedApps.shared.apps(of: thread.id)
+        let spaces = unlockedShareableSpaces()
+        let deviceMap = Dictionary(uniqueKeysWithValues: devices.map { (token(forDevice: $0.id), $0) })
+
+        OhmPagePreviewCoordinator.shared.updateRemoteChat(
+            peerFingerprint: peer.publicKeyFingerprint, sessionID: peer.sessionID, chatID: request.chatID,
+            entries: request.entries
+        ) { [weak self] surfaceID in
+            guard let self else { return nil }
+            for space in spaces {
+                if let tab = space.tabs.models.first(where: {
+                    $0.id == surfaceID && OhmOhmBrowserBridge.showsWebPage($0)
+                        && ($0.agentID == thread.id || workedTabIDs.contains($0.id))
+                }),
+                    let page = self.application.pages.residentPage(
+                        matching: .init(tabID: tab.id, spaceID: space.id, profileID: space.profileID))
+                {
+                    let tabID = tab.id
+                    let spaceID = space.id
+                    return (
+                        pageID: page.enginePage.id,
+                        target: .init(
+                            source: .browserPage(page),
+                            validate: { [weak self] in
+                                guard let self, await self.isSessionCurrent(for: peer),
+                                    let (liveStore, liveThread) = self.shareableThread(request.chatID, for: peer)
+                                else { return false }
+                                let liveWorked = Set(liveStore.previewTabIDs[liveThread.id] ?? [])
+                                return self.unlockedShareableSpaces().first(where: { $0.id == spaceID })?.tabs.models
+                                    .contains(where: {
+                                        $0.id == tabID && OhmOhmBrowserBridge.showsWebPage($0)
+                                            && ($0.agentID == liveThread.id || liveWorked.contains($0.id))
+                                    }) == true
+                            },
+                            emit: { [weak self] preview in
+                                guard let self, let server = self.server,
+                                    let wire = try? TakeoverWire.encodePreview(preview)
+                                else { return false }
+                                return await server.emitUnicastEvent(
+                                    wire, toPeerFingerprint: peer.publicKeyFingerprint, sessionID: peer.sessionID,
+                                    requiredScope: .approve, requiresRemoteTakeover: true)
+                            })
+                    )
+                }
+            }
+            if let app = usedApps.first(where: { self.tokenForApp($0) == surfaceID }), let window = app.window {
+                let appID = app.id
+                return (
+                    pageID: nil,
+                    target: .init(
+                        source: .appWindow(app, window),
+                        validate: { [weak self] in
+                            guard let self, await self.isSessionCurrent(for: peer),
+                                let (_, liveThread) = self.shareableThread(request.chatID, for: peer)
+                            else { return false }
+                            return OhmUsedApps.shared.apps(of: liveThread.id).contains {
+                                $0.id == appID && $0.window != nil
+                            }
+                        },
+                        emit: { [weak self] preview in
+                            guard let self, let server = self.server,
+                                let wire = try? TakeoverWire.encodePreview(preview)
+                            else { return false }
+                            return await server.emitUnicastEvent(
+                                wire, toPeerFingerprint: peer.publicKeyFingerprint, sessionID: peer.sessionID,
+                                requiredScope: .approve, requiresRemoteTakeover: true)
+                        })
+                )
+            }
+            if let device = deviceMap[surfaceID] {
+                let deviceID = device.id
+                return (
+                    pageID: nil,
+                    target: .init(
+                        source: .device(OhmTakeoverDevice(device, viewer: "")),
+                        validate: { [weak self] in
+                            guard let self, await self.isSessionCurrent(for: peer),
+                                self.shareableThread(request.chatID, for: peer) != nil
+                            else { return false }
+                            return await Self.devices(of: request.chatID).contains { $0.id == deviceID }
+                        },
+                        emit: { [weak self] preview in
+                            guard let self, let server = self.server,
+                                let wire = try? TakeoverWire.encodePreview(preview)
+                            else { return false }
+                            return await server.emitUnicastEvent(
+                                wire, toPeerFingerprint: peer.publicKeyFingerprint, sessionID: peer.sessionID,
+                                requiredScope: .approve, requiresRemoteTakeover: true)
+                        })
+                )
+            }
+            return nil
+        }
+        return true
     }
 
     private func closeSurface(_ request: RemoteCloseSurfaceRequest, peer: PeerContext) async -> Bool {
@@ -592,6 +709,7 @@ final class OhmTakeoverHost {
 
     /// Terminates any active session owned by `(fingerprint, sessionID)` immediately without auto-resuming agents.
     func handleSessionEnded(fingerprint: String, sessionID: UUID, peerID: UUID) async {
+        OhmPagePreviewCoordinator.shared.clearPeer(fingerprint: fingerprint, sessionID: sessionID)
         guard let session = active,
             session.peer.publicKeyFingerprint == fingerprint
                 && session.peer.sessionID == sessionID && session.peer.peerID == peerID
@@ -601,6 +719,7 @@ final class OhmTakeoverHost {
     }
 
     func stopAll(reason: TakeoverEndReason = .hostStopped) async {
+        OhmPagePreviewCoordinator.shared.clearAllRemote()
         guard let active else { return }
         active.gate.revoke()
         await endSession(active, reason: reason, notifyPeer: reason != .disconnected)

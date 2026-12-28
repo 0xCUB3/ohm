@@ -192,7 +192,6 @@ private struct OrbitAskTabContent: View, Equatable {
     private struct ConversationItemKey: Equatable {
         let id: String
         let isWorking: Bool
-        let previewLength: Int
     }
 
     private struct ThreadChromeKey: Equatable {
@@ -243,6 +242,7 @@ private struct OrbitAskTabContent: View, Equatable {
         let hidesPages: Bool
         let hiddenPreviews: Set<String>
         let isWindowHidden: Bool
+        let isMacAsleep: Bool
         let isDrawerPresented: Bool
     }
 
@@ -323,7 +323,7 @@ private struct OrbitAskTabContent: View, Equatable {
     @AppStorage(OrbitAskPageCards.hiddenKey) private var hidesPages = false
     /// The cards the person put away, by what they show.
     @State private var hiddenPreviews: Set<String> = []
-    @State private var approvalPicture: NSImage?
+    @State private var approvalPicture: CGImage?
     @State private var finder = OrbitAskFinder()
     @State private var quoting = OrbitAskQuoting()
     @State private var pace = OrbitAskPace()
@@ -333,6 +333,7 @@ private struct OrbitAskTabContent: View, Equatable {
     @State private var previewedFile: OrbitAskPreviewedFile?
     @State private var surfaceID = UUID()
     @State private var windowHidden = false
+    @State private var isMacAsleep = false
     @State private var scrollToBottomTrigger = 0
     @State private var lastObservedTurnState = TurnScrollKey(threadID: nil, turnCount: 0)
     @State private var activeRemoteRunningThreadIDs: Set<UUID> = []
@@ -349,8 +350,12 @@ private struct OrbitAskTabContent: View, Equatable {
 
     private var spaceID: UUID? { model?.browser.shownSpace?.id }
     private var activeThreadID: UUID? { thread?.id }
+    private var isPreviewWatched: Bool {
+        appearsActive && !windowHidden && !isMacAsleep && !hidesPages && (!isDrawer || isDrawerPresented)
+    }
+
     private var visibleThreadID: UUID? {
-        guard !windowHidden else { return nil }
+        guard !windowHidden, !isMacAsleep else { return nil }
         guard !header.showsThreadList, !isDrawer || isDrawerPresented else { return nil }
         return activeThreadID
     }
@@ -413,7 +418,7 @@ private struct OrbitAskTabContent: View, Equatable {
                         isComposerFocused: isComposerFocused || isDrawerActive || finder.isShown,
                         focusRequest: focusRequest, scrollToBottomTrigger: scrollToBottomTrigger,
                         hidesPages: hidesPages, hiddenPreviews: hiddenPreviews, isWindowHidden: windowHidden,
-                        isDrawerPresented: isDrawerPresented)
+                        isMacAsleep: isMacAsleep, isDrawerPresented: isDrawerPresented)
                     OrbitAskKept(key: conversationKey) { conversation(in: room, items: items) }.equatable()
                 }
             }
@@ -509,6 +514,18 @@ private struct OrbitAskTabContent: View, Equatable {
         .onReceive(NotificationCenter.default.publisher(for: NSWindow.didChangeOcclusionStateNotification)) { note in
             guard let window = note.object as? NSWindow, window === model?.pages.presentationWindow else { return }
             windowHidden = window.isMiniaturized || !window.occlusionState.contains(.visible)
+        }
+        .onReceive(NSWorkspace.shared.notificationCenter.publisher(for: NSWorkspace.willSleepNotification)) { _ in
+            isMacAsleep = true
+        }
+        .onReceive(NSWorkspace.shared.notificationCenter.publisher(for: NSWorkspace.screensDidSleepNotification)) { _ in
+            isMacAsleep = true
+        }
+        .onReceive(NSWorkspace.shared.notificationCenter.publisher(for: NSWorkspace.didWakeNotification)) { _ in
+            isMacAsleep = false
+        }
+        .onReceive(NSWorkspace.shared.notificationCenter.publisher(for: NSWorkspace.screensDidWakeNotification)) { _ in
+            isMacAsleep = false
         }
         .onChange(of: presentedDestination, initial: true) { _, destination in
             guard let destination, ask.notificationDestination == destination,
@@ -711,19 +728,16 @@ private struct OrbitAskTabContent: View, Equatable {
 
     private static func itemKey(_ item: OrbitAskPageCards.Item) -> ConversationItemKey {
         switch item {
-        case .page(let page): ConversationItemKey(id: page.id.uuidString, isWorking: false, previewLength: 0)
-        case .app(let app):
-            ConversationItemKey(id: app.id, isWorking: app.phase == .working, previewLength: 0)
+        case .page(let page): ConversationItemKey(id: page.id.uuidString, isWorking: false)
+        case .app(let app): ConversationItemKey(id: app.id, isWorking: app.phase == .working)
         case .remote(let surface):
-            ConversationItemKey(
-                id: "remote-\(surface.id.uuidString)", isWorking: surface.isWorking,
-                previewLength: surface.previewJPEG?.count ?? 0)
+            ConversationItemKey(id: "remote-\(surface.id.uuidString)", isWorking: surface.isWorking)
         }
     }
 
     /// What the pages of a chat on a paired Mac are read again for, or nil where none show.
     private var remoteSurfaceLoadKey: RemoteSurfaceLoadKey? {
-        guard OhmAIFeatures.shared.isEnabled, !hidesPages, appearsActive, !isDrawer || isDrawerPresented,
+        guard OhmAIFeatures.shared.isEnabled, isPreviewWatched,
             let thread, visibleThreadID == thread.id,
             let hostID = thread.hostDeviceID
         else { return nil }
@@ -738,11 +752,13 @@ private struct OrbitAskTabContent: View, Equatable {
         if key.isRunning {
             activeRemoteRunningThreadIDs.insert(key.threadID)
             fetchedSettledRemoteKeys.remove(sessionKey)
-            while !Task.isCancelled && OhmAIFeatures.shared.isEnabled && !hidesPages && appearsActive {
+            while !Task.isCancelled && OhmAIFeatures.shared.isEnabled && isPreviewWatched {
+                let needsLegacyPreviews = !ask.takeover.supportsPreviewStream(on: key.hostID)
                 await ask.takeover.refreshSurfaces(
-                    for: key.threadID, remoteSessionID: sessionID, hostDeviceID: key.hostID, includePreviews: true)
-                guard !Task.isCancelled, OhmAIFeatures.shared.isEnabled, !hidesPages, appearsActive else { return }
-                try? await Task.sleep(for: .milliseconds(1_500))
+                    for: key.threadID, remoteSessionID: sessionID, hostDeviceID: key.hostID,
+                    includePreviews: needsLegacyPreviews)
+                guard !Task.isCancelled, OhmAIFeatures.shared.isEnabled, isPreviewWatched else { return }
+                try? await Task.sleep(for: .milliseconds(needsLegacyPreviews ? 1_500 : 3_000))
             }
             return
         }
@@ -750,8 +766,10 @@ private struct OrbitAskTabContent: View, Equatable {
         let justFinished = activeRemoteRunningThreadIDs.contains(key.threadID)
         let needsInitialFetch = !fetchedSettledRemoteKeys.contains(sessionKey)
         guard justFinished || needsInitialFetch else { return }
+        let needsLegacyPreviews = !ask.takeover.supportsPreviewStream(on: key.hostID)
         let refreshed = await ask.takeover.refreshSurfaces(
-            for: key.threadID, remoteSessionID: sessionID, hostDeviceID: key.hostID, includePreviews: true)
+            for: key.threadID, remoteSessionID: sessionID, hostDeviceID: key.hostID,
+            includePreviews: needsLegacyPreviews)
         guard refreshed, !Task.isCancelled else { return }
         activeRemoteRunningThreadIDs.remove(key.threadID)
         fetchedSettledRemoteKeys.insert(sessionKey)
@@ -935,7 +953,9 @@ private struct OrbitAskTabContent: View, Equatable {
                                 thread.pendingQuestion == nil
                             {
                                 dockCard(
-                                    OrbitAskWorkingCard(model: model, thread: thread, ask: ask, item: working),
+                                    OrbitAskWorkingCard(
+                                        model: model, thread: thread, ask: ask, item: working,
+                                        isWatched: isPreviewWatched),
                                     id: working.id)
                             }
                             approvalDock
@@ -952,7 +972,7 @@ private struct OrbitAskTabContent: View, Equatable {
                     .geometryGroup()
                     if room.showsPages, let model, let thread {
                         OrbitAgentPreviewRail(
-                            model: model, thread: thread, ask: ask, items: items, isWatched: !windowHidden
+                            model: model, thread: thread, ask: ask, items: items, isWatched: isPreviewWatched
                         ) { hiddenPreviews.insert($0) }
                         .id(thread.id).transition(.move(edge: .trailing).combined(with: .opacity))
                     }
@@ -980,7 +1000,7 @@ private struct OrbitAskTabContent: View, Equatable {
             Spacer(minLength: 0)
             if !room.hasRoom, let model, let thread, !chatItems.isEmpty {
                 OrbitAgentPreviewsButton(
-                    model: model, thread: thread, ask: ask, items: chatItems, isWatched: !windowHidden
+                    model: model, thread: thread, ask: ask, items: chatItems, isWatched: isPreviewWatched
                 )
                 .modifier(OrbitTabStripSurface(isShown: true, isInteractive: true))
             }
@@ -1077,7 +1097,8 @@ private struct OrbitAskTabContent: View, Equatable {
                 } label: {
                     let height: CGFloat = isDrawer ? 200 : 300
                     OrbitAskPagePicture(
-                        picture: $approvalPicture, model: model, entry: page, isLive: true, width: 1200
+                        picture: $approvalPicture, model: model, entry: page, isWatched: isPreviewWatched,
+                        room: CGSize(width: height * 1.6, height: height), isLive: true
                     )
                     .frame(maxWidth: height * 1.6, maxHeight: height).clipShape(.rect(cornerRadius: 8))
                     .overlay { RoundedRectangle(cornerRadius: 8).strokeBorder(.separator, lineWidth: 0.5) }
@@ -1316,7 +1337,7 @@ private struct OrbitAskTabContent: View, Equatable {
                 }
             } footer: {
                 if showsInlineRemoteDeck {
-                    OrbitAskInlineRemoteDeckSlot(thread: thread, ask: ask)
+                    OrbitAskInlineRemoteDeckSlot(thread: thread, ask: ask, isWatched: isPreviewWatched)
                 }
                 OrbitAskWaitingForBackgroundRow(thread: thread, ask: ask, onOpenChat: actions.open)
             }
@@ -1465,6 +1486,7 @@ private struct OrbitAskDrawerFocusProbe: NSViewRepresentable {
 private struct OrbitAskInlineRemoteDeckSlot: View {
     let thread: BrowserAskThread
     let ask: AskSessionStore
+    var isWatched: Bool = true
 
     var body: some View {
         let remoteSurfaces = ask.takeover.surfaces(
@@ -1475,7 +1497,8 @@ private struct OrbitAskInlineRemoteDeckSlot: View {
                 thread: thread,
                 ask: ask,
                 hostName: ask.hostName(for: thread.hostDeviceID),
-                hostSymbol: ask.hosts.first { $0.id == thread.hostDeviceID }?.symbol ?? "desktopcomputer"
+                hostSymbol: ask.hosts.first { $0.id == thread.hostDeviceID }?.symbol ?? "desktopcomputer",
+                isWatched: isWatched
             )
         }
     }

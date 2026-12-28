@@ -22,6 +22,7 @@ struct BrowserPageNavigationCommitted: BrowserPageEngineEvent {
         page.linkHover?.didCommitNavigation()
         page.mediaSessionCoordinator?.didCommitNavigation()
         page.committedNavigationCount += 1
+        OhmPagePreviewCoordinator.shared.markPageDirty(page.enginePage.id, reinstallObserver: !isLoading)
         if !isLoading {
             page.completedNavigationCount += 1
             Task { [weak page] in await page?.refreshReaderModeAvailability() }

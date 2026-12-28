@@ -15,6 +15,7 @@ struct BrowserPageLoadingChanged: BrowserPageEngineEvent {
         // without committing.
         page.linkHover?.didFailNavigation()
         page.mediaSessionCoordinator?.didFinishNavigation()
+        OhmPagePreviewCoordinator.shared.pageDidFinishLoad(page)
         if page.hasCommittedNavigationAwaitingCompletion {
             page.hasCommittedNavigationAwaitingCompletion = false
             page.completedNavigationCount += 1

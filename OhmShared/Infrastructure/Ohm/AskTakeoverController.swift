@@ -420,6 +420,18 @@ enum AskTakeoverDecoder {
         decodeJPEG(data, frame: nil)
     }
 
+    static func decodePreview(_ data: Data, format: PreviewImageFormat) -> CGImage? {
+        let expectedUTI = format == .heic ? "public.heic" : "public.jpeg"
+        guard data.count <= TakeoverWire.maxPreviewPayloadBytes,
+            let source = CGImageSourceCreateWithData(data as CFData, nil),
+            CGImageSourceGetType(source) as String? == expectedUTI,
+            let properties = CGImageSourceCopyPropertiesAtIndex(source, 0, nil) as? [CFString: Any],
+            let width = properties[kCGImagePropertyPixelWidth] as? Int, (1...1024).contains(width),
+            let height = properties[kCGImagePropertyPixelHeight] as? Int, (1...1024).contains(height)
+        else { return nil }
+        return CGImageSourceCreateImageAtIndex(source, 0, [kCGImageSourceShouldCacheImmediately: true] as CFDictionary)
+    }
+
     @concurrent static func decodeStill(_ frame: TakeoverFrameEvent) async -> CGImage? {
         decodeJPEG(frame.payload, frame: frame)
     }
@@ -606,6 +618,26 @@ struct AskViewerInputGate {
 final class AskTakeoverController {
     // MARK: - Types
 
+    struct PreviewSnapshot {
+        let contentKey: String
+        let width: Int
+        let height: Int
+        let image: CGImage
+        let data: Data
+    }
+
+    private struct PreviewInterestKey: Hashable {
+        let threadID: UUID
+        let surfaceID: UUID
+    }
+
+    private struct PreviewInterest: Equatable {
+        let hostDeviceID: UUID
+        let remoteSessionID: UUID
+        let pixelWidth: Int
+        let pixelHeight: Int
+    }
+
     private struct ThreadSurfaceState {
         let hostDeviceID: UUID
         let remoteSessionID: UUID
@@ -748,6 +780,13 @@ final class AskTakeoverController {
     private var surfaceStateByThread: [UUID: ThreadSurfaceState] = [:]
     /// Per-host advertisement of whether Remote Live Page is enabled for this device (`nil` until reported).
     private(set) var hostAllowsRemoteTakeover: [UUID: Bool] = [:]
+    /// Per-host preview stream capability (`false` only once an older host rejects `watchPreviews`).
+    private var hostSupportsPreviewStream: [UUID: Bool] = [:]
+    private var previewSnapshots: [PreviewInterestKey: PreviewSnapshot] = [:]
+    @ObservationIgnored private var previewInterests: [PreviewInterestKey: PreviewInterest] = [:]
+    @ObservationIgnored private var previewSyncTasks: [UUID: Task<Void, Never>] = [:]
+    @ObservationIgnored private var previewStreamTasks: [UUID: Task<Void, Never>] = [:]
+    @ObservationIgnored private var previewHeartbeatTasks: [UUID: Task<Void, Never>] = [:]
 
     @ObservationIgnored let picture = AskLivePicture()
     @ObservationIgnored private let bridge: OhmDeviceLinkBridge
@@ -802,11 +841,157 @@ final class AskTakeoverController {
         return hostAllowsRemoteTakeover[hostDeviceID] ?? true
     }
 
+    func supportsPreviewStream(on hostDeviceID: UUID?) -> Bool {
+        guard let hostDeviceID else { return false }
+        return hostSupportsPreviewStream[hostDeviceID] ?? true
+    }
+
+    func previewSnapshot(for surfaceID: UUID, in threadID: UUID) -> PreviewSnapshot? {
+        previewSnapshots[PreviewInterestKey(threadID: threadID, surfaceID: surfaceID)]
+    }
+
+    func previewData(for surfaceID: UUID, in threadID: UUID) -> Data? {
+        previewSnapshots[PreviewInterestKey(threadID: threadID, surfaceID: surfaceID)]?.data
+    }
+
+    func setPreviewInterest(
+        for surfaceID: UUID, in threadID: UUID, hostDeviceID: UUID, remoteSessionID: UUID,
+        pixelWidth: Int, pixelHeight: Int
+    ) {
+        guard allowsRemoteTakeover(on: hostDeviceID), supportsPreviewStream(on: hostDeviceID) else { return }
+        let key = PreviewInterestKey(threadID: threadID, surfaceID: surfaceID)
+        let clampedW = max(64, min(1024, pixelWidth))
+        let clampedH = max(64, min(1024, pixelHeight))
+        let next = PreviewInterest(
+            hostDeviceID: hostDeviceID, remoteSessionID: remoteSessionID, pixelWidth: clampedW, pixelHeight: clampedH)
+        guard previewInterests[key] != next else { return }
+        previewInterests[key] = next
+        schedulePreviewSync(forHost: hostDeviceID, chatID: remoteSessionID)
+    }
+
+    func removePreviewInterest(for surfaceID: UUID, in threadID: UUID) {
+        let key = PreviewInterestKey(threadID: threadID, surfaceID: surfaceID)
+        guard let removed = previewInterests.removeValue(forKey: key) else { return }
+        previewSnapshots.removeValue(forKey: key)
+        schedulePreviewSync(forHost: removed.hostDeviceID, chatID: removed.remoteSessionID)
+    }
+
+    func applyPreviewEvent(_ event: PreviewImageEvent, on hostDeviceID: UUID) async {
+        let matches = previewInterests.filter {
+            $0.value.hostDeviceID == hostDeviceID && $0.value.remoteSessionID == event.chatID
+                && $0.key.surfaceID == event.surfaceID
+        }
+        guard !matches.isEmpty else { return }
+        if matches.allSatisfy({ previewSnapshots[$0.key]?.contentKey == event.contentKey }) { return }
+        let decoded = await Task.detached(priority: .utility) {
+            AskTakeoverDecoder.decodePreview(event.payload, format: event.format)
+        }.value
+        guard let decoded else { return }
+        for (key, _) in matches where previewInterests[key] != nil {
+            previewSnapshots[key] = PreviewSnapshot(
+                contentKey: event.contentKey, width: event.width, height: event.height, image: decoded,
+                data: event.payload)
+        }
+    }
+
+    private func schedulePreviewSync(forHost hostDeviceID: UUID, chatID: UUID) {
+        let taskKey = chatID
+        previewSyncTasks[taskKey]?.cancel()
+        previewSyncTasks[taskKey] = Task { [weak self] in
+            do { try await Task.sleep(for: .milliseconds(40)) } catch { return }
+            guard let self else { return }
+            self.previewSyncTasks[taskKey] = nil
+            await self.sendPreviewInterests(forHost: hostDeviceID, chatID: chatID)
+        }
+    }
+
+    private func sendPreviewInterests(forHost hostDeviceID: UUID, chatID: UUID) async {
+        guard supportsPreviewStream(on: hostDeviceID), allowsRemoteTakeover(on: hostDeviceID) else { return }
+        let entries = previewInterests.compactMap { key, interest -> PreviewWatchEntry? in
+            guard interest.hostDeviceID == hostDeviceID, interest.remoteSessionID == chatID else { return nil }
+            let existing = previewSnapshots[key]
+            let knownKey =
+                (existing?.width == interest.pixelWidth && existing?.height == interest.pixelHeight)
+                ? existing?.contentKey : nil
+            return PreviewWatchEntry(
+                surfaceID: key.surfaceID, pixelWidth: interest.pixelWidth, pixelHeight: interest.pixelHeight,
+                knownKey: knownKey, preferredFormat: .jpeg)
+        }
+        if !entries.isEmpty {
+            ensurePreviewStream(forHost: hostDeviceID)
+            ensurePreviewHeartbeat(forHost: hostDeviceID)
+        } else {
+            stopPreviewStreamIfIdle(forHost: hostDeviceID)
+        }
+        do {
+            _ = try await bridge.watchPreviews(PreviewWatchRequest(chatID: chatID, entries: entries), on: hostDeviceID)
+        } catch {
+            if Self.isUnknownTakeoverMethodError(error) {
+                hostSupportsPreviewStream[hostDeviceID] = false
+                stopPreviewStream(forHost: hostDeviceID)
+            } else if Self.isRemoteTakeoverDisabledError(error) {
+                setHostAllowsRemoteTakeover(false, for: hostDeviceID)
+            }
+        }
+    }
+
+    private func ensurePreviewStream(forHost hostDeviceID: UUID) {
+        guard previewStreamTasks[hostDeviceID] == nil else { return }
+        previewStreamTasks[hostDeviceID] = Task { [weak self] in
+            guard let self else { return }
+            do {
+                let stream = try await self.bridge.subscribePreviewEvents(on: hostDeviceID)
+                for await event in stream {
+                    guard !Task.isCancelled else { break }
+                    await self.applyPreviewEvent(event, on: hostDeviceID)
+                }
+            } catch {}
+            self.previewStreamTasks[hostDeviceID] = nil
+        }
+    }
+
+    private func ensurePreviewHeartbeat(forHost hostDeviceID: UUID) {
+        guard previewHeartbeatTasks[hostDeviceID] == nil else { return }
+        previewHeartbeatTasks[hostDeviceID] = Task { [weak self] in
+            while let self, !Task.isCancelled {
+                do { try await Task.sleep(for: TakeoverWire.previewHeartbeatInterval) } catch { break }
+                let chats = Set(
+                    self.previewInterests.values.filter { $0.hostDeviceID == hostDeviceID }.map(\.remoteSessionID))
+                guard !chats.isEmpty else { break }
+                for chatID in chats {
+                    await self.sendPreviewInterests(forHost: hostDeviceID, chatID: chatID)
+                }
+            }
+            self?.previewHeartbeatTasks[hostDeviceID] = nil
+        }
+    }
+
+    private func stopPreviewStreamIfIdle(forHost hostDeviceID: UUID) {
+        let stillWatching = previewInterests.values.contains { $0.hostDeviceID == hostDeviceID }
+        guard !stillWatching else { return }
+        stopPreviewStream(forHost: hostDeviceID)
+    }
+
+    private func stopPreviewStream(forHost hostDeviceID: UUID) {
+        previewStreamTasks.removeValue(forKey: hostDeviceID)?.cancel()
+        previewHeartbeatTasks.removeValue(forKey: hostDeviceID)?.cancel()
+    }
+
+    private static func isUnknownTakeoverMethodError(_ error: Error) -> Bool {
+        error.localizedDescription.localizedCaseInsensitiveContains("Unknown takeover method")
+    }
+
     func setHostAllowsRemoteTakeover(_ allowed: Bool?, for hostDeviceID: UUID) {
         if let allowed {
             hostAllowsRemoteTakeover[hostDeviceID] = allowed
             if !allowed {
                 surfaceStateByThread = surfaceStateByThread.filter { $0.value.hostDeviceID != hostDeviceID }
+                let droppedKeys = previewInterests.filter { $0.value.hostDeviceID == hostDeviceID }.map(\.key)
+                for key in droppedKeys {
+                    previewInterests.removeValue(forKey: key)
+                    previewSnapshots.removeValue(forKey: key)
+                }
+                stopPreviewStream(forHost: hostDeviceID)
             }
         } else {
             hostAllowsRemoteTakeover.removeValue(forKey: hostDeviceID)
@@ -846,9 +1031,21 @@ final class AskTakeoverController {
                 chatID: remoteSessionID, on: hostDeviceID, includePreviews: includePreviews)
             guard !Task.isCancelled, refreshGenerationByThread[threadID] == generation else { return false }
             hostAllowsRemoteTakeover[hostDeviceID] = true
+            let nextSurfaces = wire.map(AskRemoteSurface.init)
+            let validIDs = Set(nextSurfaces.map(\.id))
+            let droppedKeys = previewSnapshots.keys.filter {
+                $0.threadID == threadID && !validIDs.contains($0.surfaceID)
+            }
+            for key in droppedKeys {
+                previewSnapshots.removeValue(forKey: key)
+                previewInterests.removeValue(forKey: key)
+            }
             surfaceStateByThread[threadID] = ThreadSurfaceState(
                 hostDeviceID: hostDeviceID, remoteSessionID: remoteSessionID,
-                surfaces: wire.map(AskRemoteSurface.init))
+                surfaces: nextSurfaces)
+            if !droppedKeys.isEmpty {
+                schedulePreviewSync(forHost: hostDeviceID, chatID: remoteSessionID)
+            }
             return true
         } catch {
             guard !Task.isCancelled, !(error is CancellationError),
@@ -868,6 +1065,7 @@ final class AskTakeoverController {
             state.surfaces.removeAll { $0.id == surfaceID }
             surfaceStateByThread[threadID] = state.surfaces.isEmpty ? nil : state
         }
+        removePreviewInterest(for: surfaceID, in: threadID)
         let closed =
             (try? await bridge.closeRemoteSurface(chatID: remoteSessionID, surfaceID: surfaceID, on: hostDeviceID))
             ?? false
@@ -879,7 +1077,16 @@ final class AskTakeoverController {
 
     func clearSurfaces(for threadID: UUID) {
         _ = nextRefreshGeneration(for: threadID)
-        surfaceStateByThread[threadID] = nil
+        let removed = surfaceStateByThread.removeValue(forKey: threadID)
+        let droppedKeys = Set(previewSnapshots.keys.filter { $0.threadID == threadID })
+            .union(previewInterests.keys.filter { $0.threadID == threadID })
+        for key in droppedKeys {
+            previewSnapshots.removeValue(forKey: key)
+            previewInterests.removeValue(forKey: key)
+        }
+        if let removed {
+            schedulePreviewSync(forHost: removed.hostDeviceID, chatID: removed.remoteSessionID)
+        }
     }
 
     private func nextRefreshGeneration(for threadID: UUID) -> UInt64 {
@@ -1073,6 +1280,7 @@ final class AskTakeoverController {
             switch event {
             case .frame(let frame): receive(frame)
             case .ended(let ended): finish(ended.reason, of: ended.takeoverID)
+            case .preview: break
             }
         }
         if !Task.isCancelled { finish(.disconnected, of: response.takeoverID) }

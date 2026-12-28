@@ -302,20 +302,76 @@ public struct TakeoverEndedEvent: Codable, Sendable, Equatable {
     }
 }
 
+public enum PreviewImageFormat: String, Codable, Sendable, Equatable, Hashable {
+    case jpeg
+    case heic
+}
+
+public struct PreviewWatchEntry: Codable, Sendable, Equatable, Hashable {
+    public let surfaceID: UUID
+    public let pixelWidth: Int
+    public let pixelHeight: Int
+    /// Content key the viewer already holds for this surface at this size, if any.
+    public let knownKey: String?
+    public let preferredFormat: PreviewImageFormat?
+
+    public init(
+        surfaceID: UUID, pixelWidth: Int, pixelHeight: Int, knownKey: String? = nil,
+        preferredFormat: PreviewImageFormat? = nil
+    ) {
+        (self.surfaceID, self.pixelWidth, self.pixelHeight, self.knownKey, self.preferredFormat) = (
+            surfaceID, pixelWidth, pixelHeight, knownKey, preferredFormat
+        )
+    }
+}
+
+public struct PreviewWatchRequest: Codable, Sendable, Equatable {
+    public let chatID: UUID
+    /// Empty list unsubscribes this peer from previews for `chatID`.
+    public let entries: [PreviewWatchEntry]
+
+    public init(chatID: UUID, entries: [PreviewWatchEntry]) {
+        (self.chatID, self.entries) = (chatID, entries)
+    }
+}
+
+public struct PreviewImageEvent: Codable, Sendable, Equatable {
+    public let chatID: UUID
+    public let surfaceID: UUID
+    public let contentKey: String
+    public let format: PreviewImageFormat
+    public let width: Int
+    public let height: Int
+    public let payload: Data
+
+    public init(
+        chatID: UUID, surfaceID: UUID, contentKey: String, format: PreviewImageFormat, width: Int, height: Int,
+        payload: Data
+    ) {
+        (self.chatID, self.surfaceID, self.contentKey, self.format, self.width, self.height, self.payload) = (
+            chatID, surfaceID, contentKey, format, width, height, payload
+        )
+    }
+}
+
 public enum TakeoverStreamEvent: Sendable, Equatable {
     case frame(TakeoverFrameEvent)
     case ended(TakeoverEndedEvent)
+    case preview(PreviewImageEvent)
 }
 
 public enum TakeoverWire {
     public static let capabilityID = "takeover"
     public static let frameKind = "takeover.frame"
     public static let endedKind = "takeover.ended"
+    public static let previewKind = "takeover.preview"
     public static let maxFramePayloadBytes = 512 * 1024
     public static let maxPreviewPayloadBytes = 128 * 1024
     public static let maxUnackedFrames = 3
     public static let heartbeatInterval: Duration = .seconds(2)
     public static let leaseTimeout: Duration = .seconds(8)
+    public static let previewHeartbeatInterval: Duration = .seconds(15)
+    public static let previewLeaseTimeout: Duration = .seconds(45)
 
     public static func encodeFrame(_ frame: TakeoverFrameEvent) throws -> LinkStreamEvent {
         LinkStreamEvent(
@@ -329,6 +385,12 @@ public enum TakeoverWire {
             payload: try DeviceLinkCodec.encode(ended))
     }
 
+    public static func encodePreview(_ preview: PreviewImageEvent) throws -> LinkStreamEvent {
+        LinkStreamEvent(
+            capability: capabilityID, sessionID: preview.chatID, kind: previewKind,
+            payload: try DeviceLinkCodec.encode(preview))
+    }
+
     public static func decode(_ event: LinkStreamEvent) -> TakeoverStreamEvent? {
         guard event.capability == capabilityID else { return nil }
         switch event.kind {
@@ -336,6 +398,8 @@ public enum TakeoverWire {
             return (try? DeviceLinkCodec.decode(TakeoverFrameEvent.self, from: event.payload)).map { .frame($0) }
         case endedKind:
             return (try? DeviceLinkCodec.decode(TakeoverEndedEvent.self, from: event.payload)).map { .ended($0) }
+        case previewKind:
+            return (try? DeviceLinkCodec.decode(PreviewImageEvent.self, from: event.payload)).map { .preview($0) }
         default: return nil
         }
     }
@@ -387,6 +451,17 @@ extension DeviceLinkClient {
         try await call(
             TakeoverWire.capabilityID, "closeSurface",
             RemoteCloseSurfaceRequest(chatID: chatID, surfaceID: surfaceID), timeout: 8.0)
+    }
+
+    public func watchPreviews(_ request: PreviewWatchRequest) async throws -> Bool {
+        try await call(TakeoverWire.capabilityID, "watchPreviews", request, timeout: 8.0)
+    }
+
+    public func subscribePreviewEvents(chatID: UUID? = nil) async -> AsyncStream<PreviewImageEvent> {
+        await mapEvents(capability: TakeoverWire.capabilityID, sessionID: chatID) { event in
+            guard case .preview(let preview) = TakeoverWire.decode(event) else { return nil }
+            return preview
+        }
     }
 
     public func openTakeover(_ request: TakeoverOpenRequest) async throws -> TakeoverOpenResponse {

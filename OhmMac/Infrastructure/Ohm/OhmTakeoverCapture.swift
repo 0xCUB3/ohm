@@ -805,20 +805,111 @@ final class OhmTakeoverCapture {
         windowPictures = nil
     }
 
-    /// Captures a single redacted JPEG thumbnail for a remote agent surface card.
+    /// Captures a single redacted thumbnail for a remote agent surface card without waking hidden pages.
     static func snapshotPreview(for source: Source, width: CGFloat = 640) async -> Data? {
-        guard let cgImage = await captureOnce(for: source, width: width) else { return nil }
+        let clamped = max(64, Int(width.rounded()))
+        guard let cgImage = await snapshotPreviewImage(for: source, pixelWidth: clamped, pixelHeight: nil) else {
+            return nil
+        }
         return await Task.detached(priority: .utility) {
-            OhmTakeoverEncoder.encodeJPEG(
-                image: cgImage, maxBytes: TakeoverWire.maxPreviewPayloadBytes, initialQuality: 0.65)?.payload
+            encodePreview(cgImage, format: .jpeg)
         }.value
+    }
+
+    /// Captures a single redacted `CGImage` sized to exact target card pixels (`pixelWidth × pixelHeight`),
+    /// scaled once from the top without upscaling and without making hidden WebKit pages visible.
+    static func snapshotPreviewImage(
+        for source: Source, pixelWidth: Int, pixelHeight: Int?
+    ) async -> CGImage? {
+        let clampedWidth = max(64, min(1024, pixelWidth))
+        let clampedHeight = pixelHeight.map { max(64, min(1024, $0)) }
+        let pointWidth: CGFloat
+        switch source {
+        case .browserPage(let page):
+            let hostScale = max(1, page.nativeView.window?.backingScaleFactor ?? NSScreen.main?.backingScaleFactor ?? 2)
+            let desired = CGFloat(clampedWidth) / hostScale
+            let viewportWidth = page.viewportSize.width
+            pointWidth = viewportWidth > 0 ? min(viewportWidth, max(1, desired)) : max(1, desired)
+        case .appWindow:
+            pointWidth = CGFloat(clampedWidth)
+        case .device:
+            pointWidth = min(CGFloat(clampedWidth), devicePreviewWidth)
+        case .desktop:
+            return nil
+        }
+        guard let captured = await captureOnce(for: source, width: pointWidth) else { return nil }
+        guard let targetHeight = clampedHeight else { return captured }
+        return await Task.detached(priority: .utility) {
+            exactPreviewFit(captured, targetWidth: clampedWidth, targetHeight: targetHeight)
+        }.value
+    }
+
+    /// Encodes a preview thumbnail at quality tuned for crisp UI text and low CPU cost.
+    nonisolated static func encodePreview(
+        _ image: CGImage, format: PreviewImageFormat, maxBytes: Int = TakeoverWire.maxPreviewPayloadBytes
+    ) -> Data? {
+        switch format {
+        case .jpeg:
+            return OhmTakeoverEncoder.encodeJPEG(image: image, maxBytes: maxBytes, initialQuality: 0.78)?.payload
+        case .heic:
+            var quality: CGFloat = 0.75
+            for _ in 0..<4 {
+                let output = NSMutableData()
+                guard let dest = CGImageDestinationCreateWithData(output, "public.heic" as CFString, 1, nil) else {
+                    return nil
+                }
+                CGImageDestinationAddImage(
+                    dest, image, [kCGImageDestinationLossyCompressionQuality: quality] as CFDictionary)
+                if CGImageDestinationFinalize(dest), output.length > 0, output.length <= maxBytes {
+                    return output as Data
+                }
+                quality = max(0.4, quality - 0.12)
+            }
+            return nil
+        }
+    }
+
+    /// Fits `image` to exact `targetWidth × targetHeight` pixels aligned at the top edge.
+    /// Crops directly with zero resampling when already matching width; never upscales beyond source pixels.
+    nonisolated static func exactPreviewFit(_ image: CGImage, targetWidth: Int, targetHeight: Int) -> CGImage? {
+        guard image.width > 0, image.height > 0, targetWidth > 0, targetHeight > 0 else { return nil }
+        if image.width <= targetWidth {
+            let cropHeight = min(image.height, targetHeight)
+            if image.width == targetWidth && image.height == cropHeight { return image }
+            return image.cropping(to: CGRect(x: 0, y: 0, width: image.width, height: cropHeight)) ?? image
+        }
+        let scale = CGFloat(targetWidth) / CGFloat(image.width)
+        let scaledHeight = max(1, Int((CGFloat(image.height) * scale).rounded()))
+        let outWidth = targetWidth
+        let outHeight = min(targetHeight, scaledHeight)
+        let space =
+            image.colorSpace.flatMap { $0.model == .rgb && $0.supportsOutput ? $0 : nil }
+            ?? CGColorSpace(name: CGColorSpace.sRGB)!
+        guard
+            let context = CGContext(
+                data: nil, width: outWidth, height: outHeight, bitsPerComponent: 8, bytesPerRow: 0, space: space,
+                bitmapInfo: CGImageAlphaInfo.premultipliedFirst.rawValue | CGBitmapInfo.byteOrder32Little.rawValue)
+        else { return nil }
+        context.setBlendMode(.copy)
+        context.interpolationQuality = .high
+        // Top-align in Core Graphics bottom-left coordinates so top of page fills the card.
+        let drawY = CGFloat(outHeight) - CGFloat(scaledHeight)
+        context.draw(image, in: CGRect(x: 0, y: drawY, width: CGFloat(outWidth), height: CGFloat(scaledHeight)))
+        return context.makeImage()
+    }
+
+    static func ensureDetachedBounds(for page: BrowserPage) {
+        if page.nativeView.window == nil, page.nativeView.bounds.width < 1 || page.nativeView.bounds.height < 1 {
+            page.nativeView.frame = CGRect(origin: .zero, size: fallbackViewport)
+        }
     }
 
     private static func captureOnce(for source: Source, width: CGFloat) async -> CGImage? {
         switch source {
         case .browserPage(let page):
-            let held = shouldHold(page) && page.enginePage.holdRendering(true, size: fallbackViewport)
-            defer { if held { _ = page.enginePage.holdRendering(false, size: .zero) } }
+            // Never flip a hidden WebKit page visible just to snapshot it: detached snapshots work directly
+            // once the view has non-zero bounds.
+            ensureDetachedBounds(for: page)
             return await browserCGImage(from: page, width: width)
         case .desktop: return nil
         case .appWindow(_, let window):
