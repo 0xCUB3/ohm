@@ -17,7 +17,7 @@ struct AgentActivityWidget: Widget {
                 .widgetURL(context.state.link)
         } dynamicIsland: { context in
             let state = context.state
-            let phase = AgentActivityPhase.of(state.lead)
+            let phase = AgentActivityPhase.of(state.lead, isStale: context.isStale)
             return DynamicIsland {
                 DynamicIslandExpandedRegion(.leading) {
                     HStack(spacing: 6) {
@@ -43,7 +43,7 @@ struct AgentActivityWidget: Widget {
             } compactTrailing: {
                 AgentActivityCompactTrailing(state: state, isStale: context.isStale)
             } minimal: {
-                AgentActivityMinimal(state: state)
+                AgentActivityMark(phase: phase)
             }
             .keylineTint(phase.tint)
             .widgetURL(state.link)

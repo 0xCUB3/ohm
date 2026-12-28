@@ -21,12 +21,12 @@ final class AgentActivityPresenter {
     /// Brings the activity in line with `reports`, and returns when to look again though nothing changed. Only an app
     /// in the foreground may start one, so `canStart` says whether it is.
     func present(
-        _ reports: [AgentRunReport], from macs: Set<UUID>?, answered: Set<String>, canStart: Bool,
+        _ reports: [AgentRunReport], from macs: Set<UUID>?, replies: AgentRunReplies, canStart: Bool,
         isRead: (AgentRun) -> Bool
     ) async -> Date? {
         let shown = Self.shown()
         var ledger = self.ledger ?? AgentRunLedger(card: shown.card)
-        ledger.take(reports, from: macs, answered: answered)
+        ledger.take(reports, from: macs, replies: replies)
         let step = ledger.step(from: shown.card, isOver: shown.isOver, isRead: isRead)
         self.ledger = ledger
         await Self.perform(step, canStart: canStart)
@@ -92,7 +92,7 @@ final class AgentActivityPresenter {
         let (now, next) = (activity.content, content(of: state))
         let gained = next.staleDate?.timeIntervalSince(now.staleDate ?? .distantPast) ?? 0
         guard
-            now.state.outline != state.outline || gained > AgentRunLedger.freshness / 3
+            now.state.outline != state.outline || gained > AgentActivity.ContentState.freshness / 3
                 || (next.staleDate == nil) != (now.staleDate == nil)
         else { return }
         await activity.update(next)
@@ -102,9 +102,7 @@ final class AgentActivityPresenter {
         of state: AgentActivity.ContentState
     ) -> ActivityContent<AgentActivity.ContentState> {
         ActivityContent(
-            state: state,
-            staleDate: state.lead.state == .running
-                ? state.updatedAt.addingTimeInterval(AgentRunLedger.freshness) : nil,
+            state: state, staleDate: state.staleAt,
             relevanceScore: state.lead.state == .needsYou ? 100 : 50)
     }
 }

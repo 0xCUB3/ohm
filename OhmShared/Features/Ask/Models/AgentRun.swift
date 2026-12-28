@@ -53,6 +53,10 @@ struct AgentRun: Codable, Hashable, Sendable, Identifiable {
     var routedCallIDs: [String]?
     /// Since when it is `running` only in that background work it started goes on. An older device reads it as at work.
     var waitsSince: Date?
+    /// How much of its time went by waiting for the person, which is not time it worked.
+    var waited: TimeInterval?
+    /// Whether the person stopped it, which is neither done nor failed. An older device reads it as finished.
+    var isStopped: Bool?
     /// Whether the person saw how it went, on whichever device. It is told a while longer, so that a device can tell a
     /// run that ended from one it hears nothing of.
     var isSeen: Bool?
@@ -84,6 +88,12 @@ struct AgentRun: Codable, Hashable, Sendable, Identifiable {
     var isOpen: Bool { ![.finished, .failed].contains(state) }
 
     var isWaiting: Bool { state == .running && waitsSince != nil }
+
+    /// Where a clock that shows only the time it worked begins.
+    var workedSince: Date { startedAt.addingTimeInterval(waited ?? 0) }
+
+    /// How long it worked in the end.
+    var worked: TimeInterval { max(0, changedAt.timeIntervalSince(workedSince)) }
 
     /// Names what the run calls for: the same for as long as it is the same question, reply or failure.
     var callID: String {
@@ -122,10 +132,30 @@ struct AgentRun: Codable, Hashable, Sendable, Identifiable {
 
     // MARK: - Actions
 
+    /// The run once the person stopped it at `date`, before its Mac says so.
+    func stopped(at date: Date) -> AgentRun {
+        var stopped = self
+        (stopped.state, stopped.changedAt) = (.finished, date)
+        (stopped.isStopped, stopped.isSeen) = (true, true)
+        (stopped.question, stopped.waitsSince, stopped.words) = (nil, nil, "")
+        return stopped
+    }
+
     /// Orders runs by urgency: those waiting for the person, then at work, waiting for background work, unreachable,
     /// failed, and finished, newest first within each group.
     static func ranked(_ runs: [AgentRun]) -> [AgentRun] {
         runs.sorted { ($0.rank, $1.changedAt, $0.id.uuidString) < ($1.rank, $0.changedAt, $1.id.uuidString) }
+    }
+
+    /// `runs` as the person knows them: a chat stands for the subagents it is at work with. One that asks something
+    /// stands for itself, and for the chat that only waits on its answer.
+    static func withoutSubagents(_ runs: [AgentRun]) -> [AgentRun] {
+        let open = Set(runs.filter(\.isOpen).map(\.id))
+        let asking = Set(runs.filter { $0.state == .needsYou && $0.question != nil }.compactMap(\.parentSessionID))
+        return runs.filter { run in
+            if run.state == .needsYou { return run.question != nil || !asking.contains(run.id) }
+            return run.parentSessionID.map { !open.contains($0) } ?? true
+        }
     }
 
     /// The run to show where there is room for one.

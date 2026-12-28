@@ -12,6 +12,9 @@ struct AgentActivity: ActivityAttributes {
         private static let rowLimit = 2
         /// ActivityKit drops an update past 4 KB without a word, so this stays well below.
         private static let sizeLimit = 3500
+        /// How long what an agent was last seen doing counts as what it does now: three times as long as a Mac at work
+        /// goes without a word.
+        static let freshness: TimeInterval = 15 * 60
 
         // MARK: - Variables
 
@@ -23,6 +26,11 @@ struct AgentActivity: ActivityAttributes {
         var namesMac = false
         /// When the lead was last known to be so.
         var updatedAt = Date()
+
+        /// When it is too old to call now. Nil for an offline Mac, which is said to be, and an outcome, which stays true.
+        var staleAt: Date? {
+            lead.isOpen && lead.state != .unreachable ? updatedAt.addingTimeInterval(Self.freshness) : nil
+        }
 
         /// Opens the chat it is about.
         var link: URL { lead.link }

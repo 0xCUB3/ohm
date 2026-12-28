@@ -71,8 +71,8 @@ final class MobileAgentRuns {
     /// What iCloud last said, which stands in for a Mac that can't be reached.
     private var cloudReports: [AgentRunReport] = []
     private let activity = AgentActivityPresenter()
-    /// The questions answered here, which their Macs may not have said yet.
-    private var answered: Set<String> = []
+    /// What was answered and stopped here, which its Mac may not have said yet.
+    private var replies = AgentRunReplies()
     /// Tracks runs seen over DeviceLink so transitions fire local notifications even without an iCloud push.
     private var bell = AgentBell()
     private var isOnScreen = false
@@ -107,7 +107,7 @@ final class MobileAgentRuns {
                 macID: mac.id, runs: linkedRuns(of: mac, in: ask), writtenAt: mac.isReachable ? nil : .distantPast)
         }.map { report in
             var report = report
-            report.runs = report.runs.map { answered.contains($0.deliveryID) ? $0.answered : $0 }
+            report.runs = report.runs.map(replies.applied(to:))
             return report
         }
         return News(reports: reports, macs: Set(macs.map(\.id)))
@@ -154,7 +154,7 @@ final class MobileAgentRuns {
         guard OhmAIFeatures.shared.isEnabled, isOnScreen, let ask,
             [.authorized, .provisional].contains(settings.authorizationStatus)
         else { return false }
-        if isShowing(run) || answered.contains(run.deliveryID) { return true }
+        if isShowing(run) || replies.hasAnswered(run) { return true }
         let chat = ask.chat(for: run.destination, allowingParent: false)
         let hidden = chat.map { isLocked($0, in: ask) || !ask.isVisible($0) } ?? true
         let content = UNMutableNotificationContent()
@@ -273,7 +273,7 @@ final class MobileAgentRuns {
             }
             guard !Task.isCancelled, OhmAIFeatures.shared.isEnabled else { return }
             let nextLook = await activity.present(
-                news.reports, from: news.macs, answered: answered, canStart: canStartActivity, isRead: isShowing)
+                news.reports, from: news.macs, replies: replies, canStart: canStartActivity, isRead: isShowing)
             lookAgain(at: nextLook)
         }
         showing = next
@@ -382,7 +382,7 @@ final class MobileAgentRuns {
             isDelivered = (try? await cloud.send(answer)) != nil
         }
         if isDelivered {
-            answered.insert(run.deliveryID)
+            replies.answer(run)
             return await refresh()
         }
         await notifyFailure(
@@ -428,7 +428,7 @@ final class MobileAgentRuns {
             }
             try? await Task.sleep(for: .milliseconds(100))
         }
-        answered.insert(run.deliveryID)
+        replies.answer(run)
         await refresh()
     }
 
@@ -438,8 +438,19 @@ final class MobileAgentRuns {
         let backgroundTask = MobileBackgroundTask(named: "Stop agent run")
         defer { backgroundTask.end() }
         let ask = ohm.activate().ask
-        guard let chat = await prepareChat(for: run, in: ask, action: .stop) else { return }
+        let action = ChatAction.stop
+        guard let chat = await prepareChat(for: run, in: ask, action: action) else { return }
+        // The card may only say so once the Mac did it.
+        let isStopped = try? await ask.deviceLink.bridge.call(run.macID) {
+            try await $0.stopChatSession(run.id, turnID: run.turnID.uuidString)
+        }
+        guard isStopped == true else {
+            return await notifyFailure(
+                for: run, identifier: "\(run.deliveryID)/\(action.failureSuffix)",
+                body: isStopped == nil ? action.unreachableMessage : action.unhydratedMessage)
+        }
         ask.stop(chat.id, turn: run.turnID)
+        replies.stop(run)
         await refresh()
     }
 
@@ -518,11 +529,9 @@ final class MobileAgentRuns {
 
     private func linkedRuns(of mac: BrowserLinkedDevice, in ask: AskSessionStore) -> [AgentRun] {
         ask.threads.filter { $0.hostDeviceID == mac.id }.compactMap { chat in
-            var run = AgentRun(
-                chat,
-                isHidden: isLocked(chat, in: ask),
-                isWatched: ask.isViewedOnScreen(chat.id),
-                lifecycleState: ask.effectiveLifecycleState(of: chat))
+            var run = AgentRun(chat, in: ask, isHidden: isLocked(chat, in: ask))
+            // Opening a chat already seen elsewhere is news as well, since it takes its card away.
+            run?.isWatched = ask.isViewedOnScreen(chat.id)
             run?.macID = mac.id
             run?.macName = mac.name
             return run

@@ -5584,7 +5584,6 @@
     "Includes passwords": {},
     "Indigo": {},
     "Ink": {},
-    "Input": {},
     "Inside %@": {},
     "Inspect": {},
     "Inspect Element": {},
@@ -6348,6 +6347,7 @@
     "Needs setup": {
       "extractionState": "manual"
     },
+    "Needs you": {},
     "Needs your answer to go on.": {},
     "Needs your approval to go on.": {},
     "Nest a folder": {},
@@ -6684,6 +6684,7 @@
     "No other browsers found": {},
     "No output": {},
     "No readable profiles found for %@.": {},
+    "No recent update": {},
     "No recovery checkpoint is available. Retry after checking that your disk is available and has free space.": {},
     "No routes yet.": {},
     "No saved passwords": {},
@@ -6694,6 +6695,7 @@
     "No trackers blocked": {},
     "No trackers blocked on this page": {},
     "No trackers blocked yet": {},
+    "No update": {},
     "No username": {},
     "No website data": {},
     "No websites allowed yet.": {},

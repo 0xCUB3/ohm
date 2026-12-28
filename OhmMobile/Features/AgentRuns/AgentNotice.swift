@@ -106,7 +106,7 @@ enum AgentNotice {
         if let workspace = run.workspaceName, !workspace.isEmpty { parts.append(workspace) }
         if Set(runs.map(\.macID)).count > 1, !run.macName.isEmpty { parts.append(run.macName) }
         if run.state == .finished || run.state == .failed {
-            let total = max(0, Int(run.changedAt.timeIntervalSince(run.startedAt)))
+            let total = Int(run.worked)
             if total >= 3600 {
                 parts.append("\(total / 3600)h \((total % 3600) / 60)m")
             } else if total >= 60 {

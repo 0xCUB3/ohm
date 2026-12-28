@@ -108,8 +108,60 @@ final class AgentRunLedgerTests: XCTestCase {
         var asking = run(.needsYou)
         asking.question = .init(id: UUID(), summary: "", takesYesOrNo: true)
         var ledger = AgentRunLedger(card: card(asking))
-        ledger.take([], from: [mac], answered: [asking.deliveryID], at: start)
+        var replies = AgentRunReplies()
+        replies.answer(asking)
+        ledger.take([], from: [mac], replies: replies, at: start)
         XCTAssertEqual(shown(step(&ledger, card(asking), after: 1))?.lead.state, .running)
+    }
+
+    func testAStoppedRunIsNeitherAtWorkNorDoneAndGoesOnceItHolds() {
+        let run = run(.running)
+        var ledger = AgentRunLedger(card: card(run))
+        var replies = AgentRunReplies()
+        replies.stop(run, at: start.addingTimeInterval(10))
+        // Its Mac's last word is still from before.
+        ledger.take([report([run], after: 9)], from: [mac], replies: replies, at: start.addingTimeInterval(10))
+        guard case .settle(let settling) = step(&ledger, card(run), after: 10) else { return XCTFail("Still at work") }
+        XCTAssertEqual(settling.lead.isStopped, true)
+        XCTAssertEqual(settling.lead.worked, 10)
+        XCTAssertEqual(step(&ledger, settling, after: 19), .clear)
+    }
+
+    func testAChatStandsForItsSubagentsUnlessOneAsks() {
+        var chat = run(.running)
+        chat.waitsSince = start
+        var helper = run(.running)
+        helper.parentSessionID = chat.id
+        var ledger = AgentRunLedger(card: card(chat))
+        ledger.take([report([helper, chat], after: 1)], from: [mac], at: start.addingTimeInterval(1))
+        let working = shown(step(&ledger, card(chat), after: 1))
+        XCTAssertEqual(working?.lead.id, chat.id)
+        XCTAssertEqual(working?.others, 0)
+        (chat.state, chat.waitsSince, helper.state) = (.needsYou, nil, .needsYou)
+        helper.question = .init(id: UUID(), summary: "", takesYesOrNo: true)
+        ledger.take([report([chat, helper], after: 2)], from: [mac], at: start.addingTimeInterval(2))
+        let asking = shown(step(&ledger, working, after: 2))
+        XCTAssertEqual(asking?.lead.question, helper.question)
+        XCTAssertEqual(asking?.others, 0)
+    }
+
+    func testReadingAnOldReportAgainDoesNotMakeItNew() {
+        let run = run(.running)
+        var ledger = AgentRunLedger(card: card(run))
+        ledger.take([report([run], after: 60)], from: [mac], at: start.addingTimeInterval(600))
+        XCTAssertEqual(
+            shown(step(&ledger, card(run), after: 600))?.updatedAt, start.addingTimeInterval(60))
+    }
+
+    func testOpeningAnOutcomeSeenElsewhereTakesItsCardAway() {
+        let run = run(.running)
+        var ledger = AgentRunLedger(card: card(run))
+        var seen = ended(run, after: 10)
+        seen.isSeen = true
+        ledger.take([report([seen], after: 10)], from: [mac], at: start.addingTimeInterval(10))
+        XCTAssertEqual(step(&ledger, card(seen), isOver: true, after: 30), .leave)
+        let opened = ledger.step(from: card(seen), isOver: true, at: start.addingTimeInterval(31)) { _ in true }
+        XCTAssertEqual(opened, .clear)
     }
 
     func testACardAlwaysFitsWhatActivityKitTakes() throws {

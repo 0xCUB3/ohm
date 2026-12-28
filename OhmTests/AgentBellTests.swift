@@ -192,6 +192,9 @@ final class AgentBellTests: XCTestCase {
         XCTAssertTrue(question(.action, nil).takesYesOrNo)
         XCTAssertFalse(question(.action, "Pay").takesYesOrNo)
         XCTAssertFalse(question(.workspaceMissing, nil).takesYesOrNo)
+        let check = BrowserAskApproval(
+            id: UUID(), summary: "", site: "", toolName: "browser_human_check", signInNeed: .check)
+        XCTAssertFalse(check.takesYesOrNo, "Only the page can be told that a person is there.")
     }
 
     private func rings(

@@ -19,30 +19,31 @@ struct AgentActivityTitle: View {
     }
 }
 
-/// How long the lead has been at it, which counts on by itself while Ohm is suspended. It stops where the last word of
-/// the run does, so an agent nobody hears of never seems at work.
+/// How long the lead has been at it, which counts on by itself while Ohm is suspended, and how long it took in the end.
+/// One that is open but not known to be at work says how it stands instead, so no clock runs for it.
 struct AgentActivityTime: View {
     // MARK: - Variables
 
     let state: AgentActivity.ContentState
     let isStale: Bool
 
-    private var start: Date { state.lead.waitsSince ?? state.lead.startedAt }
+    private var phase: AgentActivityPhase { .of(state.lead, isStale: isStale) }
 
     // MARK: - Body
 
     var body: some View {
         Group {
-            if state.lead.state == .running, !isStale {
-                Text(timerInterval: start...Date.distantFuture, countsDown: false)
-            } else if state.lead.isOpen, let brief = AgentActivityPhase.of(state.lead).brief {
-                Text(brief).foregroundStyle(AgentActivityPhase.of(state.lead).tint)
-            } else {
-                let elapsed = max(
-                    0, (state.lead.isOpen ? state.updatedAt : state.lead.changedAt).timeIntervalSince(start))
+            if !state.lead.isOpen {
+                let elapsed = state.lead.worked
                 Text(
                     Duration.seconds(elapsed),
                     format: .time(pattern: elapsed >= 3600 ? .hourMinuteSecond : .minuteSecond))
+            } else if let brief = phase.brief {
+                Text(brief).foregroundStyle(phase.tint)
+            } else {
+                // It stops by itself where the last word of the run is too old, however late the card is drawn again.
+                let start = state.lead.workedSince
+                Text(timerInterval: start...max(start, state.staleAt ?? .distantFuture), countsDown: false)
             }
         }
         .foregroundStyle(.secondary)
@@ -55,27 +56,27 @@ struct AgentActivityTime: View {
     }
 }
 
-/// What the agent does now, asks or came to. Once that is too old to call now, it says only what is still sure.
+/// What the agent does now, asks or came to. Where that is old, its mark and its metadata say so.
 struct AgentActivityWords: View {
     // MARK: - Variables
 
     let run: AgentRun
-    var isStale = false
+    let isStale: Bool
 
     private var words: String {
         if run.state == .unreachable, !run.macName.isEmpty { return String(localized: "\(run.macName) is offline") }
-        let isSure = !run.words.isEmpty && run.state != .unreachable && !(isStale && run.state == .running)
-        return isSure ? run.words : String(localized: AgentActivityPhase.of(run).sentence)
+        let isTold = !run.words.isEmpty && run.state != .unreachable
+        return isTold ? run.words : String(localized: AgentActivityPhase.of(run, isStale: isStale).sentence)
     }
 
     // MARK: - Body
 
     var body: some View {
-        Text(verbatim: words).foregroundStyle(.secondary)
+        Text(verbatim: words).foregroundStyle(run.state == .needsYou ? .primary : .secondary)
     }
 }
 
-/// Where the lead works, how far it is, and how old that is once it isn't new.
+/// How old the card is once it isn't new, then where the lead works and how far it is.
 struct AgentActivityMetadata: View {
     // MARK: - Variables
 
@@ -87,14 +88,15 @@ struct AgentActivityMetadata: View {
 
     private var parts: [String] {
         let run = state.lead
-        var parts = [showsPlace ? run.workspaceName ?? "" : "", run.providerTitle ?? ""]
+        var parts = [showsPlace ? run.workspaceName ?? "" : ""]
         if state.namesMac, run.state != .unreachable { parts.append(run.macName) }
+        if unnamed > 0 { parts.append(inflected("^[\(unnamed) more agent](inflect: true)")) }
         if let steps = run.stepCount, steps > 0 {
             parts.append(inflected("^[\(steps) step](inflect: true)"))
         }
-        if unnamed > 0 { parts.append(inflected("^[\(unnamed) more agent](inflect: true)")) }
+        parts.append(run.providerTitle ?? "")
         parts.removeAll(where: \.isEmpty)
-        if isStale {
+        if isStale || run.state == .unreachable {
             parts.insert(
                 String(localized: "As of \(state.updatedAt.formatted(date: .omitted, time: .shortened))"), at: 0)
         }
@@ -122,15 +124,18 @@ struct AgentActivityMetadata: View {
 /// A run beside the lead, which opens its own chat.
 struct AgentActivityRow: View {
     let run: AgentRun
+    let isStale: Bool
     /// How many more there are below the last row.
     let unnamed: Int
 
     var body: some View {
         Link(destination: run.link) {
             HStack(spacing: 6) {
-                AgentActivityMark(phase: .of(run)).font(.caption2)
+                AgentActivityMark(phase: .of(run, isStale: isStale)).font(.caption2)
                 AgentActivityTitle(run: run).fontWeight(.medium).layoutPriority(1)
-                AgentActivityWords(run: run).lineLimit(1).frame(maxWidth: .infinity, alignment: .leading)
+                AgentActivityWords(run: run, isStale: isStale)
+                    .lineLimit(1)
+                    .frame(maxWidth: .infinity, alignment: .leading)
                 if unnamed > 0 {
                     Text("+\(unnamed) more").foregroundStyle(.secondary).monospacedDigit().lineLimit(1).fixedSize()
                 }

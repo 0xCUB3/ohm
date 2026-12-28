@@ -170,9 +170,7 @@ final class OhmAskNotifier {
         guard OhmAIFeatures.shared.isEnabled, let ask else { return [] }
         return ask.threads.filter { $0.hostDeviceID == nil }.compactMap { chat in
             AgentRun(
-                chat, isHidden: OhmMacDeviceLinkHost.takesUnlocking(chat, in: application.browser.core),
-                isWatched: ask.isViewedOnScreen(chat.id),
-                lifecycleState: ask.effectiveLifecycleState(of: chat))
+                chat, in: ask, isHidden: OhmMacDeviceLinkHost.takesUnlocking(chat, in: application.browser.core))
         }
     }
 
