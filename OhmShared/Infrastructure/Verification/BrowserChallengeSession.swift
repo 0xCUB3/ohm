@@ -66,6 +66,9 @@ final class BrowserChallengeSession {
 
     // MARK: - Variables
 
+    private static let maximumMediaBytes = 8_388_608
+    private static let maximumEncodedDataURLBytes = 12_000_000
+
     private let evaluate: Evaluate
     private let press: Press
     private let solver: VerificationSolver
@@ -151,16 +154,32 @@ final class BrowserChallengeSession {
 
     private func load(_ value: String) async -> Data? {
         if value.hasPrefix("data:") {
-            guard let comma = value.firstIndex(of: ",") else { return nil }
+            guard value.utf8.count <= Self.maximumEncodedDataURLBytes, let comma = value.firstIndex(of: ",") else {
+                return nil
+            }
             let encoded = String(value[value.index(after: comma)...])
-            return Data(base64Encoded: encoded, options: .ignoreUnknownCharacters)
+            guard encoded.utf8.count <= Self.maximumEncodedDataURLBytes,
+                let data = Data(base64Encoded: encoded, options: .ignoreUnknownCharacters),
+                data.count <= Self.maximumMediaBytes
+            else { return nil }
+            return data
         }
         guard let url = URL(string: value), let scheme = url.scheme?.lowercased(),
             scheme == "http" || scheme == "https"
         else { return nil }
         var request = URLRequest(url: url)
         request.timeoutInterval = 15
-        guard let (data, _) = try? await network.data(for: request), data.count <= 8_388_608 else {
+        guard let (bytes, response) = try? await network.bytes(for: request) else { return nil }
+        if let http = response as? HTTPURLResponse, !(200..<300).contains(http.statusCode) { return nil }
+        var data = Data()
+        let expected = (response as? HTTPURLResponse)?.expectedContentLength ?? 0
+        data.reserveCapacity(Int(min(max(expected, 0), Int64(Self.maximumMediaBytes))))
+        do {
+            for try await byte in bytes {
+                data.append(byte)
+                if data.count > Self.maximumMediaBytes { return nil }
+            }
+        } catch {
             return nil
         }
         return data
