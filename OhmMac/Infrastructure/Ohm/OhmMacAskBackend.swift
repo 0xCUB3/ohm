@@ -144,6 +144,8 @@ final class OhmMacAskBackend: BrowserAskBackend {
     private var offerListener: (@MainActor (UUID, HarnessOffer) -> Void)?
     var makeOrchestrationHost: (@MainActor (_ threadID: UUID, _ turnID: UUID) -> (any AgentOrchestrationHost)?)?
     var currentCancellationGeneration: (@MainActor (_ threadID: UUID) -> UInt64)?
+    /// What a chat's agent is told of the models it can give subagents.
+    var subagentModels: (@MainActor (_ threadID: UUID) -> String?)?
     var enqueueWakeHandler:
         (
             @MainActor (
@@ -952,7 +954,8 @@ final class OhmMacAskBackend: BrowserAskBackend {
                 tabID: contextIsPrivate ? nil : matchedPeer?.id ?? targetTabID,
                 space: browser.spaceContext(for: request), peerTabs: peerTabs.context, memory: bundle.routed,
                 isPrivateSpace: contextIsPrivate, supportsHandwriting: request.supportsHandwriting,
-                isSnapshotPage: matchedPeer?.isLive == false, hostName: Self.localHostName)
+                isSnapshotPage: matchedPeer?.isLive == false, hostName: Self.localHostName,
+                subagentModels: subagentModels?(request.threadID))
             turnContext = Self.joined([told.text, baseContext, contextIsPrivate ? nil : recentContext, steerCue])
         }
         // A private Space's turn carries no context, so the cue goes with the message itself.

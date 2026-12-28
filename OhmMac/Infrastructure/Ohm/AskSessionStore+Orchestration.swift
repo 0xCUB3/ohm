@@ -51,6 +51,22 @@ extension AskSessionStore {
             maxDelegationDepth: AgentDelegationLimits.maxDepth, macs: macs)
     }
 
+    /// The models of the chat's own agent, for it to pick one that fits each subagent's part. A subagent gets none, as it
+    /// does its part itself.
+    func subagentModels(for threadID: UUID) -> String? {
+        guard let chat = threadMetadataSnapshot(threadID), chat.delegatedDepth == 0 else { return nil }
+        let own = selection(of: chat)
+        guard let provider = provider(own.providerID, for: chat.hostDeviceID), provider.models.count > 1 else {
+            return nil
+        }
+        let models = provider.models.prefix(12).map { model in
+            let efforts = model.efforts.map(\.id).joined(separator: ", ")
+            return "- \(model.title) (`\(model.id)`)\(efforts.isEmpty ? "" : ", effort \(efforts)")"
+                + (model.id == own.modelID ? ", this chat's own" : "")
+        }
+        return "Models for `delegate_task` here:\n" + models.joined(separator: "\n")
+    }
+
     // MARK: - Actions - Target Resolution
 
     private static func nonEmpty(_ raw: String?) -> String? {
@@ -141,11 +157,14 @@ extension AskSessionStore {
                 $0.id == req || $0.title.localizedCaseInsensitiveCompare(req) == .orderedSame
             }
         }
-        let modelID =
-            matchedModel?.id ?? requestedModel ?? chosenProvider?.defaultModel?.id
-            ?? (chosenProvider?.id == fallbackParent?.providerID ? fallbackParent?.modelID : nil)
+        // A subagent whose model nobody named works as the chat that gave it its part does.
+        let own =
+            fallbackParent.map(selection(of:)).flatMap {
+                requestedModel == nil && $0.providerID == providerID ? $0 : nil
+            }
+        let modelID = matchedModel?.id ?? requestedModel ?? own?.modelID ?? chosenProvider?.defaultModel?.id
         let effortID =
-            Self.nonEmpty(target?.effort) ?? matchedModel?.defaultEffortID
+            Self.nonEmpty(target?.effort) ?? matchedModel?.defaultEffortID ?? own?.effortID
             ?? chosenProvider?.defaultModel?.defaultEffortID
         return (providerID, modelID, effortID)
     }

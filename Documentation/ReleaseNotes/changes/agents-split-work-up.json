@@ -1,0 +1,9 @@
+{
+  "entries": [
+    {
+      "id": "agents-split-work-up",
+      "category": "improved",
+      "message": "Agents split bigger tasks between subagents without being asked, and pick a fitting model for each part from the ones their provider offers."
+    }
+  ]
+}

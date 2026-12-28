@@ -3,10 +3,9 @@
     {
       "id": "faster-ask-streaming-and-chat-switching",
       "category": "improved",
-      "message": "Ask stays responsive while a reply streams and when switching between long chats by updating only the active chat, avoiding repeated background scans, pausing hidden animations, and deferring save indexing off the main thread.",
+      "message": "Ask stays quick on the Mac while a reply comes in, and long chats open faster.",
       "platforms": [
-        "mac",
-        "ios"
+        "mac"
       ]
     }
   ]

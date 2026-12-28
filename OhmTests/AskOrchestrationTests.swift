@@ -43,7 +43,13 @@ final class AskOrchestrationTests: XCTestCase {
                     BrowserAskModel(
                         id: "gpt-6.2-sol", title: "GPT-6.2 Sol",
                         efforts: [BrowserAskEffort(id: "medium", title: "Medium")],
-                        defaultEffortID: "medium", isDefault: true)
+                        defaultEffortID: "medium", isDefault: true),
+                    BrowserAskModel(
+                        id: "gpt-6.2-astra", title: "GPT-6.2 Astra",
+                        efforts: [
+                            BrowserAskEffort(id: "low", title: "Low"), BrowserAskEffort(id: "high", title: "High"),
+                        ],
+                        defaultEffortID: "low", isDefault: false),
                 ], isReady: true),
         ])
     }
@@ -56,6 +62,26 @@ final class AskOrchestrationTests: XCTestCase {
             archive: archive)
         store.isSpaceLocked = { _ in false }
         return store
+    }
+
+    func testASubagentWorksOnTheChatsOwnModelUnlessAnotherIsNamed() async throws {
+        let backend = makeBackend()
+        let store = makeStore(local: backend)
+        await store.refreshProviders()
+        let parent = store.startThread(in: UUID())
+        store.setModel(providerID: "codex", modelID: "gpt-6.2-astra", effortID: "high", for: parent.id)
+        store.send("Compare two phones", in: parent.id)
+        await backend.waitForRun(threadID: parent.id)
+        let turnID = try XCTUnwrap(store.thread(parent.id)?.turns.first?.id)
+
+        let result = try await store.delegateTask(
+            AgentDelegateTaskRequest(
+                task: "Read about the first phone", target: nil, title: nil, role: nil, isolation: .shared,
+                mode: .async, callerTrustDial: .ask),
+            from: parent.id, turn: turnID)
+        let child = try XCTUnwrap(UUID(uuidString: result.childThreadId).flatMap(store.thread))
+        XCTAssertEqual([child.providerID, child.modelID, child.effortID], ["codex", "gpt-6.2-astra", "high"])
+        XCTAssertNil(store.subagentModels(for: child.id), "A subagent does its part itself.")
     }
 
     func testCrossProviderDelegationFreshContextTrustCeilingAndParentWakeup() async throws {
@@ -1764,7 +1790,11 @@ final class AskStreamingInvalidationTests: XCTestCase {
         store.send("hello", in: chat.id)
         let turnID = try XCTUnwrap(store.threadMetadataSnapshot(chat.id)?.turns.last?.id)
         let told = expectation(description: "The list heard")
-        withObservationTracking { _ = store.threads } onChange: { told.fulfill() }
+        withObservationTracking {
+            _ = store.threads
+        } onChange: {
+            told.fulfill()
+        }
         store.setTurn(turnID, in: chat.id, syncsShell: false, notifiesThreads: false) { $0.reply += "a word" }
         await fulfillment(of: [told], timeout: 5)
     }
