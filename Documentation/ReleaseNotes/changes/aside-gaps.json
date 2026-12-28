@@ -11,6 +11,12 @@
       "category": "improved",
       "message": "Search now finds recently closed tabs and chats by title or words in the conversation, reopening closed tabs with their history.",
       "platforms": ["mac"]
+    },
+    {
+      "id": "agent-activity-history-search",
+      "category": "improved",
+      "message": "Agents can now find visited pages by title, address, or day through activity search while honoring Private, locked Space, and Activity Watcher rules.",
+      "platforms": ["mac"]
     }
   ]
 }

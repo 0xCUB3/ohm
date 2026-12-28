@@ -3468,8 +3468,32 @@ public actor AgentToolDispatcher {
             query: query, limit: limit, since: filter.since, app: filter.app,
             kinds: kinds, context: access)
         let mode = ActivityReadMode.full
-        let revisions = hits.map { mode.row($0.revision, snippet: $0.snippet) }
-        return try encodeCodable(revisions)
+        var rows = hits.map { mode.row($0.revision, snippet: $0.snippet) }
+        let wantsWebPages = kinds == nil || kinds == [.webPage]
+        let matchesApp =
+            filter.app.map { app in
+                let lower = app.lowercased()
+                return lower.contains("ohm") || lower.contains("browser")
+            } ?? true
+        if let bridge, wantsWebPages, matchesApp {
+            let existingURLs = Set(rows.compactMap(\.url))
+            let historyHits = await bridge.searchBrowserHistory(
+                query: query, since: filter.since, limit: limit, access: access)
+            for entry in historyHits where !existingURLs.contains(entry.url) {
+                rows.append(
+                    ActivityToolRow(
+                        id: nil, revisionId: nil, lastSeenAt: entry.lastVisitedAt,
+                        appName: entry.appName, windowTitle: String(entry.title.prefix(120)),
+                        summaryText: String(entry.url.prefix(280)), seenCount: entry.visitCount,
+                        timestamp: entry.firstVisitedAt, bundleID: nil, url: entry.url, contentHash: nil,
+                        kind: .webPage, totalChars: nil, coverage: nil, readTool: nil))
+            }
+            if rows.count > hits.count {
+                rows.sort { $0.lastSeenAt > $1.lastSeenAt }
+                if rows.count > limit { rows = Array(rows.prefix(limit)) }
+            }
+        }
+        return try encodeCodable(rows)
     }
 
     private func executeMemoryRecall(args: [String: Any], context: AgentPolicyContext) async throws -> String {

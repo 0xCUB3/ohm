@@ -1116,6 +1116,32 @@ final class OhmOhmBrowserBridge: OhmBrowserBridge {
         return lists
     }
 
+    /// Searches the unlocked non-private Space's browser history by title, address, and day word/date.
+    /// Returns nothing for Private or locked Spaces or when Activity Watcher is disabled.
+    func searchBrowserHistory(
+        query: String, since: Date?, limit: Int, access: MemoryAccessContext
+    ) async -> [AgentHistoryEntry] {
+        let clampedLimit = min(max(limit, 1), 100)
+        guard !frontmostWindowIsPrivate, !access.isPrivateSpace,
+            let space = unlockedSpace(access.spaceID.flatMap(UUID.init(uuidString:)))
+        else { return [] }
+        let prefs = ActivityWatcherPreferences.load()
+        guard prefs.isEnabled else { return [] }
+        let hits = BrowsingRecall.historyMatches(
+            in: space.groupHistory, query: query, since: since, limit: clampedLimit,
+            excludedDomains: prefs.excludedDomains)
+        guard !frontmostWindowIsPrivate, allowsMemory(access) else { return [] }
+        return hits.map { entry in
+            AgentHistoryEntry(
+                title: Self.scrubbed(entry.title, limit: 200),
+                url: Self.scrubbed(entry.url, limit: 2_000),
+                appName: ProductIdentity.name,
+                firstVisitedAt: entry.firstVisitedAt,
+                lastVisitedAt: entry.lastVisitedAt,
+                visitCount: max(1, entry.visitCount))
+        }
+    }
+
     /// Fast, bounded pre-turn recall of relevant Space browsing history, past Ask turns, and opt-in Context Awareness
     /// entries so models start with local context on Turn 1 without waiting to be asked. Never runs in Private or
     /// locked Spaces, and scrubs secrets and angle brackets before rendering.
@@ -2783,6 +2809,88 @@ struct BrowsingRecall {
 
     private static func isExcluded(_ url: String, by domains: [String]) -> Bool {
         ActivityWatcherExclusion.isExcluded(bundleID: nil, appName: nil, url: url, userExcludedDomains: domains)
+    }
+
+    // MARK: - Actions - Day & History Search
+
+    /// Extracts a calendar day filter (`today`, `yesterday`, weekday name, or `YYYY-MM-DD`) and returns the
+    /// matching day range plus the remaining query text.
+    static func dayFilter(
+        in query: String, now: Date = .now, calendar: Calendar = .current
+    ) -> (range: Range<Date>, remainingQuery: String)? {
+        let weekdays: [String: Int] = [
+            "sunday": 1, "sun": 1, "monday": 2, "mon": 2, "tuesday": 3, "tue": 3, "tues": 3,
+            "wednesday": 4, "wed": 4, "thursday": 5, "thu": 5, "thur": 5, "thurs": 5,
+            "friday": 6, "fri": 6, "saturday": 7, "sat": 7,
+        ]
+        let tokens = query.split(whereSeparator: \.isWhitespace).map(String.init)
+        var matchedDay: Date?
+        var matchedIndex: Int?
+        let todayStart = calendar.startOfDay(for: now)
+        for (index, raw) in tokens.enumerated() {
+            let token = raw.trimmingCharacters(in: .punctuationCharacters).lowercased()
+            if token == "today" {
+                matchedDay = todayStart
+                matchedIndex = index
+                break
+            }
+            if token == "yesterday" {
+                matchedDay = calendar.date(byAdding: .day, value: -1, to: todayStart)
+                matchedIndex = index
+                break
+            }
+            if let weekday = weekdays[token] {
+                let current = calendar.component(.weekday, from: todayStart)
+                let delta = (current - weekday + 7) % 7
+                matchedDay = calendar.date(byAdding: .day, value: -delta, to: todayStart)
+                matchedIndex = index
+                break
+            }
+            if let iso = Self.parseISODay(token, calendar: calendar) {
+                matchedDay = iso
+                matchedIndex = index
+                break
+            }
+        }
+        guard let start = matchedDay, let end = calendar.date(byAdding: .day, value: 1, to: start),
+            let matchedIndex
+        else { return nil }
+        let rest = tokens.enumerated().compactMap { $0.offset == matchedIndex ? nil : $0.element }
+            .joined(separator: " ")
+        return (start..<end, rest)
+    }
+
+    private static func parseISODay(_ token: String, calendar: Calendar) -> Date? {
+        let parts = token.split(separator: "-")
+        guard parts.count == 3, parts[0].count == 4, parts[1].count == 2, parts[2].count == 2,
+            let year = Int(parts[0]), let month = Int(parts[1]), let day = Int(parts[2])
+        else { return nil }
+        var components = DateComponents()
+        (components.year, components.month, components.day) = (year, month, day)
+        return calendar.date(from: components).map { calendar.startOfDay(for: $0) }
+    }
+
+    /// Searches browser history by title, address, and optional day word/date while honoring excluded domains and `since`.
+    static func historyMatches(
+        in history: [HistoryEntryState], query: String, since: Date?, limit: Int,
+        excludedDomains: [String]? = nil, now: Date = .now, calendar: Calendar = .current
+    ) -> [HistoryEntryState] {
+        guard limit > 0 else { return [] }
+        let day = dayFilter(in: query, now: now, calendar: calendar)
+        let recall = BrowsingRecall(day?.remainingQuery ?? query)
+        let inWindow = history.filter { entry in
+            guard URL(string: entry.url)?.webScheme != nil,
+                excludedDomains.map({ !Self.isExcluded(entry.url, by: $0) }) ?? true
+            else { return false }
+            if let since, entry.lastVisitedAt < since { return false }
+            if let range = day?.range, !range.contains(entry.lastVisitedAt) { return false }
+            return true
+        }
+        if recall.isEmpty {
+            guard day != nil else { return [] }
+            return Array(inWindow.sorted { $0.lastVisitedAt > $1.lastVisitedAt }.prefix(limit))
+        }
+        return recall.matches(in: inWindow, limit: limit, excludedDomains: nil).map(\.entry)
     }
 
     // MARK: - Actions - Frequent sites

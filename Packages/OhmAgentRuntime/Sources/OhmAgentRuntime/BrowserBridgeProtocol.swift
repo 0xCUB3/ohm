@@ -190,6 +190,26 @@ public struct AgentRemoteServing: Sendable {
     }
 }
 
+public struct AgentHistoryEntry: Sendable, Codable, Equatable, Hashable {
+    public let title: String
+    public let url: String
+    public let appName: String
+    public let firstVisitedAt: Date
+    public let lastVisitedAt: Date
+    public let visitCount: Int
+
+    public init(
+        title: String, url: String, appName: String, firstVisitedAt: Date, lastVisitedAt: Date, visitCount: Int
+    ) {
+        self.title = title
+        self.url = url
+        self.appName = appName
+        self.firstVisitedAt = firstVisitedAt
+        self.lastVisitedAt = lastVisitedAt
+        self.visitCount = visitCount
+    }
+}
+
 public struct AgentSpaceSummary: Sendable, Codable, Identifiable, Hashable {
     public let id: UUID
     public let name: String
@@ -853,6 +873,11 @@ public protocol OhmBrowserBridge: Sendable {
     /// Never exposes Private, locked, or other Spaces' data.
     func recall(query: String, sources: Set<RecallHit.Source>, access: MemoryAccessContext, limit: Int) async
         -> [[RecallHit]]
+    /// Searches visited browser history by title, address, and day. Never exposes Private or locked Spaces, or when
+    /// Activity Watcher is disabled.
+    func searchBrowserHistory(
+        query: String, since: Date?, limit: Int, access: MemoryAccessContext
+    ) async -> [AgentHistoryEntry]
     func consoleEntries(tabID: UUID, level: AgentConsoleLevel?, limit: Int, clear: Bool) async throws
         -> [AgentConsoleEntry]
     func networkEntries(tabID: UUID, statusMin: Int?, urlContains: String?, limit: Int, clear: Bool) async throws
@@ -918,6 +943,9 @@ extension OhmBrowserBridge {
     public func recall(query: String, sources: Set<RecallHit.Source>, access: MemoryAccessContext, limit: Int) async
         -> [[RecallHit]]
     { [] }
+    public func searchBrowserHistory(
+        query: String, since: Date?, limit: Int, access: MemoryAccessContext
+    ) async -> [AgentHistoryEntry] { [] }
     public func screenshot(tabID: UUID, annotated: Bool, fullPage: Bool) async throws -> Data {
         try await screenshot(tabID: tabID, annotated: annotated)
     }
