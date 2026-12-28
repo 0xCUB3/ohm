@@ -75,12 +75,12 @@ public sealed class SettingsFootnote {
 
     /// Where Apple platforms turn blocking off for a site.
     public static readonly SettingsFootnote BlockingSitesFromPageMenu = new(name: "blockingSitesFromPageMenu",
-        text: "Turn blocking off for a site from its page menu. Ad blocking settings stay on this device.",
+        text: "Turn blocking off for a site from its page menu. Sites paused in a locked Space stay on this device.",
         platforms: [DevicePlatform.Desktop, DevicePlatform.Mobile]);
 
     /// Where Windows turns blocking off for a site.
     public static readonly SettingsFootnote BlockingSitesFromSiteControls = new(name: "blockingSitesFromSiteControls",
-        text: "Turn blocking off for a site from its Site Controls. Ad blocking settings stay on this device.",
+        text: "Turn blocking off for a site from its Site Controls. Sites paused in a locked Space stay on this device.",
         platforms: [DevicePlatform.Windows]);
 
     /// What Super Copy does, under the Address field group that offers it.

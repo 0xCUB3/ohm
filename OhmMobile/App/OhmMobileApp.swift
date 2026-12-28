@@ -441,8 +441,10 @@ private final class BrowserMobileApplication {
                     spaceAccess: spaceAccess, windows: windows)
             },
             openTab: { url in
-                guard space() != nil, let window = window() else { return false }
-                return window.openAddress(url, in: spaceID, placesAsNewTab: true)
+                guard space() != nil,
+                    let store = windows.normalStores.first(where: { $0.browser.shownSpace?.id == spaceID })
+                else { return false }
+                return store.openFromAsk(url)
             })
     }
 

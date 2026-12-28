@@ -6,7 +6,7 @@ import { WireReader, WireWriter } from "./wire";
 import { type PluralForms, TextFormat } from "./TextFormat";
 
 /** SHA-256 of the canonical contract schema, which the core refuses any other than. */
-export const fingerprint = Uint8Array.of(0xa6, 0xe4, 0x20, 0xc8, 0x23, 0x6c, 0x03, 0x7e, 0x55, 0xc6, 0x4b, 0x4c, 0x28, 0xeb, 0x28, 0xd3, 0xf4, 0xdc, 0x0e, 0x97, 0xba, 0xb2, 0x99, 0x5f, 0xab, 0x72, 0x12, 0x4a, 0x29, 0x46, 0x38, 0xd1);
+export const fingerprint = Uint8Array.of(0x4d, 0xc7, 0x31, 0x26, 0x2b, 0x51, 0xcb, 0xcc, 0x85, 0x00, 0xd8, 0x88, 0xb5, 0xe8, 0xab, 0x7e, 0xf1, 0x5f, 0xad, 0x9c, 0x0f, 0x3d, 0xfc, 0xa0, 0x17, 0x68, 0x87, 0x2d, 0x18, 0x66, 0xa2, 0x4e);
 /** SHA-256 of the engine contract alone, which an engine binding registers with. */
 export const engineFingerprint = Uint8Array.of(0xad, 0x9b, 0x95, 0x7b, 0x68, 0x21, 0x6a, 0x30, 0xe3, 0x40, 0x74, 0x51, 0x68, 0xdf, 0xcc, 0x2c, 0x2b, 0x3e, 0xa5, 0xf3, 0xde, 0xd0, 0x77, 0x5e, 0x73, 0xc4, 0x4a, 0x41, 0xd2, 0x54, 0x3d, 0x19);
 
@@ -8090,8 +8090,8 @@ const SettingsFootnote_LearnedChoicesStay: SettingsFootnote = Object.freeze({ ta
 const SettingsFootnote_CustomFilterListsSubscribe: SettingsFootnote = Object.freeze({ tag: 14, name: "customFilterListsSubscribe", text: "Subscribe to any list by its address. It updates with the built-in lists." });
 const SettingsFootnote_CustomFiltersWithBlockElement: SettingsFootnote = Object.freeze({ tag: 15, name: "customFiltersWithBlockElement", text: "One rule per line, as filter lists write them. Hide Elements adds its rules here." });
 const SettingsFootnote_CustomFiltersPlain: SettingsFootnote = Object.freeze({ tag: 16, name: "customFiltersPlain", text: "One rule per line, as filter lists write them." });
-const SettingsFootnote_BlockingSitesFromPageMenu: SettingsFootnote = Object.freeze({ tag: 17, name: "blockingSitesFromPageMenu", text: "Turn blocking off for a site from its page menu. Ad blocking settings stay on this device." });
-const SettingsFootnote_BlockingSitesFromSiteControls: SettingsFootnote = Object.freeze({ tag: 18, name: "blockingSitesFromSiteControls", text: "Turn blocking off for a site from its Site Controls. Ad blocking settings stay on this device." });
+const SettingsFootnote_BlockingSitesFromPageMenu: SettingsFootnote = Object.freeze({ tag: 17, name: "blockingSitesFromPageMenu", text: "Turn blocking off for a site from its page menu. Sites paused in a locked Space stay on this device." });
+const SettingsFootnote_BlockingSitesFromSiteControls: SettingsFootnote = Object.freeze({ tag: 18, name: "blockingSitesFromSiteControls", text: "Turn blocking off for a site from its Site Controls. Sites paused in a locked Space stay on this device." });
 const SettingsFootnote_SuperCopy: SettingsFootnote = Object.freeze({ tag: 19, name: "superCopy", text: "With Super Copy, copying or sharing a link leaves out its trackers, using AdGuard's URL Tracking filter. Copying the selected address keeps everything." });
 const SettingsFootnote_LookAndFeelStaysOnDevice: SettingsFootnote = Object.freeze({ tag: 20, name: "lookAndFeelStaysOnDevice", text: "Applies to every Space on this device. Doesn’t sync." });
 const SettingsFootnote_SearchSuggestionsSendTyping: SettingsFootnote = Object.freeze({ tag: 21, name: "searchSuggestionsSendTyping", text: "Search suggestions send what you type to the search engine." });

@@ -24,6 +24,8 @@ struct OrbitMobileEmptyView: View {
                         space: space, access: model.spaceAccess,
                         reopen: { browser.restoreArchivedTab($0) }, openAsk: model.askOhm,
                         openChat: { model.showAsk(.chat($0.id)) },
+                        onPerformChatAction: { model.perform($0, on: $1) },
+                        onShowAllChats: { model.showAsk(.list) },
                         open: { model.open($0.absoluteString, inNewTab: false) },
                         tapBackground: onTap,
                         bottomOverlayInset: bottomOverlayInset,

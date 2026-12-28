@@ -693,6 +693,24 @@
         "mac",
         "ios"
       ]
+    },
+    {
+      "id": "single-tab-mobile-ask-and-start-page-settle",
+      "category": "improved",
+      "message": "Ask on iPhone and iPad now uses one unified tab with reliable back and close navigation, Start Page Recent Chats can be settled directly with swipe or right-click actions, and on-device Apple Intelligence on iPhone and iPad can search the web and read pages.",
+      "platforms": [
+        "mac",
+        "ios"
+      ]
+    },
+    {
+      "id": "iphone-to-mac-tab-handoff-and-agent-adblock",
+      "category": "improved",
+      "message": "Attaching a tab or video from iPhone or iPad to a linked Mac now sends the page text and transcript immediately so Mac agents answer without opening a hidden copy, agents can add or remove Ad Blocker My Filters rules directly, stalled page scripts time out quickly, and Mac adds a one-click View Screen button in the sidebar footer and toolbar.",
+      "platforms": [
+        "mac",
+        "ios"
+      ]
     }
   ]
 }

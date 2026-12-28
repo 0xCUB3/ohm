@@ -30221,12 +30221,12 @@ struct SettingsFootnote: Hashable, Sendable {
     static let blockingSitesFromPageMenu = SettingsFootnote(
         tag: 17,
         name: "blockingSitesFromPageMenu",
-        text: LocalizedStringResource("Turn blocking off for a site from its page menu. Ad blocking settings stay on this device.")
+        text: LocalizedStringResource("Turn blocking off for a site from its page menu. Sites paused in a locked Space stay on this device.")
     )
     static let blockingSitesFromSiteControls = SettingsFootnote(
         tag: 18,
         name: "blockingSitesFromSiteControls",
-        text: LocalizedStringResource("Turn blocking off for a site from its Site Controls. Ad blocking settings stay on this device.")
+        text: LocalizedStringResource("Turn blocking off for a site from its Site Controls. Sites paused in a locked Space stay on this device.")
     )
     static let superCopy = SettingsFootnote(
         tag: 19,
