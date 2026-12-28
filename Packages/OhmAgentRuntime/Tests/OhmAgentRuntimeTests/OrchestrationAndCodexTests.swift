@@ -195,4 +195,80 @@ struct OrchestrationAndCodexTests {
             repoPath: theirs.path, taskID: UUID(), root: worktrees)
         #expect(try Git(nested.path)("log", "-1", "--format=%s") == "detached")
     }
+
+    @Test("delegate_task batches shared context, forwards readOnly, caps batch size, and blocks worktree in Look mode")
+    func delegateTaskBatchingAndGuardrails() async throws {
+        actor RecordingHost: AgentOrchestrationHost {
+            var requests: [AgentDelegateTaskRequest] = []
+            func capabilities(search: String?) async throws -> AgentOrchestratorCapabilities {
+                .init(
+                    currentProvider: "claude", currentModel: "sonnet", currentEffort: "high", trustDial: "ask",
+                    delegationDepth: 0, macs: [])
+            }
+            func delegateTask(_ request: AgentDelegateTaskRequest) async throws -> AgentDelegatedTaskStatus {
+                requests.append(request)
+                return .init(
+                    taskId: UUID().uuidString, childThreadId: UUID().uuidString, provider: request.target?.provider,
+                    model: request.target?.model, workState: "working", status: "running")
+            }
+            func taskStatus(taskID: UUID) async throws -> AgentDelegatedTaskStatus {
+                throw AgentDelegationError.taskNotFound(taskID)
+            }
+            func taskCancel(taskID: UUID) async throws -> AgentDelegatedTaskCancelResult {
+                throw AgentDelegationError.taskNotFound(taskID)
+            }
+            func threadList(_ request: AgentThreadListRequest) async throws -> AgentThreadListResult {
+                .init(threads: [])
+            }
+            func threadRead(threadID: UUID, maxTurns: Int?) async throws -> AgentThreadReadResult {
+                throw AgentDelegationError.threadNotFound(threadID)
+            }
+            func threadLaunch(_ request: AgentThreadLaunchRequest) async throws -> AgentThreadLaunchResult {
+                throw AgentDelegationError.unavailable
+            }
+            func threadSend(_ request: AgentThreadSendRequest) async throws -> AgentThreadSendResult {
+                throw AgentDelegationError.unavailable
+            }
+        }
+        let host = RecordingHost()
+        let dispatcher = AgentToolDispatcher()
+        await dispatcher.setOrchestrationHost(host)
+
+        let batchArgs = OhmJSON.string([
+            "context": "Shared repo rules",
+            "readOnly": true,
+            "tasks": [
+                ["task": "Check A", "title": "A", "target": ["model": "haiku"]],
+                ["task": "Check B", "title": "B", "readOnly": false],
+            ],
+        ])
+        let result = await dispatcher.dispatch(
+            AgentToolCall(name: "delegate_task", argumentsJSON: batchArgs),
+            context: AgentPolicyContext(trustDialMode: .handsFree))
+        #expect(!result.isError)
+        let recorded = await host.requests
+        #expect(recorded.count == 2)
+        #expect(recorded.allSatisfy { $0.task.hasPrefix("Shared repo rules\n\nTask:\n") })
+        let byTitle = Dictionary(uniqueKeysWithValues: recorded.map { ($0.title ?? "", $0) })
+        #expect(byTitle["A"]?.readOnly == true)
+        #expect(byTitle["A"]?.target?.model == "haiku")
+        #expect(byTitle["B"]?.readOnly == false)
+
+        // Look mode blocks a batch containing worktree isolation.
+        let blocked = await dispatcher.dispatch(
+            AgentToolCall(
+                name: "delegate_task",
+                argumentsJSON: OhmJSON.string([
+                    "tasks": [["task": "Edit", "isolation": "worktree"]]
+                ])),
+            context: AgentPolicyContext(trustDialMode: .look))
+        #expect(blocked.isError)
+
+        // Exceeding maxActiveSubagents in a batch is refused.
+        let tooMany = (0..<(AgentDelegationLimits.maxActiveSubagents + 1)).map { ["task": "Item \($0)"] }
+        let capped = await dispatcher.dispatch(
+            AgentToolCall(name: "delegate_task", argumentsJSON: OhmJSON.string(["tasks": tooMany])),
+            context: AgentPolicyContext(trustDialMode: .handsFree))
+        #expect(capped.isError)
+    }
 }

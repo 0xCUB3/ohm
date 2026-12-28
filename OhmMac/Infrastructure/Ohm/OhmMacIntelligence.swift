@@ -182,6 +182,7 @@ extension OhmIntelligenceHost {
             localBackend?.installCancellationGenerationProvider { [weak ask = intelligence.ask] threadID in
                 ask?.currentCancellationGeneration(for: threadID) ?? 1
             }
+            localBackend?.subagentModels = { [weak ask = intelligence.ask] in ask?.subagentModels(for: $0) }
             localBackend?.secretAttributionProvider = { [weak ask = intelligence.ask] threadID in
                 guard let thread = ask?.threadMetadata(threadID) else { return (nil, nil, nil) }
                 let provider = thread.providerID.flatMap { ask?.provider($0)?.title } ?? thread.providerID

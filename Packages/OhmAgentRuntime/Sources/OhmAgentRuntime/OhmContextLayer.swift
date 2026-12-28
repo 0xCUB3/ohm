@@ -88,7 +88,8 @@ public enum OhmContextLayer {
         isPrivateSpace: Bool,
         supportsHandwriting: Bool = false,
         isSnapshotPage: Bool = false,
-        hostName: String? = nil
+        hostName: String? = nil,
+        subagentModels: String? = nil
     ) -> String? {
         guard !isPrivateSpace else { return nil }
         let cleanHost = hostName?.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -118,7 +119,7 @@ public enum OhmContextLayer {
         }
         let handwriting = supportsHandwriting ? AskPack.current[.ipadHandwriting] : nil
         let remembered = memory.isEmpty ? nil : memory.renderedPrompt
-        let parts = [hostLine, space, fresh, peerTabs, handwriting, remembered].compactMap { $0 }
+        let parts = [hostLine, space, fresh, peerTabs, handwriting, subagentModels, remembered].compactMap { $0 }
         return parts.isEmpty ? nil : parts.joined(separator: "\n\n")
     }
 

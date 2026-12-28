@@ -5,6 +5,7 @@ import OhmCore
 
 public enum AgentDelegationLimits {
     public static let maxDepth = 2
+    public static let maxActiveSubagents = 8
     public static let maxWaitMilliseconds = 45_000
     public static let defaultWaitMilliseconds = 45_000
 }
@@ -12,6 +13,7 @@ public enum AgentDelegationLimits {
 public enum AgentDelegationError: LocalizedError, Sendable, Equatable {
     case unavailable
     case depthExceeded(maxDepth: Int)
+    case tooManyActive(max: Int)
     case privateOrLocked
     case macNotFoundOrUnreachable(String)
     case providerUnavailable(String)
@@ -26,6 +28,8 @@ public enum AgentDelegationError: LocalizedError, Sendable, Equatable {
             "Delegation is unavailable in this session."
         case .depthExceeded(let maxDepth):
             "Maximum delegation depth (\(maxDepth)) reached. Do the work yourself instead of delegating further."
+        case .tooManyActive(let max):
+            "Maximum active subagents (\(max)) reached. Wait for one to finish before starting another."
         case .privateOrLocked:
             "Cannot delegate or access threads in a Private or locked Space."
         case .macNotFoundOrUnreachable(let mac):
@@ -191,6 +195,10 @@ public enum AgentThreadSendMode: String, Codable, Sendable, Equatable {
 }
 
 public struct AgentDelegateTaskRequest: Codable, Sendable, Equatable {
+    private enum CodingKeys: String, CodingKey {
+        case task, target, title, role, isolation, mode, timeoutMs, readOnly, callerTrustDial
+    }
+
     public let task: String
     public let target: AgentOrchestrationTarget?
     public let title: String?
@@ -198,6 +206,7 @@ public struct AgentDelegateTaskRequest: Codable, Sendable, Equatable {
     public let isolation: AgentDelegationIsolation
     public let mode: AgentDelegationMode
     public let timeoutMs: Int?
+    public let readOnly: Bool
     /// Caller's effective trust dial mode so the child can never exceed it.
     public let callerTrustDial: TrustDialMode
 
@@ -209,6 +218,7 @@ public struct AgentDelegateTaskRequest: Codable, Sendable, Equatable {
         isolation: AgentDelegationIsolation = .shared,
         mode: AgentDelegationMode = .async,
         timeoutMs: Int? = nil,
+        readOnly: Bool = false,
         callerTrustDial: TrustDialMode = .ask
     ) {
         self.task = task
@@ -218,7 +228,21 @@ public struct AgentDelegateTaskRequest: Codable, Sendable, Equatable {
         self.isolation = isolation
         self.mode = mode
         self.timeoutMs = timeoutMs
+        self.readOnly = readOnly
         self.callerTrustDial = callerTrustDial
+    }
+
+    public init(from decoder: any Decoder) throws {
+        let container = try decoder.container(keyedBy: CodingKeys.self)
+        task = try container.decode(String.self, forKey: .task)
+        target = try container.decodeIfPresent(AgentOrchestrationTarget.self, forKey: .target)
+        title = try container.decodeIfPresent(String.self, forKey: .title)
+        role = try container.decodeIfPresent(String.self, forKey: .role)
+        isolation = try container.decodeIfPresent(AgentDelegationIsolation.self, forKey: .isolation) ?? .shared
+        mode = try container.decodeIfPresent(AgentDelegationMode.self, forKey: .mode) ?? .async
+        timeoutMs = try container.decodeIfPresent(Int.self, forKey: .timeoutMs)
+        readOnly = try container.decodeIfPresent(Bool.self, forKey: .readOnly) ?? false
+        callerTrustDial = try container.decodeIfPresent(TrustDialMode.self, forKey: .callerTrustDial) ?? .ask
     }
 }
 

@@ -22,9 +22,18 @@ extension AskSessionStore {
         let selection = parent.map(self.selection(of:)) ?? defaultSelection(for: parent?.hostDeviceID)
         let needle = search?.trimmingCharacters(in: .whitespacesAndNewlines).lowercased() ?? ""
 
-        let macs = hosts.map { host in
+        let macs = hosts.sorted { lhs, rhs in
+            let lHere = lhs.id == parent?.hostDeviceID
+            let rHere = rhs.id == parent?.hostDeviceID
+            if lHere != rHere { return lHere }
+            return lhs.isLocal && !rhs.isLocal
+        }.map { host in
             let hostPrefix = needle.isEmpty ? "" : "\(host.name) ".lowercased()
-            let list = providers(for: host.id).compactMap { provider -> AgentOrchestratorProviderInfo? in
+            let list = providers(for: host.id).sorted { lhs, rhs in
+                let lOwn = host.id == parent?.hostDeviceID && lhs.id == selection.providerID
+                let rOwn = host.id == parent?.hostDeviceID && rhs.id == selection.providerID
+                return lOwn && !rOwn
+            }.compactMap { provider -> AgentOrchestratorProviderInfo? in
                 let base = needle.isEmpty ? "" : "\(hostPrefix)\(provider.id) \(provider.title)".lowercased()
                 let models = provider.models.compactMap { model -> AgentOrchestratorModelInfo? in
                     if !needle.isEmpty, !"\(base) \(model.id.lowercased()) \(model.title.lowercased())".contains(needle)
@@ -49,6 +58,23 @@ extension AskSessionStore {
             currentProvider: selection.providerID, currentModel: selection.modelID, currentEffort: selection.effortID,
             trustDial: dial(of: parentThreadID).rawValue, delegationDepth: parent?.delegatedDepth ?? 0,
             maxDelegationDepth: AgentDelegationLimits.maxDepth, macs: macs)
+    }
+
+    /// The models of the chat's own provider, so it can pick a fitting one for `delegate_task` without an extra lookup.
+    func subagentModels(for threadID: UUID) -> String? {
+        guard let chat = threadMetadataSnapshot(threadID), chat.delegatedDepth == 0 else { return nil }
+        let own = selection(of: chat)
+        guard let provider = provider(own.providerID, for: chat.hostDeviceID), provider.models.count > 1 else {
+            return nil
+        }
+        let models = provider.models.prefix(12).map { model in
+            let efforts = model.efforts.map(\.id).joined(separator: ", ")
+            return "- \(model.title) (`\(model.id)`)\(efforts.isEmpty ? "" : ", effort \(efforts)")"
+                + (model.id == own.modelID ? ", this chat's own" : "")
+        }
+        return
+            "Models for `delegate_task` on this provider (omit `target.model` to inherit this chat's model, or pick one that fits the subtask):\n"
+            + models.joined(separator: "\n")
     }
 
     // MARK: - Actions - Target Resolution
@@ -164,6 +190,12 @@ extension AskSessionStore {
         if parent.delegatedDepth >= AgentDelegationLimits.maxDepth {
             throw AgentDelegationError.depthExceeded(maxDepth: AgentDelegationLimits.maxDepth)
         }
+        if parent.delegatedTasks.filter(\.isOpen).count >= AgentDelegationLimits.maxActiveSubagents {
+            throw AgentDelegationError.tooManyActive(max: AgentDelegationLimits.maxActiveSubagents)
+        }
+        if request.readOnly && request.isolation == .worktree {
+            throw AgentDelegationError.invalidTarget("A read-only subagent cannot use worktree isolation.")
+        }
         let host = try resolveHost(named: request.target?.mac, for: parent)
         let sel = try resolveSelection(target: request.target, on: host, fallbackParent: parent)
         let isHere = host.id == parent.hostDeviceID
@@ -200,8 +232,9 @@ extension AskSessionStore {
             throw AgentDelegationError.unavailable
         }
 
-        // Strict privilege bound: child never exceeds parent's trust dial.
+        // Strict privilege bound: child never exceeds parent's trust dial, and readOnly caps it at .look.
         let parentDial = TrustDialMode.strictest(dial(of: parentThreadID), request.callerTrustDial)
+        let effectiveDial = request.readOnly ? TrustDialMode.strictest(parentDial, .look) : parentDial
         let folderDial = workspacePath.flatMap { isHere ? entry(of: AskFolder(path: $0)).settings.dial : nil }
         var child = BrowserAskThread(
             id: UUID(), title: title, hostDeviceID: host.id, workspacePath: workspacePath,
@@ -216,7 +249,7 @@ extension AskSessionStore {
         child.delegatedDepth = parent.delegatedDepth + 1
         child.delegatedWorktreePath = worktree?.path
         child.delegatedBranch = worktree?.branch ?? (request.isolation == .worktree ? "origin/HEAD" : nil)
-        child.delegatedTrustCeiling = folderDial.map { TrustDialMode.strictest(parentDial, $0) } ?? parentDial
+        child.delegatedTrustCeiling = folderDial.map { TrustDialMode.strictest(effectiveDial, $0) } ?? effectiveDial
         child.isFolderAgents = true
 
         threads.insert(child, at: 0)
@@ -234,7 +267,9 @@ extension AskSessionStore {
         let childPrompt =
             request.task + BrowserAskTurn.contextMarker
             + "(You are a delegated subagent at depth \(child.delegatedDepth)/\(AgentDelegationLimits.maxDepth). "
-            + "Do the work yourself unless explicitly asked to delegate.)"
+            + "Focus strictly on this assigned objective and return compact evidence with exact URLs or file paths. "
+            + "Do not ask the user questions directly, close any temporary browser tabs you open, and do the work "
+            + "yourself unless explicitly asked to delegate.)"
         send(childPrompt, in: child.id, clearsPendingAttachments: false, startedBy: parent.id)
 
         if request.mode == .wait {

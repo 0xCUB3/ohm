@@ -1,0 +1,10 @@
+{
+  "entries": [
+    {
+      "id": "subagents-batch-and-models",
+      "category": "improved",
+      "platforms": ["mac", "ios"],
+      "message": "Ask can now split independent research across parallel read-only subagents in one call and see its provider's models without an extra lookup."
+    }
+  ]
+}

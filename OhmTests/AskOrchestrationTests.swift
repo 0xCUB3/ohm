@@ -81,6 +81,53 @@ final class AskOrchestrationTests: XCTestCase {
             from: parent.id, turn: turnID)
         let child = try XCTUnwrap(UUID(uuidString: result.childThreadId).flatMap(store.thread))
         XCTAssertEqual([child.providerID, child.modelID, child.effortID], ["codex", "gpt-6.2-astra", "high"])
+
+        // Own provider's models are listed directly for root chats and omitted for children.
+        let modelList = try XCTUnwrap(store.subagentModels(for: parent.id))
+        XCTAssertTrue(modelList.contains("gpt-6.2-astra"))
+        XCTAssertTrue(modelList.contains("gpt-6.2-sol"))
+        XCTAssertNil(store.subagentModels(for: child.id))
+
+        // Capabilities put the chat's current provider first.
+        let caps = store.orchestratorCapabilities(for: parent.id, search: nil)
+        XCTAssertEqual(caps.macs.first?.providers.first?.id, "codex")
+
+        // readOnly caps child trust ceiling at .look even when parent is handsFree.
+        let roResult = try await store.delegateTask(
+            AgentDelegateTaskRequest(
+                task: "Inspect only", target: nil, title: "Read only", role: nil, isolation: .shared,
+                mode: .async, readOnly: true, callerTrustDial: .handsFree),
+            from: parent.id, turn: turnID)
+        let roChild = try XCTUnwrap(UUID(uuidString: roResult.childThreadId).flatMap(store.thread))
+        XCTAssertEqual(roChild.delegatedTrustCeiling, .look)
+
+        // readOnly + worktree is refused.
+        do {
+            _ = try await store.delegateTask(
+                AgentDelegateTaskRequest(
+                    task: "Bad combo", target: nil, title: nil, role: nil, isolation: .worktree,
+                    mode: .async, readOnly: true, callerTrustDial: .handsFree),
+                from: parent.id, turn: turnID)
+            XCTFail("Expected readOnly + worktree to fail")
+        } catch AgentDelegationError.invalidTarget {}
+
+        // Enforces maxActiveSubagents = 8 open tasks per parent.
+        let remaining =
+            AgentDelegationLimits.maxActiveSubagents
+            - (store.thread(parent.id)?.delegatedTasks.filter(\.isOpen).count ?? 0)
+        for index in 0..<remaining {
+            _ = try await store.delegateTask(
+                AgentDelegateTaskRequest(task: "Task \(index)", callerTrustDial: .ask),
+                from: parent.id, turn: turnID)
+        }
+        do {
+            _ = try await store.delegateTask(
+                AgentDelegateTaskRequest(task: "One too many", callerTrustDial: .ask),
+                from: parent.id, turn: turnID)
+            XCTFail("Expected tooManyActive error")
+        } catch AgentDelegationError.tooManyActive(let max) {
+            XCTAssertEqual(max, AgentDelegationLimits.maxActiveSubagents)
+        }
     }
 
     func testCrossProviderDelegationFreshContextTrustCeilingAndParentWakeup() async throws {
