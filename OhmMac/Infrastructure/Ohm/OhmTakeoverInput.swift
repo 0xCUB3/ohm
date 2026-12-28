@@ -183,6 +183,7 @@ final class OhmTakeoverInput {
                     else { return false }
                     keepFromAgents(event.text, typedInto: page)
                 }
+                page.notePersonInput()
                 await applyToBrowserPage(event, page: page)
             case .appWindow(let window): applyToAppWindow(event, window: window)
             case .device(let device):

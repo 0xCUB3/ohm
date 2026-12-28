@@ -785,13 +785,14 @@ public protocol OhmBrowserBridge: Sendable {
     func grantComputerPermission(_ permission: ComputerPermission) async -> Bool
     func showComputerUse(_ use: ComputerUse) async
     func endComputerUse(chatID: UUID) async
-    func tabToSignIn(for tabID: UUID) async throws -> UUID
     /// Never returns secrets.
-    func signIn(tabID: UUID, _ turn: SignInTurn) async throws -> SignInOutcome
-    func isWaiting(for need: SignInNeed, tabID: UUID) async -> Bool?
-    func challengeNeed(tabID: UUID) async -> SignInNeed?
-    func acknowledgeHumanCheckCleared(tabID: UUID) async
-    func signInHint(tabID: UUID) async -> String?
+    func loginList(tabID: UUID) async throws -> VaultLoginResponse
+    /// Never returns secrets.
+    func loginFill(
+        tabID: UUID, id: UUID, ref: String?, field: VaultLoginField?, allowed: Bool
+    ) async throws -> VaultLoginResponse
+    /// Shows the live tab to the person with a reason without reloading it.
+    func showToPerson(tabID: UUID, reason: String) async throws -> UUID
     /// Never returns the generated password.
     func vaultNewPassword(tabID: UUID, account: String?) async throws -> VaultFillResult
 }
@@ -806,14 +807,15 @@ extension OhmBrowserBridge {
     public func computerAction(action: String, arguments: [String: JSONValue]) async throws -> String {
         throw BrowserBridgeError.unsupportedAction("computer(\(action))")
     }
-    public func tabToSignIn(for tabID: UUID) async throws -> UUID { tabID }
-    public func signIn(tabID: UUID, _ turn: SignInTurn) async throws -> SignInOutcome {
-        throw BrowserBridgeError.unsupportedAction("browser_sign_in")
+    public func loginList(tabID: UUID) async throws -> VaultLoginResponse {
+        throw BrowserBridgeError.unsupportedAction("browser_login")
     }
-    public func isWaiting(for need: SignInNeed, tabID: UUID) async -> Bool? { nil }
-    public func challengeNeed(tabID: UUID) async -> SignInNeed? { nil }
-    public func acknowledgeHumanCheckCleared(tabID: UUID) async {}
-    public func signInHint(tabID: UUID) async -> String? { nil }
+    public func loginFill(
+        tabID: UUID, id: UUID, ref: String?, field: VaultLoginField?, allowed: Bool
+    ) async throws -> VaultLoginResponse {
+        throw BrowserBridgeError.unsupportedAction("browser_login")
+    }
+    public func showToPerson(tabID: UUID, reason: String) async throws -> UUID { tabID }
     public func vaultNewPassword(tabID: UUID, account: String?) async throws -> VaultFillResult {
         throw BrowserBridgeError.unsupportedAction("vault_new_password")
     }

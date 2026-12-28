@@ -380,7 +380,7 @@ struct BrowserAskApproval: Identifiable, Hashable, Sendable, Codable {
     var canTakeover = false
     var asksToSignIn: Bool { toolName == "browser_wait_for_sign_in" }
     /// Whether a yes lets Ask use a sign-in saved on the Mac that runs the chat.
-    var usesSavedSignIn: Bool { kind == .action && toolName == "browser_sign_in" }
+    var usesSavedSignIn: Bool { kind == .action && (toolName == "browser_login" || toolName == "browser_sign_in") }
     var isHumanCheck: Bool { kind == .action && signInNeed == .check && !asksToSignIn }
     var waitsForPerson: Bool { asksToSignIn || isHumanCheck }
     var isPayment: Bool { actionVerb?.caseInsensitiveCompare("Pay") == .orderedSame }

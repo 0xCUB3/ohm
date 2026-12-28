@@ -501,6 +501,18 @@ public enum VaultOriginMatcher {
         isNormalizedLoopbackHost(PublicSuffix.normalizedHost(host))
     }
 
+    /// Whether two URLs belong to the same registrable site (loopback hosts match only when identical).
+    public static func isSameSite(_ first: URL, _ second: URL) -> Bool {
+        guard let a = first.host, let b = second.host else { return false }
+        let normA = PublicSuffix.normalizedHost(a)
+        let normB = PublicSuffix.normalizedHost(b)
+        if normA == normB { return true }
+        if isNormalizedLoopbackHost(normA) || isNormalizedLoopbackHost(normB) { return false }
+        let siteA = PublicSuffix.etldPlusOne(for: normA)
+        let siteB = PublicSuffix.etldPlusOne(for: normB)
+        return !siteA.isEmpty && siteA == siteB
+    }
+
     private static func requireSecureTabHost(_ urlString: String) throws -> (URL, String) {
         guard let url = URL(string: urlString), isSecureOrigin(url), let host = url.host else {
             throw OhmVaultError.insecureOrigin(urlString)

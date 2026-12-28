@@ -25,9 +25,17 @@ extension BrowserPage {
                 forTab: tabID, documentToken: committedNavigationCount) == true
     }
 
-    /// Whether the person looks at the page.
+    /// Marks trusted input from the person (local or a granted control session). Ignored while an agent acts.
+    func notePersonInput() {
+        guard !credentialSession.isAgentActing else { return }
+        agentDocument = nil
+    }
+
+    /// Whether the person looks at the page locally or through a granted control session.
     var isSeen: Bool {
-        nativeView.window.map { $0.isVisible && !$0.isMiniaturized } == true && !nativeView.isHiddenOrHasHiddenAncestor
+        isWatchedRemotely
+            || (nativeView.window.map { $0.isVisible && !$0.isMiniaturized } == true
+                && !nativeView.isHiddenOrHasHiddenAncestor)
     }
 
     func runInPage(_ script: String) async {
@@ -42,7 +50,12 @@ extension BrowserPage {
     }
 
     func explain(_ refusal: PasskeyRefusal, to site: String) async {
-        guard let window = nativeView.window else { return }
-        if await dialogPresenter.presentPasskeyRefusal(refusal, site: site, on: window) { Self.importPasskeys?(self) }
+        if let window = nativeView.window, window.isVisible && !window.isMiniaturized {
+            if await dialogPresenter.presentPasskeyRefusal(refusal, site: site, on: window) {
+                Self.importPasskeys?(self)
+            }
+            return
+        }
+        BrowserNoticeCenter.shared.post(.info("\(refusal.title(site)) \(refusal.message)"))
     }
 }

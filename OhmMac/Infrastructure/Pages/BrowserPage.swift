@@ -397,7 +397,8 @@ final class BrowserPage: NSObject, BrowserMediaSessionCommandEndpoint {
     @ObservationIgnored private let webAuthnRelayNonce = UUID().uuidString.replacingOccurrences(of: "-", with: "")
     @ObservationIgnored var isWebAuthnRequestInFlight = false
     @ObservationIgnored var explainedPasskeyDocument: Int?
-    @ObservationIgnored private(set) var agentDocument: Int?
+    @ObservationIgnored var agentDocument: Int?
+    @ObservationIgnored var isWatchedRemotely = false
     var credentialState: BrowserCredentialPageState<BrowserCredentialSession.FillTarget> { credentialSession.state }
     @ObservationIgnored let httpAuthenticationSession: BrowserHTTPAuthenticationSession
 

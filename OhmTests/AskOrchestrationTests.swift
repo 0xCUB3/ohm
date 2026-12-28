@@ -906,7 +906,7 @@ final class AskOrchestrationTests: XCTestCase {
 
         for isFromLinkedDevice in [true, false] {
             let approval = BrowserAskApproval(
-                id: UUID(), summary: "Sign in", site: "example.com", toolName: "browser_sign_in")
+                id: UUID(), summary: "Sign in", site: "example.com", toolName: "browser_login")
             let last = try XCTUnwrap(store.thread(child)?.turns.last?.id)
             store.setTurn(last, in: child) { $0.pendingApprovals = [approval] }
             store.answer(approval.id, allowed: true, isFromLinkedDevice: isFromLinkedDevice)

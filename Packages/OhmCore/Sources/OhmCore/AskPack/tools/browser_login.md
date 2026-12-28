@@ -1,0 +1,1 @@
+List first (no id), pick by account, fill once, re-snapshot. Frame forms: ref+field. No fitting passkey: try another way once. Click choosers/consent yourself. Human-only steps: browser_show(reason). Never claim signed in until the page shows it.

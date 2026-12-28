@@ -436,7 +436,7 @@ final class VaultSecretsTests: XCTestCase {
             for choice in [VaultAgentPolicy.ask, nil] {
                 policy = choice
                 let (signIn, other) = (passkey(), passkey())
-                let asks = await vault.asksFirst(for: .passkey(signIn), asker: asker)
+                let asks = await vault.asksFirst(for: signIn.id, kept: signIn.agentPolicy, asker: asker)
                 XCTAssertTrue(asks)
                 let (unasked, unaskedUse) = (await refusal(signIn, asker), await use(signIn, asker))
                 XCTAssertEqual(unasked, .ownerElsewhere)
@@ -447,7 +447,7 @@ final class VaultSecretsTests: XCTestCase {
                 XCTAssertEqual(onAnotherYes, choice == .ask ? .never : .whileUnlocked, "A yes to something else")
 
                 vault.allow(signIn.id, asOwner: true)
-                let asksAgain = await vault.asksFirst(for: .passkey(signIn), asker: asker)
+                let asksAgain = await vault.asksFirst(for: signIn.id, kept: signIn.agentPolicy, asker: asker)
                 XCTAssertFalse(asksAgain)
                 let (allowed, allowedUse) = (await refusal(signIn, asker), await use(signIn, asker))
                 XCTAssertNil(allowed)
@@ -461,7 +461,7 @@ final class VaultSecretsTests: XCTestCase {
                 XCTAssertEqual(locked, .deviceLocked)
                 XCTAssertEqual(lockedUse, .never)
                 XCTAssertFalse(vault.stillAllows(signIn.id, under: .whileUnlocked, asker: asker, kept: choice))
-                let asksLocked = await vault.asksFirst(for: .passkey(other), asker: asker)
+                let asksLocked = await vault.asksFirst(for: other.id, kept: other.agentPolicy, asker: asker)
                 XCTAssertFalse(asksLocked)
                 vault.isDeviceUnlocked = { true }
 
@@ -469,7 +469,7 @@ final class VaultSecretsTests: XCTestCase {
                 policy = .never
                 let kept = passkey()
                 vault.allow(kept.id, asOwner: true)
-                let asksKept = await vault.asksFirst(for: .passkey(kept), asker: asker)
+                let asksKept = await vault.asksFirst(for: kept.id, kept: kept.agentPolicy, asker: asker)
                 XCTAssertFalse(asksKept)
                 let keptUse = await use(kept, asker)
                 XCTAssertEqual(keptUse, .never)
@@ -482,8 +482,9 @@ final class VaultSecretsTests: XCTestCase {
         let approved = await vault.fullAccess.ensure()
         XCTAssertTrue(approved)
         policy = nil
+        let candidate = passkey()
         let asksOnceApproved = await vault.asksFirst(
-            for: .passkey(passkey()), asker: .linkedDevice(hasFullAccess: true))
+            for: candidate.id, kept: candidate.agentPolicy, asker: .linkedDevice(hasFullAccess: true))
         XCTAssertFalse(asksOnceApproved)
         XCTAssertEqual(owner.asked, 1)
     }
