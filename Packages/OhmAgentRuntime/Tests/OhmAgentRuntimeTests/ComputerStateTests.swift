@@ -79,7 +79,7 @@ struct ComputerStateTests {
             imageWidth: 800, imageHeight: 600)
         // Valid point maps accurately.
         let ok = try store.validatePoint(
-            stateID: snap.stateID, x: 400, y: 300, liveWindowID: 10, liveBounds: bounds, liveHash: snap.contentHash
+            stateID: snap.stateID, x: 400, y: 300, liveWindowID: 10, liveBounds: bounds
         ).get()
         #expect(ok.point == CGPoint(x: 300, y: 350))
 
@@ -107,14 +107,6 @@ struct ComputerStateTests {
         {
         } else {
             Issue.record("Expected staleState for resized window")
-        }
-
-        // Content changed.
-        if case .failure(.staleState) = store.validatePoint(
-            stateID: snap.stateID, x: 10, y: 10, liveWindowID: 10, liveBounds: bounds, liveHash: snap.contentHash &+ 1)
-        {
-        } else {
-            Issue.record("Expected staleState for content change")
         }
 
         // Invalidate after mutation.
@@ -160,7 +152,7 @@ struct ComputerStateTests {
         #expect(store.latest(chatID: chatB, pid: 7, windowID: 10)?.stateID == b.stateID)
     }
 
-    @Test("Secrets cover secure fields and Luhn card numbers, skip unreadable siblings, and allow AX-less windows")
+    @Test("Secrets cover secure fields, Luhn card numbers, security codes, and OTP fields in outlines and replies")
     func secretsPolicy() throws {
         let win = 0
         var elements: [Int: ComputerSecretElement<Int>] = [
@@ -182,6 +174,16 @@ struct ComputerStateTests {
             ComputerSecrets.secretFrames(in: win, read: { elements[$0] }, readValue: { elements[$0]?.value }))
         #expect(Set(found.map(\.minY)) == [10, 40])
 
+        // Card numbers, CVV fields, and OTP fields are redacted in nodes, titles, and notes.
+        let cardNode = node("Total", role: "AXStaticText", value: "Visa 4242 4242 4242 4242")
+        #expect(cardNode.value == "Visa [redacted]")
+        let cvvNode = node("Security code", role: "AXTextField", value: "123")
+        #expect(cvvNode.value == "[redacted]")
+        let otpNode = node("One-time code", role: "AXTextField", value: "654321")
+        #expect(otpNode.value == "[redacted]")
+        let reply = ComputerReply(ok: false, note: "Card 4242 4242 4242 4242 refused")
+        #expect(reply.note == "Card [redacted] refused")
+
         // A known secret without bounds still fails closed.
         elements[5] = .init(role: "AXTextField", isSecure: true, frame: .zero, children: [])
         elements[0] = .init(
@@ -191,6 +193,33 @@ struct ComputerStateTests {
 
         // Pure AX-less window (read returns nil) returns [] so picture is allowed (app gate already blocks password managers/system prompts).
         #expect(ComputerSecrets.secretFrames(in: 999, read: { elements[$0] }, readValue: { _ in nil }) == [])
+    }
+
+    @Test("A press pays when its words say so, on a checkout, or via Return/default button")
+    func paymentWeighing() {
+        let save = AgentPaymentCheck.Control(name: "Save", role: "button", isSubmit: false)
+        let pay = AgentPaymentCheck.Control(name: "Pay $12", role: "button", isSubmit: false)
+        let labelInsidePay = AgentPaymentCheck.Control(name: "now", role: "button", isSubmit: false)
+        let confirm = AgentPaymentCheck.Control(name: "Confirm", role: "button", isSubmit: false)
+
+        #expect(!ComputerPaymentWeigher.pays(clicking: [save]))
+        #expect(ComputerPaymentWeigher.pays(clicking: [labelInsidePay, pay]))
+        #expect(!ComputerPaymentWeigher.pays(clicking: [confirm]))
+        #expect(
+            ComputerPaymentWeigher.pays(
+                clicking: [confirm], shownText: "Order total: $12.00 Payment method: Visa"))
+        #expect(
+            ComputerPaymentWeigher.pays(
+                clicking: [], shownText: "Order total: $12.00 Payment method: Visa"))
+        #expect(
+            !ComputerPaymentWeigher.paysKey(
+                focused: AgentPaymentCheck.Control(name: "Card", role: "textbox", isSubmit: false),
+                defaultButton: confirm))
+        #expect(
+            ComputerPaymentWeigher.paysKey(
+                focused: AgentPaymentCheck.Control(name: "Card", role: "textbox", isSubmit: false),
+                defaultButton: confirm, shownText: "Order total: $12.00 Payment method: Visa"))
+        #expect(ComputerPaymentWeigher.paysKey(focused: nil, defaultButton: pay))
     }
 
     @Test("ComputerUseGate and ComputerAppGate uphold Stop, refusal, permission, and Full Access laws")

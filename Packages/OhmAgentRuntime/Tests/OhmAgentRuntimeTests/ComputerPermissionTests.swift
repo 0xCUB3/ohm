@@ -11,7 +11,7 @@ private actor FakeMac: StubOhmBrowserBridge {
     var stopsOnSight = false
     private(set) var calls: [String] = []
     private(set) var permissionsAsked: [ComputerPermission] = []
-    private var reply = #"{"ok":true,"effect":"confirmed","state":"s1","outline":"c1 window \"Groceries\""}"#
+    private var reply = #"{"ok":true,"effect":"sent","state":"s1","outline":"c1 window \"Groceries\""}"#
 
     init(
         app: ComputerApp = .init(name: "Notes", bundleID: "com.apple.Notes"),
@@ -178,7 +178,7 @@ struct ComputerPermissionTests {
         #expect(asking.questions == ["use", "command"])
     }
 
-    @Test("Foreground escalation asks when not in Full Access")
+    @Test("Foreground escalation asks for click and drag when not in Full Access")
     func foregroundApproval() async {
         let mac = FakeMac()
         let person = Person()
@@ -187,7 +187,28 @@ struct ComputerPermissionTests {
             await !dispatcher.dispatch(
                 call("act", ["do": "click", "ref": "c1", "front": true]), context: person.context
             ).isError)
-        #expect(person.questions == ["use", "command"])
+        #expect(
+            await !dispatcher.dispatch(
+                call("act", ["do": "drag", "ref": "c1", "toRef": "c2", "front": true]), context: person.context
+            ).isError)
+        #expect(person.questions == ["use", "command", "command"])
+    }
+
+    @Test("Choosing a payment from a menu, setting one, dragging it, or pressing Return asks as a click does")
+    func payingOtherwise() async {
+        let mac = FakeMac()
+        await mac.pay("Pay $12")
+        let person = Person(hasFullAccess: true)
+        let dispatcher = AgentToolDispatcher(bridge: mac)
+        for args: [String: Any] in [
+            ["do": "menu", "path": ["Pay $12"]],
+            ["do": "set", "ref": "c1", "text": "on"],
+            ["do": "drag", "ref": "c1", "toRef": "c2"],
+            ["do": "key", "key": "Return"],
+        ] {
+            #expect(await !dispatcher.dispatch(call("act", args), context: person.context).isError)
+        }
+        #expect(person.questions == ["pay", "pay", "pay", "pay"])
     }
 
     @Test("What the app really is decides, whatever the agent calls it")

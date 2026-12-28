@@ -1,11 +1,13 @@
 import AppKit
 import ApplicationServices
 import Carbon.HIToolbox
+import ImageIO
 import OhmAgentRuntime
 import Synchronization
+import UniformTypeIdentifiers
 
-/// Uninvasive driver for other Mac apps: running-app-first lookup, single-state IDs, AX-first with fixed
-/// `postToPid` coordinates, `AXObserver` settling, explicit-only foreground, and strict secret/app gates.
+/// Uninvasive driver for other Mac apps.
+/// Shape: find the target, ask if a safety rule says so, send once, pause ~2 frames, look once, answer.
 final class OhmMacComputer: Sendable {
     // MARK: - Types
 
@@ -15,7 +17,10 @@ final class OhmMacComputer: Sendable {
     private struct MsgError: Error { let message: String }
 
     private struct AppSummary: Encodable {
-        let name: String, bundleId: String?, pid: pid_t, isActive: Bool
+        let name: String
+        let bundleId: String?
+        let pid: pid_t
+        let isActive: Bool
         init(_ app: NSRunningApplication) {
             (name, bundleId, pid, isActive) = (
                 app.localizedName ?? "", app.bundleIdentifier, app.processIdentifier, app.isActive
@@ -24,12 +29,23 @@ final class OhmMacComputer: Sendable {
     }
 
     private struct WindowSummary: Encodable {
-        let windowId: CGWindowID, app: String, bundleId: String?, pid: pid_t, title: String?
-        let bounds: ComputerBounds, onScreen: Bool, minimized: Bool, hidden: Bool, hasSheet: Bool
+        let windowId: CGWindowID
+        let app: String
+        let bundleId: String?
+        let pid: pid_t
+        let title: String?
+        let bounds: ComputerBounds
+        let onScreen: Bool
+        let minimized: Bool
+        let hidden: Bool
+        let hasSheet: Bool
     }
 
     private struct ElementKey: Hashable, Sendable {
-        let agentID: UUID, pid: pid_t, windowID: CGWindowID, ref: String
+        let agentID: UUID
+        let pid: pid_t
+        let windowID: CGWindowID
+        let ref: String
     }
 
     private final class KeptElement: @unchecked Sendable {
@@ -37,69 +53,10 @@ final class OhmMacComputer: Sendable {
         init(_ element: AXUIElement) { self.element = element }
     }
 
-    private final class ObserverSlot: @unchecked Sendable {
-        private var observer: AXObserver?
-        private var runLoop: CFRunLoop?
-        private let state = Mutex<(count: Int, last: ContinuousClock.Instant?)>((0, nil))
-
-        init(pid: pid_t) {
-            var obs: AXObserver?
-            let refcon = Unmanaged.passUnretained(self).toOpaque()
-            guard
-                AXObserverCreate(
-                    pid,
-                    { _, _, _, info in
-                        guard let info else { return }
-                        Unmanaged<ObserverSlot>.fromOpaque(info).takeUnretainedValue().state.withLock {
-                            $0.count += 1
-                            $0.last = .now
-                        }
-                    }, &obs) == .success, let obs
-            else { return }
-            observer = obs
-            let appEl = AXUIElementCreateApplication(pid)
-            for name in [
-                kAXValueChangedNotification, kAXFocusedUIElementChangedNotification,
-                kAXFocusedWindowChangedNotification, kAXTitleChangedNotification,
-                kAXUIElementDestroyedNotification, kAXWindowCreatedNotification,
-                kAXSheetCreatedNotification, kAXRowCountChangedNotification,
-            ] { AXObserverAddNotification(obs, appEl, name as CFString, refcon) }
-            let ready = DispatchSemaphore(value: 0)
-            Thread { [weak self] in
-                let rl = CFRunLoopGetCurrent()
-                CFRunLoopAddSource(rl, AXObserverGetRunLoopSource(obs), .defaultMode)
-                self?.runLoop = rl
-                ready.signal()
-                CFRunLoopRun()
-            }.start()
-            _ = ready.wait(timeout: .now() + .milliseconds(100))
-        }
-
-        func mark() -> Int { state.withLock(\.count) }
-        func wait(since mark: Int, timeout: Duration) -> Bool {
-            let deadline = ContinuousClock.now + timeout
-            while ContinuousClock.now < deadline {
-                let snap = state.withLock { $0 }
-                if snap.count > mark {
-                    if let last = snap.last, ContinuousClock.now - last >= .milliseconds(35) { return true }
-                    Thread.sleep(forTimeInterval: 0.015)
-                    continue
-                }
-                Thread.sleep(forTimeInterval: 0.012)
-            }
-            return state.withLock(\.count) > mark
-        }
-        func stop() {
-            if let rl = runLoop { CFRunLoopStop(rl) }
-            (observer, runLoop) = (nil, nil)
-        }
-    }
-
     private struct State {
         var store = ComputerStateStore()
         var queues: [pid_t: DispatchQueue] = [:]
         var elements: [ElementKey: KeptElement] = [:]
-        var observers: [pid_t: ObserverSlot] = [:]
         var wokePIDs: Set<pid_t> = []
         var eventNumber = 1
     }
@@ -111,14 +68,22 @@ final class OhmMacComputer: Sendable {
     private static let defaultChatID = UUID(uuidString: "00000000-0000-0000-0000-000000000001")!
     private static let panelService = "com.apple.appkit.xpc.openAndSavePanelService"
     private static let imageSide: CGFloat = 1_280
+    private static let settlePause: Duration = .milliseconds(32)
     private static let readAttributes = [
         kAXRoleAttribute, kAXSubroleAttribute, kAXTitleAttribute, kAXDescriptionAttribute,
         kAXPlaceholderValueAttribute, kAXEnabledAttribute, kAXFocusedAttribute,
         kAXPositionAttribute, kAXSizeAttribute, kAXChildrenAttribute,
     ]
+    private static let valuelessRoles: Set<String> = [
+        "AXWindow", "AXSheet", "AXGroup", "AXButton", "AXScrollArea", "AXSplitGroup", "AXToolbar", "AXTable",
+        "AXOutline", "AXList", "AXRow", "AXColumn", "AXCell", "AXImage", "AXMenuBar", "AXMenuBarItem", "AXMenu",
+        "AXMenuItem", "AXWebArea", "AXUnknown",
+    ]
+    private static let textRoles: Set<String> = ["AXTextField", "AXTextArea", "AXComboBox"]
     private static let keyCodes: [String: Int] = [
         "return": kVK_Return, "enter": kVK_Return, "tab": kVK_Tab, "space": kVK_Space, "escape": kVK_Escape,
-        "esc": kVK_Escape, "backspace": kVK_Delete, "delete": kVK_Delete, "forwarddelete": kVK_ForwardDelete,
+        "esc": kVK_Escape,
+        "backspace": kVK_Delete, "delete": kVK_Delete, "forwarddelete": kVK_ForwardDelete,
         "up": kVK_UpArrow, "down": kVK_DownArrow, "left": kVK_LeftArrow, "right": kVK_RightArrow,
         "arrowup": kVK_UpArrow, "arrowdown": kVK_DownArrow, "arrowleft": kVK_LeftArrow, "arrowright": kVK_RightArrow,
         "home": kVK_Home, "end": kVK_End, "pageup": kVK_PageUp, "pagedown": kVK_PageDown,
@@ -149,9 +114,7 @@ final class OhmMacComputer: Sendable {
                 && (UserDefaults.standard.object(forKey: enabledKey) as? Bool ?? true))
     }
 
-    static func describeBriefly() {
-        for pid in shared.state.withLock({ Array($0.observers.keys) }) { shared.removeResources(for: pid) }
-    }
+    static func describeBriefly() {}
 
     // MARK: - Variables
 
@@ -189,19 +152,13 @@ final class OhmMacComputer: Sendable {
             let (_, target) = try resolveInstalled(arguments)
             return ComputerTarget(app: target.app, protection: target.protection, missing: missing)
         }
+        let chatID = agentID ?? Self.defaultChatID
         let names = Self.names(of: app)
-        let ref = action == .act ? arguments["ref"]?.stringValue : nil
-        let refName =
-            ref.flatMap { r in
-                state.withLock {
-                    $0.store.snapshot(id: arguments["state"]?.stringValue ?? "")?.nodes.first { $0.ref == r }?.name
-                }
-            } ?? ref
-        let presses = refName.map { [$0] } ?? []
-        let pays =
-            refName.map {
-                $0.lowercased().contains(/\b(pay|purchase|buy now|place order|complete order|checkout)\b|\$\d/)
-            } ?? false
+        let (presses, pays): ([String], Bool) =
+            (missing == nil && action == .act)
+            ? await runOnQueue(pid: app.processIdentifier) {
+                self.weighAct(arguments, app: app, chatID: chatID)
+            } : ([], false)
         return ComputerTarget(
             app: ComputerApp(name: app.localizedName ?? names.first ?? "", bundleID: app.bundleIdentifier ?? ""),
             protection: Self.protection(bundleID: app.bundleIdentifier, names: names),
@@ -215,14 +172,13 @@ final class OhmMacComputer: Sendable {
     }
 
     func removeResources(for pid: pid_t) {
-        let obs = state.withLock { s -> ObserverSlot? in
+        OhmWindowPictures.removeQueue(for: pid)
+        state.withLock { s in
             s.store.removeResources(for: pid)
             s.queues.removeValue(forKey: pid)
             s.wokePIDs.remove(pid)
             s.elements = s.elements.filter { $0.key.pid != pid }
-            return s.observers.removeValue(forKey: pid)
         }
-        obs?.stop()
     }
 
     func resetDiffs(chatID: UUID) { state.withLock { $0.store.resetDiffs(chatID: chatID) } }
@@ -230,8 +186,7 @@ final class OhmMacComputer: Sendable {
     // MARK: - Actions - State
 
     private func readState(_ arguments: Arguments, chatID: UUID) async throws -> String {
-        let shouldOpen = arguments["open"]?.boolValue == true
-        let (app, wasOpened) = try await resolveOrOpen(arguments, allowOpen: shouldOpen)
+        let (app, wasOpened) = try await resolveOrOpen(arguments, allowOpen: arguments["open"]?.boolValue == true)
         let wid = arguments["windowId"]?.intValue.map(CGWindowID.init)
         let (wantPic, wantFull, query) = (
             arguments["picture"]?.boolValue == true, arguments["full"]?.boolValue == true,
@@ -250,8 +205,7 @@ final class OhmMacComputer: Sendable {
                 capturePicture: wantPic, region: region, forceFull: wantFull, query: query,
                 noteOverride: openNote, opened: wasOpened ? true : nil)
             if let waitText, let deadline, ContinuousClock.now < deadline {
-                let hit = ComputerStateStore.contains(waitText, in: reply.outline ?? "")
-                if hit == waitGone {
+                if ComputerStateStore.contains(waitText, in: reply.outline ?? "") == waitGone {
                     try await Task.sleep(for: .milliseconds(120))
                     continue
                 }
@@ -274,6 +228,18 @@ final class OhmMacComputer: Sendable {
             return ComputerReply(
                 ok: false, effect: .refused, app: appName, bundleId: bundleID, note: "\(appName) quit.")
         }
+        let canSpeculativeCapture =
+            capturePicture && CGPreflightScreenCaptureAccess() && AXIsProcessTrusted()
+        let quickWindow: OhmMacComputerWindow? =
+            canSpeculativeCapture
+            ? {
+                let list = OhmMacComputerWindow.all(of: pid)
+                return requestedWindowID.flatMap { id in list.first { $0.id == id } } ?? list.first
+            }() : nil
+        async let speculativeShot: (image: CGImage, bounds: CGRect)? = {
+            guard let target = quickWindow else { return nil }
+            return try? await OhmWindowPictures.captureRaw(target, side: Self.imageSide)
+        }()
         let read = await runOnQueue(pid: pid) { () -> (OhmMacComputerWindow?, String?, [ComputerNode], AXList, Bool) in
             let picked = self.resolveWindow(of: app, requestedID: requestedWindowID)
             guard let w = picked.window else { return (nil, nil, [], AXList(items: []), false) }
@@ -288,11 +254,11 @@ final class OhmMacComputer: Sendable {
                 walk.truncated
             )
         }
+        let prefetched = await speculativeShot
         guard let window = read.0 else {
             return ComputerReply(
                 ok: false, effect: .refused, app: appName, bundleId: bundleID, note: "\(appName) has no open window.")
         }
-        let otherChatInUse = await MainActor.run { OhmUsedApps.shared.inUse(window.id, excluding: chatID) }
         let title = read.1
         let hasOutline = read.2.contains { node in
             if ["AXWindow", "AXGroup", "AXScrollArea", "AXSplitGroup"].contains(node.role) { return false }
@@ -308,13 +274,29 @@ final class OhmMacComputer: Sendable {
         if capturePicture || !hasOutline {
             if !CGPreflightScreenCaptureAccess() {
                 pic.note = "Screen Recording permission is required for a picture of \(appName)."
+            } else if !AXIsProcessTrusted() {
+                pic.note = "Accessibility permission is required to redact secrets in a picture of \(appName)."
             } else {
                 do {
-                    let pictures = try await OhmWindowPictures(window, side: Self.imageSide)
-                    let captured = try await pictures.captureWithReason(of: region)
-                    if let jpeg = NSBitmapImageRep(cgImage: captured.image).representation(
-                        using: .jpeg, properties: [.compressionFactor: 0.72])
+                    let preSecrets = Self.normalizedSecrets(from: read.2, windowBounds: window.boundsNow)
+                    let captured: (image: CGImage, scale: CGFloat)
+                    if let prefetched,
+                        let quickWindow,
+                        quickWindow.id == window.id,
+                        prefetched.bounds == window.boundsNow
                     {
+                        let before =
+                            (!read.4 && !read.2.isEmpty)
+                            ? preSecrets : await OhmWindowPictures.scanSecrets(in: window, bounds: prefetched.bounds)
+                        guard let before else { throw OhmWindowPictures.Failure.secretFrameUnknown }
+                        captured = try OhmWindowPictures.redactAndCrop(
+                            prefetched.image, bounds: prefetched.bounds, secrets: before, region: region)
+                    } else {
+                        let pictures = try await OhmWindowPictures(window, side: Self.imageSide)
+                        captured = try await pictures.captureWithReason(
+                            of: region, preScannedSecrets: preSecrets, hasPreScan: !read.4 && !read.2.isEmpty)
+                    }
+                    if let jpeg = Self.fastJPEG(captured.image) {
                         pic = (
                             captured.image.width, captured.image.height, jpeg.base64EncodedString(), "image/jpeg", nil
                         )
@@ -328,7 +310,7 @@ final class OhmMacComputer: Sendable {
             let prev = s.store.previous(chatID: chatID, pid: pid, windowID: window.id)
             let snap = s.store.record(
                 chatID: chatID, app: appName, bundleID: bundleID, pid: pid, windowID: window.id,
-                title: read.1, bounds: ComputerBounds(window.boundsNow), rawNodes: read.2, truncated: read.4,
+                title: title, bounds: ComputerBounds(window.boundsNow), rawNodes: read.2, truncated: read.4,
                 imageWidth: pic.w, imageHeight: pic.h, markShown: markShown)
             for (i, node) in snap.nodes.enumerated() where i < read.3.items.count {
                 s.elements[ElementKey(agentID: chatID, pid: pid, windowID: window.id, ref: node.ref)] = KeptElement(
@@ -336,7 +318,11 @@ final class OhmMacComputer: Sendable {
             }
             return (snap, (!forceFull && query == nil) ? prev.flatMap { snap.formatDiff(from: $0) } : nil)
         }
-        await MainActor.run { OhmUsedApps.shared.attend(to: window, by: chatID) }
+        let otherChatInUse = await MainActor.run {
+            let busy = OhmUsedApps.shared.inUse(window.id, excluding: chatID)
+            OhmUsedApps.shared.attend(to: window, by: chatID)
+            return busy
+        }
         let notes = [
             noteOverride, pic.note,
             (!hasOutline && pic.w != nil)
@@ -380,47 +366,35 @@ final class OhmMacComputer: Sendable {
             let what = arguments["text"]?.stringValue ?? "the requested control"
             return Self.encode(
                 ComputerReply(
-                    ok: true, effect: .confirmed, app: appName, bundleId: bundleID,
+                    ok: true, effect: .sent, app: appName, bundleId: bundleID,
                     note: "Handed to person: Please click \(what) in \(appName). Turn ends here.", handoff: true))
         }
         if !allowFront, Self.isPersonActive(in: app) {
             return try await refuse("The person is interacting with \(appName). Wait a moment or look again.")
         }
 
-        let obs = observer(for: pid)
-        let mark = obs?.mark() ?? 0
         let (stateID, ref) = (arguments["state"]?.stringValue, arguments["ref"]?.stringValue)
         let (x, y) = (arguments["x"]?.doubleValue, arguments["y"]?.doubleValue)
         var targetWID = wid
         var screenPt: CGPoint?
         var toPt: CGPoint?
 
-        func validateCoord(_ px: Double, _ py: Double, wid reqWID: CGWindowID?, checkHash: Bool) async throws -> Result<
+        func validateCoord(_ px: Double, _ py: Double, wid reqWID: CGWindowID?) async -> Result<
             (snapshot: ComputerSnapshot, point: CGPoint), MsgError
         > {
-            guard let active = stateID ?? latestPictureStateID(chatID: chatID, pid: pid, windowID: reqWID) else {
-                return .failure(MsgError(message: "Point coordinates need a `state` id from a picture first."))
+            guard let active = stateID else {
+                return .failure(MsgError(message: "Point coordinates require an explicit `state` id from a picture."))
             }
-            let live = await runOnQueue(pid: pid) { () -> (OhmMacComputerWindow?, UInt64?) in
-                let p = self.resolveWindow(of: app, requestedID: reqWID)
-                guard let w = p.window else { return (nil, nil) }
-                let h = (checkHash ? p.axElement : nil).map { ax in
-                    ComputerSnapshot.hash(
-                        title: Self.string(ax, kAXTitleAttribute) ?? w.title,
-                        bounds: ComputerBounds(w.boundsNow), nodes: self.walkTree(of: ax).nodes)
-                }
-                return (w, h)
-            }
-            guard let w = live.0 else { return .failure(MsgError(message: "\(appName) has no open window.")) }
+            let live = await runOnQueue(pid: pid) { self.resolveWindow(of: app, requestedID: reqWID).window }
+            guard let w = live else { return .failure(MsgError(message: "\(appName) has no open window.")) }
             return state.withLock {
                 $0.store.validatePoint(
-                    stateID: active, x: px, y: py, liveWindowID: w.id, liveBounds: ComputerBounds(w.boundsNow),
-                    liveHash: live.1)
+                    stateID: active, x: px, y: py, liveWindowID: w.id, liveBounds: ComputerBounds(w.boundsNow))
             }.mapError { MsgError(message: $0.localizedDescription) }
         }
 
         if let x, let y, ref == nil {
-            switch try await validateCoord(x, y, wid: targetWID, checkHash: true) {
+            switch await validateCoord(x, y, wid: targetWID) {
             case .success(let (snap, pt)): (screenPt, targetWID) = (pt, snap.windowID)
             case .failure(let err): return try await refuse(err.message, picture: true)
             }
@@ -428,7 +402,7 @@ final class OhmMacComputer: Sendable {
         if kind == .drag, let tx = arguments["toX"]?.doubleValue, let ty = arguments["toY"]?.doubleValue,
             arguments["toRef"] == nil
         {
-            switch try await validateCoord(tx, ty, wid: targetWID, checkHash: false) {
+            switch await validateCoord(tx, ty, wid: targetWID) {
             case .success(let (_, pt)): toPt = pt
             case .failure(let err): return try await refuse(err.message, windowID: targetWID, picture: true)
             }
@@ -451,13 +425,14 @@ final class OhmMacComputer: Sendable {
             }
             let (savedFront, savedPtr) =
                 allowFront ? (OhmMacComputerSPI.frontApp, CGEvent(source: nil)?.location) : (nil, nil)
-            if allowFront {
-                app.activate()
-                Thread.sleep(forTimeInterval: 0.05)
-            }
+            if allowFront { app.activate() }
             defer {
                 if allowFront {
-                    if let savedPtr { CGWarpMouseCursorPosition(savedPtr) }
+                    if let savedPtr, let current = CGEvent(source: nil)?.location,
+                        hypot(current.x - savedPtr.x, current.y - savedPtr.y) <= 8
+                    {
+                        CGWarpMouseCursorPosition(savedPtr)
+                    }
                     savedFront?.activate()
                 }
             }
@@ -468,11 +443,13 @@ final class OhmMacComputer: Sendable {
             case .key: self.doKey(arguments: arguments, window: window, app: app)
             case .set: self.doSet(el: el, arguments: arguments, window: window)
             case .select: self.doSelect(el: el, arguments: arguments, window: window)
-            case .scroll: self.doScroll(el: el, arguments: arguments, window: window)
+            case .scroll: self.doScroll(el: el, arguments: arguments, window: window, axWindow: picked.axElement)
             case .drag:
-                self.doDrag(fromEl: el, fromPoint: execPt, toPoint: execToPt, arguments: arguments, window: window)
+                self.doDrag(
+                    fromEl: el, fromPoint: execPt, toPoint: execToPt, arguments: arguments, window: window,
+                    allowFront: allowFront)
             case .menu: self.doMenu(arguments: arguments, app: app, windowID: window.id)
-            case .show: (.confirmed, nil, window.id)
+            case .show: (.sent, nil, window.id)
             }
         }
         guard !app.isTerminated else {
@@ -482,21 +459,18 @@ final class OhmMacComputer: Sendable {
                     ok: false, effect: .refused, app: appName, bundleId: bundleID, note: "\(appName) quit while acting."
                 ))
         }
-        var effect = outcome.effect
-        if effect != .refused {
-            if obs?.wait(since: mark, timeout: .milliseconds(kind == .menu ? 250 : 180)) == true, effect == .unclear {
-                effect = .confirmed
-            }
+        if outcome.effect == .sent {
             state.withLock { $0.store.invalidatePictures(for: pid, windowID: outcome.windowID) }
+            try await Task.sleep(for: Self.settlePause)
         }
         return Self.encode(
             try await captureSnapshot(
                 app: app, requestedWindowID: outcome.windowID ?? targetWID, chatID: chatID,
-                capturePicture: effect == .refused && x != nil, forceFull: effect == .refused,
-                noteOverride: outcome.note, effect: effect, ok: effect != .refused))
+                capturePicture: outcome.effect == .refused && x != nil, forceFull: outcome.effect == .refused,
+                noteOverride: outcome.note, effect: outcome.effect, ok: outcome.effect != .refused))
     }
 
-    // MARK: - Actions - Controls
+    // MARK: - Actions - Controls (send once, no retry ladders)
 
     private func doClick(
         el: AXUIElement?, point: CGPoint?, arguments: Arguments, window: OhmMacComputerWindow, allowFront: Bool
@@ -505,49 +479,30 @@ final class OhmMacComputer: Sendable {
         let count = min(max(arguments["count"]?.intValue ?? 1, 1), 3)
         let flags = Self.eventFlags(from: arguments["modifiers"])
         if let el, flags.isEmpty {
-            var target = el
-            for _ in 0..<3 {
-                let role = Self.string(target, kAXRoleAttribute) ?? ""
-                if isRight, AXUIElementPerformAction(target, kAXShowMenuAction as CFString) == .success {
-                    return (.confirmed, nil, window.id)
-                }
-                if count == 2, AXUIElementPerformAction(target, "AXOpen" as CFString) == .success {
-                    return (.confirmed, nil, window.id)
-                }
-                if count == 1 {
-                    if role == kAXRowRole, Self.set(target, kAXSelectedAttribute, kCFBooleanTrue) {
-                        return (.confirmed, nil, window.id)
-                    }
-                    if AXUIElementPerformAction(target, kAXPressAction as CFString) == .success
-                        || AXUIElementPerformAction(target, kAXPickAction as CFString) == .success
-                    {
-                        return (.confirmed, nil, window.id)
-                    }
-                }
-                if role == kAXStaticTextRole, let parent = Self.element(target, kAXParentAttribute) {
-                    target = parent
-                } else {
-                    break
+            let role = Self.string(el, kAXRoleAttribute) ?? ""
+            if isRight, AXUIElementPerformAction(el, kAXShowMenuAction as CFString) == .success {
+                return (.sent, nil, window.id)
+            }
+            if count == 2, AXUIElementPerformAction(el, "AXOpen" as CFString) == .success {
+                return (.sent, nil, window.id)
+            }
+            if count == 1 {
+                if AXUIElementPerformAction(el, kAXPressAction as CFString) == .success
+                    || AXUIElementPerformAction(el, kAXPickAction as CFString) == .success
+                    || (role == kAXRowRole && Self.set(el, kAXSelectedAttribute, kCFBooleanTrue))
+                {
+                    return (.sent, nil, window.id)
                 }
             }
         }
         guard let clickPt = point ?? el.flatMap({ Self.frame(of: $0).map { CGPoint(x: $0.midX, y: $0.midY) } }) else {
             return (.refused, "No point or element frame available to click.", window.id)
         }
+        if let reason = Self.backgroundPointRefusal(at: clickPt, in: window, allowFront: allowFront) {
+            return (.refused, reason, window.id)
+        }
         let bounds = window.boundsNow
         let local = CGPoint(x: clickPt.x - bounds.minX, y: clickPt.y - bounds.minY)
-        if !allowFront {
-            if local.y >= 0 && local.y < 28 && window.title != nil {
-                return (.refused, "Refused to click the window title bar in background mode.", window.id)
-            }
-            if let cover = window.coveringWindow(at: clickPt) {
-                return (
-                    .refused,
-                    "Another window (pid \(cover.pid)) covers that spot; use AX ref or request `front: true`.",
-                    window.id
-                )
-            }
-        }
         for c in 1...count {
             guard
                 postMouse(
@@ -557,9 +512,8 @@ final class OhmMacComputer: Sendable {
                     isRight ? .rightMouseUp : .leftMouseUp, at: local, screen: clickPt, in: window, flags: flags,
                     count: c, pressure: 0, front: allowFront)
             else { return (.refused, "macOS refused to create the mouse event.", window.id) }
-            Thread.sleep(forTimeInterval: 0.02)
         }
-        return (.unclear, nil, window.id)
+        return (.sent, nil, window.id)
     }
 
     private func doType(el: AXUIElement?, arguments: Arguments, window: OhmMacComputerWindow, app: NSRunningApplication)
@@ -571,9 +525,9 @@ final class OhmMacComputer: Sendable {
             if Self.isSecure(el) { return (.refused, "Cannot type into a password field.", window.id) }
             _ = Self.set(el, kAXFocusedAttribute, kCFBooleanTrue)
             if replace && !text.contains(where: { $0 == "\n" || $0 == "\r\n" || $0 == "\r" || $0 == "\t" })
-                && Self.set(el, kAXValueAttribute, text as CFTypeRef) && Self.string(el, kAXValueAttribute) == text
+                && Self.set(el, kAXValueAttribute, text as CFTypeRef)
             {
-                return (.confirmed, nil, window.id)
+                return (.sent, nil, window.id)
             }
             if replace { _ = Self.set(el, kAXValueAttribute, "" as CFTypeRef) }
         }
@@ -590,17 +544,14 @@ final class OhmMacComputer: Sendable {
                 }
                 Self.postKeyCode(UInt16(ch == "\t" ? kVK_Tab : kVK_Return), flags: [], to: window.pid)
                 if let f = Self.focusedElement(of: app), Self.isSecure(f) {
-                    return (.unclear, "Stopped after navigation because focus moved to a password field.", window.id)
+                    return (.sent, "Stopped after navigation because focus moved to a password field.", window.id)
                 }
             } else {
                 buf.append(ch)
             }
         }
         if !buf.isEmpty { Self.postUnicode(buf, to: window.pid) }
-        if let el, let rb = Self.string(el, kAXValueAttribute), rb.contains(text.prefix(12)) {
-            return (.confirmed, nil, window.id)
-        }
-        return (.unclear, nil, window.id)
+        return (.sent, nil, window.id)
     }
 
     private func doKey(arguments: Arguments, window: OhmMacComputerWindow, app: NSRunningApplication) -> ActResult {
@@ -611,7 +562,7 @@ final class OhmMacComputer: Sendable {
         guard let code = Self.keyCodes[raw.lowercased()] else { return (.refused, "Unknown key `\(raw)`.", window.id) }
         Self.primeBackgroundFocus(window: window)
         Self.postKeyCode(UInt16(code), flags: Self.eventFlags(from: arguments["modifiers"]), to: window.pid)
-        return (.unclear, nil, window.id)
+        return (.sent, nil, window.id)
     }
 
     private func doSet(el: AXUIElement?, arguments: Arguments, window: OhmMacComputerWindow) -> ActResult {
@@ -619,64 +570,73 @@ final class OhmMacComputer: Sendable {
             return (.refused, "`set` needs `ref` and `text`.", window.id)
         }
         if Self.isSecure(el) { return (.refused, "Cannot set a password field.", window.id) }
-        let role = Self.string(el, kAXRoleAttribute) ?? ""
-        if role == kAXPopUpButtonRole {
-            if let item = Self.findPopUpItem(named: value, in: el),
-                AXUIElementPerformAction(item, kAXPressAction as CFString) == .success
-            {
-                return (.confirmed, nil, window.id)
+        let lower = value.lowercased().trimmingCharacters(in: .whitespaces)
+        let actions = Self.actions(of: el)
+        let offersPress = actions.contains(kAXPressAction)
+        let rawVal = Self.attribute(el, kAXValueAttribute)
+        let settable = Self.isSettable(el, kAXValueAttribute)
+        // One rule: press what offers a press, set what only takes a value.
+        if let wantOn = ["on": true, "true": true, "yes": true, "off": false, "false": false, "no": false][lower] {
+            if offersPress {
+                let currentOn = (rawVal as? NSNumber).map { $0.doubleValue != 0 }
+                if currentOn == wantOn || AXUIElementPerformAction(el, kAXPressAction as CFString) == .success {
+                    return (.sent, nil, window.id)
+                }
             }
-            if Self.set(el, kAXValueAttribute, value as CFTypeRef),
-                Self.string(el, kAXValueAttribute).map({ Self.titleMatches($0, value) }) == true
-            {
-                return (.confirmed, nil, window.id)
+            if settable, Self.set(el, kAXValueAttribute, (wantOn ? 1 : 0) as NSNumber) {
+                return (.sent, nil, window.id)
             }
-            // Closed AppKit pop-ups ignore AXValue; briefly open, press matching item, verify readback.
-            if AXUIElementPerformAction(el, kAXPressAction as CFString) == .success {
-                let deadline = ContinuousClock.now + .milliseconds(400)
-                while ContinuousClock.now < deadline {
-                    if let item = Self.findPopUpItem(named: value, in: el) {
-                        if AXUIElementPerformAction(item, kAXPressAction as CFString) == .success {
-                            // AppKit fires popup action after menu closes; wait briefly for value readback.
-                            let settle = ContinuousClock.now + .milliseconds(450)
-                            while ContinuousClock.now < settle {
-                                if Self.string(el, kAXValueAttribute).map({ Self.titleMatches($0, value) }) == true {
-                                    return (.confirmed, nil, window.id)
-                                }
-                                Thread.sleep(forTimeInterval: 0.025)
-                            }
-                            return (.unclear, nil, window.id)
-                        }
-                        return (.refused, "Could not select `\(value)`.", window.id)
+            return (.refused, "Control does not accept `\(value)`.", window.id)
+        }
+        if let n = Double(value), !(rawVal is String) {
+            if settable, Self.set(el, kAXValueAttribute, n as NSNumber) { return (.sent, nil, window.id) }
+            if actions.contains(kAXIncrementAction) || actions.contains(kAXDecrementAction),
+                let start = (rawVal as? NSNumber)?.doubleValue
+            {
+                var current = start
+                for _ in 0..<40 where current != n {
+                    let act = current < n ? kAXIncrementAction : kAXDecrementAction
+                    guard actions.contains(act), AXUIElementPerformAction(el, act as CFString) == .success else {
+                        break
                     }
-                    Thread.sleep(forTimeInterval: 0.025)
+                    Thread.sleep(forTimeInterval: 0.02)
+                    let next = (Self.attribute(el, kAXValueAttribute) as? NSNumber)?.doubleValue ?? current
+                    if next == current || (next > n) != (current > n) {
+                        current = next
+                        break
+                    }
+                    current = next
                 }
-                if let menu = Self.elements(el, kAXChildrenAttribute).first(where: {
+                return (current != start || start == n)
+                    ? (.sent, nil, window.id) : (.refused, "Control did not step to `\(value)`.", window.id)
+            }
+        }
+        if settable, Self.set(el, kAXValueAttribute, value as CFTypeRef) { return (.sent, nil, window.id) }
+        if offersPress {
+            guard AXUIElementPerformAction(el, kAXPressAction as CFString) == .success else {
+                return (.refused, "Control did not open.", window.id)
+            }
+            for _ in 0..<20 {
+                Thread.sleep(forTimeInterval: 0.025)
+                let menus = Self.elements(el, kAXChildrenAttribute).filter {
                     Self.string($0, kAXRoleAttribute) == kAXMenuRole
-                }) {
-                    AXUIElementPerformAction(menu, kAXCancelAction as CFString)
                 }
+                let items = menus.flatMap { Self.elements($0, kAXChildrenAttribute) }
+                guard !items.isEmpty else { continue }
+                if let item = items.first(where: { Self.titleMatches(Self.string($0, kAXTitleAttribute), value) }),
+                    AXUIElementPerformAction(item, kAXPickAction as CFString) == .success
+                        || AXUIElementPerformAction(item, kAXPressAction as CFString) == .success
+                {
+                    for menu in menus { AXUIElementPerformAction(menu, kAXCancelAction as CFString) }
+                    return (.sent, nil, window.id)
+                }
+                let names = items.compactMap { Self.string($0, kAXTitleAttribute) }.filter { !$0.isEmpty }
+                for menu in menus { AXUIElementPerformAction(menu, kAXCancelAction as CFString) }
+                return (
+                    .refused, "No menu item titled `\(value)`. Offers: \(names.joined(separator: ", ")).", window.id
+                )
             }
-            return (.refused, "No pop-up item titled `\(value)` found.", window.id)
-        }
-        if role == kAXCheckBoxRole || role == kAXRadioButtonRole {
-            let want = ["on", "true", "1", "yes"].contains(value.lowercased())
-            if ((Self.attribute(el, kAXValueAttribute) as? NSNumber)?.boolValue ?? false) == want {
-                return (.confirmed, nil, window.id)
-            }
-            if AXUIElementPerformAction(el, kAXPressAction as CFString) == .success
-                || Self.set(el, kAXValueAttribute, (want ? 1 : 0) as NSNumber)
-            {
-                return (.confirmed, nil, window.id)
-            }
-            return (.refused, "Could not change checkbox.", window.id)
-        }
-        if role == kAXSliderRole, let n = Double(value) {
-            return Self.set(el, kAXValueAttribute, n as NSNumber)
-                ? (.confirmed, nil, window.id) : (.refused, "Could not set slider.", window.id)
-        }
-        if Self.set(el, kAXValueAttribute, value as CFTypeRef) {
-            return (Self.string(el, kAXValueAttribute) == value ? .confirmed : .unclear, nil, window.id)
+            return (.sent, nil, window.id)
         }
         return (.refused, "Control does not accept `set`.", window.id)
     }
@@ -692,26 +652,29 @@ final class OhmMacComputer: Sendable {
             guard let val = AXValueCreate(.cfRange, &nsRange), Self.set(el, kAXSelectedTextRangeAttribute, val) else {
                 return (.refused, "Could not set selection range.", window.id)
             }
-            return (.confirmed, nil, window.id)
+            return (.sent, nil, window.id)
         }
         return Self.set(el, kAXSelectedAttribute, kCFBooleanTrue)
-            ? (.confirmed, nil, window.id) : (.refused, "Control cannot be selected.", window.id)
+            ? (.sent, nil, window.id) : (.refused, "Control cannot be selected.", window.id)
     }
 
-    private func doScroll(el: AXUIElement?, arguments: Arguments, window: OhmMacComputerWindow) -> ActResult {
+    private func doScroll(
+        el: AXUIElement?, arguments: Arguments, window: OhmMacComputerWindow, axWindow: AXUIElement?
+    ) -> ActResult {
         guard let dir = arguments["direction"]?.stringValue.flatMap({ ComputerDirection(rawValue: $0.lowercased()) })
         else {
             if let el, AXUIElementPerformAction(el, "AXScrollToVisible" as CFString) == .success {
-                return (.confirmed, nil, window.id)
+                return (.sent, nil, window.id)
             }
             return (.refused, "`scroll` needs `direction` or a `ref`.", window.id)
         }
         let pages = max(1, min(arguments["pages"]?.intValue ?? 1, 20))
-        if let action = Self.pageActions[dir],
-            let target = el ?? Self.element(AXUIElementCreateApplication(window.pid), kAXFocusedWindowAttribute),
-            (0..<pages).contains(where: { _ in AXUIElementPerformAction(target, action as CFString) == .success })
-        {
-            return (.confirmed, nil, window.id)
+        if let action = Self.pageActions[dir], let target = el ?? axWindow {
+            var scrolled = false
+            for _ in 0..<pages {
+                if AXUIElementPerformAction(target, action as CFString) == .success { scrolled = true }
+            }
+            if scrolled { return (.sent, nil, window.id) }
         }
         let bounds = window.boundsNow
         let dy: Int32 =
@@ -725,19 +688,23 @@ final class OhmMacComputer: Sendable {
             ev.location = CGPoint(x: bounds.midX, y: bounds.midY)
             ev.setIntegerValueField(.mouseEventWindowUnderMousePointer, value: Int64(window.id))
             ev.postToPid(window.pid)
-            return (.unclear, nil, window.id)
+            return (.sent, nil, window.id)
         }
         return (.refused, "Could not post scroll event.", window.id)
     }
 
     private func doDrag(
-        fromEl: AXUIElement?, fromPoint: CGPoint?, toPoint: CGPoint?, arguments: Arguments, window: OhmMacComputerWindow
+        fromEl: AXUIElement?, fromPoint: CGPoint?, toPoint: CGPoint?, arguments: Arguments,
+        window: OhmMacComputerWindow, allowFront: Bool
     ) -> ActResult {
         let bounds = window.boundsNow
         guard let start = fromPoint ?? fromEl.flatMap({ Self.frame(of: $0).map { CGPoint(x: $0.midX, y: $0.midY) } }),
             let end = toPoint
-        else {
-            return (.refused, "`drag` needs start and end points from a picture.", window.id)
+        else { return (.refused, "`drag` needs start and end points from a picture.", window.id) }
+        if let reason = Self.backgroundPointRefusal(at: start, in: window, allowFront: allowFront)
+            ?? Self.backgroundPointRefusal(at: end, in: window, allowFront: allowFront)
+        {
+            return (.refused, reason, window.id)
         }
         let (sLocal, eLocal) = (
             CGPoint(x: start.x - bounds.minX, y: start.y - bounds.minY),
@@ -746,42 +713,36 @@ final class OhmMacComputer: Sendable {
         let flags = Self.eventFlags(from: arguments["modifiers"])
         guard
             postMouse(
-                .leftMouseDown, at: sLocal, screen: start, in: window, flags: flags, count: 1, pressure: 1, front: false
-            )
-        else {
-            return (.refused, "macOS refused drag start.", window.id)
-        }
+                .leftMouseDown, at: sLocal, screen: start, in: window, flags: flags, count: 1, pressure: 1,
+                front: allowFront)
+        else { return (.refused, "macOS refused drag start.", window.id) }
         for i in 1...8 {
             let t = CGFloat(i) / 8
             let p = CGPoint(x: sLocal.x + (eLocal.x - sLocal.x) * t, y: sLocal.y + (eLocal.y - sLocal.y) * t)
+            let s = CGPoint(x: start.x + (end.x - start.x) * t, y: start.y + (end.y - start.y) * t)
             _ = postMouse(
-                .leftMouseDragged, at: p, screen: p, in: window, flags: flags, count: 1, pressure: 1, front: false)
-            Thread.sleep(forTimeInterval: 0.01)
+                .leftMouseDragged, at: p, screen: s, in: window, flags: flags, count: 1, pressure: 1, front: allowFront)
         }
         _ = postMouse(
-            .leftMouseUp, at: eLocal, screen: end, in: window, flags: flags, count: 1, pressure: 0, front: false)
-        return (.unclear, nil, window.id)
+            .leftMouseUp, at: eLocal, screen: end, in: window, flags: flags, count: 1, pressure: 0, front: allowFront)
+        return (.sent, nil, window.id)
     }
 
     private func doMenu(arguments: Arguments, app: NSRunningApplication, windowID: CGWindowID) -> ActResult {
         let path = arguments["path"]?.arrayValue?.compactMap(\.stringValue) ?? []
         guard !path.isEmpty,
             let bar = Self.element(AXUIElementCreateApplication(app.processIdentifier), kAXMenuBarAttribute)
-        else {
-            return (.refused, "`menu` needs `path` and a menu bar.", windowID)
-        }
+        else { return (.refused, "`menu` needs `path` and a menu bar.", windowID) }
         var current = bar
         for (i, seg) in path.enumerated() {
             guard
                 let match = Self.elements(current, kAXChildrenAttribute).first(where: {
                     Self.titleMatches(Self.string($0, kAXTitleAttribute), seg)
                 })
-            else {
-                return (.refused, "Menu item `\(seg)` not found.", windowID)
-            }
+            else { return (.refused, "Menu item `\(seg)` not found.", windowID) }
             if i == path.count - 1 {
                 return AXUIElementPerformAction(match, kAXPressAction as CFString) == .success
-                    ? (.confirmed, nil, windowID) : (.refused, "Menu item refused press.", windowID)
+                    ? (.sent, nil, windowID) : (.refused, "Menu item refused press.", windowID)
             }
             current =
                 Self.elements(match, kAXChildrenAttribute).first { Self.string($0, kAXRoleAttribute) == kAXMenuRole }
@@ -796,7 +757,7 @@ final class OhmMacComputer: Sendable {
         if arguments["app"] == nil && arguments["bundleId"] == nil {
             return try Self.json(
                 NSWorkspace.shared.runningApplications.filter {
-                    $0.activationPolicy == .regular && $0.processIdentifier != getpid()
+                    !$0.isTerminated && Self.isForPeople($0) && $0.processIdentifier != getpid()
                 }.map(AppSummary.init))
         }
         let app = try resolveRunning(arguments)
@@ -836,21 +797,38 @@ final class OhmMacComputer: Sendable {
         return (opened, true)
     }
 
+    private static func isForPeople(_ app: NSRunningApplication) -> Bool {
+        app.activationPolicy == .regular
+            || (app.activationPolicy == .accessory
+                && (app.bundleIdentifier == "com.apple.controlcenter"
+                    || (app.bundleURL?.path.hasPrefix("/System/") == false
+                        && app.bundleURL?.pathExtension == "app"
+                        && app.bundleURL?.path.contains(".app/") == false)))
+    }
+
     private func resolveRunning(_ arguments: Arguments) throws -> NSRunningApplication {
         let (bundleID, name) = (arguments["bundleId"]?.stringValue, arguments["app"]?.stringValue)
-        let all = NSWorkspace.shared.runningApplications.filter { !$0.isTerminated }
+        let all = NSWorkspace.shared.runningApplications.filter { !$0.isTerminated && Self.isForPeople($0) }
         var hits = bundleID.map { b in all.filter { $0.bundleIdentifier?.lowercased() == b.lowercased() } } ?? []
+        var isSubstring = false
         if hits.isEmpty, let name {
             let t = Self.stripApp(name).lowercased()
             hits = all.filter {
                 $0.bundleIdentifier?.lowercased() == t || Self.names(of: $0).contains { $0.lowercased() == t }
             }
             if hits.isEmpty {
+                isSubstring = true
                 hits = all.filter {
                     $0.bundleIdentifier?.lowercased().contains(t) == true
                         || Self.names(of: $0).contains { $0.lowercased().contains(t) }
                 }
             }
+        }
+        if isSubstring, hits.count > 1 {
+            let choices = hits.map { "\($0.localizedName ?? "?") (\($0.bundleIdentifier ?? "no bundleId"))" }
+                .joined(separator: ", ")
+            throw BrowserBridgeError.scriptError(
+                "Multiple running apps match `\(name ?? "")`: \(choices). Name it by bundleId.")
         }
         guard let app = hits.first(where: { $0.activationPolicy == .regular }) ?? hits.first else {
             throw BrowserBridgeError.scriptError("No running app matched \(name ?? bundleID ?? "").")
@@ -959,7 +937,9 @@ final class OhmMacComputer: Sendable {
             let name = [v[2] as? String, v[3] as? String, v[4] as? String].compactMap {
                 $0?.trimmingCharacters(in: .whitespacesAndNewlines)
             }.first { !$0.isEmpty }
-            let value = secure ? nil : Self.string(el, kAXValueAttribute)
+            let value =
+                (secure || Self.valuelessRoles.contains(role))
+                ? nil : Self.string(el, kAXValueAttribute).flatMap { $0.isEmpty ? nil : $0 }
             var (children, hidden) = ((v[9] as? [AXUIElement]) ?? [], 0)
             if role == kAXTableRole || role == kAXOutlineRole {
                 let vis = Self.elements(el, kAXVisibleRowsAttribute)
@@ -999,9 +979,8 @@ final class OhmMacComputer: Sendable {
         let isChromium =
             (Bundle(url: url)?.object(forInfoDictionaryKey: "NSPrincipalClass") as? String) == "BrowserCrApplication"
             || (try? FileManager.default.contentsOfDirectory(atPath: url.appending(path: "Contents/Frameworks").path))?
-                .contains {
-                    $0.contains("Chromium") || $0.contains("Electron") || $0.hasSuffix("CEF.framework")
-                } == true
+                .contains { $0.contains("Chromium") || $0.contains("Electron") || $0.hasSuffix("CEF.framework") }
+                == true
         guard isChromium else { return false }
         state.withLock { _ = $0.wokePIDs.insert(pid) }
         let appEl = AXUIElementCreateApplication(pid)
@@ -1018,9 +997,7 @@ final class OhmMacComputer: Sendable {
     ) -> AXUIElement? {
         if let kept = state.withLock({
             $0.elements[ElementKey(agentID: chatID, pid: app.processIdentifier, windowID: window.id, ref: ref)]
-        }),
-            Self.string(kept.element, kAXRoleAttribute) != nil
-        {
+        }), Self.string(kept.element, kAXRoleAttribute) != nil {
             return kept.element
         }
         guard let axWindow,
@@ -1041,7 +1018,135 @@ final class OhmMacComputer: Sendable {
         return nil
     }
 
-    // MARK: - Actions - Helpers
+    // MARK: - Actions - Safety & Helpers
+
+    private static func backgroundPointRefusal(
+        at screenPt: CGPoint, in window: OhmMacComputerWindow, allowFront: Bool
+    ) -> String? {
+        guard !allowFront else { return nil }
+        let localY = screenPt.y - window.boundsNow.minY
+        if localY >= 0 && localY < 28 && window.title != nil {
+            return "Refused to target the window title bar in background mode."
+        }
+        return nil
+    }
+
+    private func weighAct(_ arguments: Arguments, app: NSRunningApplication, chatID: UUID) -> ([String], Bool) {
+        guard let kindRaw = arguments["do"]?.stringValue?.lowercased(),
+            let kind = BrowserComputerActKind(rawValue: kindRaw)
+        else { return ([], false) }
+        let requestedWID =
+            arguments["windowId"]?.intValue.map(CGWindowID.init)
+            ?? arguments["state"]?.stringValue.flatMap { sid in state.withLock { $0.store.snapshot(id: sid)?.windowID }
+            }
+        let picked = resolveWindow(of: app, requestedID: requestedWID)
+        guard let window = picked.window else { return ([], false) }
+        let axWindow = picked.axElement
+        let defaultBtn = axWindow.flatMap { Self.element($0, kAXDefaultButtonAttribute) }
+        let title = axWindow.flatMap { Self.string($0, kAXTitleAttribute) } ?? window.title ?? ""
+        let liveWalk = axWindow.map { walkTree(of: $0) }
+        let shownText = (liveWalk?.nodes ?? []).compactMap { n in
+            n.secure == true ? nil : [n.name, n.value].compactMap { $0 }.joined(separator: " ")
+        }.joined(separator: " ")
+        let hasCardFields = (liveWalk?.nodes ?? []).contains {
+            Self.textRoles.contains($0.role) && ComputerSecrets.isSecretField(name: $0.name ?? "")
+        }
+
+        func control(of el: AXUIElement) -> AgentPaymentCheck.Control {
+            let role = Self.string(el, kAXRoleAttribute) ?? ""
+            let isField = Self.textRoles.contains(role)
+            let isSec = Self.isSecure(el)
+            let name =
+                Self.string(el, kAXTitleAttribute) ?? Self.string(el, kAXDescriptionAttribute)
+                ?? ((isSec || isField) ? nil : Self.string(el, kAXValueAttribute)) ?? ""
+            return AgentPaymentCheck.Control(
+                name: name, role: isField ? "textbox" : role == "AXLink" ? "link" : "button",
+                isSubmit: defaultBtn.map { CFEqual(el, $0) } ?? false)
+        }
+
+        func weighClick(on el: AXUIElement?) -> ([String], Bool) {
+            var controls: [AgentPaymentCheck.Control] = []
+            var cursor = el
+            for _ in 0..<4 {
+                guard let current = cursor, let role = Self.string(current, kAXRoleAttribute),
+                    role != kAXWindowRole, role != "AXWebArea"
+                else { break }
+                controls.append(control(of: current))
+                cursor = Self.element(current, kAXParentAttribute)
+            }
+            let pays = ComputerPaymentWeigher.pays(
+                clicking: controls, windowTitle: title, shownText: shownText, hasCardFields: hasCardFields)
+            return (controls.map(\.name).filter { !$0.isEmpty }, pays)
+        }
+
+        func weighKey() -> ([String], Bool) {
+            let focused = Self.focusedElement(of: app).map(control(of:))
+            let standing = defaultBtn.map(control(of:))
+            let pays = ComputerPaymentWeigher.paysKey(
+                focused: focused, defaultButton: standing, windowTitle: title, shownText: shownText,
+                hasCardFields: hasCardFields)
+            return ([standing, focused].compactMap { $0?.name }.filter { !$0.isEmpty }, pays)
+        }
+
+        func elementAtPicturePoint() -> AXUIElement? {
+            guard let stateID = arguments["state"]?.stringValue,
+                let x = arguments["x"]?.doubleValue, let y = arguments["y"]?.doubleValue,
+                let snap = state.withLock({ $0.store.snapshot(id: stateID) }),
+                case .success(let pt) = snap.screenPoint(forPictureX: x, y: y)
+            else { return nil }
+            // Check live walk bounds first (works on covered/background windows where system hit-test returns covering app).
+            if let liveWalk,
+                let hit = liveWalk.nodes.enumerated()
+                    .filter({ $0.element.role != kAXWindowRole && $0.element.bounds?.rect.contains(pt) == true })
+                    .min(by: {
+                        let (a, b) = ($0.element.bounds?.rect ?? .zero, $1.element.bounds?.rect ?? .zero)
+                        return a.width * a.height < b.width * b.height
+                    })
+            {
+                return liveWalk.elements[hit.offset]
+            }
+            var sysHit: AXUIElement?
+            return AXUIElementCopyElementAtPosition(
+                AXUIElementCreateSystemWide(), Float(pt.x), Float(pt.y), &sysHit) == .success ? sysHit : nil
+        }
+
+        switch kind {
+        case .click, .set, .drag:
+            if let ref = arguments["ref"]?.stringValue {
+                return weighClick(
+                    on: resolveElement(
+                        ref: ref, stateID: arguments["state"]?.stringValue, chatID: chatID, app: app, window: window,
+                        axWindow: axWindow))
+            }
+            if arguments["x"] != nil && arguments["y"] != nil { return weighClick(on: elementAtPicturePoint()) }
+            return kind == .click ? ([], false) : weighClick(on: nil)
+        case .key:
+            return ["return", "enter", "space", " "].contains(arguments["key"]?.stringValue?.lowercased() ?? "")
+                ? weighKey() : ([], false)
+        case .type:
+            return arguments["text"]?.stringValue?.contains(where: \.isNewline) == true ? weighKey() : ([], false)
+        case .menu:
+            let path = arguments["path"]?.arrayValue?.compactMap(\.stringValue) ?? []
+            guard !path.isEmpty,
+                let bar = Self.element(AXUIElementCreateApplication(app.processIdentifier), kAXMenuBarAttribute)
+            else { return ([], false) }
+            var current = bar
+            for (i, seg) in path.enumerated() {
+                guard
+                    let match = Self.elements(current, kAXChildrenAttribute).first(where: {
+                        Self.titleMatches(Self.string($0, kAXTitleAttribute), seg)
+                    })
+                else { return ([], false) }
+                if i == path.count - 1 { return weighClick(on: match) }
+                current =
+                    Self.elements(match, kAXChildrenAttribute).first {
+                        Self.string($0, kAXRoleAttribute) == kAXMenuRole
+                    } ?? match
+            }
+            return ([], false)
+        case .scroll, .select, .show: return ([], false)
+        }
+    }
 
     private func postMouse(
         _ type: NSEvent.EventType, at local: CGPoint, screen: CGPoint, in window: OhmMacComputerWindow,
@@ -1068,24 +1173,6 @@ final class OhmMacComputer: Sendable {
         return true
     }
 
-    private func latestPictureStateID(chatID: UUID, pid: pid_t, windowID: CGWindowID?) -> String? {
-        guard let wid = windowID ?? OhmMacComputerWindow.all(of: pid).first?.id else { return nil }
-        return state.withLock { s in
-            let snap = s.store.latest(chatID: chatID, pid: pid, windowID: wid)
-            return snap?.hasPicture == true ? snap?.stateID : nil
-        }
-    }
-
-    private func observer(for pid: pid_t) -> ObserverSlot? {
-        state.withLock { s in
-            if let existing = s.observers[pid] { return existing }
-            guard AXIsProcessTrusted() else { return nil }
-            let created = ObserverSlot(pid: pid)
-            s.observers[pid] = created
-            return created
-        }
-    }
-
     private func runOnQueue<T: Sendable>(pid: pid_t, _ work: @escaping @Sendable () -> T) async -> T {
         let q = state.withLock { s -> DispatchQueue in
             if let q = s.queues[pid] { return q }
@@ -1094,6 +1181,36 @@ final class OhmMacComputer: Sendable {
             return q
         }
         return await withCheckedContinuation { cont in q.async { cont.resume(returning: work()) } }
+    }
+
+    private static func normalizedSecrets(from nodes: [ComputerNode], windowBounds: CGRect) -> [CGRect]? {
+        guard windowBounds.width > 0, windowBounds.height > 0 else { return [] }
+        var rects: [CGRect] = []
+        for n in nodes {
+            let isField = textRoles.contains(n.role)
+            let isSec =
+                n.secure == true
+                || (isField && ComputerSecrets.isSecretField(name: n.name ?? "") && !(n.value ?? "").isEmpty)
+                || ((isField || n.role == "AXStaticText") && (n.value?.contains("[redacted]") == true))
+            guard isSec else { continue }
+            guard let b = n.bounds?.rect, !b.isEmpty else { return nil }
+            guard b.intersects(windowBounds) else { continue }
+            rects.append(
+                CGRect(
+                    x: (b.minX - windowBounds.minX) / windowBounds.width,
+                    y: (b.minY - windowBounds.minY) / windowBounds.height,
+                    width: b.width / windowBounds.width, height: b.height / windowBounds.height))
+        }
+        return rects
+    }
+
+    private static func fastJPEG(_ image: CGImage) -> Data? {
+        let out = NSMutableData()
+        guard let dest = CGImageDestinationCreateWithData(out, UTType.jpeg.identifier as CFString, 1, nil) else {
+            return nil
+        }
+        CGImageDestinationAddImage(dest, image, [kCGImageDestinationLossyCompressionQuality: 0.72] as CFDictionary)
+        return CGImageDestinationFinalize(dest) ? (out as Data) : nil
     }
 
     private static func protection(bundleID: String?, names: [String]) -> BrowserComputerAppProtection {
@@ -1154,21 +1271,6 @@ final class OhmMacComputer: Sendable {
             d.postToPid(pid)
             u.postToPid(pid)
         }
-    }
-
-    private static func findPopUpItem(named target: String, in popup: AXUIElement) -> AXUIElement? {
-        for c in elements(popup, kAXChildrenAttribute) {
-            if string(c, kAXRoleAttribute) == kAXMenuRole {
-                if let hit = elements(c, kAXChildrenAttribute).first(where: {
-                    titleMatches(string($0, kAXTitleAttribute), target)
-                }) {
-                    return hit
-                }
-            } else if titleMatches(string(c, kAXTitleAttribute), target) {
-                return c
-            }
-        }
-        return nil
     }
 
     private static func titleMatches(_ title: String?, _ want: String) -> Bool {
@@ -1247,6 +1349,14 @@ final class OhmMacComputer: Sendable {
     static func set(_ el: AXUIElement, _ name: String, _ value: CFTypeRef) -> Bool {
         AXUIElementSetAttributeValue(el, name as CFString, value) == .success
     }
+    static func actions(of el: AXUIElement) -> [String] {
+        var raw: CFArray?
+        return AXUIElementCopyActionNames(el, &raw) == .success ? (raw as? [String] ?? []) : []
+    }
+    static func isSettable(_ el: AXUIElement, _ name: String) -> Bool {
+        var settable: DarwinBoolean = false
+        return AXUIElementIsAttributeSettable(el, name as CFString, &settable) == .success && settable.boolValue
+    }
     static func frame(of el: AXUIElement) -> CGRect? {
         frame(position: attribute(el, kAXPositionAttribute), size: attribute(el, kAXSizeAttribute))
     }
@@ -1254,8 +1364,8 @@ final class OhmMacComputer: Sendable {
         var o = CGPoint.zero
         var s = CGSize.zero
         guard let position, let size, CFGetTypeID(position) == AXValueGetTypeID(),
-            CFGetTypeID(size) == AXValueGetTypeID(),
-            AXValueGetValue(position as! AXValue, .cgPoint, &o), AXValueGetValue(size as! AXValue, .cgSize, &s)
+            CFGetTypeID(size) == AXValueGetTypeID(), AXValueGetValue(position as! AXValue, .cgPoint, &o),
+            AXValueGetValue(size as! AXValue, .cgSize, &s)
         else { return nil }
         return CGRect(origin: o, size: s)
     }
