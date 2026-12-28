@@ -816,7 +816,8 @@ public actor DeviceLinkHostServer {
                 peerID: existing.id, peerName: existing.name, peerKind: existing.kind,
                 publicKeyFingerprint: fingerprint, effectiveScope: existing.grantedScope,
                 sessionID: sessionID, allowsRemoteTakeover: existing.allowsRemoteTakeover,
-                allowsScreenSharing: existing.allowsScreenSharing))
+                allowsScreenSharing: existing.allowsScreenSharing,
+                allowsScreenControl: existing.allowsScreenControl))
     }
 
     private func enqueueIncoming(pipe: any LinkPipe) async {

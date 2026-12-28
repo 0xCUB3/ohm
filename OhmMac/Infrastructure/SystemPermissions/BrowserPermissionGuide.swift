@@ -26,7 +26,11 @@ final class BrowserPermissionGuide {
             settingsPath: accessibilitySettingsPath,
             settingsURL: BrowserSystemSettingsPage.accessibility,
             requiresRelaunch: false,
-            isAllowed: { AXIsProcessTrusted() })
+            isAllowed: { AXIsProcessTrusted() },
+            requestSystemPrompt: {
+                // The name of `kAXTrustedCheckOptionPrompt`, which Swift 6 can't read from here.
+                _ = AXIsProcessTrustedWithOptions(["AXTrustedCheckOptionPrompt": true] as CFDictionary)
+            })
         static let screenRecording = Permission(
             id: "Privacy_ScreenCapture", service: "ScreenCapture", title: String(localized: "Screen Recording"),
             settingsPath: String(
@@ -34,13 +38,15 @@ final class BrowserPermissionGuide {
             ),
             settingsURL: BrowserSystemSettingsPage.screenRecording,
             requiresRelaunch: true,
-            isAllowed: { CGPreflightScreenCaptureAccess() })
+            isAllowed: { CGPreflightScreenCaptureAccess() },
+            requestSystemPrompt: { _ = CGRequestScreenCaptureAccess() })
         static let fullDiskAccess = Permission(
             id: "Privacy_AllFiles", service: "SystemPolicyAllFiles", title: String(localized: "Full Disk Access"),
             settingsPath: String(localized: "System Settings > Privacy & Security > Full Disk Access"),
             settingsURL: BrowserSystemSettingsPage.fullDiskAccess,
             requiresRelaunch: true,
-            isAllowed: { false })
+            isAllowed: { false },
+            requestSystemPrompt: nil)
 
         // MARK: - Variables
 
@@ -53,12 +59,15 @@ final class BrowserPermissionGuide {
         let settingsURL: URL?
         let requiresRelaunch: Bool
         let isAllowed: @Sendable () -> Bool
+        /// Asks macOS to register Ohm in the list and present its native permission prompt when applicable.
+        let requestSystemPrompt: (@Sendable () -> Void)?
 
         // MARK: - Initializers
 
         private init(
             id: String, service: String, title: String, settingsPath: String, settingsURL: URL?,
-            requiresRelaunch: Bool, isAllowed: @escaping @Sendable () -> Bool
+            requiresRelaunch: Bool, isAllowed: @escaping @Sendable () -> Bool,
+            requestSystemPrompt: (@Sendable () -> Void)?
         ) {
             self.id = id
             self.service = service
@@ -67,6 +76,7 @@ final class BrowserPermissionGuide {
             self.settingsURL = settingsURL
             self.requiresRelaunch = requiresRelaunch
             self.isAllowed = isAllowed
+            self.requestSystemPrompt = requestSystemPrompt
         }
 
         /// The list for what an agent's action takes.
@@ -83,14 +93,14 @@ final class BrowserPermissionGuide {
     static let shared = BrowserPermissionGuide()
 
     private static let settingsBundleID = "com.apple.systempreferences"
-    private static let standardSize = NSSize(width: 360, height: 184)
-    private static let relaunchSize = NSSize(width: 380, height: 222)
+    private static let standardSize = NSSize(width: 392, height: 214)
+    private static let relaunchSize = NSSize(width: 400, height: 248)
     private static let gap: CGFloat = 10
     /// The list sits beside this much sidebar.
     private static let sidebarWidth: CGFloat = 215
     private static let interval: Duration = .milliseconds(120)
     /// How long System Settings gets to show its window.
-    private static let patience: TimeInterval = 8
+    private static let patience: TimeInterval = 15
 
     // MARK: - Variables
 
@@ -103,9 +113,15 @@ final class BrowserPermissionGuide {
     func show(_ permission: Permission) {
         guard !permission.isAllowed(), let url = permission.settingsURL else { return }
         close()
+        permission.requestSystemPrompt?()
         following = Task { [weak self] in
             guard !Task.isCancelled else { return }
             NSWorkspace.shared.open(url)
+            if let settingsApp = NSRunningApplication.runningApplications(withBundleIdentifier: Self.settingsBundleID)
+                .first
+            {
+                settingsApp.activate()
+            }
             await self?.follow(permission)
         }
     }
@@ -275,12 +291,18 @@ private struct BrowserPermissionGuideView: View {
         VStack(alignment: .leading, spacing: 10) {
             HStack(alignment: .top, spacing: 8) {
                 VStack(alignment: .leading, spacing: 2) {
-                    Text("Turn on \(name) in System Settings, or click + and choose \(name) from Applications.")
+                    Text("Turn on \(name) in \(permission.title), or click + and choose \(name) from Applications.")
                         .fixedSize(horizontal: false, vertical: true)
                     Text(verbatim: permission.settingsPath)
                         .font(.caption)
                         .foregroundStyle(.secondary)
                         .fixedSize(horizontal: false, vertical: true)
+                    Text(
+                        "If \(name) is already turned on from an earlier build, click Reset Permission below and turn it on again."
+                    )
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+                    .fixedSize(horizontal: false, vertical: true)
                 }
                 Spacer(minLength: 0)
                 Button("Close", systemImage: "xmark", action: close)

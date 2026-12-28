@@ -72,12 +72,18 @@ struct LinkedScreenShareTests {
         let data = try JSONEncoder().encode(original)
         var json = try #require(JSONSerialization.jsonObject(with: data) as? [String: Any])
         json.removeValue(forKey: "allowsScreenSharing")
+        json.removeValue(forKey: "allowsScreenControl")
         var peer = try JSONDecoder().decode(LinkedDevice.self, from: JSONSerialization.data(withJSONObject: json))
-        #expect(peer.allowsRemoteTakeover && !peer.allowsScreenSharing)
+        #expect(peer.allowsRemoteTakeover && !peer.allowsScreenSharing && !peer.allowsScreenControl)
         peer.allowsScreenSharing = true
+        peer.allowsScreenControl = true
         peer.allowsRemoteTakeover = false
         let saved = try DeviceLinkCodec.decode(LinkedDevice.self, from: DeviceLinkCodec.encode(peer))
-        #expect(saved.allowsScreenSharing && !saved.allowsRemoteTakeover)
+        #expect(saved.allowsScreenSharing && saved.allowsScreenControl && !saved.allowsRemoteTakeover)
+        let downgraded = LinkedDevice(
+            name: "Phone", kind: .iPhone, publicKeyFingerprint: "fingerprint",
+            grantedScope: .approve, allowsScreenSharing: false, allowsScreenControl: true)
+        #expect(!downgraded.allowsScreenControl)
     }
 
     @Test func catalogRejectsStaleOrReassignedSources() {

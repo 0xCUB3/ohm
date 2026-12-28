@@ -111,6 +111,8 @@ public struct LinkedDevice: Identifiable, Codable, Sendable, Hashable {
     /// Always defaults to `false` for both existing and newly paired peers.
     public var allowsRemoteTakeover: Bool
     public var allowsScreenSharing: Bool
+    /// Host-local opt-in allowing this peer to control mouse and keyboard during Screen Sharing without re-prompting.
+    public var allowsScreenControl: Bool
     public var routes: [LinkRoute]
     public var pairedAt: Date
     public var lastSeenAt: Date
@@ -131,6 +133,7 @@ public struct LinkedDevice: Identifiable, Codable, Sendable, Hashable {
         grantedScope: DeviceLinkScope,
         allowsRemoteTakeover: Bool = false,
         allowsScreenSharing: Bool = false,
+        allowsScreenControl: Bool = false,
         routes: [LinkRoute] = [],
         pairedAt: Date = Date(),
         lastSeenAt: Date = Date()
@@ -143,6 +146,7 @@ public struct LinkedDevice: Identifiable, Codable, Sendable, Hashable {
         self.grantedScope = grantedScope
         self.allowsRemoteTakeover = allowsRemoteTakeover
         self.allowsScreenSharing = allowsScreenSharing
+        self.allowsScreenControl = allowsScreenControl && allowsScreenSharing
         self.routes = routes
         self.pairedAt = pairedAt
         self.lastSeenAt = lastSeenAt
@@ -158,6 +162,8 @@ public struct LinkedDevice: Identifiable, Codable, Sendable, Hashable {
         grantedScope = try c.decode(DeviceLinkScope.self, forKey: .grantedScope)
         allowsRemoteTakeover = try c.decodeIfPresent(Bool.self, forKey: .allowsRemoteTakeover) ?? false
         allowsScreenSharing = try c.decodeIfPresent(Bool.self, forKey: .allowsScreenSharing) ?? false
+        allowsScreenControl =
+            (try c.decodeIfPresent(Bool.self, forKey: .allowsScreenControl) ?? false) && allowsScreenSharing
         let rawRoutes = try c.decodeIfPresent([LenientRoute].self, forKey: .routes) ?? []
         routes = rawRoutes.compactMap(\.route)
         pairedAt = try c.decode(Date.self, forKey: .pairedAt)

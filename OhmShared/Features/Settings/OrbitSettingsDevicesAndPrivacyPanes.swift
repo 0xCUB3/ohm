@@ -30,6 +30,7 @@ struct OrbitDevicesSettingsPane: View {
     @State private var pendingCopy: CloudCopyChoice?
     #if os(macOS)
         @State private var hasCopiedInvite = false
+        @State private var permissionCheckToken = 0
     #endif
 
     private var deviceLink: DeviceLinkSessionStore? { ohm?.intelligence?.deviceLink }
@@ -283,13 +284,48 @@ struct OrbitDevicesSettingsPane: View {
             }
             permissionToggle(
                 "Allow Screen Sharing",
-                subtitle: "Full Desktop shows this Mac’s screen as it is.",
+                subtitle: "View this Mac’s screen without asking each time.",
                 symbol: "display",
                 isOn: deviceBinding(runsAsk && device.allowsScreenSharing, current: device.allowsScreenSharing) {
-                    await deviceLink.setAllowsScreenSharing($0, for: device.id)
+                    let saved = await deviceLink.setAllowsScreenSharing($0, for: device.id)
+                    #if os(macOS)
+                        if saved, $0, !BrowserPermissionGuide.Permission.screenRecording.isAllowed() {
+                            _ = await BrowserPermissionGuide.shared.grant(.screenRecording)
+                            permissionCheckToken &+= 1
+                        }
+                    #endif
                 }
             )
             .disabled(!runsAsk)
+            if runsAsk && device.allowsScreenSharing {
+                permissionToggle(
+                    "Allow Remote Control",
+                    subtitle: "Use this Mac’s mouse and keyboard without asking each time.",
+                    symbol: "cursorarrow.motionlines",
+                    isOn: deviceBinding(device.allowsScreenControl, current: device.allowsScreenControl) {
+                        let saved = await deviceLink.setAllowsScreenControl($0, for: device.id)
+                        #if os(macOS)
+                            if saved, $0, !BrowserPermissionGuide.Permission.accessibility.isAllowed() {
+                                _ = await BrowserPermissionGuide.shared.grant(.accessibility)
+                                permissionCheckToken &+= 1
+                            }
+                        #endif
+                    }
+                )
+                #if os(macOS)
+                    let _ = permissionCheckToken
+                    if !BrowserPermissionGuide.Permission.screenRecording.isAllowed() {
+                        screenSharePermissionRow(
+                            "Screen Recording needed for displays and windows",
+                            permission: .screenRecording)
+                    }
+                    if device.allowsScreenControl && !BrowserPermissionGuide.Permission.accessibility.isAllowed() {
+                        screenSharePermissionRow(
+                            "Accessibility needed for mouse and keyboard control",
+                            permission: .accessibility)
+                    }
+                #endif
+            }
             permissionToggle(
                 "Allow Live Page",
                 subtitle: "Agents can hand over the page or app they work in.",
@@ -329,6 +365,35 @@ struct OrbitDevicesSettingsPane: View {
                 #endif
         }
     }
+
+    #if os(macOS)
+        private func screenSharePermissionRow(
+            _ title: LocalizedStringKey, permission: BrowserPermissionGuide.Permission
+        ) -> some View {
+            HStack(alignment: .center, spacing: 12) {
+                Label {
+                    Text(title)
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                } icon: {
+                    Image(systemName: "exclamationmark.triangle")
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                        .frame(width: 18)
+                        .accessibilityHidden(true)
+                }
+                Spacer(minLength: 12)
+                Button("Allow…") {
+                    Task {
+                        _ = await BrowserPermissionGuide.shared.grant(permission)
+                        permissionCheckToken &+= 1
+                    }
+                }
+                .controlSize(.small)
+                .buttonStyle(.bordered)
+            }
+        }
+    #endif
 
     private func deviceBinding<T: Equatable>(
         _ value: T, current: T? = nil, _ set: @escaping @MainActor (T) async -> Void

@@ -125,6 +125,7 @@ final class OhmDeviceLinkBridge {
     private var presenceSequence: UInt64 = 0
     private var reporting: [UUID: LinkSession] = [:]
     var screenSharingChanged: ((UUID, Bool) -> Void)?
+    var screenControlChanged: ((UUID, Bool) -> Void)?
     private var screenShares: [UUID: ScreenSharePin] = [:]
     private var legacyViews: [UUID: UUID] = [:]
 
@@ -184,6 +185,7 @@ final class OhmDeviceLinkBridge {
                 id: device.id, name: device.name, symbol: device.kind.symbolName, isMac: device.kind.isMac,
                 access: device.grantedScope >= .approve ? .askAndTabs : .tabsOnly,
                 allowsRemoteTakeover: device.allowsRemoteTakeover, allowsScreenSharing: device.allowsScreenSharing,
+                allowsScreenControl: device.allowsScreenControl,
                 pairedAt: device.pairedAt,
                 lastSeenAt: device.lastSeenAt, isReachable: !unreachable.contains(device.id),
                 isConnected: reachable.contains(device.id))
@@ -249,6 +251,7 @@ final class OhmDeviceLinkBridge {
             if access == .tabsOnly {
                 device.allowsRemoteTakeover = false
                 device.allowsScreenSharing = false
+                device.allowsScreenControl = false
             }
         }
     }
@@ -264,9 +267,23 @@ final class OhmDeviceLinkBridge {
     func setAllowsScreenSharing(_ allowed: Bool, for peerID: UUID) -> Bool {
         let saved = updateDevice(peerID, action: "update screen sharing permission for") { device in
             device.allowsScreenSharing = allowed && device.grantedScope >= .approve
+            if !device.allowsScreenSharing { device.allowsScreenControl = false }
         }
         if saved {
-            screenSharingChanged?(peerID, devices.first { $0.id == peerID }?.allowsScreenSharing == true)
+            let current = devices.first { $0.id == peerID }
+            screenSharingChanged?(peerID, current?.allowsScreenSharing == true)
+            if current?.allowsScreenControl != true { screenControlChanged?(peerID, false) }
+        }
+        return saved
+    }
+
+    @discardableResult
+    func setAllowsScreenControl(_ allowed: Bool, for peerID: UUID) -> Bool {
+        let saved = updateDevice(peerID, action: "update remote control permission for") { device in
+            device.allowsScreenControl = allowed && device.grantedScope >= .approve && device.allowsScreenSharing
+        }
+        if saved {
+            screenControlChanged?(peerID, devices.first { $0.id == peerID }?.allowsScreenControl == true)
         }
         return saved
     }
@@ -527,7 +544,7 @@ final class OhmDeviceLinkBridge {
             id: current.id, name: current.name, kind: current.kind,
             publicKeyFingerprint: current.publicKeyFingerprint, publicKeyData: current.publicKeyData,
             grantedScope: current.grantedScope, allowsRemoteTakeover: current.allowsRemoteTakeover,
-            allowsScreenSharing: current.allowsScreenSharing,
+            allowsScreenSharing: current.allowsScreenSharing, allowsScreenControl: current.allowsScreenControl,
             routes: current.routes.contains(route) ? current.routes : current.routes + [route],
             pairedAt: current.pairedAt, lastSeenAt: Date())
         let expected = ExpectedExistingPairing(
@@ -588,7 +605,7 @@ final class OhmDeviceLinkBridge {
                 id: current.id, name: current.name, kind: current.kind,
                 publicKeyFingerprint: current.publicKeyFingerprint, publicKeyData: current.publicKeyData,
                 grantedScope: current.grantedScope, allowsRemoteTakeover: current.allowsRemoteTakeover,
-                allowsScreenSharing: current.allowsScreenSharing,
+                allowsScreenSharing: current.allowsScreenSharing, allowsScreenControl: current.allowsScreenControl,
                 routes: mergedRoutes, pairedAt: current.pairedAt, lastSeenAt: Date())
         } else {
             paired = LinkedDevice(

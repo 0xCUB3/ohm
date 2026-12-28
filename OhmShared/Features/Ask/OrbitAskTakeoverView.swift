@@ -550,8 +550,13 @@ struct OrbitAskTakeoverView: View {
                     Button("Close", action: close)
                     if offersResume {
                         Button("Resume", action: resume)
-                    } else if problem.isRetryable {
-                        Button("Try Again", action: controller.retry).keyboardShortcut(.defaultAction)
+                    } else {
+                        if problem.canWatchOnly {
+                            Button("Watch Only", action: controller.watchOnly)
+                        }
+                        if problem.isRetryable {
+                            Button("Try Again", action: controller.retry).keyboardShortcut(.defaultAction)
+                        }
                     }
                 }
                 .buttonStyle(.bordered).buttonBorderShape(.capsule)

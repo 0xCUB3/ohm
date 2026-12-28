@@ -230,18 +230,19 @@ public struct PeerContext: Sendable, Equatable {
     public let sessionID: UUID
     public let allowsRemoteTakeover: Bool
     public let allowsScreenSharing: Bool
+    public let allowsScreenControl: Bool
 
     public init(
         peerID: UUID, peerName: String, peerKind: DeviceKind, publicKeyFingerprint: String,
         effectiveScope: DeviceLinkScope, sessionID: UUID = UUID(), allowsRemoteTakeover: Bool = false,
-        allowsScreenSharing: Bool = false
+        allowsScreenSharing: Bool = false, allowsScreenControl: Bool = false
     ) {
         (
             self.peerID, self.peerName, self.peerKind, self.publicKeyFingerprint, self.effectiveScope, self.sessionID,
-            self.allowsRemoteTakeover, self.allowsScreenSharing
+            self.allowsRemoteTakeover, self.allowsScreenSharing, self.allowsScreenControl
         ) = (
             peerID, peerName, peerKind, publicKeyFingerprint, effectiveScope, sessionID, allowsRemoteTakeover,
-            allowsScreenSharing
+            allowsScreenSharing, allowsScreenControl && allowsScreenSharing
         )
     }
 }

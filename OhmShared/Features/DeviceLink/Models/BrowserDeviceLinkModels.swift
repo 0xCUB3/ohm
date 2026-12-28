@@ -39,6 +39,7 @@ struct BrowserLinkedDevice: Identifiable, Hashable, Sendable {
     /// Whether this host explicitly allows this device to view and drive live pages or app windows.
     var allowsRemoteTakeover = false
     var allowsScreenSharing = false
+    var allowsScreenControl = false
     var pairedAt: Date
     var lastSeenAt: Date
     /// Whether the last call to it went through, or none was made.

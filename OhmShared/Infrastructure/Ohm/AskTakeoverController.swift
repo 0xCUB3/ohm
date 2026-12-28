@@ -219,14 +219,18 @@ struct AskLiveProblem: Error, Equatable, Sendable {
     var detail: String?
     var symbol = "rectangle.on.rectangle.slash"
     var isRetryable = true
+    /// Whether falling back to watch-only mode is useful for this failure (e.g. missing Accessibility).
+    var canWatchOnly = false
 
     // MARK: - Initializers
 
     init(
         _ title: String, detail: String? = nil, symbol: String = "rectangle.on.rectangle.slash",
-        isRetryable: Bool = true
+        isRetryable: Bool = true, canWatchOnly: Bool = false
     ) {
-        (self.title, self.detail, self.symbol, self.isRetryable) = (title, detail, symbol, isRetryable)
+        (self.title, self.detail, self.symbol, self.isRetryable, self.canWatchOnly) = (
+            title, detail, symbol, isRetryable, canWatchOnly
+        )
     }
 
     init(_ reason: ScreenShareAvailability, mac: String) {
@@ -258,7 +262,7 @@ struct AskLiveProblem: Error, Equatable, Sendable {
                 String(localized: "Allow Screen Recording on \(mac)"),
                 detail: String(
                     localized:
-                        "On \(mac), open System Settings > Privacy & Security > Screen & System Audio Recording, allow Ohm, then quit and reopen Ohm."
+                        "Ohm opened Screen Recording settings on \(mac). Turn on Ohm in System Settings > Privacy & Security > Screen & System Audio Recording, quit and reopen Ohm there, then click Try Again."
                 ), symbol: "record.circle")
         case .accessibilityRequired:
             let path = AskFailure.macOSAccessibilityPath
@@ -266,8 +270,8 @@ struct AskLiveProblem: Error, Equatable, Sendable {
                 String(localized: "Allow Accessibility on \(mac)"),
                 detail: String(
                     localized:
-                        "On \(mac), open \(path) and allow Ohm to control it."),
-                symbol: "accessibility")
+                        "Ohm opened Accessibility settings on \(mac). Turn on Ohm in \(path), then click Try Again."
+                ), symbol: "accessibility", canWatchOnly: true)
         case .declined:
             self.init(String(localized: "\(mac) declined the request"), symbol: "hand.raised.fill")
         case .authenticationFailed:
@@ -752,6 +756,7 @@ final class AskTakeoverController {
     @ObservationIgnored private var held = HeldInputs()
     @ObservationIgnored private var pending = InputQueue()
     private var downgrading: Task<Void, Never>?
+    @ObservationIgnored private var wantsExplicitControl = false
     @ObservationIgnored private var run: Task<Void, Never>?
     @ObservationIgnored private var heartbeat: Task<Void, Never>?
     @ObservationIgnored private var sending: Task<Void, Never>?
@@ -921,7 +926,12 @@ final class AskTakeoverController {
 
     func retry() {
         guard let session else { return }
-        begin(session, controls: isControlling, resuming: source)
+        begin(session, controls: isControlling, resuming: source, explicitControl: wantsExplicitControl)
+    }
+
+    func watchOnly() {
+        guard let session else { return }
+        begin(session, controls: false, resuming: source, explicitControl: false)
     }
 
     /// Ends session `id` if it is still the one that runs, and answers whether the other Mac heard.
@@ -961,29 +971,14 @@ final class AskTakeoverController {
             }
             return
         }
-        if case .screen(let screen) = session, !canControl {
-            Task { [weak self] in
-                guard let self else { return }
-                if let fresh = try? await bridge.screenShareStatus(on: screen.hostDeviceID), fresh.canControl {
-                    canControl = true
-                    if self.session?.id == session.id {
-                        begin(session, controls: true, resuming: source)
-                    }
-                    return
-                }
-                if self.session?.id == session.id {
-                    tell(String(localized: "To control \(session.hostName), allow Accessibility for Ohm there."))
-                }
-            }
-            return
-        }
-        guard canControl else {
-            return tell(String(localized: "To control \(session.hostName), allow Accessibility for Ohm there."))
-        }
         if session.isHandoff {
+            guard canControl else {
+                return tell(String(localized: "To control \(session.hostName), allow Accessibility for Ohm there."))
+            }
             isControlling = true
         } else {
-            begin(session, controls: true, resuming: source)
+            // Explicitly request control on the host so missing Accessibility triggers the guided prompt there.
+            begin(session, controls: true, resuming: source, explicitControl: true)
         }
     }
 
@@ -1002,9 +997,12 @@ final class AskTakeoverController {
     /// Asks for a whole picture again, as after the app was away.
     func refresh() { Task { await send(needsKeyFrame: true) } }
 
-    private func begin(_ session: AskLiveSession, controls: Bool, resuming: AskScreenSource? = nil) {
+    private func begin(
+        _ session: AskLiveSession, controls: Bool, resuming: AskScreenSource? = nil, explicitControl: Bool = false
+    ) {
         let closing = end()
         self.session = session
+        wantsExplicitControl = explicitControl
         (phase, isControlling, source) = (.connecting, controls, resuming)
         run = Task { [weak self] in
             // The other Mac shares with one at a time, so what ran before has to be over there first.
@@ -1076,13 +1074,28 @@ final class AskTakeoverController {
         guard status.availability == .available else { throw status.availability }
         try Task.checkCancellation()
         canControl = status.canControl
-        phase = .waitingForApproval
-        let answer = try await bridge.requestScreenShare(
-            on: host, mode: isControlling && canControl ? .control : .view)
+        let requestedMode: ScreenShareMode =
+            (isControlling && (canControl || wantsExplicitControl)) ? .control : .view
+        // Only show "Waiting for approval" if the host actually pauses for a first-time consent prompt.
+        let approvalDelay = Task { [weak self] in
+            guard (try? await Task.sleep(for: .milliseconds(450))) != nil, let self, self.session?.id == session.id,
+                self.phase == .connecting
+            else { return }
+            self.phase = .waitingForApproval
+        }
+        let answer: ScreenShareRequestResponse
+        do {
+            answer = try await bridge.requestScreenShare(on: host, mode: requestedMode)
+        } catch {
+            approvalDelay.cancel()
+            throw error
+        }
+        approvalDelay.cancel()
         try Task.checkCancellation()
         guard answer.availability == .available, let grant = answer.grantID else { throw answer.availability }
         grantID = grant
         isControlling = isControlling && answer.mode == .control
+        wantsExplicitControl = false
         phase = .connecting
         waitForPicture()
         try await loadSources(on: host, grantID: grant)
@@ -1244,9 +1257,10 @@ final class AskTakeoverController {
             }
         // Someone there said no to control, so trying again only asks to watch.
         if let reason = error as? ScreenShareAvailability,
-            [.declined, .authenticationFailed, .accessibilityRequired].contains(reason)
+            [.declined, .authenticationFailed].contains(reason)
         {
             isControlling = false
+            wantsExplicitControl = false
         }
         let (unused, stream) = (grantID, takeoverID)
         let awaitingApproval = phase == .waitingForApproval
