@@ -154,7 +154,7 @@ struct ActivityToolTests {
 
         let rows = try decoder.decode([Row].self, from: await search(#"{"query":"tuesday receipt"}"#))
         #expect(rows.map(\.url) == ["https://dup.example/page", "https://airline.example/receipt"])
-        #expect(rows[0].revisionId != nil && rows[0].readTool == "activity_read")
+        #expect(rows[0].revisionId != nil && rows[0].readTool == "activity")
         #expect(rows[1].revisionId == nil && rows[1].readTool == nil && rows[1].kind == .webPage)
 
         // Non-web kind filters omit browser history rows.

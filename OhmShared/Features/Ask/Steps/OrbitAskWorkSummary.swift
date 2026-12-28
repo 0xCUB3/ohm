@@ -62,11 +62,6 @@ struct OrbitAskWorkSummary: Equatable, Sendable {
                 .init(.command, "Ran command", "Running", "Ran")
             ),
             (["visuals_guide"], .init(.read, "Read drawing guide", "Reading drawing guide")),
-            (["memory"], .init(.memory, "Checked memory", "Checking memory")),
-            (["activity"], .init(.read, "Checked activity", "Checking activity")),
-            (["device"], .init(.other, "Used device", "Using device")),
-            (["thread"], .init(.agent, "Used chat", "Using chat")),
-            (["watch"], .init(.other, "Watched job", "Watching job")),
             (["browser_login", "browser_sign_in"], .init(.login, "Filled login", "Filling login")),
             (["vault_new_password"], .init(.login, "Made password", "Making password")),
             (["vault_used"], .init(.login, "Used Passwords", "Using Passwords")),

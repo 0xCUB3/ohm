@@ -268,7 +268,8 @@ final class BrowserPage: NSObject, BrowserMediaSessionCommandEndpoint {
         set { publish(newValue, into: \.isContentFullscreenStorage, as: \.isContentFullscreen) }
     }
     @ObservationIgnored private var isContentFullscreenStorage = false
-    @ObservationIgnored private var navigationWaiters: [UUID: () -> Void] = [:]
+    /// What waits on the page's state, each with what it waits for.
+    @ObservationIgnored private var navigationWaiters: [UUID: (isMet: () -> Bool, resume: (Bool) -> Void)] = [:]
     var faviconData: Data?
     var themeColor: NSColor?
     @ObservationIgnored private(set) lazy var blockedRequests = BrowserBlockedRequests(page: corePage)
@@ -1392,10 +1393,8 @@ final class BrowserPage: NSObject, BrowserMediaSessionCommandEndpoint {
         }
         return await withTaskCancellationHandler {
             await withCheckedContinuation { continuation in
-                navigationWaiters[id] = {
-                    continuation.resume(returning: condition())
-                }
-                observeNavigationWait(id: id, condition: condition)
+                navigationWaiters[id] = (condition, { continuation.resume(returning: $0) })
+                observeNavigationWait(id)
             }
         } onCancel: {
             Task { @MainActor [weak self] in
@@ -1409,20 +1408,20 @@ final class BrowserPage: NSObject, BrowserMediaSessionCommandEndpoint {
         for id in ids { finishNavigationWait(id) }
     }
 
-    private func observeNavigationWait(id: UUID, condition: @escaping @MainActor () -> Bool) {
-        guard navigationWaiters[id] != nil else { return }
-        let satisfied = withObservationTracking {
-            condition()
+    /// The page keeps what follows its changes until one comes, so that must hold neither the page nor the condition.
+    private func observeNavigationWait(_ id: UUID) {
+        guard let waiter = navigationWaiters[id] else { return }
+        let isMet = withObservationTracking {
+            waiter.isMet()
         } onChange: { [weak self] in
-            Task { @MainActor in
-                self?.observeNavigationWait(id: id, condition: condition)
-            }
+            Task { @MainActor in self?.observeNavigationWait(id) }
         }
-        if satisfied { finishNavigationWait(id) }
+        if isMet { finishNavigationWait(id) }
     }
 
     private func finishNavigationWait(_ id: UUID) {
-        navigationWaiters.removeValue(forKey: id)?()
+        guard let waiter = navigationWaiters.removeValue(forKey: id) else { return }
+        waiter.resume(waiter.isMet())
     }
 
     // MARK: - Actions - Failure notices

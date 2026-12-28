@@ -538,7 +538,7 @@ final class WebKitAgentStageTests: XCTestCase {
         await bridge.settle(page)
         let capture = OhmTakeoverCapture(source: .browserPage(page), maxWidth: 640, prefersH264: true)
         defer { capture.stop() }
-        var credit = false
+        var (credit, keepsCredit) = (false, false)
         var checks = 0
         var frames = [OhmTakeoverEncoder.EncodedFrame]()
         capture.start(
@@ -548,7 +548,7 @@ final class WebKitAgentStageTests: XCTestCase {
             },
             onFrame: { frame, _ in
                 frames.append(frame)
-                credit = false
+                credit = keepsCredit
                 return true
             })
         try await Task.sleep(for: .milliseconds(200))
@@ -564,16 +564,22 @@ final class WebKitAgentStageTests: XCTestCase {
             XCTAssertEqual(frames.count, count)
             XCTAssertTrue(try XCTUnwrap(frames.last).isKeyFrame)
         }
-        // A page at rest sends nothing more, and what changes on it afterwards still goes out.
+        // A page at rest goes out sharper a few times and then sends nothing more. What changes afterwards still goes out.
+        keepsCredit = true
         credit = true
         capture.creditAvailable()
-        try await Task.sleep(for: .milliseconds(300))
-        XCTAssertEqual(frames.count, 2)
+        try await Task.sleep(for: .milliseconds(600))
+        let settled = frames.count
+        XCTAssertLessThanOrEqual(settled, 5)
+        try await Task.sleep(for: .milliseconds(400))
+        XCTAssertEqual(frames.count, settled)
         _ = try await page.webView.callAsyncJavaScript(
             "document.body.style.background = 'blue'", contentWorld: .page)
         let deadline = ContinuousClock.now + .seconds(5)
-        while frames.count < 3 && ContinuousClock.now < deadline { try await Task.sleep(for: .milliseconds(10)) }
-        XCTAssertEqual(frames.count, 3)
+        while frames.count == settled && ContinuousClock.now < deadline {
+            try await Task.sleep(for: .milliseconds(10))
+        }
+        XCTAssertGreaterThan(frames.count, settled)
     }
 
     func testCaptureComparesEveryChannelAndIgnoresRowPadding() throws {

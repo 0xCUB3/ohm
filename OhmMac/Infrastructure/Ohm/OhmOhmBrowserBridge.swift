@@ -2484,6 +2484,10 @@ final class OhmOhmBrowserBridge: OhmBrowserBridge {
                     || (page.live.failure != nil) != failureBefore
             }
         }
+        // The title comes right after the page, and without it an agent would know the page by its address.
+        if page.committedNavigationCount > 0, page.live.failure == nil {
+            _ = await page.waitUntil(timeout: .milliseconds(150)) { !page.live.title.isEmpty }
+        }
     }
 
     private func ensureSnapshotGeneration(_ expectedGeneration: Int?, for tabID: UUID, ref: String) throws {
