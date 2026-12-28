@@ -79,7 +79,7 @@
 		<string>_ohmlink-test._tcp</string>
 	</array>
 	<key>NSCameraUsageDescription</key>
-	<string>Websites can request camera access for calls and other browser features.</string>
+	<string>Ohm uses the camera when websites request access or when you take a photo to attach to Agents.</string>
 	<key>NSFaceIDUsageDescription</key>
 	<string>Authenticate before Ohm unlocks private Spaces or reveals, copies, or exports saved passwords.</string>
 	<key>NSLocalNetworkUsageDescription</key>

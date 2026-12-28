@@ -1,5 +1,6 @@
 import Foundation
 import OhmCore
+import OhmDeviceLink
 import UIKit
 
 // MARK: - Actions - Ask
@@ -31,14 +32,20 @@ extension MobileBrowserRootModel {
         return pairedMacs.first { host == .mac($0.id) } ?? askStore?.macForNewChat(in: browser.shownSpace?.id)
     }
     var quotes: [ChatQuote] { askStore?.quotes(for: shownChat?.id) ?? [] }
-    var hasPrompt: Bool { !quotes.isEmpty || !trimmedDraft.isEmpty }
+    var draftAttachments: [BrowserAskAttachment] { askStore?.attachments(for: askDraftKey) ?? [] }
+    var hasDraftAttachments: Bool { !draftAttachments.isEmpty }
+    var isImportingAttachments: Bool {
+        OrbitMobileAskAttachmentImporter.state(for: self).isLoading(for: askDraftKey)
+    }
+    var hasPrompt: Bool { !quotes.isEmpty || !trimmedDraft.isEmpty || hasDraftAttachments }
     /// The question the shown chat waits on, unless its Space is locked.
     var pendingQuestion: UserQuestionRequest? {
         guard let askStore, let chat = shownChat, askStore.isVisible(chat) else { return nil }
         return chat.pendingQuestion
     }
     var canSendPrompt: Bool {
-        presentation.conversation != nil && presentation.conversation?.pending == nil && hasPrompt && askIsReady
+        presentation.conversation != nil && presentation.conversation?.pending == nil && hasPrompt
+            && !isImportingAttachments && askIsReady
     }
     var askIsReadyForScratchpad: Bool {
         guard askIsReady else { return false }
@@ -271,8 +278,35 @@ extension MobileBrowserRootModel {
     // MARK: - Actions - Prompts
 
     func sendPrompt(steers: Bool = false) {
-        guard ohm?.activate() != nil else { return }
-        send(.send(id: UUID(), isReady: askIsReady, steers: steers, hasQuotes: !quotes.isEmpty))
+        guard ohm?.activate() != nil, !isImportingAttachments else { return }
+        send(
+            .send(
+                id: UUID(), isReady: askIsReady, steers: steers, hasQuotes: !quotes.isEmpty,
+                hasAttachments: hasDraftAttachments))
+    }
+
+    /// Why `files` can't go along to the chat's Mac (or on-device Apple Intelligence), or nil when they can.
+    func refusal(of files: [BrowserAskAttachment]) -> String? {
+        guard !files.isEmpty else { return nil }
+        guard let mac = askMac else {
+            return String(
+                localized:
+                    "On-device Apple Intelligence doesn’t support file or image attachments. Pair a Mac to attach files."
+            )
+        }
+        if !files.allSatisfy(\.isPicture) {
+            return OrbitMobileAskAttachmentImporter.onlyPicturesMessage(macName: mac.name)
+        }
+        guard files.count > RemoteChatAttachment.maxCount else { return nil }
+        return OrbitMobileAskAttachmentImporter.tooManyPicturesMessage(macName: mac.name)
+    }
+
+    func removeDraftAttachment(_ attachment: BrowserAskAttachment) {
+        guard let askStore else { return }
+        let key = askDraftKey
+        let next = askStore.attachments(for: key).filter { $0.id != attachment.id }
+        askStore.setAttachments(next, for: key)
+        OrbitMobileAskAttachmentImporter.discardStagedFile(at: attachment.path)
     }
     func ask(_ prompt: BrowserPresentation.Prompt) {
         guard let askStore, prompt.spaceID == browser.shownSpace?.id else {
@@ -389,7 +423,12 @@ extension MobileBrowserRootModel {
         let tabs = tabSources(tabIDs).filter { $0.id != mainPage?.tabID }
         let quotes = askStore.quotes(for: thread.id)
         let elements = askStore.elements(for: thread.id)
+        let draftKey = askDraftKey
         let mergedAttachments = attachments.isEmpty ? askStore.attachments(for: thread.id) : attachments
+        if let refusal = refusal(of: mergedAttachments) {
+            pages.notices.show(.failure(refusal))
+            return false
+        }
         var context = mainPage
         if !tabs.isEmpty || !quotes.isEmpty || !elements.isEmpty {
             var built = mainPage ?? BrowserAskPageContext(link: nil, title: "")
@@ -417,6 +456,7 @@ extension MobileBrowserRootModel {
         askStore.setQuotes([], for: thread.id)
         askStore.setElements([], for: thread.id)
         askStore.setAttachments([], for: thread.id)
+        if let draftKey, draftKey != thread.id { askStore.setAttachments([], for: draftKey) }
         askStore.setAttachedPage(nil, for: thread.id)
         afterSubmit(submittedID)
         askStore.show(submittedID)

@@ -65,7 +65,7 @@ struct BrowserPresentation: Equatable, Sendable {
         case ask(at: AskPlace?, about: UUID?, takesKeyboard: Bool)
         case goTo(AskPlace)
         case typedPrompt(String)
-        case send(id: UUID, isReady: Bool, steers: Bool, hasQuotes: Bool = false)
+        case send(id: UUID, isReady: Bool, steers: Bool, hasQuotes: Bool = false, hasAttachments: Bool = false)
         case accepted(UUID, threadID: UUID)
         case refused(UUID)
         case started(threadID: UUID)
@@ -131,8 +131,8 @@ struct BrowserPresentation: Equatable, Sendable {
             return startAsk(at: askPlace, about: pageTabID, takesKeyboard: takesKeyboard)
         case .goTo(let askPlace): changeConversation { conversation, _ in conversation.go(to: askPlace) }
         case .typedPrompt(let text): changeConversation { $1 = text }
-        case .send(let id, let isReady, let steers, let hasQuotes):
-            return send(id: id, isReady: isReady, steers: steers, hasQuotes: hasQuotes)
+        case .send(let id, let isReady, let steers, let hasQuotes, let hasAttachments):
+            return send(id: id, isReady: isReady, steers: steers, hasQuotes: hasQuotes, hasAttachments: hasAttachments)
         case .accepted(let id, let threadID): acceptPrompt(id, in: threadID)
         case .refused(let id): refusePrompt(id)
         case .started(let threadID): place.spaceID.map { nameChat(threadID, in: $0) }
@@ -252,12 +252,14 @@ struct BrowserPresentation: Equatable, Sendable {
         return effects
     }
 
-    private mutating func send(id: UUID, isReady: Bool, steers: Bool, hasQuotes: Bool) -> [Effect] {
+    private mutating func send(
+        id: UUID, isReady: Bool, steers: Bool, hasQuotes: Bool, hasAttachments: Bool
+    ) -> [Effect] {
         guard isReady, case .browsing = surface, let spaceID = place.spaceID, let conversation,
             conversation.pending == nil
         else { return [] }
         let text = draft(of: conversation).trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !text.isEmpty || hasQuotes else { return [] }
+        guard !text.isEmpty || hasQuotes || hasAttachments else { return [] }
         let prompt = Prompt(id: id, text: text, threadID: conversation.threadID, spaceID: spaceID, steers: steers)
         changeConversation {
             $0.pending = prompt

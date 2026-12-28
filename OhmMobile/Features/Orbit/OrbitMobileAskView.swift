@@ -1,4 +1,5 @@
 import SwiftUI
+import UniformTypeIdentifiers
 
 /// Ask in a tab of its own, or in one pane of a split.
 struct OrbitMobileAskView: View {
@@ -15,6 +16,7 @@ struct OrbitMobileAskView: View {
     @Environment(\.horizontalSizeClass) private var horizontalSizeClass
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @State private var composerHeight: CGFloat = 0
+    @State private var isDropTargeted = false
     @State private var scratchpadStore = OrbitAskScratchpadStore.shared
 
     private var isIPad: Bool { UIDevice.current.userInterfaceIdiom == .pad }
@@ -188,20 +190,27 @@ struct OrbitMobileAskView: View {
             } else {
                 // An answer goes with none of them.
                 if model.pendingQuestion == nil { OrbitMobilePromptOptions(model: model, edgeInset: 16) }
+                let capsule = RoundedRectangle(cornerRadius: OrbitMobileTokens.iphoneCapsuleHeight / 2)
                 HStack(alignment: .bottom, spacing: 8) {
-                    OrbitMobilePromptField(model: model)
+                    OrbitMobileAskAddButton(model: model)
+                        .padding(.bottom, 9)
+                    OrbitMobilePromptField(model: model, onFocusTap: onComposerFocus)
                         .padding(.vertical, 13)
-                        .contentShape(.rect)
-                        .simultaneousGesture(TapGesture().onEnded { onComposerFocus?() })
                     if isIPad { padButton.padding(.bottom, 9) }
                     OrbitMobilePromptButton(model: model)
                         .padding(.bottom, 9)
                 }
-                .padding(.leading, 16)
+                .padding(.leading, 9)
                 .padding(.trailing, 9)
                 .modifier(OrbitMobileGrowingField(minHeight: OrbitMobileTokens.iphoneCapsuleHeight))
-                .clipShape(.rect(cornerRadius: OrbitMobileTokens.iphoneCapsuleHeight / 2))
-                .glassEffect(.regular.interactive(), in: .rect(cornerRadius: OrbitMobileTokens.iphoneCapsuleHeight / 2))
+                .clipShape(capsule)
+                .glassEffect(.regular.interactive(), in: capsule)
+                .overlay {
+                    if isDropTargeted {
+                        capsule.strokeBorder(Color.accentColor, lineWidth: 2).allowsHitTesting(false)
+                    }
+                }
+                .onDrop(of: [.image, .fileURL, .data], isTargeted: $isDropTargeted, perform: handleDrop)
             }
         }
         .animation(OhmMotion.resolved(OhmMotion.chrome, reduceMotion: reduceMotion), value: model.pendingQuestion?.id)
@@ -250,25 +259,39 @@ struct OrbitMobileAskView: View {
 
     /// The words over what they go with, in one card, as on the Mac.
     private var card: some View {
-        VStack(spacing: 8) {
-            OrbitMobilePromptField(model: model)
+        let shape = RoundedRectangle(cornerRadius: 24)
+        return VStack(spacing: 8) {
+            OrbitMobilePromptField(model: model, onFocusTap: onComposerFocus)
                 .padding(.horizontal, 18)
                 .padding(.top, 16)
-                .contentShape(.rect)
-                .simultaneousGesture(TapGesture().onEnded { onComposerFocus?() })
                 .modifier(OrbitMobileGrowingField())
                 .clipped()
             HStack(spacing: 8) {
+                OrbitMobileAskAddButton(model: model)
                 OrbitMobilePromptOptions(model: model, isInCard: true)
                 if isIPad { padButton }
                 OrbitMobilePromptButton(model: model)
             }
-            .padding(.leading, 6)
+            .padding(.leading, 10)
             .padding(.trailing, 10)
             .padding(.bottom, 8)
         }
-        .clipShape(.rect(cornerRadius: 24))
-        .glassEffect(.regular, in: .rect(cornerRadius: 24))
+        .clipShape(shape)
+        .glassEffect(.regular, in: shape)
+        .overlay {
+            if isDropTargeted {
+                shape.strokeBorder(Color.accentColor, lineWidth: 2).allowsHitTesting(false)
+            }
+        }
+        .onDrop(of: [.image, .fileURL, .data], isTargeted: $isDropTargeted, perform: handleDrop)
+    }
+
+    private func handleDrop(providers: [NSItemProvider]) -> Bool {
+        guard OrbitMobileAskAttachmentImporter.shouldImportAsAttachments(providers, forPaste: false) else {
+            return false
+        }
+        OrbitMobileAskAttachmentImporter.state(for: model).importProviders(providers, in: model)
+        return true
     }
 }
 
