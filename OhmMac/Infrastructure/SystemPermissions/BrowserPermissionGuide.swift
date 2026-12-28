@@ -45,8 +45,6 @@ final class BrowserPermissionGuide {
         NSApp.unhide(nil)
         NSApp.activate()
         following = Task { [weak self] in
-            // Its switch can be on and still hold for another copy of Ohm. Without the old answer, one more is enough.
-            if permission == .accessibility { await Self.forgetAnswer(to: permission) }
             guard !Task.isCancelled else { return }
             BrowserSystemPermissionMonitor.shared.source.requestSystemPrompt(permission)
             // Give macOS a moment to register the prompt for Accessibility before System Settings comes forward.

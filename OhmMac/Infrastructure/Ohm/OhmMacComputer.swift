@@ -4,90 +4,111 @@ import Carbon.HIToolbox
 import OhmAgentRuntime
 import Synchronization
 
-/// Runs the `computer` tool on this Mac's other apps via public Accessibility and capture APIs on per-PID serial
-/// queues so distinct apps execute concurrently. Foreground-only actions coordinate via `ForegroundMutex`.
-/// Refuses Ohm itself, password managers, and security prompts; verifies `pid`/`windowId` ownership and
-/// always-ask naming before acting.
+/// Uninvasive driver for other Mac apps: running-app-first lookup, single-state IDs, AX-first with fixed
+/// `postToPid` coordinates, `AXObserver` settling, explicit-only foreground, and strict secret/app gates.
 final class OhmMacComputer: Sendable {
     // MARK: - Types
 
-    private struct App: Encodable {
-        let name: String
-        let bundleId: String?
-        let pid: pid_t
-        let isActive: Bool
+    private typealias Arguments = [String: JSONValue]
+    private typealias ActResult = (effect: ComputerEffect, note: String?, windowID: CGWindowID?)
 
+    private struct AppSummary: Encodable {
+        let name: String, bundleId: String?, pid: pid_t, isActive: Bool
         init(_ app: NSRunningApplication) {
-            name = app.localizedName ?? ""
-            bundleId = app.bundleIdentifier
-            pid = app.processIdentifier
-            isActive = app.isActive
+            (name, bundleId, pid, isActive) = (
+                app.localizedName ?? "", app.bundleIdentifier, app.processIdentifier, app.isActive
+            )
         }
     }
 
-    private struct WindowReport: Encodable {
-        let windowId: CGWindowID
-        let app: String
-        let bundleId: String?
-        let pid: pid_t
-        let title: String?
-        let bounds: ComputerBounds
-        let isHidden: Bool?
+    private struct WindowSummary: Encodable {
+        let windowId: CGWindowID, app: String, bundleId: String?, pid: pid_t, title: String?
+        let bounds: ComputerBounds, onScreen: Bool, minimized: Bool, hidden: Bool, hasSheet: Bool
     }
 
-    private struct TextReport: Encodable {
-        var ok = true
-        var text: String?
-        var items: [String]?
+    private struct ElementKey: Hashable, Sendable {
+        let agentID: UUID, pid: pid_t, windowID: CGWindowID, ref: String
     }
 
-    private struct ScreenshotReport: Encodable {
-        let base64JPEG: String
-        let width: Int
-        let height: Int
-        let windowId: CGWindowID
-        let bounds: ComputerBounds
-        let pixelsPerPoint: Double
+    private final class KeptElement: @unchecked Sendable {
+        let element: AXUIElement
+        init(_ element: AXUIElement) { self.element = element }
     }
 
-    private struct HandKey: Hashable, Sendable {
-        let agentID: UUID?
-        let pid: pid_t
-        let windowID: CGWindowID?
-        var panelID: CGWindowID?
-    }
+    private final class ObserverSlot: @unchecked Sendable {
+        private var observer: AXObserver?
+        private var runLoop: CFRunLoop?
+        private let state = Mutex<(count: Int, last: ContinuousClock.Instant?)>((0, nil))
 
-    private final class Kept: @unchecked Sendable {
-        let hand: ComputerHand<OhmMacComputerScreen>
-        var lastUse: ContinuousClock.Instant
+        init(pid: pid_t) {
+            var obs: AXObserver?
+            let refcon = Unmanaged.passUnretained(self).toOpaque()
+            guard AXObserverCreate(pid, { _, _, _, info in
+                guard let info else { return }
+                Unmanaged<ObserverSlot>.fromOpaque(info).takeUnretainedValue().state.withLock {
+                    $0.count += 1; $0.last = .now
+                }
+            }, &obs) == .success, let obs else { return }
+            observer = obs
+            let appEl = AXUIElementCreateApplication(pid)
+            for name in [
+                kAXValueChangedNotification, kAXFocusedUIElementChangedNotification,
+                kAXFocusedWindowChangedNotification, kAXTitleChangedNotification,
+                kAXUIElementDestroyedNotification, kAXWindowCreatedNotification,
+                kAXSheetCreatedNotification, kAXRowCountChangedNotification,
+            ] { AXObserverAddNotification(obs, appEl, name as CFString, refcon) }
+            let ready = DispatchSemaphore(value: 0)
+            Thread { [weak self] in
+                let rl = CFRunLoopGetCurrent()
+                CFRunLoopAddSource(rl, AXObserverGetRunLoopSource(obs), .defaultMode)
+                self?.runLoop = rl
+                ready.signal()
+                CFRunLoopRun()
+            }.start()
+            _ = ready.wait(timeout: .now() + .milliseconds(100))
+        }
 
-        init(hand: ComputerHand<OhmMacComputerScreen>, lastUse: ContinuousClock.Instant) {
-            self.hand = hand
-            self.lastUse = lastUse
+        func mark() -> Int { state.withLock(\.count) }
+        func wait(since mark: Int, timeout: Duration) -> Bool {
+            let deadline = ContinuousClock.now + timeout
+            while ContinuousClock.now < deadline {
+                let snap = state.withLock { $0 }
+                if snap.count > mark {
+                    if let last = snap.last, ContinuousClock.now - last >= .milliseconds(35) { return true }
+                    Thread.sleep(forTimeInterval: 0.015)
+                    continue
+                }
+                Thread.sleep(forTimeInterval: 0.012)
+            }
+            return state.withLock(\.count) > mark
+        }
+        func stop() {
+            if let rl = runLoop { CFRunLoopStop(rl) }
+            (observer, runLoop) = (nil, nil)
         }
     }
 
     private struct State {
+        var store = ComputerStateStore()
         var queues: [pid_t: DispatchQueue] = [:]
-        var hands: [HandKey: Kept] = [:]
-        var lastRef = 0
-        var tidying: Task<Void, Never>?
+        var elements: [ElementKey: KeptElement] = [:]
+        var observers: [pid_t: ObserverSlot] = [:]
+        var wokePIDs: Set<pid_t> = []
+        var eventNumber = 1
     }
-
-    private final class CancellationFlag: Sendable {
-        private let flag = Mutex(false)
-        var isCancelled: Bool { flag.withLock { $0 } }
-        func cancel() { flag.withLock { $0 = true } }
-    }
-
-    private typealias Arguments = [String: JSONValue]
 
     // MARK: - Static Variables
 
     static let shared = OhmMacComputer()
     static let enabledKey = "ohm.ask.computerUseEnabled"
-    private static let refLifetime: Duration = .seconds(300)
+    private static let defaultChatID = UUID(uuidString: "00000000-0000-0000-0000-000000000001")!
+    private static let panelService = "com.apple.appkit.xpc.openAndSavePanelService"
     private static let imageSide: CGFloat = 1_280
+    private static let readAttributes = [
+        kAXRoleAttribute, kAXSubroleAttribute, kAXTitleAttribute, kAXDescriptionAttribute,
+        kAXPlaceholderValueAttribute, kAXEnabledAttribute, kAXFocusedAttribute,
+        kAXPositionAttribute, kAXSizeAttribute, kAXChildrenAttribute,
+    ]
     private static let keyCodes: [String: Int] = [
         "return": kVK_Return, "enter": kVK_Return, "tab": kVK_Tab, "space": kVK_Space, "escape": kVK_Escape,
         "esc": kVK_Escape, "backspace": kVK_Delete, "delete": kVK_Delete, "forwarddelete": kVK_ForwardDelete,
@@ -96,18 +117,33 @@ final class OhmMacComputer: Sendable {
         "home": kVK_Home, "end": kVK_End, "pageup": kVK_PageUp, "pagedown": kVK_PageDown,
         "f1": kVK_F1, "f2": kVK_F2, "f3": kVK_F3, "f4": kVK_F4, "f5": kVK_F5, "f6": kVK_F6,
         "f7": kVK_F7, "f8": kVK_F8, "f9": kVK_F9, "f10": kVK_F10, "f11": kVK_F11, "f12": kVK_F12,
+        "a": kVK_ANSI_A, "b": kVK_ANSI_B, "c": kVK_ANSI_C, "d": kVK_ANSI_D, "e": kVK_ANSI_E, "f": kVK_ANSI_F,
+        "g": kVK_ANSI_G, "h": kVK_ANSI_H, "i": kVK_ANSI_I, "j": kVK_ANSI_J, "k": kVK_ANSI_K, "l": kVK_ANSI_L,
+        "m": kVK_ANSI_M, "n": kVK_ANSI_N, "o": kVK_ANSI_O, "p": kVK_ANSI_P, "q": kVK_ANSI_Q, "r": kVK_ANSI_R,
+        "s": kVK_ANSI_S, "t": kVK_ANSI_T, "u": kVK_ANSI_U, "v": kVK_ANSI_V, "w": kVK_ANSI_W, "x": kVK_ANSI_X,
+        "y": kVK_ANSI_Y, "z": kVK_ANSI_Z, "0": kVK_ANSI_0, "1": kVK_ANSI_1, "2": kVK_ANSI_2, "3": kVK_ANSI_3,
+        "4": kVK_ANSI_4, "5": kVK_ANSI_5, "6": kVK_ANSI_6, "7": kVK_ANSI_7, "8": kVK_ANSI_8, "9": kVK_ANSI_9,
+        "-": kVK_ANSI_Minus, "=": kVK_ANSI_Equal, "[": kVK_ANSI_LeftBracket, "]": kVK_ANSI_RightBracket,
+        ";": kVK_ANSI_Semicolon, "'": kVK_ANSI_Quote, ",": kVK_ANSI_Comma, ".": kVK_ANSI_Period,
+        "/": kVK_ANSI_Slash, "\\": kVK_ANSI_Backslash, "`": kVK_ANSI_Grave,
     ]
     private static let modifierFlags: [String: CGEventFlags] = [
-        "command": .maskCommand, "shift": .maskShift, "option": .maskAlternate, "control": .maskControl,
-        "fn": .maskSecondaryFn,
+        "command": .maskCommand, "cmd": .maskCommand, "meta": .maskCommand, "shift": .maskShift,
+        "option": .maskAlternate, "opt": .maskAlternate, "alt": .maskAlternate,
+        "control": .maskControl, "ctrl": .maskControl, "fn": .maskSecondaryFn,
     ]
-
-    /// Whether agents may use other apps at all. How far they go, and whether they ask, is their permission's to say.
-    /// Isolated launches share installed preferences, so only the environment flag turns it on there.
+    private static let pageActions: [ComputerDirection: String] = [
+        .up: "AXScrollUpByPage", .down: "AXScrollDownByPage",
+        .left: "AXScrollLeftByPage", .right: "AXScrollRightByPage",
+    ]
     static var isEnabled: Bool {
-        if ProcessInfo.processInfo.environment["OHM_ENABLE_COMPUTER_USE"] == "1" { return true }
-        return !BrowserLaunchEnvironment.current.requiresIsolation
-            && UserDefaults.standard.object(forKey: enabledKey) as? Bool ?? true
+        ProcessInfo.processInfo.environment["OHM_ENABLE_COMPUTER_USE"] == "1"
+            || (!BrowserLaunchEnvironment.current.requiresIsolation
+                && (UserDefaults.standard.object(forKey: enabledKey) as? Bool ?? true))
+    }
+
+    static func describeBriefly() {
+        for pid in shared.state.withLock({ Array($0.observers.keys) }) { shared.removeResources(for: pid) }
     }
 
     // MARK: - Variables
@@ -116,678 +152,779 @@ final class OhmMacComputer: Sendable {
 
     // MARK: - Initializers
 
-    private init() { AXUIElementSetMessagingTimeout(AXUIElementCreateSystemWide(), 2) }
+    private init() { AXUIElementSetMessagingTimeout(AXUIElementCreateSystemWide(), 1.5) }
 
-    // MARK: - Actions
+    // MARK: - Actions - Entry Points
 
-    func execute(action name: String, arguments: [String: JSONValue], agentID: UUID? = nil) async throws -> String {
+    func execute(action name: String, arguments: Arguments, agentID: UUID? = nil) async throws -> String {
+        let chatID = agentID ?? Self.defaultChatID
         guard let action = BrowserComputerAction(rawValue: name) else {
             throw BrowserBridgeError.unsupportedAction("computer(\(name))")
         }
-        try await openIfNeeded(for: action, arguments, agentID: agentID)
-        switch action {
-        case .apps: return try Self.json(NSWorkspace.shared.runningApplications.filter(Self.isForPeople).map(App.init))
-        case .open: return try await open(arguments)
-        case .windows: return try listWindows(arguments)
-        case .screenshot: return try await screenshot(arguments, agentID: agentID)
-        case .steps, .wait: throw BrowserBridgeError.unsupportedAction("computer(\(name))")
-        case .tree, .click, .type, .key, .scroll, .drag, .set, .select, .menu, .read:
-            return try await executeControlAction(action, arguments: arguments, agentID: agentID)
+        return switch action {
+        case .windows: try listWindows(arguments)
+        case .state: try await readState(arguments, chatID: chatID)
+        case .act: try await performAct(arguments, chatID: chatID)
+        case .steps: throw BrowserBridgeError.unsupportedAction("computer(steps)")
         }
     }
 
-    private func executeControlAction(
-        _ action: BrowserComputerAction, arguments: Arguments, agentID: UUID?
-    ) async throws -> String {
-        try Self.requireAccessibility()
-        let changes = action != .tree && action != .read
-        let app = try resolve(arguments, changes: changes)
-        let pid = app.processIdentifier
-        let resolvedStroke = action == .key ? try await Self.stroke(arguments) : nil
-        let targetWindow = try window(arguments, of: app) ?? OhmMacComputerScreen(app).workingWindow
-        try await claimWindow(targetWindow, app: app, agentID: agentID)
-        attend(to: targetWindow, by: agentID)
-
-        let key = HandKey(agentID: agentID, pid: pid, windowID: targetWindow?.id)
-        let isExplicitFront = changes && arguments["front"]?.boolValue == true
-
-        // Always enter the PID queue before acquiring ForegroundMutex so background escalation and explicit
-        // foreground actions follow one lock order (queue -> ForegroundMutex) and cannot deadlock.
-        return try await run(on: pid) { isCancelled in
-            let hand = self.hand(for: key, app: app)
-            hand.screen.setCancellationCheck(isCancelled)
-            defer {
-                hand.screen.setCancellationCheck { false }
-                hand.screen.stepBack()
-            }
-            if isCancelled() { throw CancellationError() }
-            if changes { try hand.screen.continueForeground() }
-            return try hand.withFrontRequested(isExplicitFront) {
-                try self.dispatch(action, arguments: arguments, hand: hand, stroke: resolvedStroke)
-            }
+    func target(of action: BrowserComputerAction, arguments: Arguments, agentID: UUID? = nil) async throws
+        -> ComputerTarget?
+    {
+        guard arguments["app"] != nil || arguments["bundleId"] != nil else { return nil }
+        let missing: ComputerPermission? =
+            !AXIsProcessTrusted() ? .accessibility
+            : (action == .state && arguments["picture"]?.boolValue == true && !CGPreflightScreenCaptureAccess())
+                ? .screenRecording : nil
+        guard let app = try? resolveRunning(arguments) else {
+            let (_, target) = try resolveInstalled(arguments)
+            return ComputerTarget(app: target.app, protection: target.protection, missing: missing)
         }
+        let names = Self.names(of: app)
+        let ref = action == .act ? arguments["ref"]?.stringValue : nil
+        let refName = ref.flatMap { r in
+            state.withLock { $0.store.snapshot(id: arguments["state"]?.stringValue ?? "")?.nodes.first { $0.ref == r }?.name }
+        } ?? ref
+        let presses = refName.map { [$0] } ?? []
+        let pays = refName.map { $0.lowercased().contains(/\b(pay|purchase|buy now|place order|complete order|checkout)\b|\$\d/) } ?? false
+        return ComputerTarget(
+            app: ComputerApp(name: app.localizedName ?? names.first ?? "", bundleID: app.bundleIdentifier ?? ""),
+            protection: Self.protection(bundleID: app.bundleIdentifier, names: names),
+            missing: missing, presses: presses, pays: pays)
     }
 
-    private func dispatch(
-        _ action: BrowserComputerAction, arguments: Arguments, hand: ComputerHand<OhmMacComputerScreen>,
-        stroke: ComputerStroke?
-    ) throws -> String {
-        switch action {
-        case .tree: return try readTree(arguments, hand: hand)
-        case .click: return try click(arguments, hand: hand)
-        case .type: return try type(arguments, hand: hand)
-        case .key:
-            guard let stroke else { throw BrowserBridgeError.scriptError("Missing resolved keystroke.") }
-            return try press(stroke, arguments, hand: hand)
-        case .scroll: return try scroll(arguments, hand: hand)
-        case .drag: return try drag(arguments, hand: hand)
-        case .set:
-            let ref = arguments["ref"]?.stringValue ?? ""
-            return try Self.json(hand.set(hand.element(ref), to: arguments["text"]?.stringValue ?? ""))
-        case .select:
-            let element = try keyboardTarget(arguments, hand: hand)
-            return try Self.json(hand.select(arguments["text"]?.stringValue, in: element))
-        case .menu:
-            let (outcome, items) = try hand.choose(Self.path(arguments))
-            return try items.isEmpty ? Self.json(outcome) : Self.json(TextReport(items: items))
-        case .read: return try read(arguments, hand: hand)
-        case .apps, .open, .windows, .screenshot, .steps, .wait:
-            throw BrowserBridgeError.unsupportedAction("computer(\(action.rawValue))")
-        }
-    }
-
-    func queue(for pid: pid_t) -> DispatchQueue {
-        state.withLock { state in
-            if let existing = state.queues[pid] { return existing }
-            let created = DispatchQueue(label: "app.ohm.computer-use.\(pid)", qos: .userInitiated)
-            state.queues[pid] = created
-            return created
-        }
-    }
-
-    func run<T: Sendable>(
-        on pid: pid_t, operation: @Sendable @escaping (@escaping @Sendable () -> Bool) throws -> T
-    ) async throws -> T {
-        let queue = queue(for: pid)
-        let cancelFlag = CancellationFlag()
-        return try await withTaskCancellationHandler {
-            try await withCheckedThrowingContinuation { continuation in
-                queue.async {
-                    do {
-                        continuation.resume(returning: try operation { cancelFlag.isCancelled })
-                    } catch {
-                        continuation.resume(throwing: error)
-                    }
-                }
-            }
-        } onCancel: {
-            cancelFlag.cancel()
+    func raise(_ window: OhmMacComputerWindow, of app: NSRunningApplication) {
+        if let ax = axWindowElement(for: window.id, pid: app.processIdentifier) {
+            AXUIElementPerformAction(ax, kAXRaiseAction as CFString)
         }
     }
 
     func removeResources(for pid: pid_t) {
-        let removedHands = state.withLock { state -> [Kept] in
-            state.queues.removeValue(forKey: pid)
-            var removed: [Kept] = []
-            for (key, kept) in state.hands where key.pid == pid {
-                removed.append(kept)
-                state.hands.removeValue(forKey: key)
+        let obs = state.withLock { s -> ObserverSlot? in
+            s.store.removeResources(for: pid); s.queues.removeValue(forKey: pid); s.wokePIDs.remove(pid)
+            s.elements = s.elements.filter { $0.key.pid != pid }
+            return s.observers.removeValue(forKey: pid)
+        }
+        obs?.stop()
+    }
+
+    func resetDiffs(chatID: UUID) { state.withLock { $0.store.resetDiffs(chatID: chatID) } }
+
+    // MARK: - Actions - State
+
+    private func readState(_ arguments: Arguments, chatID: UUID) async throws -> String {
+        let app = try await ensureRunning(arguments)
+        let wid = arguments["windowId"]?.intValue.map(CGWindowID.init)
+        let (wantPic, wantFull, query) = (
+            arguments["picture"]?.boolValue == true, arguments["full"]?.boolValue == true,
+            arguments["query"]?.stringValue
+        )
+        let region = Self.region(from: arguments["region"])
+        let waitText = arguments["text"]?.stringValue
+        let waitGone = arguments["gone"]?.boolValue == true
+        let deadline = waitText != nil ? ContinuousClock.now + .seconds(max(0, arguments["seconds"]?.doubleValue ?? 10)) : nil
+        while true {
+            let reply = try await captureSnapshot(
+                app: app, requestedWindowID: wid, chatID: chatID, markShown: query == nil,
+                capturePicture: wantPic, region: region, forceFull: wantFull, query: query)
+            if let waitText, let deadline, ContinuousClock.now < deadline {
+                let hit = ComputerStateStore.contains(waitText, in: reply.outline ?? "")
+                if hit == waitGone { try await Task.sleep(for: .milliseconds(120)); continue }
             }
-            return removed
+            return Self.encode(reply)
         }
-        for kept in removedHands { kept.hand.screen.describeBriefly() }
     }
 
-    private func hand(for key: HandKey, app: NSRunningApplication) -> ComputerHand<OhmMacComputerScreen> {
-        // Keep panel refs separate from the host and from a nested Go to Folder sheet.
-        var key = key
-        key.panelID = OhmMacComputerScreen(app, targetWindowID: key.windowID).panelWindowID
-        let (hand, shouldSchedule) = state.withLock { state -> (ComputerHand<OhmMacComputerScreen>, Bool) in
-            if let existing = state.hands[key] {
-                existing.lastUse = .now
-                return (existing.hand, state.tidying == nil)
+    private func captureSnapshot(
+        app: NSRunningApplication, requestedWindowID: CGWindowID?, chatID: UUID,
+        markShown: Bool = true, capturePicture: Bool = false, region: CGRect? = nil,
+        forceFull: Bool = false, query: String? = nil, noteOverride: String? = nil,
+        effect: ComputerEffect? = nil, ok: Bool = true
+    ) async throws -> ComputerReply {
+        let (pid, appName, bundleID) = (app.processIdentifier, app.localizedName ?? Self.names(of: app).first ?? "App", app.bundleIdentifier)
+        guard !app.isTerminated else {
+            removeResources(for: pid)
+            return ComputerReply(ok: false, effect: .refused, app: appName, bundleId: bundleID, note: "\(appName) quit.")
+        }
+        let read = await runOnQueue(pid: pid) { () -> (OhmMacComputerWindow?, String?, [ComputerNode], [AXUIElement], Bool) in
+            let picked = self.resolveWindow(of: app, requestedID: requestedWindowID)
+            guard let w = picked.window else { return (nil, nil, [], [], false) }
+            guard let ax = picked.axElement else { return (w, w.title, [], [], false) }
+            var walk = self.walkTree(of: ax)
+            if walk.nodes.count <= 4, self.wakeLazyTreeIfNeeded(app: app) {
+                Thread.sleep(forTimeInterval: 0.12)
+                walk = self.walkTree(of: ax)
             }
-            let screen = OhmMacComputerScreen(app, targetWindowID: key.windowID, agentID: key.agentID)
-            let created = ComputerHand(
-                screen: screen, name: app.localizedName ?? "", pid: key.pid, allowsAutoForeground: false
-            ) { [weak self] in
-                self?.newRef() ?? "c0"
+            return (w, Self.string(ax, kAXTitleAttribute) ?? w.title, walk.nodes, walk.elements, walk.truncated)
+        }
+        guard let window = read.0 else {
+            return ComputerReply(ok: false, effect: .refused, app: appName, bundleId: bundleID, note: "\(appName) has no open window.")
+        }
+        let otherChatInUse = await MainActor.run { OhmUsedApps.shared.inUse(window.id, excluding: chatID) }
+        let hasOutline = read.2.contains { !["AXWindow", "AXGroup", "AXScrollArea", "AXSplitGroup"].contains($0.role) }
+        var pic: (w: Int?, h: Int?, b64: String?, mime: String?, note: String?) = (nil, nil, nil, nil, nil)
+        if capturePicture || !hasOutline {
+            if !CGPreflightScreenCaptureAccess() {
+                pic.note = "Screen Recording permission is required for a picture of \(appName)."
+            } else {
+                do {
+                    var pictures = try await OhmWindowPictures(window, side: Self.imageSide)
+                    let captured = try await pictures.captureWithReason(of: region)
+                    if let jpeg = NSBitmapImageRep(cgImage: captured.image).representation(using: .jpeg, properties: [.compressionFactor: 0.72]) {
+                        pic = (captured.image.width, captured.image.height, jpeg.base64EncodedString(), "image/jpeg", nil)
+                    } else { pic.note = "Could not encode the picture of \(appName)." }
+                } catch { pic.note = error.localizedDescription }
             }
-            state.hands[key] = Kept(hand: created, lastUse: .now)
-            return (created, true)
         }
-        if shouldSchedule { tidyLater() }
-        return hand
-    }
-
-    private func newRef() -> String {
-        state.withLock { state in
-            state.lastRef += 1
-            return "c\(state.lastRef)"
-        }
-    }
-
-    private func tidyLater() {
-        let next = Task { [weak self] in
-            guard (try? await Task.sleep(for: Self.refLifetime)) != nil else { return }
-            self?.tidy()
-        }
-        let previous = state.withLock { state -> Task<Void, Never>? in
-            let old = state.tidying
-            state.tidying = next
-            return old
-        }
-        previous?.cancel()
-    }
-
-    private func tidy() {
-        let (expired, hasRemaining) = state.withLock { state -> ([Kept], Bool) in
-            var expired: [Kept] = []
-            for (key, kept) in state.hands where kept.lastUse + Self.refLifetime <= .now {
-                expired.append(kept)
-                state.hands.removeValue(forKey: key)
+        let (snap, diff) = state.withLock { s -> (ComputerSnapshot, String?) in
+            let prev = s.store.previous(chatID: chatID, pid: pid, windowID: window.id)
+            let snap = s.store.record(
+                chatID: chatID, app: appName, bundleID: bundleID, pid: pid, windowID: window.id,
+                title: read.1, bounds: ComputerBounds(window.boundsNow), rawNodes: read.2, truncated: read.4,
+                imageWidth: pic.w, imageHeight: pic.h, markShown: markShown)
+            for (i, node) in snap.nodes.enumerated() where i < read.3.count {
+                s.elements[ElementKey(agentID: chatID, pid: pid, windowID: window.id, ref: node.ref)] = KeptElement(read.3[i])
             }
-            state.tidying = nil
-            return (expired, !state.hands.isEmpty)
+            return (snap, (!forceFull && query == nil) ? prev.flatMap { snap.formatDiff(from: $0) } : nil)
         }
-        for kept in expired { kept.hand.screen.describeBriefly() }
-        if hasRemaining { tidyLater() }
+        await MainActor.run { OhmUsedApps.shared.attend(to: window, by: chatID) }
+        let notes = [
+            noteOverride, pic.note,
+            (!hasOutline && pic.w != nil) ? "No accessibility controls; use picture x/y with state \(snap.stateID)." : nil,
+            otherChatInUse ? "Another chat is also using windowId \(window.id)." : nil,
+        ].compactMap { $0 }
+        return ComputerReply(
+            ok: ok, effect: effect, state: snap.stateID, app: appName, bundleId: bundleID, windowId: window.id,
+            title: snap.title, bounds: snap.bounds, outline: diff ?? snap.formatOutline(query: query),
+            changesOnly: diff != nil, note: notes.isEmpty ? nil : notes.joined(separator: " "),
+            imageWidth: pic.w, imageHeight: pic.h, mimeType: pic.mime, base64JPEG: pic.b64)
     }
 
-    private static func windowConflictError(_ window: OhmMacComputerWindow, app: NSRunningApplication)
-        -> BrowserBridgeError
-    {
-        .scriptError(
-            "Window \(window.id) of \(app.localizedName ?? "the app") is currently in use by another agent.")
-    }
+    // MARK: - Actions - Act
 
-    private func claimWindow(_ window: OhmMacComputerWindow?, app: NSRunningApplication, agentID: UUID?) async throws {
-        guard let window, let agentID else { return }
-        let bundleID = app.bundleIdentifier
-        let pid = app.processIdentifier
-        let claimed = await MainActor.run {
-            OhmUsedApps.shared.claim(windowID: window.id, by: agentID, bundleID: bundleID, pid: pid)
+    private func performAct(_ arguments: Arguments, chatID: UUID) async throws -> String {
+        guard let kind = arguments["do"]?.stringValue.flatMap({ BrowserComputerActKind(rawValue: $0.lowercased()) }) else {
+            throw BrowserBridgeError.scriptError("computer act needs `do` of \(BrowserComputerActKind.allCases.map(\.rawValue).joined(separator: ", ")).")
         }
-        guard claimed else { throw Self.windowConflictError(window, app: app) }
-    }
-
-    // MARK: - Actions - Target
-
-    func target(of action: BrowserComputerAction, arguments: [String: JSONValue], agentID: UUID? = nil) async throws
-        -> ComputerTarget
-    {
-        if action == .open { return try installed(arguments).target }
-        if running(arguments).isEmpty, let target = try? installed(arguments).target { return target }
-        let app = try resolve(arguments)
-        let target = Self.target(bundleID: app.bundleIdentifier, names: Self.names(of: app))
-        guard action != .windows else { return target }
-        let targetWindow = try window(arguments, of: app) ?? OhmMacComputerScreen(app).workingWindow
-        if let targetWindow, let agentID {
-            let blocked = await MainActor.run { OhmUsedApps.shared.inUse(targetWindow.id, excluding: agentID) }
-            if blocked { throw Self.windowConflictError(targetWindow, app: app) }
+        let app = try resolveRunning(arguments)
+        let (pid, appName, bundleID) = (app.processIdentifier, app.localizedName ?? Self.names(of: app).first ?? "App", app.bundleIdentifier)
+        let wid = arguments["windowId"]?.intValue.map(CGWindowID.init)
+        let allowFront = arguments["front"]?.boolValue == true
+        func refuse(_ msg: String, windowID: CGWindowID? = wid, picture: Bool = false) async throws -> String {
+            Self.encode(try await captureSnapshot(
+                app: app, requestedWindowID: windowID, chatID: chatID, capturePicture: picture,
+                forceFull: true, noteOverride: msg, effect: .refused, ok: false))
         }
-        let missing: ComputerPermission? =
-            action == .screenshot
-            ? BrowserSystemPermissionMonitor.isAllowedNow(.screenRecording) ? nil : .screenRecording
-            : BrowserSystemPermissionMonitor.isAllowedNow(.accessibility) ? nil : .accessibility
-        let key = HandKey(agentID: agentID, pid: app.processIdentifier, windowID: targetWindow?.id)
-        let (presses, pays): ([String], Bool) =
-            missing == nil
-            ? try await run(on: app.processIdentifier) { _ in self.weigh(action, arguments, key: key, app: app) }
-            : ([], false)
-        return ComputerTarget(
-            app: target.app, protection: target.protection, missing: missing, presses: presses, pays: pays)
-    }
+        guard !app.isTerminated else {
+            removeResources(for: pid)
+            return Self.encode(ComputerReply(ok: false, effect: .refused, app: appName, bundleId: bundleID, note: "\(appName) quit."))
+        }
+        if kind == .show {
+            let what = arguments["text"]?.stringValue ?? "the requested control"
+            return Self.encode(ComputerReply(ok: true, effect: .confirmed, app: appName, bundleId: bundleID,
+                note: "Handed to person: Please click \(what) in \(appName). Turn ends here.", handoff: true))
+        }
+        if !allowFront, Self.isPersonActive(in: app) {
+            return try await refuse("The person is interacting with \(appName). Wait a moment or look again.")
+        }
 
-    private static func protection(bundleID: String?, names: [String]) -> BrowserComputerAppProtection {
-        let protections = names.map { BrowserComputerAppProtection(bundleID: bundleID, appName: $0) }
-        return protections.contains(.refused) ? .refused : protections.contains(.alwaysAsk) ? .alwaysAsk : .standard
-    }
+        let obs = observer(for: pid)
+        let mark = obs?.mark() ?? 0
+        let (stateID, ref) = (arguments["state"]?.stringValue, arguments["ref"]?.stringValue)
+        let (x, y) = (arguments["x"]?.doubleValue, arguments["y"]?.doubleValue)
+        var targetWID = wid
+        var screenPt: CGPoint?
+        var toPt: CGPoint?
 
-    private static func target(bundleID: String?, names: [String]) -> ComputerTarget {
-        ComputerTarget(
-            app: ComputerApp(name: names.first ?? "", bundleID: bundleID ?? names.first ?? ""),
-            protection: protection(bundleID: bundleID, names: names))
-    }
-
-    private func weigh(
-        _ action: BrowserComputerAction, _ arguments: Arguments, key: HandKey, app: NSRunningApplication
-    ) -> (names: [String], pays: Bool) {
-        let hand = hand(for: key, app: app)
-        switch action {
-        case .click, .set, .drag:
-            if let ref = arguments["ref"]?.stringValue {
-                return (try? hand.element(ref)).map { hand.weigh(clicking: $0) } ?? ([], false)
+        func validateCoord(_ px: Double, _ py: Double, checkHash: Bool) async throws -> Result<(ComputerSnapshot, CGPoint), String> {
+            guard let active = stateID ?? latestPictureStateID(chatID: chatID, pid: pid, windowID: targetWID) else {
+                return .failure("Point coordinates need a `state` id from a picture first.")
             }
-            guard let point = Self.point(arguments) else {
-                return action == .click ? ([], false) : hand.weigh(clicking: nil)
-            }
-            return hand.weigh(clicking: hand.screen.element(at: point))
-        case .key:
-            return ["return", "enter", "space", " "].contains(arguments["key"]?.stringValue?.lowercased() ?? "")
-                ? hand.weighKey() : ([], false)
-        case .type:
-            return arguments["text"]?.stringValue?.contains(where: \.isNewline) == true ? hand.weighKey() : ([], false)
-        case .menu:
-            return hand.weigh(choosing: Self.path(arguments))
-        case .apps, .windows, .tree, .open, .scroll, .select, .read, .wait, .screenshot, .steps:
-            return ([], false)
-        }
-    }
-
-    // MARK: - Actions - Apps
-
-    private static func isForPeople(_ app: NSRunningApplication) -> Bool {
-        app.activationPolicy == .regular
-            || app.activationPolicy == .accessory
-                && (app.bundleIdentifier == "com.apple.controlcenter"
-                    || app.bundleURL?.path.hasPrefix("/System/") == false && app.bundleURL?.pathExtension == "app"
-                        && app.bundleURL?.path.contains(".app/") == false)
-    }
-
-    private static func running(bundleID: String?, name: String?) -> [NSRunningApplication] {
-        NSWorkspace.shared.runningApplications.filter { app in
-            app.activationPolicy != .prohibited && !app.isTerminated
-                && bundleID.map { app.bundleIdentifier?.caseInsensitiveCompare($0) == .orderedSame } ?? true
-                && name.map { matches($0, bundleID: app.bundleIdentifier, names: names(of: app)) } ?? true
-        }
-    }
-
-    private func running(_ arguments: Arguments) -> [NSRunningApplication] {
-        Self.running(bundleID: arguments["bundleId"]?.stringValue, name: arguments["app"]?.stringValue)
-    }
-
-    private func resolve(_ arguments: Arguments, changes: Bool = false) throws -> NSRunningApplication {
-        let named = running(arguments)
-        let pid = arguments["pid"]?.intValue
-        let shown = arguments["app"]?.stringValue ?? arguments["bundleId"]?.stringValue ?? "The app"
-        guard !named.isEmpty else { throw BrowserBridgeError.scriptError("No app named \(shown) is installed.") }
-        let found = named.filter { app in pid.map { Int(app.processIdentifier) == $0 } ?? true }
-        guard let app = found.first(where: { $0.activationPolicy == .regular }) ?? found.first else {
-            throw BrowserBridgeError.scriptError("pid \(pid ?? 0) does not belong to \(shown).")
-        }
-        try Self.allow(
-            bundleID: app.bundleIdentifier, names: Self.names(of: app), pid: app.processIdentifier,
-            arguments: arguments, changes: changes)
-        return app
-    }
-
-    private static func allow(
-        bundleID: String?, names: [String], pid: pid_t? = nil, arguments: Arguments, changes: Bool
-    ) throws {
-        let protection = protection(bundleID: bundleID, names: names)
-        guard protection != .refused, pid != getpid(), bundleID != OhmMacComputerScreen.panelService else {
-            throw BrowserBridgeError.unsupportedAction(
-                "Computer use never reaches Ohm itself, password managers or system security prompts.")
-        }
-        let asked = BrowserComputerAppProtection(
-            bundleID: arguments["bundleId"]?.stringValue, appName: arguments["app"]?.stringValue)
-        guard !changes || protection != .alwaysAsk || asked == .alwaysAsk else {
-            throw BrowserBridgeError.unsupportedAction(
-                "That app always needs the user to approve. Name it by bundleId \(bundleID ?? "").")
-        }
-    }
-
-    private static func names(of app: NSRunningApplication) -> [String] {
-        [app.localizedName, app.bundleURL?.deletingPathExtension().lastPathComponent].compactMap { $0 }
-            + (app.localizedName == nil && app.bundleURL == nil ? [""] : [])
-    }
-
-    private static func matches(_ given: String, bundleID: String?, names: [String]) -> Bool {
-        let given = given.lowercased()
-        return given == bundleID?.lowercased() || names.contains { $0.lowercased() == fileName(given) }
-    }
-
-    private static func fileName(_ name: String) -> String {
-        let last = name.split(separator: "/").last.map(String.init) ?? name
-        return last.lowercased().hasSuffix(".app") ? String(last.dropLast(4)) : last
-    }
-
-    private func open(_ arguments: Arguments, explicitly: Bool = true) async throws -> String {
-        let (url, target) = try installed(arguments)
-        let config = NSWorkspace.OpenConfiguration()
-        config.activates = explicitly && arguments["front"]?.boolValue == true
-        do {
-            return try Self.json(App(await NSWorkspace.shared.openApplication(at: url, configuration: config)))
-        } catch {
-            throw BrowserBridgeError.scriptError("\(target.app.name) did not open: \(error.localizedDescription)")
-        }
-    }
-
-    private func openIfNeeded(for action: BrowserComputerAction, _ arguments: Arguments, agentID: UUID?) async throws {
-        guard ![.apps, .open].contains(action), arguments["app"] != nil || arguments["bundleId"] != nil,
-            running(arguments).isEmpty, (try? installed(arguments)) != nil
-        else { return }
-        _ = try await open(arguments, explicitly: false)
-        for _ in 0..<50 {
-            if let app = running(arguments).first {
-                let key = HandKey(agentID: agentID, pid: app.processIdentifier, windowID: nil)
-                let hasWindow = try? await run(on: app.processIdentifier) { _ in
-                    (try? self.hand(for: key, app: app).read(refsExpireInSeconds: 0))?.hasWindow == true
+            let live = await runOnQueue(pid: pid) { () -> (OhmMacComputerWindow?, UInt64?) in
+                let p = self.resolveWindow(of: app, requestedID: targetWID)
+                guard let w = p.window else { return (nil, nil) }
+                let h = (checkHash ? p.axElement : nil).map { ax in
+                    ComputerSnapshot.hash(title: Self.string(ax, kAXTitleAttribute) ?? w.title,
+                        bounds: ComputerBounds(w.boundsNow), nodes: self.walkTree(of: ax).nodes)
                 }
-                if hasWindow == true { return }
+                return (w, h)
             }
-            try await Task.sleep(for: .milliseconds(80))
+            guard let w = live.0 else { return .failure("\(appName) has no open window.") }
+            return state.withLock {
+                $0.store.validatePoint(stateID: active, x: px, y: py, liveWindowID: w.id, liveBounds: ComputerBounds(w.boundsNow), liveHash: live.1)
+            }.mapError { $0.localizedDescription }
         }
-    }
 
-    private func installed(_ arguments: Arguments) throws -> (url: URL, target: ComputerTarget) {
-        let name = arguments["app"]?.stringValue
-        let bundleID = arguments["bundleId"]?.stringValue
-        guard let url = Self.installedApp(name: name, bundleID: bundleID) else {
-            throw BrowserBridgeError.scriptError("No app named \(name ?? bundleID ?? "") is installed.")
+        if let x, let y, ref == nil {
+            switch try await validateCoord(x, y, checkHash: true) {
+            case .success(let (snap, pt)): (screenPt, targetWID) = (pt, snap.windowID)
+            case .failure(let msg): return try await refuse(msg, picture: true)
+            }
         }
-        let bundle = Bundle(url: url)
-        let names =
-            [url.deletingPathExtension().lastPathComponent]
-            + ["CFBundleDisplayName", "CFBundleName"].compactMap { bundle?.object(forInfoDictionaryKey: $0) as? String }
-        guard name.map({ Self.matches($0, bundleID: bundle?.bundleIdentifier, names: names) }) ?? true else {
-            throw BrowserBridgeError.scriptError("\(bundleID ?? "") is not \(name ?? "").")
+        if kind == .drag, let tx = arguments["toX"]?.doubleValue, let ty = arguments["toY"]?.doubleValue, arguments["toRef"] == nil {
+            switch try await validateCoord(tx, ty, checkHash: false) {
+            case .success(let (_, pt)): toPt = pt
+            case .failure(let msg): return try await refuse(msg, windowID: targetWID, picture: true)
+            }
         }
-        try Self.allow(bundleID: bundle?.bundleIdentifier, names: names, arguments: arguments, changes: true)
-        return (url, Self.target(bundleID: bundle?.bundleIdentifier, names: names))
-    }
 
-    private static func installedApp(name: String?, bundleID: String?) -> URL? {
-        let workspace = NSWorkspace.shared
-        if let bundleID { return workspace.urlForApplication(withBundleIdentifier: bundleID) }
-        guard let name else { return nil }
-        let live = running(bundleID: nil, name: name).first { $0.activationPolicy == .regular }
-        if let url = live?.bundleURL ?? workspace.urlForApplication(withBundleIdentifier: name) { return url }
-        return [
-            "/Applications", "/Applications/Utilities", "/System/Applications", "/System/Applications/Utilities",
-            NSHomeDirectory() + "/Applications",
-        ].map { URL(filePath: $0).appending(path: fileName(name) + ".app") }
-            .first { FileManager.default.fileExists(atPath: $0.path) }
-    }
-
-    // MARK: - Actions - Windows
-
-    private func listWindows(_ arguments: Arguments) throws -> String {
-        let target = arguments["app"] == nil && arguments["bundleId"] == nil ? nil : try resolve(arguments)
-        let pid = target.map { Int($0.processIdentifier) } ?? arguments["pid"]?.intValue
-        let apps = Dictionary(
-            uniqueKeysWithValues: NSWorkspace.shared.runningApplications.map { ($0.processIdentifier, $0) })
-        let windows = pid.map { OhmMacComputerWindow.windows(of: pid_t($0)) } ?? OhmMacComputerWindow.onScreen()
-        return try Self.json(
-            windows.compactMap { window -> WindowReport? in
-                guard window.layer == 0, let app = apps[window.pid],
-                    (try? Self.allow(
-                        bundleID: app.bundleIdentifier, names: Self.names(of: app), pid: window.pid,
-                        arguments: arguments, changes: false)) != nil
-                else { return nil }
-                return WindowReport(
-                    windowId: window.id, app: app.localizedName ?? "", bundleId: app.bundleIdentifier,
-                    pid: window.pid, title: window.title, bounds: ComputerBounds(window.bounds),
-                    isHidden: window.isOnScreen ? nil : true)
-            })
-    }
-
-    private func window(_ arguments: Arguments, of app: NSRunningApplication) throws -> OhmMacComputerWindow? {
-        guard let id = arguments["windowId"]?.intValue else { return nil }
-        guard let found = OhmMacComputerScreen(app).lease(for: id) else {
-            throw BrowserBridgeError.scriptError(
-                "windowId \(id) is not a window \(app.localizedName ?? "the app") shows now. Use computer windows.")
+        let outcome = await runOnQueue(pid: pid) { () -> ActResult in
+            guard !app.isTerminated else { return (.refused, "\(appName) quit.", nil) }
+            let picked = self.resolveWindow(of: app, requestedID: targetWID)
+            guard let window = picked.window else { return (.refused, "\(appName) has no open window.", nil) }
+            let el = ref.flatMap { self.resolveElement(ref: $0, stateID: stateID, chatID: chatID, app: app, window: window, axWindow: picked.axElement) }
+            if let ref, el == nil { return (.refused, "Ref \(ref) is gone or ambiguous after the window changed.", window.id) }
+            if let el, Self.isSecure(el) { return (.refused, "Password fields cannot be read or modified by computer use.", window.id) }
+            let (savedFront, savedPtr) = allowFront ? (OhmMacComputerSPI.frontApp, CGEvent(source: nil)?.location) : (nil, nil)
+            if allowFront { app.activate(); Thread.sleep(forTimeInterval: 0.05) }
+            defer {
+                if allowFront {
+                    if let savedPtr { CGWarpMouseCursorPosition(savedPtr) }
+                    savedFront?.activate()
+                }
+            }
+            return switch kind {
+            case .click: self.doClick(el: el, point: screenPt, arguments: arguments, window: window, allowFront: allowFront)
+            case .type: self.doType(el: el, arguments: arguments, window: window, app: app)
+            case .key: self.doKey(arguments: arguments, window: window, app: app)
+            case .set: self.doSet(el: el, arguments: arguments, window: window)
+            case .select: self.doSelect(el: el, arguments: arguments, window: window)
+            case .scroll: self.doScroll(el: el, arguments: arguments, window: window)
+            case .drag: self.doDrag(fromEl: el, fromPoint: screenPt, toPoint: toPt, arguments: arguments, window: window)
+            case .menu: self.doMenu(arguments: arguments, app: app, windowID: window.id)
+            case .show: (.confirmed, nil, window.id)
+            }
         }
-        return found
+        guard !app.isTerminated else {
+            removeResources(for: pid)
+            return Self.encode(ComputerReply(ok: false, effect: .refused, app: appName, bundleId: bundleID, note: "\(appName) quit while acting."))
+        }
+        var effect = outcome.effect
+        if effect != .refused {
+            if obs?.wait(since: mark, timeout: .milliseconds(kind == .menu ? 250 : 180)) == true, effect == .unclear {
+                effect = .confirmed
+            }
+            state.withLock { $0.store.invalidatePictures(for: pid, windowID: outcome.windowID) }
+        }
+        return Self.encode(try await captureSnapshot(
+            app: app, requestedWindowID: outcome.windowID ?? targetWID, chatID: chatID,
+            capturePicture: effect == .refused && x != nil, forceFull: effect == .refused,
+            noteOverride: outcome.note, effect: effect, ok: effect != .refused))
     }
 
     // MARK: - Actions - Controls
 
-    private func attend(to window: OhmMacComputerWindow?, by agentID: UUID?) {
-        guard let window else { return }
-        DispatchQueue.main.async { OhmUsedApps.shared.attend(to: window, by: agentID) }
-    }
-
-    private func readTree(_ arguments: Arguments, hand: ComputerHand<OhmMacComputerScreen>) throws -> String {
-        try Self.json(
-            hand.read(
-                window: try hand.screen.panelWindowID == nil
-                    ? window(arguments, of: hand.screen.app).map { try element(of: $0, in: hand) } : nil,
-                maxDepth: arguments["depth"]?.intValue ?? 40, maxNodes: arguments["maxNodes"]?.intValue ?? 800,
-                refsExpireInSeconds: Int(Self.refLifetime.components.seconds)))
-    }
-
-    private func click(_ arguments: Arguments, hand: ComputerHand<OhmMacComputerScreen>) throws -> String {
-        let ref = arguments["ref"]?.stringValue
-        let click = ComputerClick(
-            isRight: arguments["button"]?.stringValue == "right", count: arguments["count"]?.intValue ?? 1,
-            flags: Self.flags(arguments).rawValue)
-        return try Self.json(
-            ref.map { try hand.click(hand.element($0), click) }
-                ?? hand.click(at: place(arguments, "ref", "x", "y", in: hand), click))
-    }
-
-    private func scroll(_ arguments: Arguments, hand: ComputerHand<OhmMacComputerScreen>) throws -> String {
-        let target: OhmMacComputerScreen.Element?
-        if let ref = arguments["ref"]?.stringValue {
-            let resolved = try hand.element(ref)
-            guard hand.screen.owns(resolved) else {
-                let targetDesc = hand.screen.targetWindowID.map { "windowId \($0)" } ?? "the leased window"
-                throw BrowserBridgeError.scriptError("Element \(ref) is outside \(targetDesc).")
+    private func doClick(el: AXUIElement?, point: CGPoint?, arguments: Arguments, window: OhmMacComputerWindow, allowFront: Bool) -> ActResult {
+        let isRight = arguments["button"]?.stringValue == "right"
+        let count = min(max(arguments["count"]?.intValue ?? 1, 1), 3)
+        let flags = Self.eventFlags(from: arguments["modifiers"])
+        if let el, flags.isEmpty {
+            var target = el
+            for _ in 0..<3 {
+                let role = Self.string(target, kAXRoleAttribute) ?? ""
+                if isRight, AXUIElementPerformAction(target, kAXShowMenuAction as CFString) == .success { return (.confirmed, nil, window.id) }
+                if count == 2, AXUIElementPerformAction(target, "AXOpen" as CFString) == .success { return (.confirmed, nil, window.id) }
+                if count == 1 {
+                    if role == kAXRowRole, Self.set(target, kAXSelectedAttribute, kCFBooleanTrue) { return (.confirmed, nil, window.id) }
+                    if AXUIElementPerformAction(target, kAXPressAction as CFString) == .success
+                        || AXUIElementPerformAction(target, kAXPickAction as CFString) == .success { return (.confirmed, nil, window.id) }
+                }
+                if role == kAXStaticTextRole, let parent = Self.element(target, kAXParentAttribute) { target = parent } else { break }
             }
-            target = resolved
-        } else if arguments["x"] != nil || arguments["y"] != nil {
-            let point = try place(arguments, "ref", "x", "y", in: hand)
-            guard let hit = hand.screen.element(at: point) else {
-                let targetDesc = hand.screen.targetWindowID.map { "windowId \($0)" } ?? "that point"
-                let appName = hand.screen.app.localizedName ?? "the app"
-                throw BrowserBridgeError.scriptError(
-                    "\(Int(point.x)), \(Int(point.y)) is not reachable inside \(targetDesc) of \(appName).")
+        }
+        guard let clickPt = point ?? el.flatMap({ Self.frame(of: $0).map { CGPoint(x: $0.midX, y: $0.midY) } }) else {
+            return (.refused, "No point or element frame available to click.", window.id)
+        }
+        let bounds = window.boundsNow
+        let local = CGPoint(x: clickPt.x - bounds.minX, y: clickPt.y - bounds.minY)
+        if !allowFront {
+            if local.y >= 0 && local.y < 28 && window.title != nil { return (.refused, "Refused to click the window title bar in background mode.", window.id) }
+            if let cover = window.coveringWindow(at: clickPt) {
+                return (.refused, "Another window (pid \(cover.pid)) covers that spot; use AX ref or request `front: true`.", window.id)
             }
-            target = hit
-        } else {
-            _ = try hand.screen.requireLeasedWindow()
-            target = nil
         }
-        return try Self.json(
-            hand.scroll(
-                target, arguments["direction"]?.stringValue.flatMap(ComputerDirection.init),
-                pages: arguments["pages"]?.intValue ?? 1))
-    }
-
-    private func drag(_ arguments: Arguments, hand: ComputerHand<OhmMacComputerScreen>) throws -> String {
-        try Self.json(
-            hand.drag(
-                from: place(arguments, "ref", "x", "y", in: hand),
-                to: place(arguments, "toRef", "toX", "toY", in: hand),
-                near: arguments["ref"]?.stringValue.map(hand.element), flags: Self.flags(arguments).rawValue))
-    }
-
-    private static func point(_ arguments: Arguments, _ x: String = "x", _ y: String = "y") -> CGPoint? {
-        guard let x = arguments[x]?.doubleValue, let y = arguments[y]?.doubleValue else { return nil }
-        return CGPoint(x: x, y: y)
-    }
-
-    private static func path(_ arguments: Arguments) -> [String] {
-        arguments["path"]?.arrayValue?.compactMap(\.stringValue) ?? []
-    }
-
-    private func place(
-        _ arguments: Arguments, _ ref: String, _ x: String, _ y: String, in hand: ComputerHand<OhmMacComputerScreen>
-    ) throws -> CGPoint {
-        if let ref = arguments[ref]?.stringValue { return try hand.place(of: hand.element(ref)) }
-        guard let point = Self.point(arguments, x, y) else {
-            throw BrowserBridgeError.scriptError("That needs a `\(ref)`, or `\(x)` and `\(y)`.")
+        for c in 1...count {
+            guard postMouse(isRight ? .rightMouseDown : .leftMouseDown, at: local, screen: clickPt, in: window, flags: flags, count: c, pressure: 1, front: allowFront),
+                  postMouse(isRight ? .rightMouseUp : .leftMouseUp, at: local, screen: clickPt, in: window, flags: flags, count: c, pressure: 0, front: allowFront)
+            else { return (.refused, "macOS refused to create the mouse event.", window.id) }
+            Thread.sleep(forTimeInterval: 0.02)
         }
-        let appName = hand.screen.app.localizedName ?? "the app"
-        if let leasedID = hand.screen.targetWindowID {
-            guard let leased = hand.screen.displayWindow else {
-                throw BrowserBridgeError.scriptError(
-                    "windowId \(leasedID) is no longer open for \(appName). Use computer windows.")
+        return (.unclear, nil, window.id)
+    }
+
+    private func doType(el: AXUIElement?, arguments: Arguments, window: OhmMacComputerWindow, app: NSRunningApplication) -> ActResult {
+        guard let text = arguments["text"]?.stringValue else { return (.refused, "`type` needs `text`.", window.id) }
+        let replace = arguments["replace"]?.boolValue == true
+        if let el {
+            if Self.isSecure(el) { return (.refused, "Cannot type into a password field.", window.id) }
+            _ = Self.set(el, kAXFocusedAttribute, kCFBooleanTrue)
+            if replace && !text.contains(where: { $0 == "\n" || $0 == "\r\n" || $0 == "\r" || $0 == "\t" })
+                && Self.set(el, kAXValueAttribute, text as CFTypeRef) && Self.string(el, kAXValueAttribute) == text {
+                return (.confirmed, nil, window.id)
             }
-            guard leased.isOnScreen, leased.bounds.contains(point) else {
-                throw BrowserBridgeError.scriptError(
-                    "\(Int(point.x)), \(Int(point.y)) is not inside windowId \(leasedID) of \(appName).")
+            if replace { _ = Self.set(el, kAXValueAttribute, "" as CFTypeRef) }
+        }
+        if let f = Self.focusedElement(of: app), Self.isSecure(f) { return (.refused, "Focused field is a password field.", window.id) }
+        Self.primeBackgroundFocus(window: window)
+        var buf = ""
+        for ch in text {
+            if ch == "\n" || ch == "\r\n" || ch == "\r" || ch == "\t" {
+                if !buf.isEmpty { Self.postUnicode(buf, to: window.pid); buf = "" }
+                Self.postKeyCode(UInt16(ch == "\t" ? kVK_Tab : kVK_Return), flags: [], to: window.pid)
+                if let f = Self.focusedElement(of: app), Self.isSecure(f) {
+                    return (.unclear, "Stopped after navigation because focus moved to a password field.", window.id)
+                }
+            } else { buf.append(ch) }
+        }
+        if !buf.isEmpty { Self.postUnicode(buf, to: window.pid) }
+        if let el, let rb = Self.string(el, kAXValueAttribute), rb.contains(text.prefix(12)) { return (.confirmed, nil, window.id) }
+        return (.unclear, nil, window.id)
+    }
+
+    private func doKey(arguments: Arguments, window: OhmMacComputerWindow, app: NSRunningApplication) -> ActResult {
+        guard let raw = arguments["key"]?.stringValue else { return (.refused, "`key` needs `key`.", window.id) }
+        if let f = Self.focusedElement(of: app), Self.isSecure(f) { return (.refused, "Focused field is a password field.", window.id) }
+        guard let code = Self.keyCodes[raw.lowercased()] else { return (.refused, "Unknown key `\(raw)`.", window.id) }
+        Self.primeBackgroundFocus(window: window)
+        Self.postKeyCode(UInt16(code), flags: Self.eventFlags(from: arguments["modifiers"]), to: window.pid)
+        return (.unclear, nil, window.id)
+    }
+
+    private func doSet(el: AXUIElement?, arguments: Arguments, window: OhmMacComputerWindow) -> ActResult {
+        guard let el, let value = arguments["text"]?.stringValue else { return (.refused, "`set` needs `ref` and `text`.", window.id) }
+        if Self.isSecure(el) { return (.refused, "Cannot set a password field.", window.id) }
+        let role = Self.string(el, kAXRoleAttribute) ?? ""
+        if role == kAXPopUpButtonRole {
+            if let item = Self.findPopUpItem(named: value, in: el), AXUIElementPerformAction(item, kAXPressAction as CFString) == .success { return (.confirmed, nil, window.id) }
+            return Self.set(el, kAXValueAttribute, value as CFTypeRef) ? (.confirmed, nil, window.id) : (.refused, "No pop-up item titled `\(value)` found.", window.id)
+        }
+        if role == kAXCheckBoxRole || role == kAXRadioButtonRole {
+            let want = ["on", "true", "1", "yes"].contains(value.lowercased())
+            if ((Self.attribute(el, kAXValueAttribute) as? NSNumber)?.boolValue ?? false) == want { return (.confirmed, nil, window.id) }
+            if AXUIElementPerformAction(el, kAXPressAction as CFString) == .success || Self.set(el, kAXValueAttribute, (want ? 1 : 0) as NSNumber) { return (.confirmed, nil, window.id) }
+            return (.refused, "Could not change checkbox.", window.id)
+        }
+        if role == kAXSliderRole, let n = Double(value) {
+            return Self.set(el, kAXValueAttribute, n as NSNumber) ? (.confirmed, nil, window.id) : (.refused, "Could not set slider.", window.id)
+        }
+        if Self.set(el, kAXValueAttribute, value as CFTypeRef) {
+            return (Self.string(el, kAXValueAttribute) == value ? .confirmed : .unclear, nil, window.id)
+        }
+        return (.refused, "Control does not accept `set`.", window.id)
+    }
+
+    private func doSelect(el: AXUIElement?, arguments: Arguments, window: OhmMacComputerWindow) -> ActResult {
+        guard let el else { return (.refused, "`select` needs `ref`.", window.id) }
+        if Self.isSecure(el) { return (.refused, "Cannot select text in a password field.", window.id) }
+        if let text = arguments["text"]?.stringValue {
+            guard let full = Self.string(el, kAXValueAttribute), let range = full.range(of: text) else {
+                return (.refused, "Text `\(text)` not found in control.", window.id)
             }
-            return point
+            var nsRange = NSRange(range, in: full)
+            guard let val = AXValueCreate(.cfRange, &nsRange), Self.set(el, kAXSelectedTextRangeAttribute, val) else {
+                return (.refused, "Could not set selection range.", window.id)
+            }
+            return (.confirmed, nil, window.id)
         }
-        let under = OhmMacComputerWindow.onScreen().contains {
-            $0.pid == hand.screen.app.processIdentifier && $0.bounds.contains(point)
+        return Self.set(el, kAXSelectedAttribute, kCFBooleanTrue) ? (.confirmed, nil, window.id) : (.refused, "Control cannot be selected.", window.id)
+    }
+
+    private func doScroll(el: AXUIElement?, arguments: Arguments, window: OhmMacComputerWindow) -> ActResult {
+        guard let dir = arguments["direction"]?.stringValue.flatMap({ ComputerDirection(rawValue: $0.lowercased()) }) else {
+            if let el, AXUIElementPerformAction(el, "AXScrollToVisible" as CFString) == .success { return (.confirmed, nil, window.id) }
+            return (.refused, "`scroll` needs `direction` or a `ref`.", window.id)
         }
-        guard under else {
-            throw BrowserBridgeError.scriptError(
-                "\(Int(point.x)), \(Int(point.y)) is not inside a window of \(appName).")
+        let pages = max(1, min(arguments["pages"]?.intValue ?? 1, 20))
+        if let action = Self.pageActions[dir], let target = el ?? Self.element(AXUIElementCreateApplication(window.pid), kAXFocusedWindowAttribute),
+           (0..<pages).contains(where: { _ in AXUIElementPerformAction(target, action as CFString) == .success }) {
+            return (.confirmed, nil, window.id)
         }
-        return point
-    }
-
-    /// Reads text from `element` or the focused selection using Accessibility only, never touching the pasteboard.
-    static func readText<Screen: ComputerScreen>(
-        from element: Screen.Element?, using hand: ComputerHand<Screen>
-    ) throws -> String {
-        let text = try hand.text(of: element)
-        guard let text, !text.isEmpty else {
-            throw BrowserBridgeError.scriptError(
-                element == nil
-                    ? "Selection text is unavailable via Accessibility, or nothing is selected."
-                    : "That control holds no text.")
+        let bounds = window.boundsNow
+        let dy: Int32 = (dir == .down || dir == .bottom) ? -Int32(pages * 180) : ((dir == .up || dir == .top) ? Int32(pages * 180) : 0)
+        let dx: Int32 = dir == .right ? -Int32(pages * 180) : (dir == .left ? Int32(pages * 180) : 0)
+        if let ev = CGEvent(scrollWheelEvent2Source: CGEventSource(stateID: .privateState), units: .pixel, wheelCount: 2, wheel1: dy, wheel2: dx, wheel3: 0) {
+            ev.location = CGPoint(x: bounds.midX, y: bounds.midY)
+            ev.setIntegerValueField(.mouseEventWindowUnderMousePointer, value: Int64(window.id))
+            ev.postToPid(window.pid)
+            return (.unclear, nil, window.id)
         }
-        return text
+        return (.refused, "Could not post scroll event.", window.id)
     }
 
-    private func read(_ arguments: Arguments, hand: ComputerHand<OhmMacComputerScreen>) throws -> String {
-        let element = try arguments["ref"]?.stringValue.map(hand.element)
-        return try Self.json(TextReport(text: try Self.readText(from: element, using: hand)))
+    private func doDrag(fromEl: AXUIElement?, fromPoint: CGPoint?, toPoint: CGPoint?, arguments: Arguments, window: OhmMacComputerWindow) -> ActResult {
+        let bounds = window.boundsNow
+        guard let start = fromPoint ?? fromEl.flatMap({ Self.frame(of: $0).map { CGPoint(x: $0.midX, y: $0.midY) } }), let end = toPoint else {
+            return (.refused, "`drag` needs start and end points from a picture.", window.id)
+        }
+        let (sLocal, eLocal) = (CGPoint(x: start.x - bounds.minX, y: start.y - bounds.minY), CGPoint(x: end.x - bounds.minX, y: end.y - bounds.minY))
+        let flags = Self.eventFlags(from: arguments["modifiers"])
+        guard postMouse(.leftMouseDown, at: sLocal, screen: start, in: window, flags: flags, count: 1, pressure: 1, front: false) else {
+            return (.refused, "macOS refused drag start.", window.id)
+        }
+        for i in 1...8 {
+            let t = CGFloat(i) / 8
+            let p = CGPoint(x: sLocal.x + (eLocal.x - sLocal.x) * t, y: sLocal.y + (eLocal.y - sLocal.y) * t)
+            _ = postMouse(.leftMouseDragged, at: p, screen: p, in: window, flags: flags, count: 1, pressure: 1, front: false)
+            Thread.sleep(forTimeInterval: 0.01)
+        }
+        _ = postMouse(.leftMouseUp, at: eLocal, screen: end, in: window, flags: flags, count: 1, pressure: 0, front: false)
+        return (.unclear, nil, window.id)
     }
 
-    private func type(_ arguments: Arguments, hand: ComputerHand<OhmMacComputerScreen>) throws -> String {
-        let element = try keyboardTarget(arguments, hand: hand)
-        let replaces = arguments["replace"]?.boolValue ?? false
-        return try Self.json(hand.type(arguments["text"]?.stringValue ?? "", into: element, replaces: replaces))
+    private func doMenu(arguments: Arguments, app: NSRunningApplication, windowID: CGWindowID) -> ActResult {
+        let path = arguments["path"]?.arrayValue?.compactMap(\.stringValue) ?? []
+        guard !path.isEmpty, let bar = Self.element(AXUIElementCreateApplication(app.processIdentifier), kAXMenuBarAttribute) else {
+            return (.refused, "`menu` needs `path` and a menu bar.", windowID)
+        }
+        var current = bar
+        for (i, seg) in path.enumerated() {
+            guard let match = Self.elements(current, kAXChildrenAttribute).first(where: { Self.titleMatches(Self.string($0, kAXTitleAttribute), seg) }) else {
+                return (.refused, "Menu item `\(seg)` not found.", windowID)
+            }
+            if i == path.count - 1 {
+                return AXUIElementPerformAction(match, kAXPressAction as CFString) == .success ? (.confirmed, nil, windowID) : (.refused, "Menu item refused press.", windowID)
+            }
+            current = Self.elements(match, kAXChildrenAttribute).first { Self.string($0, kAXRoleAttribute) == kAXMenuRole } ?? match
+        }
+        return (.refused, "Menu path empty.", windowID)
     }
 
-    private func press(
-        _ stroke: ComputerStroke, _ arguments: Arguments, hand: ComputerHand<OhmMacComputerScreen>
-    ) throws -> String {
-        let element = try keyboardTarget(arguments, hand: hand)
-        return try Self.json(hand.press(stroke, on: element))
+    // MARK: - Actions - App, Window & Tree
+
+    private func listWindows(_ arguments: Arguments) throws -> String {
+        if arguments["app"] == nil && arguments["bundleId"] == nil {
+            return try Self.json(NSWorkspace.shared.runningApplications.filter { $0.activationPolicy == .regular && $0.processIdentifier != getpid() }.map(AppSummary.init))
+        }
+        let app = try resolveRunning(arguments)
+        let pid = app.processIdentifier
+        let name = app.localizedName ?? Self.names(of: app).first ?? ""
+        let axWindows = Self.elements(AXUIElementCreateApplication(pid), kAXWindowsAttribute)
+        return try Self.json(OhmMacComputerWindow.all(of: pid).map { w in
+            let ax = axWindows.first { OhmMacComputerSPI.windowID(of: $0) == w.id }
+            return WindowSummary(
+                windowId: w.id, app: name, bundleId: app.bundleIdentifier, pid: pid,
+                title: ax.flatMap { Self.string($0, kAXTitleAttribute) } ?? w.title,
+                bounds: ComputerBounds(w.boundsNow), onScreen: w.isOnScreen,
+                minimized: ax.flatMap { (Self.attribute($0, kAXMinimizedAttribute) as? NSNumber)?.boolValue } ?? false,
+                hidden: app.isHidden, hasSheet: ax.map { Self.sheet(in: $0) != nil } ?? false)
+        })
     }
 
-    private func keyboardTarget(
-        _ arguments: Arguments, hand: ComputerHand<OhmMacComputerScreen>
-    ) throws -> OhmMacComputerScreen.Element? {
-        if let ref = arguments["ref"]?.stringValue { return try hand.element(ref) }
-        try hand.screen.checkKeyboardWindow()
+    private func ensureRunning(_ arguments: Arguments) async throws -> NSRunningApplication {
+        if let live = try? resolveRunning(arguments) { return live }
+        let (url, target) = try resolveInstalled(arguments)
+        let config = NSWorkspace.OpenConfiguration(); config.activates = false
+        let opened: NSRunningApplication
+        do { opened = try await NSWorkspace.shared.openApplication(at: url, configuration: config) }
+        catch { throw BrowserBridgeError.scriptError("\(target.app.name) (\(url.path)) did not open: \(error.localizedDescription)") }
+        for _ in 0..<40 where OhmMacComputerWindow.all(of: opened.processIdentifier).isEmpty {
+            try await Task.sleep(for: .milliseconds(100))
+        }
+        return opened
+    }
+
+    private func resolveRunning(_ arguments: Arguments) throws -> NSRunningApplication {
+        let (bundleID, name) = (arguments["bundleId"]?.stringValue, arguments["app"]?.stringValue)
+        let all = NSWorkspace.shared.runningApplications.filter { !$0.isTerminated }
+        var hits = bundleID.map { b in all.filter { $0.bundleIdentifier?.lowercased() == b.lowercased() } } ?? []
+        if hits.isEmpty, let name {
+            let t = Self.stripApp(name).lowercased()
+            hits = all.filter { $0.bundleIdentifier?.lowercased() == t || Self.names(of: $0).contains { $0.lowercased() == t } }
+            if hits.isEmpty {
+                hits = all.filter { $0.bundleIdentifier?.lowercased().contains(t) == true || Self.names(of: $0).contains { $0.lowercased().contains(t) } }
+            }
+        }
+        guard let app = hits.first(where: { $0.activationPolicy == .regular }) ?? hits.first else {
+            throw BrowserBridgeError.scriptError("No running app matched \(name ?? bundleID ?? "").")
+        }
+        let prot = Self.protection(bundleID: app.bundleIdentifier, names: Self.names(of: app))
+        guard prot != .refused, app.processIdentifier != getpid(), app.bundleIdentifier != Self.panelService else {
+            throw BrowserBridgeError.unsupportedAction("Computer use never reaches Ohm itself, password managers or system security prompts.")
+        }
+        return app
+    }
+
+    private func resolveInstalled(_ arguments: Arguments) throws -> (URL, ComputerTarget) {
+        let (bundleID, name, ws) = (arguments["bundleId"]?.stringValue, arguments["app"]?.stringValue, NSWorkspace.shared)
+        let url = bundleID.flatMap(ws.urlForApplication(withBundleIdentifier:))
+            ?? name.flatMap { n in
+                ws.urlForApplication(withBundleIdentifier: n)
+                    ?? ["/Applications", "/Applications/Utilities", "/System/Applications", "/System/Applications/Utilities", NSHomeDirectory() + "/Applications"]
+                        .map { URL(filePath: $0).appending(path: Self.stripApp(n) + ".app") }
+                        .first { FileManager.default.fileExists(atPath: $0.path) }
+            }
+        guard let url else { throw BrowserBridgeError.scriptError("No app named \(name ?? bundleID ?? "") is running or installed.") }
+        let bundle = Bundle(url: url)
+        let names = [url.deletingPathExtension().lastPathComponent] + ["CFBundleDisplayName", "CFBundleName"].compactMap { bundle?.object(forInfoDictionaryKey: $0) as? String }
+        let prot = Self.protection(bundleID: bundle?.bundleIdentifier, names: names)
+        guard prot != .refused, bundle?.bundleIdentifier != Self.panelService else {
+            throw BrowserBridgeError.unsupportedAction("Computer use never reaches Ohm itself, password managers or system security prompts.")
+        }
+        return (url, ComputerTarget(app: ComputerApp(name: names.first ?? "", bundleID: bundle?.bundleIdentifier ?? ""), protection: prot))
+    }
+
+    private func resolveWindow(of app: NSRunningApplication, requestedID: CGWindowID?) -> (window: OhmMacComputerWindow?, axElement: AXUIElement?) {
+        let cgWindows = OhmMacComputerWindow.all(of: app.processIdentifier)
+        let appEl = AXUIElementCreateApplication(app.processIdentifier)
+        var candidates: [AXUIElement] = []
+        for attr in [kAXFocusedWindowAttribute, kAXMainWindowAttribute] {
+            if let w = Self.element(appEl, attr) {
+                if let s = Self.sheet(in: w) { candidates.append(s) }
+                candidates.append(w)
+            }
+        }
+        for w in Self.elements(appEl, kAXWindowsAttribute) {
+            if let s = Self.sheet(in: w) { candidates.append(s) }
+            candidates.append(w)
+        }
+        if candidates.isEmpty {
+            candidates = Self.elements(appEl, kAXChildrenAttribute).filter { [kAXWindowRole, kAXSheetRole, "AXDialog"].contains(Self.string($0, kAXRoleAttribute)) }
+        }
+        func near(_ a: CGRect, _ b: CGRect, tol: CGFloat = 4) -> Bool {
+            abs(a.minX - b.minX) < tol && abs(a.minY - b.minY) < tol && abs(a.width - b.width) < tol && abs(a.height - b.height) < tol
+        }
+        if let requestedID {
+            let cg = cgWindows.first { $0.id == requestedID }
+            let ax = candidates.first { OhmMacComputerSPI.windowID(of: $0) == requestedID }
+                ?? candidates.first { el in cg.flatMap { c in Self.frame(of: el).map { near($0, c.bounds) } } ?? false }
+            return (cg, ax)
+        }
+        for ax in candidates {
+            if let wid = OhmMacComputerSPI.windowID(of: ax), let cg = cgWindows.first(where: { $0.id == wid }) { return (cg, ax) }
+            if let f = Self.frame(of: ax), let cg = cgWindows.first(where: { near($0.bounds, f) }) { return (cg, ax) }
+        }
+        return (cgWindows.first, candidates.first)
+    }
+
+    func axWindowElement(for windowID: CGWindowID, pid: pid_t) -> AXUIElement? {
+        NSRunningApplication(processIdentifier: pid).flatMap { resolveWindow(of: $0, requestedID: windowID).axElement }
+    }
+
+    private func walkTree(of root: AXUIElement) -> (nodes: [ComputerNode], elements: [AXUIElement], truncated: Bool) {
+        var (nodes, elements, truncated) = ([ComputerNode](), [AXUIElement](), false)
+        let deadline = ContinuousClock.now + .milliseconds(800)
+        func visit(_ el: AXUIElement, depth: Int, path: [String]) {
+            guard nodes.count < 400, depth <= 12, ContinuousClock.now < deadline else { truncated = true; return }
+            var raw: CFArray?
+            guard AXUIElementCopyMultipleAttributeValues(el, Self.readAttributes as CFArray, [], &raw) == .success,
+                let v = raw as? [AnyObject], v.count == Self.readAttributes.count, let role = v[0] as? String, !role.isEmpty else { return }
+            let secure = role == "AXSecureTextField" || (v[1] as? String) == "AXSecureTextField"
+            let name = [v[2] as? String, v[3] as? String, v[4] as? String].compactMap { $0?.trimmingCharacters(in: .whitespacesAndNewlines) }.first { !$0.isEmpty }
+            let value = secure ? nil : Self.string(el, kAXValueAttribute)
+            var (children, hidden) = ((v[9] as? [AXUIElement]) ?? [], 0)
+            if role == kAXTableRole || role == kAXOutlineRole {
+                let vis = Self.elements(el, kAXVisibleRowsAttribute)
+                children = vis.isEmpty ? Self.elements(el, kAXVisibleChildrenAttribute) : vis
+                let total = Self.attributeCount(el, kAXRowsAttribute)
+                if total > children.count { hidden = total - children.count }
+            }
+            if children.count > 80 { hidden += children.count - 80; children = Array(children.prefix(80)); truncated = true }
+            nodes.append(ComputerNode(ref: "", depth: depth, role: role, name: name, value: value,
+                enabled: (v[5] as? NSNumber)?.boolValue, focused: (v[6] as? NSNumber)?.boolValue,
+                secure: secure ? true : nil, bounds: Self.frame(position: v[7], size: v[8]).map(ComputerBounds.init),
+                parentPath: Array(path.suffix(4)), hiddenRows: hidden > 0 ? hidden : nil))
+            elements.append(el)
+            let nextPath = path + [name.map { "\(role):\($0.prefix(32))" } ?? role]
+            for child in children {
+                visit(child, depth: depth + 1, path: nextPath)
+                if nodes.count >= 400 || ContinuousClock.now >= deadline { truncated = true; break }
+            }
+        }
+        visit(root, depth: 0, path: [])
+        return (nodes, elements, truncated)
+    }
+
+    private func wakeLazyTreeIfNeeded(app: NSRunningApplication) -> Bool {
+        let pid = app.processIdentifier
+        guard !state.withLock({ $0.wokePIDs.contains(pid) }), let url = app.bundleURL else { return false }
+        let isChromium = (Bundle(url: url)?.object(forInfoDictionaryKey: "NSPrincipalClass") as? String) == "BrowserCrApplication"
+            || (try? FileManager.default.contentsOfDirectory(atPath: url.appending(path: "Contents/Frameworks").path))?.contains {
+                $0.contains("Chromium") || $0.contains("Electron") || $0.hasSuffix("CEF.framework")
+            } == true
+        guard isChromium else { return false }
+        state.withLock { _ = $0.wokePIDs.insert(pid) }
+        let appEl = AXUIElementCreateApplication(pid)
+        var woke = false
+        for attr in ["AXManualAccessibility", "AXEnhancedUserInterface"] {
+            if AXUIElementSetAttributeValue(appEl, attr as CFString, kCFBooleanTrue) == .success { woke = true }
+        }
+        return woke
+    }
+
+    private func resolveElement(ref: String, stateID: String?, chatID: UUID, app: NSRunningApplication, window: OhmMacComputerWindow, axWindow: AXUIElement?) -> AXUIElement? {
+        if let kept = state.withLock({ $0.elements[ElementKey(agentID: chatID, pid: app.processIdentifier, windowID: window.id, ref: ref)] }),
+           Self.string(kept.element, kAXRoleAttribute) != nil { return kept.element }
+        guard let axWindow, let old = state.withLock({ s in
+            (stateID.flatMap { s.store.snapshot(id: $0) } ?? s.store.latest(chatID: chatID, pid: app.processIdentifier, windowID: window.id))?.nodes.first { $0.ref == ref }
+        }) else { return nil }
+        let fresh = walkTree(of: axWindow)
+        let exact = fresh.nodes.enumerated().filter { $0.element.identity == old.identity }
+        if exact.count == 1 { return fresh.elements[exact[0].offset] }
+        if exact.isEmpty, let name = old.name, !name.isEmpty {
+            let hits = fresh.nodes.enumerated().filter { $0.element.role == old.role && $0.element.name == name }
+            if hits.count == 1 { return fresh.elements[hits[0].offset] }
+        }
         return nil
     }
 
-    private func element(
-        of window: OhmMacComputerWindow, in hand: ComputerHand<OhmMacComputerScreen>
-    ) throws -> OhmMacComputerScreen.Element {
-        guard let element = hand.screen.window(id: window.id, filling: window.bounds, title: window.title) else {
-            throw BrowserBridgeError.scriptError("windowId \(window.id) does not offer its controls.")
-        }
-        return element
+    // MARK: - Actions - Helpers
+
+    private func postMouse(_ type: NSEvent.EventType, at local: CGPoint, screen: CGPoint, in window: OhmMacComputerWindow, flags: CGEventFlags, count: Int, pressure: Float, front: Bool) -> Bool {
+        let num = state.withLock { s -> Int in defer { s.eventNumber += 1 }; return s.eventNumber }
+        guard let ev = NSEvent.mouseEvent(with: type, location: OhmMacComputerWindow.eventLocation(for: local),
+            modifierFlags: NSEvent.ModifierFlags(rawValue: UInt(flags.rawValue)), timestamp: ProcessInfo.processInfo.systemUptime,
+            windowNumber: Int(window.id), context: nil, eventNumber: num, clickCount: count, pressure: pressure)?.cgEvent else { return false }
+        if front { ev.location = screen; ev.post(tap: .cghidEventTap) } else { ev.postToPid(window.pid) }
+        return true
     }
 
-    // MARK: - Actions - Keyboard
+    private func latestPictureStateID(chatID: UUID, pid: pid_t, windowID: CGWindowID?) -> String? {
+        guard let wid = windowID ?? OhmMacComputerWindow.all(of: pid).first?.id else { return nil }
+        return state.withLock { s in let snap = s.store.latest(chatID: chatID, pid: pid, windowID: wid); return snap?.hasPicture == true ? snap?.stateID : nil }
+    }
 
-    private static func flags(_ arguments: Arguments) -> CGEventFlags {
-        (arguments["modifiers"]?.arrayValue ?? []).reduce(into: []) { flags, modifier in
-            flags.formUnion(modifier.stringValue.flatMap { modifierFlags[$0] } ?? [])
+    private func observer(for pid: pid_t) -> ObserverSlot? {
+        state.withLock { s in
+            if let existing = s.observers[pid] { return existing }
+            guard AXIsProcessTrusted() else { return nil }
+            let created = ObserverSlot(pid: pid); s.observers[pid] = created; return created
         }
     }
 
-    /// Resolves a key on the active keyboard layout (required on the main thread by macOS).
-    @MainActor
-    private static func stroke(_ arguments: [String: JSONValue]) throws -> ComputerStroke {
-        let name = arguments["key"]?.stringValue ?? ""
-        let flags = flags(arguments)
-        if let code = keyCodes[name.lowercased()] {
-            return ComputerStroke(keyCode: UInt16(code), flags: flags.rawValue)
+    private func runOnQueue<T: Sendable>(pid: pid_t, _ work: @escaping @Sendable () -> T) async -> T {
+        let q = state.withLock { s -> DispatchQueue in
+            if let q = s.queues[pid] { return q }
+            let q = DispatchQueue(label: "app.ohm.computer.\(pid)", qos: .userInitiated); s.queues[pid] = q; return q
         }
-        let isShortcut = !flags.isDisjoint(with: [.maskCommand, .maskControl])
-        let wanted = isShortcut ? name.lowercased() : name
-        if name.count == 1, let source = TISCopyCurrentASCIICapableKeyboardLayoutInputSource()?.takeRetainedValue(),
-            let property = TISGetInputSourceProperty(source, kTISPropertyUnicodeKeyLayoutData)
-        {
-            let layout = Unmanaged<CFData>.fromOpaque(property).takeUnretainedValue() as Data
-            for shift in [false, true] {
-                for code in UInt16(0)..<128 where character(of: code, shift: shift, layout: layout) == wanted {
-                    return ComputerStroke(
-                        keyCode: code, flags: (shift ? flags.union(.maskShift) : flags).rawValue,
-                        character: isShortcut ? wanted : nil)
-                }
+        return await withCheckedContinuation { cont in q.async { cont.resume(returning: work()) } }
+    }
+
+    private static func protection(bundleID: String?, names: [String]) -> BrowserComputerAppProtection {
+        var result: BrowserComputerAppProtection = .standard
+        for n in names + [""] {
+            let p = BrowserComputerAppProtection(bundleID: bundleID, appName: n)
+            if p == .refused { return .refused }
+            if p == .alwaysAsk { result = .alwaysAsk }
+        }
+        return result
+    }
+
+    private static func isPersonActive(in app: NSRunningApplication) -> Bool {
+        guard OhmMacComputerSPI.frontApp?.processIdentifier == app.processIdentifier else { return false }
+        return min(
+            CGEventSource.secondsSinceLastEventType(.combinedSessionState, eventType: .keyDown),
+            CGEventSource.secondsSinceLastEventType(.combinedSessionState, eventType: .leftMouseDown)) < 0.7
+    }
+
+    private static func primeBackgroundFocus(window: OhmMacComputerWindow) {
+        NSEvent.otherEvent(with: .appKitDefined, location: .zero, modifierFlags: NSEvent.ModifierFlags(rawValue: 0xc0000),
+            timestamp: ProcessInfo.processInfo.systemUptime, windowNumber: Int(window.id), context: nil, subtype: 1, data1: 0, data2: 0)?
+            .cgEvent?.postToPid(window.pid)
+    }
+
+    private static func postUnicode(_ text: String, to pid: pid_t) {
+        let src = CGEventSource(stateID: .privateState)
+        var chunk: [UniChar] = []
+        func flush() {
+            guard !chunk.isEmpty else { return }
+            if let d = CGEvent(keyboardEventSource: src, virtualKey: 0, keyDown: true),
+               let u = CGEvent(keyboardEventSource: src, virtualKey: 0, keyDown: false) {
+                d.keyboardSetUnicodeString(stringLength: chunk.count, unicodeString: chunk)
+                u.keyboardSetUnicodeString(stringLength: chunk.count, unicodeString: chunk)
+                d.postToPid(pid); u.postToPid(pid)
             }
+            chunk.removeAll(keepingCapacity: true)
         }
-        throw BrowserBridgeError.scriptError("The keyboard has no key named \(name).")
+        for ch in text {
+            let units = Array(ch.utf16)
+            if chunk.count + units.count > 20 { flush() }
+            chunk.append(contentsOf: units)
+        }
+        flush()
     }
 
-    private static func character(of code: UInt16, shift: Bool, layout: Data) -> String? {
-        var dead: UInt32 = 0
-        var length = 0
-        var characters = [UniChar](repeating: 0, count: 4)
-        let status = layout.withUnsafeBytes { bytes -> OSStatus in
-            guard let keyboard = bytes.baseAddress?.assumingMemoryBound(to: UCKeyboardLayout.self) else { return -1 }
-            return UCKeyTranslate(
-                keyboard, code, UInt16(kUCKeyActionDown), shift ? UInt32(shiftKey >> 8) : 0, UInt32(LMGetKbdType()),
-                OptionBits(kUCKeyTranslateNoDeadKeysMask), &dead, characters.count, &length, &characters)
-        }
-        guard status == noErr, length > 0 else { return nil }
-        return String(utf16CodeUnits: characters, count: length)
-    }
-
-    // MARK: - Actions - Screenshot
-
-    private func screenshot(_ arguments: Arguments, agentID: UUID?) async throws -> String {
-        guard BrowserSystemPermissionMonitor.isAllowedNow(.screenRecording) else {
-            throw BrowserBridgeError.scriptError(
-                "Ohm needs Screen Recording access for screenshots. Ask the user to allow Ohm in "
-                    + "\(BrowserSystemPermission.screenRecording.settingsPath), then quit and reopen Ohm.")
-        }
-        let app = try resolve(arguments)
-        guard let window = try window(arguments, of: app) ?? OhmMacComputerScreen(app).workingWindow else {
-            throw BrowserBridgeError.scriptError("\(app.localizedName ?? "The app") shows no window to capture.")
-        }
-        try await claimWindow(window, app: app, agentID: agentID)
-        attend(to: window, by: agentID)
-        let screen = OhmMacComputerScreen(app, targetWindowID: window.id)
-        guard let display = screen.displayWindow else { throw BrowserBridgeError.scriptError("That window is gone.") }
-        let sides = arguments["region"]?.arrayValue?.compactMap(\.doubleValue)
-        let region = sides.map { CGRect(x: $0[0], y: $0[1], width: $0[2], height: $0[3]) }?.intersection(display.bounds)
-        do {
-            let pictures = try await OhmWindowPictures(display, side: region == nil ? Self.imageSide : .infinity)
-            guard let (image, scale) = try await pictures.picture(of: region),
-                let current = screen.displayWindow, current.id == display.id, current.pid == display.pid,
-                current.bounds == display.bounds,
-                let jpeg = NSBitmapImageRep(cgImage: image).representation(
-                    using: .jpeg, properties: [.compressionFactor: 0.75])
-            else {
-                throw BrowserBridgeError.scriptError(
-                    "That window doesn't say what in it is secret, so there is no picture of it.")
-            }
-            return try Self.json(
-                ScreenshotReport(
-                    base64JPEG: jpeg.base64EncodedString(), width: image.width, height: image.height,
-                    windowId: window.id, bounds: ComputerBounds(region ?? display.bounds),
-                    pixelsPerPoint: Double(scale)))
-        } catch let error as BrowserBridgeError {
-            throw error
-        } catch {
-            throw BrowserBridgeError.scriptError("The window could not be captured: \(error.localizedDescription)")
+    private static func postKeyCode(_ code: UInt16, flags: CGEventFlags, to pid: pid_t) {
+        let src = CGEventSource(stateID: .privateState)
+        if let d = CGEvent(keyboardEventSource: src, virtualKey: code, keyDown: true),
+           let u = CGEvent(keyboardEventSource: src, virtualKey: code, keyDown: false) {
+            d.flags = flags; u.flags = flags; d.postToPid(pid); u.postToPid(pid)
         }
     }
 
-    // MARK: - Actions - Accessibility
+    private static func findPopUpItem(named target: String, in popup: AXUIElement) -> AXUIElement? {
+        for c in elements(popup, kAXChildrenAttribute) {
+            if string(c, kAXRoleAttribute) == kAXMenuRole {
+                if let hit = elements(c, kAXChildrenAttribute).first(where: { titleMatches(string($0, kAXTitleAttribute), target) }) { return hit }
+            } else if titleMatches(string(c, kAXTitleAttribute), target) { return c }
+        }
+        return nil
+    }
 
-    private static func requireAccessibility() throws {
-        guard BrowserSystemPermissionMonitor.isAllowedNow(.accessibility) else {
-            throw BrowserBridgeError.scriptError(
-                "Ohm needs Accessibility access to use other apps. Ask the user to allow Ohm in "
-                    + "\(BrowserSystemPermission.accessibility.settingsPath).")
+    private static func titleMatches(_ title: String?, _ want: String) -> Bool {
+        guard let title else { return false }
+        let norm = { (s: String) in s.replacingOccurrences(of: "…", with: "...").trimmingCharacters(in: .whitespaces).lowercased() }
+        return norm(title) == norm(want)
+    }
+
+    private static func sheet(in w: AXUIElement) -> AXUIElement? {
+        elements(w, kAXChildrenAttribute).first { string($0, kAXRoleAttribute) == kAXSheetRole }
+    }
+
+    private static func eventFlags(from value: JSONValue?) -> CGEventFlags {
+        (value?.arrayValue?.compactMap(\.stringValue) ?? []).reduce(into: CGEventFlags()) {
+            if let f = modifierFlags[$1.lowercased()] { $0.insert(f) }
         }
     }
 
-    // MARK: - Actions - Answers
+    private static func region(from value: JSONValue?) -> CGRect? {
+        let n = value?.arrayValue?.compactMap(\.doubleValue) ?? []
+        return (n.count == 4 && n[2] > 0 && n[3] > 0) ? CGRect(x: n[0], y: n[1], width: n[2], height: n[3]) : nil
+    }
 
-    private static let answerEncoder: JSONEncoder = {
-        let encoder = JSONEncoder()
-        encoder.outputFormatting = [.sortedKeys, .withoutEscapingSlashes]
-        return encoder
-    }()
+    private static func names(of app: NSRunningApplication) -> [String] {
+        [app.localizedName, app.bundleURL?.deletingPathExtension().lastPathComponent].compactMap { $0 }
+    }
 
-    private static func json(_ value: some Encodable) throws -> String {
-        String(decoding: try answerEncoder.encode(value), as: UTF8.self)
+    private static func stripApp(_ name: String) -> String {
+        let last = name.split(separator: "/").last.map(String.init) ?? name
+        return last.lowercased().hasSuffix(".app") ? String(last.dropLast(4)) : last
+    }
+
+    private static func json<T: Encodable>(_ value: T) throws -> String { String(decoding: try JSONEncoder().encode(value), as: UTF8.self) }
+    private static func encode(_ reply: ComputerReply) -> String { String(decoding: (try? JSONEncoder().encode(reply)) ?? Data(#"{"ok":false}"#.utf8), as: UTF8.self) }
+
+    // MARK: - Actions - AX Helpers
+
+    static func secretElement(for el: AXUIElement) -> ComputerSecretElement<AXUIElement>? {
+        var raw: CFArray?
+        guard AXUIElementCopyMultipleAttributeValues(el, readAttributes as CFArray, [], &raw) == .success,
+            let v = raw as? [AnyObject], v.count == readAttributes.count, let role = v[0] as? String else { return nil }
+        return ComputerSecretElement(
+            role: role, name: (v[2] as? String) ?? (v[3] as? String) ?? (v[4] as? String), value: nil,
+            isSecure: role == "AXSecureTextField" || (v[1] as? String) == "AXSecureTextField",
+            frame: frame(position: v[7], size: v[8]), children: (v[9] as? [AXUIElement]) ?? [])
+    }
+    static func attribute(_ el: AXUIElement, _ name: String) -> AnyObject? {
+        var value: CFTypeRef?; return AXUIElementCopyAttributeValue(el, name as CFString, &value) == .success ? value : nil
+    }
+    static func string(_ el: AXUIElement, _ name: String) -> String? { attribute(el, name) as? String }
+    static func element(_ el: AXUIElement, _ name: String) -> AXUIElement? {
+        guard let raw = attribute(el, name), CFGetTypeID(raw) == AXUIElementGetTypeID() else { return nil }
+        return (raw as! AXUIElement)
+    }
+    static func elements(_ el: AXUIElement, _ name: String) -> [AXUIElement] { attribute(el, name) as? [AXUIElement] ?? [] }
+    static func attributeCount(_ el: AXUIElement, _ name: String) -> Int {
+        var c: CFIndex = 0; return AXUIElementGetAttributeValueCount(el, name as CFString, &c) == .success ? max(0, c) : 0
+    }
+    static func focusedElement(of app: NSRunningApplication) -> AXUIElement? { element(AXUIElementCreateApplication(app.processIdentifier), kAXFocusedUIElementAttribute) }
+    static func isSecure(_ el: AXUIElement) -> Bool { string(el, kAXRoleAttribute) == "AXSecureTextField" || string(el, kAXSubroleAttribute) == "AXSecureTextField" }
+    static func set(_ el: AXUIElement, _ name: String, _ value: CFTypeRef) -> Bool { AXUIElementSetAttributeValue(el, name as CFString, value) == .success }
+    static func frame(of el: AXUIElement) -> CGRect? { frame(position: attribute(el, kAXPositionAttribute), size: attribute(el, kAXSizeAttribute)) }
+    static func frame(position: AnyObject?, size: AnyObject?) -> CGRect? {
+        var o = CGPoint.zero, s = CGSize.zero
+        guard let position, let size, CFGetTypeID(position) == AXValueGetTypeID(), CFGetTypeID(size) == AXValueGetTypeID(),
+            AXValueGetValue(position as! AXValue, .cgPoint, &o), AXValueGetValue(size as! AXValue, .cgSize, &s) else { return nil }
+        return CGRect(origin: o, size: s)
     }
 }

@@ -404,8 +404,6 @@ public struct OhmCLIComputerCommand: Sendable, Equatable {
     public var toolArguments: [String: Any] {
         var out = (OhmJSON.object(arguments) as? [String: Any]) ?? [:]
         out["action"] = action.rawValue
-        if action == .tree { out["nodes"] = true }
-        if action == .screenshot { out["picture"] = true }
         return out
     }
 }
@@ -426,7 +424,8 @@ public enum OhmCLIArgParser {
     private static let execSwitchFlags: Set<String> = ["--json", "--incognito"]
     private static let liveTargetFlags: Set<String> = ["--socket", "--nonce", "--chat", "--home-space", "--device"]
     private static let computerStringFlags: [String: String] = [
-        "--app": "app", "--bundle-id": "bundleId", "--ref": "ref", "--text": "text", "--key": "key",
+        "--app": "app", "--bundle-id": "bundleId", "--do": "do", "--state": "state", "--query": "query",
+        "--ref": "ref", "--text": "text", "--key": "key",
         "--to-ref": "toRef", "--button": "button", "--direction": "direction", "--path": "path",
     ]
     private static let computerNumberFlags: [String: String] = [
