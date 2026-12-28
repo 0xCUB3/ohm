@@ -62,7 +62,7 @@ struct OhmVaultRuntimeTests {
         }
 
         func showToPerson(tabID: UUID, reason: String?) async throws -> UUID {
-            shownReasons.append(reason)
+            shownReasons.append(reason ?? "")
             return tabID
         }
     }
