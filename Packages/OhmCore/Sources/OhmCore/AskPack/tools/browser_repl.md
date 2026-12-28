@@ -1,4 +1,5 @@
 Run sandboxed JS on Ohm tabs (`page`, `tabs`, `withTab`, `withTabs`, `snapshot`, `click`, `fill`, `fs`). Helpers:
+- `computer(action, opts)`: the `computer` tool, for loops and repeats in Mac apps
 - `batch(actions, tabID?)`: run `browser_act` steps in order
 - `copy(target?, opts?)`: open a disposable hidden copy with sign-ins
 - `evaluate(exprOrQuery, opts?)`: preset `query` or JS (`world: "page"` for globals)
