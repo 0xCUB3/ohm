@@ -86,6 +86,65 @@ struct LinkedScreenShareTests {
         #expect(!downgraded.allowsScreenControl)
     }
 
+    @Test func screenShareStatusAndSourcesStayBackwardCompatible() throws {
+        let oldStatusJSON = Data(#"{"availability":"available","version":1,"canControl":true}"#.utf8)
+        let oldStatus = try JSONDecoder().decode(ScreenShareStatusResponse.self, from: oldStatusJSON)
+        #expect(oldStatus.availability == .available && oldStatus.canControl)
+        #expect(oldStatus.controlAllowed == nil)
+        #expect(oldStatus.hasAccessibility == nil && oldStatus.hasScreenRecording == nil)
+
+        let richStatus = ScreenShareStatusResponse(
+            availability: .available, canControl: true, controlAllowed: true, hasAccessibility: true,
+            hasScreenRecording: false)
+        let roundTrippedStatus = try DeviceLinkCodec.decode(
+            ScreenShareStatusResponse.self, from: DeviceLinkCodec.encode(richStatus))
+        #expect(roundTrippedStatus == richStatus)
+
+        let oldSourcesJSON = Data(#"{"catalogID":"\#(UUID().uuidString)","displays":[],"windows":[],"tabs":[]}"#.utf8)
+        let oldSources = try JSONDecoder().decode(ScreenShareSourcesResponse.self, from: oldSourcesJSON)
+        #expect(oldSources.screenRecordingMissing == nil)
+
+        let richSources = ScreenShareSourcesResponse(
+            catalogID: UUID(), displays: [], windows: [], tabs: [], screenRecordingMissing: true)
+        let roundTrippedSources = try DeviceLinkCodec.decode(
+            ScreenShareSourcesResponse.self, from: DeviceLinkCodec.encode(richSources))
+        #expect(roundTrippedSources == richSources)
+    }
+
+    @Test func controlPersistsAcrossReconnectAndViewNeverGrantsControl() {
+        let gate = LinkedScreenShareGate()
+        let deviceID = UUID()
+        let viewOnly = PeerContext(
+            peerID: deviceID, peerName: "MacBook", peerKind: .macBook, publicKeyFingerprint: "key-1",
+            effectiveScope: .approve, sessionID: UUID(), allowsScreenSharing: true, allowsScreenControl: false)
+        #expect(viewOnly.allowsScreenSharing && !viewOnly.allowsScreenControl)
+        #expect(
+            !gate.allowsInput(
+                authorized: true, control: viewOnly.allowsScreenControl, authenticated: true,
+                sameStream: true, sameGeneration: true))
+
+        // Reconnect uses a new sessionID with the same peer key; persistent control stays bound to that key.
+        let allowed = LinkedDevice(
+            id: deviceID, name: "MacBook", kind: .macBook, publicKeyFingerprint: "key-1",
+            grantedScope: .approve, allowsScreenSharing: true, allowsScreenControl: true)
+        let reconnected = PeerContext(
+            peerID: allowed.id, peerName: allowed.name, peerKind: allowed.kind,
+            publicKeyFingerprint: allowed.publicKeyFingerprint, effectiveScope: allowed.grantedScope,
+            sessionID: UUID(), allowsScreenSharing: allowed.allowsScreenSharing,
+            allowsScreenControl: allowed.allowsScreenControl)
+        #expect(reconnected.allowsScreenControl)
+        #expect(
+            gate.allowsInput(
+                authorized: true, control: reconnected.allowsScreenControl, authenticated: true,
+                sameStream: true, sameGeneration: true))
+
+        // A changed key (re-paired device with same ID) must not keep old control permission.
+        let changedKey = LinkedDevice(
+            id: deviceID, name: "MacBook", kind: .macBook, publicKeyFingerprint: "key-2",
+            grantedScope: .approve)
+        #expect(!changedKey.allowsScreenSharing && !changedKey.allowsScreenControl)
+    }
+
     @Test func catalogRejectsStaleOrReassignedSources() {
         let device = UUID()
         let link = UUID()

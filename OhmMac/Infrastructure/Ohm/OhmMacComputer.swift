@@ -331,7 +331,8 @@ final class OhmMacComputer: Sendable {
         }
         let missing: ComputerPermission? =
             action == .screenshot
-            ? CGPreflightScreenCaptureAccess() ? nil : .screenRecording : AXIsProcessTrusted() ? nil : .accessibility
+            ? BrowserSystemPermissionMonitor.isAllowedNow(.screenRecording) ? nil : .screenRecording
+            : BrowserSystemPermissionMonitor.isAllowedNow(.accessibility) ? nil : .accessibility
         let key = HandKey(agentID: agentID, pid: app.processIdentifier, windowID: targetWindow?.id)
         let (presses, pays): ([String], Bool) =
             missing == nil
@@ -733,10 +734,10 @@ final class OhmMacComputer: Sendable {
     // MARK: - Actions - Screenshot
 
     private func screenshot(_ arguments: Arguments, agentID: UUID?) async throws -> String {
-        guard CGPreflightScreenCaptureAccess() else {
+        guard BrowserSystemPermissionMonitor.isAllowedNow(.screenRecording) else {
             throw BrowserBridgeError.scriptError(
                 "Ohm needs Screen Recording access for screenshots. Ask the user to allow Ohm in "
-                    + "\(BrowserPermissionGuide.Permission.screenRecording.settingsPath), then quit and reopen Ohm.")
+                    + "\(BrowserSystemPermission.screenRecording.settingsPath), then quit and reopen Ohm.")
         }
         let app = try resolve(arguments)
         guard let window = try window(arguments, of: app) ?? OhmMacComputerScreen(app).workingWindow else {
@@ -774,10 +775,10 @@ final class OhmMacComputer: Sendable {
     // MARK: - Actions - Accessibility
 
     private static func requireAccessibility() throws {
-        guard AXIsProcessTrusted() else {
+        guard BrowserSystemPermissionMonitor.isAllowedNow(.accessibility) else {
             throw BrowserBridgeError.scriptError(
                 "Ohm needs Accessibility access to use other apps. Ask the user to allow Ohm in "
-                    + "\(BrowserPermissionGuide.Permission.accessibility.settingsPath).")
+                    + "\(BrowserSystemPermission.accessibility.settingsPath).")
         }
     }
 

@@ -2073,7 +2073,10 @@ final class OhmAskApprovalRouter {
 
     func answer(_ approvalID: UUID, allowed: Bool, always: Bool) {
         guard let entry = pending.removeValue(forKey: approvalID) else { return }
-        if allowed, let question = entry.computer { ComputerAppGrants.saved.allowInChat(question) }
+        if allowed, let question = entry.computer {
+            ComputerAppGrants.saved.allowInChat(question)
+            if always, question.subject == .use { ComputerAppGrants.saved.set(.always, for: question.app) }
+        }
         entry.answer.resume(returning: allowed)
     }
 
@@ -2107,12 +2110,10 @@ final class OhmAskApprovalRouter {
         guard !Task.isCancelled, isRunning(threadID, turnID) else { return false }
         if request.folder != nil {
             if let decision = trust(threadID).permissions.escalatedFolderApprovalDecision { return decision }
-        } else if let question = request.computer {
-            switch ComputerAppGrants.saved.decision(
-                for: question, hasFullAccess: trust(threadID).dial == .handsFree)
-            {
+        } else if request.computer != nil {
+            switch trust(threadID).decision(on: request) {
             case .allow: return true
-            case .refuse: return false
+            case .block: return false
             case .ask: break
             }
         }

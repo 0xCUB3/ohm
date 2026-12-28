@@ -179,18 +179,16 @@ final class BrowserDialogPresenter {
             completion()
             return
         }
+        let permission = BrowserSystemPermission.filesAndFolders
         let message =
             error.localizedDescription + " "
-            + String(
-                localized:
-                    "Allow Ohm in System Settings > Privacy & Security > Files & Folders, then choose the files again."
-            )
+            + String(localized: "Allow Ohm in \(permission.settingsPath), then choose the files again.")
         let alert = makeScriptAlert(
             message: message, request: request, display: nil,
             buttons: [String(localized: "Open Files & Folders Settings"), String(localized: "OK")])
         present(alert) { response in
-            if response == .alertFirstButtonReturn, let url = BrowserSystemSettingsPage.files {
-                NSWorkspace.shared.open(url)
+            if response == .alertFirstButtonReturn {
+                BrowserSystemPermissionMonitor.shared.openSettings(for: permission)
             }
             completion()
         }
@@ -276,36 +274,36 @@ final class BrowserDialogPresenter {
     // MARK: - Actions - System permissions
 
     func recoverCapture(_ device: SitePermission, on window: NSWindow) async {
-        let camera = device == .camera
-        guard let url = camera ? BrowserSystemSettingsPage.camera : BrowserSystemSettingsPage.microphone else { return }
+        let permission: BrowserSystemPermission = device == .camera ? .camera : .microphone
+        guard let url = permission.settingsURL else { return }
         await presentSystemPermissionRecovery(
-            title: camera
-                ? String(localized: "Camera Access Is Off for Ohm")
-                : String(localized: "Microphone Access Is Off for Ohm"),
-            message: String(localized: "Allow access in System Settings, then return to Ohm to continue."),
+            title: String(localized: "\(permission.title) Access Is Off for Ohm"),
+            message: String(localized: "Allow Ohm in \(permission.settingsPath), then return to continue."),
             openButtonTitle: String(localized: "Open System Settings"), settingsURL: url, window: window)
     }
 
     func recoverGeolocationSystemAuthorization() async {
-        guard let url = BrowserSystemSettingsPage.location else { return }
+        let permission = BrowserSystemPermission.location
+        guard let url = permission.settingsURL else { return }
         await presentSystemPermissionRecovery(
             title: String(localized: "Location Access Is Off for Ohm"),
             message: String(
                 localized:
-                    "macOS is blocking Ohm from receiving a location, even when this site is allowed. Turn on Ohm in Privacy & Security > Location Services. This request will continue when you return."
+                    "Allow Ohm in \(permission.settingsPath), then return to continue."
             ),
-            openButtonTitle: String(localized: "Open Location Settings"), settingsURL: url)
+            openButtonTitle: String(localized: "Open System Settings"), settingsURL: url)
     }
 
     func recoverNotificationSystemAuthorization() async {
-        guard let url = BrowserSystemSettingsPage.notifications else { return }
+        let permission = BrowserSystemPermission.notifications
+        guard let url = permission.settingsURL else { return }
         await presentSystemPermissionRecovery(
             title: String(localized: "Notifications Are Off for Ohm"),
             message: String(
                 localized:
-                    "macOS is blocking Ohm notifications, even when this site is allowed. Turn on Allow notifications for Ohm. This request will continue when you return."
+                    "Allow Ohm in \(permission.settingsPath), then return to continue."
             ),
-            openButtonTitle: String(localized: "Open Notification Settings"), settingsURL: url)
+            openButtonTitle: String(localized: "Open System Settings"), settingsURL: url)
     }
 
     private func presentSystemPermissionRecovery(

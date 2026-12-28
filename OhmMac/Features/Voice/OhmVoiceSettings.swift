@@ -85,17 +85,13 @@ struct OhmVoiceSettings: View {
 
     private var permissions: some View {
         VStack(alignment: .leading, spacing: 8) {
-            OrbitActivityPermissionRow(
-                String(localized: "Microphone"), isAllowed: watcher.hasMicrophone,
-                canAsk: watcher.canAskForMicrophone, allow: watcher.allowMicrophone)
-            OrbitActivityPermissionRow(
-                String(localized: "Speech Recognition"), isAllowed: watcher.hasSpeechRecognition,
-                canAsk: watcher.canAskForSpeechRecognition, allow: watcher.allowSpeechRecognition)
+            OrbitPermissionStatusRow(permission: .microphone)
+            OrbitPermissionStatusRow(permission: .speechRecognition)
             if dictation.preferences.isDictationEnabled {
-                OrbitActivityPermissionRow(.accessibility, isAllowed: watcher.canPasteDictation, watcher: watcher)
+                OrbitPermissionStatusRow(permission: .accessibility)
             }
             if watcher.preferences.meetingAudioCaptureEnabled, dictation.preferences.capturesSystemAudio {
-                OrbitActivityPermissionRow(.screenRecording, isAllowed: watcher.hasScreenRecording, watcher: watcher)
+                OrbitPermissionStatusRow(permission: .screenRecording)
             }
         }
     }

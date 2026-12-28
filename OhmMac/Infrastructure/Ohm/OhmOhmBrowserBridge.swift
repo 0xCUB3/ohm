@@ -634,7 +634,8 @@ final class OhmOhmBrowserBridge: OhmBrowserBridge {
     func stopChat(_ threadID: UUID) { application.intelligence?.ask.stop(threadID) }
 
     func grantComputerPermission(_ permission: ComputerPermission) async -> Bool {
-        await BrowserPermissionGuide.shared.grant(.init(permission))
+        let target: BrowserSystemPermission = permission == .accessibility ? .accessibility : .screenRecording
+        return await BrowserPermissionGuide.shared.grant(target)
     }
 
     // MARK: - Actions - Ohm Vault (Blind Agentic Credentials)

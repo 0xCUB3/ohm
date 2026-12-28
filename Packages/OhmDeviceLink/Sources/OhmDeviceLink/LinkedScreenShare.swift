@@ -74,12 +74,23 @@ public struct ScreenShareStatusResponse: Codable, Sendable, Equatable {
     public let availability: ScreenShareAvailability
     public let version: Int
     public let canControl: Bool
+    /// Whether this viewer already has persistent Remote Control permission on the host.
+    public let controlAllowed: Bool?
+    /// Whether macOS Accessibility is currently enabled for Ohm on the host.
+    public let hasAccessibility: Bool?
+    /// Whether macOS Screen Recording is currently enabled for Ohm on the host.
+    public let hasScreenRecording: Bool?
 
-    public init(availability: ScreenShareAvailability, version: Int = ScreenShareWire.version, canControl: Bool = false)
-    {
+    public init(
+        availability: ScreenShareAvailability, version: Int = ScreenShareWire.version, canControl: Bool = false,
+        controlAllowed: Bool? = nil, hasAccessibility: Bool? = nil, hasScreenRecording: Bool? = nil
+    ) {
         self.availability = availability
         self.version = version
         self.canControl = canControl
+        self.controlAllowed = controlAllowed
+        self.hasAccessibility = hasAccessibility
+        self.hasScreenRecording = hasScreenRecording
     }
 }
 
@@ -122,12 +133,18 @@ public struct ScreenShareSourcesResponse: Codable, Sendable, Equatable {
     public let displays: [ScreenShareDisplay]
     public let windows: [ScreenShareWindow]
     public let tabs: [ScreenShareTab]
+    /// True when Screen Recording is off on the host so displays and windows cannot be listed yet.
+    public let screenRecordingMissing: Bool?
 
-    public init(catalogID: UUID, displays: [ScreenShareDisplay], windows: [ScreenShareWindow], tabs: [ScreenShareTab]) {
+    public init(
+        catalogID: UUID, displays: [ScreenShareDisplay], windows: [ScreenShareWindow], tabs: [ScreenShareTab],
+        screenRecordingMissing: Bool? = nil
+    ) {
         self.catalogID = catalogID
         self.displays = displays
         self.windows = windows
         self.tabs = tabs
+        self.screenRecordingMissing = screenRecordingMissing
     }
 }
 

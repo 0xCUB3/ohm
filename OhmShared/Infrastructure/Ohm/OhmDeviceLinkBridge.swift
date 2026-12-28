@@ -246,7 +246,7 @@ final class OhmDeviceLinkBridge {
 
     @discardableResult
     func setAccess(_ access: BrowserDeviceLinkAccess, for id: UUID) -> Bool {
-        updateDevice(id, action: "update access for") { device in
+        let saved = updateDevice(id, action: "update access for") { device in
             device.grantedScope = Self.scope(for: access)
             if access == .tabsOnly {
                 device.allowsRemoteTakeover = false
@@ -254,6 +254,11 @@ final class OhmDeviceLinkBridge {
                 device.allowsScreenControl = false
             }
         }
+        if saved && access == .tabsOnly {
+            screenSharingChanged?(id, false)
+            screenControlChanged?(id, false)
+        }
+        return saved
     }
 
     @discardableResult

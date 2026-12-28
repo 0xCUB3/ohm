@@ -213,6 +213,16 @@ enum AskLivePhase: Equatable, Sendable {
 
 /// Why nothing shows, and what the person can do about it.
 struct AskLiveProblem: Error, Equatable, Sendable {
+    // MARK: - Types
+
+    /// A host condition Ohm checks on its own so the session continues without "Try Again".
+    enum WaitCondition: Equatable, Sendable {
+        case hostLocked
+        case hostBusy
+        case accessibility
+        case screenRecording
+    }
+
     // MARK: - Variables
 
     let title: String
@@ -221,15 +231,17 @@ struct AskLiveProblem: Error, Equatable, Sendable {
     var isRetryable = true
     /// Whether falling back to watch-only mode is useful for this failure (e.g. missing Accessibility).
     var canWatchOnly = false
+    /// When set, Ohm polls the host automatically and resumes once cleared.
+    var waitCondition: WaitCondition? = nil
 
     // MARK: - Initializers
 
     init(
         _ title: String, detail: String? = nil, symbol: String = "rectangle.on.rectangle.slash",
-        isRetryable: Bool = true, canWatchOnly: Bool = false
+        isRetryable: Bool = true, canWatchOnly: Bool = false, waitCondition: WaitCondition? = nil
     ) {
-        (self.title, self.detail, self.symbol, self.isRetryable, self.canWatchOnly) = (
-            title, detail, symbol, isRetryable, canWatchOnly
+        (self.title, self.detail, self.symbol, self.isRetryable, self.canWatchOnly, self.waitCondition) = (
+            title, detail, symbol, waitCondition == nil ? isRetryable : false, canWatchOnly, waitCondition
         )
     }
 
@@ -240,49 +252,57 @@ struct AskLiveProblem: Error, Equatable, Sendable {
                 String(localized: "Screen Sharing is off on \(mac)"),
                 detail: String(
                     localized:
-                        "On \(mac), open Ohm Settings > Devices and turn on Allow Screen Sharing for this device."))
+                        "Turn on Allow Screen Sharing for this device in Ohm Settings > Devices on \(mac)."))
         case .unauthorized:
             self.init(
                 String(localized: "Screen Sharing isn’t allowed on \(mac)"),
                 detail: String(
                     localized:
-                        "On \(mac), check Ohm Settings > Devices and make sure this device is allowed to view the screen."
+                        "Check that this device is allowed to view the screen in Ohm Settings > Devices on \(mac)."
                 ))
         case .busy:
             self.init(
-                String(localized: "\(mac) is busy"),
-                detail: String(localized: "It’s sharing its screen already, or has a prompt open."),
-                symbol: "hourglass")
+                String(localized: "\(mac) is already sharing its screen"),
+                detail: String(localized: "It will open here automatically once that session ends."),
+                symbol: "hourglass", waitCondition: .hostBusy)
         case .locked:
             self.init(
-                String(localized: "\(mac) is locked"), detail: String(localized: "Unlock it, then try again."),
-                symbol: "lock.fill")
+                String(localized: "\(mac) is locked or asleep"),
+                detail: String(localized: "Unlock \(mac) and sharing will start automatically."),
+                symbol: "lock.fill", waitCondition: .hostLocked)
         case .screenRecordingRequired:
+            let path = BrowserSystemPermission.screenRecording.settingsPath
             self.init(
-                String(localized: "Allow Screen Recording on \(mac)"),
+                String(localized: "Screen Recording is off on \(mac)"),
                 detail: String(
                     localized:
-                        "Ohm opened Screen Recording settings on \(mac). Turn on Ohm in System Settings > Privacy & Security > Screen & System Audio Recording, quit and reopen Ohm there, then click Try Again."
-                ), symbol: "record.circle")
+                        "Turn on Ohm in \(path) on \(mac) and reopen Ohm there; this view will reconnect automatically."
+                ), symbol: "record.circle", waitCondition: .screenRecording)
         case .accessibilityRequired:
-            let path = AskFailure.macOSAccessibilityPath
+            let path = BrowserSystemPermission.macOSAccessibilityPath
             self.init(
-                String(localized: "Allow Accessibility on \(mac)"),
+                String(localized: "Accessibility is off on \(mac)"),
                 detail: String(
                     localized:
-                        "Ohm opened Accessibility settings on \(mac). Turn on Ohm in \(path), then click Try Again."
-                ), symbol: "accessibility", canWatchOnly: true)
+                        "Turn on Ohm in \(path) on \(mac) and control will start automatically."
+                ), symbol: "accessibility", canWatchOnly: true, waitCondition: .accessibility)
         case .declined:
-            self.init(String(localized: "\(mac) declined the request"), symbol: "hand.raised.fill")
+            self.init(
+                String(localized: "Control was declined on \(mac)"),
+                detail: String(localized: "You can watch without controlling, or ask again later."),
+                symbol: "hand.raised.fill", canWatchOnly: true)
         case .authenticationFailed:
             self.init(
-                String(localized: "Authentication failed on \(mac)"),
-                detail: String(localized: "Verify with Touch ID or password on \(mac), then try again."),
-                symbol: "hand.raised.fill")
+                String(localized: "Verification wasn’t completed on \(mac)"),
+                detail: String(localized: "Someone at \(mac) must approve control with Touch ID or its password."),
+                symbol: "hand.raised.fill", canWatchOnly: true)
         case .cancelled:
             self.init(String(localized: "Canceled on \(mac)"), symbol: "xmark.circle")
         case .expired:
-            self.init(String(localized: "Nobody answered on \(mac)"), symbol: "clock")
+            self.init(
+                String(localized: "Nobody answered on \(mac)"),
+                detail: String(localized: "You can watch without controlling, or ask again when someone is there."),
+                symbol: "clock", canWatchOnly: true)
         case .available, .staleCatalog, .targetUnavailable:
             self.init(String(localized: "That isn’t available on \(mac) any more"))
         }
@@ -298,11 +318,8 @@ struct AskLiveProblem: Error, Equatable, Sendable {
         switch (reason, session.isHandoff) {
         case (.permissionRevoked, false):
             self.init(
-                String(localized: "\(mac) stopped sharing"),
-                detail: String(
-                    localized:
-                        "Screen Sharing or Accessibility permission changed on \(mac), or what you were viewing closed."
-                ))
+                String(localized: "Screen Sharing stopped on \(mac)"),
+                detail: String(localized: "Permission for this device changed on \(mac)."))
         case (.spaceLocked, false): self.init(.locked, mac: mac)
         case (.timedOut, false): self.init(String(localized: "Screen Sharing timed out"), symbol: "clock")
         case (.userDone, _): self.init(String(localized: "Done"), symbol: "checkmark.circle", isRetryable: false)
@@ -725,6 +742,8 @@ final class AskTakeoverController {
     private(set) var source: AskScreenSource?
     /// Something to tell the person for a moment while the session goes on.
     private(set) var notice: String?
+    /// True when the host only offered browser tabs because Screen Recording is off there.
+    private(set) var hostScreenRecordingMissing = false
     private var owner: Owner?
     private var surfaceStateByThread: [UUID: ThreadSurfaceState] = [:]
     /// Per-host advertisement of whether Remote Live Page is enabled for this device (`nil` until reported).
@@ -770,6 +789,7 @@ final class AskTakeoverController {
     @ObservationIgnored private var ackSent = 0
     @ObservationIgnored private var keyFrameRequested = false
     @ObservationIgnored private var noticing: Task<Void, Never>?
+    @ObservationIgnored private var waitingToResume: Task<Void, Never>?
 
     // MARK: - Initializers
 
@@ -1074,8 +1094,17 @@ final class AskTakeoverController {
         guard status.availability == .available else { throw status.availability }
         try Task.checkCancellation()
         canControl = status.canControl
-        let requestedMode: ScreenShareMode =
-            (isControlling && (canControl || wantsExplicitControl)) ? .control : .view
+        let controlAlreadyAllowed = status.controlAllowed == true && status.hasAccessibility != false
+        let shouldRequestControl: Bool
+        if wantsExplicitControl {
+            shouldRequestControl = true
+        } else if isControlling && status.controlAllowed != nil {
+            shouldRequestControl = controlAlreadyAllowed
+            if !shouldRequestControl { isControlling = false }
+        } else {
+            shouldRequestControl = isControlling && canControl
+        }
+        let requestedMode: ScreenShareMode = shouldRequestControl ? .control : .view
         // Only show "Waiting for approval" if the host actually pauses for a first-time consent prompt.
         let approvalDelay = Task { [weak self] in
             guard (try? await Task.sleep(for: .milliseconds(450))) != nil, let self, self.session?.id == session.id,
@@ -1094,13 +1123,16 @@ final class AskTakeoverController {
         try Task.checkCancellation()
         guard answer.availability == .available, let grant = answer.grantID else { throw answer.availability }
         grantID = grant
-        isControlling = isControlling && answer.mode == .control
+        isControlling = answer.mode == .control
         wantsExplicitControl = false
         phase = .connecting
         waitForPicture()
         try await loadSources(on: host, grantID: grant)
         try Task.checkCancellation()
-        guard let first = sources.first else { throw AskLiveProblem(String(localized: "Nothing to show on \(mac)")) }
+        guard let first = sources.first else {
+            if hostScreenRecordingMissing { throw ScreenShareAvailability.screenRecordingRequired }
+            throw AskLiveProblem(String(localized: "Nothing to show on \(mac)"))
+        }
         if let source, !sources.contains(source) {
             // Keep the grant and the menu available, but open nothing until the person chooses.
             phase = .live
@@ -1203,13 +1235,15 @@ final class AskTakeoverController {
         inputGeneration &+= 1
         for task in [
             run, heartbeat, sending, switching, resizing, downgrading, pictureDeadline, acknowledging, ackDelay,
+            waitingToResume,
         ] {
             task?.cancel()
         }
-        (pictureDeadline, acknowledging, ackDelay) = (nil, nil, nil)
+        (pictureDeadline, acknowledging, ackDelay, waitingToResume) = (nil, nil, nil, nil)
         (ackSent, keyFrameRequested, refreshing) = (0, false, false)
         sources = []
         notice = nil
+        hostScreenRecordingMissing = false
         if downgrading != nil { isControlling = false }
         downgrading = nil
         (run, heartbeat, sending, switching, resizing) = (nil, nil, nil, nil, nil)
@@ -1228,8 +1262,62 @@ final class AskTakeoverController {
     /// The other Mac ended stream `id`.
     private func finish(_ reason: TakeoverEndReason, of id: UUID) {
         guard let session, takeoverID == id else { return }
+        let wasControlling = isControlling
         forgetStream()
-        phase = .stopped(AskLiveProblem(reason, session: session))
+        let initial = AskLiveProblem(reason, session: session)
+        phase = .stopped(initial)
+        if case .screen(let request) = session, reason == .permissionRevoked || reason == .spaceLocked {
+            Task { [weak self] in
+                guard let self, let status = try? await bridge.screenShareStatus(on: request.hostDeviceID),
+                    self.session?.id == session.id
+                else { return }
+                let refined: AskLiveProblem
+                if status.availability == .disabled {
+                    refined = AskLiveProblem(.disabled, mac: session.hostName)
+                } else if status.availability == .locked {
+                    refined = AskLiveProblem(.locked, mac: session.hostName)
+                } else if status.hasScreenRecording == false {
+                    refined = AskLiveProblem(.screenRecordingRequired, mac: session.hostName)
+                } else if wasControlling && status.hasAccessibility == false {
+                    refined = AskLiveProblem(.accessibilityRequired, mac: session.hostName)
+                } else {
+                    refined = initial
+                }
+                phase = .stopped(refined)
+                scheduleAutoResume(for: refined, in: session)
+            }
+            return
+        }
+        scheduleAutoResume(for: initial, in: session)
+    }
+
+    private func scheduleAutoResume(for problem: AskLiveProblem, in session: AskLiveSession) {
+        guard let condition = problem.waitCondition, case .screen(let request) = session else { return }
+        waitingToResume?.cancel()
+        waitingToResume = Task { [weak self] in
+            while !Task.isCancelled {
+                do { try await Task.sleep(for: .milliseconds(1500)) } catch { return }
+                guard let self, self.session?.id == session.id else { return }
+                guard let status = try? await bridge.screenShareStatus(on: request.hostDeviceID) else { continue }
+                let ready: Bool
+                switch condition {
+                case .hostLocked, .hostBusy:
+                    ready = status.availability == .available
+                case .accessibility:
+                    ready = status.availability == .available && status.hasAccessibility == true
+                case .screenRecording:
+                    ready = status.availability == .available && status.hasScreenRecording == true
+                }
+                if ready {
+                    self.begin(
+                        session,
+                        controls: condition == .accessibility ? true : self.isControlling,
+                        resuming: self.source,
+                        explicitControl: condition == .accessibility)
+                    return
+                }
+            }
+        }
     }
 
     private func terminalProblem(_ error: any Error, in session: AskLiveSession) -> AskLiveProblem? {
@@ -1278,6 +1366,7 @@ final class AskTakeoverController {
             Task { await bridge.cancelScreenShare(on: request.hostDeviceID, requestID: nil, grantID: unused) }
         }
         phase = .stopped(problem)
+        scheduleAutoResume(for: problem, in: session)
     }
 
     #if os(macOS)
@@ -1334,6 +1423,7 @@ final class AskTakeoverController {
     private func loadSources(on host: UUID, grantID: UUID) async throws {
         let catalog = try await bridge.screenShareSources(on: host, grantID: grantID)
         guard self.grantID == grantID else { throw CancellationError() }
+        hostScreenRecordingMissing = catalog.screenRecordingMissing == true
         (catalogID, sources) = (catalog.catalogID, AskScreenSource.all(in: catalog))
         guard let source else { return }
         if let match = source.uniqueMatch(in: sources) {

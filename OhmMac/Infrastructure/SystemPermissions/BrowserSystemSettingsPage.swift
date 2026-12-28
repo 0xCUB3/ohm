@@ -15,6 +15,7 @@ enum BrowserSystemSettingsPage {
     )
     static let files = url("com.apple.preference.security?Privacy_FilesAndFolders")
     static let fullDiskAccess = url("com.apple.preference.security?Privacy_AllFiles")
+    static let localNetwork = url("com.apple.preference.security?Privacy_LocalNetwork")
     static let defaultBrowser = url("com.apple.Desktop-Settings.extension")
 
     // MARK: - Actions - URLs

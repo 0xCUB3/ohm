@@ -67,21 +67,17 @@ enum MobileBrowserDialogPresenter {
     /// Keeps the originating web request alive while the person repairs the
     /// app-level permission in Settings, then lets the coordinator recheck it.
     static func recoverGeolocationSystemAuthorization() async {
-        await recover(
-            title: String(localized: "Location Access Is Off for Ohm"),
-            message: String(localized: "Turn on Location for Ohm in Settings, then return to continue."))
+        await recover(for: .location)
     }
 
     static func recoverCapture(_ device: SitePermission) async {
-        await recover(
-            title: device == .camera
-                ? String(localized: "Camera Access Is Off for Ohm")
-                : String(localized: "Microphone Access Is Off for Ohm"),
-            message: String(localized: "Allow access in Settings, then return to Ohm to continue."))
+        await recover(for: device == .camera ? .camera : .microphone)
     }
 
-    private static func recover(title: String, message: String) async {
-        guard let settingsURL = URL(string: UIApplication.openSettingsURLString) else { return }
+    private static func recover(for permission: BrowserSystemPermission) async {
+        guard let settingsURL = permission.settingsURL else { return }
+        let title = String(localized: "\(permission.title) Access Is Off for Ohm")
+        let message = String(localized: "Allow Ohm in \(permission.settingsPath), then return to continue.")
         let shouldOpen = await ask(
             title, message: message,
             choices: [

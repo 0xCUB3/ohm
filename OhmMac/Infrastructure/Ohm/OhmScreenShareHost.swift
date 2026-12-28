@@ -4,6 +4,7 @@ import OhmCore
 import OhmDeviceLink
 import OhmDeviceLinkHost
 @preconcurrency import ScreenCaptureKit
+import SwiftUI
 
 /// A single local decision owns the catalog and any stream opened from it, independently of Ask.
 @MainActor
@@ -24,6 +25,7 @@ final class OhmScreenShareHost: NSObject, ScreenShareHosting {
         var mode: ScreenShareMode?
         var authenticated = false
         var persistedControl = false
+        var endReason: TakeoverEndReason?
         var catalog: ScreenShareCatalog?
         var handles: [ScreenShareTarget: Handle] = [:]
         var expires = ContinuousClock.now + .seconds(90)
@@ -138,6 +140,8 @@ final class OhmScreenShareHost: NSObject, ScreenShareHosting {
     private var active: Stream?
     private var statusItem: NSStatusItem?
     private var consentSheet: NSAlert?
+    private var consentPanel: NSPanel?
+    private var consentContinuation: CheckedContinuation<NSApplication.ModalResponse, Never>?
     private var watchdog: Task<Void, Never>?
     private var observers: [(NotificationCenter, NSObjectProtocol)] = []
 
@@ -152,8 +156,7 @@ final class OhmScreenShareHost: NSObject, ScreenShareHosting {
             end(.permissionRevoked)
         }
         bridge.screenControlChanged = { [weak self] id, allowed in
-            guard let self, !allowed, let grant, grant.peer.peerID == id, grant.mode == .control,
-                grant.persistedControl
+            guard let self, !allowed, let grant, grant.peer.peerID == id, grant.mode == .control
             else { return }
             end(.permissionRevoked)
         }
@@ -164,6 +167,14 @@ final class OhmScreenShareHost: NSObject, ScreenShareHosting {
     func attach(server: DeviceLinkHostServer) -> ScreenShareLinkCapability {
         self.server = server
         return ScreenShareLinkCapability(host: self)
+    }
+
+    private var hasAccessibility: Bool {
+        BrowserSystemPermissionMonitor.shared.source.isAllowedSync(.accessibility)
+    }
+
+    private var hasScreenRecording: Bool {
+        BrowserSystemPermissionMonitor.shared.source.isAllowedSync(.screenRecording)
     }
 
     private var unlocked: Bool {
@@ -183,15 +194,30 @@ final class OhmScreenShareHost: NSObject, ScreenShareHosting {
     }
 
     func status(for peer: PeerContext) -> ScreenShareStatusResponse {
-        guard permitted(peer) else { return .init(availability: .disabled) }
-        guard unlocked else { return .init(availability: .locked) }
-        guard grant == nil || grant?.peer.ownsScreenShare(peer) == true else { return .init(availability: .busy) }
+        let access = hasAccessibility
+        let recording = hasScreenRecording
+        guard permitted(peer) else {
+            return .init(
+                availability: .disabled, controlAllowed: false, hasAccessibility: access,
+                hasScreenRecording: recording)
+        }
+        guard unlocked else {
+            return .init(
+                availability: .locked, controlAllowed: false, hasAccessibility: access,
+                hasScreenRecording: recording)
+        }
+        guard grant == nil || grant?.peer.ownsScreenShare(peer) == true else {
+            return .init(
+                availability: .busy, controlAllowed: false, hasAccessibility: access,
+                hasScreenRecording: recording)
+        }
         let device = bridge.device(fingerprint: peer.publicKeyFingerprint)
+        let controlAllowed = device?.allowsScreenControl == true
         // Browser tabs can still be shared without Screen Recording; request() and sources() handle missing access.
         return .init(
             availability: .available,
-            canControl: AXIsProcessTrusted()
-                && (device?.allowsScreenControl == true || SystemBrowserDeviceAuthenticator.isAvailable))
+            canControl: access && (controlAllowed || SystemBrowserDeviceAuthenticator.isAvailable),
+            controlAllowed: controlAllowed, hasAccessibility: access, hasScreenRecording: recording)
     }
 
     func request(_ request: ScreenShareRequest, peer: PeerContext) async -> ScreenShareRequestResponse {
@@ -200,7 +226,10 @@ final class OhmScreenShareHost: NSObject, ScreenShareHosting {
         }
         guard permitted(peer), !Task.isCancelled else { return denied(.unauthorized) }
         guard unlocked else { return denied(.locked) }
-        guard grant == nil else { return denied(.busy) }
+        if let existing = grant {
+            guard existing.peer.ownsScreenShare(peer) else { return denied(.busy) }
+            end(.hostStopped)
+        }
         let pending = Grant(request: request, peer: peer)
         grant = pending
         observeSession()
@@ -219,7 +248,7 @@ final class OhmScreenShareHost: NSObject, ScreenShareHosting {
             return .init(requestID: request.requestID, availability: .available, grantID: pending.id, mode: .view)
         }
         // Control requires Accessibility first; trigger the native prompt and guide on this Mac if missing.
-        guard AXIsProcessTrusted() else {
+        guard hasAccessibility else {
             BrowserPermissionGuide.shared.show(.accessibility)
             return reject(.accessibilityRequired)
         }
@@ -231,35 +260,21 @@ final class OhmScreenShareHost: NSObject, ScreenShareHosting {
             showStop(for: peer)
             return .init(requestID: request.requestID, availability: .available, grantID: pending.id, mode: .control)
         }
-        let alert = NSAlert()
-        alert.messageText = String(localized: "Allow \(peer.peerName) to control this Mac?")
-        alert.informativeText = String(
-            localized:
-                "This lets \(peer.peerName) use your mouse and keyboard during Screen Sharing. You can revoke it any time in Settings > Devices."
-        )
-        alert.addButton(withTitle: String(localized: "Always Allow"))
-        alert.addButton(withTitle: String(localized: "Allow Once"))
-        let decline = alert.addButton(withTitle: String(localized: "Decline"))
-        decline.keyEquivalent = "\u{1b}"
-        consentSheet = alert
-        NSApp.activate()
-        NSApp.requestUserAttention(.criticalRequest)
-        let normalWindows = application.normalWindowModels().compactMap(\.window)
-        let response: NSApplication.ModalResponse
-        if let window = normalWindows.first(where: { $0.isVisible && $0.attachedSheet == nil })
-            ?? normalWindows.first(where: { $0.attachedSheet == nil })
-        {
-            if !window.isVisible { window.makeKeyAndOrderFront(nil) }
-            response = await alert.beginSheetModal(for: window)
-        } else {
-            response = alert.runModal()
+        let response = await askForControlConsent(from: peer)
+        guard grant === pending else {
+            switch pending.endReason {
+            case .timedOut: return denied(.expired)
+            case .spaceLocked: return denied(.locked)
+            case .permissionRevoked:
+                return denied(!permitted(peer) ? .disabled : !hasAccessibility ? .accessibilityRequired : .unauthorized)
+            default: return denied(.cancelled)
+            }
         }
-        guard grant === pending else { return denied(.cancelled) }
         consentSheet = nil
         guard response == .alertFirstButtonReturn || response == .alertSecondButtonReturn else {
             return reject(.declined)
         }
-        guard AXIsProcessTrusted() else {
+        guard hasAccessibility else {
             BrowserPermissionGuide.shared.show(.accessibility)
             return reject(.accessibilityRequired)
         }
@@ -281,6 +296,66 @@ final class OhmScreenShareHost: NSObject, ScreenShareHosting {
         pending.expires = .now + .seconds(90)
         showStop(for: peer)
         return .init(requestID: request.requestID, availability: .available, grantID: pending.id, mode: .control)
+    }
+
+    private func askForControlConsent(from peer: PeerContext) async -> NSApplication.ModalResponse {
+        NSApp.unhide(nil)
+        NSApp.activate()
+        NSApp.requestUserAttention(.criticalRequest)
+        let normalWindows = application.normalWindowModels().compactMap(\.window)
+        if let window = normalWindows.first(where: { $0.isVisible && $0.attachedSheet == nil })
+            ?? normalWindows.first(where: { $0.attachedSheet == nil })
+        {
+            let alert = NSAlert()
+            alert.messageText = String(localized: "Allow \(peer.peerName) to control this Mac?")
+            alert.informativeText = String(
+                localized:
+                    "This lets \(peer.peerName) use your mouse and keyboard during Screen Sharing. You can turn it off any time in Settings > Devices."
+            )
+            alert.addButton(withTitle: String(localized: "Always Allow"))
+            alert.addButton(withTitle: String(localized: "Allow Once"))
+            let decline = alert.addButton(withTitle: String(localized: "Decline"))
+            decline.keyEquivalent = "\u{1b}"
+            consentSheet = alert
+            if !window.isVisible { window.makeKeyAndOrderFront(nil) }
+            return await alert.beginSheetModal(for: window)
+        }
+        // When Ohm has no window open, use a non-blocking floating panel so cancel, lock, revoke and timeout work.
+        return await withCheckedContinuation { continuation in
+            consentContinuation = continuation
+            let panel = NSPanel(
+                contentRect: NSRect(x: 0, y: 0, width: 380, height: 186),
+                styleMask: [.titled, .nonactivatingPanel],
+                backing: .buffered, defer: false)
+            panel.title = String(localized: "Screen Control Request")
+            panel.level = .floating
+            panel.isReleasedWhenClosed = false
+            panel.collectionBehavior = [.canJoinAllSpaces, .fullScreenAuxiliary]
+            let view = OhmScreenControlPromptView(peerName: peer.peerName) { [weak self] response in
+                self?.finishFloatingConsent(response)
+            }
+            let host = NSHostingView(rootView: view)
+            host.sizingOptions = []
+            panel.contentView = host
+            panel.center()
+            consentPanel = panel
+            panel.orderFrontRegardless()
+        }
+    }
+
+    private func finishFloatingConsent(_ response: NSApplication.ModalResponse) {
+        let panel = consentPanel
+        consentPanel = nil
+        panel?.close()
+        let continuation = consentContinuation
+        consentContinuation = nil
+        continuation?.resume(returning: response)
+    }
+
+    static func makeConsentPromptView(
+        peerName: String, onResponse: @escaping (NSApplication.ModalResponse) -> Void = { _ in }
+    ) -> some View {
+        OhmScreenControlPromptView(peerName: peerName, onResponse: onResponse)
     }
 
     private func authorized(_ owner: Grant, peer: PeerContext, current: Bool, eligible: Bool) -> Bool {
@@ -349,7 +424,7 @@ final class OhmScreenShareHost: NSObject, ScreenShareHosting {
     }
 
     private func content() async throws -> SCShareableContent {
-        guard CGPreflightScreenCaptureAccess() else { throw ScreenShareAvailability.screenRecordingRequired }
+        guard hasScreenRecording else { throw ScreenShareAvailability.screenRecordingRequired }
         return try await SCShareableContent.excludingDesktopWindows(false, onScreenWindowsOnly: false)
     }
 
@@ -357,7 +432,8 @@ final class OhmScreenShareHost: NSObject, ScreenShareHosting {
         guard let owner = grant, owner.id == request.grantID, owner.peer.ownsScreenShare(peer), owner.mode != nil,
             !owner.changing
         else { throw ScreenShareAvailability.unauthorized }
-        let content = CGPreflightScreenCaptureAccess() ? try? await content() : nil
+        let recordingAllowed = hasScreenRecording
+        let content = recordingAllowed ? try? await content() : nil
         guard authorized(owner, peer: peer, current: await current(peer), eligible: true), !owner.changing else {
             throw ScreenShareAvailability.unauthorized
         }
@@ -379,7 +455,7 @@ final class OhmScreenShareHost: NSObject, ScreenShareHosting {
                     isBuiltIn: CGDisplayIsBuiltin(number) != 0, isMain: CGDisplayIsMain(number) != 0,
                     pixelWidth: mode?.pixelWidth ?? display.width, pixelHeight: mode?.pixelHeight ?? display.height))
         }
-        if AXIsProcessTrusted() {
+        if hasAccessibility {
             for window in content?.windows ?? [] where eligibleWindow(window) {
                 guard let app = window.owningApplication else { continue }
                 let id = UUID()
@@ -401,14 +477,16 @@ final class OhmScreenShareHost: NSObject, ScreenShareHosting {
                 tabs.append(.init(id: id, title: tab.displayTitle, siteHost: host, spaceName: space.settings.name))
             }
         }
-        if displays.isEmpty && windows.isEmpty && tabs.isEmpty && !CGPreflightScreenCaptureAccess() {
+        if displays.isEmpty && windows.isEmpty && tabs.isEmpty && !recordingAllowed {
             BrowserPermissionGuide.shared.show(.screenRecording)
             throw ScreenShareAvailability.screenRecordingRequired
         }
         let catalog = ScreenShareCatalog(owner: peer, grantID: owner.id, targets: Set(handles.keys))
         owner.catalog = catalog
         owner.handles = handles
-        return .init(catalogID: catalog.id, displays: displays, windows: windows, tabs: tabs)
+        return .init(
+            catalogID: catalog.id, displays: displays, windows: windows, tabs: tabs,
+            screenRecordingMissing: !recordingAllowed)
     }
 
     // MARK: - Actions - Selection
@@ -462,7 +540,7 @@ final class OhmScreenShareHost: NSObject, ScreenShareHosting {
         let live = await current(peer)
         guard active === previous, previous?.generation == oldGeneration, !Task.isCancelled,
             authorized(owner, peer: peer, current: live, eligible: true),
-            mode == .view || (owner.authenticated && AXIsProcessTrusted())
+            mode == .view || (owner.authenticated && hasAccessibility)
         else {
             throw ScreenShareAvailability.unauthorized
         }
@@ -498,13 +576,13 @@ final class OhmScreenShareHost: NSObject, ScreenShareHosting {
             title = String(localized: "Full Desktop")
             eligible = { [weak self] in
                 guard let self, CGDisplayIsActive(id) != 0, CGDisplayBounds(id) == bounds,
-                    CGPreflightScreenCaptureAccess()
+                    hasScreenRecording
                 else { return false }
                 return desktopSafe(protection)
             }
         case .window(let id, let pid):
             guard let window = content?.windows.first(where: { $0.windowID == id }), eligibleWindow(window),
-                let app = window.owningApplication, AXIsProcessTrusted()
+                let app = window.owningApplication, hasAccessibility
             else {
                 throw ScreenShareAvailability.targetUnavailable
             }
@@ -515,8 +593,9 @@ final class OhmScreenShareHost: NSObject, ScreenShareHosting {
             target = .appWindow(native)
             source = .appWindow(nil, native)
             title = window.title ?? app.applicationName
-            eligible = {
-                AXIsProcessTrusted() && CGPreflightScreenCaptureAccess()
+            eligible = { [weak self] in
+                guard let self else { return false }
+                return hasAccessibility && hasScreenRecording
                     && OhmMacComputerWindow.all(of: pid).contains { $0.id == id && $0.isOnScreen }
             }
         case .tab(let id, let spaceID):
@@ -698,7 +777,7 @@ final class OhmScreenShareHost: NSObject, ScreenShareHosting {
                 !owner.changing, !stream.applying,
                 gate.allowsInput(
                     authorized: live, control: owner.mode == .control,
-                    authenticated: owner.authenticated && AXIsProcessTrusted(), sameStream: active === stream,
+                    authenticated: owner.authenticated && hasAccessibility, sameStream: active === stream,
                     sameGeneration: request.geometryGeneration == stream.generation)
             else {
                 return .init(accepted: false, geometryGeneration: stream.generation)
@@ -708,7 +787,7 @@ final class OhmScreenShareHost: NSObject, ScreenShareHosting {
             let applied = await stream.input.apply(request.events, to: stream.target) {
                 stream.checkSize()
                 guard self.active === stream, !owner.changing, owner.mode == .control,
-                    owner.authenticated, AXIsProcessTrusted(), stream.generation == request.geometryGeneration
+                    owner.authenticated, self.hasAccessibility, stream.generation == request.geometryGeneration
                 else { return false }
                 return self.unlocked && self.permitted(peer) && (stream.desktop != nil || stream.eligible())
             }
@@ -785,7 +864,7 @@ final class OhmScreenShareHost: NSObject, ScreenShareHosting {
                 if let stream = active {
                     if .now - stream.heartbeat >= TakeoverWire.leaseTimeout { return end(.timedOut) }
                     if !stream.eligible() { return end(.targetClosed) }
-                    if grant.mode == .control && !AXIsProcessTrusted() { return end(.permissionRevoked) }
+                    if grant.mode == .control && !hasAccessibility { return end(.permissionRevoked) }
                 } else if .now >= grant.expires {
                     return end(.timedOut)
                 }
@@ -795,6 +874,7 @@ final class OhmScreenShareHost: NSObject, ScreenShareHosting {
 
     func end(_ reason: TakeoverEndReason) {
         guard let owner = grant else { return }
+        owner.endReason = reason
         grant = nil
         let stream = active
         active = nil
@@ -804,6 +884,7 @@ final class OhmScreenShareHost: NSObject, ScreenShareHosting {
         observers.removeAll()
         if let sheet = consentSheet?.window { sheet.sheetParent?.endSheet(sheet, returnCode: .cancel) }
         consentSheet = nil
+        if consentPanel != nil || consentContinuation != nil { finishFloatingConsent(.cancel) }
         if let statusItem { NSStatusBar.system.removeStatusItem(statusItem) }
         statusItem = nil
         stream?.close()
@@ -816,5 +897,37 @@ final class OhmScreenShareHost: NSObject, ScreenShareHosting {
                 wire, toPeerFingerprint: peer.publicKeyFingerprint,
                 sessionID: peer.sessionID, permission: .screenShare)
         }
+    }
+}
+
+private struct OhmScreenControlPromptView: View {
+    let peerName: String
+    let onResponse: (NSApplication.ModalResponse) -> Void
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 14) {
+            VStack(alignment: .leading, spacing: 6) {
+                Text("Allow \(peerName) to control this Mac?")
+                    .font(.headline)
+                    .fixedSize(horizontal: false, vertical: true)
+                Text(
+                    "This lets \(peerName) use your mouse and keyboard during Screen Sharing. You can turn it off any time in Settings > Devices."
+                )
+                .font(.callout)
+                .foregroundStyle(.secondary)
+                .fixedSize(horizontal: false, vertical: true)
+            }
+            HStack(spacing: 8) {
+                Button("Decline") { onResponse(.alertThirdButtonReturn) }
+                    .keyboardShortcut(.cancelAction)
+                Spacer(minLength: 0)
+                Button("Allow Once") { onResponse(.alertSecondButtonReturn) }
+                Button("Always Allow") { onResponse(.alertFirstButtonReturn) }
+                    .buttonStyle(.borderedProminent)
+                    .keyboardShortcut(.defaultAction)
+            }
+        }
+        .padding(18)
+        .frame(width: 380, height: 186)
     }
 }
