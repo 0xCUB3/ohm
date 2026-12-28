@@ -1014,7 +1014,10 @@ struct OrbitAskComposerView: View {
         let current = ask.attachments(for: threadID)
         let known = Set(current.map(\.path))
         let all = current + urls.filter { !known.contains($0.path) }.map { BrowserAskAttachment(fileURL: $0) }
-        if let refusal = refusal(of: all) { return BrowserNoticeCenter.shared.post(.failure(refusal)) }
+        if let refusal = refusal(of: all) {
+            BrowserNoticeCenter.shared.post(.failure(refusal))
+            return
+        }
         ask.setAttachments(all, for: threadID)
     }
 
@@ -1481,7 +1484,10 @@ struct OrbitAskComposerView: View {
             chatID, trimmedPrompt, quotes, pageTab, pageErrors
         )
         let files = attachments + elements.compactMap(\.picture)
-        if let refusal = refusal(of: files) { return BrowserNoticeCenter.shared.post(.failure(refusal)) }
+        if let refusal = refusal(of: files) {
+            BrowserNoticeCenter.shared.post(.failure(refusal))
+            return
+        }
         let elements = elements.map { element in
             var sent = element
             sent.picture = nil
