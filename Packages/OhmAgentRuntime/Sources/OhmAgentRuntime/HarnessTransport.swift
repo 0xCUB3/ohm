@@ -1415,7 +1415,14 @@ public struct HarnessRequest: Sendable {
     var combinedSystemPrompt: String? { SubprocessLifecycle.joinedNonEmpty([systemPrompt, dynamicContextPrompt]) }
 
     private var browserGuide: String { "\(pack[.math]) \(pack[.visuals]) \(pack[.web])" }
-    private var fullAccessPreamble: String { "\(pack[.fullAccessAgent]) \(browserGuide)" }
+    private var folderPreamble: String {
+        let agent = "\(pack[.fullAccessAgent]) \(browserGuide)"
+        return isFullAccess ? "\(agent) \(pack[.fullAccessYes])" : agent
+    }
+    private var isFullAccess: Bool {
+        effectivePermissionMode == .fullAccess && policyContext.trustDialMode == .handsFree
+            && !policyContext.isPrivateSpace
+    }
     private var preamble: String {
         let agent = "\(pack[.browserAgent]) \(pack[.guardShell]) \(browserGuide)"
         return policyContext.isPrivateSpace ? agent : "\(agent) \(pack[.codingTask])"
@@ -1451,7 +1458,7 @@ public struct HarnessRequest: Sendable {
     private func ownInstructions(base: String?) -> String? {
         let prefix =
             isGuardBrowserTurn
-            ? preamble : (effectivePermissionMode != .guardMode && hasOhmMCP ? fullAccessPreamble : nil)
+            ? preamble : (effectivePermissionMode != .guardMode && hasOhmMCP ? folderPreamble : nil)
         guard let prefix else { return base }
         return base.map { "\(prefix)\n\n\($0)" } ?? prefix
     }
