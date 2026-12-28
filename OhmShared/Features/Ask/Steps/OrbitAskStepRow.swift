@@ -253,7 +253,8 @@ struct OrbitAskStepView: View {
     private var ending: String? {
         if step.wasInterrupted == true { return String(localized: "Interrupted") }
         if let code = step.exitCode, code != 0 { return String(localized: "Exit \(code)") }
-        return step.isError ? String(localized: "Failed") : nil
+        guard step.isError else { return nil }
+        return category == .question ? String(localized: "No answer") : String(localized: "Failed")
     }
 
     // MARK: - Body

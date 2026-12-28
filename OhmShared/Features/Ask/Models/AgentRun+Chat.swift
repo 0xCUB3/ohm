@@ -30,7 +30,10 @@ extension AgentRun {
             changedAt: turn.finishedAt ?? turn.waitingSince ?? turn.startedAt,
             question: chat.pendingApproval.map {
                 Question(id: $0.id, summary: isHidden ? "" : $0.summary, takesYesOrNo: !isHidden && $0.takesYesOrNo)
-            },
+            }
+                ?? chat.pendingQuestion.map {
+                    Question(id: $0.id, summary: isHidden ? "" : chat.questionPreview ?? "", takesYesOrNo: false)
+                },
             isWatched: isWatched || isSeen)
         if isSeen { self.isSeen = true }
         if resolvedState == .waiting { waitsSince = turn.finishedAt ?? turn.startedAt }

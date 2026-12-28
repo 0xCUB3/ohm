@@ -278,6 +278,11 @@ struct BrowserAskStep: Identifiable, Hashable, Sendable, Codable {
             chatID = result.childThreadId ?? result.threadId
         }
         if kind == nil || kind == .command, let line = merged.headline { detail = String(line.prefix(200)) }
+        if OrbitAskWorkSummary.category(for: toolName) == .question {
+            // What the person answered, or the first question until they do.
+            let asked = merged.input?.split(whereSeparator: \.isNewline).first.map(String.init)
+            detail = (merged.output?.replacing("\n", with: " · ") ?? asked).map { String($0.prefix(200)) }
+        }
         if !merged.changes.isEmpty {
             addedLines = merged.changes.reduce(0) { $0 + $1.additions }
             removedLines = merged.changes.reduce(0) { $0 + $1.deletions }
@@ -518,12 +523,7 @@ struct BrowserAskTurn: Identifiable, Hashable, Sendable, Codable {
     var steps: [BrowserAskStep] = []
     var pendingApprovals: [BrowserAskApproval] = [] {
         didSet {
-            if waitingSince == nil, !pendingApprovals.isEmpty {
-                waitingSince = Date()
-            } else if let since = waitingSince, pendingApprovals.isEmpty {
-                waited += Date().timeIntervalSince(since)
-                waitingSince = nil
-            }
+            wait(!pendingApprovals.isEmpty)
             humanRequest = pendingApprovals.first.flatMap(AskHumanRequest.init(approval:))
         }
     }
@@ -600,6 +600,16 @@ struct BrowserAskTurn: Identifiable, Hashable, Sendable, Codable {
         self.isSteered = isSteered
         self.attachments = attachments
         self.wakeNotification = wakeNotification
+    }
+
+    /// Leaves the time the person takes to answer out of the time worked.
+    mutating func wait(_ isWaiting: Bool) {
+        if waitingSince == nil, isWaiting {
+            waitingSince = Date()
+        } else if let since = waitingSince, !isWaiting {
+            waited += Date().timeIntervalSince(since)
+            waitingSince = nil
+        }
     }
 
     func worked(until end: Date) -> TimeInterval {
@@ -908,6 +918,8 @@ struct BrowserAskThread: Identifiable, Hashable, Sendable, Codable {
     var coldSummary: ColdSummary? = nil
     /// Nonsecret indicator that an ephemeral secret prompt is awaiting local input on the host.
     var hasPendingSecretPrompt = false
+    /// What an agent asks on a card and waits on. Never encoded, as the question ends with its turn.
+    var pendingQuestion: UserQuestionRequest? = nil
     /// Transient waiting/subagent metadata mirrored from a paired Mac host; never encoded.
     /// Whether its Mac was last heard to be at work on it.
     var remoteIsWorking = false
@@ -928,6 +940,13 @@ struct BrowserAskThread: Identifiable, Hashable, Sendable, Codable {
     var runningTurn: BrowserAskTurn? { isCold ? nil : turns.last.flatMap { $0.state.isRunning ? $0 : nil } }
     var workspaceName: String? { workspacePath.map { URL(fileURLWithPath: $0).lastPathComponent } }
     var pendingApproval: BrowserAskApproval? { isCold ? nil : turns.last?.approval }
+    var hasPendingQuestion: Bool { pendingQuestion != nil }
+    /// The question it waits on, on one line.
+    var questionPreview: String? {
+        pendingQuestion.map { Self.line($0.text) ?? String(localized: "Asked a question") }
+    }
+    /// Whether it waits for more than a yes or a no: a secret or the answer to a question.
+    var hasPendingPrompt: Bool { hasPendingSecretPrompt || hasPendingQuestion }
     var isSettled: Bool { lifecycleState == .settled }
     var canSettle: Bool { !isSettled && lifecycleState.settleBlocker == nil }
     var hasCompletedRun: Bool {
@@ -937,7 +956,7 @@ struct BrowserAskThread: Identifiable, Hashable, Sendable, Codable {
 
     var lifecycleState: BrowserAskLifecycleState {
         if hostDeviceID != nil, runningTurn?.isReconnecting == true { return .unreachable }
-        if pendingApproval != nil || hasPendingSecretPrompt { return .needsInput }
+        if pendingApproval != nil || hasPendingPrompt { return .needsInput }
         if isRunning { return .working }
         if settledAt != nil { return .settled }
         if !hasTurns { return .draft }
@@ -1007,6 +1026,7 @@ struct BrowserAskThread: Identifiable, Hashable, Sendable, Codable {
     var shortLiveSummary: String {
         if let pendingApproval { return pendingApproval.summary }
         if hasPendingSecretPrompt { return String(localized: "Waiting for private input") }
+        if let questionPreview { return questionPreview }
         if leaseHeldByUser { return String(localized: "You took over") }
         if let summary = activeColdSummary {
             guard summary.turnCount > 0 else { return String(localized: "Ready") }
@@ -1578,6 +1598,7 @@ enum BrowserAskEvent: Sendable {
     case approvalResolved(UUID)
     case approvalExpired(UUID)
     case approvalsSynced([BrowserAskApproval])
+    case questionSynced(UserQuestionRequest?)
     case actionReceiptsSynced([BrowserAskActionReceipt])
     case workspacePathSynced(String)
     case spaceSynced(UUID)
@@ -1607,6 +1628,8 @@ protocol BrowserAskBackend: AnyObject {
     @discardableResult
     func answerWorkspace(approvalID: UUID, allowed: Bool, chosenWorkspacePath: String?, hostDeviceID: UUID?) async
         -> Bool
+    /// Gives an agent the person's answers. False when they never got there.
+    func answerQuestion(_ requestID: UUID, with response: UserQuestionResponse, hostDeviceID: UUID?) async -> Bool
     func memoryReceipts(sessionID: UUID, hostDeviceID: UUID) async -> [UUID: [BrowserAskMemoryReceipt]]?
     func chats(on hostDeviceID: UUID) async throws -> BrowserAskHostedChats
     func turns(of sessionID: UUID, on hostDeviceID: UUID) async throws -> [BrowserAskTurn]
@@ -1651,6 +1674,7 @@ extension BrowserAskBackend {
     func answerWorkspace(approvalID: UUID, allowed: Bool, chosenWorkspacePath _: String?, hostDeviceID: UUID?) async
         -> Bool
     { await answer(approvalID: approvalID, allowed: allowed, always: false, hostDeviceID: hostDeviceID) }
+    func answerQuestion(_: UUID, with _: UserQuestionResponse, hostDeviceID _: UUID?) async -> Bool { false }
     func memoryReceipts(sessionID _: UUID, hostDeviceID _: UUID) async -> [UUID: [BrowserAskMemoryReceipt]]? { nil }
     func stopSession(_: UUID, on _: UUID) async -> Bool? { nil }
     func chats(on _: UUID) async throws -> BrowserAskHostedChats { throw CancellationError() }

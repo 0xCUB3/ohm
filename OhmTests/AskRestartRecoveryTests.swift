@@ -180,6 +180,13 @@ final class AskRestartRecoveryTests: XCTestCase {
                 }, nothing, 0
             ),
             ("awaiting a secret", { store, _, id in store.setPendingSecretPrompt(secret, for: id) }, nothing, 0),
+            (
+                "awaiting an answer",
+                { store, _, id in
+                    let question = UserQuestionItem(id: "a", question: "Which one?")
+                    store.setPendingQuestion(UserQuestionRequest(questions: [question]), for: id)
+                }, nothing, 0
+            ),
             ("settled", nothing, { store, _, id in XCTAssertTrue(store.settleThread(id)) }, 0),
             ("locked", nothing, { store, _, _ in store.isSpaceLocked = { _ in true } }, 0),
             ("private", nothing, { store, _, _ in store.isPrivateSpace = { _ in true } }, 0),
@@ -195,7 +202,10 @@ final class AskRestartRecoveryTests: XCTestCase {
                 try await item.before(first.store, first.backend, chat.id)
                 if quits { first.store.suspendForRestart() } else { first.store.saveNow() }
                 // What the agent's end says once Ohm quits changes nothing any more.
-                if quits { first.store.setPendingSecretPrompt(nil, for: chat.id) }
+                if quits {
+                    first.store.setPendingSecretPrompt(nil, for: chat.id)
+                    first.store.setPendingQuestion(nil, for: chat.id)
+                }
 
                 let second = await launch(name, after: item.delay)
                 try await item.after(second.store, second.backend, chat.id)

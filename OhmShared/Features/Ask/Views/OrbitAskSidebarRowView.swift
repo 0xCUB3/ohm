@@ -77,6 +77,8 @@ struct OrbitAskSidebarRowSnapshot: Identifiable, Hashable, Sendable {
     let folder: ChatFolder?
     /// What it is doing or came to, for a chat under its folder's heading with nothing else to name.
     let summary: String?
+    /// What it asks the person, while it waits for their answer.
+    let question: String?
     let isPinned: Bool
     let status: BrowserAskLifecycleState
     let relativeTime: String
@@ -89,6 +91,9 @@ struct OrbitAskSidebarRowSnapshot: Identifiable, Hashable, Sendable {
 
     /// The state in words, where the chat does or needs something. One that is only unread has its dot.
     var stateTitle: String? {
+        question ?? stateName
+    }
+    private var stateName: String? {
         status != .unreadDone && (status.showsSpinner || status.symbol != nil) ? status.title : nil
     }
 
@@ -133,6 +138,7 @@ struct OrbitAskSidebarRowSnapshot: Identifiable, Hashable, Sendable {
             spaceSymbol: space.map { $0.settings.symbol.isEmpty ? "circle.grid.2x2" : $0.settings.symbol },
             folder: folder.map(ask.entry),
             summary: group == nil ? nil : thread.shortLiveSummary,
+            question: thread.questionPreview,
             isPinned: thread.isPinned,
             status: status,
             relativeTime: thread.shortRelativeTime(relativeTo: now),
@@ -304,7 +310,9 @@ struct OrbitAskRowDetails: View {
                                 ? snapshot.status.alarmStyle(on: backgroundProminence) : AnyShapeStyle(.secondary)
                         )
                         .layoutPriority(1)
-                    if !context.isEmpty { Text(verbatim: " · \(context)") }
+                        .accessibilityLabel(
+                            snapshot.question == nil ? state : "\(snapshot.status.title), \(state)")
+                    if snapshot.question == nil, !context.isEmpty { Text(verbatim: " · \(context)") }
                 }
             } else if !context.isEmpty {
                 if summary == nil { contextIcon }

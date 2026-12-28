@@ -15,6 +15,7 @@ struct AgentWorkReader {
             isOhms && (tool.hasPrefix("vault_") || tool.hasPrefix("memory_") || tool.hasPrefix("computer"))
         }
         var isEval: Bool { tool == "browser_evaluate" || tool == "browser_repl" }
+        var isQuestion: Bool { UserQuestionRequest.isAsked(by: tool) }
     }
 
     // MARK: - Variables
@@ -221,6 +222,7 @@ struct AgentWorkReader {
     }
 
     private static func given(_ input: [String: Any], to call: Call) -> AgentStepWork {
+        if call.isQuestion { return AgentStepWork(input: (try? UserQuestionRequest(toolArguments: input))?.text) }
         switch call.kind {
         case .command:
             let cmd = nonEmpty(input, "command", "cmd") ?? (input["command"] as? [String])?.joined(separator: " ")
@@ -261,6 +263,9 @@ struct AgentWorkReader {
     }
 
     private static func found(_ text: String?, details: [String: Any]?, by call: Call) -> AgentStepWork {
+        if call.isQuestion {
+            return AgentStepWork(output: UserQuestionResponse.summary(ofResult: text, details: details))
+        }
         let object = call.isOhms ? text.flatMap(OhmJSON.parseObject) : nil
         switch call.kind {
         case .command:

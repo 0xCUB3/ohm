@@ -588,6 +588,36 @@ private struct OrbitMobilePromptOptionStyle: ButtonStyle {
     }
 }
 
+/// The question the shown chat waits on, above the message field, which answers it as well.
+struct OrbitMobileAskQuestion: View {
+    // MARK: - Variables
+
+    let model: MobileBrowserRootModel
+    @Environment(\.horizontalSizeClass) private var horizontalSizeClass
+    @Environment(\.verticalSizeClass) private var verticalSizeClass
+
+    /// What the keyboard and an iPhone on its side leave of the screen.
+    private var maxContentHeight: CGFloat {
+        if verticalSizeClass == .compact { return 96 }
+        guard model.presentation.isKeyboardShown else { return 340 }
+        return horizontalSizeClass == .regular ? 220 : 176
+    }
+
+    // MARK: - Body
+
+    var body: some View {
+        if let ask = model.askStore, let question = model.pendingQuestion, let chat = model.shownChat {
+            OrbitAskQuestionCard(
+                request: question, delivery: ask.answerDeliveries[question.id], maxContentHeight: maxContentHeight,
+                onSubmit: { ask.respondToQuestion(question.id, for: chat.id, answers: $0, submitted: true) },
+                onCancel: { ask.respondToQuestion(question.id, for: chat.id, answers: [], submitted: false) }
+            )
+            .id(question.id)
+            .transition(OhmMotion.inPlaceTransition)
+        }
+    }
+}
+
 /// Compact removable chips for restored files and picked elements in the mobile Ask composer draft.
 struct OrbitMobileAskDraftAttachments: View {
     // MARK: - Variables

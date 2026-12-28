@@ -1,0 +1,1 @@
+Ask the person 1-8 questions on a native card and wait. Put the best option first with `(Recommended)` in its label, explain trade-offs in `description`, and use `multiSelect` when several fit. Returns their picks and own words, or `cancelled`.

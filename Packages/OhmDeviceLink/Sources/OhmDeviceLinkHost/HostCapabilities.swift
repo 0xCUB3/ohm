@@ -383,23 +383,32 @@ public final class SyncLinkCapability: LinkCapability {
     }
 }
 
-/// Remote Approval capability letting a paired iPhone (with Face ID) or Mac approve/deny commit gates.
+/// Remote Approval capability letting a paired iPhone (with Face ID) or Mac approve/deny commit gates and answer
+/// an agent's questions.
 /// Requires `.approve` scope.
 public final class ApprovalsLinkCapability: LinkCapability, @unchecked Sendable {
     public let id = "approvals"
     private let onDecision: @Sendable (RemoteApprovalDecisionRequest, PeerContext) async -> Bool
+    private let onAnswer: @Sendable (RemoteQuestionAnswerRequest) async -> Bool
 
-    public init(onDecision: @escaping @Sendable (RemoteApprovalDecisionRequest, PeerContext) async -> Bool) {
-        self.onDecision = onDecision
+    public init(
+        onDecision: @escaping @Sendable (RemoteApprovalDecisionRequest, PeerContext) async -> Bool,
+        onAnswer: @escaping @Sendable (RemoteQuestionAnswerRequest) async -> Bool = { _ in false }
+    ) {
+        (self.onDecision, self.onAnswer) = (onDecision, onAnswer)
     }
     public func minimumScope(for method: String) -> DeviceLinkScope { .approve }
 
     public func serve(_ call: LinkCall, peer: PeerContext) async throws -> LinkReply {
-        guard call.method == "respond" else {
-            return .failure(callID: call.callID, message: "Unknown approvals method '\(call.method)'")
+        switch call.method {
+        case "respond":
+            let ok = await onDecision(try DeviceLinkCodec.decode(RemoteApprovalDecisionRequest.self, from: call), peer)
+            return LinkReply(callID: call.callID, ok: ok, errorMessage: ok ? nil : "Approval no longer pending")
+        case "answer":
+            let ok = await onAnswer(try DeviceLinkCodec.decode(RemoteQuestionAnswerRequest.self, from: call))
+            return LinkReply(callID: call.callID, ok: ok, errorMessage: ok ? nil : "Question no longer pending")
+        default: return .failure(callID: call.callID, message: "Unknown approvals method '\(call.method)'")
         }
-        let ok = await onDecision(try DeviceLinkCodec.decode(RemoteApprovalDecisionRequest.self, from: call), peer)
-        return LinkReply(callID: call.callID, ok: ok, errorMessage: ok ? nil : "Approval no longer pending")
     }
 }
 

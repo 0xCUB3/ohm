@@ -545,6 +545,7 @@ extension BrowserAskThread {
         workspacePath = chat.workspacePath
         takesUnlocking = chat.takesUnlocking
         hasPendingSecretPrompt = chat.hasPendingSecretPrompt
+        pendingQuestion = chat.pendingQuestion
         parentThreadID = chat.parentThreadID ?? parentThreadID
         delegatedFrom = chat.delegatedFrom ?? delegatedFrom
         delegatedTaskID = chat.delegatedTaskID ?? delegatedTaskID

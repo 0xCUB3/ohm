@@ -1191,13 +1191,13 @@ final class AskSessionStore {
         } else {
             pendingSecretPrompts.removeValue(forKey: threadID)
         }
-        restartLedger?.note(threadID, hasSecretPrompt: prompt != nil)
         if let index = threadIndex(threadID), _threads[index].hasPendingSecretPrompt != (prompt != nil) {
             withMutation(keyPath: \.threads) {
                 _threads[index].hasPendingSecretPrompt = (prompt != nil)
             }
             syncShellStatusIfChanged()
         }
+        restartLedger?.note(threadID, hasPrompt: threadMetadata(threadID)?.hasPendingPrompt == true)
     }
 
     func respondToSecretPrompt(_ requestID: UUID, for threadID: UUID, values: [String: String], approved: Bool) {
@@ -1205,6 +1205,47 @@ final class AskSessionStore {
             pendingSecretPrompts.removeValue(forKey: threadID)
         }
         answerSecretPrompt?(requestID, values, approved)
+    }
+
+    /// Shows what an agent asks in chat `threadID`, or takes its card away.
+    func setPendingQuestion(_ request: UserQuestionRequest?, for threadID: UUID) {
+        if let index = threadIndex(threadID), _threads[index].pendingQuestion != request {
+            withMutation(keyPath: \.threads) {
+                _threads[index].pendingQuestion = request
+                if let turn = _threads[index].turns.indices.last, _threads[index].turns[turn].state.isRunning {
+                    _threads[index].turns[turn].wait(request != nil)
+                }
+            }
+            syncShellStatusIfChanged()
+            syncDelegatedTask(of: threadID)
+        }
+        restartLedger?.note(threadID, hasPrompt: threadMetadata(threadID)?.hasPendingPrompt == true)
+    }
+
+    /// Gives the agent the person's answers, or says they dismissed the card. The card of a chat on another Mac stays
+    /// until that Mac has them.
+    func respondToQuestion(
+        _ requestID: UUID, for threadID: UUID, answers: [UserQuestionAnswer], submitted: Bool
+    ) {
+        guard let thread = threadMetadata(threadID), thread.pendingQuestion?.id == requestID,
+            answerDeliveries[requestID] != .sending
+        else { return }
+        let response = submitted ? UserQuestionResponse(submitted: true, answers: answers) : .cancelled
+        let turn = thread.runningTurn?.host
+        guard let host = turn?.isOffloaded == true ? turn?.deviceID : thread.hostDeviceID else {
+            setPendingQuestion(nil, for: threadID)
+            Task { _ = await backend(for: nil).answerQuestion(requestID, with: response, hostDeviceID: nil) }
+            return
+        }
+        let generation = macGenerations[host, default: 0]
+        answerDeliveries[requestID] = .sending
+        Task {
+            let isDelivered = await remote.answerQuestion(requestID, with: response, hostDeviceID: host)
+            answerDeliveries[requestID] = isDelivered || !isCurrent(host, generation) ? nil : .failed
+            if isDelivered, threadMetadata(threadID)?.pendingQuestion?.id == requestID {
+                setPendingQuestion(nil, for: threadID)
+            }
+        }
     }
 
     @discardableResult
@@ -3219,6 +3260,7 @@ final class AskSessionStore {
                 for old in turn.pendingApprovals where !activeIDs.contains(old.id) { answerDeliveries[old.id] = nil }
                 turn.pendingApprovals = approvals
             }
+        case .questionSynced(let request): setPendingQuestion(request, for: id)
         case .actionReceiptsSynced(let receipts):
             setTurn(turnID, in: id, syncsShell: false) { $0.actionReceipts = receipts }
         case .spaceSynced(let spaceID): if threadMetadata(id)?.spaceID == nil { place(id, in: spaceID) }
@@ -3359,6 +3401,7 @@ final class AskSessionStore {
     private func endTurn(
         _ turnID: UUID, in id: UUID, as state: BrowserAskTurnState, steps outcome: UnfinishedStepOutcome
     ) {
+        if threadMetadata(id)?.runningTurn?.id == turnID { setPendingQuestion(nil, for: id) }
         setTurn(turnID, in: id) {
             $0.state = state
             $0.finishedAt = .now

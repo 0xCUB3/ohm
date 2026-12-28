@@ -878,7 +878,9 @@ private struct OrbitAskTabContent: View, Equatable {
                         )
                         .overlay(alignment: .bottom) { OrbitAskFileProgressBar(opener: fileOpener) }
                         Group {
-                            if let working, let model, let thread, thread.pendingApproval == nil {
+                            if let working, let model, let thread, thread.pendingApproval == nil,
+                                thread.pendingQuestion == nil
+                            {
                                 dockCard(
                                     OrbitAskWorkingCard(model: model, thread: thread, ask: ask, item: working),
                                     id: working.id)
@@ -980,11 +982,13 @@ private struct OrbitAskTabContent: View, Equatable {
         .padding(.horizontal, 8).frame(height: OrbitTokens.titlebarHeight)
     }
 
-    private func dockCard<Content: View, ID: Hashable>(_ content: Content, id: ID) -> some View {
-        content.id(id).padding(.horizontal, OrbitTokens.inset).padding(.bottom, 8).transition(Self.dockTransition)
+    private func dockCard<Content: View, ID: Hashable>(
+        _ content: Content, id: ID, margin: CGFloat = OrbitTokens.inset
+    ) -> some View {
+        content.id(id).padding(.horizontal, margin).padding(.bottom, 8).transition(Self.dockTransition)
     }
 
-    /// The chat's waiting approval or private secret prompt, above the message field.
+    /// The chat's waiting approval, question or private secret prompt, above the message field.
     @ViewBuilder
     private var approvalDock: some View {
         if let thread, let secret = ask.pendingSecretPrompts[thread.id] {
@@ -1002,6 +1006,15 @@ private struct OrbitAskTabContent: View, Equatable {
                     onSubmit: { ask.respondToSecretPrompt(secret.id, for: thread.id, values: $0, approved: true) },
                     onCancel: { ask.respondToSecretPrompt(secret.id, for: thread.id, values: [:], approved: false) }),
                 id: secret.id)
+        }
+        if let thread, let question = thread.pendingQuestion {
+            dockCard(
+                OrbitAskQuestionCard(
+                    request: question, delivery: ask.answerDeliveries[question.id],
+                    maxContentHeight: isDrawer ? 300 : 340,
+                    onSubmit: { ask.respondToQuestion(question.id, for: thread.id, answers: $0, submitted: true) },
+                    onCancel: { ask.respondToQuestion(question.id, for: thread.id, answers: [], submitted: false) }),
+                id: question.id, margin: 12)
         }
         if let thread, let approval = thread.pendingApproval {
             if let model, let page = approvalPage(of: thread) {

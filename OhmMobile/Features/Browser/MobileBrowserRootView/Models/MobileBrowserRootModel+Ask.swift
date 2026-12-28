@@ -85,6 +85,11 @@ extension MobileBrowserRootModel {
     }
     var quotes: [ChatQuote] { askStore?.quotes(for: shownChat?.id) ?? [] }
     var hasPrompt: Bool { !quotes.isEmpty || !trimmedDraft.isEmpty }
+    /// The question the shown chat waits on, unless its Space is locked.
+    var pendingQuestion: UserQuestionRequest? {
+        guard let askStore, let chat = shownChat, askStore.isVisible(chat) else { return nil }
+        return chat.pendingQuestion
+    }
     var canSendPrompt: Bool {
         presentation.conversation != nil && presentation.conversation?.pending == nil && hasPrompt && askIsReady
     }

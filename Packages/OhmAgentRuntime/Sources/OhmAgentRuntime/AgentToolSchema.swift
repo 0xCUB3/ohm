@@ -559,6 +559,7 @@ public enum AgentDispatchError: Error, Sendable, Equatable, CustomStringConverti
 
 public enum AgentToolCatalog {
     public static let requestSecretToolName = "request_secret"
+    public static let askQuestionToolName = "ask_question"
 
     private static let intentDescription = "Step label"
 
@@ -638,6 +639,22 @@ public enum AgentToolCatalog {
                     EphemeralSecretVault.defaultTTLSeconds, min: EphemeralSecretVault.minTTLSeconds,
                     max: EphemeralSecretVault.maxTTLSeconds),
             ], required: ["title", "reason", "fields"])
+    }()
+
+    public static let askQuestionTool: AgentToolDefinition = {
+        let s = str()
+        let option = obj(["label": s, "description": s], required: ["label"])
+        return schema(
+            askQuestionToolName,
+            [
+                "questions": arr(
+                    obj(
+                        [
+                            "id": s, "header": str("1-2 word topic"), "question": s,
+                            "options": arr(option, "0-\(UserQuestionRequest.maxOptions) answers, best first"),
+                            "multiSelect": bool(false), "allowsOther": bool(true, "Accept their own words"),
+                        ], required: ["question"]), "1-\(UserQuestionRequest.maxQuestions) questions")
+            ], required: ["questions"], readOnly: true)
     }()
 
     public static let allTools: [AgentToolDefinition] = {
@@ -964,6 +981,7 @@ public enum AgentToolCatalog {
                     "sendMode": en(["queue", "auto"], "queue", "queue or auto-steer bound thread"), "workspacePath": s,
                 ], required: ["action"]),
             requestSecretTool,
+            askQuestionTool,
             ro(
                 "tool_search", ["query": str("Keywords or tool name (* lists all)"), "limit": int(8, min: 1, max: 30)],
                 required: ["query"], additional: false),
@@ -986,8 +1004,9 @@ public enum AgentToolCatalog {
     ]
     public static let askMCPToolNames: Set<String> = Set(allTools.map(\.name))
     public static let askMCPTools: [AgentToolDefinition] = allTools
+    /// What agents outside Ohm may call. They have no chat here to ask a question in.
     public static let mcpToolNames: Set<String> = askMCPToolNames.subtracting(workspaceToolNames)
-        .subtracting(orchestrationToolNames)
+        .subtracting(orchestrationToolNames).subtracting([askQuestionToolName])
     public static let mcpTools: [AgentToolDefinition] = allTools.filter { mcpToolNames.contains($0.name) }
     public static let workspaceTools: [AgentToolDefinition] = allTools.filter { workspaceToolNames.contains($0.name) }
     public static let coreToolNames: Set<String> = [
@@ -995,7 +1014,7 @@ public enum AgentToolCatalog {
         "browser_batch", "browser_read", "browser_screenshot", "browser_navigate", "browser_inspect",
         "browser_sign_in", "browser_fetch", "browser_search", "browser_repl", "orchestrator_capabilities",
         "delegate_task", "task_status", "task_cancel", "thread_read", "watch_pull_request", "schedule_task",
-        "memory_recall", "memory_remember", "tool_search", "tool_call",
+        "memory_recall", "memory_remember", "ask_question", "tool_search", "tool_call",
     ]
     /// Accepted keys for strict `browser_*` argument validation (including internal/legacy aliases).
     fileprivate static let validBrowserArguments: [String: Set<String>] = {
@@ -1083,6 +1102,7 @@ public actor AgentToolDispatcher {
     public var replEvaluator: (@Sendable (String, AgentPolicyContext) async throws -> String)?
     public var orchestrationHost: (any AgentOrchestrationHost)?
     public var secretPromptHandler: SecretPromptHandler?
+    public private(set) var questionHandler: UserQuestionHandler?
     public let secretVault: EphemeralSecretVault
     private var ownedDeviceController: OhmDeviceController?
     private let ownedScheduledTaskStore: OhmScheduledTaskStore?
@@ -1238,6 +1258,7 @@ public actor AgentToolDispatcher {
     }
     public func setOrchestrationHost(_ host: (any AgentOrchestrationHost)?) { orchestrationHost = host }
     public func setSecretPromptHandler(_ handler: SecretPromptHandler?) { secretPromptHandler = handler }
+    public func setQuestionHandler(_ handler: UserQuestionHandler?) { questionHandler = handler }
     public func cleanupSecrets() async { await secretVault.cleanup() }
 
     // MARK: - Actions - Dispatch
@@ -1644,6 +1665,7 @@ public actor AgentToolDispatcher {
             let result = try await requireThreadLifecycleHost(context: context).handoffThreadToWorktree(branch: branch)
             return Self.json(["ok": true, "worktreePath": result.path, "branch": result.branch])
         case AgentToolCatalog.requestSecretToolName: return try await executeRequestSecret(args: args, context: context)
+        case AgentToolCatalog.askQuestionToolName: return try await executeAskQuestion(args: args)
         case "device_list", "device_open", "device_snapshot", "device_act", "device_logs", "device_screenshot",
             "device_close":
             return try await executeDeviceTool(name: name, args: args, context: context)
@@ -2016,6 +2038,19 @@ public actor AgentToolDispatcher {
             "ttlSeconds": ttlSeconds,
             "note": "Values were written to 0600 temp files and omitted from chat; cleaned up at turn end or TTL.",
         ])
+    }
+
+    private func executeAskQuestion(args: [String: Any]) async throws -> String {
+        let request: UserQuestionRequest
+        do { request = try UserQuestionRequest(toolArguments: args) } catch {
+            throw Self.invalid(error.localizedDescription)
+        }
+        guard let questionHandler else {
+            throw Self.blocked("Nobody can answer questions here. Use your best judgment and say what you assumed.")
+        }
+        let response = await waitingForPerson { await questionHandler(request) }
+        guard !Task.isCancelled else { throw AgentDispatchError.sessionStopped }
+        return Self.json(response.toolResult)
     }
 
     // MARK: - Devices & Schedule
@@ -3912,7 +3947,7 @@ public actor AgentToolDispatcher {
         "workspace_locate", "workspace_list", "workspace_read",
         "orchestrator_capabilities", "delegate_task", "task_status", "thread_list", "thread_read",
         "watch_pull_request",
-        "device_list", "device_snapshot", "tool_search", "tool_call",
+        "device_list", "device_snapshot", "ask_question", "tool_search", "tool_call",
     ]
 
     private func configureScopeTaintGate(context: AgentPolicyContext) async {

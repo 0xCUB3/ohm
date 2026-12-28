@@ -81,9 +81,9 @@ extension BrowserAskThread {
     }
     /// Whether it asks the person for something other than a yes or a no.
     var asksQuestion: Bool {
-        pendingApproval.map { $0.kind == .workspaceMissing } ?? hasPendingSecretPrompt
+        pendingApproval.map { $0.kind == .workspaceMissing } ?? hasPendingPrompt
     }
-    var needsPersonsInput: Bool { pendingApproval != nil || hasPendingSecretPrompt || remoteHasChildPendingApproval }
+    var needsPersonsInput: Bool { pendingApproval != nil || hasPendingPrompt || remoteHasChildPendingApproval }
 }
 
 /// The tasks agents gave to other chats, and how the turn that gave one away says how it stands.
@@ -195,7 +195,7 @@ extension AskSessionStore {
     func delegatedTaskProgress(of childID: UUID) -> DelegatedTaskProgress {
         guard let child = threadMetadata(childID) else { return .resultAvailable }
         let isWorking =
-            child.turns.last?.state.isRunning == true || child.remoteIsWorking || child.hasPendingSecretPrompt
+            child.turns.last?.state.isRunning == true || child.remoteIsWorking || child.hasPendingPrompt
             || pendingRestarts.contains(childID) || !child.queue.isEmpty && !child.isQueuePaused
         let isOwed = child.owesWake && sendBlocker(in: child) == nil
         let waits =
@@ -423,7 +423,7 @@ extension AskSessionStore {
     func effectiveLifecycleState(of thread: BrowserAskThread) -> BrowserAskLifecycleState {
         if thread.hostDeviceID != nil, thread.runningTurn?.isReconnecting == true { return .unreachable }
         let summary = subagentSummary(for: thread.id)
-        if thread.pendingApproval != nil || thread.hasPendingSecretPrompt || summary.hasChildPendingApproval {
+        if thread.pendingApproval != nil || thread.hasPendingPrompt || summary.hasChildPendingApproval {
             return .needsInput
         }
         if thread.isRunning { return .working }

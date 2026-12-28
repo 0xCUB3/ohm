@@ -21,6 +21,7 @@ final class AskRestartLedger {
         /// Nil while the turn runs.
         var interruptedAt: Date?
         var wasAwaitingApproval = false
+        /// Whether it waited for a secret or the answer to a question.
         var hadPendingSecretPrompt = false
         var hadPausedQueue = false
         var attemptCount = 0
@@ -89,10 +90,10 @@ final class AskRestartLedger {
     }
 
     /// Notes what the running turn waits for the person to answer. One already cut short keeps what it waited for.
-    func note(_ threadID: UUID, isAwaitingApproval: Bool? = nil, hasSecretPrompt: Bool? = nil) {
+    func note(_ threadID: UUID, isAwaitingApproval: Bool? = nil, hasPrompt: Bool? = nil) {
         guard var entry = entries[threadID], entry.interruptedAt == nil else { return }
         if let isAwaitingApproval { entry.wasAwaitingApproval = isAwaitingApproval }
-        if let hasSecretPrompt { entry.hadPendingSecretPrompt = hasSecretPrompt }
+        if let hasPrompt { entry.hadPendingSecretPrompt = hasPrompt }
         guard entry != entries[threadID] else { return }
         entries[threadID] = entry
         save()
@@ -129,7 +130,7 @@ final class AskRestartLedger {
                 startedAt: turn.startedAt, lastSeenAt: max(turn.startedAt, lastStep ?? turn.startedAt))
         entry.interruptedAt = byCrash ? entry.lastSeenAt : now()
         entry.wasAwaitingApproval = entry.wasAwaitingApproval || !turn.pendingApprovals.isEmpty
-        entry.hadPendingSecretPrompt = entry.hadPendingSecretPrompt || thread.hasPendingSecretPrompt
+        entry.hadPendingSecretPrompt = entry.hadPendingSecretPrompt || thread.hasPendingPrompt
         entry.hadPausedQueue = hadPausedQueue
         entries[thread.id] = entry
     }

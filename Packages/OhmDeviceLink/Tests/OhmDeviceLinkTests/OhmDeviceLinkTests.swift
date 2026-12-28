@@ -180,7 +180,7 @@ struct OhmDeviceLinkTests {
         async let cChTask = SecureChannel.establish(over: cPipe, localIdentity: phoneID, isInitiator: true)
         let (sCh, cCh) = try await (sChTask, cChTask)
 
-        // Peer granted Tabs Only -> agents.run & approvals.respond MUST be blocked!
+        // Peer granted Tabs Only -> agents.run, approvals.respond & approvals.answer MUST be blocked!
         let hostSession = LinkSession(channel: sCh, grantedScope: .tabsOnly)
         let clientSession = LinkSession(channel: cCh, grantedScope: .tabsOnly)
 
@@ -188,7 +188,13 @@ struct OhmDeviceLinkTests {
             AgentRelayCapability { req, _ in
                 RemoteAskResponse(accepted: true, threadLabel: "Mac mini", summary: "Ran: \(req.prompt)")
             })
-        await hostSession.register(ApprovalsLinkCapability { _, _ in true })
+        let question = RemoteQuestionAnswerRequest(
+            requestID: UUID(),
+            response: UserQuestionResponse(
+                submitted: true,
+                answers: [.init(questionID: "db", header: nil, question: "Which?", selected: ["SQLite"])]))
+        await hostSession.register(
+            ApprovalsLinkCapability(onDecision: { _, _ in true }, onAnswer: { $0 == question }))
         await hostSession.start()
         await clientSession.start()
 
@@ -201,10 +207,17 @@ struct OhmDeviceLinkTests {
         } catch {
             #expect(error.localizedDescription.contains("Full Control"))
         }
+        await #expect(throws: (any Error).self) {
+            try await client.answerQuestion(question.requestID, with: question.response)
+        }
 
         // 2. Approve answers questions, and still can't do what needs Full Control.
         await hostSession.updateScope(.approve)
         try await client.respondApproval(approvalID: UUID(), approved: true)
+        try await client.answerQuestion(question.requestID, with: question.response)
+        await #expect(throws: (any Error).self, "Nobody waits for it any more.") {
+            try await client.answerQuestion(UUID(), with: .cancelled)
+        }
         await #expect(throws: (any Error).self) {
             try await client.runRemoteAsk(RemoteAskRequest(prompt: "Check Stripe"))
         }

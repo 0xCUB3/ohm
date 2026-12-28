@@ -475,6 +475,18 @@ public actor ClaudeCodeHarness: WarmSessionHarness {
             let question = message["request"] as? [String: Any], question["subtype"] as? String == "can_use_tool"
         else { return false }
         let input = question["input"] as? [String: Any] ?? [:]
+        func reply(_ answer: [String: Any]) {
+            _ = SubprocessLifecycle.writeJSONLine(
+                [
+                    "type": "control_response",
+                    "response": ["subtype": "success", "request_id": id, "response": answer],
+                ],
+                to: child.inWriteFD)
+        }
+        if question["tool_name"] as? String == "AskUserQuestion" {
+            reply(await answer(toQuestionsIn: input, for: request, clock: clock))
+            return true
+        }
         let approval = (question["tool_name"] as? String).map { tool in
             AgentApprovalRequest.ofOwnTool(
                 tool, command: input["command"] as? String,
@@ -482,14 +494,27 @@ public actor ClaudeCodeHarness: WarmSessionHarness {
                 isReading: ["Read", "Glob", "Grep"].contains(tool),
                 detail: ["old_string", "new_string", "new_source", "content"].compactMap { input[$0] as? String })
         }
-        let answer: [String: Any] =
+        reply(
             await request.allows(approval, clock: clock)
-            ? ["behavior": "allow", "updatedInput": input]
-            : ["behavior": "deny", "message": "The user didn't allow this. Don't try it another way."]
-        _ = SubprocessLifecycle.writeJSONLine(
-            ["type": "control_response", "response": ["subtype": "success", "request_id": id, "response": answer]],
-            to: child.inWriteFD)
+                ? ["behavior": "allow", "updatedInput": input]
+                : ["behavior": "deny", "message": "The user didn't allow this. Don't try it another way."])
         return true
+    }
+
+    private nonisolated func answer(
+        toQuestionsIn input: [String: Any], for request: HarnessRequest, clock: ActivityClock
+    ) async -> [String: Any] {
+        do {
+            // Claude tells its questions apart by their words, and takes the answers by them.
+            let questions = try UserQuestionRequest(questions: input["questions"], idKey: "question")
+            let response = await request.askUser(questions, clock: clock)
+            guard response.submitted else {
+                return ["behavior": "deny", "message": "The user dismissed the question prompt."]
+            }
+            var answered = input
+            answered["answers"] = response.claudeAnswers
+            return ["behavior": "allow", "updatedInput": answered]
+        } catch { return ["behavior": "deny", "message": error.localizedDescription] }
     }
 
     private static func outcome(
@@ -697,12 +722,11 @@ public actor ClaudeCodeHarness: WarmSessionHarness {
         if mode == .fullAccess {
             let isHandsFree = request.policyContext.trustDialMode == .handsFree
             args += ["--permission-mode", isHandsFree ? "bypassPermissions" : "acceptEdits"]
-            if !isHandsFree {
-                if hasMCP { args += ["--allowedTools", "mcp__ohm__*"] }
-                if inputFormatStreamJSON && request.policyContext.approvalHandler != nil {
-                    args += ["--permission-prompt-tool", "stdio"]
-                }
-            }
+            if !isHandsFree, hasMCP { args += ["--allowedTools", "mcp__ohm__*"] }
+            // Claude offers `AskUserQuestion` only to one that answers its prompts, Full Access or not.
+            let answersPrompts =
+                request.questionHandler != nil || !isHandsFree && request.policyContext.approvalHandler != nil
+            if inputFormatStreamJSON, answersPrompts { args += ["--permission-prompt-tool", "stdio"] }
             if let cwd = request.workingDirectory, !cwd.path.isEmpty { args += ["--add-dir", cwd.path] }
         } else {
             let asks = mode == .askInFolder && inputFormatStreamJSON

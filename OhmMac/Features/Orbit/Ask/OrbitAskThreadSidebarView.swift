@@ -465,7 +465,7 @@ struct OrbitAskThreadSidebar: View {
             providerID: provider.id, hostName: host?.name, workspacePath: item.workspacePath,
             spaceName: space?.settings.name,
             spaceSymbol: space?.settings.symbol,
-            summary: group == nil ? nil : item.shortLiveSummary, hostDeviceID: item.hostDeviceID,
+            summary: group == nil ? item.questionPreview : item.shortLiveSummary, hostDeviceID: item.hostDeviceID,
             lastTurnID: item.turns.last?.id, turnCount: item.turnCount,
             minuteBucket: minuteBucket ?? Int(now.timeIntervalSince1970 / 60),
             waitingSince: subagents.waitingSince, workingSince: item.runningTurn?.startedAt,

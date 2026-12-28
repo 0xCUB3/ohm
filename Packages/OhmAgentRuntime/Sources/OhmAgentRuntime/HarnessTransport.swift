@@ -991,7 +991,7 @@ public enum HarnessToolKind: String, Sendable, Codable, Equatable, Hashable {
     ]
     private static let exactOhmToolNames: Set<String> = [
         "computer", "delegate_task", "task_status", "task_cancel", "watch_pull_request",
-        "schedule_task", "request_secret", "worktree_handoff", "tool_search", "tool_call",
+        "schedule_task", "request_secret", "ask_question", "worktree_handoff", "tool_search", "tool_call",
     ]
     private static let shellNames: Set<String> = ["sh", "bash", "zsh", "fish", "dash", "ksh"]
     private static let agentRuntimePathFragments = [
@@ -1299,6 +1299,8 @@ public struct HarnessRequest: Sendable {
     public let isWaitingForPerson: (@Sendable () -> Bool)?
     /// Runs one of Ohm's tools under the turn's current policy, for a harness inside Ohm that needs no MCP socket.
     public let runTool: (@Sendable (AgentToolCall) async -> AgentToolResult)?
+    /// Shows the questions an agent asks in its own words, not through Ohm's `ask_question`.
+    public var questionHandler: UserQuestionHandler?
 
     // MARK: - Initializers
 
@@ -1313,7 +1315,8 @@ public struct HarnessRequest: Sendable {
         command: (words: String, rest: String)? = nil, showsSuggestions: Bool = false,
         forbidsTools: Bool = false, pack: AskPack = .current,
         isToolCallBusy: (@Sendable () -> Bool)? = nil, isWaitingForPerson: (@Sendable () -> Bool)? = nil,
-        runTool: (@Sendable (AgentToolCall) async -> AgentToolResult)? = nil
+        runTool: (@Sendable (AgentToolCall) async -> AgentToolResult)? = nil,
+        questionHandler: UserQuestionHandler? = nil
     ) {
         let isPrivate = policyContext.isPrivateSpace
         (self.sessionID, self.prompt, self.resumeFallbackPrompt, self.systemPrompt) = (
@@ -1333,6 +1336,7 @@ public struct HarnessRequest: Sendable {
         )
         (self.pack, self.isToolCallBusy, self.isWaitingForPerson) = (pack, isToolCallBusy, isWaitingForPerson)
         self.runTool = isPrivate || forbidsTools ? nil : runTool
+        self.questionHandler = questionHandler
     }
 
     // MARK: - Actions
@@ -1399,6 +1403,13 @@ public struct HarnessRequest: Sendable {
         approval.folder = effectivePermissionMode == .guardMode ? nil : workingDirectory?.path
         let allowed = await clock.withWatchdogPaused { await handler(approval) }
         return allowed && !Task.isCancelled
+    }
+
+    /// Puts `questions` to the person. Unlike an approval this changes nothing, so an agent may ask in every mode.
+    func askUser(_ questions: UserQuestionRequest, clock: ActivityClock) async -> UserQuestionResponse {
+        guard let questionHandler else { return .cancelled }
+        let response = await clock.withWatchdogPaused { await questionHandler(questions) }
+        return Task.isCancelled ? .cancelled : response
     }
 
     var explicitResumeID: String? { resumeSessionID?.isEmpty == false ? resumeSessionID : nil }

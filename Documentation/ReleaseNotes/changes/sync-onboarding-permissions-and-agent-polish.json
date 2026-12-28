@@ -684,6 +684,15 @@
       "platforms": [
         "mac"
       ]
+    },
+    {
+      "id": "agents-ask-questions-on-a-native-card",
+      "category": "new",
+      "message": "Agents can now ask you questions on a Liquid Glass card with suggested answers, room to type what you want to say, and full keyboard support. You can answer on your Mac, iPhone or iPad right above the message field.",
+      "platforms": [
+        "mac",
+        "ios"
+      ]
     }
   ]
 }

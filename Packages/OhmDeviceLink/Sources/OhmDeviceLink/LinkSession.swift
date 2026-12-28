@@ -501,6 +501,8 @@ public struct RemoteChatSessionSummary: Identifiable, Codable, Sendable, Equatab
     public var isWithheld: Bool?
     /// True while waiting for a local private secret prompt on the host Mac.
     public var hasPendingSecretPrompt: Bool?
+    /// The question the chat waits on, which a device that may approve can answer.
+    public var pendingQuestion: UserQuestionRequest?
     /// Parent chat ID when this session is a delegated subagent.
     public var parentThreadID: UUID?
     /// The chat on another device that gave this one its task.
@@ -959,6 +961,16 @@ public struct RemoteChatSendRequest: Codable, Sendable, Equatable {
     }
 }
 
+/// What the person answered, on another device, to the question a chat waits on.
+public struct RemoteQuestionAnswerRequest: Codable, Sendable, Equatable {
+    public let requestID: UUID
+    public let response: UserQuestionResponse
+
+    public init(requestID: UUID, response: UserQuestionResponse) {
+        (self.requestID, self.response) = (requestID, response)
+    }
+}
+
 public struct RemoteApprovalDecisionRequest: Codable, Sendable, Equatable {
     public let approvalID: UUID
     public let approved: Bool
@@ -1214,6 +1226,9 @@ public struct DeviceLinkClient: Sendable {
             "approvals", "respond",
             RemoteApprovalDecisionRequest(
                 approvalID: approvalID, approved: approved, always: always, chosenWorkspacePath: chosenWorkspacePath))
+    }
+    public func answerQuestion(_ requestID: UUID, with response: UserQuestionResponse) async throws {
+        try await send("approvals", "answer", RemoteQuestionAnswerRequest(requestID: requestID, response: response))
     }
 
     // MARK: - Actions - Peer Sync

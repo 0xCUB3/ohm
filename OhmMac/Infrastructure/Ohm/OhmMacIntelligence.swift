@@ -173,6 +173,9 @@ extension OhmIntelligenceHost {
             intelligence.ask.answerSecretPrompt = { [weak localBackend] requestID, values, approved in
                 localBackend?.answerSecret(requestID: requestID, values: values, approved: approved)
             }
+            localBackend?.onQuestionRequestChanged = { [weak ask = intelligence.ask] threadID, request in
+                ask?.setPendingQuestion(request, for: threadID)
+            }
             localBackend?.windowIDProvider = { [weak application, weak ask = intelligence.ask] threadID in
                 guard let application else { return nil }
                 let thread = ask?.threadMetadata(threadID)

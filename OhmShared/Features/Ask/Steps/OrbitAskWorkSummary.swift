@@ -82,6 +82,7 @@ struct OrbitAskWorkSummary: Equatable, Sendable {
             (["thread_send"], .init(.agent, "Messaged chat", "Messaging chat")),
             (["agent_wait"], .init(.agent, "Heard from an agent", "Waiting for an agent")),
             (["image_generation"], .init(.other, "Made a picture", "Making a picture")),
+            (["ask_question", "askuserquestion"], .init(.question, "Asked you", "Asking you")),
             (["compact"], .init(.other, "Chat compacted", "Compacting chat")),
             (["todowrite", "todo_write"], .init(.reasoning, "Updated plan", "Updating plan")),
         ]
@@ -104,6 +105,7 @@ struct OrbitAskWorkSummary: Equatable, Sendable {
         case memory
         case reasoning
         case tabs
+        case question
         case other
         var symbol: String {
             switch self {
@@ -118,6 +120,7 @@ struct OrbitAskWorkSummary: Equatable, Sendable {
             case .tabs: "square.on.square"
             case .memory: "brain.head.profile"
             case .other: "wrench.and.screwdriver"
+            case .question: "questionmark.bubble"
             case .reasoning: "checklist"
             }
         }
@@ -144,6 +147,7 @@ struct OrbitAskWorkSummary: Equatable, Sendable {
             case .tabs: return String(localized: "looked through tabs")
             case .memory: return String(localized: "checked memory")
             case .reasoning: return String(localized: "updated the plan")
+            case .question: return String(localized: "asked you")
             case .other: return OrbitAskWorkSummary.pick(n, "took 1 step", "took \(n) steps")
             }
         }

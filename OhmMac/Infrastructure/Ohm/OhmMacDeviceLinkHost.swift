@@ -365,7 +365,10 @@ final class OhmMacDeviceLinkHost: BrowserDeviceLinkHosting {
                     guard let self else { throw CancellationError() }
                     return try await self.manageMemory(request, peer: peer)
                 }))
-        await server.register(ApprovalsLinkCapability { [weak self] dec, _ in await self?.answer(dec) ?? false })
+        await server.register(
+            ApprovalsLinkCapability(
+                onDecision: { [weak self] dec, _ in await self?.answer(dec) ?? false },
+                onAnswer: { [weak self] in await self?.answer($0) ?? false }))
         await server.register(takeover.attach(server: server))
         await server.register(screenShare.attach(server: server))
         if let engine = bridge.syncEngine { await server.register(SyncLinkCapability(engine: engine)) }
@@ -822,7 +825,7 @@ final class OhmMacDeviceLinkHost: BrowserDeviceLinkHosting {
             return .completed(finalText: finalText.flatMap { $0.utf8.count > 256_000 ? nil : $0 })
         case .failed(let message): return .failed(message: message)
         case .stopped: return .stopped
-        case .previewTabs, .reply, .workSynced, .approvalResolved, .approvalExpired, .approvalsSynced,
+        case .previewTabs, .reply, .workSynced, .approvalResolved, .approvalExpired, .approvalsSynced, .questionSynced,
             .actionReceiptsSynced, .workspacePathSynced, .spaceSynced, .workspaceBound, .paidUnasked, .signInUsed,
             .memoryUsed, .pageRead,
             .remoteSession, .offloadUnavailable, .lost:
@@ -1294,6 +1297,16 @@ final class OhmMacDeviceLinkHost: BrowserDeviceLinkHosting {
         return true
     }
 
+    private func answer(_ answer: RemoteQuestionAnswerRequest) -> Bool {
+        guard let ask = ask(),
+            let thread = ask.threads.first(where: { $0.pendingQuestion?.id == answer.requestID }),
+            isShareableThread(thread)
+        else { return false }
+        ask.respondToQuestion(
+            answer.requestID, for: thread.id, answers: answer.response.answers, submitted: answer.response.submitted)
+        return true
+    }
+
     private func summary(_ thread: BrowserAskThread, includeLiveSecretPrompts: Bool = true) -> RemoteChatSessionSummary
     {
         var summary = RemoteChatSessionSummary(
@@ -1314,6 +1327,7 @@ final class OhmMacDeviceLinkHost: BrowserDeviceLinkHosting {
         let livePending =
             includeLiveSecretPrompts && isShareableThread(thread) && ask()?.pendingSecretPrompts[thread.id] != nil
         summary.hasPendingSecretPrompt = (thread.hasPendingSecretPrompt || livePending) ? true : nil
+        summary.pendingQuestion = thread.pendingQuestion
         summary.parentThreadID = thread.parentThreadID
         summary.delegatedFrom = thread.delegatedFrom
         summary.delegatedTaskID = thread.delegatedTaskID

@@ -81,6 +81,7 @@ final class OhmRemoteAskBackend: BrowserAskBackend {
         var liveApprovalEpoch = 0
         var liveApprovalSeenEpoch: [UUID: Int] = [:]
         var actionReceipts: [RemoteChatActionReceipt] = []
+        var question: UserQuestionRequest?
         var knownWorkspacePath: String? = request.workspacePath
         var lastAnswer = ContinuousClock.now
         var sawLiveFrame = false
@@ -308,6 +309,11 @@ final class OhmRemoteAskBackend: BrowserAskBackend {
                 pendingApprovals = currentApprovals
                 continuation.yield(.approvalsSynced(currentApprovals.map(Self.approval)))
             }
+            let asked = snapshot.session.pendingQuestion.flatMap { $0.questions.isEmpty ? nil : $0 }
+            if asked != question {
+                question = asked
+                continuation.yield(.questionSynced(question))
+            }
             let currentActionReceipts = last?.actionReceipts ?? []
             if currentActionReceipts != actionReceipts {
                 actionReceipts = currentActionReceipts
@@ -439,6 +445,12 @@ final class OhmRemoteAskBackend: BrowserAskBackend {
         }
     }
 
+    func answerQuestion(_ requestID: UUID, with response: UserQuestionResponse, hostDeviceID: UUID?) async -> Bool {
+        await sendApproval(approvalID: requestID, hostDeviceID: hostDeviceID) {
+            try await $0.answerQuestion(requestID, with: response)
+        }
+    }
+
     private func sendApproval(
         approvalID: UUID, hostDeviceID: UUID?, _ call: @escaping @Sendable (DeviceLinkClient) async throws -> Void
     ) async -> Bool {
@@ -565,6 +577,7 @@ final class OhmRemoteAskBackend: BrowserAskBackend {
             hasUnread: summary.isUnread ?? false)
         thread.takesUnlocking = summary.takesUnlocking ?? false
         thread.hasPendingSecretPrompt = summary.hasPendingSecretPrompt ?? false
+        thread.pendingQuestion = summary.pendingQuestion.flatMap { $0.questions.isEmpty ? nil : $0 }
         thread.parentThreadID = summary.parentThreadID
         thread.delegatedFrom = summary.delegatedFrom
         thread.delegatedTaskID = summary.delegatedTaskID

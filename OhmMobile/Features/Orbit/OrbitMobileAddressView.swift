@@ -288,9 +288,10 @@ struct OrbitMobileAddressView: View {
                         .frame(maxWidth: .infinity, alignment: .leading)
                         .transition(OhmMotion.inPlaceTransition)
                     }
+                    OrbitMobileAskQuestion(model: model).padding(.horizontal, 16)
                     OrbitMobileAskTabs(model: model).padding(.horizontal, 16)
                     OrbitMobileAskDraftAttachments(model: model, edgeInset: 16)
-                    if !model.pairedMacs.isEmpty || model.canAskLocally {
+                    if model.pendingQuestion == nil, !model.pairedMacs.isEmpty || model.canAskLocally {
                         OrbitMobilePromptOptions(model: model, edgeInset: 0)
                     }
                 }
@@ -333,6 +334,7 @@ struct OrbitMobileAddressView: View {
             value: presentation.isKeyboardShown
         )
         .animation(OhmMotion.resolved(OhmMotion.chrome, reduceMotion: reduceMotion), value: otherReturnTab?.id)
+        .animation(OhmMotion.resolved(OhmMotion.chrome, reduceMotion: reduceMotion), value: model.pendingQuestion?.id)
     }
 
     // MARK: - Actions - iPad

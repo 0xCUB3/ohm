@@ -760,6 +760,31 @@ public actor CodexHarness: WarmSessionHarness {
             detail: changes.joined(separator: "\n"))
     }
 
+    /// Puts Codex's own questions to the person. Codex names no item for them, so the step they show as is made here.
+    private static func answer(
+        toQuestionsIn params: [String: Any], id: Any, for request: HarnessRequest, clock: ActivityClock,
+        sink: SteerableEventSink
+    ) async -> [String: Any] {
+        let raw = params["questions"] as? [[String: Any]] ?? []
+        guard !raw.contains(where: { $0["isSecret"] as? Bool == true }) else {
+            return OhmMCPProtocol.error(
+                id: id, code: -32602, message: "Ask for secrets with Ohm's request_secret, which keeps them private.")
+        }
+        do {
+            let questions = try UserQuestionRequest(questions: raw)
+            let (step, tool) = (params["itemId"] as? String ?? UUID().uuidString, AgentToolCatalog.askQuestionToolName)
+            sink.yield(.toolCallStarted(name: tool, callID: step))
+            sink.yield(.toolCallWork(callID: step, AgentStepWork(input: questions.text)))
+            let response = await request.askUser(questions, clock: clock)
+            if response.submitted {
+                let summary = response.answers.map(\.summary).joined(separator: "\n")
+                sink.yield(.toolCallWork(callID: step, AgentStepWork(output: summary)))
+            }
+            sink.yield(.toolCallFinished(name: tool, callID: step, isError: false))
+            return OhmMCPProtocol.result(id: id, response.codexResult)
+        } catch { return OhmMCPProtocol.error(id: id, code: -32602, message: error.localizedDescription) }
+    }
+
     /// Runs one `app-server` turn off the actor so `stop()` / Kill Switch never blocks behind `read()`.
     private nonisolated func runAppServerTurn(
         in warm: inout WarmSession, request: HarnessRequest, turn: InterruptibleTurn,
@@ -823,6 +848,10 @@ public actor CodexHarness: WarmSessionHarness {
                             Self.makeApprovalRequest(method: reqMethod, params: about), clock: clock)
                     }
                     reply = OhmMCPProtocol.result(id: reqID, ["decision": accept ? "accept" : "decline"])
+                } else if reqMethod == "item/tool/requestUserInput" {
+                    reply = await Self.answer(
+                        toQuestionsIn: obj["params"] as? [String: Any] ?? [:], id: reqID, for: request, clock: clock,
+                        sink: sink)
                 } else {
                     reply = OhmMCPProtocol.error(id: reqID, code: -32601, message: "Unsupported: \(reqMethod)")
                 }

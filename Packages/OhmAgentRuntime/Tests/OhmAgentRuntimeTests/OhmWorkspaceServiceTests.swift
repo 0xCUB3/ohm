@@ -633,7 +633,8 @@ struct OhmWorkspaceServiceTests {
         #expect(
             AgentToolCatalog.askMCPToolNames
                 == AgentToolCatalog.mcpToolNames.union(AgentToolCatalog.workspaceToolNames).union(
-                    AgentToolCatalog.orchestrationToolNames)
+                    AgentToolCatalog.orchestrationToolNames
+                ).union([AgentToolCatalog.askQuestionToolName])
         )
         #expect(Set(AgentToolCatalog.workspaceTools.map(\.name)) == AgentToolCatalog.workspaceToolNames)
 

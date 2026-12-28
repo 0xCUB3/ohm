@@ -148,10 +148,15 @@ final class OhmMacAskBackend: BrowserAskBackend {
     private var hooksEngineStorage: OhmHooksEngine?
     private var stopHookRetryCount: [UUID: Int] = [:]
     private var pendingStopHookRetryThreads: Set<UUID> = []
-    private lazy var secretRouter = OhmAskSecretRouter()
+    private let secretRouter = OhmAskSecretRouter(id: \.requestID, cancelled: .cancelled)
+    private let questionRouter = OhmAskQuestionRouter(id: \.requestID, cancelled: .cancelled)
     var onSecretRequestChanged: (@MainActor (_ threadID: UUID, _ request: SecretPromptRequest?) -> Void)? {
         get { secretRouter.onChanged }
         set { secretRouter.onChanged = newValue }
+    }
+    var onQuestionRequestChanged: (@MainActor (_ threadID: UUID, _ request: UserQuestionRequest?) -> Void)? {
+        get { questionRouter.onChanged }
+        set { questionRouter.onChanged = newValue }
     }
     /// Supplies trusted thread metadata (title, provider, workspace) for `OrbitSecretRequestCard` attribution.
     var secretAttributionProvider:
@@ -1037,7 +1042,8 @@ final class OhmMacAskBackend: BrowserAskBackend {
             pack: session.host.dispatcher.pack,
             isToolCallBusy: { [weak server] in server?.hasActiveRequests ?? false },
             isWaitingForPerson: { [personWait] in personWait.isWaiting },
-            runTool: isOnDevice ? toolRunner(of: threadID, on: session.host.dispatcher) : nil)
+            runTool: isOnDevice ? toolRunner(of: threadID, on: session.host.dispatcher) : nil,
+            questionHandler: { [weak self] in await self?.askQuestion($0, threadID: threadID) ?? .cancelled })
         guard let now = request.folderInstructions else { return request }
         guard let folder = transports[threadID]?.folder, folder.told.folder == now.folder else {
             transports[threadID]?.folder = (now, now, now)
@@ -1142,7 +1148,7 @@ final class OhmMacAskBackend: BrowserAskBackend {
 
     func stop(threadID: UUID, turnID: UUID, remoteSessionID: UUID?, hostDeviceID: UUID?) async {
         approvals.deny(turnID: turnID)
-        secretRouter.cancel(turnID: turnID)
+        cancelPrompts(turnID: turnID)
         guard turns.isMostRecentClaim(threadID: threadID, turnID: turnID) else { return }
         if turnTasks[threadID]?.turnID == turnID { turnTasks[threadID]?.task.cancel() }
         finish(threadID: threadID, turnID: turnID, cleanupSecrets: true)
@@ -1166,7 +1172,7 @@ final class OhmMacAskBackend: BrowserAskBackend {
             host.hand.release()
         }
         approvals.deny(threadID: threadID)
-        secretRouter.cancel(threadID: threadID)
+        cancelPrompts(threadID: threadID)
         await stopCachedTransport(for: threadID)
     }
 
@@ -1203,7 +1209,7 @@ final class OhmMacAskBackend: BrowserAskBackend {
 
     func forget(threadID: UUID) {
         approvals.deny(threadID: threadID)
-        secretRouter.cancel(threadID: threadID)
+        cancelPrompts(threadID: threadID)
         cancelAllTrackedBackgroundTasks(in: threadID)
         stopHookRetryCount.removeValue(forKey: threadID)
         pendingStopHookRetryThreads.remove(threadID)
@@ -1225,7 +1231,7 @@ final class OhmMacAskBackend: BrowserAskBackend {
 
     func shutdown() async {
         approvals.deny()
-        secretRouter.cancel()
+        cancelPrompts()
         pullRequestWatcherStorage?.stop()
         pullRequestWatcherStorage = nil
         watchGenerations.removeAll()
@@ -1515,6 +1521,9 @@ final class OhmMacAskBackend: BrowserAskBackend {
                 guard let self else { return .cancelled }
                 return await self.requestSecret(request, threadID: threadID)
             }
+            await dispatcher.setQuestionHandler { [weak self] in
+                await self?.askQuestion($0, threadID: threadID) ?? .cancelled
+            }
             await dispatcher.setREPLEvaluator { [weak host] code, policy in
                 guard let repl = await host?.makeREPL() else { throw AgentDispatchError.replUnavailable }
                 return try await repl.evaluate(code, context: policy).reply
@@ -1586,7 +1595,7 @@ final class OhmMacAskBackend: BrowserAskBackend {
     private func finish(threadID: UUID, turnID: UUID, cleanupSecrets: Bool = false) {
         turns.finish(threadID: threadID, turnID: turnID)
         approvals.deny(turnID: turnID)
-        secretRouter.cancel(turnID: turnID)
+        cancelPrompts(turnID: turnID)
         guard let host = threadHosts[threadID] else { return }
         let ownsTurn = host.activeTurn?.turnID == turnID
         if ownsTurn {
@@ -1817,7 +1826,25 @@ final class OhmMacAskBackend: BrowserAskBackend {
     }
 
     func answerSecret(requestID: UUID, values: [String: String], approved: Bool) {
-        secretRouter.answer(requestID: requestID, values: values, approved: approved)
+        secretRouter.answer(
+            requestID, with: approved ? SecretPromptResponse(approved: true, values: values) : .cancelled)
+    }
+
+    func answerQuestion(_ requestID: UUID, with response: UserQuestionResponse, hostDeviceID: UUID?) async -> Bool {
+        questionRouter.answer(requestID, with: response)
+    }
+
+    private func askQuestion(_ request: UserQuestionRequest, threadID: UUID) async -> UserQuestionResponse {
+        guard let turnID = threadHosts[threadID]?.activeTurn?.turnID,
+            turns.isActive(threadID: threadID, turnID: turnID)
+        else { return .cancelled }
+        return await questionRouter.request(request, threadID: threadID, turnID: turnID)
+    }
+
+    /// Ends what tools still ask of the person, as if they had dismissed it.
+    private func cancelPrompts(threadID: UUID? = nil, turnID: UUID? = nil) {
+        secretRouter.cancel(threadID: threadID, turnID: turnID)
+        questionRouter.cancel(threadID: threadID, turnID: turnID)
     }
 
     private func requestSecret(_ request: SecretPromptRequest, threadID: UUID) async -> SecretPromptResponse {
@@ -1872,72 +1899,77 @@ final class OhmMacAskBackend: BrowserAskBackend {
     }
 }
 
-/// Routes ephemeral `request_secret` prompts to the originating thread's approval dock without
-/// persisting values or popping sheets over unrelated active windows.
+/// Shows what a tool asks of the person in the chat it runs in, one card at a time, and waits for the answer there
+/// without persisting it or popping sheets over unrelated active windows.
 @MainActor
-final class OhmAskSecretRouter {
+final class OhmAskPromptRouter<Request: Sendable, Response: Sendable> {
     // MARK: - Types
 
     private struct Pending {
         let threadID: UUID
         let turnID: UUID
-        let request: SecretPromptRequest
-        let continuation: CheckedContinuation<SecretPromptResponse, Never>
+        let request: Request
+        let continuation: CheckedContinuation<Response, Never>
     }
 
     // MARK: - Variables
 
-    var onChanged: (@MainActor (_ threadID: UUID, _ request: SecretPromptRequest?) -> Void)?
-    private var pending: [UUID: Pending] = [:]
+    var onChanged: (@MainActor (_ threadID: UUID, _ request: Request?) -> Void)?
+    /// In the order they were asked.
+    private var pending: [Pending] = []
+    private let id: @Sendable (Request) -> UUID
+    private let cancelled: Response
+
+    // MARK: - Initializers
+
+    init(id: @escaping @Sendable (Request) -> UUID, cancelled: Response) {
+        (self.id, self.cancelled) = (id, cancelled)
+    }
 
     // MARK: - Actions
 
-    func pendingRequest(for threadID: UUID) -> SecretPromptRequest? {
-        pending.values.first { $0.threadID == threadID }?.request
-    }
-
-    func request(
-        _ request: SecretPromptRequest, threadID: UUID, turnID: UUID
-    ) async -> SecretPromptResponse {
-        let id = request.requestID
+    func request(_ request: Request, threadID: UUID, turnID: UUID) async -> Response {
+        let requestID = id(request)
         return await withTaskCancellationHandler {
             await withCheckedContinuation { continuation in
                 guard !Task.isCancelled else {
-                    continuation.resume(returning: .cancelled)
+                    continuation.resume(returning: cancelled)
                     return
                 }
-                pending[id] = Pending(
-                    threadID: threadID, turnID: turnID, request: request, continuation: continuation)
-                onChanged?(threadID, request)
+                pending.append(
+                    Pending(threadID: threadID, turnID: turnID, request: request, continuation: continuation))
+                show(in: threadID)
             }
         } onCancel: {
             Task { @MainActor [weak self] in
-                self?.resolve(requestID: id, response: .cancelled)
+                guard let self else { return }
+                self.answer(requestID, with: self.cancelled)
             }
         }
     }
 
-    func answer(requestID: UUID, values: [String: String], approved: Bool) {
-        resolve(
-            requestID: requestID,
-            response: approved ? SecretPromptResponse(approved: true, values: values) : .cancelled)
+    /// False when nobody waits for it any more.
+    @discardableResult
+    func answer(_ requestID: UUID, with response: Response) -> Bool {
+        guard let index = pending.firstIndex(where: { id($0.request) == requestID }) else { return false }
+        let entry = pending.remove(at: index)
+        show(in: entry.threadID)
+        entry.continuation.resume(returning: response)
+        return true
     }
 
     func cancel(threadID: UUID? = nil, turnID: UUID? = nil) {
-        guard !pending.isEmpty else { return }
-        let ids = pending.compactMap {
-            (threadID == nil || $0.value.threadID == threadID) && (turnID == nil || $0.value.turnID == turnID)
-                ? $0.key : nil
+        for entry in pending
+        where (threadID == nil || entry.threadID == threadID) && (turnID == nil || entry.turnID == turnID) {
+            answer(id(entry.request), with: cancelled)
         }
-        for id in ids { resolve(requestID: id, response: .cancelled) }
     }
 
-    private func resolve(requestID: UUID, response: SecretPromptResponse) {
-        guard let entry = pending.removeValue(forKey: requestID) else { return }
-        onChanged?(entry.threadID, pendingRequest(for: entry.threadID))
-        entry.continuation.resume(returning: response)
-    }
+    private func show(in threadID: UUID) { onChanged?(threadID, pending.first { $0.threadID == threadID }?.request) }
 }
+
+typealias OhmAskSecretRouter = OhmAskPromptRouter<SecretPromptRequest, SecretPromptResponse>
+typealias OhmAskQuestionRouter = OhmAskPromptRouter<UserQuestionRequest, UserQuestionResponse>
 
 /// Routes each turn's approval questions to that turn's own card while it runs.
 @MainActor

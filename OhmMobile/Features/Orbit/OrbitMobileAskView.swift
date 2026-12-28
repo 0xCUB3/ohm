@@ -133,6 +133,7 @@ struct OrbitMobileAskView: View {
                 .frame(maxWidth: .infinity, alignment: .leading)
                 .transition(OhmMotion.inPlaceTransition)
             }
+            OrbitMobileAskQuestion(model: model)
             OrbitMobileAskTabs(model: model)
             OrbitMobileAskDraftAttachments(model: model)
             if showsPad {
@@ -151,7 +152,8 @@ struct OrbitMobileAskView: View {
             } else if horizontalSizeClass == .regular {
                 card
             } else {
-                OrbitMobilePromptOptions(model: model, edgeInset: 16)
+                // An answer goes with none of them.
+                if model.pendingQuestion == nil { OrbitMobilePromptOptions(model: model, edgeInset: 16) }
                 HStack(alignment: .bottom, spacing: 8) {
                     OrbitMobilePromptField(model: model, followsPresentation: false)
                         .padding(.vertical, 13)
@@ -169,6 +171,7 @@ struct OrbitMobileAskView: View {
             }
         }
         .animation(OhmMotion.resolved(OhmMotion.chrome, reduceMotion: reduceMotion), value: returnTab?.id)
+        .animation(OhmMotion.resolved(OhmMotion.chrome, reduceMotion: reduceMotion), value: model.pendingQuestion?.id)
         .frame(maxWidth: OrbitMobileAskConversation.readingWidth)
         .padding(.horizontal, 16)
         .padding(.top, 8)

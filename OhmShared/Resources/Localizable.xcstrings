@@ -1665,6 +1665,9 @@
     "AI Providers": {},
     "AI features": {},
     "AI in Ohm": {},
+    "Answered": {
+      "extractionState": "manual"
+    },
     "API key": {},
     "About": {},
     "About Ohm": {},
@@ -2276,8 +2279,20 @@
     "Ask “%@”": {},
     "Ask, agents, and memory": {},
     "Ask, browser agents, memory, and your AI providers.": {},
+    "Asked a question": {
+      "extractionState": "manual"
+    },
     "Asked an agent": {},
+    "Asked you": {
+      "extractionState": "manual"
+    },
+    "asked you": {
+      "extractionState": "manual"
+    },
     "Asking an agent": {},
+    "Asking you": {
+      "extractionState": "manual"
+    },
     "At least %lld characters": {},
     "Attach": {},
     "Attach Current Page": {},
@@ -3598,6 +3613,9 @@
     "Could not save access change.": {},
     "Could not save provider settings.": {},
     "Could not send code. Try Open Page.": {},
+    "Could not send your answer. Try again.": {
+      "extractionState": "manual"
+    },
     "Couldn’t Clear Cache": {},
     "Couldn’t Clear Cookies": {},
     "Couldn’t Load Report": {},
@@ -6472,6 +6490,9 @@
       }
     },
     "Next Message": {},
+    "Next Question": {
+      "extractionState": "manual"
+    },
     "Next Space": {
       "localizations": {
         "ar": {
@@ -6511,6 +6532,9 @@
     "No AGENTS.md or CLAUDE.md": {},
     "No Active Agents": {},
     "No Agent Activity": {},
+    "No answer": {
+      "extractionState": "manual"
+    },
     "No Apps": {},
     "No Archived Tabs": {
       "localizations": {
@@ -7434,6 +7458,9 @@
     "Optional": {},
     "Options for %@": {},
     "Or": {},
+    "Or write your answer to this question…": {
+      "extractionState": "manual"
+    },
     "Orange": {},
     "Orchid": {},
     "Order": {},
@@ -7989,6 +8016,9 @@
       }
     },
     "Previous Message": {},
+    "Previous Question": {
+      "extractionState": "manual"
+    },
     "Previous Space": {
       "localizations": {
         "ar": {
@@ -8159,6 +8189,9 @@
           }
         }
       }
+    },
+    "Question %lld of %lld": {
+      "extractionState": "manual"
     },
     "Queue": {},
     "Queue Follow-Up": {},
@@ -10011,6 +10044,9 @@
     "Some incoming changes still need to be recovered.": {},
     "Some of this browsing session can’t be synced.": {},
     "Some sites may be missing.": {},
+    "Something else…": {
+      "extractionState": "manual"
+    },
     "Songs": {},
     "Sort": {},
     "Sort By": {},
@@ -10387,6 +10423,9 @@
     "Sub-Spaces": {},
     "Subagent": {},
     "Subagent needs approval": {},
+    "Submit": {
+      "extractionState": "manual"
+    },
     "Subscribe to any list by its address. It updates with the built-in lists.": {},
     "Substitutions": {},
     "Suggest New Password": {},
@@ -12019,6 +12058,12 @@
     "Working…": {},
     "Wrap Lines": {},
     "Write a short report in Ohm, and see everything in it before you share it.": {},
+    "Write your answer…": {
+      "extractionState": "manual"
+    },
+    "Write your own answer…": {
+      "extractionState": "manual"
+    },
     "Writing in %@": {
       "extractionState": "manual"
     },
