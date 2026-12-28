@@ -475,6 +475,8 @@ extension AskSessionStore {
     }
 
     func deliverScheduledTask(_ task: OhmScheduledTask) async -> Bool {
+        // Nobody may have opened Agents since Ohm started.
+        if runsLocally, providers.isEmpty { await refreshProviders() }
         do { try checkScheduledWake(task) } catch { return false }
         let expectedWorkspace = Self.nonEmpty(task.workspacePath)
         let bound = task.boundThreadID.flatMap { thread($0) }
@@ -499,7 +501,8 @@ extension AskSessionStore {
                 $0.isFolderAgents = bound.isFolderAgents
             }
         }
-        guard let target = thread(fresh.id), isVisible(target), sendBlocker(in: target) == nil else {
+        // One no agent can run fails as a chat, which says why on every device.
+        guard let target = thread(fresh.id), isVisible(target) else {
             deleteThread(fresh.id)
             return false
         }

@@ -64,6 +64,19 @@ final class AskOrchestrationTests: XCTestCase {
         return store
     }
 
+    /// Ohm finds its agents once something asks for them, which after a restart may be the task itself.
+    func testAScheduledTaskRunsBeforeAnyoneOpenedAgents() async throws {
+        let store = makeStore(local: makeBackend())
+        XCTAssertTrue(store.providers.isEmpty)
+        let task = OhmScheduledTask(
+            title: "Daily digest", prompt: "Run digest", schedule: .fixedTime(hour: 17, minute: 0, weekdays: []),
+            ownerSpaceID: UUID(), freshSession: true)
+        let delivered = await store.deliverScheduledTask(task)
+        XCTAssertTrue(delivered)
+        XCTAssertFalse(store.providers.isEmpty)
+        XCTAssertEqual(store.threads.first?.turns.last?.prompt, "Run digest")
+    }
+
     func testASubagentWorksOnTheChatsOwnModelUnlessAnotherIsNamed() async throws {
         let backend = makeBackend()
         let store = makeStore(local: backend)

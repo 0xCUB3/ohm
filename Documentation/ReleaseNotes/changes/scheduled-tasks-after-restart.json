@@ -1,0 +1,12 @@
+{
+  "entries": [
+    {
+      "id": "scheduled-tasks-after-restart",
+      "category": "fixed",
+      "platforms": [
+        "mac"
+      ],
+      "message": "Scheduled tasks run after a restart even if you haven't opened Agents, and one that can't run shows up as a chat that says why."
+    }
+  ]
+}
