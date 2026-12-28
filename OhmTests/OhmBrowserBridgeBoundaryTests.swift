@@ -978,6 +978,7 @@ final class OhmBrowserBridgeBoundaryTests: XCTestCase {
             return page.credentialState.fillRequest != nil
         }
         // A password field left in focus keeps the Mac's secure input on for the tests after this one.
+        _ = try await page.webView.evaluateJavaScript("document.activeElement.blur()")
         page.webView.window?.makeFirstResponder(nil)
     }
 
