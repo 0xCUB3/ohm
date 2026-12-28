@@ -1,7 +1,16 @@
 import OhmAgentRuntime
 import SwiftUI
 
+/// Remote simulator or emulator streamed over an existing `AskTakeoverController` session.
+struct OrbitDeviceRemoteContext {
+    let sessionID: UUID
+    let controller: AskTakeoverController
+    let device: AskRemoteSurface
+    let hostName: String
+}
+
 /// Single-window dock hosting a booted simulator or emulator without opening a separate OS window.
+/// Serves both local devices and remote devices streamed from a paired Mac through the same bezel and controls.
 /// Allocates zero surface handles, timers, or polling tasks when no device is open or hidden.
 struct OrbitDeviceDockView: View {
     // MARK: - Static Variables
@@ -15,6 +24,7 @@ struct OrbitDeviceDockView: View {
 
     let controller: OhmDeviceController
     @Binding var activeDevice: OhmDeviceInfo?
+    var remote: OrbitDeviceRemoteContext? = nil
     var isVisible: Bool = true
     var pendingRequestedDeviceID: String?
     var openError: (deviceID: String, message: String)?
@@ -42,6 +52,7 @@ struct OrbitDeviceDockView: View {
     @State private var hasAgentLease = false
     @State private var lastLeaseRefreshID: String?
     private var hasBootedDevice: Bool { activeDevice?.isBooted == true }
+    private var isRemote: Bool { remote != nil }
 
     /// Resolves a framebuffer aspect ratio from live content size, device metadata, or platform defaults.
     static func aspectRatio(for device: OhmDeviceInfo?, contentSize: CGSize? = nil) -> CGFloat {
@@ -61,6 +72,15 @@ struct OrbitDeviceDockView: View {
         }
     }
 
+    /// Resolves a remote simulator's aspect ratio from its live stream size, preview thumbnail, or device metadata.
+    static func aspectRatio(forRemote device: AskRemoteSurface, pictureSize: CGSize? = nil) -> CGFloat {
+        if let pictureSize, pictureSize.width > 0, pictureSize.height > 0 {
+            return pictureSize.width / pictureSize.height
+        }
+        if let aspect = device.aspect, aspect > 0 { return aspect }
+        return device.title.localizedCaseInsensitiveContains("iPad") ? 3.0 / 4.0 : 9.0 / 19.5
+    }
+
     // MARK: - Body
 
     var body: some View {
@@ -70,8 +90,9 @@ struct OrbitDeviceDockView: View {
             surfaceArea
         }
         .background(Color(nsColor: .windowBackgroundColor))
-        .task(id: isVisible) { if isVisible { await refreshDevices(forceRefresh: false) } }
-        .task(id: activeDevice?.id) {
+        .task(id: isVisible && !isRemote) { if isVisible && !isRemote { await refreshDevices(forceRefresh: false) } }
+        .task(id: isRemote ? nil : activeDevice?.id) {
+            guard !isRemote else { return }
             syncDeviceControls(for: activeDevice)
             guard let id = activeDevice?.id else {
                 (canShutDown, hasAgentLease, lastLeaseRefreshID) = (false, false, nil)
@@ -98,16 +119,82 @@ struct OrbitDeviceDockView: View {
     // MARK: - Actions - Chrome
 
     private var headerBar: some View {
+        Group {
+            if let remote {
+                remoteHeaderBar(remote)
+            } else {
+                localHeaderBar
+            }
+        }
+        .padding(.horizontal, 6).frame(height: 34)
+    }
+
+    private func remoteHeaderBar(_ remote: OrbitDeviceRemoteContext) -> some View {
+        let isLive =
+            remote.controller.phase == .live && remote.controller.hasPicture && !remote.controller.isReconnecting
+        let isBusy =
+            remote.controller.phase == .idle || remote.controller.phase == .connecting
+            || remote.controller.phase == .waitingForApproval || remote.controller.isReconnecting
+            || (remote.controller.phase == .live && !remote.controller.hasPicture)
+        return HStack(spacing: 2) {
+            HStack(spacing: 5) {
+                if isLive {
+                    Circle()
+                        .fill(OhmStatusTone.success.color)
+                        .frame(width: 6, height: 6)
+                        .fixedSize()
+                } else if isBusy {
+                    ProgressView()
+                        .controlSize(.mini)
+                        .frame(width: 12, height: 12)
+                        .fixedSize()
+                } else {
+                    Image(systemName: remote.device.symbol)
+                        .font(.system(size: 11.5, weight: .medium))
+                        .foregroundStyle(.secondary)
+                        .fixedSize()
+                }
+                Text(verbatim: remote.device.title)
+                    .font(.system(size: 12, weight: .medium))
+                    .foregroundStyle(.primary)
+                    .lineLimit(1)
+                    .truncationMode(.tail)
+                    .layoutPriority(1)
+                Text(verbatim: remote.hostName)
+                    .font(.system(size: 11))
+                    .foregroundStyle(.secondary)
+                    .lineLimit(1)
+                    .truncationMode(.tail)
+            }
+            .padding(.horizontal, 7)
+            .frame(height: 24)
+            .accessibilityElement(children: .combine)
+            .accessibilityIdentifier("orbit-device-remote-title")
+            if remote.device.isWorking {
+                agentBadge
+            }
+            Spacer(minLength: 4)
+            if remote.device.hasBackButton {
+                dockButton("chevron.backward", "Back", remote.controller.acceptsInput) {
+                    remote.controller.sendInputs(AskTakeoverInput.deviceBack)
+                }
+            }
+            dockButton("house", "Home", remote.controller.acceptsInput) {
+                remote.controller.sendInputs(AskTakeoverInput.deviceHome)
+            }
+            if let onCollapse {
+                dockButton("arrow.down.right.and.arrow.up.left", "Collapse to Chat", true, onCollapse)
+            }
+            dockButton("xmark", "Close Device Dock", true, closeDock)
+        }
+    }
+
+    private var localHeaderBar: some View {
         let isDark = appearance == .dark
         return HStack(spacing: 2) {
             devicePicker
             if hasBootedDevice, hasAgentLease {
-                Text("Agent")
-                    .font(.system(size: 10, weight: .semibold))
-                    .foregroundStyle(.secondary)
-                    .padding(.horizontal, 6).padding(.vertical, 2)
-                    .background(.quaternary, in: Capsule())
-                    .help(Text("An agent holds the primary lease on this device."))
+                agentBadge
             }
             Spacer(minLength: 4)
             dockButton("house", "Home", hasBootedDevice) { runAction(.button(.home)) }
@@ -131,7 +218,15 @@ struct OrbitDeviceDockView: View {
             }
             dockButton("xmark", "Close Device Dock", true, closeDock)
         }
-        .padding(.horizontal, 6).frame(height: 34)
+    }
+
+    private var agentBadge: some View {
+        Text("Agent")
+            .font(.system(size: 10, weight: .semibold))
+            .foregroundStyle(.secondary)
+            .padding(.horizontal, 6).padding(.vertical, 2)
+            .background(.quaternary, in: Capsule())
+            .help(Text("An agent holds the primary lease on this device."))
     }
 
     private var devicePicker: some View {
@@ -217,7 +312,9 @@ struct OrbitDeviceDockView: View {
 
     private var surfaceArea: some View {
         ZStack(alignment: .bottom) {
-            if let name = bootingName ?? pendingDeviceLabel {
+            if let remote {
+                remoteSurfaceArea(remote)
+            } else if let name = bootingName ?? pendingDeviceLabel {
                 VStack(spacing: 8) {
                     ProgressView().controlSize(.small)
                     Text(bootingName != nil ? "Booting \(name)…" : "Opening \(name)…")
@@ -237,11 +334,10 @@ struct OrbitDeviceDockView: View {
                 }
                 .frame(maxWidth: .infinity, maxHeight: .infinity)
             } else if let device = activeDevice, device.isBooted, isVisible {
-                let screenShape = RoundedRectangle(cornerRadius: 20, style: .continuous)
-                ZStack {
-                    Color.black
+                bezel(aspectRatio: Self.aspectRatio(for: device, contentSize: contentSizeByDevice[device.id])) {
                     OrbitDeviceSurfaceView(
-                        controller: controller, device: device, isActive: isVisible,
+                        source: .local(controller: controller, device: device),
+                        isActive: isVisible,
                         onInputFeedback: { if !$0.ok, let note = $0.note { showStatus(note) } },
                         onContentSizeChange: { size in
                             guard contentSizeByDevice[device.id] != size else { return }
@@ -249,22 +345,6 @@ struct OrbitDeviceDockView: View {
                         }
                     )
                 }
-                .aspectRatio(
-                    Self.aspectRatio(for: device, contentSize: contentSizeByDevice[device.id]),
-                    contentMode: .fit
-                )
-                .clipShape(screenShape)
-                .overlay {
-                    screenShape.strokeBorder(
-                        Color.primary.opacity(colorScheme == .dark ? 0.16 : 0.12), lineWidth: 0.75)
-                }
-                .shadow(
-                    color: .black.opacity(colorScheme == .dark ? 0.40 : 0.14),
-                    radius: colorScheme == .dark ? 12 : 8, y: 3
-                )
-                .padding(10)
-                .frame(maxWidth: .infinity, maxHeight: .infinity)
-                .background(Color(nsColor: .underPageBackgroundColor))
             } else {
                 ContentUnavailableView(
                     "No Device Open", systemImage: "iphone",
@@ -278,6 +358,109 @@ struct OrbitDeviceDockView: View {
                     .background(.regularMaterial, in: Capsule()).padding(10).transition(.opacity)
             }
         }
+        .accessibilityIdentifier("orbit-device-dock")
+    }
+
+    @ViewBuilder
+    private func remoteSurfaceArea(_ remote: OrbitDeviceRemoteContext) -> some View {
+        let takeover = remote.controller
+        switch takeover.phase {
+        case .stopped(let problem):
+            ContentUnavailableView {
+                Label(problem.title, systemImage: problem.symbol)
+            } description: {
+                VStack(spacing: 8) {
+                    if let detail = problem.detail { Text(verbatim: detail) }
+                    if problem.waitCondition != nil {
+                        HStack(spacing: 6) {
+                            ProgressView().controlSize(.small)
+                            Text("Waiting for \(remote.hostName)…").font(.caption).foregroundStyle(.secondary)
+                        }
+                    }
+                }
+            } actions: {
+                if problem.isRetryable {
+                    Button("Retry", systemImage: "arrow.clockwise") { takeover.retry() }
+                        .labelStyle(.titleAndIcon)
+                }
+            }
+            .frame(maxWidth: .infinity, maxHeight: .infinity)
+        case .waitingForApproval:
+            VStack(spacing: 8) {
+                ProgressView().controlSize(.small)
+                Text("Waiting for approval on \(remote.hostName)…")
+                    .font(.callout.weight(.medium))
+                Text("Approve control in Ohm on \(remote.hostName).")
+                    .font(.caption).foregroundStyle(.secondary)
+                    .multilineTextAlignment(.center)
+                    .padding(.horizontal, 16)
+            }
+            .frame(maxWidth: .infinity, maxHeight: .infinity)
+        case .idle, .connecting, .live, .switching:
+            let ratio = Self.aspectRatio(
+                forRemote: remote.device,
+                pictureSize: takeover.hasPicture ? takeover.pictureSize : nil)
+            bezel(aspectRatio: ratio) {
+                if takeover.hasPicture && (takeover.phase == .live || takeover.isReconnecting) {
+                    OrbitDeviceSurfaceView(
+                        source: .remote(
+                            controller: takeover, device: remote.device, hostName: remote.hostName),
+                        isActive: isVisible
+                    )
+                    .opacity(takeover.isReconnecting ? 0.65 : 1)
+                } else {
+                    ZStack {
+                        if remote.device.previewJPEG != nil {
+                            OrbitAskRemotePreviewImage(surface: remote.device, symbolSize: 28, placeholderRingSize: 18)
+                                .opacity(0.6)
+                        }
+                        ProgressView()
+                            .controlSize(.small)
+                            .environment(\.colorScheme, .dark)
+                    }
+                }
+            }
+            if takeover.isReconnecting {
+                HStack(spacing: 6) {
+                    ProgressView().controlSize(.mini)
+                    Text("Reconnecting…").font(.caption).foregroundStyle(.secondary)
+                }
+                .padding(.horizontal, 10).padding(.vertical, 5)
+                .background(.regularMaterial, in: Capsule())
+                .padding(10)
+            } else if takeover.phase == .live && takeover.hasPicture && !takeover.isControlling {
+                HStack(spacing: 8) {
+                    Text("Control is paused").font(.caption).foregroundStyle(.secondary)
+                    Button("Request Control") { takeover.setControlling(true) }
+                        .buttonStyle(.borderedProminent)
+                        .controlSize(.mini)
+                }
+                .padding(.leading, 10).padding(.trailing, 6).padding(.vertical, 5)
+                .background(.regularMaterial, in: Capsule())
+                .padding(10)
+            }
+        }
+    }
+
+    private func bezel<Content: View>(aspectRatio: CGFloat, @ViewBuilder content: () -> Content) -> some View {
+        let screenShape = RoundedRectangle(cornerRadius: 20, style: .continuous)
+        return ZStack {
+            Color.black
+            content()
+        }
+        .aspectRatio(aspectRatio, contentMode: .fit)
+        .clipShape(screenShape)
+        .overlay {
+            screenShape.strokeBorder(
+                Color.primary.opacity(colorScheme == .dark ? 0.16 : 0.12), lineWidth: 0.75)
+        }
+        .shadow(
+            color: .black.opacity(colorScheme == .dark ? 0.40 : 0.14),
+            radius: colorScheme == .dark ? 12 : 8, y: 3
+        )
+        .padding(10)
+        .frame(maxWidth: .infinity, maxHeight: .infinity)
+        .background(Color(nsColor: .underPageBackgroundColor))
     }
 
     private var pendingDeviceLabel: String? {
@@ -383,7 +566,7 @@ struct OrbitDeviceDockView: View {
     }
 
     private func closeDock() {
-        if onClose == nil, let id = activeDevice?.id {
+        if !isRemote, onClose == nil, let id = activeDevice?.id {
             Task { await controller.releaseLease(deviceID: id, owner: Self.leaseOwner) }
         }
         onClose?()
@@ -421,6 +604,7 @@ struct OrbitDeviceCompactPreviewCard: View {
 
     let controller: OhmDeviceController
     let activeDevice: OhmDeviceInfo?
+    var remote: OrbitDeviceRemoteContext? = nil
     let isVisible: Bool
     let hasAgentLease: Bool
     var pendingRequestedDeviceID: String?
@@ -433,12 +617,35 @@ struct OrbitDeviceCompactPreviewCard: View {
     @State private var isHovered = false
     @State private var contentSizeByDevice: [String: CGSize] = [:]
 
-    private var hasBootedDevice: Bool { activeDevice?.isBooted == true }
-    private var displayName: String { activeDevice?.name ?? pendingRequestedDeviceID ?? String(localized: "Device") }
+    private var hasBootedDevice: Bool {
+        if let remote {
+            return remote.controller.phase == .live && remote.controller.hasPicture && !remote.controller.isReconnecting
+        }
+        return activeDevice?.isBooted == true
+    }
+    private var showsAgentBadge: Bool { remote?.device.isWorking ?? (hasBootedDevice && hasAgentLease) }
+    private var displayName: String {
+        remote?.device.title ?? activeDevice?.name ?? pendingRequestedDeviceID ?? String(localized: "Device")
+    }
+    private var isPending: Bool {
+        if let remote {
+            return remote.controller.phase == .idle || remote.controller.phase == .connecting
+                || remote.controller.phase == .waitingForApproval || remote.controller.isReconnecting
+                || (remote.controller.phase == .live && !remote.controller.hasPicture)
+        }
+        return pendingRequestedDeviceID != nil
+    }
 
     private var screenSize: CGSize {
-        let ratio = OrbitDeviceDockView.aspectRatio(
-            for: activeDevice, contentSize: activeDevice.flatMap { contentSizeByDevice[$0.id] })
+        let ratio =
+            if let remote {
+                OrbitDeviceDockView.aspectRatio(
+                    forRemote: remote.device,
+                    pictureSize: remote.controller.hasPicture ? remote.controller.pictureSize : nil)
+            } else {
+                OrbitDeviceDockView.aspectRatio(
+                    for: activeDevice, contentSize: activeDevice.flatMap { contentSizeByDevice[$0.id] })
+            }
         let maxW: CGFloat = ratio > 1.1 ? 228 : 156
         let maxH: CGFloat = ratio > 1.1 ? 140 : 252
         let width = min(maxW, maxH * ratio)
@@ -485,12 +692,12 @@ struct OrbitDeviceCompactPreviewCard: View {
                     .fill(OhmStatusTone.success.color)
                     .frame(width: 6, height: 6)
                     .fixedSize()
-            } else if pendingRequestedDeviceID != nil {
+            } else if isPending {
                 ProgressView()
                     .controlSize(.mini)
                     .fixedSize()
             } else {
-                Image(systemName: "iphone")
+                Image(systemName: remote?.device.symbol ?? "iphone")
                     .font(.system(size: 10, weight: .medium))
                     .foregroundStyle(.secondary)
                     .fixedSize()
@@ -500,7 +707,14 @@ struct OrbitDeviceCompactPreviewCard: View {
                 .foregroundStyle(.primary)
                 .lineLimit(1)
                 .truncationMode(.tail)
-            if hasBootedDevice, hasAgentLease {
+            if let remote {
+                Text(verbatim: remote.hostName)
+                    .font(.system(size: 9.5))
+                    .foregroundStyle(.secondary)
+                    .lineLimit(1)
+                    .truncationMode(.tail)
+            }
+            if showsAgentBadge {
                 Text("Agent")
                     .font(.system(size: 9, weight: .semibold))
                     .foregroundStyle(.secondary)
@@ -530,7 +744,40 @@ struct OrbitDeviceCompactPreviewCard: View {
     private func previewBody(screen: CGSize, shape: RoundedRectangle) -> some View {
         ZStack {
             Color.black
-            if let openError {
+            if let remote {
+                if case .stopped(let problem) = remote.controller.phase {
+                    VStack(spacing: 6) {
+                        Image(systemName: problem.symbol)
+                            .font(.system(size: 14, weight: .medium))
+                            .foregroundStyle(.secondary)
+                        if problem.isRetryable {
+                            Button("Retry") { remote.controller.retry() }
+                                .buttonStyle(.borderless)
+                                .font(.system(size: 11, weight: .medium))
+                        }
+                    }
+                } else if remote.controller.hasPicture
+                    && (remote.controller.phase == .live || remote.controller.isReconnecting), isVisible
+                {
+                    OrbitDeviceSurfaceView(
+                        source: .remote(
+                            controller: remote.controller, device: remote.device, hostName: remote.hostName),
+                        isActive: isVisible,
+                        isInteractive: false
+                    )
+                    .opacity(remote.controller.isReconnecting ? 0.65 : 1)
+                } else {
+                    ZStack {
+                        if remote.device.previewJPEG != nil {
+                            OrbitAskRemotePreviewImage(surface: remote.device, symbolSize: 20, placeholderRingSize: 14)
+                                .opacity(0.6)
+                        }
+                        ProgressView()
+                            .controlSize(.small)
+                            .environment(\.colorScheme, .dark)
+                    }
+                }
+            } else if let openError {
                 VStack(spacing: 6) {
                     Image(systemName: "exclamationmark.triangle")
                         .font(.system(size: 14, weight: .medium))
@@ -543,8 +790,7 @@ struct OrbitDeviceCompactPreviewCard: View {
                 }
             } else if let device = activeDevice, device.isBooted, isVisible {
                 OrbitDeviceSurfaceView(
-                    controller: controller,
-                    device: device,
+                    source: .local(controller: controller, device: device),
                     isActive: isVisible,
                     isInteractive: false,
                     onContentSizeChange: { size in

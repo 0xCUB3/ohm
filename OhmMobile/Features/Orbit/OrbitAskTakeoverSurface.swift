@@ -207,7 +207,9 @@ final class TakeoverUIView: UIView, UITextFieldDelegate, UIGestureRecognizerDele
         let field = self.state?.field
         let previousKind = self.state?.fieldKind
         self.state = state
-        accessibilityLabel = String(localized: "\(state.mac)’s screen")
+        accessibilityLabel =
+            state.deviceName.map { String(localized: "\($0) on \(state.mac)") }
+            ?? String(localized: "\(state.mac)’s screen")
         canvas.picture = state.picture
         measure()
         let isAsked = asked != askedZoom && asked != zoom
