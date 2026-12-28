@@ -1,1 +1,1 @@
-List providers, models, efforts, linked Macs, and current chat delegation state. Macs are for naming in `target.mac`; none is chosen for you.
+List available models on this chat's own provider first, plus other ready providers, linked Macs, and current delegation state. Use only if your provider's models are not already listed in turn context or you need another provider or Mac.

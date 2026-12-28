@@ -891,25 +891,54 @@ public enum AgentToolCatalog {
                 required: ["command"], destructive: true),
             ro(
                 "orchestrator_capabilities",
-                ["search": str("Optional provider/model filter. Call once before delegate_task if unsure of IDs.")]),
+                [
+                    "search": str(
+                        "Optional provider/model filter. Lists your own provider's models first, then other providers and linked Macs."
+                    )
+                ]),
             schema(
                 "delegate_task",
                 [
-                    "task": str("Self-contained prompt for the fresh child agent"),
+                    "task": str(
+                        "Self-contained objective, constraints, and expected compact output with sources. Omit only when passing tasks."
+                    ),
+                    "context": str(
+                        "Optional shared background or constraints prepended to every task, so you write it once when spawning several."
+                    ),
+                    "tasks": arr(
+                        obj(
+                            [
+                                "task": str("Focused objective for this subagent"),
+                                "title": str("Short 3-5 word label shown in the chat timeline"),
+                                "role": s,
+                                "target": obj(
+                                    [
+                                        "provider": s, "model": s, "effort": s, "mac": s,
+                                        "workspace": str("Folder path on another Mac. Omit to use this chat's repo"),
+                                    ], "Overrides top-level target for this item"),
+                                "readOnly": bool(nil, "Overrides top-level readOnly for this item"),
+                                "isolation": iso,
+                            ], required: ["task"]),
+                        "Spawn up to \(AgentDelegationLimits.maxActiveSubagents) independent subagents in one parallel call"
+                    ),
                     "target": obj(
                         [
                             "provider": s, "model": s, "effort": s, "mac": s,
                             "workspace": str("Folder path on another Mac. Omit to use this chat's repository there"),
                         ],
-                        "Call orchestrator_capabilities once if unsure of exact provider/model IDs"),
-                    "title": s, "role": s,
+                        "Optional. Omit model to inherit this chat's model; pass a model ID from your own provider's list to pick another (no provider needed)."
+                    ),
+                    "title": str("Short 3-5 word label shown in the chat timeline"), "role": s,
+                    "readOnly": bool(
+                        false,
+                        "true restricts the child to read-only tools (cannot edit, submit, or navigate existing tabs)"),
                     "isolation": iso,
                     "mode": en(
                         ["async", "wait"], "async",
                         "async wakes this thread automatically with the child's full final summary; "
                             + "do not poll task_status or call thread_read unless you need earlier turns"),
                     "timeoutMs": int(min: 1_000, max: 45_000),
-                ], required: ["task"]),
+                ]),
             ro(
                 "task_status",
                 [
@@ -1672,15 +1701,7 @@ public actor AgentToolDispatcher {
             return try encodeCodable(
                 await requireOrchestrationHost(context: context).capabilities(search: Self.str("search", args)))
         case "delegate_task":
-            let host = try requireOrchestrationHost(context: context)
-            let req = AgentDelegateTaskRequest(
-                task: try Self.req("task", args),
-                target: (args["target"] as? [String: Any]).map(Self.orchestrationTarget),
-                title: Self.str("title", args), role: Self.str("role", args),
-                isolation: (Self.str("isolation", args)).flatMap(AgentDelegationIsolation.init(rawValue:)) ?? .shared,
-                mode: (Self.str("mode", args)).flatMap(AgentDelegationMode.init(rawValue:)) ?? .async,
-                timeoutMs: Self.int("timeoutMs", args), callerTrustDial: await context.currentPermissions().mode)
-            return try encodeCodable(try await host.delegateTask(req))
+            return try await executeDelegateTask(args: args, context: context)
         case "task_status":
             return try encodeCodable(
                 try await requireOrchestrationHost(context: context).taskStatus(
@@ -4252,12 +4273,77 @@ public actor AgentToolDispatcher {
     }
     private static func isAllowedInLookMode(toolName: String, args: [String: Any] = [:]) -> Bool {
         guard readOnlyTools.contains(toolName) else { return false }
-        if toolName == "delegate_task",
-            trimmed(Self.str("isolation", args)).lowercased() == AgentDelegationIsolation.worktree.rawValue
-        {
-            return false
+        if toolName == "delegate_task" {
+            let worktree = AgentDelegationIsolation.worktree.rawValue
+            if trimmed(Self.str("isolation", args)).lowercased() == worktree { return false }
+            if let items = args["tasks"] as? [[String: Any]],
+                items.contains(where: { trimmed(Self.str("isolation", $0)).lowercased() == worktree })
+            {
+                return false
+            }
         }
         return true
+    }
+
+    private func executeDelegateTask(args: [String: Any], context: AgentPolicyContext) async throws -> String {
+        let host = try requireOrchestrationHost(context: context)
+        let callerDial = await context.currentPermissions().mode
+        let sharedContext = Self.trimmed(Self.str("context", args))
+        let defaultTarget = (args["target"] as? [String: Any]).map(Self.orchestrationTarget)
+        let defaultIsolation =
+            (Self.str("isolation", args)).flatMap(AgentDelegationIsolation.init(rawValue:)) ?? .shared
+        let defaultMode = (Self.str("mode", args)).flatMap(AgentDelegationMode.init(rawValue:)) ?? .async
+        let defaultReadOnly = Self.flag("readOnly", args, false)
+        let timeoutMs = Self.int("timeoutMs", args)
+        func combined(_ task: String) -> String {
+            sharedContext.isEmpty ? task : "\(sharedContext)\n\nTask:\n\(task)"
+        }
+        if let rawTasks = args["tasks"] as? [[String: Any]] {
+            guard !rawTasks.isEmpty else { throw Self.invalid("delegate_task 'tasks' must not be empty.") }
+            guard rawTasks.count <= AgentDelegationLimits.maxActiveSubagents else {
+                throw AgentDelegationError.tooManyActive(max: AgentDelegationLimits.maxActiveSubagents)
+            }
+            let requests = try rawTasks.map { item -> AgentDelegateTaskRequest in
+                let text = try Self.req("task", item)
+                return AgentDelegateTaskRequest(
+                    task: combined(text),
+                    target: (item["target"] as? [String: Any]).map(Self.orchestrationTarget) ?? defaultTarget,
+                    title: Self.str("title", item), role: Self.str("role", item) ?? Self.str("role", args),
+                    isolation: (Self.str("isolation", item)).flatMap(AgentDelegationIsolation.init(rawValue:))
+                        ?? defaultIsolation,
+                    mode: defaultMode, timeoutMs: timeoutMs,
+                    readOnly: (item["readOnly"] as? Bool) ?? defaultReadOnly, callerTrustDial: callerDial)
+            }
+            var results: [Result<AgentDelegatedTaskStatus, any Error>?] = Array(repeating: nil, count: requests.count)
+            await withTaskGroup(of: (Int, Result<AgentDelegatedTaskStatus, any Error>).self) { group in
+                for (index, req) in requests.enumerated() {
+                    group.addTask {
+                        do { return (index, .success(try await host.delegateTask(req))) } catch {
+                            return (index, .failure(error))
+                        }
+                    }
+                }
+                for await (index, result) in group { results[index] = result }
+            }
+            let outcomes = results.compactMap { result -> String? in
+                guard let result else { return nil }
+                switch result {
+                case .success(let status):
+                    return (try? encodeCodable(status)) ?? Self.json(["status": status.status])
+                case .failure(let error):
+                    let message = (error as? LocalizedError)?.errorDescription ?? String(describing: error)
+                    return Self.json(["status": "failed", "error": message])
+                }
+            }
+            return "{\"tasks\":[\(outcomes.joined(separator: ","))]}"
+        }
+        let req = AgentDelegateTaskRequest(
+            task: combined(try Self.req("task", args)),
+            target: defaultTarget,
+            title: Self.str("title", args), role: Self.str("role", args),
+            isolation: defaultIsolation, mode: defaultMode, timeoutMs: timeoutMs,
+            readOnly: defaultReadOnly, callerTrustDial: callerDial)
+        return try encodeCodable(try await host.delegateTask(req))
     }
     private func enforceTrustDial(toolName: String, mode: TrustDialMode, args: [String: Any] = [:]) throws {
         guard mode == .look, !Self.isAllowedInLookMode(toolName: toolName, args: args) else { return }
