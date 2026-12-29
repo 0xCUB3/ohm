@@ -535,4 +535,59 @@ extension OhmScheduledTaskStoreTests {
             }
         }
     }
+
+    @Test("Decodes legacy tasks with notifyOnlyIfActionNeeded false and round-trips through store and MCP")
+    func notifyOnlyIfActionNeededPersistenceAndMCP() async throws {
+        let legacyJSON = """
+            {"id":"\(UUID().uuidString)","title":"Legacy","prompt":"Check",\
+            "schedule":{"interval":{"everySeconds":3600}},"enabled":true,"freshSession":true}
+            """
+        let legacy = try JSONDecoder().decode(OhmScheduledTask.self, from: Data(legacyJSON.utf8))
+        #expect(!legacy.notifyOnlyIfActionNeeded)
+
+        #expect(OhmScheduledTask.isQuietNoActionReply("NO_ACTION"))
+        #expect(OhmScheduledTask.isQuietNoActionReply("  NO_ACTION\n"))
+        #expect(!OhmScheduledTask.isQuietNoActionReply("no_action"))
+        #expect(!OhmScheduledTask.isQuietNoActionReply("NO_ACTION - nothing to report"))
+        #expect(!OhmScheduledTask.isQuietNoActionReply("Action needed"))
+
+        try await withStore { store, url in
+            let created = try store.create(
+                title: "Hourly check", prompt: "Check inbox", schedule: .interval(everySeconds: 3_600),
+                notifyOnlyIfActionNeeded: true)
+            let reloaded = try #require(OhmScheduledTaskStore(storeURL: url).task(id: created.id))
+            #expect(reloaded.notifyOnlyIfActionNeeded)
+            #expect(store.reply(for: reloaded)["notifyOnlyIfActionNeeded"] as? Bool == true)
+
+            let updated = try store.update(id: created.id) { $0.title = "Hourly quiet check" }
+            #expect(updated.notifyOnlyIfActionNeeded)
+
+            let thread = UUID()
+            let dispatcher = AgentToolDispatcher(
+                artifactsDirectory: url.deletingLastPathComponent(), scheduledTaskStore: store)
+            await dispatcher.setReactiveWatcherProviders(threadID: thread, pullRequestWatcher: nil)
+            let createCall = AgentToolCall(
+                name: "schedule_task",
+                argumentsJSON: OhmJSON.string([
+                    "action": "create", "title": "MCP quiet", "prompt": "Check CI",
+                    "scheduleType": "interval", "everySeconds": 3_600, "notifyOnlyIfActionNeeded": true,
+                ]))
+            let mcpCreated = await dispatcher.dispatch(
+                createCall, context: AgentPolicyContext(trustDialMode: .handsFree))
+            #expect(!mcpCreated.isError)
+            let mcpIDString = try #require(OhmJSON.parseObject(mcpCreated.contentJSON)?["id"] as? String)
+            let mcpID = try #require(UUID(uuidString: mcpIDString))
+            #expect(store.task(id: mcpID, ownerThreadID: thread)?.notifyOnlyIfActionNeeded == true)
+
+            let updateCall = AgentToolCall(
+                name: "schedule_task",
+                argumentsJSON: OhmJSON.string([
+                    "action": "update", "id": mcpID.uuidString, "notifyOnlyIfActionNeeded": false,
+                ]))
+            let mcpUpdated = await dispatcher.dispatch(
+                updateCall, context: AgentPolicyContext(trustDialMode: .handsFree))
+            #expect(!mcpUpdated.isError)
+            #expect(store.task(id: mcpID, ownerThreadID: thread)?.notifyOnlyIfActionNeeded == false)
+        }
+    }
 }

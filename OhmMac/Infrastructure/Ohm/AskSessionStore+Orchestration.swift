@@ -444,16 +444,20 @@ extension AskSessionStore {
             {
                 // Start the turn so the chat fails visibly with the normal message instead of falling back silently.
                 guard !updated.isRunning || task.sendMode == .auto else { return false }
+                let wakePrompt = Self.scheduledPrompt(
+                    task.prompt, notifyOnlyIfActionNeeded: task.notifyOnlyIfActionNeeded)
                 send(
-                    task.prompt, in: updated.id, clearsPendingAttachments: false,
+                    wakePrompt, in: updated.id, clearsPendingAttachments: false,
                     wakeNotification: .init(
-                        source: .scheduledTask, outcome: "fired", summary: task.title, taskIDs: [task.id.uuidString]),
+                        source: .scheduledTask, outcome: "fired", summary: task.title, taskIDs: [task.id.uuidString],
+                        notifyOnlyIfActionNeeded: task.notifyOnlyIfActionNeeded),
                     allowsProviderFallback: false)
                 return true
             }
             return deliverScheduledWake(
                 taskID: task.id.uuidString, title: task.title, prompt: task.prompt,
-                in: target.id, steerIfRunning: task.sendMode == .auto, allowsProviderFallback: !hasTaskModel)
+                in: target.id, steerIfRunning: task.sendMode == .auto, allowsProviderFallback: !hasTaskModel,
+                notifyOnlyIfActionNeeded: task.notifyOnlyIfActionNeeded)
         }
         guard let spaceID = task.ownerSpaceID ?? bound?.spaceID, isSpaceLocked?(spaceID) != true else { return false }
         let workspacePath = expectedWorkspace ?? bound?.workspacePath
@@ -480,10 +484,12 @@ extension AskSessionStore {
             deleteThread(fresh.id)
             return false
         }
+        let wakePrompt = Self.scheduledPrompt(task.prompt, notifyOnlyIfActionNeeded: task.notifyOnlyIfActionNeeded)
         send(
-            task.prompt, in: fresh.id, clearsPendingAttachments: false,
+            wakePrompt, in: fresh.id, clearsPendingAttachments: false,
             wakeNotification: .init(
-                source: .scheduledTask, outcome: "fired", summary: task.title, taskIDs: [task.id.uuidString]),
+                source: .scheduledTask, outcome: "fired", summary: task.title, taskIDs: [task.id.uuidString],
+                notifyOnlyIfActionNeeded: task.notifyOnlyIfActionNeeded),
             allowsProviderFallback: !hasTaskModel)
         return true
     }
@@ -491,18 +497,26 @@ extension AskSessionStore {
     @discardableResult
     func deliverScheduledWake(
         taskID: String, title: String, prompt: String, in threadID: UUID, steerIfRunning: Bool,
-        allowsProviderFallback: Bool = true
+        allowsProviderFallback: Bool = true, notifyOnlyIfActionNeeded: Bool = false
     ) -> Bool {
         guard let target = visibleThread(threadID), sendBlocker(in: target) == nil else { return false }
         let notification = AskWakeNotification(
-            source: .scheduledTask, outcome: "fired", summary: title, taskIDs: [taskID])
+            source: .scheduledTask, outcome: "fired", summary: title, taskIDs: [taskID],
+            notifyOnlyIfActionNeeded: notifyOnlyIfActionNeeded)
+        let wakePrompt = Self.scheduledPrompt(prompt, notifyOnlyIfActionNeeded: notifyOnlyIfActionNeeded)
         if steerIfRunning || !target.isRunning {
             send(
-                prompt, in: threadID, clearsPendingAttachments: false, wakeNotification: notification,
+                wakePrompt, in: threadID, clearsPendingAttachments: false, wakeNotification: notification,
                 allowsProviderFallback: allowsProviderFallback)
             return true
         }
-        return enqueueWake(notification, prompt: prompt, in: threadID, mode: .queue) != nil
+        return enqueueWake(notification, prompt: wakePrompt, in: threadID, mode: .queue) != nil
+    }
+
+    private static func scheduledPrompt(_ prompt: String, notifyOnlyIfActionNeeded: Bool) -> String {
+        guard notifyOnlyIfActionNeeded, !prompt.contains(OhmScheduledTask.quietCheckInstruction) else { return prompt }
+        let separator = prompt.contains(BrowserAskTurn.contextMarker) ? "\n\n" : BrowserAskTurn.contextMarker
+        return prompt + separator + OhmScheduledTask.quietCheckInstruction
     }
 
     func orchestratorThreadList(_ request: AgentThreadListRequest) throws -> AgentThreadListResult {

@@ -110,8 +110,8 @@ struct OhmCLI {
                      | screenshot <id> [--max-width <n>] [--format jpeg|png] [--out <path>] [--json]
                      | close <id> [--owner <name>] [--shutdown] [--json]
           ohm schedule list [--json]
-                       | create --title <t> --prompt <p> (--every <s> | --at <HH:MM> [--weekdays 1,2,...] | --once <iso8601> | --webhook) [--provider <p>] [--model <m>] [--effort <e>] [--cwd <path>] [--gate <command>] [--gate-timeout <seconds>] [--thread <uuid>] [--skip-if-busy] [--json]
-                       | update <id> [--title <t>] [--prompt <p>] [--provider <p>] [--model <m|default>] [--effort <e>] [--every <s> | --at <HH:MM> [--weekdays 1,2,...] | --once <iso8601> | --webhook] [--cwd <path>] [--gate <command>] [--gate-timeout <seconds>] [--skip-if-busy] [--json]
+                       | create --title <t> --prompt <p> (--every <s> | --at <HH:MM> [--weekdays 1,2,...] | --once <iso8601> | --webhook) [--provider <p>] [--model <m>] [--effort <e>] [--cwd <path>] [--gate <command>] [--gate-timeout <seconds>] [--thread <uuid>] [--skip-if-busy] [--notify-only-if-action-needed] [--json]
+                       | update <id> [--title <t>] [--prompt <p>] [--provider <p>] [--model <m|default>] [--effort <e>] [--every <s> | --at <HH:MM> [--weekdays 1,2,...] | --once <iso8601> | --webhook] [--cwd <path>] [--gate <command>] [--gate-timeout <seconds>] [--skip-if-busy] [--notify-only-if-action-needed] [--json]
                        | pause <id> [--json] | resume <id> [--json] | delete <id> [--json] | run <id> [--json]
           ohm mcp
           ohm connect [--install|--uninstall|--disconnect claude|codex|cursor|opencode|agy|pi|windsurf|zed|all]
@@ -1331,7 +1331,7 @@ struct OhmCLI {
 
     private static func handleSchedule(_ args: [String], target: OhmLiveTarget) {
         let parsed = parseFlags(
-            args, bools: ["--json", "--skip-if-busy", "--webhook"],
+            args, bools: ["--json", "--skip-if-busy", "--notify-only-if-action-needed", "--webhook"],
             valued: [
                 "--title", "--prompt", "--every", "--at", "--weekdays", "--once", "--gate", "--gate-timeout", "--cwd",
                 "--thread", "--provider", "--model", "--effort",
@@ -1396,6 +1396,7 @@ struct OhmCLI {
             payload["gateCommand"] = parsed.value("--gate")
             payload["gateTimeoutSeconds"] = parsed.requireInt("--gate-timeout", context: "ohm schedule create")
             payload["skipIfBusy"] = parsed.has("--skip-if-busy")
+            payload["notifyOnlyIfActionNeeded"] = parsed.has("--notify-only-if-action-needed")
             payload["provider"] = parsed.value("--provider")
             payload["model"] = parsed.value("--model")
             payload["effort"] = parsed.value("--effort")
@@ -1417,6 +1418,7 @@ struct OhmCLI {
             payload["gateCommand"] = parsed.value("--gate")
             payload["gateTimeoutSeconds"] = parsed.requireInt("--gate-timeout", context: "ohm schedule update")
             if parsed.has("--skip-if-busy") { payload["skipIfBusy"] = true }
+            if parsed.has("--notify-only-if-action-needed") { payload["notifyOnlyIfActionNeeded"] = true }
             applyTrigger(required: false, context: "ohm schedule update")
             if let cwd = parsed.value("--cwd") {
                 payload["workspacePath"] =

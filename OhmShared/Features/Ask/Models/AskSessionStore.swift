@@ -3565,9 +3565,10 @@ final class AskSessionStore {
             if let text, !text.isEmpty {
                 setTurn(turnID, in: id, syncsShell: false, notifiesThreads: false) { $0.reply = text }
             }
+            let suppressUnread = shouldSuppressUnreadOnCompletion(turnID: turnID, in: id)
             endTurn(turnID, in: id, as: .done, steps: .completed)
             syncDelegatedTask(of: id)
-            markUnreadIfUnseen(id)
+            if !suppressUnread { markUnreadIfUnseen(id) }
         case .failed(let message):
             let failure = AskFailure(message)
             if let chat = threadMetadata(id), canReport(chat) {
@@ -3629,19 +3630,24 @@ final class AskSessionStore {
         }
         closeTabsWhenIdle(of: id)
         let completedImplicitly = initialTurn.state.isRunning
+        let suppressUnread = completedImplicitly && shouldSuppressUnreadOnCompletion(turnID: turnID, in: id)
         if completedImplicitly { endTurn(turnID, in: id, as: .done, steps: .completed) }
         let turnState = threadMetadata(id)?.turns.first { $0.id == turnID }?.state
         if turnState == .done { writeTitle(for: id, after: turnID) }
         forgetPictures(of: id)
         defer { syncDelegatedTask(of: id) }
         if let current = threadMetadata(id), current.turns.last?.id == turnID, !current.isRunning {
-            if turnState != .done { pauseQueue(in: id) } else if completedImplicitly { markUnreadIfUnseen(id) }
+            if turnState != .done {
+                pauseQueue(in: id)
+            } else if completedImplicitly, !suppressUnread {
+                markUnreadIfUnseen(id)
+            }
             // A result that is there wakes the chat after a turn that failed as well.
             if turnState?.endedEarly == false { flushPendingWakes(in: id) }
             if threadMetadata(id)?.isRunning == true { return }
             if turnState == .done, !current.queue.isEmpty, runNextQueued(in: id) { return }
         }
-        if completedImplicitly, markUnreadIfUnseen(id) { return }
+        if completedImplicitly, !suppressUnread, markUnreadIfUnseen(id) { return }
         save()
         let activeReplies = _threads.lazy.filter(\.isRunning).compactMap { $0.turns.last?.reply }.filter { !$0.isEmpty }
         OrbitAskMarkdown.pruneFrozenEntries(keeping: Array(activeReplies))
@@ -3730,6 +3736,19 @@ final class AskSessionStore {
             }
             cursor -= 1
         }
+    }
+
+    private func shouldSuppressUnreadOnCompletion(turnID: UUID, in id: UUID) -> Bool {
+        guard let thread = threadMetadata(id),
+            let turn = thread.turns.first(where: { $0.id == turnID }),
+            turn.wakeNotification?.source == .scheduledTask,
+            turn.wakeNotification?.notifyOnlyIfActionNeeded == true,
+            turn.state == .running || turn.state == .done,
+            turn.pendingApprovals.isEmpty,
+            !thread.hasPendingPrompt,
+            turn.leftToPerson == nil
+        else { return false }
+        return AskWakeNotification.isQuietNoActionReply(turn.reply)
     }
 
     @discardableResult

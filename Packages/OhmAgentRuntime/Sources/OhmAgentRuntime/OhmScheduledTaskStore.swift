@@ -125,6 +125,7 @@ public struct OhmScheduledTask: Sendable, Codable, Identifiable, Equatable {
     public var gateCommand: String?
     public var gateTimeoutSeconds: Int
     public var skipIfBusy: Bool
+    public var notifyOnlyIfActionNeeded: Bool
     public var lastRunAt: Date?
     public var nextRunAt: Date?
     public var lastStatus: OhmScheduledTaskStatus?
@@ -134,6 +135,14 @@ public struct OhmScheduledTask: Sendable, Codable, Identifiable, Equatable {
     private enum LegacyCodingKeys: String, CodingKey {
         case gateScript
     }
+
+    // MARK: - Static Variables
+
+    public static let noActionSentinel = "NO_ACTION"
+    public static let quietCheckInstruction =
+        "If nothing requires the user's attention, reply with exactly \(noActionSentinel)."
+
+    // MARK: - Initializers
 
     public init(
         id: UUID = UUID(),
@@ -152,6 +161,7 @@ public struct OhmScheduledTask: Sendable, Codable, Identifiable, Equatable {
         gateCommand: String? = nil,
         gateTimeoutSeconds: Int = 30,
         skipIfBusy: Bool = false,
+        notifyOnlyIfActionNeeded: Bool = false,
         workspacePath: String? = nil,
         lastRunAt: Date? = nil,
         nextRunAt: Date? = nil,
@@ -175,6 +185,7 @@ public struct OhmScheduledTask: Sendable, Codable, Identifiable, Equatable {
         self.gateCommand = gateCommand
         self.gateTimeoutSeconds = ScheduledTaskGatePolicy().timeout(seconds: gateTimeoutSeconds)
         self.skipIfBusy = skipIfBusy
+        self.notifyOnlyIfActionNeeded = notifyOnlyIfActionNeeded
         self.workspacePath = workspacePath
         self.lastRunAt = lastRunAt
         self.nextRunAt = nextRunAt
@@ -209,6 +220,7 @@ public struct OhmScheduledTask: Sendable, Codable, Identifiable, Equatable {
         gateTimeoutSeconds = ScheduledTaskGatePolicy().timeout(
             seconds: try c.decodeIfPresent(Int.self, forKey: .gateTimeoutSeconds) ?? 30)
         skipIfBusy = try c.decodeIfPresent(Bool.self, forKey: .skipIfBusy) ?? false
+        notifyOnlyIfActionNeeded = try c.decodeIfPresent(Bool.self, forKey: .notifyOnlyIfActionNeeded) ?? false
         workspacePath = try c.decodeIfPresent(String.self, forKey: .workspacePath)
         lastRunAt = try c.decodeIfPresent(Date.self, forKey: .lastRunAt)
         nextRunAt = try c.decodeIfPresent(Date.self, forKey: .nextRunAt)
@@ -217,6 +229,13 @@ public struct OhmScheduledTask: Sendable, Codable, Identifiable, Equatable {
         lastError = try c.decodeIfPresent(String.self, forKey: .lastError)
         try validateGate()
         try schedule.validate()
+    }
+
+    // MARK: - Actions - Quiet Checks
+
+    /// Returns whether a finished reply matches the quiet sentinel after trimming whitespace.
+    public static func isQuietNoActionReply(_ reply: String) -> Bool {
+        reply.trimmingCharacters(in: .whitespacesAndNewlines) == noActionSentinel
     }
 
     func validateGate() throws {
@@ -541,6 +560,7 @@ public final class OhmScheduledTaskStore: Sendable {
             providerID: draft.providerID, modelID: draft.modelID, effortID: draft.effortID,
             gateCommand: draft.gateCommand,
             gateTimeoutSeconds: draft.gateTimeoutSeconds, skipIfBusy: draft.skipIfBusy,
+            notifyOnlyIfActionNeeded: draft.notifyOnlyIfActionNeeded,
             workspacePath: draft.workspacePath)
     }
 
@@ -563,6 +583,7 @@ public final class OhmScheduledTaskStore: Sendable {
         gateCommand: String? = nil,
         gateTimeoutSeconds: Int = 30,
         skipIfBusy: Bool = false,
+        notifyOnlyIfActionNeeded: Bool = false,
         workspacePath: String? = nil
     ) throws -> OhmScheduledTask {
         let trimmedTitle = title.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -581,7 +602,8 @@ public final class OhmScheduledTaskStore: Sendable {
             freshSession: freshSession, sendMode: sendMode,
             providerID: Self.trimmedNonEmpty(providerID), modelID: Self.trimmedNonEmpty(modelID),
             effortID: Self.trimmedNonEmpty(effortID), gateCommand: gateCommand,
-            gateTimeoutSeconds: gateTimeoutSeconds, skipIfBusy: skipIfBusy, workspacePath: workspacePath,
+            gateTimeoutSeconds: gateTimeoutSeconds, skipIfBusy: skipIfBusy,
+            notifyOnlyIfActionNeeded: notifyOnlyIfActionNeeded, workspacePath: workspacePath,
             lastRunAt: nil, nextRunAt: effectiveEnabled ? computedNext : nil, lastStatus: nil)
 
         try state.withLock { current in
@@ -625,7 +647,9 @@ public final class OhmScheduledTaskStore: Sendable {
                 effortID: Self.trimmedNonEmpty(candidate.effortID),
                 gateCommand: candidate.gateCommand,
                 gateTimeoutSeconds: candidate.gateTimeoutSeconds,
-                skipIfBusy: candidate.skipIfBusy, workspacePath: candidate.workspacePath,
+                skipIfBusy: candidate.skipIfBusy,
+                notifyOnlyIfActionNeeded: candidate.notifyOnlyIfActionNeeded,
+                workspacePath: candidate.workspacePath,
                 lastRunAt: candidate.lastRunAt, nextRunAt: candidate.nextRunAt, lastStatus: candidate.lastStatus,
                 lastStatusNote: candidate.lastStatusNote, lastError: candidate.lastError)
             guard !candidate.title.isEmpty else { throw OhmScheduledTaskError.emptyTitle }

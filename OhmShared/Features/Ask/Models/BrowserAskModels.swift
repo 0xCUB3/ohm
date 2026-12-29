@@ -521,10 +521,59 @@ enum AskWakeSource: String, Codable, Hashable, Sendable {
 
 /// Structured metadata distinguishing an automated wake turn from a human-typed message.
 struct AskWakeNotification: Codable, Hashable, Equatable, Sendable {
+    // MARK: - Static Variables
+
+    static let noActionSentinel = "NO_ACTION"
+
+    // MARK: - Variables
+
     var source: AskWakeSource
     var outcome: String
     var summary: String
     var taskIDs: [String]
+    var notifyOnlyIfActionNeeded: Bool
+
+    private enum CodingKeys: String, CodingKey {
+        case source, outcome, summary, taskIDs, notifyOnlyIfActionNeeded
+    }
+
+    // MARK: - Initializers
+
+    init(
+        source: AskWakeSource, outcome: String, summary: String, taskIDs: [String],
+        notifyOnlyIfActionNeeded: Bool = false
+    ) {
+        self.source = source
+        self.outcome = outcome
+        self.summary = summary
+        self.taskIDs = taskIDs
+        self.notifyOnlyIfActionNeeded = notifyOnlyIfActionNeeded
+    }
+
+    init(from decoder: any Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        source = try c.decode(AskWakeSource.self, forKey: .source)
+        outcome = try c.decode(String.self, forKey: .outcome)
+        summary = try c.decode(String.self, forKey: .summary)
+        taskIDs = try c.decode([String].self, forKey: .taskIDs)
+        notifyOnlyIfActionNeeded = try c.decodeIfPresent(Bool.self, forKey: .notifyOnlyIfActionNeeded) ?? false
+    }
+
+    // MARK: - Actions
+
+    func encode(to encoder: any Encoder) throws {
+        var c = encoder.container(keyedBy: CodingKeys.self)
+        try c.encode(source, forKey: .source)
+        try c.encode(outcome, forKey: .outcome)
+        try c.encode(summary, forKey: .summary)
+        try c.encode(taskIDs, forKey: .taskIDs)
+        if notifyOnlyIfActionNeeded { try c.encode(true, forKey: .notifyOnlyIfActionNeeded) }
+    }
+
+    /// Returns whether a finished reply matches the quiet sentinel after trimming whitespace.
+    static func isQuietNoActionReply(_ reply: String) -> Bool {
+        reply.trimmingCharacters(in: .whitespacesAndNewlines) == noActionSentinel
+    }
 }
 
 /// In-memory record of an external background job keeping a thread alive until completion.

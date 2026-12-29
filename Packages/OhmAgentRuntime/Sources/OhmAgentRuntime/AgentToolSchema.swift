@@ -824,6 +824,7 @@ public enum AgentToolCatalog {
                     "id": s, "title": s, "prompt": s,
                     "scheduleType": en(["interval", "fixed_time", "once", "webhook"]), "everySeconds": int(min: 60),
                     "gateCommand": s, "gateTimeoutSeconds": int(30, min: 1, max: 120), "skipIfBusy": f,
+                    "notifyOnlyIfActionNeeded": f,
                     "signature": obj(
                         ["header": s, "encoding": en(["hex", "base64"]), "prefix": s, "secret": s, "secretRef": s],
                         required: ["header"]),
@@ -2711,7 +2712,9 @@ public actor AgentToolDispatcher {
                     providerID: modelChoice.providerID, modelID: modelChoice.modelID, effortID: modelChoice.effortID,
                     gateCommand: command,
                     gateTimeoutSeconds: Self.int("gateTimeoutSeconds", args) ?? 30,
-                    skipIfBusy: Self.flag("skipIfBusy", args), workspacePath: workspace))
+                    skipIfBusy: Self.flag("skipIfBusy", args),
+                    notifyOnlyIfActionNeeded: Self.flag("notifyOnlyIfActionNeeded", args),
+                    workspacePath: workspace))
         }
         let id = try Self.uuid("id", args)
         guard let existing = tasks.first(where: { $0.id == id }) else {
@@ -2747,6 +2750,7 @@ public actor AgentToolDispatcher {
                     task.effortID = modelChoice.effortID
                     if let timeout = Self.int("gateTimeoutSeconds", args) { task.gateTimeoutSeconds = timeout }
                     if let busy = args["skipIfBusy"] as? Bool { task.skipIfBusy = busy }
+                    if let quiet = args["notifyOnlyIfActionNeeded"] as? Bool { task.notifyOnlyIfActionNeeded = quiet }
                     if let enabled = args["enabled"] as? Bool { task.enabled = enabled }
                     if let fresh = args["freshSession"] as? Bool { task.freshSession = fresh }
                     if let sendMode { task.sendMode = sendMode }

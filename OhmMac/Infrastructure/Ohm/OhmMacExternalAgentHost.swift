@@ -554,6 +554,7 @@ final class OhmMacExternalAgentHost {
                 modelChoice = try Self.resolveScheduleModel(params: params, existing: nil, ask: ask)
             } catch { return fail(error.localizedDescription) }
             let skipIfBusy = params["skipIfBusy"] as? Bool ?? false
+            let notifyOnlyIfActionNeeded = params["notifyOnlyIfActionNeeded"] as? Bool ?? false
             let bound: BrowserAskThread?
             if let raw = params["threadID"] as? String {
                 guard let id = UUID(uuidString: raw), let thread = ask.visibleThread(id),
@@ -602,7 +603,8 @@ final class OhmMacExternalAgentHost {
                     freshSession: freshSession,
                     providerID: modelChoice.providerID, modelID: modelChoice.modelID, effortID: modelChoice.effortID,
                     gateCommand: command, gateTimeoutSeconds: params["gateTimeoutSeconds"] as? Int ?? 30,
-                    skipIfBusy: skipIfBusy, workspacePath: workspace)
+                    skipIfBusy: skipIfBusy, notifyOnlyIfActionNeeded: notifyOnlyIfActionNeeded,
+                    workspacePath: workspace)
                 try ask.checkScheduledWake(candidate, checkBusy: false)
                 let created = try live.create(candidate)
                 let base = await live.webhookServer?.publicBaseURL()
@@ -686,6 +688,7 @@ final class OhmMacExternalAgentHost {
                     task.workspacePath = workspace
                     if let timeout = params["gateTimeoutSeconds"] as? Int { task.gateTimeoutSeconds = timeout }
                     if let busy = params["skipIfBusy"] as? Bool { task.skipIfBusy = busy }
+                    if let quiet = params["notifyOnlyIfActionNeeded"] as? Bool { task.notifyOnlyIfActionNeeded = quiet }
                     if let enabled = params["enabled"] as? Bool { task.enabled = enabled }
                     if let fresh = params["freshSession"] as? Bool { task.freshSession = fresh }
                 }
