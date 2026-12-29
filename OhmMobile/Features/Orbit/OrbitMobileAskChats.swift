@@ -254,11 +254,9 @@ private struct OrbitMobileAskChatBar: ViewModifier {
             }
         } else {
             content.safeAreaBar(edge: .top, spacing: 0) {
-                if UIDevice.current.userInterfaceIdiom == .pad {
-                    OrbitIPadAskChatHeader(model: model, query: $query, hasChats: hasChats, onChoose: onChoose)
-                } else {
-                    OrbitMobileAskChatHeader(model: model, query: $query, hasChats: hasChats)
-                }
+                OrbitMobileAskChatHeader(
+                    model: model, query: $query, hasChats: hasChats,
+                    isIPad: UIDevice.current.userInterfaceIdiom == .pad, onChoose: onChoose)
             }
         }
     }
@@ -286,83 +284,80 @@ private struct OrbitMobileAskChatHeader: View {
     let model: MobileBrowserRootModel
     @Binding var query: String
     let hasChats: Bool
+    var isIPad = false
+    var onChoose: () -> Void = {}
+    @Environment(\.colorScheme) private var colorScheme
 
     var body: some View {
-        VStack(spacing: 8) {
-            HStack {
-                if let ask = model.askStore, model.pairedMacs.count > 1 {
-                    Menu {
-                        OrbitMobileAskMacPicker(ask: ask, macs: model.pairedMacs)
-                            .labelStyle(.titleAndIcon)
-                    } label: {
-                        HStack(spacing: 6) {
-                            Text(verbatim: model.chatListTitle).font(.title2.bold()).lineLimit(1)
-                            Image(systemName: "chevron.down").font(.footnote.bold()).foregroundStyle(.secondary)
-                        }
-                        .contentShape(.rect)
+        VStack(spacing: isIPad ? 4 : 8) {
+            HStack(spacing: isIPad ? 0 : nil) {
+                if isIPad {
+                    OrbitIPadNewItemRow(title: "New Chat", symbol: "square.and.pencil") {
+                        onChoose()
+                        model.goTo(.new)
                     }
-                    .buttonStyle(.plain).accessibilityAddTraits(.isHeader)
+                    Group {
+                        if let ask = model.askStore, model.pairedMacs.count > 1 {
+                            Menu(model.chatListTitle, systemImage: "desktopcomputer") {
+                                OrbitMobileAskMacPicker(ask: ask, macs: model.pairedMacs).labelStyle(.titleAndIcon)
+                            }
+                            .labelStyle(.iconOnly)
+                        }
+                        folderFilter
+                    }
+                    .frame(width: 44, height: 44)
                 } else {
-                    Text("Chats").font(.title2.bold()).accessibilityAddTraits(.isHeader)
-                }
-                Spacer()
-                if let ask = model.askStore,
-                    case let folders = ask.folderChoices(in: model.browser.shownSpace?.id), !folders.isEmpty
-                {
-                    HStack(spacing: 0) { OrbitAskFolderFilter(ask: ask, choices: folders).frame(width: 44, height: 44) }
-                        .font(.title3)
-                }
-                if model.presentation.conversation?.place != .new {
-                    Button("New Chat", systemImage: "square.and.pencil") { model.goTo(.new) }
-                        .labelStyle(.iconOnly).frame(width: 44, height: 44).contentShape(.circle)
-                        .buttonStyle(.plain).glassEffect(.regular.interactive(), in: .circle)
+                    phoneTitleRow
                 }
             }
             .frame(minHeight: 44)
             if hasChats || !query.isEmpty {
-                OrbitMobileAskSearchField(query: $query)
-            }
-        }
-        .padding(.horizontal, 16).padding(.vertical, 6)
-    }
-}
-
-/// What leads an iPad's list of chats, as New Tab leads its tabs: a new chat, and a search of them.
-private struct OrbitIPadAskChatHeader: View {
-    let model: MobileBrowserRootModel
-    @Binding var query: String
-    let hasChats: Bool
-    let onChoose: () -> Void
-    @Environment(\.colorScheme) private var colorScheme
-
-    var body: some View {
-        VStack(spacing: 4) {
-            HStack(spacing: 0) {
-                OrbitIPadNewItemRow(title: "New Chat", symbol: "square.and.pencil") {
-                    onChoose()
-                    model.goTo(.new)
-                }
-                Group {
-                    if let ask = model.askStore, model.pairedMacs.count > 1 {
-                        Menu(model.chatListTitle, systemImage: "desktopcomputer") {
-                            OrbitMobileAskMacPicker(ask: ask, macs: model.pairedMacs).labelStyle(.titleAndIcon)
-                        }
-                        .labelStyle(.iconOnly)
-                    }
-                    if let ask = model.askStore,
-                        case let folders = ask.folderChoices(in: model.browser.shownSpace?.id), !folders.isEmpty
-                    {
-                        OrbitAskFolderFilter(ask: ask, choices: folders)
-                    }
-                }
-                .frame(width: 44, height: 44)
-            }
-            if hasChats || !query.isEmpty {
                 OrbitMobileAskSearchField(
-                    query: $query, fill: AnyShapeStyle(OrbitMobileTokens.fieldFill(for: colorScheme)))
+                    query: $query,
+                    fill: isIPad
+                        ? AnyShapeStyle(OrbitMobileTokens.fieldFill(for: colorScheme))
+                        : AnyShapeStyle(.fill.tertiary))
             }
         }
-        .padding(.horizontal, 12).padding(.vertical, 4)
+        .padding(.horizontal, isIPad ? 12 : 16)
+        .padding(.vertical, isIPad ? 4 : 6)
+    }
+
+    @ViewBuilder
+    private var phoneTitleRow: some View {
+        if let ask = model.askStore, model.pairedMacs.count > 1 {
+            Menu {
+                OrbitMobileAskMacPicker(ask: ask, macs: model.pairedMacs).labelStyle(.titleAndIcon)
+            } label: {
+                HStack(spacing: 6) {
+                    Text(verbatim: model.chatListTitle).font(.title2.bold()).lineLimit(1)
+                    Image(systemName: "chevron.down").font(.footnote.bold()).foregroundStyle(.secondary)
+                }
+                .contentShape(.rect)
+            }
+            .buttonStyle(.plain).accessibilityAddTraits(.isHeader)
+        } else {
+            Text("Chats").font(.title2.bold()).accessibilityAddTraits(.isHeader)
+        }
+        Spacer()
+        if let ask = model.askStore, !ask.folderChoices(in: model.browser.shownSpace?.id).isEmpty {
+            HStack(spacing: 0) { folderFilter.frame(width: 44, height: 44) }
+                .font(.title3)
+        }
+        if model.presentation.conversation?.place != .new {
+            Button("New Chat", systemImage: "square.and.pencil") { model.goTo(.new) }
+                .labelStyle(.iconOnly).frame(width: 44, height: 44).contentShape(.circle)
+                .buttonStyle(.plain).glassEffect(.regular.interactive(), in: .circle)
+        }
+    }
+
+    @ViewBuilder
+    private var folderFilter: some View {
+        if let ask = model.askStore,
+            case let folders = ask.folderChoices(in: model.browser.shownSpace?.id), !folders.isEmpty
+        {
+            OrbitAskFolderFilter(ask: ask, choices: folders)
+        }
     }
 }
 

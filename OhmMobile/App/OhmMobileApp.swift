@@ -358,13 +358,22 @@ private final class BrowserMobileApplication {
         return nil
     }
 
+    private static func residentWebPage(
+        ofTab tabID: UUID, in spaceID: UUID, windows: MobileBrowserPageStoreRegistry
+    ) -> MobileBrowserPage? {
+        guard let resident = windows.normalStores.lazy.compactMap({ $0.residentPage(ofTab: tabID) }).first,
+            resident.spaceID == spaceID, resident.webView.url?.webScheme != nil
+        else { return nil }
+        return resident
+    }
+
     /// What the loaded page of tab `id` says now (text plus media transcript when present), redacted and bounded in time.
     private static func attachedTabExcerpt(
         ofTab tabID: UUID, in spaceID: UUID, timeout: Duration,
         windows: MobileBrowserPageStoreRegistry, vault: OhmAgentVaultController
     ) async -> String? {
-        guard let resident = windows.normalStores.lazy.compactMap({ $0.residentPage(ofTab: tabID) }).first,
-            resident.spaceID == spaceID, let startURL = resident.webView.url, startURL.webScheme != nil
+        guard let resident = residentWebPage(ofTab: tabID, in: spaceID, windows: windows),
+            let startURL = resident.webView.url
         else { return nil }
         let probe = resident.handoffProbe
         let readTask = Task { @MainActor in
@@ -387,19 +396,15 @@ private final class BrowserMobileApplication {
         ofTab tabID: UUID, in spaceID: UUID, core: OhmKernel, spaceAccess: BrowserSpaceAccessController,
         windows: MobileBrowserPageStoreRegistry
     ) async -> String? {
-        guard openSpace(spaceID, core: core, spaceAccess: spaceAccess) != nil,
-            let resident = windows.normalStores.lazy.compactMap({ $0.residentPage(ofTab: tabID) }).first,
-            resident.spaceID == spaceID, resident.webView.url?.webScheme != nil
-        else { return nil }
-        if let probed = await resident.handoffProbe.attachedExcerpt(maxChars: 6_000),
-            openSpace(spaceID, core: core, spaceAccess: spaceAccess) != nil
-        {
+        let isOpen = { openSpace(spaceID, core: core, spaceAccess: spaceAccess) != nil }
+        guard isOpen(), let resident = residentWebPage(ofTab: tabID, in: spaceID, windows: windows) else { return nil }
+        if let probed = await resident.handoffProbe.attachedExcerpt(maxChars: 6_000), isOpen() {
             return probed
         }
         let script = "(document.body ? document.body.innerText : '').slice(0, 6000)"
-        guard let raw = try? await resident.webView.evaluateJavaScript(script) as? String,
-            openSpace(spaceID, core: core, spaceAccess: spaceAccess) != nil
-        else { return nil }
+        guard let raw = try? await resident.webView.evaluateJavaScript(script) as? String, isOpen() else {
+            return nil
+        }
         let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
         return trimmed.isEmpty ? nil : trimmed
     }

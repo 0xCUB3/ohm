@@ -71,18 +71,13 @@ private struct OrbitMobileAgentBeads: View {
     ) -> Bool {
         guard !isBlocked, let ask = ohm?.intelligence?.ask else { return false }
         var activeParents: Set<UUID>?
-        for thread in ask.visibleThreads where !thread.isDelegatedChild {
-            if thread.isRunning || thread.lifecycleState == .needsInput
-                || thread.remoteHasChildPendingApproval || thread.remoteIsWaitingForBackgroundWork
-                || !ask.awaitedBackgroundTasks(for: thread.id).isEmpty
-            {
-                return true
+        return ask.visibleThreads.contains { thread in
+            isLiveThread(thread, in: ask) {
+                let parents = activeParents ?? activeParentThreadIDs(in: ask)
+                activeParents = parents
+                return parents
             }
-            let parents = activeParents ?? activeParentThreadIDs(in: ask)
-            activeParents = parents
-            if parents.contains(thread.id) { return true }
         }
-        return false
     }
 
     @MainActor
@@ -94,7 +89,7 @@ private struct OrbitMobileAgentBeads: View {
         // Asked again with every streamed word, so only chats with something under way are looked at closely.
         let parents = activeParentThreadIDs(in: ask)
         return ask.visibleThreads
-            .filter { isLiveThread($0, parents: parents, in: ask) }
+            .filter { isLiveThread($0, in: ask) { parents } }
             .sorted { lhs, rhs in
                 let lp = needsInput(lhs, in: ask) ? 1 : 0
                 let rp = needsInput(rhs, in: ask) ? 1 : 0
@@ -109,13 +104,14 @@ private struct OrbitMobileAgentBeads: View {
 
     private static func isLiveThread(
         _ thread: BrowserAskThread,
-        parents: Set<UUID>,
-        in ask: AskSessionStore
+        in ask: AskSessionStore,
+        parents: () -> Set<UUID>
     ) -> Bool {
         guard !thread.isDelegatedChild else { return false }
-        return thread.isRunning || thread.lifecycleState == .needsInput || parents.contains(thread.id)
+        return thread.isRunning || thread.lifecycleState == .needsInput
             || thread.remoteHasChildPendingApproval || thread.remoteIsWaitingForBackgroundWork
             || !ask.awaitedBackgroundTasks(for: thread.id).isEmpty
+            || parents().contains(thread.id)
     }
 
     private static func needsInput(_ thread: BrowserAskThread, in ask: AskSessionStore?) -> Bool {

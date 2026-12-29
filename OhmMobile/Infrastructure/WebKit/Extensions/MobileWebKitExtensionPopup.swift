@@ -15,7 +15,9 @@ final class WebKitExtensionPopup: NSObject, UIPopoverPresentationControllerDeleg
 
     func show(_ viewController: UIViewController, of extensionID: String, in window: UIWindow) {
         close()
-        guard let presenter = Self.topViewController(in: window) else { return }
+        guard let presenter = UIApplication.shared.topViewController(in: window, skippingDismissing: true) else {
+            return
+        }
         self.extensionID = extensionID
         self.window = window
 
@@ -98,15 +100,5 @@ final class WebKitExtensionPopup: NSObject, UIPopoverPresentationControllerDeleg
         if presentationController.presentedViewController === viewController {
             clear()
         }
-    }
-
-    // MARK: - Actions - Presentation
-
-    static func topViewController(in window: UIWindow) -> UIViewController? {
-        var current = window.rootViewController
-        while let presented = current?.presentedViewController, !presented.isBeingDismissed {
-            current = presented
-        }
-        return current
     }
 }

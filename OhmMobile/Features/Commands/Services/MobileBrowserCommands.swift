@@ -236,12 +236,12 @@ struct MobileBrowserShortcutAliases: View {
     /// Runs `action` unless a view inside the window presented something over it that the model doesn't know of, such
     /// as the Space sheet or an alert. A popover covers nothing.
     private func perform(_ action: () -> Void) {
-        var presenter = model.pages.presentationWindow?.rootViewController
-        while let presented = presenter?.presentedViewController {
-            if !presented.isBeingDismissed, presented.modalPresentationStyle != .popover {
-                return
-            }
-            presenter = presented
+        if let root = model.pages.presentationWindow?.rootViewController,
+            sequence(first: root, next: \.presentedViewController).dropFirst().contains(where: {
+                !$0.isBeingDismissed && $0.modalPresentationStyle != .popover
+            })
+        {
+            return
         }
         action()
     }

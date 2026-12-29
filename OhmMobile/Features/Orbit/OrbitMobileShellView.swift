@@ -391,10 +391,7 @@ private struct OrbitMobileShellObservers: ViewModifier {
             let endFrame = notification.userInfo?[UIResponder.keyboardFrameEndUserInfoKey] as? CGRect,
             let window = model.overview.hostView?.window
                 ?? model.barField?.window
-                ?? UIApplication.shared.connectedScenes
-                .compactMap({ $0 as? UIWindowScene })
-                .first(where: { $0.activationState == .foregroundActive })?.windows
-                .first(where: \.isKeyWindow)
+                ?? UIApplication.shared.ohmKeyWindow
         else { return }
         let converted: CGRect
         if let screen = window.windowScene?.screen {

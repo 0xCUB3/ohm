@@ -47,20 +47,12 @@ extension MobileBrowserRootModel {
         presentation.conversation != nil && presentation.conversation?.pending == nil && hasPrompt
             && !isImportingAttachments && askIsReady
     }
-    var askIsReadyForScratchpad: Bool {
-        guard askIsReady else { return false }
-        let usesLocal = shownChat.map { $0.hostDeviceID == nil } ?? (askMac == nil)
-        return !usesLocal
-    }
+    var askIsReadyForScratchpad: Bool { askIsReady && !askUsesLocal }
     private var trimmedDraft: String { presentation.draft.trimmingCharacters(in: .whitespacesAndNewlines) }
+    private var askUsesLocal: Bool { shownChat.map { $0.hostDeviceID == nil } ?? (askMac == nil) }
     private var askIsReady: Bool {
         guard let askStore else { return false }
-        let usesLocal = shownChat.map { $0.hostDeviceID == nil } ?? (askMac == nil)
-        if usesLocal {
-            guard canAskLocally else { return false }
-            return shownChat.map { askStore.sendBlocker(in: $0) == nil } ?? true
-        }
-        guard askMac?.isReachable == true else { return false }
+        guard askUsesLocal ? canAskLocally : (askMac?.isReachable == true) else { return false }
         return shownChat.map { askStore.sendBlocker(in: $0) == nil } ?? true
     }
 
@@ -289,10 +281,7 @@ extension MobileBrowserRootModel {
     func refusal(of files: [BrowserAskAttachment]) -> String? {
         guard !files.isEmpty else { return nil }
         guard let mac = askMac else {
-            return String(
-                localized:
-                    "On-device Apple Intelligence doesn’t support file or image attachments. Pair a Mac to attach files."
-            )
+            return OrbitMobileAskAttachmentImporter.localAttachmentsUnsupportedMessage
         }
         if !files.allSatisfy(\.isPicture) {
             return OrbitMobileAskAttachmentImporter.onlyPicturesMessage(macName: mac.name)
@@ -309,26 +298,13 @@ extension MobileBrowserRootModel {
         OrbitMobileAskAttachmentImporter.discardStagedFile(at: attachment.path)
     }
     func ask(_ prompt: BrowserPresentation.Prompt) {
-        guard let askStore, prompt.spaceID == browser.shownSpace?.id else {
+        guard let askStore, prompt.spaceID == browser.shownSpace?.id, askMac != nil || canAskLocally else {
             return send(.refused(prompt.id))
-        }
-        let hostID: UUID?
-        if let mac = askMac {
-            hostID = mac.id
-        } else if canAskLocally {
-            hostID = nil
-        } else {
-            return send(.refused(prompt.id))
-        }
-        let (page, attachesPage) = (askPageContext, attachesPage)
-        let thread = shownChat ?? startChat(in: askStore, on: hostID)
-        if let page, askStore.omitsPage(for: thread.id) == attachesPage {
-            askStore.setOmitsPage(!attachesPage, address: page.address, for: thread.id)
         }
         let ok = submitAsk(
-            prompt.text, steer: prompt.steers, page: attachesPage ? page : nil,
-            supportsHandwriting: UIDevice.current.userInterfaceIdiom == .pad, to: thread, in: askStore
-        ) { send(.accepted(prompt.id, threadID: $0)) }
+            prompt.text, steer: prompt.steers, syncsPageOmission: true,
+            on: askMac?.id, in: askStore
+        ) { submittedID, _ in send(.accepted(prompt.id, threadID: submittedID)) }
         if !ok { send(.refused(prompt.id)) }
     }
 
@@ -338,16 +314,15 @@ extension MobileBrowserRootModel {
             askIsReadyForScratchpad, let mac = askMac
         else { return }
         let draft = trimmedDraft
-        let page = attachesPage ? askPageContext : nil
-        let thread = shownChat ?? startChat(in: askStore, on: mac.id)
         _ = submitAsk(
-            draft.isEmpty ? String(localized: "Here is my work.") : draft, page: page,
-            attachments: [BrowserAskAttachment(fileURL: imageURL)], supportsHandwriting: true, to: thread, in: askStore
-        ) { submittedID in
+            draft.isEmpty ? String(localized: "Here is my work.") : draft,
+            attachments: [BrowserAskAttachment(fileURL: imageURL)], supportsHandwriting: true,
+            on: mac.id, in: askStore
+        ) { submittedID, threadID in
             if !draft.isEmpty { send(.typedPrompt("")) }
             OrbitAskScratchpadStore.shared.clear(key)
             if key.turnID == nil { OrbitAskScratchpadStore.shared.setComposerOpen(false, for: key.chatID) }
-            if submittedID != thread.id {
+            if submittedID != threadID {
                 goTo(.chat(submittedID))
             } else if presentation.threadID != submittedID {
                 send(.started(threadID: submittedID))
@@ -411,10 +386,17 @@ extension MobileBrowserRootModel {
     }
 
     private func submitAsk(
-        _ prompt: String, steer: Bool = false, page: BrowserAskPageContext?, attachments: [BrowserAskAttachment] = [],
-        supportsHandwriting: Bool, to thread: BrowserAskThread, in askStore: AskSessionStore,
-        afterSubmit: (UUID) -> Void
+        _ prompt: String, steer: Bool = false, syncsPageOmission: Bool = false,
+        attachments: [BrowserAskAttachment] = [],
+        supportsHandwriting: Bool = UIDevice.current.userInterfaceIdiom == .pad,
+        on hostID: UUID?, in askStore: AskSessionStore, afterSubmit: (UUID, UUID) -> Void
     ) -> Bool {
+        let (currentPage, attaches) = (askPageContext, attachesPage)
+        let page = attaches ? currentPage : nil
+        let thread = shownChat ?? startChat(in: askStore, on: hostID)
+        if syncsPageOmission, let currentPage, askStore.omitsPage(for: thread.id) == attaches {
+            askStore.setOmitsPage(!attaches, address: currentPage.address, for: thread.id)
+        }
         // What an edited prompt had selected is what it asks about, so the current page goes along as a tab.
         let restoredPage = askStore.attachedPage(for: thread.id)
         let mainPage = restoredPage ?? page
@@ -458,7 +440,7 @@ extension MobileBrowserRootModel {
         askStore.setAttachments([], for: thread.id)
         if let draftKey, draftKey != thread.id { askStore.setAttachments([], for: draftKey) }
         askStore.setAttachedPage(nil, for: thread.id)
-        afterSubmit(submittedID)
+        afterSubmit(submittedID, thread.id)
         askStore.show(submittedID)
         return true
     }

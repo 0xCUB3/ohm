@@ -34,9 +34,8 @@ final class BrowserSitePermissionAlert {
     /// window that can show none ends the request unanswered.
     func show(on window: UIWindow, answer: @escaping @MainActor (BrowserSitePermissionPromptResponse?) -> Void) {
         self.answer = answer
-        guard var presenter = window.rootViewController else { return finish(nil) }
-        while let presented = presenter.presentedViewController, !presented.isBeingDismissed { presenter = presented }
-        guard !presenter.isBeingPresented, !presenter.isBeingDismissed, !(presenter is UIAlertController),
+        guard let presenter = UIApplication.shared.topViewController(in: window, skippingDismissing: true),
+            !presenter.isBeingPresented, !presenter.isBeingDismissed, !(presenter is UIAlertController),
             presenter.presentedViewController == nil, presenter.viewIfLoaded?.window === window
         else { return finish(nil) }
         presenter.present(alert, animated: true)
