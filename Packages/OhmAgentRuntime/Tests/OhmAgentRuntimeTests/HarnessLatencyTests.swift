@@ -1,5 +1,6 @@
 import Darwin
 import Foundation
+import OhmCore
 import Synchronization
 import Testing
 
@@ -206,7 +207,7 @@ struct ACPLatencyTests {
         let guardPrompt = ACPHarness.combinedPrompt(for: guardReq)
         #expect(guardPrompt.contains("ohm-chart"))
         #expect(guardPrompt.contains("browser_search"))
-        #expect(guardPrompt.contains("local shell execution is blocked in Guard Mode"))
+        #expect(guardPrompt.contains(AskPack.current[.guardShell]))
         #expect(guardPrompt.hasSuffix("chart 7 day weather"))
 
         let fullAccessReq = HarnessRequest(
@@ -217,7 +218,7 @@ struct ACPLatencyTests {
         )
         let fullPrompt = ACPHarness.combinedPrompt(for: fullAccessReq)
         #expect(fullPrompt.contains("ohm-chart"))
-        #expect(!fullPrompt.contains("local shell execution is blocked in Guard Mode"))
+        #expect(!fullPrompt.contains(AskPack.current[.guardShell]))
 
         let claudeFullArgs = ClaudeCodeHarness.buildArguments(
             executablePath: "claude", request: fullAccessReq, mcpConfigPath: "/tmp/mcp.json")

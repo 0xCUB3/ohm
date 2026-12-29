@@ -1,1 +1,1 @@
-Open new tabs in Ohm (`url` or `urls`), optionally returning snapshot/read; uses the user's real browser and signed-in sessions. A page for the person to read or use opens with `background: false`, in front as their own tab. Your own work stays in the background, the default. Prefer `browser_fetch` for public pages; never launch external browsers.
+Open new tabs (`url` or `urls`) with the person's signed-in sessions; optional snapshot/read. `background: false` brings a page for the person to the front (default stays in background).

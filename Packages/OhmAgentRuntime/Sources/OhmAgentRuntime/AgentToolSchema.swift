@@ -2285,7 +2285,7 @@ public actor AgentToolDispatcher {
         let permissions = await context.currentPermissions()
         guard permissions.mode != .look else { throw Self.blocked("Scheduled tasks require write access.") }
         guard let command else {
-            if !schedule.isOnce && !permissions.hasFullAccess {
+            if !schedule.isOnce {
                 try await authorize(
                     AgentApprovalRequest(
                         toolName: "schedule_task", domain: "",
@@ -4498,9 +4498,6 @@ public actor AgentToolDispatcher {
         let gateReason: String?
         switch decision.disposition {
         case .blockTainted(let reason): throw Self.blocked(reason)
-        case .allowSilently where request.proposedAction.kind == .pay:
-            await context.onUnaskedPayment?(request)
-            return false
         case .allowSilently where !asksAlways || permissions.hasFullAccess: return false
         case .stageForDryRunCommit where !asksAlways: return false
         case .requireExplicitApproval(let reason):
