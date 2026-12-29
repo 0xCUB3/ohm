@@ -11,9 +11,6 @@ import Foundation
 final class BrowserWindowLayouts {
     // MARK: - Variables
 
-    /// Where earlier releases kept each window's selection and layout, which
-    /// the core carries into its device store once.
-    static let legacyRecordsKey = "ohm.windows.v1"
     static let maximumCount = 16
     private static let key = "ohm.windowLayouts.v1"
 
@@ -48,27 +45,6 @@ final class BrowserWindowLayouts {
         guard layouts.contains(where: { $0.id == id }) else { return }
         layouts.removeAll { $0.id == id }
         write()
-    }
-
-    /// Hands the records an earlier release kept to `core`, which carries what
-    /// each window showed into its device store once, and keeps the layouts
-    /// they held. A core that adopted them before answers nothing.
-    func adoptLegacyRecords(into core: OhmKernel) {
-        let changes: [Change]
-        do {
-            changes = try core.send(AdoptWindowRecords(records: defaults?.data(forKey: Self.legacyRecordsKey)))
-        } catch {
-            DiagnosticLog.windows.error("The core could not adopt the window records: \(DiagnosticLog.describe(error))")
-            return
-        }
-        for adopted in changes.compactMap(\.windowRecordsAdopted) {
-            for layout in adopted.layouts where self.layout(for: layout.windowID) == nil {
-                save(
-                    BrowserWindowState(
-                        id: layout.windowID, sidebarWidth: layout.sidebarWidth,
-                        sidebarIsPresented: layout.sidebarIsPresented))
-            }
-        }
     }
 
     private func write() {

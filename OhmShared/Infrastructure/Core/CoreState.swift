@@ -213,8 +213,13 @@ final class CoreState {
         set { publish(newValue, into: \.shortcutsAreCustomizedStorage, as: \.shortcutsAreCustomized) }
     }
     @ObservationIgnored private var shortcutsAreCustomizedStorage = false
-    /// This device's link preferences, as the core last published them. Nil
-    /// only until the link preference store adopts them, at launch.
+    /// Stores every offered command's shortcut binding at once.
+    func setShortcuts(bindings: [ShortcutBinding], isCustomized: Bool) {
+        shortcutBindings = bindings
+        shortcuts = Dictionary(bindings.map { ($0.command, $0) }, uniquingKeysWith: { first, _ in first })
+        shortcutsAreCustomized = isCustomized
+    }
+    /// This device's link preferences, as the core last published them.
     var linkPreferences: LinkPreferences? {
         get { observed(\.linkPreferencesStorage, as: \.linkPreferences) }
         set { publish(newValue, into: \.linkPreferencesStorage, as: \.linkPreferences) }

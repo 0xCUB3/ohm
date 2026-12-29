@@ -460,7 +460,6 @@ enum Change: Sendable {
     case windowBroughtForward(WindowBroughtForward)
     case windowChanged(WindowChanged)
     case windowClosed(WindowClosed)
-    case windowRecordsAdopted(WindowRecordsAdopted)
     case workspaceChanged(WorkspaceChanged)
     case workspaceClosed(WorkspaceClosed)
     case workspaceOpened(WorkspaceOpened)
@@ -868,11 +867,6 @@ enum Change: Sendable {
     /// The `WindowClosed` this change carries, or nil for another member.
     var windowClosed: WindowClosed? {
         if case .windowClosed(let value) = self { value } else { nil }
-    }
-
-    /// The `WindowRecordsAdopted` this change carries, or nil for another member.
-    var windowRecordsAdopted: WindowRecordsAdopted? {
-        if case .windowRecordsAdopted(let value) = self { value } else { nil }
     }
 
     /// The `WorkspaceChanged` this change carries, or nil for another member.
@@ -2675,7 +2669,6 @@ extension Change {
         case .windowBroughtForward(let change): change.apply(to: state)
         case .windowChanged(let change): change.apply(to: state)
         case .windowClosed(let change): change.apply(to: state)
-        case .windowRecordsAdopted(let change): change.apply(to: state)
         case .workspaceChanged(let change): change.apply(to: state)
         case .workspaceClosed(let change): change.apply(to: state)
         case .workspaceOpened(let change): change.apply(to: state)
@@ -2767,7 +2760,6 @@ extension Change {
         case .windowBroughtForward(let change): change.apply(to: core, in: &batch)
         case .windowChanged(let change): change.apply(to: core, in: &batch)
         case .windowClosed(let change): change.apply(to: core, in: &batch)
-        case .windowRecordsAdopted(let change): change.apply(to: core, in: &batch)
         case .workspaceChanged(let change): change.apply(to: core, in: &batch)
         case .workspaceClosed(let change): change.apply(to: core, in: &batch)
         case .workspaceOpened(let change): change.apply(to: core, in: &batch)
@@ -2859,7 +2851,6 @@ extension Change {
         case .windowBroughtForward(let change): change.note(in: &receipts)
         case .windowChanged(let change): change.note(in: &receipts)
         case .windowClosed(let change): change.note(in: &receipts)
-        case .windowRecordsAdopted(let change): change.note(in: &receipts)
         case .workspaceChanged(let change): change.note(in: &receipts)
         case .workspaceClosed(let change): change.note(in: &receipts)
         case .workspaceOpened(let change): change.note(in: &receipts)
@@ -2942,14 +2933,14 @@ struct AddTabToSidebarSelection: Equatable, Sendable {
 }
 
 struct AddressAppearance: Equatable, Sendable {
-    var fill: Double
-    var border: Double
-    var usesAccentWhenEditing: Bool
-    var animatesIntoCommandPalette: Bool
-    var tintsPaletteWithSpaceAccent: Bool
-    var showsCopyURLButton: Bool
-    var display: AddressDisplay
-    var color: BrandColor?
+    let fill: Double
+    let border: Double
+    let usesAccentWhenEditing: Bool
+    let animatesIntoCommandPalette: Bool
+    let tintsPaletteWithSpaceAccent: Bool
+    let showsCopyURLButton: Bool
+    let display: AddressDisplay
+    let color: BrandColor?
 }
 
 struct AddressCompletion: Equatable, Sendable {
@@ -2968,20 +2959,12 @@ struct AddressLines: Equatable, Sendable {
     let route: String?
 }
 
-struct AdoptDeviceAppearance: Intent, DeviceAppearanceIntent, Equatable, Sendable {
-    let legacy: DeviceAppearance.Seed?
-}
-
 struct AdoptDevicePreferences: Intent, DevicePreferenceIntent, Equatable, Sendable {
     let defaultPageZoom: Double?
     let backgroundPageActivity: String?
     let allowsHighFrameRate: Bool?
     let syncsWithICloud: Bool?
     let downloads: [SpaceDownloadPreferences]
-}
-
-struct AdoptLinkPreferences: Intent, LinkIntent, Equatable, Sendable {
-    let preferences: Data?
 }
 
 struct AdoptOfferedPage: Equatable, Sendable {
@@ -3004,15 +2987,7 @@ struct AdoptShiftedDigitShortcuts: Intent, ShortcutIntent, Equatable, Sendable {
     let digits: [ShiftedDigit]
 }
 
-struct AdoptShortcuts: Intent, ShortcutIntent, Equatable, Sendable {
-    let overrides: Data?
-}
-
 struct AdoptSitePermissions: Intent, SitePermissionIntent, Equatable, Sendable {
-    let records: Data?
-}
-
-struct AdoptWindowRecords: Intent, WindowIntent, Equatable, Sendable {
     let records: Data?
 }
 
@@ -4957,81 +4932,6 @@ struct DeviceAppearance: Equatable, Sendable {
     let tabContentScale: Double
     let pinSpacing: Double
     let dimsSpaceColorsInDark: Bool
-
-    /// The fields of a `DeviceAppearance` alone, as a platform builds one to send. The
-    /// core resolves the rest when it reads it.
-    struct Seed: Equatable, Sendable {
-        var mode: AppearanceMode
-        var surfaceMaterial: SurfaceMaterial
-        var surfaceTone: SurfaceTone
-        var darkSpaceDimming: Double
-        var windowBorderWidth: Double
-        var sidebarOnRight: Bool
-        var addressBarPlacement: AddressBarPlacement
-        var sidebarRevealWidth: Double
-        var sidebarRevealDelay: Double
-        var sidebarSlideLength: Double
-        var revealsSidebarInFullScreen: Bool
-        var revealsSidebarOnSpaceShortcut: Bool
-        var animatesSpacePages: Bool
-        var cornerRadius: Double
-        var tabSize: Double
-        var sidebarSpacing: SidebarSpacing
-        var pinLayout: PinLayout
-        var pinsFillRow: Bool
-        var spaceIcons: SpaceIconDisplay?
-        var spaceIconSizing: SpaceIconSizing
-        var spaceIconScale: Double
-        var peekSize: Double
-        var peekOpenLength: Double
-        var showsPictureInPictureBorder: Bool
-        var usesSquarePictureInPictureCorners: Bool
-        var allowsFloatingSidebar: Bool
-        var previewsTabsOnHover: Bool
-        var previewsFoldersOnHover: Bool
-        var tabs: TabAppearance
-        var address: AddressAppearance
-        var folders: FolderAppearance
-        var groups: GroupAppearance
-    }
-
-    /// The record's fields alone, as a platform sends it back.
-    var seed: Seed {
-        Seed(
-            mode: mode,
-            surfaceMaterial: surfaceMaterial,
-            surfaceTone: surfaceTone,
-            darkSpaceDimming: darkSpaceDimming,
-            windowBorderWidth: windowBorderWidth,
-            sidebarOnRight: sidebarOnRight,
-            addressBarPlacement: addressBarPlacement,
-            sidebarRevealWidth: sidebarRevealWidth,
-            sidebarRevealDelay: sidebarRevealDelay,
-            sidebarSlideLength: sidebarSlideLength,
-            revealsSidebarInFullScreen: revealsSidebarInFullScreen,
-            revealsSidebarOnSpaceShortcut: revealsSidebarOnSpaceShortcut,
-            animatesSpacePages: animatesSpacePages,
-            cornerRadius: cornerRadius,
-            tabSize: tabSize,
-            sidebarSpacing: sidebarSpacing,
-            pinLayout: pinLayout,
-            pinsFillRow: pinsFillRow,
-            spaceIcons: spaceIcons,
-            spaceIconSizing: spaceIconSizing,
-            spaceIconScale: spaceIconScale,
-            peekSize: peekSize,
-            peekOpenLength: peekOpenLength,
-            showsPictureInPictureBorder: showsPictureInPictureBorder,
-            usesSquarePictureInPictureCorners: usesSquarePictureInPictureCorners,
-            allowsFloatingSidebar: allowsFloatingSidebar,
-            previewsTabsOnHover: previewsTabsOnHover,
-            previewsFoldersOnHover: previewsFoldersOnHover,
-            tabs: tabs,
-            address: address,
-            folders: folders,
-            groups: groups
-        )
-    }
 }
 
 struct DeviceAppearanceChanged: CoreChange, Equatable, Sendable {
@@ -6007,11 +5907,11 @@ struct FolderAlreadyExists: Equatable, Sendable {
 }
 
 struct FolderAppearance: Equatable, Sendable {
-    var alwaysVisible: Bool
-    var showsTabCounts: Bool
-    var showsBorders: Bool
-    var iconOnly: Bool
-    var tintsTitle: Bool
+    let alwaysVisible: Bool
+    let showsTabCounts: Bool
+    let showsBorders: Bool
+    let iconOnly: Bool
+    let tintsTitle: Bool
 }
 
 struct FolderCycle: Equatable, Sendable {
@@ -6217,11 +6117,21 @@ struct GetFilterLists: Query, Equatable, Sendable {
 
 }
 
+struct GetLinkPreferences: Query, Equatable, Sendable {
+    typealias Answer = LinkPreferences
+
+}
+
 struct GetPrivacyReport: Query, Equatable, Sendable {
     typealias Answer = PrivacyReport
 
     let workspaceID: UUID
     let spaceID: UUID
+}
+
+struct GetShortcuts: Query, Equatable, Sendable {
+    typealias Answer = ShortcutBindings
+
 }
 
 struct GetSiteContentBlocking: Query, Equatable, Sendable {
@@ -6235,10 +6145,10 @@ struct GoToHistoryEntry: Equatable, Sendable {
 }
 
 struct GroupAppearance: Equatable, Sendable {
-    var alwaysVisible: Bool
-    var showsTabCounts: Bool
-    var showsBorders: Bool
-    var tintsTitle: Bool
+    let alwaysVisible: Bool
+    let showsTabCounts: Bool
+    let showsBorders: Bool
+    let tintsTitle: Bool
 }
 
 struct GroupHoldsOnlyTabs: Equatable, Sendable {
@@ -10418,6 +10328,11 @@ struct ShortcutBinding: Equatable, Sendable {
     let yieldsToTextEditing: Bool
 }
 
+struct ShortcutBindings: Equatable, Sendable {
+    let bindings: [ShortcutBinding]
+    let isCustomized: Bool
+}
+
 struct ShortcutDefault: Equatable, Sendable {
     let platform: DevicePlatform
     let keys: KeyCombination
@@ -11583,19 +11498,19 @@ struct TabAlreadyHasPage: Equatable, Sendable {
 }
 
 struct TabAppearance: Equatable, Sendable {
-    var borders: TabBorderScope
-    var outlinesSelectedTabs: Bool
-    var selectedTabStyle: SelectedTabStyle
-    var selectedTabOpacity: Double
-    var tintsSelectedPins: Bool
-    var usesWebsitePinColor: Bool
-    var dimsUnloadedTabs: Bool
-    var pinFill: Double
-    var pinGlow: Double
-    var hoverFill: Double
-    var color: BrandColor?
-    var statusStyle: TabStatusStyle
-    var showsAudioVisualizer: Bool
+    let borders: TabBorderScope
+    let outlinesSelectedTabs: Bool
+    let selectedTabStyle: SelectedTabStyle
+    let selectedTabOpacity: Double
+    let tintsSelectedPins: Bool
+    let usesWebsitePinColor: Bool
+    let dimsUnloadedTabs: Bool
+    let pinFill: Double
+    let pinGlow: Double
+    let hoverFill: Double
+    let color: BrandColor?
+    let statusStyle: TabStatusStyle
+    let showsAudioVisualizer: Bool
 }
 
 struct TabContent: Equatable, Sendable {
@@ -12158,18 +12073,8 @@ struct WindowClosed: CoreChange, Equatable, Sendable {
     let windowID: UUID
 }
 
-struct WindowLayout: Equatable, Sendable {
-    let windowID: UUID
-    let sidebarWidth: Double?
-    let sidebarIsPresented: Bool?
-}
-
 struct WindowNotOpen: Equatable, Sendable {
     let windowID: UUID
-}
-
-struct WindowRecordsAdopted: CoreChange, Equatable, Sendable {
-    let layouts: [WindowLayout]
 }
 
 struct WindowState: Equatable, Sendable, Identifiable {

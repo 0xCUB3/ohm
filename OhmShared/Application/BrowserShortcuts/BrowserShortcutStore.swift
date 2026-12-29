@@ -29,16 +29,15 @@ final class BrowserShortcutStore {
 
     // MARK: - Initializers
 
-    /// A store over `core`. It carries the choices an installed release kept
-    /// under `ohm.keyboard-shortcuts.v1`, `legacyOverrides`, into the core's
-    /// device store once, and reads every offered command's chord.
-    init(core: OhmKernel, legacyOverrides: Data? = nil) {
+    /// A store over `core`, reading every offered command's current binding.
+    init(core: OhmKernel) {
         self.core = core
         do {
-            try core.send(AdoptShortcuts(overrides: legacyOverrides))
+            let current = try core.query(GetShortcuts())
+            core.state.setShortcuts(bindings: current.bindings, isCustomized: current.isCustomized)
         } catch {
             Self.log.error(
-                "The core could not adopt the saved shortcuts: \(DiagnosticLog.describe(error))")
+                "The core could not read the shortcuts: \(DiagnosticLog.describe(error))")
         }
     }
 

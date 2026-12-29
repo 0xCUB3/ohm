@@ -2,8 +2,8 @@ using OhmKernel.Application;
 
 namespace OhmKernel.Contracts;
 
-/// A change to how Ohm looks on this device, or the appearance an installed
-/// release kept for it. The device store keeps it and never syncs it.
+/// A change to how Ohm looks on this device. The device store keeps it and
+/// never syncs it.
 public abstract record DeviceAppearanceIntent : Intent {
     #region Abstract Methods
 

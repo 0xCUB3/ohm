@@ -88,15 +88,6 @@ public sealed record WindowClosed(Guid WindowId) : Change;
 /// window that took them opens.
 public sealed record ReleaseNotesDue(string Version) : Change;
 
-/// The device store holds the window records an installed release kept.
-/// `Layouts` are the sidebar values those records also carried, which the
-/// platform keeps as its own; the core keeps none of them.
-public sealed record WindowRecordsAdopted(IReadOnlyList<WindowLayout> Layouts) : Change;
-
-/// The sidebar a window kept: its width and whether it was presented, each
-/// absent when the window never set it.
-public sealed record WindowLayout(Guid WindowId, double? SidebarWidth, bool? SidebarIsPresented);
-
 #endregion
 
 #region Rejections

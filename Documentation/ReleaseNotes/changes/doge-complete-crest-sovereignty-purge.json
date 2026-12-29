@@ -1,0 +1,9 @@
+{
+  "entries": [
+    {
+      "id": "complete-crest-sovereignty-purge",
+      "category": "internal",
+      "message": "Removed remaining legacy Crest adoption intents, documents, and product references across OhmKernel and Swift."
+    }
+  ]
+}

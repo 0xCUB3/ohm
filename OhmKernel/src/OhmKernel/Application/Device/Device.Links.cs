@@ -9,7 +9,7 @@ internal sealed partial class Device {
     #region Variables
 
     private LinkPreferences links = LinkPreferences.Default;
-    internal LinkPreferences Links { get => links; set => links = value; }
+    internal LinkPreferences Links => links;
 
     /// Whether a window follows a tab it moves to another Space, as this
     /// device's link preferences say. A session's intent reads it holding
