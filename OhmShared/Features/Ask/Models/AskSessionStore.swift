@@ -3488,8 +3488,16 @@ final class AskSessionStore {
             syncDelegatedTask(of: id)
             markUnreadIfUnseen(id)
         case .failed(let message):
+            let failure = AskFailure(message)
+            if let chat = threadMetadata(id), canReport(chat) {
+                OhmDiagnosticJournal.shared.recordAskFailure(
+                    category: failure.category.rawValue,
+                    summary: message,
+                    isPrivateSpace: false
+                )
+            }
             endTurn(turnID, in: id, as: .failed(message), steps: .failed)
-            noteForReport(.askFailed(AskFailure(message).category), in: id)
+            noteForReport(.askFailed(failure.category), in: id)
             syncDelegatedTask(of: id)
             if threadMetadata(id)?.turns.last?.id == turnID { pauseQueue(in: id) }
             markUnreadIfUnseen(id)

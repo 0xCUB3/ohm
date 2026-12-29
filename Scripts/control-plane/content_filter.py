@@ -219,8 +219,8 @@ def record(entry: dict, family: str, key: str, repo: Path = REPOSITORY) -> dict:
 
 def write_lock(lock: dict, repo: Path = REPOSITORY):
     archives = dict(sorted(lock["archives"].items()))
-    (repo / LOCK).write_text(json.dumps({"key": lock["key"], "archives": archives}, indent=2) + "\n",
-                             encoding="utf-8", newline="\n")
+    with (repo / LOCK).open("w", encoding="utf-8", newline="\n") as handle:
+        handle.write(json.dumps({"key": lock["key"], "archives": archives}, indent=2) + "\n")
 
 
 NOTICES = "ThirdParty/ContentFilter-LICENSES.txt"

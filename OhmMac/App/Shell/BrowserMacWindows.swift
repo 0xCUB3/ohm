@@ -268,6 +268,10 @@ final class BrowserMacWindows {
         application.openSettings(destination, for: space, in: windowID)
     }
 
+    func openHealthCheck() {
+        OrbitSettingsWindowController.shared.showHealth(application: application)
+    }
+
     func openPrivacyReport(for space: SpaceModel, in browser: BrowserStore) {
         controllers.first { $0.kind == .privacyReport }?.window.close()
         show(

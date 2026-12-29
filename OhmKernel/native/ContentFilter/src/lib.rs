@@ -109,7 +109,16 @@ impl Filter {
     /// can use them, so a filter that blocks to serve a replacement stays in;
     /// without, it is left out and the request is allowed.
     fn build(lists: &[String], trusted: usize, resources: Option<Vec<Resource>>) -> Filter {
-        let mut set = FilterSet::new(false);
+        Self::build_with_debug(lists, trusted, resources, false)
+    }
+
+    fn build_with_debug(
+        lists: &[String],
+        trusted: usize,
+        resources: Option<Vec<Resource>>,
+        debug: bool,
+    ) -> Filter {
+        let mut set = FilterSet::new(debug);
         for (index, list) in lists.iter().enumerate() {
             let options = ParseOptions {
                 permissions: if index < trusted { TRUSTED } else { PermissionMask::default() },
@@ -125,6 +134,46 @@ impl Filter {
             engine.use_resources(resources);
         }
         Filter(engine)
+    }
+
+    fn explain(&self, request: &RequestInfo) -> Result<Vec<u8>, i32> {
+        let url = text(&request.url)?;
+        let source = text(&request.source_url)?;
+        let kind = request_kind(request.kind).ok_or(INVALID_ARGUMENT)?;
+        let method = request_method(request.method).ok_or(INVALID_ARGUMENT)?;
+        let Ok(parsed) = Request::new(url, source, kind, method) else {
+            return serde_json::to_vec(&Explanation {
+                verdict: "allow",
+                matched: false,
+                important: false,
+                filter: None,
+                exception: None,
+                redirect: None,
+            })
+            .map_err(|_| FAILED);
+        };
+        let result = self.0.check_network_request(&parsed);
+        let should_block = result.should_block();
+        let verdict = if !should_block {
+            "allow"
+        } else if result.redirect.is_some() {
+            "redirect"
+        } else {
+            "block"
+        };
+        serde_json::to_vec(&Explanation {
+            verdict,
+            matched: should_block,
+            important: result.important,
+            filter: result
+                .filter
+                .map(|info| info.raw_line.clone().unwrap_or_else(|| info.to_string())),
+            exception: result
+                .exception
+                .map(|info| info.raw_line.clone().unwrap_or_else(|| info.to_string())),
+            redirect: result.redirect,
+        })
+        .map_err(|_| FAILED)
     }
 
     /// The filter in the form `load` reads back.
@@ -183,6 +232,17 @@ impl Filter {
             .hidden_class_id_selectors(&query.classes, &query.ids, &exceptions);
         serde_json::to_vec(&selectors).map_err(|_| FAILED)
     }
+}
+
+/// Diagnostic match details for `ohm_content_filter_explain`.
+#[derive(Serialize)]
+struct Explanation {
+    verdict: &'static str,
+    matched: bool,
+    important: bool,
+    filter: Option<String>,
+    exception: Option<String>,
+    redirect: Option<String>,
 }
 
 /// The classes and ids a page shows, and the exceptions its page resources
@@ -593,6 +653,39 @@ pub unsafe extern "C" fn ohm_content_filter_check(
             let decision = self::filter(filter)?.check(request)?;
             // SAFETY: checked above.
             unsafe { *out = decision };
+            Ok(())
+        })())
+    })
+}
+
+/// Dry-run diagnostic check over `count` lists with debug filter strings kept,
+/// returning JSON with verdict, matched, important, filter, exception and redirect.
+///
+/// # Safety
+/// `lists` holds `count` readable texts; `resources`, `request` and `out` are valid for the call.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn ohm_content_filter_explain(
+    lists: *const Text,
+    count: usize,
+    trusted: usize,
+    resources: Text,
+    request: *const RequestInfo,
+    out: *mut Buffer,
+) -> i32 {
+    guarded(|| {
+        answer((|| {
+            // SAFETY: the caller lends `request` for the call.
+            let request = unsafe { request.as_ref() }.ok_or(INVALID_ARGUMENT)?;
+            if out.is_null() {
+                return Err(INVALID_ARGUMENT);
+            }
+            let built = Filter::build_with_debug(
+                &self::lists(lists, count)?,
+                trusted,
+                self::resources(&resources)?,
+                true,
+            );
+            hand_over(built.explain(request)?, out);
             Ok(())
         })())
     })
@@ -1019,5 +1112,43 @@ mod tests {
                 .iter()
                 .all(|rule| !matches!(rule.action.typ, CbType::IgnorePreviousRules))
         );
+    }
+
+    #[test]
+    fn explain_reports_matching_filter_and_exception() {
+        let lists = [
+            "||track.example^$script\n@@||track.example/allowed.js^$script\n||forced.example^$important".to_owned(),
+        ];
+        let filter = Filter::build_with_debug(&lists, 1, None, true);
+        let page = "https://news.example/";
+
+        let blocked: serde_json::Value = serde_json::from_slice(
+            &filter
+                .explain(&request("https://track.example/a.js", page, 3))
+                .unwrap(),
+        )
+        .unwrap();
+        assert_eq!(blocked["verdict"], "block");
+        assert_eq!(blocked["matched"], true);
+        assert_eq!(blocked["filter"], "||track.example^$script");
+        assert!(blocked["exception"].is_null());
+
+        let allowed: serde_json::Value = serde_json::from_slice(
+            &filter
+                .explain(&request("https://track.example/allowed.js", page, 3))
+                .unwrap(),
+        )
+        .unwrap();
+        assert_eq!(allowed["verdict"], "allow");
+        assert_eq!(allowed["exception"], "@@||track.example/allowed.js^$script");
+
+        let important: serde_json::Value = serde_json::from_slice(
+            &filter
+                .explain(&request("https://forced.example/x.js", page, 3))
+                .unwrap(),
+        )
+        .unwrap();
+        assert_eq!(important["verdict"], "block");
+        assert_eq!(important["important"], true);
     }
 }

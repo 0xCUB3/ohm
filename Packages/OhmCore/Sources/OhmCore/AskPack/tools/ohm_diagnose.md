@@ -1,0 +1,1 @@
+Inspect Ohm's live health across spaces, engines, ad blocking, extensions, sync, skills, system permissions, and agents. Returns structured findings and repair proposals. Read-only; never changes state.

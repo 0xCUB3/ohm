@@ -11,6 +11,8 @@ struct OrbitPageFailureCardView: View {
     private var code: String?
     private var onCopyLink: (() -> Void)?
     private var onReportProblem: (() -> Void)?
+    private var onSwitchEngine: (() -> Void)?
+    private var onFixSite: (() -> Void)?
     let onRetry: () -> Void
     var onGoBack: (() -> Void)? = nil
     /// Goes on to a site whose certificate couldn't be verified.
@@ -34,7 +36,9 @@ struct OrbitPageFailureCardView: View {
         onGoBack: (() -> Void)? = nil,
         onVisit: (() -> Void)? = nil,
         onCopyLink: (() -> Void)? = nil,
-        onReportProblem: (() -> Void)? = nil
+        onReportProblem: (() -> Void)? = nil,
+        onSwitchEngine: (() -> Void)? = nil,
+        onFixSite: (() -> Void)? = nil
     ) {
         self.title = title
         self.symbol = symbol
@@ -44,6 +48,8 @@ struct OrbitPageFailureCardView: View {
         self.onVisit = onVisit
         self.onCopyLink = onCopyLink
         self.onReportProblem = onReportProblem
+        self.onSwitchEngine = onSwitchEngine
+        self.onFixSite = onFixSite
     }
 
     init(
@@ -52,7 +58,9 @@ struct OrbitPageFailureCardView: View {
         onGoBack: (() -> Void)? = nil,
         onVisit: (() -> Void)? = nil,
         onCopyLink: (() -> Void)? = nil,
-        onReportProblem: (() -> Void)? = nil
+        onReportProblem: (() -> Void)? = nil,
+        onSwitchEngine: (() -> Void)? = nil,
+        onFixSite: (() -> Void)? = nil
     ) {
         let host =
             failure.url
@@ -70,7 +78,8 @@ struct OrbitPageFailureCardView: View {
             message: message,
             onRetry: onRetry,
             onGoBack: onGoBack,
-            onVisit: onVisit, onCopyLink: onCopyLink, onReportProblem: onReportProblem
+            onVisit: onVisit, onCopyLink: onCopyLink, onReportProblem: onReportProblem,
+            onSwitchEngine: onSwitchEngine, onFixSite: onFixSite
         )
         suggestion = failure.error.primarySuggestion
         code = failure.error.code
@@ -89,6 +98,8 @@ struct OrbitPageFailureCardView: View {
             if let code { Text(verbatim: code).font(.caption.monospaced()).foregroundStyle(.secondary) }
         } actions: {
             button("Try Again", action: onRetry).keyboardShortcut(.defaultAction)
+            if let onSwitchEngine { button("Compatibility Engine", action: onSwitchEngine) }
+            if let onFixSite { button("Fix This Site", action: onFixSite) }
             if let onGoBack { button("Go Back", action: onGoBack) }
             if let onCopyLink { button("Copy Link", action: onCopyLink) }
             if let onVisit {

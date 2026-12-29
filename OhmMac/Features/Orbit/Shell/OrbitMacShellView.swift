@@ -335,6 +335,13 @@ struct OrbitMacShellView: View {
                 }
                 setReaderFocusMode(!isReaderFocusMode)
             }
+            .modifier(
+                OrbitDiagnosticsNotificationBridge(
+                    isWindowFocused: model.isWindowFocused,
+                    onFixSite: diagnoseActiveSite,
+                    onOpenHealth: { windows?.openHealthCheck() }
+                )
+            )
             .onChange(of: isAskDrawerVisible, initial: true) { _, visible in
                 if model.chrome.isAskDrawerPresented != visible {
                     model.chrome.isAskDrawerPresented = visible
@@ -1182,6 +1189,31 @@ struct OrbitMacShellView: View {
     private func openAskInTab(_ threadID: UUID) {
         guard goToChat(threadID) else { return }
         openAskTab()
+    }
+
+    private func diagnoseActiveSite() {
+        guard !model.browser.isPrivateBrowsing && !model.selectedSpaceIsLocked,
+            let ask = ohm?.activate().ask,
+            ask.readiness(of: nil).canSend
+        else {
+            windows?.openHealthCheck()
+            return
+        }
+        let spaceID = model.browser.shownSpace?.id
+        let thread = ask.startThread(in: spaceID, select: false)
+        let activePage = model.pages.activePage
+        let pageContext = BrowserAskPageContext(
+            link: activePage?.linkToCopy,
+            title: activePage?.live.title ?? "",
+            tabID: model.browser.shownTab?.id,
+            spaceID: spaceID
+        )
+        openAskInDrawer(thread.id)
+        ask.send(
+            "This page isn’t loading or working properly. Inspect it with ohm_diagnose and propose the safest fix.",
+            in: thread.id,
+            page: pageContext
+        )
     }
 
     private func openSettingsDestination(_ destination: BrowserSettingsDestination?) {

@@ -1,0 +1,16 @@
+{
+  "entries": [
+    {
+      "id": "self-inspection-and-guided-repair",
+      "category": "new",
+      "platforms": ["mac"],
+      "message": "Ohm can now inspect its own live state, explain which ad-blocker filter rule matched a request, and propose reversible, user-confirmed fixes for broken sites, settings, sync, and AI setup."
+    },
+    {
+      "id": "native-check-ohm-health-and-recovery",
+      "category": "new",
+      "platforms": ["mac"],
+      "message": "Added a native Health pane in Settings and a Fix This Site action on failed pages so Ohm can diagnose issues, undo recent repairs, and copy redacted bug reports even when Ask is unavailable."
+    }
+  ]
+}

@@ -47,6 +47,12 @@ final class OrbitSettingsWindowController: NSObject, NSWindowDelegate, NSToolbar
         applySelection(.aiAndMemory)
     }
 
+    /// Opens Settings directly to the native Check Ohm health and diagnostics pane.
+    func showHealth(application: BrowserMacApplication) {
+        sectionStore.section = .health
+        show(application: application)
+    }
+
     /// Shows or brings forward the single native macOS Settings window,
     /// optionally routing directly to a specific destination.
     func show(
@@ -111,6 +117,8 @@ final class OrbitSettingsWindowController: NSObject, NSWindowDelegate, NSToolbar
         .environment(resolvedBrowser.core)
         .environment(resolvedBrowser.core.engines)
         .environment(\.filterListUpdater, application.filterLists)
+        .environment(\.ohmDiagnostics, application.diagnostics)
+        .environment(\.cloudSyncController, application.cloudSync)
 
         let hosting = NSHostingController(rootView: rootView)
         hosting.sizingOptions = []

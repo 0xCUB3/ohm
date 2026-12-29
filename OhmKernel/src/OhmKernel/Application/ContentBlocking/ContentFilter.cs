@@ -65,6 +65,11 @@ internal sealed class ContentFilter : IDisposable {
     public sealed record PageResources(IReadOnlyList<string> HideSelectors, IReadOnlyList<string> Exceptions, bool GenericHide,
         IReadOnlyList<string> ProceduralActions, IReadOnlyList<string> StyleRules, string InjectedScript);
 
+    /// Diagnostic explanation of one network request checked with debug filter
+    /// strings kept.
+    public sealed record Explanation(string Verdict, bool Matched, bool Important, string? Filter, string? Exception,
+        string? Redirect);
+
     /// A call that uses lists lent to the library.
     private unsafe delegate void LentTexts(Text* texts, nuint count);
 
@@ -247,6 +252,59 @@ internal sealed class ContentFilter : IDisposable {
     /// Whether this filter blocks `request`.
     public unsafe bool Blocks(Request request) =>
         CheckRequest(request, (lent, decision) => ohm_content_filter_check(Handle, lent, decision));
+
+    /// Runs a dry-run diagnostic check over `chosen` and `added` lists with
+    /// debug filter strings enabled, returning the matching filter rule and
+    /// exception if any.
+    public static unsafe Explanation Explain(IReadOnlyList<string> chosen, IReadOnlyList<string> added, string? resources,
+        Request request) {
+        ArgumentNullException.ThrowIfNull(chosen);
+        ArgumentNullException.ThrowIfNull(added);
+        ArgumentNullException.ThrowIfNull(request);
+        RequireCompatibleLibrary();
+        var url = Encoding.UTF8.GetBytes(request.Url);
+        var source = Encoding.UTF8.GetBytes(request.SourceUrl);
+        byte[] json = [];
+        Lend([.. chosen, .. added], (texts, count) => LendText(resources ?? "", resourceText => {
+            fixed (byte* urlBytes = url)
+            fixed (byte* sourceBytes = source) {
+                var lent = new ContentFilterLibrary.Request {
+                    Url = new Text { Bytes = urlBytes, Length = (nuint)url.Length },
+                    SourceUrl = new Text { Bytes = sourceBytes, Length = (nuint)source.Length },
+                    Kind = (byte)request.Kind,
+                    Method = (byte)request.Method
+                };
+                Allocation buffer = default;
+                Require(ohm_content_filter_explain(texts, count, (nuint)chosen.Count, resourceText, &lent, &buffer),
+                    "explain a request");
+                json = Take(ref buffer);
+            }
+            return 0;
+        }));
+        return ExplanationIn(json);
+    }
+
+    private static Explanation ExplanationIn(ReadOnlySpan<byte> json) {
+        string? verdict = null, filter = null, exception = null, redirect = null;
+        bool matched = false, important = false;
+        var reader = new Utf8JsonReader(json);
+        if (!reader.Read() || reader.TokenType != JsonTokenType.StartObject)
+            throw new InvalidOperationException("The filter explanation is not an object.");
+        while (reader.Read() && reader.TokenType == JsonTokenType.PropertyName) {
+            if (reader.ValueTextEquals("verdict"u8)) verdict = reader.Read() ? reader.GetString() : null;
+            else if (reader.ValueTextEquals("matched"u8)) matched = reader.Read() && reader.GetBoolean();
+            else if (reader.ValueTextEquals("important"u8)) important = reader.Read() && reader.GetBoolean();
+            else if (reader.ValueTextEquals("filter"u8)) filter = reader.Read() && reader.TokenType == JsonTokenType.String ? reader.GetString() : null;
+            else if (reader.ValueTextEquals("exception"u8)) exception = reader.Read() && reader.TokenType == JsonTokenType.String ? reader.GetString() : null;
+            else if (reader.ValueTextEquals("redirect"u8)) redirect = reader.Read() && reader.TokenType == JsonTokenType.String ? reader.GetString() : null;
+            else {
+                reader.Read();
+                reader.Skip();
+            }
+        }
+        RequireEnd(ref reader);
+        return new(verdict ?? "allow", matched, important, filter, exception, redirect);
+    }
 
     #endregion
 

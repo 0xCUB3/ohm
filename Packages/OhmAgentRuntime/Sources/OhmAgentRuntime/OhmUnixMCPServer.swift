@@ -869,8 +869,27 @@ private struct ServeContext: Sendable {
     // MARK: - Actions - Policy & Notifications
 
     func policy(targetTabID: UUID?) async -> AgentPolicyContext {
-        if let targetTabPolicyContextProvider { return await targetTabPolicyContextProvider(targetTabID) }
-        return await policyContextProvider()
+        let base: AgentPolicyContext
+        if let targetTabPolicyContextProvider {
+            base = await targetTabPolicyContextProvider(targetTabID)
+        } else {
+            base = await policyContextProvider()
+        }
+        return AgentPolicyContext(
+            isPrivateSpace: base.isPrivateSpace,
+            trustDialMode: base.trustDialMode,
+            autoStartDriving: base.autoStartDriving,
+            isHumanDirectAction: base.isHumanDirectAction,
+            computerUseEnabled: base.computerUseEnabled,
+            allowInternalAskTools: allowWorkspaceTools && base.allowInternalAskTools,
+            memoryAccess: base.memoryAccess,
+            approvalHandler: base.approvalHandler,
+            workspaceApprovalHandler: base.workspaceApprovalHandler,
+            onWorkspaceBound: base.onWorkspaceBound,
+            permissions: base.permissions,
+            onVaultUsed: base.onVaultUsed,
+            excludedToolNames: base.excludedToolNames
+        )
     }
 
     func notifyClientsChanged() { onClientConnectionsChanged?(registry.connectedClients()) }
