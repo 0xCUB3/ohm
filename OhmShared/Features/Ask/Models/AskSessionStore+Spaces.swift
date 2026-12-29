@@ -32,6 +32,11 @@ extension AskSessionStore {
         thread(id).flatMap { isVisible($0) ? $0 : nil }
     }
 
+    /// Returns visible thread metadata without decoding a cold archive on the main actor.
+    func visibleThreadMetadata(_ id: UUID) -> BrowserAskThread? {
+        threadMetadata(id).flatMap { isVisible($0) ? $0 : nil }
+    }
+
     /// Every chat of every Space that isn't locked.
     var visibleThreads: [BrowserAskThread] {
         threads.filter { !$0.isArchived && !$0.isEphemeralOffload && isVisible($0) }

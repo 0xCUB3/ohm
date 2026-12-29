@@ -258,8 +258,22 @@ private struct OrbitAskTabContent: View, Equatable {
 
         var body: some View {
             let _ = isActive ? ask.observeContent(of: id) : ()
-            if let thread = ask.threadContentSnapshot(id) {
+            let isHydrating = ask.isThreadHydrating(id)
+            if let thread = ask.hydratedThreadSnapshot(id) {
                 OrbitAskKept(key: key(thread)) { content(thread) }.equatable()
+            } else if ask.hasHydrationFailure(id), !isHydrating {
+                ContentUnavailableView {
+                    Label("Couldn’t Open Chat", systemImage: "exclamationmark.bubble")
+                } description: {
+                    Text("This chat’s history couldn’t be loaded.")
+                } actions: {
+                    Button("Try Again") { ask.retryAsyncHydration(id) }
+                }
+                .frame(maxWidth: .infinity, maxHeight: .infinity)
+            } else {
+                OrbitQuietProgressRing(size: 18)
+                    .frame(maxWidth: .infinity, maxHeight: .infinity)
+                    .task(id: id) { ask.requestAsyncHydration(id) }
             }
         }
     }
@@ -284,7 +298,7 @@ private struct OrbitAskTabContent: View, Equatable {
                 .accessibilityHidden(true)
                 .onChange(of: key, initial: true) { _, next in
                     pace.setActive(next.isActive)
-                    guard next.isActive, let last = ask.threadContentSnapshot(next.id)?.turns.last else { return }
+                    guard next.isActive, let last = ask.hydratedThreadSnapshot(next.id)?.turns.last else { return }
                     pace.follow(last)
                 }
         }
@@ -649,7 +663,7 @@ private struct OrbitAskTabContent: View, Equatable {
             lastObservedTurnState = next
         }
         .onChange(of: model?.lockedSpaceIDs) {
-            if let settled = header.recentlySettled, ask.visibleThread(settled.chat.id) == nil {
+            if let settled = header.recentlySettled, ask.visibleThreadMetadata(settled.chat.id) == nil {
                 chats.offerUndo(of: nil)
             }
             if let pending = chats.pendingDeletion, !ask.isVisible(pending) { chats.pendingDeletion = nil }
@@ -1310,7 +1324,7 @@ private struct OrbitAskTabContent: View, Equatable {
         contentWidth: CGFloat, showsInlineRemoteDeck: Bool, showsRail: Bool
     ) -> some View {
         let isActive = !isDrawer || isDrawerPresented
-        if let thread, !thread.turns.isEmpty {
+        if let thread, thread.hasTurns {
             Transcript(
                 ask: ask, id: thread.id, isActive: isActive,
                 key: {

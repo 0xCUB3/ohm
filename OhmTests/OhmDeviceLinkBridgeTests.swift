@@ -399,6 +399,40 @@ final class OhmDeviceLinkBridgeTests: XCTestCase {
         XCTAssertNil(ask.shellSummary(for: ephemeral.id))
     }
 
+    func testEncodedDetailRefusesToReturnContentIfSpaceLocksBeforeReturn() async throws {
+        let app = try BrowserMacApplication()
+        let ask = app.ohm.activate().ask
+        let space = try XCTUnwrap(app.browser.shownSpace)
+        let workspace = app.browser.family.workspaceID
+        let core = app.browser.core
+        let thread = BrowserAskThread(
+            id: UUID(), title: "Private chat",
+            turns: [BrowserAskTurn(id: UUID(), prompt: "Secret", reply: "Top secret", state: .done)],
+            spaceID: space.id)
+        ask.threads.append(thread)
+        defer {
+            ask.threads.removeAll { $0.id == thread.id }
+            _ = app.browser.setSpaceLock(false, in: space.id)
+        }
+        XCTAssertNil(app.browser.setSpaceLock(true, in: space.id))
+        let unlockRequest = UUID()
+        try core.send(BeginUnlockingSpace(workspaceID: workspace, spaceID: space.id, requestID: unlockRequest))
+        try core.send(FinishUnlockingSpace(spaceID: space.id, requestID: unlockRequest, authenticated: true))
+
+        let host = OhmMacDeviceLinkHost(application: app, bridge: OhmDeviceLinkBridge(), ask: { ask })
+        let request = RemoteChatSessionRequest(sessionID: thread.id)
+
+        // Unlocked Space returns the encoded detail.
+        let allowed = await host.encodedDetail(for: thread, requireShareableAfter: true, request: request)
+        XCTAssertNotNil(allowed)
+
+        // Locking the Space after delta computation must refuse to return chat content.
+        let blocked = await host.encodedDetail(for: thread, requireShareableAfter: true, request: request) {
+            app.spaceAccess.lock(space.id)
+        }
+        XCTAssertNil(blocked)
+    }
+
     func testHoldingEscapeReleasesLocalInputUntilThePictureIsClicked() async throws {
         let controller = AskTakeoverController(bridge: OhmDeviceLinkBridge())
         let view = TakeoverNSView(controller: controller)
