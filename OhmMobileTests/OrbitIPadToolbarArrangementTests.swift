@@ -18,18 +18,18 @@ final class OrbitIPadToolbarArrangementTests: XCTestCase {
 
     func testPersistsOrderAndHiddenAndIgnoresUnknownItems() throws {
         let (arrangement, defaults) = try makeArrangement(
-            order: ["share", "unknown.item", "reader", "share", "newTab", "ask"],
+            order: ["share", "unknown.item", "ask", "reader", "share", "newTab"],
             hidden: ["spaces", "downloads", "adBlocker", "nonexistent"])
 
-        XCTAssertEqual(arrangement.toolbarItems(pinnedExtensionIDs: []), ["share", "reader", "newTab", "ask"])
+        XCTAssertEqual(arrangement.toolbarItems(pinnedExtensionIDs: []), ["share", "reader", "newTab"])
         XCTAssertEqual(arrangement.moreBuiltInItems(), [.spaces, .downloads, .adBlocker])
 
         let reloaded = OrbitIPadToolbarArrangement(defaults: defaults)
-        XCTAssertEqual(reloaded.toolbarItems(pinnedExtensionIDs: []), ["share", "reader", "newTab", "ask"])
+        XCTAssertEqual(reloaded.toolbarItems(pinnedExtensionIDs: []), ["share", "reader", "newTab"])
 
-        reloaded.keep(["reader", "ask", "share"], visibleExtensionIDs: [])
+        reloaded.keep(["reader", "share"], visibleExtensionIDs: [])
         let persisted = OrbitIPadToolbarArrangement(defaults: defaults)
-        XCTAssertEqual(persisted.toolbarItems(pinnedExtensionIDs: []), ["reader", "ask", "share"])
+        XCTAssertEqual(persisted.toolbarItems(pinnedExtensionIDs: []), ["reader", "share"])
         XCTAssertTrue(persisted.hiddenItems.contains("newTab"))
 
         persisted.reset()
@@ -40,19 +40,19 @@ final class OrbitIPadToolbarArrangementTests: XCTestCase {
 
     func testExtensionsKeepSavedPositionsAndNewOnesAppearBeforeClosingItems() throws {
         let (arrangement, defaults) = try makeArrangement(
-            order: ["extension.a", "ask", "extension.b", "newTab", "spaces"],
+            order: ["extension.a", "extension.b", "newTab", "spaces"],
             hidden: ["share", "downloads", "adBlocker", "reader"])
 
         XCTAssertEqual(
             arrangement.toolbarItems(pinnedExtensionIDs: ["a", "newExt"]),
-            ["extension.a", "extension.newExt", "ask", "newTab", "spaces"])
+            ["extension.a", "extension.newExt", "newTab", "spaces"])
 
         // Editing while only "b" and "newExt" are visible keeps "a"'s saved slot.
         arrangement.keep(
-            ["extension.newExt", "ask", "extension.b", "newTab", "spaces"], visibleExtensionIDs: ["b", "newExt"])
+            ["extension.newExt", "extension.b", "newTab", "spaces"], visibleExtensionIDs: ["b", "newExt"])
         let reloaded = OrbitIPadToolbarArrangement(defaults: defaults)
         XCTAssertEqual(
             reloaded.toolbarItems(pinnedExtensionIDs: ["a", "b", "newExt"]),
-            ["extension.a", "extension.newExt", "ask", "extension.b", "newTab", "spaces"])
+            ["extension.a", "extension.newExt", "extension.b", "newTab", "spaces"])
     }
 }
