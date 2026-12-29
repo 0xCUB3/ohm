@@ -1,0 +1,13 @@
+{
+  "entries": [
+    {
+      "id": "quiet-scheduled-checks-no-action",
+      "category": "new",
+      "platforms": [
+        "mac",
+        "ios"
+      ],
+      "message": "Scheduled tasks can now stay quiet when nothing needs attention by enabling Notify only if action needed."
+    }
+  ]
+}

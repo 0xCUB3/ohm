@@ -1808,6 +1808,184 @@ final class AskOrchestrationTests: XCTestCase {
         XCTAssertTrue(wakes(of: outer.child, in: store).isEmpty)
     }
 
+    func testQuietScheduledCheckSuppressesUnreadAndRingsForExactNoAction() async throws {
+        // Legacy AskWakeNotification JSON without notifyOnlyIfActionNeeded decodes as false.
+        let legacyJSON = #"{"source":"scheduledTask","outcome":"fired","summary":"Old","taskIDs":["1"]}"#
+        let legacy = try JSONDecoder().decode(AskWakeNotification.self, from: Data(legacyJSON.utf8))
+        XCTAssertFalse(legacy.notifyOnlyIfActionNeeded)
+
+        let backend = makeBackend(defaultProviderID: "codex")
+        let store = makeStore(local: backend)
+        let spaceID = UUID()
+        let task = OhmScheduledTask(
+            title: "Hourly PR check", prompt: "Check PR status", schedule: .interval(everySeconds: 3_600),
+            ownerSpaceID: spaceID, freshSession: true, notifyOnlyIfActionNeeded: true)
+        let delivered = await store.deliverScheduledTask(task)
+        XCTAssertTrue(delivered)
+        let thread = try XCTUnwrap(store.threads.first)
+        await backend.waitForRun(threadID: thread.id)
+
+        let req = try XCTUnwrap(backend.lastRequest(for: thread.id))
+        XCTAssertTrue(req.prompt.contains(OhmScheduledTask.quietCheckInstruction))
+        XCTAssertEqual(store.thread(thread.id)?.turns.last?.displayPrompt, "Check PR status")
+        XCTAssertEqual(store.thread(thread.id)?.turns.last?.wakeNotification?.notifyOnlyIfActionNeeded, true)
+
+        // Prime AgentBell while running so a non-suppressed completion would ring.
+        var bell = AgentBell()
+        let runningRun = try XCTUnwrap(AgentRun(try XCTUnwrap(store.thread(thread.id)), in: store, isHidden: false))
+        XCTAssertTrue(bell.rings(for: [runningRun]).isEmpty)
+
+        backend.emit(.completed("  NO_ACTION\n"), threadID: thread.id)
+        backend.finish(threadID: thread.id)
+        for _ in 0..<200 where store.threadMetadataSnapshot(thread.id)?.isRunning == true {
+            try await Task.sleep(for: .milliseconds(10))
+        }
+
+        let finishedThread = try XCTUnwrap(store.thread(thread.id))
+        XCTAssertFalse(finishedThread.isRunning)
+        XCTAssertFalse(finishedThread.hasUnread)
+        XCTAssertEqual(store.effectiveLifecycleState(of: finishedThread), .active)
+        XCTAssertEqual(finishedThread.turns.count, 1)
+        XCTAssertEqual(finishedThread.turns.last?.state, .done)
+        XCTAssertEqual(finishedThread.turns.last?.reply, "  NO_ACTION\n")
+        let finishedRun = try XCTUnwrap(AgentRun(finishedThread, in: store, isHidden: false))
+        XCTAssertEqual(finishedRun.isSeen, true)
+        XCTAssertFalse(finishedRun.calls)
+        XCTAssertTrue(bell.rings(for: [finishedRun]).isEmpty)
+    }
+
+    func testQuietScheduledCheckNotifiesForActionableReplyFailureApprovalAndQuestion() async throws {
+        let backend = makeBackend(defaultProviderID: "codex")
+        let store = makeStore(local: backend)
+        let spaceID = UUID()
+
+        func startQuietThread() async throws -> UUID {
+            let existing = Set(store.threads.map(\.id))
+            let task = OhmScheduledTask(
+                title: "Check", prompt: "Inspect status", schedule: .interval(everySeconds: 3_600),
+                ownerSpaceID: spaceID, freshSession: true, notifyOnlyIfActionNeeded: true)
+            let delivered = await store.deliverScheduledTask(task)
+            XCTAssertTrue(delivered)
+            let id = try XCTUnwrap(store.threads.first { !existing.contains($0.id) }?.id)
+            await backend.waitForRun(threadID: id)
+            return id
+        }
+
+        func waitUntilIdle(_ id: UUID) async throws {
+            for _ in 0..<200 where store.threadMetadataSnapshot(id)?.isRunning == true {
+                try await Task.sleep(for: .milliseconds(10))
+            }
+            XCTAssertFalse(try XCTUnwrap(store.threadMetadataSnapshot(id)).isRunning)
+        }
+
+        // 1. Actionable reply (even mentioning NO_ACTION) stays unread and rings.
+        let actionableID = try await startQuietThread()
+        var actionableBell = AgentBell()
+        _ = actionableBell.rings(
+            for: [try XCTUnwrap(AgentRun(try XCTUnwrap(store.thread(actionableID)), in: store, isHidden: false))])
+        backend.emit(.completed("NO_ACTION - actually PR #42 needs review"), threadID: actionableID)
+        backend.finish(threadID: actionableID)
+        try await waitUntilIdle(actionableID)
+        let actionable = try XCTUnwrap(store.thread(actionableID))
+        XCTAssertTrue(actionable.hasUnread)
+        XCTAssertEqual(store.effectiveLifecycleState(of: actionable), .unreadDone)
+        let actionableRun = try XCTUnwrap(AgentRun(actionable, in: store, isHidden: false))
+        XCTAssertTrue(actionableRun.calls)
+        XCTAssertEqual(actionableBell.rings(for: [actionableRun]).count, 1)
+
+        // 2. Failure stays unread and rings.
+        let failedID = try await startQuietThread()
+        var failedBell = AgentBell()
+        _ = failedBell.rings(
+            for: [try XCTUnwrap(AgentRun(try XCTUnwrap(store.thread(failedID)), in: store, isHidden: false))])
+        backend.emit(.failed("Permission denied"), threadID: failedID)
+        backend.finish(threadID: failedID)
+        try await waitUntilIdle(failedID)
+        let failed = try XCTUnwrap(store.thread(failedID))
+        XCTAssertTrue(failed.hasUnread)
+        XCTAssertEqual(store.effectiveLifecycleState(of: failed), .failed)
+        let failedRun = try XCTUnwrap(AgentRun(failed, in: store, isHidden: false))
+        XCTAssertTrue(failedRun.calls)
+        XCTAssertEqual(failedBell.rings(for: [failedRun]).count, 1)
+
+        // 3. Pending approval on completion keeps unread and notifies.
+        let approvalID = try await startQuietThread()
+        let approvalTurnID = try XCTUnwrap(store.thread(approvalID)?.turns.last?.id)
+        let approval = BrowserAskApproval(
+            id: UUID(), summary: "Approve deploy?", site: "example.com", toolName: "browser_act",
+            kind: .action, detail: "Prod")
+        store.setTurn(approvalTurnID, in: approvalID) { $0.approval = approval }
+        backend.emit(.completed("NO_ACTION"), threadID: approvalID)
+        backend.finish(threadID: approvalID)
+        try await waitUntilIdle(approvalID)
+        XCTAssertTrue(try XCTUnwrap(store.thread(approvalID)).hasUnread)
+
+        // 4. Pending user question on completion keeps unread and notifies.
+        let questionID = try await startQuietThread()
+        let question = UserQuestionRequest(
+            requestID: UUID(),
+            questions: [.init(id: "q1", header: "Choice", question: "Proceed?", options: [])])
+        store.setPendingQuestion(question, for: questionID)
+        backend.emit(.completed("NO_ACTION"), threadID: questionID)
+        backend.finish(threadID: questionID)
+        try await waitUntilIdle(questionID)
+        XCTAssertTrue(try XCTUnwrap(store.thread(questionID)).hasUnread)
+    }
+
+    func testQueuedScheduledWakePreservesNotifyOnlyIfActionNeeded() async throws {
+        let backend = makeBackend(defaultProviderID: "codex")
+        let store = makeStore(local: backend)
+        await store.refreshProviders()
+        let spaceID = UUID()
+        let bound = store.startThread(in: spaceID)
+        store.send("First turn", in: bound.id)
+        await backend.waitForRun(threadID: bound.id)
+        let firstTurnID = try XCTUnwrap(store.thread(bound.id)?.turns.last?.id)
+
+        let task = OhmScheduledTask(
+            title: "Queued quiet check", prompt: "Check build", schedule: .interval(everySeconds: 3_600),
+            boundThreadID: bound.id, ownerSpaceID: spaceID, freshSession: false, sendMode: .queue,
+            notifyOnlyIfActionNeeded: true)
+        let delivered = await store.deliverScheduledTask(task)
+        guard delivered else { return XCTFail("Expected queued scheduled wake to be accepted") }
+        XCTAssertEqual(store.thread(bound.id)?.turns.count, 1)
+
+        // Finish first turn so the queued wake starts.
+        backend.emit(.completed("First done"), threadID: bound.id)
+        backend.finish(threadID: bound.id)
+        for _ in 0..<200 where store.threadMetadataSnapshot(bound.id)?.turns.count != 2 {
+            try await Task.sleep(for: .milliseconds(10))
+        }
+        guard store.threadMetadataSnapshot(bound.id)?.turns.count == 2 else {
+            return XCTFail("Expected queued scheduled wake to start as turn 2")
+        }
+        let queuedTurn = try XCTUnwrap(store.thread(bound.id)?.turns.last)
+        XCTAssertNotEqual(queuedTurn.id, firstTurnID)
+        XCTAssertEqual(queuedTurn.wakeNotification?.notifyOnlyIfActionNeeded, true)
+        XCTAssertTrue(queuedTurn.prompt.contains(OhmScheduledTask.quietCheckInstruction))
+        XCTAssertEqual(queuedTurn.displayPrompt, "Check build")
+
+        // Wait until backend receives the queued run and finish it quietly.
+        for _ in 0..<200 where backend.lastRequest(for: bound.id)?.turnID != queuedTurn.id {
+            try await Task.sleep(for: .milliseconds(10))
+        }
+        guard backend.lastRequest(for: bound.id)?.turnID == queuedTurn.id else {
+            return XCTFail("Expected backend to receive queued scheduled turn")
+        }
+        backend.emit(.completed("NO_ACTION"), threadID: bound.id)
+        backend.finish(threadID: bound.id)
+        for _ in 0..<200 where store.threadMetadataSnapshot(bound.id)?.isRunning == true {
+            try await Task.sleep(for: .milliseconds(10))
+        }
+
+        let finalThread = try XCTUnwrap(store.thread(bound.id))
+        XCTAssertFalse(finalThread.isRunning)
+        XCTAssertEqual(finalThread.turns.count, 2)
+        XCTAssertFalse(finalThread.hasUnread)
+        XCTAssertEqual(finalThread.turns.last?.state, .done)
+        XCTAssertEqual(finalThread.turns.last?.reply, "NO_ACTION")
+    }
+
 }
 
 @MainActor

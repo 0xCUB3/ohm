@@ -426,6 +426,7 @@ struct OrbitAIMemorySettingsPane: View {
                         badge(scheduleSummary(task.schedule))
                         if let model = modelBadge(task) { badge(model) }
                         if task.gateCommand != nil { badge(String(localized: "Gate")) }
+                        if task.notifyOnlyIfActionNeeded { badge(String(localized: "Quiet")) }
                         badge(status(task))
                     }
                     if let error = task.lastError {
@@ -768,6 +769,7 @@ struct OrbitAIMemorySettingsPane: View {
                             }
                             Toggle("Skip when thread is busy", isOn: $task.skipIfBusy).disabled(
                                 task.boundThreadID == nil)
+                            Toggle("Notify only if action needed", isOn: $task.notifyOnlyIfActionNeeded)
                         }
                     }.formStyle(.grouped)
                     OrbitSettingsCaption(failure: failure)
