@@ -328,7 +328,6 @@ final class OhmMacExternalAgentHost {
             client.end()
             return client.dispatcher
         }
-        bridge.stopAgents = { [weak self] in self?.stopAgents() }
         clients[connectionID] = client
         await client.dispatcher.setOnComputerStopped { [weak self] in
             await MainActor.run { _ = self?.server?.disconnectClient(id: connectionID) }

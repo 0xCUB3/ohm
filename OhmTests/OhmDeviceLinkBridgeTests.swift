@@ -325,6 +325,79 @@ final class OhmDeviceLinkBridgeTests: XCTestCase {
         await bridge.closeAll()
     }
 
+    func testRemoteOffloadSendsCleanPromptOutOfBandHandoffAndEphemeralFlag() async throws {
+        let dir = FileManager.default.temporaryDirectory.appending(path: "ohm-remote-handoff-\(UUID().uuidString)")
+        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: dir) }
+        let host = DeviceIdentity(name: "Mini", kind: .macDesktop, isIsolated: true)
+        let mac = ScriptedMac(host: host)
+        let bridge = OhmDeviceLinkBridge(archive: .init(url: dir.appending(path: "paired.json")), lanTransport: mac)
+        bridge.remember(
+            LinkedDevice(
+                id: host.deviceID, name: host.name, kind: host.kind, publicKeyFingerprint: host.fingerprint,
+                publicKeyData: host.publicKeyData, grantedScope: .approve))
+
+        let request = BrowserAskTurnRequest(
+            threadID: UUID(), turnID: UUID(), prompt: "how to solve that js behavioral", steer: false,
+            providerID: nil, modelID: nil, effortID: nil, workspacePath: nil, clearWorkspace: false,
+            hostDeviceID: host.deviceID, remoteSessionID: nil, page: nil,
+            priorTurns: [BrowserAskTurn(id: UUID(), prompt: "First turn", reply: "First reply", state: .done)],
+            isOffloaded: true)
+
+        let backend = OhmRemoteAskBackend(bridge: bridge)
+        _ = try await backend.chats(on: host.deviceID)
+        for await event in backend.run(request) {
+            if case .remoteSession = event {
+                await mac.finish(thenRuns: "done")
+                break
+            }
+        }
+        let received = await mac.received
+        let sent = try XCTUnwrap(received.first)
+        XCTAssertEqual(sent.prompt, "how to solve that js behavioral")
+        XCTAssertFalse(sent.prompt.contains("### Earlier in this conversation"))
+        XCTAssertEqual(sent.isEphemeralOffload, true)
+        let context = try XCTUnwrap(sent.handoffContext)
+        XCTAssertTrue(context.contains("User: First turn"))
+        XCTAssertTrue(context.contains("Assistant: First reply"))
+        XCTAssertFalse(context.contains("User message:"))
+
+        // Re-using an existing remote session sends no handoffContext and leaves isEphemeralOffload nil when not offloaded.
+        var followUp = request
+        followUp.remoteSessionID = mac.sessionID
+        followUp.isOffloaded = false
+        XCTAssertNil(OhmRemoteAskBackend.handoffContext(for: followUp, isNewSession: false))
+        await bridge.closeAll()
+    }
+
+    func testHostChatsExcludesEphemeralOffloadThreads() throws {
+        let app = try BrowserMacApplication()
+        let ask = app.ohm.activate().ask
+        let space = try XCTUnwrap(app.browser.shownSpace)
+        let normal = BrowserAskThread(
+            id: UUID(), title: "Visible chat",
+            turns: [BrowserAskTurn(id: UUID(), prompt: "Hi", reply: "Hello", state: .done)],
+            spaceID: space.id)
+        var ephemeral = BrowserAskThread(
+            id: UUID(), title: "Shadow offload",
+            turns: [BrowserAskTurn(id: UUID(), prompt: "Offloaded", reply: "", state: .running)],
+            spaceID: space.id)
+        ephemeral.isEphemeralOffload = true
+        ask.threads.append(contentsOf: [normal, ephemeral])
+        defer {
+            ask.threads.removeAll { $0.id == normal.id || $0.id == ephemeral.id }
+        }
+        let host = OhmMacDeviceLinkHost(
+            application: app, bridge: OhmDeviceLinkBridge(), ask: { ask })
+        let list = host.chats()
+        let listedIDs = Set(list.chats.map(\.id))
+        XCTAssertTrue(listedIDs.contains(normal.id))
+        XCTAssertFalse(listedIDs.contains(ephemeral.id))
+        XCTAssertEqual(list.handoffContextVersion, 1)
+        XCTAssertGreaterThanOrEqual(list.hostLoad?.activeTurns ?? 0, 1)
+        XCTAssertNil(ask.shellSummary(for: ephemeral.id))
+    }
+
     func testHoldingEscapeReleasesLocalInputUntilThePictureIsClicked() async throws {
         let controller = AskTakeoverController(bridge: OhmDeviceLinkBridge())
         let view = TakeoverNSView(controller: controller)
@@ -987,6 +1060,101 @@ final class OhmDeviceLinkBridgeTests: XCTestCase {
         XCTAssertEqual(count, 1)
     }
 
+    #if arch(arm64)
+        func testTakeoverEncoderEncodesRetinaFrameAt120FPS() async throws {
+            let width = 3024
+            let height = 1964
+            var pixelBuffer: CVPixelBuffer?
+            let attrs: [CFString: Any] = [
+                kCVPixelBufferIOSurfacePropertiesKey: [:] as [String: Any]
+            ]
+            let status = CVPixelBufferCreate(
+                kCFAllocatorDefault, width, height,
+                kCVPixelFormatType_420YpCbCr8BiPlanarVideoRange, attrs as CFDictionary, &pixelBuffer)
+            XCTAssertEqual(status, kCVReturnSuccess)
+            let buffer = try XCTUnwrap(pixelBuffer)
+
+            let encoder = OhmTakeoverEncoder()
+            defer { encoder.invalidate() }
+            let encoded = await encoder.encode(.init(buffer: buffer), fps: 120, forceKeyFrame: true)
+            let frame = try XCTUnwrap(
+                encoded, "Expected hardware VideoToolbox encoder to produce a 3024x1964 keyframe at 120 fps")
+            XCTAssertTrue(frame.isKeyFrame)
+            XCTAssertEqual(frame.width, width)
+            XCTAssertEqual(frame.height, height)
+            XCTAssertFalse(frame.parameterSets.isEmpty)
+            XCTAssertFalse(frame.payload.isEmpty)
+        }
+    #endif
+
+    func testScreenShareDisconnectBeforeFirstPictureStopsInsteadOfRetryingForever() async throws {
+        let dir = FileManager.default.temporaryDirectory.appending(path: "ohm-screen-retry-\(UUID().uuidString)")
+        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: dir) }
+
+        let host = DeviceIdentity(name: "Studio Mac", kind: .macDesktop, isIsolated: true)
+        let mac = ScriptedScreenShareMac(host: host, remoteHost: "127.0.0.1", emitImmediateDisconnect: true)
+        let bridge = OhmDeviceLinkBridge(archive: .init(url: dir.appending(path: "paired.json")), lanTransport: mac)
+        bridge.remember(
+            LinkedDevice(
+                id: host.deviceID, name: host.name, kind: host.kind, publicKeyFingerprint: host.fingerprint,
+                publicKeyData: host.publicKeyData, grantedScope: .approve))
+
+        let controller = AskTakeoverController(bridge: bridge)
+        let session = AskLiveSession.screen(
+            AskScreenRequest(hostDeviceID: host.deviceID, hostName: host.name, windowID: nil))
+        controller.start(session)
+
+        let stopped = await waitUntil(timeout: .seconds(5)) {
+            if case .stopped = controller.phase { return true }
+            return false
+        }
+        XCTAssertTrue(stopped, "Expected controller to stop with AskLiveProblem after disconnect before first picture")
+        guard case .stopped(let problem) = controller.phase else {
+            return XCTFail("Expected .stopped phase, got \(controller.phase)")
+        }
+        XCTAssertEqual(problem.title, String(localized: "Lost connection to \(host.name)"))
+        XCTAssertFalse(controller.hasPicture)
+        XCTAssertFalse(controller.isReconnecting)
+
+        // Wait past the first quiet reconnect delay (300ms) to confirm no retry loop fires.
+        try await Task.sleep(for: .milliseconds(500))
+        let openCalls = await mac.openCount
+        XCTAssertEqual(openCalls, 1)
+    }
+
+    func testOpenScreenShareFailsExplicitlyWhenRemoteHostIsMissing() async throws {
+        let dir = FileManager.default.temporaryDirectory.appending(path: "ohm-screen-nohost-\(UUID().uuidString)")
+        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: dir) }
+
+        let host = DeviceIdentity(name: "NoHost Mac", kind: .macDesktop, isIsolated: true)
+        let mac = ScriptedScreenShareMac(host: host, remoteHost: nil, emitImmediateDisconnect: false)
+        let bridge = OhmDeviceLinkBridge(archive: .init(url: dir.appending(path: "paired.json")), lanTransport: mac)
+        bridge.remember(
+            LinkedDevice(
+                id: host.deviceID, name: host.name, kind: host.kind, publicKeyFingerprint: host.fingerprint,
+                publicKeyData: host.publicKeyData, grantedScope: .approve))
+
+        let request = try await bridge.requestScreenShare(on: host.deviceID, mode: .view)
+        let grantID = try XCTUnwrap(request.grantID)
+        let sources = try await bridge.screenShareSources(on: host.deviceID, grantID: grantID)
+        let display = try XCTUnwrap(sources.displays.first)
+
+        do {
+            _ = try await bridge.openScreenShare(
+                on: host.deviceID,
+                request: ScreenShareOpenRequest(
+                    grantID: grantID, catalogID: sources.catalogID, target: .display(display.id),
+                    viewportWidth: 1280, viewportHeight: 720, mediaVersion: MediaWire.version, maxFPS: 60),
+                onMediaFrame: { _ in },
+                onEnded: { _ in })
+            XCTFail("Expected openScreenShare to fail when media offer is returned without remoteHost")
+        } catch OhmDeviceLinkBridge.Failure.mediaEndpointUnavailable {
+            // Expected.
+        }
+    }
+
     private func waitUntil(timeout: Duration, _ predicate: () async -> Bool) async -> Bool {
         let deadline = ContinuousClock.now + timeout
         while ContinuousClock.now < deadline {
@@ -1167,6 +1335,7 @@ private actor ScriptedMac: LinkTransport {
     private var sequence = 0
     private var dropsAnswer = false
     private(set) var taken: [String] = []
+    private(set) var received: [RemoteChatSendRequest] = []
 
     init(host: DeviceIdentity) { self.host = host }
 
@@ -1177,6 +1346,11 @@ private actor ScriptedMac: LinkTransport {
             let session = LinkSession(channel: channel, grantedScope: .approve)
             await session.register(
                 AgentRelayCapability(
+                    onListChatSessions: {
+                        var list = RemoteChatList([], isComplete: true)
+                        list.handoffContextVersion = 1
+                        return list
+                    },
                     onFetchChatSession: { [weak self] _ in await self?.detail() },
                     onSendChatMessage: { [weak self] request, _ in await self?.take(request) },
                     onRunRemoteAsk: { _, _ in .init(accepted: false, threadLabel: "", summary: "") }))
@@ -1214,6 +1388,7 @@ private actor ScriptedMac: LinkTransport {
             return detail()
         }
         taken.append(turnID)
+        received.append(request)
         add(request.prompt, reply: "", turnID: UUID(uuidString: turnID)!, isStreaming: true)
         if dropsAnswer { await dropLink() }
         return detail()
@@ -1259,10 +1434,14 @@ private final class TestAccessFlag {
 
 private final class LoopbackLinkPipe: LinkPipe {
     let inner: InMemoryLinkPipe
+    private let reportedRemoteHost: String?
     nonisolated var routeKind: LinkRouteKind { .bonjourLAN }
     nonisolated var maxFrameBytes: Int { inner.maxFrameBytes }
-    nonisolated var remoteHost: String? { "127.0.0.1" }
-    init(_ inner: InMemoryLinkPipe) { self.inner = inner }
+    nonisolated var remoteHost: String? { reportedRemoteHost }
+    init(_ inner: InMemoryLinkPipe, remoteHost: String? = "127.0.0.1") {
+        self.inner = inner
+        self.reportedRemoteHost = remoteHost
+    }
     func sendFrame(_ data: Data) async throws { try await inner.sendFrame(data) }
     func receiveFrame() async throws -> Data { try await inner.receiveFrame() }
     func close() async { await inner.close() }
@@ -1386,6 +1565,107 @@ private actor ScriptedDeviceMac: LinkTransport {
             await owner.setSession(session)
         }
         return LoopbackLinkPipe(client)
+    }
+
+    private func setSession(_ session: LinkSession) { self.session = session }
+}
+
+private final class StubScreenShareCapability: LinkCapability, @unchecked Sendable {
+    let id = ScreenShareWire.capabilityID
+    private let onOpen: @Sendable () async -> ScreenShareOpenResponse
+    private let catalogID = UUID()
+    private let displayID = UUID()
+
+    init(onOpen: @escaping @Sendable () async -> ScreenShareOpenResponse) {
+        self.onOpen = onOpen
+    }
+
+    func minimumScope(for method: String) -> DeviceLinkScope { .approve }
+
+    func serve(_ call: LinkCall, peer: PeerContext) async throws -> LinkReply {
+        switch call.method {
+        case "status":
+            return try DeviceLinkCodec.reply(
+                call,
+                ScreenShareStatusResponse(
+                    availability: .available, canControl: true, controlAllowed: true,
+                    hasAccessibility: true, hasScreenRecording: true))
+        case "request":
+            let request = try DeviceLinkCodec.decode(ScreenShareRequest.self, from: call)
+            return try DeviceLinkCodec.reply(
+                call,
+                ScreenShareRequestResponse(
+                    requestID: request.requestID, availability: .available, grantID: UUID(), mode: request.mode))
+        case "sources":
+            let display = ScreenShareDisplay(
+                id: displayID, name: "Built-in Display", isBuiltIn: true, isMain: true,
+                pixelWidth: 3024, pixelHeight: 1964)
+            return try DeviceLinkCodec.reply(
+                call,
+                ScreenShareReply.success(
+                    ScreenShareSourcesResponse(catalogID: catalogID, displays: [display], windows: [], tabs: [])))
+        case "open":
+            let response = await onOpen()
+            return try DeviceLinkCodec.reply(call, ScreenShareReply.success(response))
+        case "stop", "cancel":
+            return LinkReply(callID: call.callID, ok: true)
+        default:
+            return .failure(callID: call.callID, message: "Unsupported method '\(call.method)'")
+        }
+    }
+}
+
+private actor ScriptedScreenShareMac: LinkTransport {
+    nonisolated let supportedKinds: Set<LinkRouteKind> = [.bonjourLAN]
+    private let host: DeviceIdentity
+    private let remoteHost: String?
+    private let emitImmediateDisconnect: Bool
+    private(set) var openCount = 0
+    private var session: LinkSession?
+
+    init(host: DeviceIdentity, remoteHost: String?, emitImmediateDisconnect: Bool) {
+        self.host = host
+        self.remoteHost = remoteHost
+        self.emitImmediateDisconnect = emitImmediateDisconnect
+    }
+
+    private func handleOpen() -> ScreenShareOpenResponse {
+        openCount += 1
+        let takeoverID = UUID()
+        let offer = MediaSessionOffer(
+            version: MediaWire.version, port: 49_999,
+            token: Data(repeating: 0x01, count: MediaWire.tokenBytes),
+            certSHA256: Data(repeating: 0x02, count: 32), maxFPS: 120, codec: .h264)
+        if emitImmediateDisconnect, let session {
+            Task {
+                try? await Task.sleep(for: .milliseconds(30))
+                if let event = try? ScreenShareWire.encodeEnded(
+                    TakeoverEndedEvent(takeoverID: takeoverID, reason: .disconnected))
+                {
+                    try? await session.emit(event: event, requiredScope: .approve)
+                }
+            }
+        }
+        return ScreenShareOpenResponse(
+            takeoverID: takeoverID, geometryGeneration: 1, contentWidth: 3024, contentHeight: 1964,
+            title: "Built-in Display", mode: .view, media: offer)
+    }
+
+    func dial(_: OhmCore.LinkRoute) async throws -> any LinkPipe {
+        let (client, server) = await InMemoryLinkPipe.makePair()
+        let host = self.host
+        let owner = self
+        _ = Task {
+            guard
+                let channel = try? await SecureChannel.establish(over: server, localIdentity: host, isInitiator: false)
+            else { return }
+            let session = LinkSession(channel: channel, grantedScope: .approve)
+            await session.register(
+                StubScreenShareCapability(onOpen: { await owner.handleOpen() }))
+            await session.start()
+            await owner.setSession(session)
+        }
+        return LoopbackLinkPipe(client, remoteHost: remoteHost)
     }
 
     private func setSession(_ session: LinkSession) { self.session = session }

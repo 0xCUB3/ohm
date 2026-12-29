@@ -15,7 +15,7 @@ import VideoToolbox
 
 // MARK: - Low-Latency Hardware VideoToolbox Encoder
 
-/// Hardware H.264 VideoToolbox encoder with low-latency rate control, zero frame reordering,
+/// Hardware H.264 VideoToolbox encoder with real-time encoding, zero frame reordering,
 /// long GOP (keyframes on demand), dynamic bitrate scaling, and idle text paintover.
 /// Allocated only while a live stream is active.
 final class OhmTakeoverEncoder: @unchecked Sendable {
@@ -112,8 +112,14 @@ final class OhmTakeoverEncoder: @unchecked Sendable {
                 session, imageBuffer: buffer, presentationTimeStamp: pts,
                 duration: CMTime(value: 1, timescale: Int32(max(1, fps))),
                 frameProperties: props, infoFlagsOut: nil
-            ) { result, _, output in
-                guard result == noErr, let output else { return continuation.resume(returning: nil) }
+            ) { result, infoFlags, output in
+                guard result == noErr, let output else {
+                    if infoFlags.contains(.frameDropped) {
+                        OhmTakeoverCapture.logger.debug(
+                            "VideoToolbox dropped \(width)x\(height) @ \(fps)fps (forceKeyFrame=\(forceKeyFrame))")
+                    }
+                    return continuation.resume(returning: nil)
+                }
                 continuation.resume(
                     returning: Self.extractFrame(
                         from: output, width: width, height: height, captureHostTimeNs: captureNs))
@@ -150,8 +156,7 @@ final class OhmTakeoverEncoder: @unchecked Sendable {
 
         let spec: CFDictionary =
             [
-                kVTVideoEncoderSpecification_RequireHardwareAcceleratedVideoEncoder: kCFBooleanTrue!,
-                kVTVideoEncoderSpecification_EnableLowLatencyRateControl: kCFBooleanTrue!,
+                kVTVideoEncoderSpecification_RequireHardwareAcceleratedVideoEncoder: kCFBooleanTrue!
             ] as CFDictionary
         var created: VTCompressionSession?
         let status = VTCompressionSessionCreate(
@@ -442,7 +447,7 @@ final class OhmTakeoverCapture {
 
     // MARK: - Static Variables
 
-    private nonisolated static let logger = Logger(subsystem: "app.ohm.browser", category: "TakeoverCapture")
+    fileprivate nonisolated static let logger = Logger(subsystem: "app.ohm.browser", category: "TakeoverCapture")
     private static let fallbackViewport = CGSize(width: 1280, height: 800)
     private static let devicePreviewWidth: CGFloat = 400
     private nonisolated static let imageContext = CIContext(options: [.cacheIntermediates: false])
@@ -699,22 +704,34 @@ final class OhmTakeoverCapture {
         let encoder = self.encoder
         let fps = self.targetFPS
         let forceKey = self.forceKey
-        captureTask = Task.detached(priority: .userInteractive) { [weak output] in
+        captureTask = Task.detached(priority: .userInteractive) { [weak self, weak output] in
             guard let output else { return }
+            var currentFPS = fps
             var drops = 0
             for await _ in output.wake.stream {
                 guard !Task.isCancelled, output.isValid else { return }
                 guard hasCapacity(), let taken = output.takeMarked(force: forceKey.value) else { continue }
                 let force = forceKey.take()
                 let frame = await encoder.encode(
-                    taken.sample, fps: fps, forceKeyFrame: force, paintover: taken.paintover && !force)
+                    taken.sample, fps: currentFPS, forceKeyFrame: force, paintover: taken.paintover && !force)
                 guard !Task.isCancelled, output.isValid else { return }
                 if let frame {
                     drops = 0
                     if !emitFast(frame) { forceKey.set() }
                 } else {
                     drops += 1
-                    if drops < 5 { forceKey.set() }
+                    if drops < 5 {
+                        forceKey.set()
+                    } else if currentFPS > 60 {
+                        currentFPS = 60
+                        drops = 0
+                        forceKey.set()
+                        Self.logger.warning(
+                            "Hardware encoder dropped consecutive frames at \(fps) fps; stepping down to 60 fps")
+                        Task { @MainActor [weak self] in self?.stepDownSCStreamFrameRate(to: 60) }
+                    } else if drops == 5 {
+                        Self.logger.warning("Hardware encoder dropped \(drops) consecutive frames at \(currentFPS) fps")
+                    }
                 }
             }
         }
@@ -737,6 +754,16 @@ final class OhmTakeoverCapture {
         guard !isStopped else { return }
         stop()
         onFailure?()
+    }
+
+    private func stepDownSCStreamFrameRate(to fps: Int) {
+        guard !isStopped, targetFPS > fps else { return }
+        targetFPS = fps
+        guard let config = desktopConfiguration, let stream else { return }
+        config.minimumFrameInterval = CMTime(value: 1, timescale: Int32(fps))
+        Task { [weak self] in
+            do { try await stream.updateConfiguration(config) } catch { self?.streamFailed() }
+        }
     }
 
     private func configureSize(_ config: SCStreamConfiguration, filter: SCContentFilter) {
@@ -1021,6 +1048,7 @@ final class OhmTakeoverCapture {
         let maximumCapacityBackoff: Duration = .milliseconds(100)
         var capacityBackoff = initialCapacityBackoff
         var sentFirst = false
+        var drops = 0
         var paintoverDue: ContinuousClock.Instant?
         var lastCGImage: CGImage?
         var lastSample: OhmTakeoverEncoder.DesktopSample?
@@ -1061,15 +1089,18 @@ final class OhmTakeoverCapture {
             let capture = await captureTabOrDevice(refresh: force, captureNs: captureNs)
             guard !isStopped, !Task.isCancelled else { return }
             let encoded: OhmTakeoverEncoder.EncodedFrame?
+            var attemptedEncode = false
             switch capture {
             case .sample(let sample):
                 lastSample = sample
                 lastCGImage = nil
+                attemptedEncode = true
                 encoded = await encoder.encode(
                     sample, fps: targetFPS, forceKeyFrame: force || !sentFirst, paintover: false)
             case .picture(let image):
                 lastCGImage = image
                 lastSample = nil
+                attemptedEncode = true
                 encoded = await encoder.encodeImage(
                     image, fps: targetFPS, forceKeyFrame: force || !sentFirst, paintover: false,
                     captureHostTimeNs: captureNs)
@@ -1081,12 +1112,28 @@ final class OhmTakeoverCapture {
             }
 
             if let frame = encoded, !isStopped, !Task.isCancelled {
+                drops = 0
                 if emitFast(frame) {
                     sentFirst = true
                     lastActivity = .now
                     paintoverDue = .now + .milliseconds(160)
                 } else {
                     requestKeyFrame()
+                }
+            } else if attemptedEncode, !isStopped, !Task.isCancelled {
+                drops += 1
+                if drops < 5 {
+                    forceKey.set()
+                } else if targetFPS > 60 {
+                    let previousFPS = targetFPS
+                    targetFPS = 60
+                    drops = 0
+                    forceKey.set()
+                    Self.logger.warning(
+                        "Hardware encoder dropped consecutive frames at \(previousFPS) fps; stepping down to 60 fps")
+                } else if drops == 5 {
+                    let currentFPS = targetFPS
+                    Self.logger.warning("Hardware encoder dropped \(drops) consecutive frames at \(currentFPS) fps")
                 }
             }
 

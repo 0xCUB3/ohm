@@ -44,7 +44,7 @@ struct OrbitAIMemorySettingsPane: View {
         @AppStorage(OrbitGeneralSettingsPane.workingShelfKey) private var workingShelfEnabled = true
         @AppStorage(AskFollowUpBehavior.storageKey) private var followUpBehavior = AskFollowUpBehavior.standard
         @AppStorage(AskCompactionLimit.storageKey) private var compactTokens = 0
-        @AppStorage(AskSessionStore.autoOffloadDefaultsKey) private var autoOffloadWhenBusy = true
+        @AppStorage(AskSessionStore.autoOffloadDefaultsKey) private var autoOffloadWhenBusy = false
         @State private var chosenScope = ProviderSettingsScope.thisMac
     #else
         let onOpenDevices: () -> Void

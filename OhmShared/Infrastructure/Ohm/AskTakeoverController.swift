@@ -1459,7 +1459,10 @@ final class AskTakeoverController {
             throw AskLiveProblem(String(localized: "Nothing to show on \(mac)"))
         }
         if let source, !sources.contains(source) {
-            // Keep the grant and the menu available, but open nothing until the person chooses.
+            // Keep the grant and the menu available, but clear reconnecting state and stale picture until chosen.
+            (isReconnecting, hasPicture, lastPictureAt) = (false, false, nil)
+            fastMeta.reset()
+            picture.clear()
             phase = .live
             cancelDeadline()
             return
@@ -1590,9 +1593,9 @@ final class AskTakeoverController {
         (pending, held, textInputFocused) = (InputQueue(), HeldInputs(), false)
         clearFieldState()
         (siteHost, siteOrigin, supportsCredentialFill) = (nil, nil, false)
+        fastMeta.reset()
         if !keepingPicture {
             (isReconnecting, lastPictureAt, hasPicture) = (false, nil, false)
-            fastMeta.reset()
             picture.clear()
         }
     }
@@ -1640,17 +1643,17 @@ final class AskTakeoverController {
     private func scheduleQuietReconnect(
         in session: AskLiveSession, controls: Bool, resuming: AskScreenSource?
     ) -> Bool {
-        guard reconnectAttempts < Self.reconnectDelays.count else { return false }
+        guard hasPicture, reconnectAttempts < Self.reconnectDelays.count else { return false }
         let delay = Self.reconnectDelays[reconnectAttempts]
         reconnectAttempts += 1
         releaseInputs(discardPending: true)
-        forgetStream(keepingPicture: hasPicture)
+        forgetStream(keepingPicture: true)
         isReconnecting = true
-        phase = hasPicture ? .live : .connecting
+        phase = .live
         reconnectTask = Task { [weak self] in
             do { try await Task.sleep(for: delay) } catch { return }
             guard let self, self.session?.id == session.id else { return }
-            self.begin(session, controls: controls, resuming: resuming, keepingPicture: self.hasPicture)
+            self.begin(session, controls: controls, resuming: resuming, keepingPicture: true)
         }
         return true
     }

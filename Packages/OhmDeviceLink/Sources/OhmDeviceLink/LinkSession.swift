@@ -546,6 +546,8 @@ public struct RemoteChatList: Codable, Sendable, Equatable {
     public var notificationRoutingVersion: Int?
     /// Nil from a host that would run a delegated chat as one of its own, in a folder of its own choosing.
     public var delegationVersion: Int?
+    /// Non-nil (>= 1) once the host honors out-of-band `RemoteChatSendRequest.handoffContext`.
+    public var handoffContextVersion: Int?
     public var chats: [RemoteChatSessionSummary]
     /// True when omitted chats are deleted (Ohm sets this; `ohmd` knows only its own runs).
     public var isComplete: Bool
@@ -919,6 +921,10 @@ public struct RemoteChatSendRequest: Codable, Sendable, Equatable {
     public let compactLimit: Int?
     /// The tabs attached to the message, the page it is about first, while they are open on the sender.
     public let attachedTabs: [RemoteChatAttachedTab]?
+    /// Prior-conversation history carried out-of-band so `prompt` stays the clean user message.
+    public let handoffContext: String?
+    /// True when the receiving Mac should run this thread without listing it in sidebars, shells, or peer lists.
+    public let isEphemeralOffload: Bool?
 
     public init(
         sessionID: UUID? = nil, prompt: String, steer: Bool = false, activeTabURL: String? = nil,
@@ -928,7 +934,8 @@ public struct RemoteChatSendRequest: Codable, Sendable, Equatable {
         sideContext: RemoteChatSideContext? = nil,
         supportsHandwriting: Bool? = nil, attachments: [RemoteChatAttachment]? = nil,
         trustDial: TrustDialMode? = nil, delegatedDepth: Int? = nil, delegation: RemoteChatDelegation? = nil,
-        isOffloaded: Bool? = nil, compactLimit: Int? = nil, attachedTabs: [RemoteChatAttachedTab]? = nil
+        isOffloaded: Bool? = nil, compactLimit: Int? = nil, attachedTabs: [RemoteChatAttachedTab]? = nil,
+        handoffContext: String? = nil, isEphemeralOffload: Bool? = nil
     ) {
         (self.sessionID, self.prompt, self.steer) = (sessionID, prompt, steer)
         (self.activeTabURL, self.activeTabTitle, self.workspacePath) = (activeTabURL, activeTabTitle, workspacePath)
@@ -939,6 +946,7 @@ public struct RemoteChatSendRequest: Codable, Sendable, Equatable {
         )
         (self.trustDial, self.delegatedDepth, self.isOffloaded) = (trustDial, delegatedDepth, isOffloaded)
         (self.delegation, self.compactLimit, self.attachedTabs) = (delegation, compactLimit, attachedTabs)
+        (self.handoffContext, self.isEphemeralOffload) = (handoffContext, isEphemeralOffload)
     }
 
     public init(from decoder: Decoder) throws {
@@ -966,6 +974,8 @@ public struct RemoteChatSendRequest: Codable, Sendable, Equatable {
         isOffloaded = try c.decodeIfPresent(Bool.self, forKey: .isOffloaded)
         compactLimit = try c.decodeIfPresent(Int.self, forKey: .compactLimit)
         attachedTabs = try c.decodeIfPresent([RemoteChatAttachedTab].self, forKey: .attachedTabs)
+        handoffContext = try c.decodeIfPresent(String.self, forKey: .handoffContext)
+        isEphemeralOffload = try c.decodeIfPresent(Bool.self, forKey: .isEphemeralOffload)
     }
 }
 

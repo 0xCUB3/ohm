@@ -678,12 +678,28 @@ struct BrowserAskTurn: Identifiable, Hashable, Sendable, Codable {
         "Go on with it from the steps that finished, without repeating anything that already took effect. Pages may "
         + "have changed, so look before you act."
     static let contextMarker = "\n\n<!--orbit-context-->"
+    static let legacyHandoffPrefix = "### Earlier in this conversation\n"
+    static let legacyHandoffMessageMarker = "\n\nUser message:\n"
+
+    /// Extracts `(handoffContext, cleanPrompt)` when a legacy peer packed prior turns into `prompt`.
+    static func splitLegacyHandoff(_ prompt: String) -> (handoffContext: String?, cleanPrompt: String) {
+        let trimmed = prompt.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard trimmed.hasPrefix(legacyHandoffPrefix),
+            let range = trimmed.range(of: legacyHandoffMessageMarker, options: .backwards)
+        else { return (nil, prompt) }
+        let context = String(trimmed[..<range.lowerBound]).trimmingCharacters(in: .whitespacesAndNewlines)
+        guard context.contains("This Ask thread continues ") else { return (nil, prompt) }
+        let message = String(trimmed[range.upperBound...]).trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !message.isEmpty else { return (nil, prompt) }
+        return (context, message)
+    }
 
     var displayPrompt: String { Self.shown(of: prompt) }
 
     static func shown(of prompt: String) -> String {
-        (prompt.range(of: contextMarker).map { String(prompt[..<$0.lowerBound]) } ?? prompt)
+        let withoutContext = (prompt.range(of: contextMarker).map { String(prompt[..<$0.lowerBound]) } ?? prompt)
             .trimmingCharacters(in: .whitespacesAndNewlines)
+        return splitLegacyHandoff(withoutContext).cleanPrompt
     }
 
     var quotes: [ChatQuote] { attachedPage?.quotes ?? [] }
@@ -879,6 +895,8 @@ struct BrowserAskThread: Identifiable, Hashable, Sendable, Codable {
     var boundTabID: UUID? = nil
     var spaceID: UUID? = nil
     var isArchived = false
+    /// Hidden host thread created solely to run an offloaded turn from another Mac.
+    var isEphemeralOffload = false
     var isPinned = false
     var settledAt: Date? = nil
     var hasUnread = false
@@ -1011,7 +1029,7 @@ struct BrowserAskThread: Identifiable, Hashable, Sendable, Codable {
         return .active
     }
 
-    var surfacesInShellStatus: Bool { !isArchived && lifecycleState.surfacesInShellStatus }
+    var surfacesInShellStatus: Bool { !isArchived && !isEphemeralOffload && lifecycleState.surfacesInShellStatus }
 
     /// Every Space the chat lives in, was asked in, or holds a page or tab of.
     func touchedSpaceIDs(spaceIDForTab: (UUID) -> UUID? = { _ in nil }) -> Set<UUID?> {
@@ -1144,10 +1162,11 @@ struct BrowserAskThread: Identifiable, Hashable, Sendable, Codable {
 
     enum CodingKeys: String, CodingKey {
         case id, title, hostDeviceID, remoteSessionID, remoteVersion, takesUnlocking, isFolderAgents, workspacePath,
-            providerID, modelID, effortID, turns, updatedAt, boundTabID, spaceID, isArchived, isPinned, settledAt,
-            hasUnread, leaseHeldByUser, awaitsTitle, omitsPage, takenOut, queue, isQueuePaused, parentThreadID,
-            delegatedFrom, delegatedTaskID, delegatedRole, delegatedDepth, delegatedWorktreePath, delegatedBranch,
-            delegatedTrustCeiling, delegatedTasks, wakes, settledOverride, lastVisitedAt, hasPendingSecretPrompt
+            providerID, modelID, effortID, turns, updatedAt, boundTabID, spaceID, isArchived, isEphemeralOffload,
+            isPinned, settledAt, hasUnread, leaseHeldByUser, awaitsTitle, omitsPage, takenOut, queue, isQueuePaused,
+            parentThreadID, delegatedFrom, delegatedTaskID, delegatedRole, delegatedDepth, delegatedWorktreePath,
+            delegatedBranch, delegatedTrustCeiling, delegatedTasks, wakes, settledOverride, lastVisitedAt,
+            hasPendingSecretPrompt
     }
 }
 
@@ -1170,6 +1189,7 @@ extension BrowserAskThread {
         boundTabID = try c.opt(.boundTabID)
         spaceID = try c.opt(.spaceID)
         isArchived = try c.val(.isArchived, false)
+        isEphemeralOffload = try c.val(.isEphemeralOffload, false)
         isPinned = try c.val(.isPinned, false)
         settledAt = try c.opt(.settledAt)
         hasUnread = try c.val(.hasUnread, false)
@@ -1212,6 +1232,7 @@ extension BrowserAskThread {
         try c.encodeIfPresent(boundTabID, forKey: .boundTabID)
         try c.encodeIfPresent(spaceID, forKey: .spaceID)
         try c.encode(isArchived, forKey: .isArchived)
+        if isEphemeralOffload { try c.encode(true, forKey: .isEphemeralOffload) }
         try c.encode(isPinned, forKey: .isPinned)
         try c.encodeIfPresent(settledAt, forKey: .settledAt)
         try c.encode(hasUnread, forKey: .hasUnread)
@@ -1640,6 +1661,8 @@ struct BrowserAskTurnRequest: Sendable {
     var delegation: RemoteChatDelegation? = nil
     var isOffloaded = false
     var compactLimit: AskCompactionLimit? = nil
+    /// Out-of-band prior-conversation history delivered to the harness without polluting `turn.prompt`.
+    var handoffContext: String? = nil
 }
 
 struct BrowserAskHostedChats: Sendable {

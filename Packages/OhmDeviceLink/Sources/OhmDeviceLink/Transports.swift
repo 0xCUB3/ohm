@@ -59,12 +59,23 @@ public actor NWConnectionPipe: LinkPipe {
 
     public nonisolated var remoteHost: String? {
         guard case .hostPort(let host, _) = connection.currentPath?.remoteEndpoint else { return nil }
+        return Self.normalizedRemoteHost(host)
+    }
+
+    public nonisolated static func normalizedRemoteHost(_ host: NWEndpoint.Host) -> String? {
         switch host {
         case .ipv4(let addr): return addr.debugDescription
         case .ipv6(let addr):
             let raw = addr.debugDescription
-            if let mapped = raw.split(separator: ":").last, raw.hasPrefix("::ffff:") { return String(mapped) }
-            return raw.split(separator: "%").first.map(String.init) ?? raw
+            let addressPart = raw.split(separator: "%", maxSplits: 1).first.map(String.init) ?? raw
+            if let mapped = addressPart.split(separator: ":").last, addressPart.lowercased().hasPrefix("::ffff:") {
+                return String(mapped)
+            }
+            if addr.isLinkLocal {
+                if raw.contains("%") { return raw }
+                if let iface = addr.interface?.name, !iface.isEmpty { return "\(addressPart)%\(iface)" }
+            }
+            return addressPart
         case .name(let name, _): return name
         @unknown default: return nil
         }

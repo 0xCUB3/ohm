@@ -1624,7 +1624,7 @@ final class AskSessionStore {
         let shownFolder = trimmed.isEmpty ? shownFolder.flatMap { own.contains($0) ? $0 : nil } : nil
         var buckets = TriageBuckets()
         for thread in visible {
-            if !thread.isListedChat { continue }
+            if !thread.isListedChat || thread.isEphemeralOffload { continue }
             let state = effectiveLifecycleState(of: thread)
             if trimmed.isEmpty, self.spaceID(of: thread) != spaceID {
                 if thread.hasUnread || [.needsInput, .working, .waiting].contains(state) {
@@ -1791,7 +1791,7 @@ final class AskSessionStore {
     private func filteredShellStatusThreads(in spaceID: UUID?) -> [BrowserAskThread] {
         _threads
             .filter {
-                !$0.isArchived && $0.isListedChat
+                !$0.isArchived && !$0.isEphemeralOffload && $0.isListedChat
                     && effectiveLifecycleStateSnapshot(of: $0).surfacesInShellStatus
                     && isVisible($0) && (spaceID == nil || self.spaceID(of: $0) == spaceID)
             }
@@ -1804,14 +1804,15 @@ final class AskSessionStore {
 
     func shellSummary(for id: UUID) -> AskShellThreadSummary? {
         _ = shellStatusVersion
-        return threadIndex(id).map { makeShellSummary(of: _threads[$0]) }
+        guard let index = threadIndex(id), !_threads[index].isEphemeralOffload else { return nil }
+        return makeShellSummary(of: _threads[index])
     }
 
     func shellVisibleSummary(_ id: UUID) -> AskShellThreadSummary? {
         _ = shellStatusVersion
         guard let index = threadIndex(id) else { return nil }
         let thread = _threads[index]
-        guard isVisible(thread) else { return nil }
+        guard !thread.isEphemeralOffload, isVisible(thread) else { return nil }
         return makeShellSummary(of: thread)
     }
 
@@ -1824,13 +1825,15 @@ final class AskSessionStore {
         guard let spaceID, areUnlocked([spaceID]), shown[spaceID] != .new else { return nil }
         if case .chat(let id) = shown[spaceID],
             let index = threadIndex(id),
+            !_threads[index].isEphemeralOffload,
             isVisible(_threads[index]),
             self.spaceID(of: _threads[index]) == spaceID
         {
             return makeShellSummary(of: _threads[index])
         }
         return _threads.first {
-            !$0.isArchived && $0.isListedChat && isVisible($0) && !$0.isSettled && self.spaceID(of: $0) == spaceID
+            !$0.isArchived && !$0.isEphemeralOffload && $0.isListedChat && isVisible($0) && !$0.isSettled
+                && self.spaceID(of: $0) == spaceID
         }.map(makeShellSummary(of:))
     }
 
@@ -1843,7 +1846,7 @@ final class AskSessionStore {
         _ = shellStatusVersion
         guard let spaceID, let index = threadIndex(id) else { return nil }
         let thread = _threads[index]
-        guard !thread.isArchived, self.spaceID(of: thread) == spaceID else { return nil }
+        guard !thread.isArchived, !thread.isEphemeralOffload, self.spaceID(of: thread) == spaceID else { return nil }
         let visible = (isSpaceLocked != nil && !hasLockedSpace) || isVisible(thread)
         return visible ? thread.title : nil
     }
@@ -2051,7 +2054,7 @@ final class AskSessionStore {
         _ prompt: String, in id: UUID, page: BrowserAskPageContext? = nil, attachments: [BrowserAskAttachment] = [],
         turnID: UUID? = nil, clearsPendingAttachments: Bool = true, continues: Bool = false,
         supportsHandwriting: Bool = false, wakeNotification: AskWakeNotification? = nil, allowOffload: Bool = true,
-        startedBy starterID: UUID? = nil, allowsProviderFallback: Bool = true
+        startedBy starterID: UUID? = nil, allowsProviderFallback: Bool = true, handoffContext: String? = nil
     ) {
         let prompt = prompt.trimmingCharacters(in: .whitespacesAndNewlines)
         guard Self.saysSomething(prompt, page, attachments) else { return }
@@ -2103,7 +2106,7 @@ final class AskSessionStore {
         }
         update(id, content: true) {
             if $0.turns.isEmpty, $0.awaitsTitle, wakeNotification == nil, !prompt.isEmpty {
-                $0.title = ChatTitle.local(for: prompt)
+                $0.title = ChatTitle.local(for: BrowserAskTurn.shown(of: prompt))
             }
             Self.fillSelection((turnProviderID, turnModelID, turnEffortID), in: &$0)
             $0.turns.append(turn)
@@ -2148,7 +2151,7 @@ final class AskSessionStore {
                     .joined(separator: "\n"),
                 takenOutPages: thread.takenOut.pages, supportsHandwriting: supportsHandwriting,
                 trustDial: forwardedTrustDial, delegatedDepth: forwardedDepth, delegation: delegation,
-                compactLimit: compactLimit(of: id)),
+                compactLimit: compactLimit(of: id), handoffContext: handoffContext),
             allowOffload: allowOffload, allowsProviderFallback: allowsProviderFallback)
     }
 
@@ -2242,12 +2245,14 @@ final class AskSessionStore {
         #if os(macOS)
             if allowOffload, tries == 0, runsLocally, effectiveRequest.hostDeviceID == nil,
                 !effectiveRequest.isRunningThere, !effectiveRequest.isOffloaded,
+                !effectiveRequest.steer, effectiveRequest.priorTurns.isEmpty,
+                (threadMetadata(id)?.turns.count ?? 0) <= 1,
                 // A subagent runs on the Mac it was given to and no other.
                 threadMetadata(id)?.isDelegatedChild != true,
                 !Self.isOnDeviceOnlyProvider(effectiveRequest.providerID),
                 !Self.isOnDeviceOnlyProvider(threadMetadata(id)?.providerID),
                 let isPrivateSpace, let isSpaceLocked,
-                UserDefaults.standard.object(forKey: Self.autoOffloadDefaultsKey) as? Bool ?? true
+                UserDefaults.standard.object(forKey: Self.autoOffloadDefaultsKey) as? Bool ?? false
             {
                 let activeLocalTurns = _threads.count {
                     $0.hostDeviceID == nil && $0.isRunning && $0.runningTurn?.id != turnID
@@ -3105,7 +3110,8 @@ final class AskSessionStore {
         attachments: [BrowserAskAttachment] = [], supportsHandwriting: Bool = false,
         trustDial: TrustDialMode? = nil, delegatedDepth: Int? = nil,
         delegation: RemoteChatDelegation? = nil, worktree: (path: String, branch: String)? = nil,
-        isOffloaded: Bool = false, compactLimit: AskCompactionLimit? = nil
+        isOffloaded: Bool = false, compactLimit: AskCompactionLimit? = nil,
+        handoffContext: String? = nil, isEphemeralOffload: Bool = false
     ) -> BrowserAskThread? {
         guard runsLocally, sessionID.flatMap({ moves[$0] }) == nil else { return nil }
         #if os(macOS)
@@ -3120,9 +3126,16 @@ final class AskSessionStore {
         {
             return nil
         }
+        let legacy =
+            handoffContext == nil
+            ? BrowserAskTurn.splitLegacyHandoff(prompt)
+            : (handoffContext: nil, cleanPrompt: prompt)
+        let effectiveHandoffContext = handoffContext ?? legacy.handoffContext
+        let cleanPrompt = legacy.cleanPrompt
         let incomingTrustCeiling = trustDial ?? (isOffloaded || delegation != nil ? .look : nil)
         let id: UUID
         if let sessionID, let existing = thread(sessionID) {
+            if isEphemeralOffload && !existing.isEphemeralOffload { return nil }
             if let turnID, existing.turns.contains(where: { $0.id == turnID }) { return existing }
             id = sessionID
             if providerID != nil || modelID != nil || effortID != nil
@@ -3145,7 +3158,7 @@ final class AskSessionStore {
         } else {
             let defaults = defaultSelection(for: nil as UUID?)
             var thread = BrowserAskThread(
-                id: sessionID ?? UUID(), title: ChatTitle.local(for: prompt),
+                id: sessionID ?? UUID(), title: ChatTitle.local(for: BrowserAskTurn.shown(of: cleanPrompt)),
                 providerID: providerID ?? defaults.providerID, modelID: modelID ?? defaults.modelID,
                 effortID: effortID
                     ?? effort(forModelID: modelID ?? defaults.modelID, of: providerID ?? defaults.providerID, on: nil)
@@ -3155,6 +3168,7 @@ final class AskSessionStore {
             thread.workspacePath = workspacePath ?? (isGiven ? nil : startingFolder(in: spaceID))
             thread.delegatedTrustCeiling = incomingTrustCeiling
             thread.delegatedDepth = delegatedDepth ?? 0
+            thread.isEphemeralOffload = isEphemeralOffload
             if let delegation, delegation.parentThreadID != thread.id {
                 (thread.title, thread.awaitsTitle) = (delegation.title, false)
                 thread.parentThreadID = delegation.parentThreadID
@@ -3185,15 +3199,15 @@ final class AskSessionStore {
         changeTakenOut(of: id) { $0.tabIDs = $0.tabIDs.subtracting(putBackTabs).union(takenOutTabs) }
         if !steer, let turn = threadMetadata(id)?.runningTurn { stop(id, turn: turn.id) }
         send(
-            prompt, in: id, page: page, attachments: attachments, turnID: turnID,
-            supportsHandwriting: supportsHandwriting, allowOffload: false)
+            cleanPrompt, in: id, page: page, attachments: attachments, turnID: turnID,
+            supportsHandwriting: supportsHandwriting, allowOffload: false, handoffContext: effectiveHandoffContext)
         askedElsewhere.insert(id)
         return thread(id)
     }
 
     func adoptTitle(_ title: String, for id: UUID) {
         guard let thread = thread(id), thread.hostDeviceID == nil, let first = thread.turns.first,
-            thread.title == ChatTitle.local(for: first.prompt)
+            thread.title == ChatTitle.local(for: first.displayPrompt)
         else { return }
         update(id, touch: false, content: false) { $0.title = title }
     }
@@ -3213,7 +3227,9 @@ final class AskSessionStore {
         guard !Self.isOnDeviceOnlyProvider(turn.providerID),
             !Self.isOnDeviceOnlyProvider(thread.providerID)
         else { return }
-        guard settingsSnapshot(for: thread.hostDeviceID)?.titleChoice != .off, isVisible(thread) else { return }
+        guard settingsSnapshot(for: thread.hostDeviceID)?.titleChoice != .off, isVisible(thread),
+            !thread.isEphemeralOffload
+        else { return }
         let request = ChatTitleRequest(
             sessionID: thread.remoteSessionID, prompt: turn.displayPrompt, reply: turn.plainReply,
             providerID: turn.providerID)
