@@ -103,6 +103,7 @@ struct OrbitCodeLanguage: Sendable {
     struct LexState: Hashable, Sendable {
         var inBlock = false
         var openQuote: Int?
+        var openQuoteStopsAtLine = false
         var isInTag = false
         var expectsName = true
     }
@@ -121,7 +122,7 @@ struct OrbitCodeLanguage: Sendable {
             var hasher = Hasher()
             hasher.combine(languageID)
             hasher.combine(state)
-            hasher.combine(text)
+            for byte in text.utf8 { hasher.combine(byte) }
             cachedHash = hasher.finalize()
         }
 
@@ -129,7 +130,7 @@ struct OrbitCodeLanguage: Sendable {
         override func isEqual(_ object: Any?) -> Bool {
             guard let other = object as? SpanKey else { return false }
             return cachedHash == other.cachedHash && languageID == other.languageID && state == other.state
-                && text == other.text
+                && text.utf8.elementsEqual(other.text.utf8)
         }
     }
 
@@ -307,9 +308,13 @@ struct OrbitCodeLanguage: Sendable {
             i = end
         } else if let quoteIndex = initial.openQuote, quoteIndex < quotes.count {
             let quote = quotes[quoteIndex]
-            let (end, closed) = past(quote, from: 0, escapes: !(form == .shell && quote.first == 0x27))
+            let (end, closed) = past(
+                quote, from: 0, escapes: !(form == .shell && quote.first == 0x27),
+                stopsAtLine: initial.openQuoteStopsAtLine)
             add(.string, 0, end)
-            if !closed { return (spans, LexState(openQuote: quoteIndex)) }
+            if !closed {
+                return (spans, LexState(openQuote: quoteIndex, openQuoteStopsAtLine: initial.openQuoteStopsAtLine))
+            }
             i = end
             expectsName = false
         }
@@ -336,7 +341,7 @@ struct OrbitCodeLanguage: Sendable {
                 let (end, closed) = past(
                     quote, from: i + quote.count, escapes: !(form == .shell && unit == 0x27), stopsAtLine: !isWhole)
                 add(form == .keyed && next(from: end) == 0x3A ? .key : .string, i, end)
-                if isWhole, !closed { return (spans, LexState(openQuote: quoteIndex)) }
+                if !closed { return (spans, LexState(openQuote: quoteIndex, openQuoteStopsAtLine: !isWhole)) }
                 i = end
                 expectsName = false
                 continue

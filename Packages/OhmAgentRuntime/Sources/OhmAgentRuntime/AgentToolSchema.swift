@@ -1346,6 +1346,12 @@ public actor AgentToolDispatcher {
                 guard innerName != AgentToolCatalog.toolCallToolName else {
                     throw Self.invalid("Nested tool_call is not allowed.")
                 }
+                guard AgentToolCatalog.askMCPToolNames.contains(innerName) else {
+                    throw AgentDispatchError.unknownTool(innerName)
+                }
+                if AgentToolCatalog.selfHealToolNames.contains(innerName), !context.allowInternalAskTools {
+                    throw AgentDispatchError.unknownTool(innerName)
+                }
                 let innerArgs: [String: Any]
                 if let rawArgs = args["arguments"], !(rawArgs is NSNull) {
                     guard let obj = rawArgs as? [String: Any] else {
@@ -1698,7 +1704,7 @@ public actor AgentToolDispatcher {
         case AgentToolCatalog.requestSecretToolName: return try await executeRequestSecret(args: args, context: context)
         case AgentToolCatalog.askQuestionToolName: return try await executeAskQuestion(args: args)
         case AgentToolCatalog.visualsGuideToolName: return Self.json(["guide": pack[.visualsGuide]])
-        case AgentToolCatalog.toolSearchToolName: return try executeToolSearch(args: args, context: context)
+        case AgentToolCatalog.toolSearchToolName: return try await executeToolSearch(args: args, context: context)
         case "device": return try await executeDeviceTool(args: args, context: context)
         case "schedule_task": return try await executeScheduleTask(args: args, context: context)
         case "vault_new_password":
@@ -5808,7 +5814,7 @@ public actor AgentToolDispatcher {
         else { throw Self.invalid("Arguments must be a JSON object") }
         return obj
     }
-    private func executeToolSearch(args: [String: Any], context: AgentPolicyContext) throws -> String {
+    private func executeToolSearch(args: [String: Any], context: AgentPolicyContext) async throws -> String {
         let queries: [String]
         if let list = args["queries"] as? [String], !list.isEmpty {
             queries = list
@@ -5817,10 +5823,16 @@ public actor AgentToolDispatcher {
         } else {
             queries = ["*"]
         }
+        let permissionMode = await context.currentPermissions().mode
         let eligible = AgentToolCatalog.allTools.filter {
-            (allowedToolNames?.contains($0.name) ?? true)
-                && !context.excludedToolNames.contains($0.name)
-                && (context.allowInternalAskTools || !AgentToolCatalog.selfHealToolNames.contains($0.name))
+            guard allowedToolNames?.contains($0.name) ?? true, !context.excludedToolNames.contains($0.name) else {
+                return false
+            }
+            if AgentToolCatalog.selfHealToolNames.contains($0.name) {
+                guard context.allowInternalAskTools, !context.isPrivateSpace else { return false }
+                if $0.name == "ohm_repair", permissionMode == .look { return false }
+            }
+            return true
         }
         let eligibleByName = Dictionary(uniqueKeysWithValues: eligible.map { ($0.name.lowercased(), $0) })
         let deferred = eligible.filter { AgentToolCatalog.deferredToolNames.contains($0.name) }

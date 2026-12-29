@@ -401,7 +401,7 @@ public enum OhmMCPProtocol {
     private static func outline(in json: String) -> String? {
         guard var answer = OhmJSON.parseObject(json), let outline = answer.removeValue(forKey: "outline") as? String
         else { return nil }
-        let isChange = answer.removeValue(forKey: "changesOnly") != nil
+        let isChange = (answer.removeValue(forKey: "changesOnly") as? Bool) == true
         if answer["ok"] as? Bool == true { answer["ok"] = nil }
         answer["unchanged"] = nil
         let news = answer.isEmpty ? nil : OhmJSON.string(answer)
@@ -410,20 +410,23 @@ public enum OhmMCPProtocol {
 
     /// Plain-text framing (header JSON line + raw body) to avoid JSON `\n`/`\"` escaping bloat.
     private static func framedText(in json: String, bodyKey: String) -> String? {
-        guard var answer = OhmJSON.parseObject(json), let body = answer.removeValue(forKey: bodyKey) as? String
+        guard var answer = OhmJSON.parseObject(json), let body = answer.removeValue(forKey: bodyKey) as? String,
+            !body.isEmpty
         else { return nil }
-        let header = answer.isEmpty ? nil : OhmJSON.string(answer)
-        return [header, body.isEmpty ? nil : body].compactMap(\.self).joined(separator: "\n")
+        let header = answer.isEmpty ? "{}" : OhmJSON.string(answer)
+        return "\(header)\n\(body)"
     }
 
     /// Plain-text framing for single-page `browser_read` replies (header JSON line + raw paragraphs).
+    /// Falls back to JSON when empty or when any paragraph contains a blank line so restoration stays lossless.
     private static func framedParagraphs(in json: String) -> String? {
         guard var answer = OhmJSON.parseObject(json),
-            let paragraphs = answer.removeValue(forKey: "paragraphs") as? [String]
+            let paragraphs = answer.removeValue(forKey: "paragraphs") as? [String],
+            !paragraphs.isEmpty,
+            !paragraphs.contains(where: { $0.contains("\n\n") })
         else { return nil }
-        let header = answer.isEmpty ? nil : OhmJSON.string(answer)
-        let body = paragraphs.joined(separator: "\n\n")
-        return [header, body.isEmpty ? nil : body].compactMap(\.self).joined(separator: "\n")
+        let header = answer.isEmpty ? "{}" : OhmJSON.string(answer)
+        return "\(header)\n\(paragraphs.joined(separator: "\n\n"))"
     }
 
     public static func toolTextResult(_ text: String, isError: Bool) -> [String: Any] {

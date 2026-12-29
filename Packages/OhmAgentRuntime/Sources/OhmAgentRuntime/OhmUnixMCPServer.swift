@@ -786,8 +786,12 @@ public actor OhmUnixMCPServer {
             var targetArgs = args
             // MCP clients get compact JPEG screenshots unless they ask for PNG (including through `tool_call`).
             if name == AgentToolCatalog.toolCallToolName,
-                let nestedName = args["name"] as? String, !nestedName.isEmpty
+                let nestedName = (args["name"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines),
+                !nestedName.isEmpty
             {
+                guard nestedName != AgentToolCatalog.toolCallToolName, isAllowed(nestedName) else {
+                    return OhmMCPProtocol.error(id: id, code: -32601, message: "Tool not found: \(nestedName)")
+                }
                 var nestedArgs = (args["arguments"] as? [String: Any]) ?? [:]
                 if nestedName == "browser_screenshot"
                     || (nestedName == "device" && (nestedArgs["action"] as? String)?.lowercased() == "screenshot"),

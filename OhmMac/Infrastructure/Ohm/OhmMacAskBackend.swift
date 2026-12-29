@@ -997,6 +997,28 @@ final class OhmMacAskBackend: BrowserAskBackend {
                 isSnapshotPage: matchedPeer?.isLive == false, hostName: Self.localHostName,
                 includeHostLine: sendHostLine)
             turnContext = Self.joined([told.text, baseContext, steerCue])
+
+            // If warm resume fails and the harness falls back to a fresh session, supply every context item we skipped.
+            if !needsHandoff {
+                let omittedBriefing = (!sendBriefing && !contextIsPrivate) ? rawBriefing : nil
+                let omittedSpace = !sendSpace ? rawSpace : nil
+                let omittedRouted = (!sendRouted && !bundle.routed.isEmpty) ? bundle.routed : .empty
+                let omittedHostLine = Self.localHostName != nil && !sendHostLine
+                let omittedHandwriting = request.supportsHandwriting && !sendHandwriting
+                if omittedBriefing != nil || omittedSpace != nil || !omittedRouted.isEmpty || omittedHostLine
+                    || omittedHandwriting
+                {
+                    let omittedBase = OhmContextLayer.turnContext(
+                        pageTitle: nil, pageAddress: nil, tabID: nil,
+                        space: omittedSpace, peerTabs: nil, memory: omittedRouted,
+                        isPrivateSpace: contextIsPrivate, supportsHandwriting: omittedHandwriting,
+                        isSnapshotPage: false, hostName: Self.localHostName, includeHostLine: omittedHostLine)
+                    if let omitted = Self.joined([omittedBriefing, omittedBase]) {
+                        let baseFallback = resumeFallbackPrompt ?? prompt
+                        resumeFallbackPrompt = "\(omitted)\n\n\(baseFallback)"
+                    }
+                }
+            }
         }
         // A private Space's turn carries no context, so the cue goes with the message itself.
         if origin.access.isPrivateSpace, let steerCue {

@@ -66,14 +66,14 @@ enum OrbitAskMarkdown {
             self.text = text
             var hasher = Hasher()
             hasher.combine(look)
-            hasher.combine(text)
+            for byte in text.utf8 { hasher.combine(byte) }
             cachedHash = hasher.finalize()
         }
 
         override var hash: Int { cachedHash }
         override func isEqual(_ object: Any?) -> Bool {
             guard let other = object as? PartKey else { return false }
-            return cachedHash == other.cachedHash && look == other.look && text == other.text
+            return cachedHash == other.cachedHash && look == other.look && text.utf8.elementsEqual(other.text.utf8)
         }
     }
 

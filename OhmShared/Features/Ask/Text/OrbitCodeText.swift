@@ -75,7 +75,7 @@ enum OrbitCodeText {
             hasher.combine(firstLine)
             hasher.combine(digits)
             hasher.combine(state)
-            hasher.combine(text)
+            for byte in text.utf8 { hasher.combine(byte) }
             cachedHash = hasher.finalize()
         }
 
@@ -84,7 +84,7 @@ enum OrbitCodeText {
             guard let other = object as? CacheKey else { return false }
             return cachedHash == other.cachedHash && kind == other.kind && firstLine == other.firstLine
                 && digits == other.digits && size == other.size && state == other.state && scope == other.scope
-                && text == other.text
+                && text.utf8.elementsEqual(other.text.utf8)
         }
     }
 

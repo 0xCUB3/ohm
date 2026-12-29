@@ -142,7 +142,8 @@ struct OrbitMacShellView: View {
     private var activeSettling: OrbitShellSettling? {
         if arrivingThreadID != nil, !showsAskDrawer {
             let base = detail.paneWidth > 0 ? detail.paneWidth : detail.frame.width
-            let inset = cardChange(toSidebar: showsSidebar, ask: true).trailing
+            let change = cardChange(toSidebar: showsSidebar, ask: true)
+            let inset = change.leading + change.trailing
             let width = max(minimumPageWidth, base - clampedAskDrawerWidth - Self.dividerWidth - inset)
             return OrbitShellSettling(width: width, alignment: .leading)
         }
