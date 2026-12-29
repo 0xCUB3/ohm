@@ -1,0 +1,10 @@
+{
+  "entries": [
+    {
+      "id": "mobile-orthogonal-presentation-foundation",
+      "category": "internal",
+      "platforms": ["ios"],
+      "message": "Refactored mobile BrowserPresentation into orthogonal stage, layer, modal, and side-panel state with OrbitMobileAgentsButton for upcoming iPhone and iPad agent navigation."
+    }
+  ]
+}
