@@ -1,1 +1,1 @@
-Read full text, tables, links, media, and code editor contents from live Ohm tabs (`tabID` or `tabIDs`, read-only; paginate with `offset`/`nextOffset`). `hidden` includes collapsed sections; `fromTop` ignores `#fragment`. Use `cite` for passage links. Prefer this over external fetching for open or signed-in tabs.
+Read text, links, media from live tabs (offset/nextOffset).

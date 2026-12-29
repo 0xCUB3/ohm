@@ -1,1 +1,1 @@
-Act in a tab: click, doubleclick, rightclick, drag (`toRef` or `toX`/`toY`), fill, type, press, select, hover, focus, scroll, upload (`paths`), or answer dialogs (`accept`/`dismiss`). Target `ref` or screenshot `x`/`y`. Keys without target hit focused element. Code editors: `fill` replaces all, `type` inserts. Returns diff and opened tabs.
+Act in tab by ref or x/y; returns diff.

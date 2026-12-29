@@ -468,7 +468,7 @@ public final class OhmJSREPL: @unchecked Sendable {
     public static let defaultTimeoutSeconds: TimeInterval = 120
     public static let minTimeoutSeconds: TimeInterval = 5
     public static let maxTimeoutSeconds: TimeInterval = 300
-    static let maxOutputCharacters = 40_000
+    static let maxOutputCharacters = 20_000
     static let maxJailedFileBytes = 16 * 1_024 * 1_024
     private static let terminationMessage = "JavaScript execution terminated."
     private static let semicolon = UInt16(UInt8(ascii: ";"))
@@ -481,12 +481,28 @@ public final class OhmJSREPL: @unchecked Sendable {
     private static let topLevelDeclaration = try! NSRegularExpression(
         pattern: #"[ \t]*(?:const|let|var)[ \t]+(?=[A-Za-z_$][A-Za-z0-9_$]*[ \t]*=(?!=))"#)
 
+    /// Full `browser_repl` helper documentation returned in error output and `tool_search("repl")`.
+    public static let helperDocs = """
+        Helpers:
+        - `computer(action, opts)`: the `computer` tool, for loops and repeats in Mac apps
+        - `batch(actions, tabID?)`: run `browser_act` steps in order
+        - `copy(target?, opts?)`: open a disposable hidden copy with sign-ins
+        - `evaluate(exprOrQuery, opts?)`: preset `query` or JS (`world: "page"` for globals)
+        - `console(opts?)` / `network(opts?)`: read tab logs and requests
+        - `inspect(opts?)`: element component, source, styles, bounds, contrast, HTML
+        - `transcript(opts?)` / `media(opts?)`: captions and video/audio moment + frame
+        - `menu(opts?)` / `focus(tabID?)`: Ohm commands, downloads, history, saved, or focus tab
+        - `spaces(opts?)` / `adblock(opts?)`: list or edit Spaces and Ad Blocker rules
+        - `vault.newPassword(account?, tabID?)`: generate, save, and fill a strong password
+        """
+
     /// What a script that called something there isn't is told.
     fileprivate static let names = """
         tabs: get(id), list(), open(url, background), active(). A page: locator(css or ref), snapshot(), read(), \
         evaluate(js), click/fill/press/hover(css or ref), goto, reload, goBack, goForward, url(), title(), screenshot(), \
         console(), network(), close(). A locator: click, dblclick, fill, type, press, selectOption, hover, focus, scroll, \
         dragTo, setInputFiles, innerText, textContent. Pages and locators come back at once; await what they do.
+        \(helperDocs)
         """
 
     // MARK: - Variables

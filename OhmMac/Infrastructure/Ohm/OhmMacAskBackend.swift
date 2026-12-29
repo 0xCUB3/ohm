@@ -1,4 +1,5 @@
 import AppKit
+import CryptoKit
 import Foundation
 import OSLog
 import OhmAgentRuntime
@@ -43,6 +44,15 @@ final class OhmMacAskBackend: BrowserAskBackend {
         func releaseREPL() { repl = nil }
     }
 
+    private struct WarmContextState: Equatable {
+        var briefingHash: String?
+        var briefedNoteIDs: Set<String> = []
+        var routedRevisions: [String: String] = [:]
+        var keptPagesHash: String?
+        var sentHostLine = false
+        var sentHandwriting = false
+    }
+
     private struct ThreadTransport {
         let providerID: String
         /// Fresh per harness incarnation so resuming never collides with an existing `--session-id` file.
@@ -53,7 +63,13 @@ final class OhmMacAskBackend: BrowserAskBackend {
         var handoffDelivered: Bool
         /// The page texts the session was last given, by tab, so none is given twice while it stays the same.
         var givenPages: [UUID: PrefetchedPageExcerpt] = [:]
+        /// Context blocks already delivered to this warm session, so turn 2+ only sends changed/new entries.
+        var warmContext = WarmContextState()
         var folder: (told: FolderInstructions, known: FolderInstructions, sent: FolderInstructions)?
+    }
+
+    private static func contentDigest(_ text: String) -> String {
+        SHA256.hash(data: Data(text.utf8)).map { String(format: "%02x", $0) }.joined()
     }
 
     private struct WatchedDownload: Identifiable {
@@ -802,6 +818,7 @@ final class OhmMacAskBackend: BrowserAskBackend {
         }
         if needsHandoff, transports[request.threadID]?.sessionID == active.sessionID {
             transports[request.threadID]?.givenPages = [:]
+            transports[request.threadID]?.warmContext = .init()
             transports[request.threadID]?.folder = nil
         }
         guard canContinue(threadID: request.threadID, turnID: request.turnID), browser.allowsMemory(origin.access)
@@ -824,14 +841,29 @@ final class OhmMacAskBackend: BrowserAskBackend {
         guard canContinue(threadID: request.threadID, turnID: request.turnID), browser.allowsMemory(origin.access)
         else { return }
         continuation.yield(.memoryUsed(spaceID: origin.spaceID, receipts: []))
+        let priorWarmContext =
+            (!isOnDevice && !needsHandoff && transports[request.threadID]?.sessionID == active.sessionID)
+            ? (transports[request.threadID]?.warmContext ?? .init())
+            : .init()
+        var deliveredWarmContext = priorWarmContext
+        let rawBriefing = (!contextIsPrivate && !isOnDevice) ? bundle.briefing : nil
+        let briefingHash = rawBriefing.map(Self.contentDigest)
+        let briefedNoteIDs = Set(bundle.briefed.map(\.blockID))
+        let sendBriefing =
+            rawBriefing != nil
+            && (briefingHash != priorWarmContext.briefingHash || briefedNoteIDs != priorWarmContext.briefedNoteIDs)
         let told: (text: String?, receipts: [MemoryDeliveryReceipt]) =
             if contextIsPrivate {
                 (nil, [])
             } else if isOnDevice {
                 bundle.onDevice().map { ($0.text, $0.receipts) } ?? (nil, [])
             } else {
-                (bundle.briefing, bundle.receipts)
+                (sendBriefing ? rawBriefing : nil, bundle.receipts)
             }
+        if !contextIsPrivate, !isOnDevice, let briefingHash {
+            deliveredWarmContext.briefingHash = briefingHash
+            deliveredWarmContext.briefedNoteIDs = briefedNoteIDs
+        }
         var besideCommand = request.command.map { String(prompt.dropFirst($0.count)) }
         let canRunHooks =
             !isOnDevice && !origin.access.isPrivateSpace && browser.trust(of: request.threadID).dial != .look
@@ -934,13 +966,36 @@ final class OhmMacAskBackend: BrowserAskBackend {
             turnContext = Self.joined([told.text, pageContext, steerCue])
         } else {
             let matchedPeer = peerTabs.tabs.first { $0.address == request.page?.address }
+            let rawSpace = browser.spaceContext(for: request)
+            let keptPagesHash = rawSpace.map(Self.contentDigest)
+            let sendSpace = rawSpace != nil && keptPagesHash != priorWarmContext.keptPagesHash
+            if let keptPagesHash { deliveredWarmContext.keptPagesHash = keptPagesHash }
+
+            let routedRevisions = Dictionary(
+                uniqueKeysWithValues: bundle.routed.receipts.map { ($0.blockID, Self.contentDigest($0.excerpt)) })
+            let sendRouted =
+                !bundle.routed.isEmpty
+                && routedRevisions.contains { blockID, revision in
+                    priorWarmContext.routedRevisions[blockID] != revision
+                }
+            if !bundle.routed.isEmpty {
+                deliveredWarmContext.routedRevisions.merge(routedRevisions) { $1 }
+            }
+
+            let sendHostLine = Self.localHostName != nil && !priorWarmContext.sentHostLine
+            if Self.localHostName != nil { deliveredWarmContext.sentHostLine = true }
+            let sendHandwriting = request.supportsHandwriting && !priorWarmContext.sentHandwriting
+            if request.supportsHandwriting { deliveredWarmContext.sentHandwriting = true }
+
             let baseContext = OhmContextLayer.turnContext(
                 pageTitle: contextIsPrivate ? nil : (request.page?.title ?? tabMetadata.title),
                 pageAddress: contextIsPrivate ? nil : (request.page?.address ?? tabMetadata.address),
                 tabID: contextIsPrivate ? nil : matchedPeer?.id ?? targetTabID,
-                space: browser.spaceContext(for: request), peerTabs: peerTabs.context, memory: bundle.routed,
-                isPrivateSpace: contextIsPrivate, supportsHandwriting: request.supportsHandwriting,
-                isSnapshotPage: matchedPeer?.isLive == false, hostName: Self.localHostName)
+                space: sendSpace ? rawSpace : nil, peerTabs: peerTabs.context,
+                memory: sendRouted ? bundle.routed : .empty,
+                isPrivateSpace: contextIsPrivate, supportsHandwriting: sendHandwriting,
+                isSnapshotPage: matchedPeer?.isLive == false, hostName: Self.localHostName,
+                includeHostLine: sendHostLine)
             turnContext = Self.joined([told.text, baseContext, steerCue])
         }
         // A private Space's turn carries no context, so the cue goes with the message itself.
@@ -994,6 +1049,7 @@ final class OhmMacAskBackend: BrowserAskBackend {
                 if transports[request.threadID]?.sessionID == active.sessionID {
                     transports[request.threadID]?.handoffDelivered = true
                     transports[request.threadID]?.givenPages.merge(givenPages) { $1 }
+                    if !isOnDevice { transports[request.threadID]?.warmContext = deliveredWarmContext }
                 }
                 let isSaved = await saveSession(
                     for: request.threadID, providerID: providerID, spawnDirectoryPath: session.spawnDirectoryPath,
@@ -1247,6 +1303,7 @@ final class OhmMacAskBackend: BrowserAskBackend {
         if !Self.resumesNatively(entry.transport.kind) {
             transports[threadID]?.handoffDelivered = false
             transports[threadID]?.givenPages = [:]
+            transports[threadID]?.warmContext = .init()
         }
         await entry.transport.stop()
     }
@@ -1362,6 +1419,7 @@ final class OhmMacAskBackend: BrowserAskBackend {
             if !Self.resumesNatively(entry.transport.kind), savedSessions[threadID] == nil {
                 transports[threadID]?.handoffDelivered = false
                 transports[threadID]?.givenPages = [:]
+                transports[threadID]?.warmContext = .init()
             }
             if let host = threadHosts[threadID], host.activeTurn == nil { host.releaseREPL() }
             let token = UUID()

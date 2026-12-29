@@ -179,7 +179,8 @@ struct ExternalCLISetupAndScriptTests {
         #expect(descriptionLine.dropFirst("description: ".count).count < 300)
         #expect(!skill.contains("ohm-chart") && !skill.contains("ohm-visual"))
         #expect(
-            skill.contains("browser_snapshot") && !skill.contains("tool_search") && !skill.contains("tool_call")
+            skill.contains("browser_snapshot") && skill.contains("tool_search") && skill.contains("tool_call")
+                && !skill.contains("delegate_task")
                 && skill.contains("ohm browse script") && skill.contains("ohm snapshot"))
         #expect(skill.utf8.count < 850)
 

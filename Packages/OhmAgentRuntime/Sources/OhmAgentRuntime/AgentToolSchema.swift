@@ -558,8 +558,8 @@ public enum AgentToolCatalog {
     public static let requestSecretToolName = "request_secret"
     public static let askQuestionToolName = "ask_question"
     public static let visualsGuideToolName = "visuals_guide"
-
-    private static let intentDescription = "Short 3-6 word user-facing action shown in chat"
+    public static let toolSearchToolName = "tool_search"
+    public static let toolCallToolName = "tool_call"
 
     private static func prop(
         _ type: String, _ desc: String? = nil, default dflt: Any? = nil, min: Int? = nil, max: Int? = nil,
@@ -609,8 +609,8 @@ public enum AgentToolCatalog {
     ) -> AgentToolDefinition {
         var properties = props
         if tab { properties["tabID"] = str() }
-        if mac { properties["mac"] = str("Paired Mac name or ID") }
-        if name.hasPrefix("browser_") { properties["intent"] = str(intentDescription) }
+        if mac { properties["mac"] = str() }
+        if name.hasPrefix("browser_") { properties["intent"] = str() }
         var root: [String: Any] = ["type": "object", "properties": properties]
         if !required.isEmpty { root["required"] = required }
         if let additional { root["additionalProperties"] = additional }
@@ -666,19 +666,19 @@ public enum AgentToolCatalog {
         ]
     }
 
-    /// The single tool catalog sent directly to every agent. No hidden tools, search wrappers, or alias tables.
+    /// The full source-of-truth tool catalog. MCP exposes `eagerTools` up front and discovers deferred tools via
+    /// `tool_search` + `tool_call`.
     public static let allTools: [AgentToolDefinition] = {
         let (s, n, b, i) = (str(), num(), bool(), int())
         let (t, f, z) = (bool(true), bool(false), int(min: 0))
         let iso = en(["shared", "worktree"], "shared")
-        let actShot = browserActFields().merging(["returnSnapshot": t]) { $1 }
+        let actShot = browserActFields().merging(["returnSnapshot": b]) { $1 }
         return [
             ro("browser_tabs", additional: false, mac: true),
             schema(
                 "browser_open",
                 [
-                    "url": s, "urls": arr(s), "returnSnapshot": t, "returnRead": f,
-                    "background": bool(true, "false opens it in front, as the person's own tab"),
+                    "url": s, "urls": arr(s), "returnSnapshot": b, "returnRead": b, "background": b,
                 ],
                 additional: false, mac: true),
             schema("browser_close", additional: false, tab: true, destructive: true),
@@ -689,12 +689,12 @@ public enum AgentToolCatalog {
                     "engine": en(["compatibility", "default", "chromium", "webkit"], nil, "Reload only"),
                 ], additional: false, tab: true, mac: true),
             ro(
-                "browser_snapshot", ["interactiveOnly": t, "showHidden": f, "selector": s, "ref": s, "offset": z],
+                "browser_snapshot", ["interactiveOnly": b, "showHidden": b, "selector": s, "ref": s, "offset": i],
                 additional: false, tab: true, mac: true),
             schema("browser_act", actShot, required: ["action"], additional: false, tab: true, mac: true),
             ro(
                 "browser_read",
-                ["tabIDs": arr(s), "offset": z, "maxChars": int(min: 1_000), "hidden": f, "fromTop": f],
+                ["tabIDs": arr(s), "offset": i, "maxChars": i, "hidden": b, "fromTop": b],
                 additional: false, tab: true, mac: true),
             ro(
                 "browser_screenshot",
@@ -704,11 +704,11 @@ public enum AgentToolCatalog {
                     "format": en(["jpeg", "png", "pdf"], "jpeg"), "show": bool(false, "Save sharp image"),
                 ], additional: false, tab: true, mac: true),
             ro(
-                "browser_fetch", ["url": s, "urls": arr(s), "grep": s, "offset": z, "maxChars": i, "maxLinks": i],
+                "browser_fetch", ["url": s, "urls": arr(s), "grep": s, "offset": i, "maxChars": i, "maxLinks": i],
                 additional: false),
             ro(
                 "browser_search",
-                ["query": s, "queries": arr(s), "limit": int(8), "fetchTop": i, "grep": s, "maxChars": i],
+                ["query": s, "queries": arr(s), "limit": i, "fetchTop": i, "grep": s, "maxChars": i],
                 additional: false),
             schema(
                 "browser_login",
@@ -722,8 +722,10 @@ public enum AgentToolCatalog {
                 ], additional: false, tab: true, idempotent: true),
             schema(
                 "browser_repl",
-                ["code": s, "timeoutSeconds": num("5-300, default 120")],
+                ["code": s, "timeoutSeconds": n],
                 required: ["code"], additional: false),
+            ro(toolSearchToolName, ["query": s, "queries": arr(s)], additional: false),
+            schema(toolCallToolName, ["name": s, "arguments": prop("object")], required: ["name"], additional: false),
             schema(
                 "computer",
                 [
@@ -934,6 +936,16 @@ public enum AgentToolCatalog {
         "orchestrator_capabilities", "delegate_task", "task_status", "task_cancel",
         "thread", "watch", "schedule_task",
     ]
+    public static let eagerToolOrder: [String] = [
+        "browser_tabs", "browser_open", "browser_snapshot", "browser_act", "browser_read",
+        "browser_fetch", "browser_search", "browser_repl", toolSearchToolName, toolCallToolName,
+    ]
+    public static let eagerToolNames: Set<String> = Set(eagerToolOrder)
+    public static let eagerTools: [AgentToolDefinition] = {
+        let byName = Dictionary(uniqueKeysWithValues: allTools.map { ($0.name, $0) })
+        return eagerToolOrder.compactMap { byName[$0] }
+    }()
+    public static let deferredToolNames: Set<String> = Set(allTools.map(\.name)).subtracting(eagerToolNames)
     public static let askMCPToolNames: Set<String> = Set(allTools.map(\.name))
     public static let askMCPTools: [AgentToolDefinition] = allTools
     /// External MCP agents have no chat to ask or draw in and no Ask orchestration host.
@@ -1277,6 +1289,26 @@ public actor AgentToolDispatcher {
         do {
             try ensureToolAllowed(effectiveName, context: context, viaREPL: viaREPL)
             let args = try decodeArguments(call.argumentsJSON)
+            if effectiveName == AgentToolCatalog.toolCallToolName {
+                guard let innerName = Self.optionalTrimmed(Self.str("name", args)), !innerName.isEmpty else {
+                    throw Self.invalid("tool_call requires a non-empty 'name'.")
+                }
+                guard innerName != AgentToolCatalog.toolCallToolName else {
+                    throw Self.invalid("Nested tool_call is not allowed.")
+                }
+                let innerArgs: [String: Any]
+                if let rawArgs = args["arguments"], !(rawArgs is NSNull) {
+                    guard let obj = rawArgs as? [String: Any] else {
+                        throw Self.invalid("tool_call 'arguments' must be a JSON object.")
+                    }
+                    innerArgs = obj
+                } else {
+                    innerArgs = [:]
+                }
+                return await dispatch(
+                    AgentToolCall(id: call.id, name: innerName, argumentsJSON: Self.json(innerArgs)),
+                    context: context, viaREPL: false)
+            }
             try Self.validateBrowserArguments(toolName: effectiveName, args: args)
             try enforceTrustDial(toolName: effectiveName, mode: await context.currentPermissions().mode, args: args)
             let body: @Sendable () async throws -> AgentToolResult = {
@@ -1614,6 +1646,7 @@ public actor AgentToolDispatcher {
         case AgentToolCatalog.requestSecretToolName: return try await executeRequestSecret(args: args, context: context)
         case AgentToolCatalog.askQuestionToolName: return try await executeAskQuestion(args: args)
         case AgentToolCatalog.visualsGuideToolName: return Self.json(["guide": pack[.visualsGuide]])
+        case AgentToolCatalog.toolSearchToolName: return try executeToolSearch(args: args, context: context)
         case "device": return try await executeDeviceTool(args: args, context: context)
         case "schedule_task": return try await executeScheduleTask(args: args, context: context)
         case "vault_new_password":
@@ -2554,9 +2587,10 @@ public actor AgentToolDispatcher {
             error: "browser_search requires 'query' or non-empty 'queries'")
         try await authorizeOutboundSearch(queries, context: context)
         let limit = min(max(Self.int("limit", args) ?? 8, 1), 30)
-        let fetchTop = max(Self.int("fetchTop", args) ?? (queries.count > 1 ? 2 : 3), 0)
+        let fetchTop = max(Self.int("fetchTop", args) ?? 1, 0)
         let grep = Self.optionalTrimmed(Self.str("grep", args))
-        let maxChars = max(Self.int("maxChars", args) ?? (fetchTop > 1 ? 3_800 : 10_000), 1)
+        let maxChars = max(Self.int("maxChars", args) ?? (queries.count > 1 ? 3_000 : 5_000), 1)
+        let maxLinks = queries.count > 1 ? 4 : 5
         let allowedOrigins = await redirectOrigins(context: context)
         var responses = await searchRunner(queries, limit, fetchTop, grep, maxChars)
         if let bridge, !context.isPrivateSpace {
@@ -2569,7 +2603,7 @@ public actor AgentToolDispatcher {
                         index,
                         await Self.searchInHiddenCopy(
                             response, bridge: bridge, limit: limit, fetchTop: fetchTop, grep: grep,
-                            maxChars: maxChars, allowedOrigins: allowedOrigins)
+                            maxChars: maxChars, maxLinks: maxLinks, allowedOrigins: allowedOrigins)
                     )
                 }
                 for (index, updated) in recovered {
@@ -2579,7 +2613,7 @@ public actor AgentToolDispatcher {
         }
         for index in responses.indices where responses[index].fetched != nil {
             await recoverBlockedPages(
-                in: &responses[index].fetched!, context: context, maxChars: maxChars, maxLinks: 12,
+                in: &responses[index].fetched!, context: context, maxChars: maxChars, maxLinks: maxLinks,
                 allowedOrigins: allowedOrigins)
         }
         finishUntrustedRead(responses.flatMap { $0.hits.map(\.url) }, context: context)
@@ -2603,7 +2637,7 @@ public actor AgentToolDispatcher {
 
     private static func searchInHiddenCopy(
         _ response: BrowserFetchService.SearchResponse, bridge: any OhmBrowserBridge, limit: Int, fetchTop: Int,
-        grep: String?, maxChars: Int, allowedOrigins: Set<String>?
+        grep: String?, maxChars: Int, maxLinks: Int, allowedOrigins: Set<String>?
     ) async -> BrowserFetchService.SearchResponse? {
         guard let searchURL = await bridge.searchAddress(for: response.query),
             let scheme = searchURL.scheme?.lowercased(), scheme == "http" || scheme == "https"
@@ -2657,7 +2691,7 @@ public actor AgentToolDispatcher {
         let fetched =
             fetchCount > 0
             ? await BrowserFetchService.fetchMany(
-                urls: hits.prefix(fetchCount).map(\.url), maxChars: maxChars, maxLinks: 12, grep: grep,
+                urls: hits.prefix(fetchCount).map(\.url), maxChars: maxChars, maxLinks: maxLinks, grep: grep,
                 allowedOrigins: allowedOrigins, question: response.query)
             : nil
         return BrowserFetchService.SearchResponse(
@@ -2673,7 +2707,7 @@ public actor AgentToolDispatcher {
         }
         let isBatch = rawURLs.count > 1
         let maxChars = min(max(Self.int("maxChars", args) ?? (isBatch ? 4_500 : 12_000), 1), 40_000)
-        let maxLinks = max(Self.int("maxLinks", args) ?? (isBatch ? 12 : 40), 0)
+        let maxLinks = max(Self.int("maxLinks", args) ?? (isBatch ? 6 : 15), 0)
         let allowedOrigins = await redirectOrigins(context: context)
         var pages = await BrowserFetchService.fetchMany(
             urls: rawURLs, maxChars: maxChars, maxLinks: maxLinks,
@@ -4129,6 +4163,7 @@ public actor AgentToolDispatcher {
         "browser_console", "browser_network", "browser_inspect",
         "activity", "workspace_locate", "workspace_list", "workspace_read",
         "orchestrator_capabilities", "delegate_task", "task_status", "ask_question", "visuals_guide",
+        AgentToolCatalog.toolSearchToolName,
     ]
     private static func isReadOnlyCall(_ toolName: String, args: [String: Any]) -> Bool {
         if readOnlyTools.contains(toolName) { return true }
@@ -4207,6 +4242,13 @@ public actor AgentToolDispatcher {
         }
     }
     private static func isAllowedInLookMode(toolName: String, args: [String: Any] = [:]) -> Bool {
+        if toolName == AgentToolCatalog.toolCallToolName {
+            guard let innerName = optionalTrimmed(Self.str("name", args)), !innerName.isEmpty,
+                innerName != AgentToolCatalog.toolCallToolName
+            else { return false }
+            let innerArgs = (args["arguments"] as? [String: Any]) ?? [:]
+            return isAllowedInLookMode(toolName: innerName, args: innerArgs)
+        }
         guard isReadOnlyCall(toolName, args: args) else { return false }
         if toolName == "delegate_task" {
             let worktree = AgentDelegationIsolation.worktree.rawValue
@@ -5474,6 +5516,111 @@ public actor AgentToolDispatcher {
         else { throw Self.invalid("Arguments must be a JSON object") }
         return obj
     }
+    private func executeToolSearch(args: [String: Any], context: AgentPolicyContext) throws -> String {
+        let queries: [String]
+        if let list = args["queries"] as? [String], !list.isEmpty {
+            queries = list
+        } else if let single = Self.optionalTrimmed(Self.str("query", args)), !single.isEmpty {
+            queries = [single]
+        } else {
+            queries = ["*"]
+        }
+        let eligible = AgentToolCatalog.allTools.filter {
+            (allowedToolNames?.contains($0.name) ?? true) && !context.excludedToolNames.contains($0.name)
+        }
+        let eligibleByName = Dictionary(uniqueKeysWithValues: eligible.map { ($0.name.lowercased(), $0) })
+        let deferred = eligible.filter { AgentToolCatalog.deferredToolNames.contains($0.name) }
+
+        func description(for def: AgentToolDefinition) -> String {
+            let base = pack.description(ofTool: def.name)
+            return def.name == "browser_repl" ? "\(base)\n\(OhmJSREPL.helperDocs)" : base
+        }
+
+        if queries.contains(where: { Self.trimmed($0) == "*" || Self.trimmed($0).lowercased() == "all" }) {
+            let summaries = deferred.map { ["name": $0.name, "description": pack.description(ofTool: $0.name)] }
+            return Self.json(["tools": summaries])
+        }
+
+        var matchedNames: [String] = []
+        var seen: Set<String> = []
+        func appendMatch(_ def: AgentToolDefinition) {
+            if seen.insert(def.name).inserted { matchedNames.append(def.name) }
+        }
+
+        let aliases: [String: [String]] = [
+            "repl": ["browser_repl"],
+            "js": ["browser_repl"],
+            "javascript": ["browser_repl"],
+            "shot": ["browser_screenshot"],
+            "image": ["browser_screenshot"],
+            "pdf": ["browser_screenshot"],
+            "screenshot": ["browser_screenshot"],
+            "login": ["browser_login"],
+            "passkey": ["browser_login"],
+            "signin": ["browser_login"],
+            "secret": [AgentToolCatalog.requestSecretToolName],
+            "password": ["browser_login", AgentToolCatalog.requestSecretToolName],
+            "question": [AgentToolCatalog.askQuestionToolName],
+            "ask": [AgentToolCatalog.askQuestionToolName],
+            "visual": [AgentToolCatalog.visualsGuideToolName],
+            "chart": [AgentToolCatalog.visualsGuideToolName],
+            "subagent": ["delegate_task", "task_status", "task_cancel"],
+            "delegate": ["delegate_task", "orchestrator_capabilities"],
+            "cron": ["schedule_task"],
+            "schedule": ["schedule_task"],
+            "webhook": ["schedule_task"],
+            "pr": ["watch"],
+            "download": ["watch"],
+            "sim": ["device"],
+            "simulator": ["device"],
+            "emulator": ["device"],
+            "mac": ["computer"],
+        ]
+
+        for rawQuery in queries {
+            let trimmed = Self.trimmed(rawQuery).lowercased()
+            guard !trimmed.isEmpty else { continue }
+            if let exact = eligibleByName[trimmed] {
+                appendMatch(exact)
+                continue
+            }
+            let terms = trimmed.split { !$0.isLetter && !$0.isNumber && $0 != "_" }.map(String.init)
+            var nameHits: [AgentToolDefinition] = []
+            var bodyHits: [AgentToolDefinition] = []
+            for term in terms {
+                if let mapped = aliases[term] {
+                    for aliasName in mapped {
+                        if let def = eligibleByName[aliasName] { nameHits.append(def) }
+                    }
+                }
+            }
+            for def in eligible
+            where def.name != AgentToolCatalog.toolSearchToolName
+                && def.name != AgentToolCatalog.toolCallToolName
+            {
+                let lowerName = def.name.lowercased()
+                let lowerDesc = description(for: def).lowercased()
+                let lowerSchema = def.inputSchemaJSON.lowercased()
+                if terms.allSatisfy({ lowerName.contains($0) }) {
+                    nameHits.append(def)
+                } else if terms.allSatisfy({
+                    lowerName.contains($0) || lowerDesc.contains($0) || lowerSchema.contains($0)
+                }) {
+                    bodyHits.append(def)
+                }
+            }
+            let chosen = nameHits.isEmpty ? bodyHits : nameHits
+            for def in chosen { appendMatch(def) }
+        }
+
+        let tools = matchedNames.compactMap { name -> [String: Any]? in
+            guard let def = eligibleByName[name.lowercased()] else { return nil }
+            return OhmMCPProtocol.toolSchemaDictionary(
+                for: def, descriptionOverride: description(for: def), pack: pack)
+        }
+        return Self.json(["tools": tools])
+    }
+
     private func encodeCodable<T: Encodable>(_ value: T) throws -> String {
         String(decoding: try Self.jsonEncoder.encode(value), as: UTF8.self)
     }

@@ -666,10 +666,10 @@ struct OhmWorkspaceServiceTests {
         }
 
         let external = try await serve(allowWorkspaceTools: false)
-        #expect(external.names == AgentToolCatalog.mcpToolNames)
+        #expect(external.names == AgentToolCatalog.eagerToolNames)
         #expect((external.call["error"] as? [String: Any])?["message"] as? String == "Tool not found: workspace_locate")
         let ask = try await serve(allowWorkspaceTools: true)
-        #expect(ask.names == AgentToolCatalog.askMCPToolNames)
+        #expect(ask.names == AgentToolCatalog.eagerToolNames)
         #expect((ask.call["error"] as? [String: Any])?["message"] as? String == "Tool not found: workspace_locate")
     }
 
@@ -692,10 +692,10 @@ struct OhmWorkspaceServiceTests {
                 socketURL: URL(fileURLWithPath: socket), dispatcher: box.dispatcher(), requireNonceHandshake: false,
                 allowWorkspaceTools: allow)
             let names = try await bridgeToolNames(socket: socket, server: server)
-            #expect(names == (allow ? AgentToolCatalog.askMCPToolNames : AgentToolCatalog.mcpToolNames), "\(allow)")
+            #expect(names == AgentToolCatalog.eagerToolNames, "\(allow)")
         }
         let closed = try await bridgeToolNames(socket: box.root.appendingPathComponent("none.sock").path, server: nil)
-        #expect(closed == AgentToolCatalog.mcpToolNames)
+        #expect(closed == AgentToolCatalog.eagerToolNames)
     }
 
     @Test(
