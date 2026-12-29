@@ -1,3 +1,4 @@
+// Velocity-sensitive pointer acceleration curve adapted from Reflex (Copyright (c) 2026 Tom Nguyen, MIT).
 import OhmDeviceLink
 import SwiftUI
 import UIKit
@@ -12,6 +13,7 @@ struct OrbitAskTakeoverSurface: UIViewRepresentable {
     let state: OrbitLiveSurfaceState
     @Binding var wantsKeyboard: Bool
     @Binding var zoomMode: OrbitLiveCanvas.ZoomMode
+    var fullScreenToggle: Int = 0
     let onTopEdge: (Bool) -> Void
     let onTap: () -> Void
     let onEscape: () -> Void
@@ -140,6 +142,13 @@ final class TakeoverUIView: UIView, UITextFieldDelegate, UIGestureRecognizerDele
     private var isFinger = false
     /// Whether the drag under way moves the picture here, as it does for its whole length.
     private var dragsPicture = false
+    /// Local relative cursor in normalized `[0, 1]` coordinates for touchpad mode.
+    private var touchpadCursor = CGPoint(x: 0.5, y: 0.5)
+    private var dragLocked = false
+    private var lastDragTime: TimeInterval = 0
+    private var lastDragPlace = CGPoint.zero
+    private let cursorLayer = CAShapeLayer()
+    private var keyboardCovered: CGFloat = 0
     private var showsKeyboard = false
     private let inputField = TakeoverInputField()
     private let secureBar = UIView()
@@ -173,11 +182,15 @@ final class TakeoverUIView: UIView, UITextFieldDelegate, UIGestureRecognizerDele
         configureInputField()
 
         let tap = UITapGestureRecognizer(target: self, action: #selector(tapped))
+        let twoFingerTap = UITapGestureRecognizer(target: self, action: #selector(rightClicked))
+        twoFingerTap.numberOfTouchesRequired = 2
+        twoFingerTap.allowedTouchTypes = [NSNumber(value: UITouch.TouchType.direct.rawValue)]
         let secondaryTap = UITapGestureRecognizer(target: self, action: #selector(pressedLong))
         secondaryTap.buttonMaskRequired = .secondary
         // The mask says nothing about a finger, whose every tap would count.
         secondaryTap.allowedTouchTypes = [NSNumber(value: UITouch.TouchType.indirectPointer.rawValue)]
         let longPress = UILongPressGestureRecognizer(target: self, action: #selector(pressedLong))
+        longPress.minimumPressDuration = 0.35
         drag.addTarget(self, action: #selector(dragged))
         drag.maximumNumberOfTouches = 1
         let scroll = UIPanGestureRecognizer(target: self, action: #selector(scrolled))
@@ -186,9 +199,12 @@ final class TakeoverUIView: UIView, UITextFieldDelegate, UIGestureRecognizerDele
         let pinch = UIPinchGestureRecognizer(target: self, action: #selector(pinched))
         for recognizer in [drag, scroll, pinch] { recognizer.delegate = self }
         let hover = UIHoverGestureRecognizer(target: self, action: #selector(hovered))
-        for recognizer in [tap, secondaryTap, longPress, drag, scroll, pinch, hover] {
+        for recognizer in [tap, twoFingerTap, secondaryTap, longPress, drag, scroll, pinch, hover] {
             addGestureRecognizer(recognizer)
         }
+        configureCursorLayer()
+        NotificationCenter.default.addObserver(
+            self, selector: #selector(textDidChange), name: UITextField.textDidChangeNotification, object: inputField)
         for name in [UIResponder.keyboardWillChangeFrameNotification, UIResponder.keyboardWillHideNotification] {
             NotificationCenter.default.addObserver(
                 self, selector: #selector(keyboardMoved), name: name, object: nil)
@@ -253,9 +269,66 @@ final class TakeoverUIView: UIView, UITextFieldDelegate, UIGestureRecognizerDele
         measure()
         canvas.settle()
         controller.picture.place(in: canvas.rect, over: UIAccessibility.isReduceMotionEnabled ? 0 : duration)
+        placeCursorLayer()
         placeBlockedNotice()
         guard !isPinching else { return }
         controller.setViewport(canvas.pixelSize(scale: traitCollection.displayScale))
+    }
+
+    private func configureCursorLayer() {
+        let path = UIBezierPath()
+        path.move(to: .zero)
+        path.addLine(to: CGPoint(x: 0, y: 17))
+        path.addLine(to: CGPoint(x: 4.5, y: 13))
+        path.addLine(to: CGPoint(x: 8, y: 19))
+        path.addLine(to: CGPoint(x: 10.5, y: 17.8))
+        path.addLine(to: CGPoint(x: 7, y: 12))
+        path.addLine(to: CGPoint(x: 12.5, y: 12))
+        path.close()
+        cursorLayer.path = path.cgPath
+        cursorLayer.fillColor = UIColor.black.cgColor
+        cursorLayer.strokeColor = UIColor.white.cgColor
+        cursorLayer.lineWidth = 1.4
+        cursorLayer.lineJoin = .round
+        cursorLayer.shadowColor = UIColor.black.cgColor
+        cursorLayer.shadowOpacity = 0.45
+        cursorLayer.shadowRadius = 2
+        cursorLayer.shadowOffset = CGSize(width: 0, height: 1)
+        cursorLayer.isHidden = true
+        layer.addSublayer(cursorLayer)
+    }
+
+    private var usesTouchpad: Bool {
+        state?.touchMode == .touchpad && state?.acceptsInput == true && state?.deviceName == nil
+    }
+
+    private func placeCursorLayer() {
+        CATransaction.begin()
+        CATransaction.setDisableActions(true)
+        let visible = usesTouchpad && state?.hasPicture == true
+        cursorLayer.isHidden = !visible
+        if visible {
+            let pic = canvas.rect
+            cursorLayer.position = CGPoint(
+                x: pic.minX + touchpadCursor.x * pic.width,
+                y: pic.minY + touchpadCursor.y * pic.height)
+            cursorLayer.strokeColor = (dragLocked ? UIColor.systemBlue : UIColor.white).cgColor
+        }
+        CATransaction.commit()
+    }
+
+    /// Velocity-sensitive S-curve pointer gain (adapted from Reflex, MIT).
+    private static func scaledDelta(_ delta: CGSize, velocity: CGFloat) -> CGSize {
+        let gain: CGFloat
+        if velocity <= 120 {
+            gain = 0.65
+        } else if velocity >= 600 {
+            gain = 2.4
+        } else {
+            let t = (velocity - 120) / (600 - 120)
+            gain = 0.65 + (2.4 - 0.65) * (t * t * (3 - 2 * t))
+        }
+        return CGSize(width: delta.width * gain, height: delta.height * gain)
     }
 
     // MARK: - Actions - Keyboard
@@ -358,6 +431,7 @@ final class TakeoverUIView: UIView, UITextFieldDelegate, UIGestureRecognizerDele
         if !showDots { clearInputField() }
         let barOffset: CGFloat = autofillBar != nil && traitCollection.userInterfaceIdiom != .pad ? -62 : -8
         secureBarBottom?.constant = barOffset
+        if keyboardCovered > 0 { makeRoom(forKeyboard: keyboardCovered, over: Self.zoomTime) }
     }
 
     private func clearInputField() {
@@ -499,7 +573,8 @@ final class TakeoverUIView: UIView, UITextFieldDelegate, UIGestureRecognizerDele
             let notice = UIHostingConfiguration {
                 HStack(spacing: 6) {
                     Image(systemName: "lock.fill").font(.caption.weight(.semibold))
-                    Text("Typing is blocked by macOS secure input").font(.callout)
+                    Text("macOS blocks typing into this password field from Screen Sharing. Type it on that Mac.")
+                        .font(.callout)
                 }
                 .padding(.horizontal, 12).padding(.vertical, 7)
                 .glassEffect(.regular, in: .capsule)
@@ -542,12 +617,21 @@ final class TakeoverUIView: UIView, UITextFieldDelegate, UIGestureRecognizerDele
         makeRoom(forKeyboard: covered, over: duration.flatMap { $0 > 0 ? $0 : nil } ?? Self.zoomTime)
     }
 
+    private var accessoryClearance: CGFloat {
+        guard showsKeyboard else { return 0 }
+        let hasSecure = state?.fieldKind?.isPassword == true
+        let hasAutofill = autofillBar != nil && traitCollection.userInterfaceIdiom != .pad
+        return (hasSecure ? 56 : 0) + (hasAutofill ? 56 : 0)
+    }
+
     /// Zooms in on the field as the keyboard comes, and back out as it goes, unless the person zoomed by hand.
     private func makeRoom(forKeyboard covered: CGFloat, over duration: TimeInterval) {
-        guard covered != canvas.cover.bottom else { return }
+        keyboardCovered = covered
+        let total = covered > 0 ? covered + accessoryClearance : 0
+        guard total != canvas.cover.bottom else { return }
         let comes = canvas.cover.bottom == 0
         measure()
-        canvas.cover.bottom = covered
+        canvas.cover.bottom = total
         if comes {
             showField()
         } else if covered == 0, zoom == .typing {
@@ -581,6 +665,8 @@ final class TakeoverUIView: UIView, UITextFieldDelegate, UIGestureRecognizerDele
     func textField(
         _ textField: UITextField, shouldChangeCharactersIn range: NSRange, replacementString string: String
     ) -> Bool {
+        // Leave active IME compositions (CJK, dead keys, dictation) to complete before sending.
+        if !textField.isSecureTextEntry, textField.markedTextRange != nil { return true }
         if string == "\n" {
             press(Self.returnKeyCode)
             clearInputField()
@@ -597,6 +683,14 @@ final class TakeoverUIView: UIView, UITextFieldDelegate, UIGestureRecognizerDele
             controller.sendInput(AskTakeoverInput(kind: .text, text: string))
         }
         return textField.isSecureTextEntry
+    }
+
+    @objc private func textDidChange() {
+        guard !inputField.isSecureTextEntry, inputField.markedTextRange == nil,
+            let text = inputField.text, !text.isEmpty
+        else { return }
+        controller.sendInput(AskTakeoverInput(kind: .text, text: text))
+        clearInputField()
     }
 
     func textFieldShouldReturn(_ textField: UITextField) -> Bool {
@@ -621,7 +715,9 @@ final class TakeoverUIView: UIView, UITextFieldDelegate, UIGestureRecognizerDele
         clearInputField()
         hideAutofillBar()
         stopRepeating()
+        dragLocked = false
         controller.releaseInputs()
+        placeCursorLayer()
     }
 
     private func press(_ keyCode: UInt16, modifiers: UInt64 = 0, text: String? = nil) {
@@ -712,6 +808,21 @@ final class TakeoverUIView: UIView, UITextFieldDelegate, UIGestureRecognizerDele
             onTap?()
             return
         }
+        if usesTouchpad, isFinger {
+            if dragLocked {
+                dragLocked = false
+                sendNormalized(.pointerUp, at: touchpadCursor, button: 0, count: 1)
+                placeCursorLayer()
+                return
+            }
+            let now = ProcessInfo.processInfo.systemUptime
+            let isSecond = lastTap.map { now - $0.time < Self.doubleTapTime } ?? false
+            lastTap = isSecond ? nil : (now, touchpadCursor)
+            tappedAt = touchpadCursor
+            sendNormalized(.pointerDown, at: touchpadCursor, button: 0, count: isSecond ? 2 : 1)
+            sendNormalized(.pointerUp, at: touchpadCursor, button: 0, count: isSecond ? 2 : 1)
+            return
+        }
         let (place, now) = (gesture.location(in: self), ProcessInfo.processInfo.systemUptime)
         let isSecond =
             lastTap.map {
@@ -723,24 +834,65 @@ final class TakeoverUIView: UIView, UITextFieldDelegate, UIGestureRecognizerDele
         click(at: place, button: 0, count: isSecond ? 2 : 1)
     }
 
+    @objc private func rightClicked() {
+        guard state?.acceptsInput == true else { return }
+        if usesTouchpad {
+            sendNormalized(.pointerDown, at: touchpadCursor, button: 1, count: 1)
+            sendNormalized(.pointerUp, at: touchpadCursor, button: 1, count: 1)
+        }
+    }
+
     @objc private func pressedLong(_ gesture: UIGestureRecognizer) {
         let begins = gesture is UITapGestureRecognizer ? gesture.state == .ended : gesture.state == .began
-        if begins { click(at: gesture.location(in: self), button: 1, count: 1) }
+        guard begins else { return }
+        if usesTouchpad, isFinger, !(gesture is UITapGestureRecognizer) {
+            if dragLocked { return }
+            dragLocked = true
+            sendNormalized(.pointerDown, at: touchpadCursor, button: 0, count: 1)
+            placeCursorLayer()
+            return
+        }
+        click(at: gesture.location(in: self), button: 1, count: 1)
     }
 
     @objc private func hovered(_ gesture: UIHoverGestureRecognizer) {
-        if gesture.state == .changed { send(.pointerMove, at: gesture.location(in: self)) }
+        if gesture.state == .changed {
+            let place = gesture.location(in: self)
+            if let point = canvas.point(at: place) {
+                touchpadCursor = CGPoint(x: point.u, y: point.v)
+                placeCursorLayer()
+            }
+            send(.pointerMove, at: place)
+        }
     }
 
-    /// Drags on the other Mac, or moves a magnified picture while only watching. One finger also moves a handed over
-    /// page once it is zoomed, and scrolls it from there, as on any page.
+    /// Drags on the other Mac, moves the relative cursor in touchpad mode, or moves a magnified picture while watching.
     @objc private func dragged(_ gesture: UIPanGestureRecognizer) {
         if gesture.state == .began {
             dragsPicture = isFinger && state?.isHandoff == true && canvas.zoom > 1
+            lastDragPlace = gesture.location(in: self)
+            lastDragTime = ProcessInfo.processInfo.systemUptime
         }
         guard state?.acceptsInput == true, !dragsPicture else {
             guard gesture.state == .changed else { return }
             return moveOrScroll(gesture)
+        }
+        if usesTouchpad, isFinger {
+            let place = gesture.location(in: self)
+            let now = ProcessInfo.processInfo.systemUptime
+            let delta = CGSize(width: place.x - lastDragPlace.x, height: place.y - lastDragPlace.y)
+            let speed = hypot(delta.width, delta.height) / max(0.004, CGFloat(now - lastDragTime))
+            lastDragPlace = place
+            lastDragTime = now
+            let scaled = Self.scaledDelta(delta, velocity: speed)
+            let pic = canvas.rect
+            guard pic.width > 0, pic.height > 0 else { return }
+            touchpadCursor = CGPoint(
+                x: min(1, max(0, touchpadCursor.x + scaled.width / pic.width)),
+                y: min(1, max(0, touchpadCursor.y + scaled.height / pic.height)))
+            placeCursorLayer()
+            sendNormalized(.pointerMove, at: touchpadCursor, button: dragLocked ? 0 : nil)
+            return
         }
         let place = gesture.location(in: self)
         switch gesture.state {
@@ -752,6 +904,13 @@ final class TakeoverUIView: UIView, UITextFieldDelegate, UIGestureRecognizerDele
         case .ended, .cancelled, .failed: send(.pointerUp, at: place, button: 0, count: 1, clamps: true)
         default: break
         }
+    }
+
+    private func sendNormalized(
+        _ kind: AskTakeoverInput.Kind, at point: CGPoint, button: Int? = nil, count: Int? = nil
+    ) {
+        controller.sendInput(
+            AskTakeoverInput(kind: kind, u: point.x, v: point.y, button: button, clickCount: count))
     }
 
     private func click(at place: CGPoint, button: Int, count: Int) {

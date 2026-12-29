@@ -289,7 +289,7 @@ final class OhmMacDeviceLinkHost: BrowserDeviceLinkHosting {
                 onFetchChatSession: { [weak self] in await self?.detail($0) },
                 onFetchStepWork: { [weak self] in await self?.work($0) },
                 onFetchFile: { [weak self] request in
-                    let allowed = await self?.shownFiles(in: request.sessionID)
+                    let (request, allowed) = await self?.shownFiles(for: request) ?? (request, nil)
                     return await Task.detached {
                         LinkedFileReader.piece(
                             for: request, shown: allowed?.files, workspacePath: allowed?.workspacePath)
@@ -1004,11 +1004,18 @@ final class OhmMacDeviceLinkHost: BrowserDeviceLinkHosting {
         return await store.work(of: step, in: thread.id).flatMap(Self.shared)
     }
 
-    private func shownFiles(in id: UUID) -> (files: [String], workspacePath: String?)? {
-        ask()?.thread(id).flatMap { thread in
-            Self.shownFiles(in: thread, core: application.browser.core, spaceAccess: application.spaceAccess)
-                .map { ($0, thread.workspacePath) }
-        }
+    /// The files the chat `request` names may show, and `request` for the copy kept of a picture. A device that follows a
+    /// running turn knows the picture only by where the agent found it.
+    private func shownFiles(
+        for request: ChatFileRequest
+    ) -> (ChatFileRequest, (files: [String], workspacePath: String?)?) {
+        guard let thread = ask()?.thread(request.sessionID),
+            let files = Self.shownFiles(
+                in: thread, core: application.browser.core, spaceAccess: application.spaceAccess)
+        else { return (request, nil) }
+        var request = request
+        request.path = thread.keptPicture(of: request.path) ?? request.path
+        return (request, (files, thread.workspacePath))
     }
 
     static func shownFiles(

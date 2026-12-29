@@ -74,6 +74,8 @@ extension OhmOhmBrowserBridge {
     private func finishTranslating(_ page: BrowserPage?) async throws {
         guard let page else { return }
         let translation = page.translation
+        AgentToolDeadline.current?.pause()
+        defer { AgentToolDeadline.current?.resume() }
         _ = await page.waitUntil(timeout: .seconds(1)) { translation.phase != .offered }
         _ = await page.waitUntil(timeout: .seconds(300)) { !translation.isWorking }
         try Task.checkCancellation()

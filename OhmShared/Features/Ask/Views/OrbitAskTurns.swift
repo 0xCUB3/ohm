@@ -47,10 +47,8 @@ final class OrbitAskTurnPlaces {
     private var opened: Set<PartKey> = []
     private var tailLimit: Int?
     @ObservationIgnored private var slots: [UUID: Slot] = [:]
-    @ObservationIgnored private var pendingSlots: [UUID: Slot] = [:]
     @ObservationIgnored private var order: [UUID] = []
-    @ObservationIgnored private var knownIDs: Set<UUID> = []
-    @ObservationIgnored private var pendingPrependIDs: [UUID] = []
+    @ObservationIgnored private var pendingPrependIDs: Set<UUID> = []
     @ObservationIgnored private var lastStartIndex = 0
     @ObservationIgnored private(set) var topsRevision = 0
     @ObservationIgnored private var goal: UUID?
@@ -75,18 +73,18 @@ final class OrbitAskTurnPlaces {
     // MARK: - Actions - Turns
 
     func slot(of id: UUID) -> Slot {
-        if let slot = slots[id] ?? pendingSlots[id] { return slot }
+        if let slot = slots[id] { return slot }
         let slot = Slot(estimate: 640)
         slots[id] = slot
         return slot
     }
 
-    /// Returns a slot without mutating an observed `Slot`; new-thread slots wait in `pendingSlots` for `sync(_:)`.
+    /// Returns a slot without mutating an existing observed `Slot`.
     func displaySlot(for turn: BrowserAskTurn, initiallyReal: Bool, isNewThread: Bool) -> Slot {
-        if let slot = isNewThread ? pendingSlots[turn.id] : slots[turn.id] { return slot }
+        if let slot = slots[turn.id] { return slot }
         let slot = Slot(estimate: Self.estimate(of: turn))
         slot.isReal = initiallyReal
-        if isNewThread { pendingSlots[turn.id] = slot } else { slots[turn.id] = slot }
+        slots[turn.id] = slot
         return slot
     }
 
@@ -95,15 +93,17 @@ final class OrbitAskTurnPlaces {
         return !turns.contains { $0.id == first }
     }
 
-    func visibleStartIndex(for turns: [BrowserAskTurn]) -> Int {
-        guard turns.count > Self.tailWindowThreshold else { return 0 }
-        return max(0, turns.count - (isNewThread(turns) ? Self.initialTailCount : (tailLimit ?? turns.count)))
+    private static func startIndex(count: Int, limit: Int?) -> Int {
+        guard count > Self.tailWindowThreshold else { return 0 }
+        return max(0, count - min(count, limit ?? Self.initialTailCount))
     }
 
-    private var tailStart: Int {
-        guard order.count > Self.tailWindowThreshold else { return 0 }
-        return max(0, order.count - min(order.count, tailLimit ?? Self.initialTailCount))
+    func visibleStartIndex(for turns: [BrowserAskTurn]) -> Int {
+        Self.startIndex(
+            count: turns.count, limit: isNewThread(turns) ? Self.initialTailCount : (tailLimit ?? turns.count))
     }
+
+    private var tailStart: Int { Self.startIndex(count: order.count, limit: tailLimit) }
 
     /// Takes the chat's turns, updating slot bookkeeping outside `body`.
     func sync(_ turns: [BrowserAskTurn]) {
@@ -114,30 +114,23 @@ final class OrbitAskTurnPlaces {
         let nextOrder = turns.map(\.id)
         if opening {
             resting?.cancel()
-            (resting, knownIDs, goal, shift, width, offset) = (nil, [], nil, 0, 0, 0)
+            (resting, goal, shift, width, offset) = (nil, nil, 0, 0, 0)
             pendingPrependIDs.removeAll(keepingCapacity: true)
             let turnIDs = Set(nextOrder)
-            slots.removeAll(keepingCapacity: true)
-            for (id, slot) in pendingSlots where turnIDs.contains(id) { slots[id] = slot }
-            pendingSlots.removeAll(keepingCapacity: true)
+            slots = slots.filter { turnIDs.contains($0.key) }
             let nextLimit: Int? = turns.count > Self.tailWindowThreshold ? Self.initialTailCount : nil
             if tailLimit != nextLimit { tailLimit = nextLimit }
-        } else {
-            pendingSlots.removeAll(keepingCapacity: true)
-            if turns.count > order.count {
-                if let limit = tailLimit {
-                    tailLimit = min(turns.count, limit + (turns.count - order.count))
-                } else if turns.count > Self.tailWindowThreshold {
-                    tailLimit = turns.count
-                }
+        } else if turns.count > order.count {
+            if let limit = tailLimit {
+                tailLimit = min(turns.count, limit + (turns.count - order.count))
+            } else if turns.count > Self.tailWindowThreshold {
+                tailLimit = turns.count
             }
         }
         order = nextOrder
         for turn in turns where slots[turn.id] == nil { slots[turn.id] = Slot(estimate: Self.estimate(of: turn)) }
         let start = tailStart
-        if !opening, start < lastStartIndex {
-            for id in order[start..<lastStartIndex] where !knownIDs.contains(id) { pendingPrependIDs.append(id) }
-        }
+        if !opening, start < lastStartIndex { pendingPrependIDs.formUnion(order[start..<lastStartIndex]) }
         lastStartIndex = start
         realize(order.suffix(opening ? 3 : 1))
         topsRevision &+= 1
@@ -156,7 +149,7 @@ final class OrbitAskTurnPlaces {
     private func expandTail(to nextStart: Int) {
         let currentStart = tailStart
         guard nextStart < currentStart else { return }
-        pendingPrependIDs.append(contentsOf: order[nextStart..<currentStart])
+        pendingPrependIDs.formUnion(order[nextStart..<currentStart])
         lastStartIndex = nextStart
         tailLimit = order.count - nextStart
         topsRevision &+= 1
@@ -291,16 +284,16 @@ final class OrbitAskTurnPlaces {
             shift += owed
         }
         if !pendingPrependIDs.isEmpty {
-            let prepended = Set(pendingPrependIDs)
+            for turn in measured where pendingPrependIDs.contains(turn.id) {
+                shift += slot(of: turn.id).height + spacing
+            }
             pendingPrependIDs.removeAll(keepingCapacity: true)
-            for turn in measured where prepended.contains(turn.id) { shift += slot(of: turn.id).height + spacing }
         }
         top = 0
         var heights: [CGFloat] = []
         heights.reserveCapacity(measured.count)
         for turn in measured {
             let slot = slot(of: turn.id)
-            knownIDs.insert(turn.id)
             if slot.top != top { (slot.top, changed) = (top, true) }
             heights.append(slot.height)
             top += slot.height + spacing
@@ -331,6 +324,7 @@ final class OrbitAskTurnPlaces {
 
 extension EnvironmentValues {
     @Entry var orbitAskPlaces: OrbitAskTurnPlaces?
+    @Entry var orbitAskWidth: CGFloat?
 }
 
 /// A chat's turns, one below another. Only those near the window are there.
@@ -359,7 +353,6 @@ struct OrbitAskTurns<Row: View, Footer: View>: View {
     // MARK: - Body
 
     var body: some View {
-        let isNew = places.isNewThread(turns)
         let start = places.visibleStartIndex(for: turns)
         VStack(alignment: .leading, spacing: spacing) {
             if start > 0 {
@@ -379,7 +372,7 @@ struct OrbitAskTurns<Row: View, Footer: View>: View {
             OrbitAskTurnLayout(places: places, spacing: spacing) {
                 ForEach(IndexedTurns(base: turns[start...]), id: \.turn.id) { index, turn in
                     let slot = places.displaySlot(
-                        for: turn, initiallyReal: index >= turns.count - 3, isNewThread: isNew)
+                        for: turn, initiallyReal: index >= turns.count - 3, isNewThread: false)
                     OrbitAskTurnSlot(slot: slot, id: turn.id) { row(index, turn) }.id(turn.id)
                 }
             }
@@ -441,32 +434,36 @@ private struct OrbitAskTurnLayout: Layout {
     }
 
     func placeSubviews(in bounds: CGRect, proposal: ProposedViewSize, subviews: Subviews, cache: inout Cache) {
-        let heights =
-            cache.width == bounds.width && cache.heights.count == subviews.count
-            ? cache.heights : arrange(subviews, in: bounds.width)
+        let heights: [CGFloat]
+        if cache.width == bounds.width, cache.heights.count == subviews.count {
+            heights = cache.heights
+        } else {
+            heights = arrange(subviews, in: bounds.width)
+            cache = Cache(width: bounds.width, heights: heights)
+        }
         var top = bounds.minY
         for (subview, height) in zip(subviews, heights) {
-            // Offered what it was measured with. Offered its height, a turn with a table takes more than it said, and
-            // the next one lies over its end.
             let isReal = subview[TurnKey.self]?.isReal == true
             subview.place(
                 at: CGPoint(x: bounds.minX, y: top), anchor: .topLeading,
-                proposal: ProposedViewSize(width: bounds.width, height: isReal ? nil : height))
+                proposal: Self.proposal(width: bounds.width, isReal: isReal, height: height))
             top += height + spacing
         }
+    }
+
+    /// Real turns are measured and placed with the exact same unconstrained-height proposal; placeholders take their slot height.
+    private static func proposal(width: CGFloat, isReal: Bool, height: CGFloat? = nil) -> ProposedViewSize {
+        ProposedViewSize(width: width, height: isReal ? nil : height)
     }
 
     private func arrange(_ subviews: Subviews, in width: CGFloat) -> [CGFloat] {
         let measured = subviews.map { subview -> (id: UUID, height: CGFloat?, fallback: CGFloat) in
             guard let turn = subview[TurnKey.self] else { return (UUID(), 0, 0) }
-            let size = turn.isReal ? subview.sizeThatFits(ProposedViewSize(width: width, height: nil)) : nil
+            let size = turn.isReal ? subview.sizeThatFits(Self.proposal(width: width, isReal: true)) : nil
             return (turn.id, size?.height, turn.fallbackHeight)
         }
+        guard Thread.isMainThread else { return measured.map { $0.height ?? $0.fallback } }
         let pairs = measured.map { (id: $0.id, height: $0.height) }
-        if Thread.isMainThread {
-            return MainActor.assumeIsolated { places.arrange(pairs, width: width, spacing: spacing) }
-        }
-        Task { @MainActor [places, spacing] in _ = places.arrange(pairs, width: width, spacing: spacing) }
-        return measured.map { $0.height ?? $0.fallback }
+        return MainActor.assumeIsolated { places.arrange(pairs, width: width, spacing: spacing) }
     }
 }

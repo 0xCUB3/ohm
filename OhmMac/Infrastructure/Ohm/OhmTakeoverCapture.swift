@@ -588,12 +588,26 @@ final class OhmTakeoverCapture {
     private var shownDeviceFrame: DeviceFrame?
     private(set) var deviceIsWide: Bool?
     private var isChanging = true
-    private let forceKey = Mutex(true)
+    private final class ForceKeyFlag: Sendable {
+        private let state = Mutex(true)
+        var value: Bool { state.withLock { $0 } }
+        func set() { state.withLock { $0 = true } }
+        func take() -> Bool {
+            state.withLock {
+                let current = $0
+                $0 = false
+                return current
+            }
+        }
+    }
+
+    private let forceKey = ForceKeyFlag()
     var onFailure: (@MainActor () -> Void)?
     private var maxWidth: CGFloat
     private var maxHeight: CGFloat?
     private var targetFPS: Int = 60
     private var activeCodec: MediaCodec = .h264
+    private let prefersH264: Bool
     private var residency: CorePage.ResidencyHold?
     private var rendering: EnginePage.RenderingHold?
     private let liveDirtyID = UUID()
@@ -617,7 +631,7 @@ final class OhmTakeoverCapture {
         switch source {
         case .desktop, .appWindow: return isActive
         case .browserPage, .device:
-            return isActive && !forceKey.withLock({ $0 }) && capturedBounds == bounds && capturedDocument == document
+            return isActive && !forceKey.value && capturedBounds == bounds && capturedDocument == document
         }
     }
     var isActive: Bool { !isStopped && desktopOutput?.isValid != false }
@@ -632,6 +646,7 @@ final class OhmTakeoverCapture {
         self.audience = audience
         self.maxWidth = max(320, min(3840, maxWidth))
         self.maxHeight = maxHeight.map { max(240, min(3840, $0)) }
+        self.prefersH264 = prefersH264
         self.activeCodec = .h264
         if case .browserPage(let page) = source {
             residency = page.corePage.acquireResidencyHold()
@@ -770,14 +785,10 @@ final class OhmTakeoverCapture {
                 var drops = 0
                 for await _ in output.wake.stream {
                     guard !Task.isCancelled, output.isValid else { return }
-                    guard hasCapacity(), let taken = output.takeMarked(force: forceKey.withLock({ $0 })) else {
+                    guard hasCapacity(), let taken = output.takeMarked(force: forceKey.value) else {
                         continue
                     }
-                    let force = forceKey.withLock {
-                        let current = $0
-                        $0 = false
-                        return current
-                    }
+                    let force = forceKey.take()
                     let result = await encoder.encode(
                         taken.sample, codec: codec, fps: fps, forceKeyFrame: force,
                         paintover: taken.paintover && !force, maxPayloadBytes: nil)
@@ -785,10 +796,10 @@ final class OhmTakeoverCapture {
                     switch result {
                     case .frame(let frame):
                         drops = 0
-                        if !emitFast(frame) { forceKey.withLock { $0 = true } }
+                        if !emitFast(frame) { forceKey.set() }
                     case .oversized, .dropped:
                         drops += 1
-                        if drops < 5 { forceKey.withLock { $0 = true } }
+                        if drops < 5 { forceKey.set() }
                     }
                 }
             }
@@ -800,12 +811,8 @@ final class OhmTakeoverCapture {
             var drops = 0
             for await _ in output.wake.stream {
                 guard let self, !isStopped, !Task.isCancelled else { return }
-                guard hasCredit(), let taken = output.takeMarked(force: forceKey.withLock({ $0 })) else { continue }
-                let force = forceKey.withLock {
-                    let current = $0
-                    $0 = false
-                    return current
-                }
+                guard hasCredit(), let taken = output.takeMarked(force: forceKey.value) else { continue }
+                let force = forceKey.take()
                 let result = await encoder.encode(
                     taken.sample, codec: codec, fps: fps, forceKeyFrame: force,
                     paintover: taken.paintover && !force, maxPayloadBytes: maxPayloadBytes)
@@ -830,7 +837,7 @@ final class OhmTakeoverCapture {
     nonisolated func recordFeedback(_ feedback: MediaFeedback) {
         encoder.recordFeedback(feedback)
         if feedback.requestKeyFrame {
-            forceKey.withLock { $0 = true }
+            forceKey.set()
             outputBox.withLock { $0 }?.wake.continuation.yield()
         }
     }
@@ -888,7 +895,7 @@ final class OhmTakeoverCapture {
     }
 
     func requestKeyFrame() {
-        forceKey.withLock { $0 = true }
+        forceKey.set()
         signalCapacity()
         nudge()
     }
@@ -928,7 +935,7 @@ final class OhmTakeoverCapture {
             let offer = await MediaQUICHost.shared.openSession(
                 maxFPS: targetFPS, codec: .h264,
                 onConnected: { [weak self] in
-                    self?.forceKey.withLock { $0 = true }
+                    self?.forceKey.set()
                     self?.signalCapacity()
                 },
                 onFeedback: { [weak self] feedback in self?.recordFeedback(feedback) },
@@ -1153,11 +1160,7 @@ final class OhmTakeoverCapture {
             if capturedBounds != currentBounds || capturedDocument != document { requestKeyFrame() }
             capturedBounds = currentBounds
             capturedDocument = document
-            let force = forceKey.withLock {
-                let current = $0
-                $0 = false
-                return current
-            }
+            let force = forceKey.take()
 
             // Sharp text paintover pass when a browser tab comes to rest.
             if !force, let due = paintoverDue, due <= .now {
@@ -1219,7 +1222,7 @@ final class OhmTakeoverCapture {
                 if delivered {
                     sentFirst = true
                     lastActivity = .now
-                    paintoverDue = .now + .milliseconds(160)
+                    if prefersH264 { paintoverDue = .now + .milliseconds(160) }
                 } else {
                     requestKeyFrame()
                 }
@@ -1274,8 +1277,13 @@ final class OhmTakeoverCapture {
             guard !isStopped, let covered = await page.coveredPicture(width: width, for: audience, fingerprints: true),
                 !isStopped
             else { return .unavailable }
-            isChanging = covered.fingerprint == nil || covered.fingerprint != shownFingerprint
+            let previous = shownFingerprint
             shownFingerprint = covered.fingerprint
+            if !refresh, let fp = covered.fingerprint, fp == previous {
+                isChanging = false
+                return .unchanged
+            }
+            isChanging = covered.fingerprint == nil || covered.fingerprint != previous
             return .picture(covered.image)
 
         case .device(let device):

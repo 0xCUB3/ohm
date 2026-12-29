@@ -17,7 +17,7 @@ struct OrbitAskTableView: View {
     @Environment(\.colorScheme) private var colorScheme
     @Environment(\.orbitAskFound) private var found
     @Environment(\.orbitAskLinks) private var links
-    @State private var width: CGFloat = 0
+    @Environment(\.orbitAskWidth) private var contentWidth
     @State private var isHovered = false
 
     private var prose: OrbitAskProse { OrbitAskProse(metrics: metrics, colorScheme: colorScheme, links: links) }
@@ -26,16 +26,18 @@ struct OrbitAskTableView: View {
 
     var body: some View {
         let minimumWidth = CGFloat(headers.count) * Self.minimumColumnWidth
-        ViewThatFits(in: .horizontal) {
-            // Many short columns may fit all the same.
-            if minimumWidth > width { grid().frame(maxWidth: .infinity, alignment: .leading) }
-            ScrollView(.horizontal) { grid(width: max(width, minimumWidth)) }
-                .defaultScrollAnchor(.leading)
-                .scrollIndicators(.automatic)
-                .scrollIndicatorsFlash(onAppear: minimumWidth > width)
-                .scrollBounceBehavior(.basedOnSize, axes: .horizontal)
+        let scrolls = contentWidth.map { $0 > 0 && minimumWidth > $0 } ?? false
+        Group {
+            if scrolls {
+                ScrollView(.horizontal) { grid(width: minimumWidth) }
+                    .defaultScrollAnchor(.leading)
+                    .scrollIndicators(.automatic)
+                    .scrollIndicatorsFlash(onAppear: true)
+                    .scrollBounceBehavior(.basedOnSize, axes: .horizontal)
+            } else {
+                grid().frame(maxWidth: .infinity, alignment: .leading)
+            }
         }
-        .onGeometryChange(for: CGFloat.self, of: \.size.width) { width = $0 }
         .overlay(alignment: .topTrailing) {
             #if os(macOS)
                 copyMenu.opacity(isHovered ? 1 : 0).animation(OhmMotion.hoverFade, value: isHovered)
@@ -204,7 +206,7 @@ struct OrbitAskTableView: View {
     private func copyImage() {
         let look = OrbitAskVisualTheme(
             colorScheme: colorScheme, environment: EnvironmentValues(), fontSize: metrics.size)
-        let pictureWidth = max(width, 320, CGFloat(headers.count) * Self.minimumColumnWidth)
+        let pictureWidth = max(contentWidth ?? 0, 320, CGFloat(headers.count) * Self.minimumColumnWidth)
         let picture = grid(width: pictureWidth, isPicture: true).padding(20).background(look.ground)
         let renderer = ImageRenderer(content: picture.environment(\.colorScheme, colorScheme))
         renderer.scale = 2

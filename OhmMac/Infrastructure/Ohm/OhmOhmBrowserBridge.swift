@@ -55,6 +55,7 @@ final class OhmOhmBrowserBridge: OhmBrowserBridge {
     private static let customScriptTimeout: Duration = .seconds(20)
     private static let loadTimeout: Duration = .seconds(6)
     private static let inputTimeout: Duration = .seconds(10)
+    static let captureTimeout: Duration = .seconds(5)
     static var renderingHoldIdleTimeout: Duration = .seconds(6)
     private static let patience: Duration = .seconds(8)
     private static let noticeInterval: Duration = .seconds(6)
@@ -1929,9 +1930,7 @@ final class OhmOhmBrowserBridge: OhmBrowserBridge {
             if fullPage {
                 try? await enginePage.export(.png)
             } else {
-                await withCheckedContinuation { continuation in
-                    enginePage.capture { continuation.resume(returning: $0) }
-                }
+                await Self.captureTimeout.awaitAnswer { enginePage.capture(completion: $0) }
             }
         guard let image, !image.isEmpty else {
             throw BrowserBridgeError.scriptError("The page shows nothing to capture.")
@@ -2444,52 +2443,35 @@ final class OhmOhmBrowserBridge: OhmBrowserBridge {
 
     /// Waits for `page` to commit and settle, exiting early once interactive/complete so trailing beacons never stall.
     func settle(_ page: BrowserPage, timeout: Duration = loadTimeout) async {
-        let deadline = ContinuousClock.now + timeout
-        var committedSince: ContinuousClock.Instant?
-        var lastReadyCheck: ContinuousClock.Instant?
-        while page.committedNavigationCount == 0 || page.live.isLoading || page.live.pendingURL != nil,
-            ContinuousClock.now < deadline, !Task.isCancelled
-        {
-            if page.enginePage.closed { break }
-            if page.live.failure != nil, !page.live.isLoading, page.live.pendingURL == nil { break }
-            let now = ContinuousClock.now
-            let stepLimit: Duration
-            if page.committedNavigationCount > 0, page.live.pendingURL == nil {
-                if let since = committedSince {
-                    if now - since >= .milliseconds(120), lastReadyCheck.map({ now - $0 >= .milliseconds(60) }) ?? true
+        _ = try? await timeout.wait { @MainActor [self] in
+            var committedAt: ContinuousClock.Instant?
+            while page.committedNavigationCount == 0 || page.live.isLoading || page.live.pendingURL != nil,
+                !page.enginePage.closed, !Task.isCancelled
+            {
+                if page.live.failure != nil, !page.live.isLoading, page.live.pendingURL == nil { break }
+                if page.committedNavigationCount > 0, page.live.pendingURL == nil {
+                    let since = committedAt ?? .now
+                    committedAt = since
+                    if since.duration(to: .now) >= .milliseconds(120),
+                        let rs = try? await probe(page, timeout: .milliseconds(250)).evaluate("document.readyState"),
+                        rs == "complete" || rs == "interactive"
                     {
-                        lastReadyCheck = now
-                        if let rs = try? await probe(page, timeout: .milliseconds(250)).evaluate("document.readyState"),
-                            rs == "complete" || rs == "interactive"
-                        {
-                            break
-                        }
-                        stepLimit = min(.milliseconds(60), max(.zero, deadline - .now))
-                    } else if now - since < .milliseconds(120) {
-                        stepLimit = min(.milliseconds(120) - (now - since), max(.zero, deadline - now))
-                    } else {
-                        let nextCheck = lastReadyCheck.map { $0 + .milliseconds(60) } ?? now
-                        stepLimit = min(max(.milliseconds(5), nextCheck - now), max(.zero, deadline - now))
+                        break
                     }
                 } else {
-                    committedSince = now
-                    stepLimit = min(.milliseconds(120), max(.zero, deadline - now))
+                    committedAt = nil
                 }
-            } else {
-                committedSince = nil
-                stepLimit = max(.zero, deadline - now)
-            }
-            guard stepLimit > .zero else { break }
-            let navBefore = page.committedNavigationCount
-            let pendingBefore = page.live.pendingURL
-            let loadingBefore = page.live.isLoading
-            let failureBefore = page.live.failure != nil
-            _ = await page.waitUntil(timeout: stepLimit) {
-                page.enginePage.closed
-                    || page.committedNavigationCount != navBefore
-                    || page.live.pendingURL != pendingBefore
-                    || page.live.isLoading != loadingBefore
-                    || (page.live.failure != nil) != failureBefore
+                let step = committedAt == nil ? timeout : .milliseconds(60)
+                let snap = (
+                    page.committedNavigationCount, page.live.pendingURL, page.live.isLoading, page.live.failure != nil
+                )
+                _ = await page.waitUntil(timeout: step) {
+                    page.enginePage.closed
+                        || (
+                            page.committedNavigationCount, page.live.pendingURL, page.live.isLoading,
+                            page.live.failure != nil
+                        ) != snap
+                }
             }
         }
         // The title comes right after the page, and without it an agent would know the page by its address.
@@ -2752,10 +2734,15 @@ struct OhmFrameScripts: OhmPageScriptRunning {
     var timeout: Duration = .seconds(5)
 
     func runProbe(_ body: String) async throws -> Any? {
-        guard let value = try await EnginePage.answer(within: timeout, { try await frame.evaluate(body) }) else {
+        let outcome: Result<Any?, any Error>? = await timeout.awaitAnswer { finish in
+            Task { @MainActor in
+                do { finish(.success(try await frame.evaluate(body))) } catch { finish(.failure(error)) }
+            }
+        }
+        guard let outcome else {
             throw OhmPageScriptFailure(message: "That part of the page didn’t answer in time.")
         }
-        return value
+        return try outcome.get()
     }
 }
 

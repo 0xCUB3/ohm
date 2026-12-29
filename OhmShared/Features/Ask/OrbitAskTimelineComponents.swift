@@ -376,19 +376,21 @@ private struct OrbitActivityBandRoot<Content: View>: View {
 struct OrbitAskUserBubbleWidthLayout: Layout {
     private let fraction: CGFloat = 0.8
 
+    private func childProposal(for width: CGFloat?) -> ProposedViewSize {
+        ProposedViewSize(width: width.map { max(0, $0 * fraction) }, height: nil)
+    }
+
     func sizeThatFits(proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) -> CGSize {
         guard let subview = subviews.first else { return .zero }
-        let childSize = subview.sizeThatFits(
-            ProposedViewSize(width: proposal.width.map { max(0, $0 * fraction) }, height: proposal.height))
+        let childSize = subview.sizeThatFits(childProposal(for: proposal.width))
         return CGSize(width: proposal.width ?? childSize.width, height: childSize.height)
     }
 
     func placeSubviews(in bounds: CGRect, proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) {
         guard let subview = subviews.first else { return }
-        let childSize = subview.sizeThatFits(ProposedViewSize(width: max(0, bounds.width * fraction), height: nil))
         subview.place(
-            at: CGPoint(x: bounds.maxX - childSize.width, y: bounds.minY), anchor: .topLeading,
-            proposal: ProposedViewSize(width: childSize.width, height: childSize.height))
+            at: CGPoint(x: bounds.maxX, y: bounds.minY), anchor: .topTrailing,
+            proposal: childProposal(for: bounds.width))
     }
 }
 

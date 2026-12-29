@@ -203,6 +203,9 @@ struct OrbitAskThoughtView: View {
             if isOpen {
                 OrbitAskMarkdownView(text: text, fontSize: size, isMuted: true)
                     .padding(.leading, OrbitAskStepMetrics.iconWidth + 6).padding(.bottom, 6)
+                    .transformEnvironment(\.orbitAskWidth) {
+                        $0 = $0.map { max(0, $0 - OrbitAskStepMetrics.iconWidth - 6) }
+                    }
                     .clipped()
                     .transition(OrbitAskWorkTimelineView.reveal(reduceMotion: reduceMotion))
             }

@@ -7,8 +7,20 @@ import SwiftUI
 struct OrbitAskTakeoverSurface: NSViewRepresentable {
     // MARK: - Static Variables
 
-    /// Read only when the person sends it.
-    static var clipboardText: String? { NSPasteboard.general.string(forType: .string) }
+    enum ClipboardRead {
+        case text(String)
+        case concealed
+        case empty
+    }
+
+    /// Read only when the person sends it. Never returns concealed or transient items such as passwords.
+    static var clipboardRead: ClipboardRead {
+        let board = NSPasteboard.general
+        let types = (board.types ?? []).map(\.rawValue)
+        if AskTakeoverController.Clipboard.isConcealed(types: types) { return .concealed }
+        if let text = board.string(forType: .string), !text.isEmpty { return .text(text) }
+        return .empty
+    }
 
     // MARK: - Variables
 
@@ -17,6 +29,7 @@ struct OrbitAskTakeoverSurface: NSViewRepresentable {
     let state: OrbitLiveSurfaceState
     @Binding var wantsKeyboard: Bool
     @Binding var zoomMode: OrbitLiveCanvas.ZoomMode
+    var fullScreenToggle: Int = 0
     let onTopEdge: (Bool) -> Void
     let onTap: () -> Void
     let onEscape: () -> Void
@@ -35,7 +48,7 @@ struct OrbitAskTakeoverSurface: NSViewRepresentable {
         let logins = passwords?.logins(for: state.fieldKind) ?? []
         view.update(
             state, showsActualSize: zoomMode == .actual, manual: zoomMode == .manual,
-            passwords: passwords, logins: logins)
+            fullScreenToggle: fullScreenToggle, passwords: passwords, logins: logins)
     }
 }
 
@@ -49,6 +62,10 @@ final class TakeoverNSView: NSView, @preconcurrency NSTextInputClient {
         122, 120, 99, 118, 96, 97, 98, 100, 101, 109, 103, 111,
     ]
     private static let topEdgeHeight: CGFloat = 4
+    private static let modifierKeyCodes: [UInt16: NSEvent.ModifierFlags] = [
+        54: .command, 55: .command, 56: .shift, 60: .shift,
+        58: .option, 61: .option, 59: .control, 62: .control,
+    ]
 
     // MARK: - Variables
 
@@ -57,7 +74,6 @@ final class TakeoverNSView: NSView, @preconcurrency NSTextInputClient {
     var onEscape: (() -> Void)?
     var onZoomed: ((Bool) -> Void)?
     private var isPinching = false
-    private var suppressMomentum = false
 
     /// Whether the keyboard is the other Mac's, so none of Ohm's shortcuts may take a key first.
     var sendsKeysToRemote: Bool {
@@ -70,10 +86,9 @@ final class TakeoverNSView: NSView, @preconcurrency NSTextInputClient {
     private(set) var capturesInput = false
     private var escapeHold: Task<Void, Never>?
     private var pendingEscape: (event: NSEvent, generation: UInt64)?
-    private var cursorTimeout: Task<Void, Never>?
-    private var isCursorHidden = false
-    private var lastMove: ContinuousClock.Instant?
-    private var stalledAt: ContinuousClock.Instant?
+    private var heldModifiers: Set<UInt16> = []
+    private var activeCursor: NSCursor = .arrow
+    private var lastFullScreenToggle = 0
 
     private let controller: AskTakeoverController
     private let autofillMenu = AutofillMenu()
@@ -148,11 +163,12 @@ final class TakeoverNSView: NSView, @preconcurrency NSTextInputClient {
         pendingEscape = nil
         escapeHold?.cancel()
         escapeHold = nil
+        heldModifiers.removeAll()
         autofillTask?.cancel()
         autofillTask = nil
         autofillMenu.close()
         hideBlockedNotice()
-        restoreCursor()
+        setCursor(.arrow)
         controller.releaseInputs()
     }
 
@@ -169,7 +185,7 @@ final class TakeoverNSView: NSView, @preconcurrency NSTextInputClient {
     // MARK: - Actions - Layout
 
     func update(
-        _ state: OrbitLiveSurfaceState, showsActualSize: Bool, manual: Bool = false,
+        _ state: OrbitLiveSurfaceState, showsActualSize: Bool, manual: Bool = false, fullScreenToggle: Int = 0,
         passwords: OrbitLivePasswords? = nil, logins: [OrbitLivePasswords.Login] = []
     ) {
         let isNewlyShown = state.isShown && self.state?.isShown != true
@@ -184,6 +200,10 @@ final class TakeoverNSView: NSView, @preconcurrency NSTextInputClient {
         place()
         updateAutofill(passwords: passwords, logins: logins)
         updateBlockedNotice()
+        if fullScreenToggle != lastFullScreenToggle {
+            lastFullScreenToggle = fullScreenToggle
+            window?.toggleFullScreen(nil)
+        }
         if isNewlyShown { window?.makeFirstResponder(self) }
     }
 
@@ -198,7 +218,7 @@ final class TakeoverNSView: NSView, @preconcurrency NSTextInputClient {
     }
 
     private func place() {
-        guard let state, !bounds.isEmpty else { return restoreCursor() }
+        guard let state, !bounds.isEmpty else { return setCursor(.arrow) }
         (canvas.view, canvas.picture) = (bounds.size, state.picture)
         canvas.cover.top = state.controlsHeight
         // A point there is a point here at its actual size.
@@ -208,7 +228,7 @@ final class TakeoverNSView: NSView, @preconcurrency NSTextInputClient {
         } else {
             canvas.settle()
         }
-        if !canHideCursor { restoreCursor() }
+        updateCursorShape()
         drawPicture()
         if !isPinching { controller.setViewport(canvas.pixelSize(scale: window?.backingScaleFactor ?? 2)) }
     }
@@ -329,7 +349,7 @@ final class TakeoverNSView: NSView, @preconcurrency NSTextInputClient {
 
     override func mouseEntered(with event: NSEvent) { move(event) }
     override func mouseExited(with event: NSEvent) {
-        restoreCursor()
+        setCursor(.arrow)
         setAtTopEdge(false)
     }
     override func mouseMoved(with event: NSEvent) { move(event) }
@@ -353,7 +373,6 @@ final class TakeoverNSView: NSView, @preconcurrency NSTextInputClient {
     override func magnify(with event: NSEvent) {
         if event.phase == .began || event.phase == .changed {
             isPinching = true
-            suppressMomentum = true
             showsActualSize = false
             canvas.zoom(by: 1 + event.magnification, around: location(of: event))
             drawPicture()
@@ -366,19 +385,22 @@ final class TakeoverNSView: NSView, @preconcurrency NSTextInputClient {
 
     override func scrollWheel(with event: NSEvent) {
         guard !isPinching else { return }
-        if event.phase == .began || !event.hasPreciseScrollingDeltas { suppressMomentum = false }
-        guard !suppressMomentum else { return }
+        var dx = event.scrollingDeltaX
+        var dy = event.scrollingDeltaY
+        // When zoomed in, pan locally first and pass any overflow delta smoothly to the remote Mac.
         if canvas.zoom > 1, !showsActualSize, event.hasPreciseScrollingDeltas {
-            _ = canvas.move(by: CGSize(width: event.scrollingDeltaX, height: event.scrollingDeltaY))
+            let left = canvas.move(by: CGSize(width: dx, height: dy))
             drawPicture()
-            return
+            dx = left.width
+            dy = left.height
+            guard dx != 0 || dy != 0 else { return }
         }
         guard sendsKeysToRemote, let point = canvas.point(at: location(of: event)) else { return }
         let scale: Double = event.hasPreciseScrollingDeltas ? 1 : 12
         controller.sendInput(
             AskTakeoverInput(
-                kind: .scroll, u: point.u, v: point.v, deltaX: Double(event.scrollingDeltaX) * scale,
-                deltaY: Double(event.scrollingDeltaY) * scale, modifiers: Self.modifiers(event.modifierFlags)))
+                kind: .scroll, u: point.u, v: point.v, deltaX: Double(dx) * scale,
+                deltaY: Double(dy) * scale, modifiers: Self.modifiers(event.modifierFlags)))
     }
 
     private func location(of event: NSEvent) -> CGPoint {
@@ -412,7 +434,7 @@ final class TakeoverNSView: NSView, @preconcurrency NSTextInputClient {
             canvas.follow(pointer)
             drawPicture()
         }
-        if kind == .pointerMove || kind == .pointerDown { updateCursor() }
+        if kind == .pointerMove || kind == .pointerDown { updateCursorShape() }
         guard sendsKeysToRemote else { return }
         // A drag goes on past the edge, and its button still has to come up.
         guard let point = canvas.point(at: pointer, clamps: button != nil && kind != .pointerDown) else { return }
@@ -429,47 +451,30 @@ final class TakeoverNSView: NSView, @preconcurrency NSTextInputClient {
         onTopEdge?(isAtTopEdge)
     }
 
-    // MARK: - Actions - Desktop Cursor
+    // MARK: - Actions - Local Cursor
 
-    private var canHideCursor: Bool {
-        sendsKeysToRemote && state?.showsRemoteCursor == true && state?.isPillHovered == false
-            && window?.isKeyWindow == true && bounds.contains(pointer) && canvas.rect.contains(pointer)
+    override func cursorUpdate(with event: NSEvent) {
+        pointer = location(of: event)
+        updateCursorShape()
     }
 
-    /// Start the deadline at the first unanswered move. Continuous movement must not postpone the fallback.
-    private func updateCursor() {
-        guard canHideCursor, let picture = controller.lastPictureAt else { return restoreCursor() }
-        if let stalledAt, picture <= stalledAt { return }
-        stalledAt = nil
-        if !isCursorHidden {
-            NSCursor.hide()
-            isCursorHidden = true
-        }
-        lastMove = .now
-        guard cursorTimeout == nil else { return }
-        cursorTimeout = Task { [weak self] in
-            while let move = self?.lastMove {
-                guard (try? await Task.sleep(until: move + .milliseconds(250), clock: .continuous)) != nil,
-                    let self
-                else { return }
-                guard let latest = controller.lastPictureAt else { return restoreCursor() }
-                if latest <= move {
-                    stalledAt = latest
-                    return restoreCursor()
-                }
-                if let lastMove, lastMove <= latest { break }
-            }
-            self?.cursorTimeout = nil
-        }
+    /// Keeps the native local cursor visible at 0ms latency and adapts its shape to the remote field.
+    private func updateCursorShape() {
+        guard sendsKeysToRemote, state?.isPillHovered == false,
+            window?.isKeyWindow == true, bounds.contains(pointer),
+            let point = canvas.point(at: pointer)
+        else { return setCursor(.arrow) }
+        let insideField =
+            state?.fieldRect.map {
+                $0.width > 0 && $0.height > 0 && $0.contains(CGPoint(x: point.u, y: point.v))
+            } ?? false
+        setCursor(insideField ? .iBeam : .arrow)
     }
 
-    private func restoreCursor() {
-        cursorTimeout?.cancel()
-        cursorTimeout = nil
-        lastMove = nil
-        guard isCursorHidden else { return }
-        NSCursor.unhide()
-        isCursorHidden = false
+    private func setCursor(_ cursor: NSCursor) {
+        guard activeCursor !== cursor else { return }
+        activeCursor = cursor
+        cursor.set()
     }
 
     // MARK: - Actions - Keyboard
@@ -489,6 +494,22 @@ final class TakeoverNSView: NSView, @preconcurrency NSTextInputClient {
         // AppKit never says when a key pressed with ⌘ comes up.
         press(event.keyCode, modifiers: Self.modifiers(event.modifierFlags), text: event.characters)
         return true
+    }
+
+    override func flagsChanged(with event: NSEvent) {
+        guard sendsKeysToRemote, let flag = Self.modifierKeyCodes[event.keyCode] else {
+            return super.flagsChanged(with: event)
+        }
+        let isDown = event.modifierFlags.contains(flag)
+        if isDown {
+            guard heldModifiers.insert(event.keyCode).inserted else { return }
+        } else {
+            guard heldModifiers.remove(event.keyCode) != nil else { return }
+        }
+        controller.sendInput(
+            AskTakeoverInput(
+                kind: isDown ? .keyDown : .keyUp, keyCode: event.keyCode,
+                modifiers: Self.modifiers(event.modifierFlags)))
     }
 
     override func keyDown(with event: NSEvent) {
@@ -523,17 +544,21 @@ final class TakeoverNSView: NSView, @preconcurrency NSTextInputClient {
                     else { return }
                     escapeHold = nil
                     controller.releaseInputs(discardPending: true)
+                    heldModifiers.removeAll()
                     capturesInput = false
-                    restoreCursor()
+                    setCursor(.arrow)
                 }
                 return
             }
         }
         guard sendsKeysToRemote else { return super.keyDown(with: event) }
         flushEscape()
+        // Allow dead keys and Option-typed characters (e.g. Option+E, €) through the input method;
+        // Option + special keys (arrows, Delete, Space) and Command/Control shortcuts go over as key chords.
         let types =
-            event.modifierFlags.isDisjoint(with: [.command, .control, .option])
+            event.modifierFlags.isDisjoint(with: [.command, .control])
             && !Self.specialKeyCodes.contains(event.keyCode)
+            && !(event.modifierFlags.contains(.option) && event.keyCode == 49)
         // An input method keeps Return, Escape and the arrows while it composes.
         guard !types, !hasMarkedText() else { return interpretKeyEvents([event]) }
         controller.sendInput(
@@ -598,8 +623,9 @@ final class TakeoverNSView: NSView, @preconcurrency NSTextInputClient {
         nil
     }
     func validAttributesForMarkedText() -> [NSAttributedString.Key] { [] }
-    /// An input method's choices come up by the pointer, since the text itself is on the other Mac.
+    /// An input method's choices come up at the focused field when known, or else by the pointer.
     func firstRect(forCharacterRange range: NSRange, actualRange: NSRangePointer?) -> NSRect {
+        if let window, let rect = fieldScreenRect(in: window) { return rect }
         let place = NSRect(x: pointer.x, y: bounds.height - pointer.y, width: 1, height: 1)
         return window?.convertToScreen(convert(place, to: nil)) ?? .zero
     }
@@ -613,7 +639,7 @@ private struct TakeoverSecureInputNotice: View {
         HStack(spacing: 6) {
             Image(systemName: "lock.fill")
                 .font(.caption.weight(.semibold))
-            Text("Typing is blocked by macOS secure input")
+            Text("macOS blocks typing into this password field from Screen Sharing. Type it on that Mac.")
                 .font(.callout)
         }
         .foregroundStyle(.primary)

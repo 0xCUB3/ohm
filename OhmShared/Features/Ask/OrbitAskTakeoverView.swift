@@ -136,6 +136,12 @@ struct OrbitLiveCanvas: Equatable {
     }
 }
 
+/// How a finger drives the remote pointer on iPhone and iPad. Hardware mice and trackpads always target directly.
+enum OrbitLiveTouchMode: Equatable {
+    case touchpad
+    case direct
+}
+
 /// What the platform's surface lays out and lets through. It changes with the session, never with a frame.
 struct OrbitLiveSurfaceState: Equatable {
     let picture: CGSize
@@ -163,6 +169,8 @@ struct OrbitLiveSurfaceState: Equatable {
     var siteOrigin: String? = nil
     /// How much of the top, below the safe area, the controls that stay take up.
     var controlsHeight: CGFloat = 0
+    /// How a finger drives the remote pointer on iPhone and iPad.
+    var touchMode: OrbitLiveTouchMode = .direct
     /// The remote simulator or emulator's name, when viewing a `.device` surface on iPhone or iPad.
     var deviceName: String? = nil
     let mac: String
@@ -215,6 +223,8 @@ struct OrbitAskTakeoverView: View {
     @State private var passwords: OrbitLivePasswords
     @State private var wantsKeyboard = false
     @State private var zoomMode = OrbitLiveCanvas.ZoomMode.fit
+    @State private var touchMode = OrbitLiveTouchMode.touchpad
+    @State private var fullScreenToggle = 0
     @State private var isPillShown = true
     @State private var isPillHovered = false
     @State private var isAtTopEdge = false
@@ -277,8 +287,10 @@ struct OrbitAskTakeoverView: View {
                     fieldRect: controller.textInputRect, fieldKind: controller.textInputKind,
                     fieldBlocked: controller.textInputBlocked, siteOrigin: controller.siteOrigin,
                     controlsHeight: session.isHandoff ? Self.pillInset + Self.pillHeight + Self.pillGap : 0,
+                    touchMode: session.remoteDevice != nil || session.isHandoff ? .direct : touchMode,
                     deviceName: session.remoteDevice?.title, mac: mac),
                 wantsKeyboard: $wantsKeyboard, zoomMode: $zoomMode,
+                fullScreenToggle: fullScreenToggle,
                 onTopEdge: { isAtTopEdge = $0 },
                 onTap: {
                     wake()
@@ -455,6 +467,13 @@ struct OrbitAskTakeoverView: View {
                     ) { controller.setControlling(!controller.isControlling) }
                     .accessibilityValue(controller.isControlling ? Text("Controlling") : Text("Watching"))
                 }
+                if device == nil && !session.isHandoff && controller.isControlling {
+                    control(
+                        touchMode == .touchpad ? "Direct Touch" : "Touchpad",
+                        symbol: touchMode == .touchpad ? "hand.draw" : "hand.tap",
+                        isOn: touchMode == .touchpad
+                    ) { touchMode = touchMode == .touchpad ? .direct : .touchpad }
+                }
                 if horizontalSizeClass == .regular || zoomMode != .fit { sizeControl }
                 // The system's own button, since any other way to the clipboard asks the person first.
                 PasteButton(payloadType: String.self) { texts in
@@ -477,8 +496,14 @@ struct OrbitAskTakeoverView: View {
                 ) { controller.setControlling(!controller.isControlling) }
                 .accessibilityValue(controller.isControlling ? Text("Controlling") : Text("Watching"))
                 sizeControl
+                control("Full Screen", symbol: "arrow.up.left.and.arrow.down.right") { fullScreenToggle &+= 1 }
                 control("Send Clipboard", symbol: "doc.on.clipboard") {
-                    if let text = OrbitAskTakeoverSurface.clipboardText { controller.sendText(text) }
+                    switch OrbitAskTakeoverSurface.clipboardRead {
+                    case .text(let text): controller.sendText(text)
+                    case .concealed:
+                        controller.tell(String(localized: "Skipped concealed clipboard item."))
+                    case .empty: break
+                    }
                 }
                 .disabled(!controller.acceptsInput)
             #endif
@@ -511,7 +536,7 @@ struct OrbitAskTakeoverView: View {
     private var sizeControl: some View {
         control(
             zoomMode != .fit ? "Fit" : "Actual Size",
-            symbol: zoomMode != .fit ? "arrow.down.right.and.arrow.up.left" : "arrow.up.left.and.arrow.down.right"
+            symbol: zoomMode != .fit ? "arrow.down.right.and.arrow.up.left" : "aspectratio"
         ) { zoomMode = zoomMode == .fit ? .actual : .fit }
     }
 

@@ -582,25 +582,6 @@ final class WebKitAgentStageTests: XCTestCase {
         XCTAssertGreaterThan(frames.count, settled)
     }
 
-    func testCaptureComparesEveryChannelAndIgnoresRowPadding() throws {
-        func image(changing offset: Int?) throws -> CGImage {
-            var bytes = Data(repeating: 100, count: 1024 * 32)
-            if let offset { bytes[offset] = 99 }
-            return try XCTUnwrap(
-                CGImage(
-                    width: 251, height: 32, bitsPerComponent: 8, bitsPerPixel: 32, bytesPerRow: 1024,
-                    space: CGColorSpaceCreateDeviceRGB(),
-                    bitmapInfo: .init(rawValue: CGImageAlphaInfo.premultipliedLast.rawValue),
-                    provider: try XCTUnwrap(CGDataProvider(data: bytes as CFData)), decode: nil,
-                    shouldInterpolate: false, intent: .defaultIntent))
-        }
-        let reference = try image(changing: nil)
-        XCTAssertTrue(OhmTakeoverCapture.identical(reference, try image(changing: 1023)))
-        for channel in 0..<4 {
-            XCTAssertFalse(OhmTakeoverCapture.identical(reference, try image(changing: 31 * 1024 + 1000 + channel)))
-        }
-    }
-
     func testEventLocationFlipsAgainstPrimaryScreenHeight() {
         let local = OhmMacComputerWindow.eventLocation(for: CGPoint(x: 42, y: 120), primaryScreenHeight: 1080)
         XCTAssertEqual(local.x, 42)

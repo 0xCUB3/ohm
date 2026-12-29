@@ -119,6 +119,60 @@ final class LivePasswordsTakeoverTests: XCTestCase {
 
         let readValue = try await page.webView.evaluateJavaScript("window.__ohmReadValue") as? Bool
         XCTAssertEqual(readValue, false)
+
+        // Ensure raw query output never contains any field value.
+        let secret = "super-secret-value-42"
+        _ = try await page.webView.callAsyncJavaScript(
+            "document.querySelector('#pass').value = s;", arguments: ["s": secret], in: nil, contentWorld: .page)
+        try await focus("#pass")
+        let scripts = OhmEnginePageScripts(page: page.enginePage, timeout: .milliseconds(400))
+        let raw = try await scripts.runProbe(OhmTakeoverInput.focusQueryScript)
+        let description = String(describing: raw ?? "")
+        XCTAssertFalse(description.contains(secret))
+    }
+
+    func testDivWrappedLoginWithHeaderSearchAndNumericOTP() async throws {
+        let html = """
+            <!doctype html>
+            <style>input { display: block; width: 200px; height: 30px; margin: 8px; }</style>
+            <header><input id="search" type="search" placeholder="Search"></header>
+            <div class="card">
+              <input id="acct" type="text" placeholder="Account">
+              <input id="pw" type="password">
+            </div>
+            <div id="num-otp">
+              <input id="n0" type="number" maxlength="1">
+              <input id="n1" type="number" maxlength="1">
+            </div>
+            """
+        try await load(Self.site, html: html)
+        let origin = try XCTUnwrap(CredentialOrigin(url: Self.site)).description
+
+        try await focus("#pw")
+        let pwField = await input.focusedField(on: .browserPage(page))
+        let field = try XCTUnwrap(pwField)
+        XCTAssertEqual(field.kind, .currentPassword)
+        XCTAssertTrue(field.hasUsername)
+        XCTAssertTrue(field.hasPassword)
+
+        let filled = await input.apply(
+            [
+                TakeoverInputEvent(kind: .text, text: "ada@ohm.test", secretOrigin: origin, secretRole: .username),
+                TakeoverInputEvent(kind: .text, text: "hunter2", secretOrigin: origin, secretRole: .password),
+            ],
+            to: .browserPage(page))
+        XCTAssertTrue(filled)
+        let searchVal = try await value(of: "#search")
+        let acctVal = try await value(of: "#acct")
+        let pwVal = try await value(of: "#pw")
+        XCTAssertEqual(searchVal, "")
+        XCTAssertEqual(acctVal, "ada@ohm.test")
+        XCTAssertEqual(pwVal, "hunter2")
+
+        try await focus("#n0")
+        let numericOTPField = await input.focusedField(on: .browserPage(page))
+        let otpField = try XCTUnwrap(numericOTPField)
+        XCTAssertEqual(otpField.kind, .oneTimeCode)
     }
 
     // MARK: - Actions - Host Secret Verification

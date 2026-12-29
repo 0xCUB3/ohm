@@ -1,0 +1,10 @@
+{
+  "entries": [
+    {
+      "id": "responsive-screen-control",
+      "category": "improved",
+      "platforms": ["mac", "ios"],
+      "message": "Screen control now keeps the pointer responsive at once, passes modifiers and dead keys through, adds a touchpad mode on iPhone and iPad, skips concealed clipboard items, handles more login forms, and reconnects quietly after brief drops."
+    }
+  ]
+}

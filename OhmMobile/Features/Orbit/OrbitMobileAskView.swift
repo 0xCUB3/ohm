@@ -15,7 +15,6 @@ struct OrbitMobileAskView: View {
 
     @Environment(\.horizontalSizeClass) private var horizontalSizeClass
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
-    @State private var composerHeight: CGFloat = 0
     @State private var isDropTargeted = false
     @State private var scratchpadStore = OrbitAskScratchpadStore.shared
 
@@ -53,41 +52,22 @@ struct OrbitMobileAskView: View {
                         .frame(width: min(320, proxy.size.width * 0.32))
                     Divider()
                 }
-                ZStack(alignment: .bottom) {
+                Group {
                     if isRegular {
                         OrbitMobileAskPane(
                             model: model, listsElsewhere: listsElsewhere,
                             switchesChats: isIPad && !(model.showsSidebar && model.showsAgents)
                         )
                         .safeAreaInset(edge: .bottom, spacing: 0) {
-                            // Gone before the field's glass, which would show it behind the words.
-                            VStack(spacing: 0) {
-                                LinearGradient(
-                                    colors: [OrbitMobileAskPane.ground.opacity(0), OrbitMobileAskPane.ground],
-                                    startPoint: .top, endPoint: .bottom
-                                )
-                                .frame(height: 28)
-                                OrbitMobileAskPane.ground
+                            if showsComposer {
+                                composerWithFade()
+                                    .transition(.opacity.combined(with: .move(edge: .bottom)))
                             }
-                            .padding(.top, -20)
-                            .frame(height: showsComposer ? composerHeight : 0).allowsHitTesting(false)
                         }
                         // Around the room for the message field too, or the transcript ends in a cut above it.
                         .clipped()
                     } else {
                         stack.ignoresSafeArea(.container, edges: .horizontal)
-                    }
-                    if showsComposer {
-                        composer.onGeometryChange(for: CGFloat.self) {
-                            $0.size.height
-                        } action: { height in
-                            // The transcript moves along with a prompt that grows.
-                            withAnimation(
-                                composerHeight > 0
-                                    ? OhmMotion.resolved(OhmMotion.micro, reduceMotion: reduceMotion) : nil
-                            ) { composerHeight = height }
-                        }
-                        .transition(.opacity.combined(with: .move(edge: .bottom)))
                     }
                 }
                 .animation(OhmMotion.resolved(OhmMotion.chrome, reduceMotion: reduceMotion), value: showsComposer)
@@ -113,18 +93,22 @@ struct OrbitMobileAskView: View {
     // MARK: - Actions - Stack
 
     private var stack: some View {
-        NavigationStack(path: path) {
-            page(bottomInset: bottomOverlayInset) {
+        let ground = OrbitMobileAskPane.ground
+        return NavigationStack(path: path) {
+            page {
                 if model.canChat {
                     OrbitMobileAskChatList(model: model, isPage: true)
                 } else {
                     OrbitMobileAskConversation(model: model, chatID: nil)
                         .toolbar { OrbitMobileAskCloseItem(model: model) }
                 }
+            } inset: {
+                LinearGradient(colors: [ground.opacity(0), ground], startPoint: .top, endPoint: .center)
+                    .ignoresSafeArea(.container).frame(height: bottomOverlayInset).allowsHitTesting(false)
             }
             .navigationDestination(for: AskPlace.self) { place in
                 let chat = chatID(at: place).flatMap { model.askStore?.thread($0) }
-                page(bottomInset: composerHeight) {
+                page {
                     OrbitMobileAskConversation(model: model, chatID: chat?.id)
                         .navigationTitle(chat?.title ?? String(localized: "New Chat"))
                         .toolbar {
@@ -139,6 +123,8 @@ struct OrbitMobileAskView: View {
                             }
                             OrbitMobileAskCloseItem(model: model)
                         }
+                } inset: {
+                    if model.canChat { composerWithFade() }
                 }
             }
         }
@@ -148,20 +134,32 @@ struct OrbitMobileAskView: View {
         if case .chat(let id) = place { id } else { model.presentation.conversation?.begunID }
     }
 
-    /// A page of the stack: it ends above what floats over its bottom, and what scrolls beneath that fades out. A stack
-    /// hands its pages no room set aside outside it, so each page sets it aside.
-    private func page(bottomInset: CGFloat, @ViewBuilder _ content: () -> some View) -> some View {
-        let ground = OrbitMobileAskPane.ground
-        return content()
-            .safeAreaInset(edge: .bottom, spacing: 0) {
-                LinearGradient(colors: [ground.opacity(0), ground], startPoint: .top, endPoint: .center)
-                    .ignoresSafeArea(.container).frame(height: bottomInset).allowsHitTesting(false)
-            }
+    /// A page of the stack: `inset` is the real view sitting over its bottom so scroll insets share one source of size.
+    private func page<Content: View, Inset: View>(
+        @ViewBuilder _ content: () -> Content, @ViewBuilder inset: () -> Inset
+    ) -> some View {
+        content()
+            .safeAreaInset(edge: .bottom, spacing: 0, content: inset)
             .ignoresSafeArea(.container, edges: .bottom)
-            .containerBackground(ground, for: .navigation).navigationBarTitleDisplayMode(.inline)
+            .containerBackground(OrbitMobileAskPane.ground, for: .navigation).navigationBarTitleDisplayMode(.inline)
     }
 
     // MARK: - Actions - Composer
+
+    private func composerWithFade() -> some View {
+        let ground = OrbitMobileAskPane.ground
+        return composer.background {
+            // Gone before the field's glass, which would show it behind the words.
+            VStack(spacing: 0) {
+                LinearGradient(colors: [ground.opacity(0), ground], startPoint: .top, endPoint: .bottom)
+                    .frame(height: 28)
+                ground
+            }
+            .padding(.top, -20)
+            .ignoresSafeArea(.container, edges: .bottom)
+            .allowsHitTesting(false)
+        }
+    }
 
     private var composer: some View {
         VStack(spacing: 8) {
