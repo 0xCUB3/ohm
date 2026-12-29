@@ -12,6 +12,7 @@ public enum ExternalAgentClient: String, CaseIterable, Sendable, Codable, Identi
     case cursor
     case opencode
     case antigravity = "agy"
+    case gemini
     case pi
     case windsurf
     case zed
@@ -62,6 +63,11 @@ public enum ExternalAgentClient: String, CaseIterable, Sendable, Codable, Identi
                 name: "Antigravity", bins: ["agy", "antigravity"], section: "mcpServers",
                 userPath: ".gemini/config/mcp_config.json", projectPath: nil,
                 markers: [".gemini/config", ".gemini/antigravity", "/Applications/Antigravity.app"])
+        case .gemini:
+            .init(
+                name: "Gemini CLI", bins: ["gemini"], section: "mcpServers",
+                userPath: ".gemini/settings.json", projectPath: nil,
+                markers: [".gemini/settings.json"])
         case .pi:
             .init(
                 name: "Pi", bins: ["pi"], section: "mcpServers",
@@ -420,13 +426,18 @@ public struct ExternalAgentSetup: Sendable {
         let clients = try resolveClients(for: target, scope: scope, installing: true)
         let linkPath = expand(linkDestination)
         let previousLink = cliSymlinkHealth(at: linkPath, expectedTarget: bundledBinaryPath)
-        let resolvedBinary =
-            if scope == .user {
-                try installCLISymlink(from: bundledBinaryPath, to: linkPath) == .linked
+        let resolvedBinary: String
+        if scope == .user {
+            do {
+                resolvedBinary =
+                    try installCLISymlink(from: bundledBinaryPath, to: linkPath) == .linked
                     ? linkPath : expand(bundledBinaryPath)
-            } else {
-                expand(bundledBinaryPath)
+            } catch ExternalAgentSetupError.pathOccupied {
+                resolvedBinary = expand(bundledBinaryPath)
             }
+        } else {
+            resolvedBinary = expand(bundledBinaryPath)
+        }
         let snapshots = snapshotConfigs(for: clients, scope: scope, manifestURL: manifestURL)
         do {
             let outcomes = try clients.map { client in

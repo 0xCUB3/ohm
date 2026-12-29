@@ -1777,7 +1777,7 @@ struct OhmCLI {
 
     private static func handleConnect(_ args: [String]) {
         let usage =
-            "Usage: ohm connect [--install|--uninstall|--disconnect claude|codex|cursor|opencode|agy|pi|windsurf|zed|all] [--scope user|project] [--binary <path>] [--json]"
+            "Usage: ohm connect [--install|--uninstall|--disconnect claude|codex|cursor|opencode|agy|gemini|pi|windsurf|zed|all] [--scope user|project] [--binary <path>] [--json]"
         let parsed = parseFlags(
             args, bools: ["--json"], valued: ["--binary", "--scope", "--install", "--uninstall", "--disconnect"],
             aliases: ["--disconnect": "--uninstall"], strict: true, usage: usage)
@@ -1842,7 +1842,7 @@ struct OhmCLI {
                     + row.enumerated().map { $1.padding(toLength: widths[$0] + 2, withPad: " ", startingAt: 0) }
                     .joined())
         }
-        print("\nAdd Ohm to an app: ohm connect --install claude|codex|cursor|opencode|agy|pi|windsurf|zed|all")
+        print("\nAdd Ohm to an app: ohm connect --install claude|codex|cursor|opencode|agy|gemini|pi|windsurf|zed|all")
         for client in ExternalAgentClient.allCases where client.supportsInstall {
             let path = (try? setup.configURL(for: client, scope: .user)).map { tildePath($0.path) } ?? ""
             print("\n## \(client.displayName) (\(path))")
@@ -1857,7 +1857,7 @@ struct OhmCLI {
     ) {
         guard let target = ExternalAgentTarget(argument: change.target) else {
             fail(
-                "ohm connect: unknown app '\(change.target)'. Use claude, codex, cursor, opencode, agy, pi, windsurf, zed, or all.",
+                "ohm connect: unknown app '\(change.target)'. Use claude, codex, cursor, opencode, agy, gemini, pi, windsurf, zed, or all.",
                 code: 2)
         }
         do {
@@ -1869,7 +1869,7 @@ struct OhmCLI {
             if outcome.clients.isEmpty {
                 return print(
                     change.install
-                        ? "No supported AI apps found. Install Claude Code, Codex, Cursor, OpenCode, Antigravity, Pi, Windsurf, or Zed first."
+                        ? "No supported AI apps found. Install Claude Code, Codex, Cursor, OpenCode, Antigravity, Gemini CLI, Pi, Windsurf, or Zed first."
                         : "No AI app uses Ohm.")
             }
             for item in outcome.clients {

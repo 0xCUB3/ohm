@@ -286,8 +286,8 @@ struct ExternalCLISetupAndScriptTests {
         #expect(FileManager.default.fileExists(atPath: agyAfter.destinationPath))
     }
 
-    @Test("All 8 harnesses install, detect legacy Antigravity and nested Zed, and uninstall cleanly")
-    func allEightHarnesses() throws {
+    @Test("All 9 harnesses install, detect legacy Antigravity and nested Zed, and uninstall cleanly")
+    func allNineHarnesses() throws {
         let home = try temporaryHome()
         let project = try temporaryHome()
         defer {
@@ -296,7 +296,7 @@ struct ExternalCLISetupAndScriptTests {
         }
         let binary = "/Users/test/.local/bin/ohm"
         let setup = ExternalAgentSetup(homeDirectory: home, projectDirectory: project, searchPaths: [])
-        #expect(ExternalAgentClient.allCases.count == 8)
+        #expect(ExternalAgentClient.allCases.count == 9)
 
         // Seed legacy Antigravity and nested Zed configs before install.
         let legacyAgy = home.appendingPathComponent(".gemini/antigravity/mcp_config.json")
@@ -412,6 +412,81 @@ struct ExternalCLISetupAndScriptTests {
         }
         #expect(setup.cliSymlinkHealth(at: link, expectedTarget: bundled.path) == .missing)
         #expect(try String(contentsOf: cursorConfig, encoding: .utf8) == "{ broken")
+    }
+
+    @Test("connect falls back to bundled binary when CLI link path is occupied or a broken foreign symlink")
+    func connectFallsBackWhenCLILinkOccupied() throws {
+        let home = try temporaryHome()
+        defer { try? FileManager.default.removeItem(at: home) }
+        let fm = FileManager.default
+        let bundled = home.appendingPathComponent("Ohm.app/Contents/Helpers/ohm")
+        try fm.createDirectory(at: bundled.deletingLastPathComponent(), withIntermediateDirectories: true)
+        try Data("#!/bin/sh\n".utf8).write(to: bundled)
+        let link = home.appendingPathComponent(".local/bin/ohm").path
+        try fm.createDirectory(
+            atPath: home.appendingPathComponent(".local/bin").path, withIntermediateDirectories: true)
+        let setup = ExternalAgentSetup(homeDirectory: home, searchPaths: [])
+
+        // Case 1: regular non-Ohm file occupies the CLI path.
+        try Data("user-tool".utf8).write(to: URL(fileURLWithPath: link))
+        let fileResult = try setup.connect(
+            target: .client(.claude), bundledBinaryPath: bundled.path, linkDestination: link)
+        #expect(fileResult.binaryPath == bundled.path)
+        #expect(fileResult.cliLink == .occupied)
+        #expect(setup.status(for: .claude).isCurrent(binaryPath: bundled.path))
+        #expect(try String(contentsOfFile: link, encoding: .utf8) == "user-tool")
+        try fm.removeItem(atPath: link)
+
+        // Case 2: dangling symlink to a non-Ohm tool occupies the CLI path.
+        let danglingTarget = "/opt/other-tool/missing-ohm"
+        try fm.createSymbolicLink(atPath: link, withDestinationPath: danglingTarget)
+        let linkResult = try setup.connect(
+            target: .client(.claude), bundledBinaryPath: bundled.path, linkDestination: link)
+        #expect(linkResult.binaryPath == bundled.path)
+        #expect(linkResult.cliLink == .foreign(target: danglingTarget, isBroken: true))
+        #expect(setup.status(for: .claude).isCurrent(binaryPath: bundled.path))
+        #expect(try fm.destinationOfSymbolicLink(atPath: link) == danglingTarget)
+    }
+
+    @Test("Standalone Gemini CLI detects ~/.gemini/settings.json without colliding with Antigravity and preserves keys")
+    func geminiCLIMergesAndPreservesConfig() throws {
+        let home = try temporaryHome()
+        defer { try? FileManager.default.removeItem(at: home) }
+        let fm = FileManager.default
+        let setup = ExternalAgentSetup(homeDirectory: home, searchPaths: [])
+        #expect(ExternalAgentClient(argument: "gemini") == .gemini)
+        #expect(ExternalAgentClient(argument: "gemini-cli") == .gemini)
+
+        // Antigravity's folder alone must not falsely detect standalone Gemini CLI.
+        try fm.createDirectory(
+            at: home.appendingPathComponent(".gemini/config"), withIntermediateDirectories: true)
+        #expect(setup.status(for: .antigravity).isDetected)
+        #expect(!setup.status(for: .gemini).isDetected)
+
+        let settingsURL = home.appendingPathComponent(".gemini/settings.json")
+        let seed =
+            #"{"selectedAuthType":"oauth-personal","theme":"Default","mcpServers":{"other":{"command":"x","args":["--flag"]}}}"#
+        try seed.write(to: settingsURL, atomically: true, encoding: .utf8)
+        try fm.setAttributes([.posixPermissions: 0o640], ofItemAtPath: settingsURL.path)
+        #expect(setup.status(for: .gemini).isDetected)
+
+        let binary = "/Applications/Ohm.app/Contents/Helpers/ohm"
+        #expect(try setup.install(client: .gemini, binaryPath: binary) == .installed)
+        #expect(setup.status(for: .gemini).isCurrent(binaryPath: binary))
+        let merged = try #require(OhmJSON.parseObject(try String(contentsOf: settingsURL, encoding: .utf8)))
+        #expect(merged["selectedAuthType"] as? String == "oauth-personal")
+        #expect(merged["theme"] as? String == "Default")
+        let servers = try #require(merged["mcpServers"] as? [String: Any])
+        #expect((servers["other"] as? [String: Any])?["command"] as? String == "x")
+        #expect((servers["ohm"] as? [String: Any])?["command"] as? String == binary)
+        let perms = try fm.attributesOfItem(atPath: settingsURL.path)[.posixPermissions] as? NSNumber
+        #expect(perms?.intValue == 0o640)
+
+        #expect(try setup.uninstall(client: .gemini))
+        let after = try #require(OhmJSON.parseObject(try String(contentsOf: settingsURL, encoding: .utf8)))
+        #expect(after["selectedAuthType"] as? String == "oauth-personal")
+        #expect((after["mcpServers"] as? [String: Any])?["other"] != nil)
+        #expect((after["mcpServers"] as? [String: Any])?["ohm"] == nil)
     }
 
     // MARK: - Parsing

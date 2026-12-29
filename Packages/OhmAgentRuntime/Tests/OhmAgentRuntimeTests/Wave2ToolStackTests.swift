@@ -418,8 +418,19 @@ struct Wave2ToolStackTests {
         #expect(!read1.isError)
         let obj1 = try #require(OhmJSON.parseObject(read1.contentJSON))
         let content1 = try #require(obj1["content"] as? String)
-        #expect(content1.count == 8_000)
-        #expect(obj1["nextOffset"] as? Int == 8_000)
+        #expect(content1.count == 6_000)
+        #expect(obj1["nextOffset"] as? Int == 6_000)
+
+        let search = await dispatcher.dispatch(
+            AgentToolCall(name: "memory", argumentsJSON: OhmJSON.string(["action": "search", "query": "m"])),
+            context: AgentPolicyContext(memoryAccess: access))
+        #expect(!search.isError)
+        let searchHits = try JSONDecoder().decode([[String: String]].self, from: Data(search.contentJSON.utf8))
+        let searchHit = try #require(searchHits.first)
+        #expect(searchHit["id"] == note.id)
+        #expect(searchHit["path"] != nil)
+        let excerpt = try #require(searchHit["excerpt"])
+        #expect(excerpt.count <= 480 && excerpt.hasSuffix("…"))
 
         let read2 = await dispatcher.dispatch(
             AgentToolCall(
