@@ -549,7 +549,7 @@ public enum BrowserFetchService {
     }
 
     public static func fetchMany(
-        urls: [String], maxChars: Int = 12_000, maxLinks: Int = 40, grep: String? = nil, offset: Int = 0,
+        urls: [String], maxChars: Int = 12_000, maxLinks: Int = 15, grep: String? = nil, offset: Int = 0,
         allowedOrigins: Set<String>? = nil, question: String? = nil, totalMaxChars: Int? = sharedBatchMaxChars
     ) async -> [FetchedPage] {
         guard !urls.isEmpty else { return [] }
@@ -701,11 +701,11 @@ public enum BrowserFetchService {
     }
 
     public static func fetchOne(
-        rawURL: String, maxChars: Int = 12_000, maxLinks: Int = 40, grep: String? = nil, offset: Int = 0,
+        rawURL: String, maxChars: Int = 12_000, maxLinks: Int = 15, grep: String? = nil, offset: Int = 0,
         allowedOrigins: Set<String>? = nil
     ) async -> FetchedPage {
         let budget = max(1_000, maxChars)
-        let linkCap = offset > 0 ? 0 : max(5, maxLinks)
+        let linkCap = offset > 0 ? 0 : max(0, maxLinks)
         let origins = lowercasedOrigins(allowedOrigins)
         guard let parsedURL = parseURL(rawURL), let scheme = parsedURL.scheme?.lowercased(),
             scheme == "http" || scheme == "https"
@@ -1686,12 +1686,14 @@ public enum BrowserFetchService {
     // MARK: - Web Search (DDG Lite)
 
     public static func searchMany(
-        queries: [String], limit: Int = 8, fetchTop: Int = 0, grep: String? = nil, maxChars: Int = 6_000
+        queries: [String], limit: Int = 8, fetchTop: Int = 0, grep: String? = nil, maxChars: Int = 5_000,
+        maxLinks: Int? = nil
     ) async -> [SearchResponse] {
+        let resolvedMaxLinks = maxLinks ?? (queries.count > 1 ? 4 : 5)
         var responses = await queries.concurrentMap {
             await searchOne(
                 query: $0, limit: limit, fetchTop: fetchTop, grep: grep, maxChars: maxChars,
-                totalMaxChars: sharedBatchMaxChars)
+                maxLinks: resolvedMaxLinks, totalMaxChars: sharedBatchMaxChars)
         }
         if responses.count > 1, fetchTop > 0 {
             let positions = responses.indices.flatMap { r in
@@ -1709,8 +1711,8 @@ public enum BrowserFetchService {
     }
 
     public static func searchOne(
-        query: String, limit: Int = 8, fetchTop: Int = 0, grep: String? = nil, maxChars: Int = 6_000,
-        totalMaxChars: Int? = sharedBatchMaxChars
+        query: String, limit: Int = 8, fetchTop: Int = 0, grep: String? = nil, maxChars: Int = 5_000,
+        maxLinks: Int = 5, totalMaxChars: Int? = sharedBatchMaxChars
     ) async -> SearchResponse {
         guard let trimmed = SubprocessLifecycle.sanitizedNonEmpty(query),
             let endpoint = URL(string: "https://lite.duckduckgo.com/lite/")
@@ -1737,7 +1739,7 @@ public enum BrowserFetchService {
             let fetched =
                 fetchCount > 0
                 ? await fetchMany(
-                    urls: hits.prefix(fetchCount).map(\.url), maxChars: maxChars, maxLinks: 12, grep: grep,
+                    urls: hits.prefix(fetchCount).map(\.url), maxChars: maxChars, maxLinks: maxLinks, grep: grep,
                     question: trimmed, totalMaxChars: totalMaxChars)
                 : nil
             return SearchResponse(query: trimmed, hits: hits, fetched: fetched, error: nil)

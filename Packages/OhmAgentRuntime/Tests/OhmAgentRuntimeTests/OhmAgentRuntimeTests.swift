@@ -213,7 +213,7 @@ struct OhmAgentRuntimeCoreTests {
     func leanCatalogBoundaries() {
         for removed in [
             "routine_list", "routine_create", "thread_list", "browser_webmcp_list", "browser_ocr", "browser_split",
-            "browser_pick", "tool_search", "tool_call", "device_act", "browser_console", "workspace_read",
+            "browser_pick", "device_act", "browser_console", "workspace_read",
         ] {
             #expect(!AgentToolCatalog.mcpToolNames.contains(removed))
         }

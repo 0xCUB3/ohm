@@ -4,7 +4,6 @@ import OhmPageProbe
 
 /// Reads a reply as it grows. It is taken apart where one paragraph can't reach into the next, and each part is read
 /// once, so a long reply streams as fast as a short one.
-@MainActor
 enum OrbitAskMarkdown {
     // MARK: - Types
 
@@ -57,12 +56,33 @@ enum OrbitAskMarkdown {
 
     private typealias Fence = (mark: UInt8, length: Int)
 
-    private final class Pieces {
+    private final class PartKey: NSObject {
+        let look: String
+        let text: String
+        let cachedHash: Int
+
+        init(look: String, text: String) {
+            self.look = look
+            self.text = text
+            var hasher = Hasher()
+            hasher.combine(look)
+            for byte in text.utf8 { hasher.combine(byte) }
+            cachedHash = hasher.finalize()
+        }
+
+        override var hash: Int { cachedHash }
+        override func isEqual(_ object: Any?) -> Bool {
+            guard let other = object as? PartKey else { return false }
+            return cachedHash == other.cachedHash && look == other.look && text.utf8.elementsEqual(other.text.utf8)
+        }
+    }
+
+    private final class Pieces: @unchecked Sendable {
         let pieces: [Piece]
         init(_ pieces: [Piece]) { self.pieces = pieces }
     }
 
-    private struct FrozenPrefix {
+    private struct FrozenPrefix: @unchecked Sendable {
         let look: String
         let text: String
         let pieces: [Piece]
@@ -72,8 +92,9 @@ enum OrbitAskMarkdown {
     // MARK: - Static Variables
 
     private static let frozenLimit = 16
-    private static let cache: NSCache<NSString, Pieces> = {
-        let cache = NSCache<NSString, Pieces>()
+    private static let frozenLock = NSLock()
+    nonisolated(unsafe) private static let cache: NSCache<PartKey, Pieces> = {
+        let cache = NSCache<PartKey, Pieces>()
         cache.countLimit = 2_000
         #if os(macOS)
             cache.totalCostLimit = 4 << 20
@@ -82,9 +103,9 @@ enum OrbitAskMarkdown {
         #endif
         return cache
     }()
-    private static var frozenEntries: [FrozenPrefix] = []
-    private nonisolated static let scratchpadMarkerUTF8 = Array("[scratchpad]".utf8)
-    private nonisolated static let enclosures: [(opening: [UInt8], closing: [UInt8])] = [
+    nonisolated(unsafe) private static var frozenEntries: [FrozenPrefix] = []
+    private static let scratchpadMarkerUTF8 = Array("[scratchpad]".utf8)
+    private static let enclosures: [(opening: [UInt8], closing: [UInt8])] = [
         ("$$", "$$"), ("\\[", "\\]"), ("\\begin{", "\\end{"), ("<details", "</details>"),
     ].map { (Array($0.0.utf8), Array($0.1.utf8)) }
 
@@ -93,45 +114,56 @@ enum OrbitAskMarkdown {
     /// Drops parsed Markdown blocks and frozen streaming prefixes under memory pressure.
     static func relieveMemoryPressure() {
         cache.removeAllObjects()
-        frozenEntries.removeAll()
+        frozenLock.withLock { frozenEntries.removeAll() }
     }
 
     /// Drops frozen prefixes that do not match any currently streaming reply.
     static func pruneFrozenEntries(keeping activeTexts: [String]) {
-        guard !frozenEntries.isEmpty else { return }
-        if activeTexts.isEmpty {
-            frozenEntries.removeAll()
-            return
+        frozenLock.withLock {
+            guard !frozenEntries.isEmpty else { return }
+            if activeTexts.isEmpty {
+                frozenEntries.removeAll()
+                return
+            }
+            frozenEntries.removeAll { entry in
+                !activeTexts.contains { $0.utf8.starts(with: entry.text.utf8) }
+            }
         }
-        frozenEntries.removeAll { entry in
-            !activeTexts.contains { $0.utf8.starts(with: entry.text.utf8) }
+    }
+
+    /// Populates Markdown and code-span caches off the main actor without evicting streaming prefixes.
+    static func prewarm(_ text: String, about page: BrowserAskReadPage? = nil) {
+        for piece in pieces(of: text, about: page) {
+            guard case .blocks(let blocks) = piece else { continue }
+            for case .code(let language, let code) in blocks {
+                OrbitCodeLanguage.named(language).prewarm(code)
+            }
         }
     }
 
     /// What `text` says, with its places in `page` as whole links.
     static func pieces(of text: String, about page: BrowserAskReadPage? = nil) -> [Piece] {
-        rendered(of: text, about: page).pieces
+        rendered(of: text, about: page, cachesPrefix: false).pieces
     }
 
-    static func rendered(of text: String, about page: BrowserAskReadPage?) -> Rendered {
+    static func rendered(of text: String, about page: BrowserAskReadPage?, cachesPrefix: Bool = true) -> Rendered {
         let address = page.flatMap { URL(string: $0.address) }
         let look = address.map { "\($0.absoluteString) \(page?.mediaSeconds ?? 0)\n" } ?? "\n"
-        let matched = longestFrozenMatch(for: text[...], look: look)
+        let matched = longestFrozenMatch(for: text[...], look: look, promote: true)
         let base = matched?.entry.pieces ?? []
         let active = parts(of: matched?.tail ?? text[...])
         // Once four bytes have arrived, even a three-digit list marker
         // can no longer grow across this cut. Don't wait a whole paragraph.
-        if active.count >= 2, let last = active.last, last.utf8.count >= 4 || last.contains("\n") {
+        if cachesPrefix, active.count >= 2, let last = active.last, last.utf8.count >= 4 || last.contains("\n") {
             let stable = Rendered(base, readParts(active.dropLast(), look, address, page?.mediaSeconds)).pieces
             var openFence = matched?.entry.openFence
             let scanStart = matched?.tail.startIndex ?? text.startIndex
             if scanStart < last.startIndex { advanceFence(&openFence, over: text[scanStart..<last.startIndex].utf8) }
             storeFrozen(
                 look: look, text: String(text[..<last.startIndex]), pieces: stable,
-                openFence: openFence, replacingIndex: matched?.index)
+                openFence: openFence, replacingText: matched?.entry.text)
             return Rendered(stable, readParts([last], look, address, page?.mediaSeconds))
         }
-        if let index = matched?.index { promoteFrozen(at: index) }
         return Rendered(base, readParts(active, look, address, page?.mediaSeconds))
     }
 
@@ -185,6 +217,7 @@ enum OrbitAskMarkdown {
     }
 
     /// The files of the device the chat runs on that `text` shows as pictures, videos and sounds.
+    @MainActor
     static func files(in text: String) -> [String] {
         var result: [String] = []
         collectFiles(in: text, links: false, &result)
@@ -192,6 +225,7 @@ enum OrbitAskMarkdown {
     }
 
     /// The files of the device the chat runs on that `text` links to, such as `[textbook](pdfs/book.pdf#page=3)`.
+    @MainActor
     static func linkedFiles(in text: String) -> [String] {
         var result: [String] = []
         collectFiles(in: text, links: true, &result)
@@ -199,6 +233,7 @@ enum OrbitAskMarkdown {
     }
 
     /// The raster image files that `text` links to, such as `[chart.png](charts/sales.png)`.
+    @MainActor
     static func linkedImageFiles(in text: String) -> [String] {
         linkedFiles(in: text).filter(ChatFileLink.isImagePath)
     }
@@ -246,7 +281,6 @@ enum OrbitAskMarkdown {
     }
 
     /// Only the trailing paragraph of `text`, scanning `UTF8View` in place with zero heap allocations.
-    @MainActor
     static func lastPart(of text: Substring) -> Substring? {
         guard !text.isEmpty else { return nil }
         let start = longestFrozenMatch(for: text, look: nil)?.tail.startIndex ?? text.startIndex
@@ -290,9 +324,9 @@ enum OrbitAskMarkdown {
     }
 
     private static func read(_ part: Substring, _ look: String, _ address: URL?, _ seconds: Double?) -> [Piece] {
-        let key = (look + part) as NSString
-        if let hit = cache.object(forKey: key) { return hit.pieces }
         let raw = String(part)
+        let key = PartKey(look: look, text: raw)
+        if let hit = cache.object(forKey: key) { return hit.pieces }
         let text = address.map { PagePlace.linking(raw, in: $0, mediaSeconds: seconds) } ?? raw
         let pieces = OrbitAskRichBlockParser.parse(text).map { segment -> Piece in
             switch segment {
@@ -300,7 +334,7 @@ enum OrbitAskMarkdown {
             case .visual(let block): .visual(block)
             }
         }
-        let cost = max(64, key.length * 2 + raw.utf8.count * 4 + pieces.count * 256)
+        let cost = max(64, (look.utf8.count + raw.utf8.count) * 2 + raw.utf8.count * 4 + pieces.count * 256)
         cache.setObject(Pieces(pieces), forKey: key, cost: cost)
         return pieces
     }
@@ -316,6 +350,7 @@ enum OrbitAskMarkdown {
         return fence != nil
     }
 
+    @MainActor
     private static func collectFiles(in text: String, links: Bool, _ result: inout [String]) {
         guard text.contains(links ? "](" : "![") else { return }
         for piece in pieces(of: text, about: nil) {
@@ -324,6 +359,7 @@ enum OrbitAskMarkdown {
         }
     }
 
+    @MainActor
     private static func collectFiles(in block: BrowserAskMathParser.Block, links: Bool, _ result: inout [String]) {
         switch block {
         case .paragraph(let body), .heading(_, let body):
@@ -353,41 +389,59 @@ enum OrbitAskMarkdown {
         }
     }
 
+    @MainActor
     private static func appendFileLinks(in markdown: String, _ result: inout [String]) {
-        for run in BrowserAskRichParagraph.inlineMarkdown(markdown).runs {
-            if let path = run.link.flatMap(ChatFileLink.init(url:))?.path { result.append(path) }
+        for run in BrowserAskRichParagraph.inlineRuns(in: markdown) {
+            switch run {
+            case .attributed(let attributed):
+                for inner in attributed.runs {
+                    if let path = inner.link.flatMap(ChatFileLink.init(url:))?.path { result.append(path) }
+                }
+            case .math(_, _, let url):
+                if let path = url.flatMap(ChatFileLink.init(url:))?.path { result.append(path) }
+            }
         }
     }
 
     private static func longestFrozenMatch(
-        for text: Substring, look: String?
-    ) -> (index: Int, entry: FrozenPrefix, tail: Substring)? {
-        var best: (index: Int, entry: FrozenPrefix, tail: Substring)?
-        for index in frozenEntries.indices.reversed() {
-            let entry = frozenEntries[index]
-            if let look, entry.look != look { continue }
-            if let best, entry.text.utf8.count <= best.entry.text.utf8.count { continue }
-            if let tail = tailAfterFrozen(in: text, frozenText: entry.text) { best = (index, entry, tail) }
+        for text: Substring, look: String?, promote: Bool = false
+    ) -> (entry: FrozenPrefix, tail: Substring)? {
+        frozenLock.withLock {
+            var best: (index: Int, entry: FrozenPrefix, tail: Substring)?
+            for index in frozenEntries.indices.reversed() {
+                let entry = frozenEntries[index]
+                if let look, entry.look != look { continue }
+                if let best, entry.text.utf8.count <= best.entry.text.utf8.count { continue }
+                if let tail = tailAfterFrozen(in: text, frozenText: entry.text) { best = (index, entry, tail) }
+            }
+            guard let best else { return nil }
+            if promote, best.index < frozenEntries.count - 1 {
+                frozenEntries.append(frozenEntries.remove(at: best.index))
+            }
+            return (best.entry, best.tail)
         }
-        return best
     }
 
     private static func storeFrozen(
-        look: String, text: String, pieces: [Piece], openFence: Fence?, replacingIndex: Int?
+        look: String, text: String, pieces: [Piece], openFence: Fence?, replacingText: String?
     ) {
         let entry = FrozenPrefix(look: look, text: text, pieces: pieces, openFence: openFence)
-        if let target = frozenEntries.firstIndex(where: { $0.look == look && $0.text == text }) ?? replacingIndex {
-            frozenEntries[target] = entry
-            promoteFrozen(at: target)
-            return
+        frozenLock.withLock {
+            let target =
+                frozenEntries.firstIndex(where: { $0.look == look && $0.text == text })
+                ?? replacingText.flatMap { old in
+                    frozenEntries.firstIndex(where: { $0.look == look && $0.text == old })
+                }
+            if let target {
+                frozenEntries[target] = entry
+                if target < frozenEntries.count - 1 {
+                    frozenEntries.append(frozenEntries.remove(at: target))
+                }
+                return
+            }
+            if frozenEntries.count >= frozenLimit { frozenEntries.removeFirst() }
+            frozenEntries.append(entry)
         }
-        if frozenEntries.count >= frozenLimit { frozenEntries.removeFirst() }
-        frozenEntries.append(entry)
-    }
-
-    private static func promoteFrozen(at index: Int) {
-        guard index < frozenEntries.count - 1 else { return }
-        frozenEntries.append(frozenEntries.remove(at: index))
     }
 
     private static func tailAfterFrozen(in text: Substring, frozenText: String) -> Substring? {

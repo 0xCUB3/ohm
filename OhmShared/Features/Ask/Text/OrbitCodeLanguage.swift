@@ -83,6 +83,13 @@ struct OrbitCodeLanguage: Sendable {
     private static let byName = Dictionary(
         all.flatMap { language in language.names.map { ($0, language) } }, uniquingKeysWith: { first, _ in first })
 
+    nonisolated(unsafe) private static let spanCache: NSCache<SpanKey, SpanResult> = {
+        let cache = NSCache<SpanKey, SpanResult>()
+        cache.countLimit = 512
+        cache.totalCostLimit = 2_000_000
+        return cache
+    }()
+
     // MARK: - Types
 
     enum Token: Sendable {
@@ -93,7 +100,48 @@ struct OrbitCodeLanguage: Sendable {
         /// UTF-16 range matching `NSString` indexing.
         let range: NSRange
     }
+    struct LexState: Hashable, Sendable {
+        var inBlock = false
+        var openQuote: Int?
+        var openQuoteStopsAtLine = false
+        var isInTag = false
+        var expectsName = true
+    }
     private enum Form: Sendable { case code, shell, keyed, markup, markdown, diff }
+
+    private final class SpanKey: NSObject {
+        let languageID: String
+        let text: String
+        let state: LexState
+        let cachedHash: Int
+
+        init(languageID: String, text: String, state: LexState) {
+            self.languageID = languageID
+            self.text = text
+            self.state = state
+            var hasher = Hasher()
+            hasher.combine(languageID)
+            hasher.combine(state)
+            for byte in text.utf8 { hasher.combine(byte) }
+            cachedHash = hasher.finalize()
+        }
+
+        override var hash: Int { cachedHash }
+        override func isEqual(_ object: Any?) -> Bool {
+            guard let other = object as? SpanKey else { return false }
+            return cachedHash == other.cachedHash && languageID == other.languageID && state == other.state
+                && text.utf8.elementsEqual(other.text.utf8)
+        }
+    }
+
+    private final class SpanResult: @unchecked Sendable {
+        let spans: [Span]
+        let endState: LexState
+        init(spans: [Span], endState: LexState) {
+            self.spans = spans
+            self.endState = endState
+        }
+    }
 
     // MARK: - Variables
 
@@ -140,13 +188,71 @@ struct OrbitCodeLanguage: Sendable {
         Set(text.split(whereSeparator: \.isWhitespace).map(String.init))
     }
 
+    /// Drops cached syntax-highlighting spans under memory pressure.
+    static func relieveMemoryPressure() {
+        spanCache.removeAllObjects()
+    }
+
+    /// Splits `code` into newline-aligned chunks of roughly `limit` UTF-8 bytes.
+    static func forEachChunk(in code: String, limit: Int = 6_000, _ body: (Substring, Bool) -> Void) {
+        var rest = code[...]
+        while !rest.isEmpty {
+            let end: String.Index
+            if let cut = rest.utf8.index(rest.startIndex, offsetBy: limit, limitedBy: rest.endIndex),
+                let newline = rest.utf8[cut...].firstIndex(of: 0x0A)
+            {
+                end = rest.utf8.index(after: newline)
+            } else {
+                end = rest.endIndex
+            }
+            let next = rest[end...]
+            body(rest[..<end], next.isEmpty)
+            rest = next
+        }
+    }
+
+    /// Populates the shared thread-safe span cache for `code` chunk by chunk.
+    func prewarm(_ code: String, chunkLimit: Int = 6_000) {
+        guard !names.isEmpty else { return }
+        let trimmed = code.hasSuffix("\n") ? String(code.dropLast()) : code
+        var state = LexState()
+        Self.forEachChunk(in: trimmed, limit: chunkLimit) { slice, _ in
+            state = spans(in: slice, from: state, cached: true).endState
+        }
+    }
+
     /// Returns syntax-highlighting spans for `code` in order.
     func spans(in code: String) -> [Span] {
-        let text = Array(code.utf16)
-        return switch form {
-        case .diff: lineSpans(in: text) { $0 == 0x2B ? .added : $0 == 0x2D ? .removed : $0 == 0x40 ? .keyword : nil }
-        case .markdown: lineSpans(in: text) { $0 == 0x23 ? .keyword : $0 == 0x3E ? .comment : nil }
-        case .code, .shell, .keyed, .markup: names.isEmpty ? [] : scan(text)
+        spans(in: code[...]).spans
+    }
+
+    /// Returns syntax-highlighting spans and exiting lexer state for a newline-aligned slice.
+    func spans(in code: Substring, from state: LexState = LexState(), cached: Bool = false) -> (
+        spans: [Span], endState: LexState
+    ) {
+        guard !code.isEmpty else { return ([], state) }
+        switch form {
+        case .diff:
+            let diffSpans = lineSpans(in: Array(code.utf16)) {
+                $0 == 0x2B ? .added : $0 == 0x2D ? .removed : $0 == 0x40 ? .keyword : nil
+            }
+            return (diffSpans, LexState())
+        case .markdown:
+            return (
+                lineSpans(in: Array(code.utf16)) { $0 == 0x23 ? .keyword : $0 == 0x3E ? .comment : nil }, LexState()
+            )
+        case .code, .shell, .keyed, .markup:
+            guard !names.isEmpty else { return ([], state) }
+            if cached {
+                let key = SpanKey(languageID: id, text: String(code), state: state)
+                if let hit = Self.spanCache.object(forKey: key) { return (hit.spans, hit.endState) }
+                let result = scan(Array(code.utf16), from: state)
+                Self.spanCache.setObject(
+                    SpanResult(spans: result.spans, endState: result.endState), forKey: key,
+                    cost: max(64, code.utf8.count * 2 + result.spans.count * 32))
+                return result
+            }
+            return scan(Array(code.utf16), from: state)
         }
     }
 
@@ -163,31 +269,31 @@ struct OrbitCodeLanguage: Sendable {
         return spans
     }
 
-    private func scan(_ text: [UInt16]) -> [Span] {
+    private func scan(_ text: [UInt16], from initial: LexState) -> (spans: [Span], endState: LexState) {
         var spans: [Span] = []
         var i = 0
-        var expectsName = true
-        var isInTag = false
+        var expectsName = initial.expectsName
+        var isInTag = initial.isInTag
         func add(_ token: Token, _ start: Int, _ end: Int) {
             if end > start { spans.append(Span(token: token, range: NSRange(location: start, length: end - start))) }
         }
         func has(_ mark: [UInt16], at index: Int) -> Bool {
             index + mark.count <= text.count && text[index..<index + mark.count].elementsEqual(mark)
         }
-        func past(_ mark: [UInt16], from start: Int, escapes: Bool = false, stopsAtLine: Bool = false) -> Int {
+        func past(_ mark: [UInt16], from start: Int, escapes: Bool = false, stopsAtLine: Bool = false) -> (Int, Bool) {
             var j = start
             while j < text.count {
                 if escapes, text[j] == 0x5C {
                     j += 2
                 } else if has(mark, at: j) {
-                    return j + mark.count
+                    return (j + mark.count, true)
                 } else if stopsAtLine, text[j] == 0x0A {
-                    return j
+                    return (j, true)
                 } else {
                     j += 1
                 }
             }
-            return text.count
+            return (text.count, false)
         }
         func next(from index: Int) -> UInt16? {
             var j = index
@@ -195,11 +301,30 @@ struct OrbitCodeLanguage: Sendable {
             return j < text.count ? text[j] : nil
         }
 
+        if initial.inBlock, let block {
+            let (end, closed) = past(block.close, from: 0)
+            add(.comment, 0, end)
+            if !closed { return (spans, LexState(inBlock: true)) }
+            i = end
+        } else if let quoteIndex = initial.openQuote, quoteIndex < quotes.count {
+            let quote = quotes[quoteIndex]
+            let (end, closed) = past(
+                quote, from: 0, escapes: !(form == .shell && quote.first == 0x27),
+                stopsAtLine: initial.openQuoteStopsAtLine)
+            add(.string, 0, end)
+            if !closed {
+                return (spans, LexState(openQuote: quoteIndex, openQuoteStopsAtLine: initial.openQuoteStopsAtLine))
+            }
+            i = end
+            expectsName = false
+        }
+
         while i < text.count {
             let unit = text[i]
             if let block, has(block.open, at: i) {
-                let end = past(block.close, from: i + block.open.count)
+                let (end, closed) = past(block.close, from: i + block.open.count)
                 add(.comment, i, end)
+                if !closed { return (spans, LexState(inBlock: true)) }
                 i = end
                 continue
             }
@@ -210,11 +335,13 @@ struct OrbitCodeLanguage: Sendable {
                 i = end
                 continue
             }
-            if form != .markup || isInTag, let quote = quotes.first(where: { has($0, at: i) }) {
+            if form != .markup || isInTag, let quoteIndex = quotes.firstIndex(where: { has($0, at: i) }) {
+                let quote = quotes[quoteIndex]
                 let isWhole = quote.count == 3 || unit == 0x60 || form == .shell
-                let end = past(
+                let (end, closed) = past(
                     quote, from: i + quote.count, escapes: !(form == .shell && unit == 0x27), stopsAtLine: !isWhole)
                 add(form == .keyed && next(from: end) == 0x3A ? .key : .string, i, end)
+                if !closed { return (spans, LexState(openQuote: quoteIndex, openQuoteStopsAtLine: !isWhole)) }
                 i = end
                 expectsName = false
                 continue
@@ -300,7 +427,7 @@ struct OrbitCodeLanguage: Sendable {
             }
             i = end
         }
-        return spans
+        return (spans, LexState(isInTag: isInTag, expectsName: expectsName))
     }
 
     private static func isFenceSeparator(_ ch: Character) -> Bool {

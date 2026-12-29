@@ -12,6 +12,8 @@ struct OrbitAskMarkdownView: View, Equatable {
     var isMuted = false
     /// The page the text's times and passages are places in.
     var page: BrowserAskReadPage?
+    /// Keeps the frozen-prefix cache warm only for live streaming replies so finished turns never evict them.
+    var cachesPrefix: Bool = false
 
     @Environment(\.orbitAskFound) private var found
     @Environment(\.orbitAskLinks) private var links
@@ -20,12 +22,13 @@ struct OrbitAskMarkdownView: View, Equatable {
 
     nonisolated static func == (lhs: Self, rhs: Self) -> Bool {
         lhs.text == rhs.text && lhs.fontSize == rhs.fontSize && lhs.isMuted == rhs.isMuted && lhs.page == rhs.page
+            && lhs.cachesPrefix == rhs.cachesPrefix
     }
 
     // MARK: - Body
 
     var body: some View {
-        let pieces = OrbitAskMarkdown.rendered(of: text, about: page)
+        let pieces = OrbitAskMarkdown.rendered(of: text, about: page, cachesPrefix: cachesPrefix)
         let offsets = found.current == nil ? [] : pieceOffsets(for: pieces.pieces)
         VStack(alignment: .leading, spacing: metrics.blockSpacing) {
             ForEach(pieces.indices, id: \.self) { index in

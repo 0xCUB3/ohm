@@ -39,6 +39,7 @@ final class BrowserWindowToolbar: NSObject {
     private var flips = 0
     private var lastAskArrangementState: (besideAsk: Bool, showsAskItems: Bool)?
     private var lastDressedAskState: (width: CGFloat, appearance: NSAppearance.Name?)?
+    private var lastMeasuredPage: ClosedRange<CGFloat>?
 
     /// Yields 4 pt after repeated overflow oscillations at one width so AppKit settles.
     private var locationWidths: ClosedRange<CGFloat> {
@@ -190,15 +191,13 @@ final class BrowserWindowToolbar: NSObject {
             Task { items.forEach(fillOverflow) }
         }
         measure()
-        let currentAskWidth = askWidth
-        let roundedAskWidth = currentAskWidth > 0 ? max(1, currentAskWidth.rounded()) : 0
+        let roundedAskWidth = askWidth > 0 ? max(1, askWidth.rounded()) : 0
         let nextDress = (width: roundedAskWidth, appearance: window?.effectiveAppearance.name)
         let shouldDress =
             lastDressedAskState.map {
                 (nextDress.width > 0 && $0 != nextDress) || (nextDress.width == 0 && $0.width > 0)
             } ?? (nextDress.width > 0)
-        lastDressedAskState = nextDress
-        if shouldDress { dressAskItems() }
+        if shouldDress { dressAskItems() } else { lastDressedAskState = nextDress }
         if let popover {
             let kind = BrowserToolbarItem.named(popover.name, in: state)
             if kind?.isShown(state) != true || kind?.isEnabled(state) != true { popover.close() }
@@ -221,6 +220,8 @@ final class BrowserWindowToolbar: NSObject {
     /// Keeps items above Ask in the window's appearance while the rest follow the page color.
     private func dressAskItems() {
         guard let window, let bar = window.standardWindowButton(.closeButton)?.superview?.superview else { return }
+        let roundedAskWidth = askWidth > 0 ? max(1, askWidth.rounded()) : 0
+        lastDressedAskState = (width: roundedAskWidth, appearance: window.effectiveAppearance.name)
         let page = page
         let shouldReset = askWidth == 0
         func dress(_ view: NSView) {
@@ -301,11 +302,15 @@ final class BrowserWindowToolbar: NSObject {
         let upper = max(lower, current.upperBound.rounded())
         let rounded = lower...upper
         let didChange =
-            abs(state.page.lowerBound - rounded.lowerBound) >= 1
-            || abs(state.page.upperBound - rounded.upperBound) >= 1
+            lastMeasuredPage.map {
+                abs($0.lowerBound - rounded.lowerBound) >= 1
+                    || abs($0.upperBound - rounded.upperBound) >= 1
+            } ?? true
         if didChange {
             flips = 0
-            state.set(\.page, rounded)
+            lastMeasuredPage = rounded
+            // Write directly so `update()`'s observation scope never subscribes to `state.page`.
+            state.page = rounded
         }
         if force || didChange {
             let widths = locationWidths
@@ -334,7 +339,13 @@ final class BrowserWindowToolbar: NSObject {
         let nextState = (width >= BrowserToolbarArrangement.dividingWidth(for: items), width >= Self.askItemsWidth)
         if lastAskArrangementState.map({ $0 != nextState }) ?? true {
             lastAskArrangementState = nextState
-            Task { if state.style == .items { arrange(items) } }
+            Task {
+                guard state.style == .items else { return }
+                arrange(items)
+                dressAskItems()
+            }
+        } else if width == 0, lastDressedAskState?.width ?? 0 > 0 {
+            dressAskItems()
         }
     }
 

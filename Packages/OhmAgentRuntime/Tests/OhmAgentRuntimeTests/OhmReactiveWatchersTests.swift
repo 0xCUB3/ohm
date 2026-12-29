@@ -435,7 +435,8 @@ struct OhmReactiveWatchersTests {
             }
             let listReply = try await rpc(["jsonrpc": "2.0", "id": 1, "method": "tools/list"])
             let listed = ((listReply["result"] as? [String: Any])?["tools"] as? [[String: Any]]) ?? []
-            #expect(Set(listed.compactMap { $0["name"] as? String }) == AgentToolCatalog.askMCPToolNames)
+            #expect(Set(listed.compactMap { $0["name"] as? String }) == AgentToolCatalog.eagerToolNames)
+            #expect(AgentToolCatalog.askMCPToolNames.contains("watch"))
 
             let callReply = try await rpc([
                 "jsonrpc": "2.0", "id": 2, "method": "tools/call",

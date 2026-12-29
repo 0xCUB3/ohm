@@ -100,6 +100,8 @@ struct OrbitAskProse {
         let turnID: UUID?
         let page: BrowserAskReadPage?
         let spaceID: UUID?
+        let workspacePath: String?
+        let isRemote: Bool
         let iconRevision: Int
     }
 
@@ -206,13 +208,7 @@ struct OrbitAskProse {
                 pending.removeAll(keepingCapacity: true)
             }
         }
-        let localWorkspace: String? =
-            links.flatMap { links in
-                guard let thread = links.ask.threadMetadata(links.threadID), thread.hostDeviceID == nil else {
-                    return nil
-                }
-                return thread.workspacePath
-            }
+        let localWorkspace: String? = links.flatMap { $0.isRemote ? nil : $0.workspacePath }
         func appendPictures(_ pictures: [BrowserAskMathParser.Picture]) {
             guard !pictures.isEmpty else { return }
             if case .block(.pictures(let existing))? = sections.last {
@@ -266,20 +262,35 @@ struct OrbitAskProse {
         var seen = Set<String>()
         var pictures: [BrowserAskMathParser.Picture] = []
         var hasOtherText = false
-        let attributed = BrowserAskRichParagraph.inlineMarkdown(body)
-        for run in attributed.runs {
-            let chunk = String(attributed[run.range].characters)
-            guard let url = run.link, let fileLink = ChatFileLink(url: url), fileLink.isImage else {
-                if chunk.contains(where: { !$0.isWhitespace && !$0.isPunctuation }) {
-                    hasOtherText = true
+        for inlineRun in BrowserAskRichParagraph.inlineRuns(in: body) {
+            switch inlineRun {
+            case .attributed(let attributed):
+                for run in attributed.runs {
+                    let chunk = String(attributed[run.range].characters)
+                    guard let url = run.link, let fileLink = ChatFileLink(url: url), fileLink.isImage else {
+                        if chunk.contains(where: { !$0.isWhitespace && !$0.isPunctuation }) {
+                            hasOtherText = true
+                        }
+                        continue
+                    }
+                    let source =
+                        localWorkspace.flatMap { ChatFileLink.resolve(fileLink.path, in: $0) } ?? fileLink.path
+                    guard seen.insert(source).inserted else { continue }
+                    pictures.append(
+                        BrowserAskMathParser.Picture(
+                            name: chunk.isEmpty ? fileLink.filename : chunk, source: source))
                 }
-                continue
+            case .math(_, let raw, let link):
+                guard let url = link, let fileLink = ChatFileLink(url: url), fileLink.isImage else {
+                    hasOtherText = true
+                    continue
+                }
+                let source =
+                    localWorkspace.flatMap { ChatFileLink.resolve(fileLink.path, in: $0) } ?? fileLink.path
+                guard seen.insert(source).inserted else { continue }
+                pictures.append(
+                    BrowserAskMathParser.Picture(name: raw.isEmpty ? fileLink.filename : raw, source: source))
             }
-            let source =
-                localWorkspace.flatMap { ChatFileLink.resolve(fileLink.path, in: $0) } ?? fileLink.path
-            guard seen.insert(source).inserted else { continue }
-            pictures.append(
-                BrowserAskMathParser.Picture(name: chunk.isEmpty ? fileLink.filename : chunk, source: source))
         }
         return (!hasOtherText && !pictures.isEmpty, pictures)
     }
@@ -314,6 +325,8 @@ struct OrbitAskProse {
             turnID: usesLinks ? links?.turn.id : nil,
             page: usesLinks ? links?.turn.citedPage : nil,
             spaceID: usesLinks ? links?.spaceID : nil,
+            workspacePath: usesLinks ? links?.workspacePath : nil,
+            isRemote: usesLinks ? (links?.isRemote ?? false) : false,
             iconRevision: usesLinks ? (links?.sites.iconRevision ?? 0) : 0)
     }
 
@@ -442,12 +455,8 @@ struct OrbitAskProse {
                         continue
                     }
                     if let fileLink = ChatFileLink(url: link) {
-                        let isRemote =
-                            links.flatMap { $0.ask.threadMetadata($0.threadID)?.hostDeviceID != nil } ?? false
-                        let workspace =
-                            isRemote
-                            ? nil
-                            : links.flatMap { $0.ask.threadMetadata($0.threadID)?.workspacePath }
+                        let isRemote = links?.isRemote ?? false
+                        let workspace = isRemote ? nil : links?.workspacePath
                         let resolved =
                             workspace.flatMap { ChatFileLink.resolve(fileLink.path, in: $0) }
                             ?? (fileLink.path.hasPrefix("/") ? fileLink.path : nil)

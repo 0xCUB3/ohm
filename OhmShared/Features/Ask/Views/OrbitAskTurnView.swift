@@ -761,7 +761,8 @@ private struct OrbitAskReplyView: View {
             from: pace?.reply(of: turn) ?? turn.reply, isStreaming: isRunning
         ).text
         OrbitAskMarkdownView(
-            text: isRunning ? OrbitAskMarkdown.withWholeLinks(reply) : reply, fontSize: fontSize, page: turn.citedPage)
+            text: isRunning ? OrbitAskMarkdown.withWholeLinks(reply) : reply, fontSize: fontSize, page: turn.citedPage,
+            cachesPrefix: isRunning)
     }
 }
 

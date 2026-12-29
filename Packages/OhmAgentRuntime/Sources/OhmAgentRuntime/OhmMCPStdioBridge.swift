@@ -87,13 +87,41 @@ public struct OhmSocketClient: Sendable {
         let content = (result["content"] as? [[String: Any]]) ?? []
         let text = content.first { $0["type"] as? String == "text" }?["text"] as? String ?? ""
         if result["isError"] as? Bool == true { throw OhmSocketClientError.toolFailed(Self.toolErrorMessage(text)) }
-        if name == "browser_screenshot", let image = content.first(where: { $0["type"] as? String == "image" }),
+        let effectiveName =
+            (name == AgentToolCatalog.toolCallToolName ? (arguments["name"] as? String) : nil) ?? name
+        if effectiveName == "browser_screenshot",
+            let image = content.first(where: { $0["type"] as? String == "image" }),
             let data = image["data"] as? String, var meta = OhmJSON.parseObject(text)
         {
             meta[(image["mimeType"] as? String) == "image/png" ? "base64PNG" : "base64JPEG"] = data
             return OhmJSON.string(meta)
         }
+        if effectiveName == "browser_snapshot" || effectiveName == "browser_read",
+            OhmJSON.parseObject(text) == nil,
+            let restored = Self.restoreFramedJSON(from: text, toolName: effectiveName)
+        {
+            return restored
+        }
         return text
+    }
+
+    private static func restoreFramedJSON(from text: String, toolName: String) -> String? {
+        let headerLine: String
+        let body: String
+        if let newline = text.firstIndex(of: "\n") {
+            headerLine = String(text[..<newline])
+            body = String(text[text.index(after: newline)...])
+        } else {
+            headerLine = text
+            body = ""
+        }
+        guard var header = OhmJSON.parseObject(headerLine) else { return nil }
+        if toolName == "browser_snapshot" {
+            header["tree"] = body
+        } else {
+            header["paragraphs"] = body.isEmpty ? [] : body.components(separatedBy: "\n\n")
+        }
+        return OhmJSON.string(header)
     }
 
     public static func toolErrorMessage(_ contentJSON: String) -> String {

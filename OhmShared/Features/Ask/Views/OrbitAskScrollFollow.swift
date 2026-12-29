@@ -286,6 +286,7 @@ private struct OrbitAskScrollKeeperView {
             private var scrollMonitor: Any?
             private var isLiveScrolling = false
             private var isAdjustingBounds = false
+            private var wheelGestureTargetsScroll: Bool?
             private var lastUserScrollTime: CFTimeInterval = 0
             private var lastClipY: CGFloat = 0
             private var roundingError: CGFloat = 0
@@ -304,7 +305,9 @@ private struct OrbitAskScrollKeeperView {
 
             func resetForNewThread() {
                 (lastReportedMetrics, lastReportedAtEnd) = (nil, nil)
-                (lastClipY, roundingError, isLiveScrolling, lastUserScrollTime) = (0, 0, false, 0)
+                (lastClipY, roundingError, isLiveScrolling, wheelGestureTargetsScroll, lastUserScrollTime) = (
+                    0, 0, false, nil, 0
+                )
                 keeper?.pace?.stopGliding()
                 keeper?.open()
                 guard keeper?.returning == nil else { return keep() }
@@ -322,7 +325,7 @@ private struct OrbitAskScrollKeeperView {
                     NotificationCenter.default.removeObserver(self)
                     removeScrollMonitor()
                     keeper?.resetMetrics()
-                    (watched, isLiveScrolling, lastUserScrollTime) = (nil, false, 0)
+                    (watched, isLiveScrolling, wheelGestureTargetsScroll, lastUserScrollTime) = (nil, false, nil, 0)
                     (lastReportedMetrics, lastReportedAtEnd) = (nil, nil)
                     return
                 }
@@ -374,16 +377,31 @@ private struct OrbitAskScrollKeeperView {
                 else { return }
                 if event.momentumPhase == .ended || event.momentumPhase == .cancelled {
                     lastUserScrollTime = 0
+                    wheelGestureTargetsScroll = nil
                     return
                 }
-                guard event.phase != .ended, event.phase != .cancelled else { return }
+                guard event.phase != .ended, event.phase != .cancelled else {
+                    wheelGestureTargetsScroll = nil
+                    return
+                }
                 let pointInScroll = scroll.convert(event.locationInWindow, from: nil)
                 guard scroll.bounds.contains(pointInScroll) else { return }
                 guard abs(event.scrollingDeltaY) > abs(event.scrollingDeltaX) else { return }
-                if let root = window.contentView?.superview {
-                    let hit = root.hitTest(event.locationInWindow)
-                    guard hit === scroll || hit?.enclosingScrollView === scroll else { return }
+                let isGestureStart = event.phase == .began || event.momentumPhase == .began
+                let isActiveGesture = !event.phase.isEmpty || !event.momentumPhase.isEmpty
+                let targetsScroll: Bool
+                if isActiveGesture, !isGestureStart, let cached = wheelGestureTargetsScroll {
+                    targetsScroll = cached
+                } else {
+                    if let root = window.contentView?.superview {
+                        let hit = root.hitTest(event.locationInWindow)
+                        targetsScroll = hit === scroll || hit?.enclosingScrollView === scroll
+                    } else {
+                        targetsScroll = true
+                    }
+                    wheelGestureTargetsScroll = isActiveGesture ? targetsScroll : nil
                 }
+                guard targetsScroll else { return }
                 let room = scroll.contentView.bounds.height - scroll.contentInsets.bottom
                 let contentHeight = scroll.documentView?.frame.height ?? 0
                 guard contentHeight > room + 2 else { return }
@@ -499,7 +517,10 @@ private struct OrbitAskScrollKeeperView {
                 guard let scroll = watched, let content = scroll.documentView, let keeper else { return }
                 let clip = scroll.contentView
                 let insets = scroll.contentInsets
-                if isUserScrollingActive, keeper.follows { return }
+                if isUserScrollingActive, keeper.follows {
+                    _ = keeper.places?.takeShift()
+                    return
+                }
                 if !keeper.follows || keeper.pace?.isGliding != true { roundingError = 0 }
                 guard
                     let y = keeper.offset(
@@ -631,6 +652,7 @@ private struct OrbitAskScrollKeeperView {
             private func keep(_ scroll: UIScrollView) {
                 defer { look(scroll, fromKeep: true) }
                 if scroll.isTracking || scroll.isDragging || scroll.isDecelerating, keeper?.follows == true {
+                    _ = keeper?.places?.takeShift()
                     return
                 }
                 let insets = scroll.adjustedContentInset

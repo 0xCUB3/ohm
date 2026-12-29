@@ -172,11 +172,12 @@ private struct OrbitAskTabContent: View, Equatable {
         let isFocused: Bool
         let showsInlineRemoteDeck: Bool
         let showsRail: Bool
+        let isActive: Bool
 
         nonisolated static func == (lhs: Self, rhs: Self) -> Bool {
             lhs.width == rhs.width && lhs.sends == rhs.sends && lhs.isFocused == rhs.isFocused
                 && lhs.showsInlineRemoteDeck == rhs.showsInlineRemoteDeck && lhs.showsRail == rhs.showsRail
-                && lhs.thread.hasSameHeader(as: rhs.thread)
+                && lhs.isActive == rhs.isActive && lhs.thread.hasSameHeader(as: rhs.thread)
                 && lhs.thread.turns.isSameTurns(as: rhs.thread.turns)
         }
     }
@@ -250,13 +251,95 @@ private struct OrbitAskTabContent: View, Equatable {
     private struct Transcript<Content: View>: View {
         let ask: AskSessionStore
         let id: UUID
+        let isActive: Bool
         let key: (BrowserAskThread) -> TranscriptKey
         @ViewBuilder let content: (BrowserAskThread) -> Content
 
         var body: some View {
-            let _ = ask.observeContent(of: id)
+            let _ = isActive ? ask.observeContent(of: id) : ()
             if let thread = ask.threadContentSnapshot(id) {
                 OrbitAskKept(key: key(thread)) { content(thread) }.equatable()
+            }
+        }
+    }
+
+    /// Zero-size leaf that routes streaming text deltas directly to `pace` and binds its display link to this screen.
+    private struct PaceObserver: View {
+        private struct Key: Equatable {
+            let id: UUID
+            let revision: UInt64
+            let isActive: Bool
+        }
+
+        let ask: AskSessionStore
+        let id: UUID
+        let pace: OrbitAskPace
+        let isActive: Bool
+
+        var body: some View {
+            let key = Key(id: id, revision: isActive ? ask.observeText(of: id) : 0, isActive: isActive)
+            PaceClockHost(pace: pace)
+                .frame(width: 0, height: 0)
+                .accessibilityHidden(true)
+                .onChange(of: key, initial: true) { _, next in
+                    pace.setActive(next.isActive)
+                    guard next.isActive, let last = ask.threadContentSnapshot(next.id)?.turns.last else { return }
+                    pace.follow(last)
+                }
+        }
+    }
+
+    private struct PaceClockHost: NSViewRepresentable {
+        let pace: OrbitAskPace
+
+        func makeNSView(context: Context) -> ClockHostView { ClockHostView(pace: pace) }
+        func updateNSView(_ view: ClockHostView, context: Context) { view.pace = pace }
+        static func dismantleNSView(_ view: ClockHostView, coordinator: ()) { view.detach() }
+
+        final class ClockHostView: NSView {
+            weak var pace: OrbitAskPace? {
+                didSet { if oldValue !== pace { bindClock() } }
+            }
+            private var screenObserver: NSObjectProtocol?
+
+            init(pace: OrbitAskPace) {
+                self.pace = pace
+                super.init(frame: .zero)
+                bindClock()
+            }
+
+            @available(*, unavailable)
+            required init?(coder: NSCoder) { nil }
+
+            private func bindClock() {
+                pace?.makeClock = { [weak self] target, selector in
+                    guard let self, self.window != nil else { return nil }
+                    return self.displayLink(target: target, selector: selector)
+                }
+            }
+
+            override func viewDidMoveToWindow() {
+                super.viewDidMoveToWindow()
+                if let observer = screenObserver {
+                    NotificationCenter.default.removeObserver(observer)
+                    screenObserver = nil
+                }
+                guard let window else { return }
+                bindClock()
+                pace?.screenDidChange()
+                screenObserver = NotificationCenter.default.addObserver(
+                    forName: NSWindow.didChangeScreenNotification, object: window, queue: .main
+                ) { [weak pace] _ in
+                    MainActor.assumeIsolated { pace?.screenDidChange() }
+                }
+            }
+
+            func detach() {
+                if let observer = screenObserver {
+                    NotificationCenter.default.removeObserver(observer)
+                    screenObserver = nil
+                }
+                pace?.makeClock = nil
             }
         }
     }
@@ -453,6 +536,7 @@ private struct OrbitAskTabContent: View, Equatable {
             )
         }
         .onAppear {
+            pace.setActive(!isDrawer || isDrawerPresented)
             if let window = model?.pages.presentationWindow {
                 windowHidden = window.isMiniaturized || !window.occlusionState.contains(.visible)
             }
@@ -474,6 +558,7 @@ private struct OrbitAskTabContent: View, Equatable {
                 actions: { NSHostingMenu(rootView: part { threadActions(for: current) }) })
         }
         .onDisappear {
+            pace.setActive(false)
             header.content = nil
             ask.setViewedThread(nil, forSurface: surfaceID)
             if let activeThreadID { ask.discardIfBlank(activeThreadID, leaving: surfaceID) }
@@ -493,7 +578,8 @@ private struct OrbitAskTabContent: View, Equatable {
         }
         .onChange(of: [spaceID, thread?.id], initial: true) { ask.settleOnCurrent(in: spaceID) }
         .onChange(of: thread?.id, initial: true) { _, id in quoting.open(id, in: ask) }
-        .onChange(of: isDrawerPresented) { _, presented in
+        .onChange(of: isDrawerPresented, initial: true) { _, presented in
+            if isDrawer { pace.setActive(presented) }
             guard !presented else { return }
             isDrawerActive = false
             header.showsThreadList = false
@@ -1212,18 +1298,20 @@ private struct OrbitAskTabContent: View, Equatable {
     private func transcriptArea(
         contentWidth: CGFloat, showsInlineRemoteDeck: Bool, showsRail: Bool
     ) -> some View {
+        let isActive = !isDrawer || isDrawerPresented
         if let thread, !thread.turns.isEmpty {
             Transcript(
-                ask: ask, id: thread.id,
+                ask: ask, id: thread.id, isActive: isActive,
                 key: {
                     TranscriptKey(
                         thread: $0, width: contentWidth, sends: scrollToBottomTrigger,
                         isFocused: isComposerFocused || isDrawerActive || finder.isShown,
-                        showsInlineRemoteDeck: showsInlineRemoteDeck, showsRail: showsRail)
+                        showsInlineRemoteDeck: showsInlineRemoteDeck, showsRail: showsRail, isActive: isActive)
                 },
                 content: {
                     transcript(
-                        of: $0, width: contentWidth, showsInlineRemoteDeck: showsInlineRemoteDeck, showsRail: showsRail)
+                        of: $0, width: contentWidth, showsInlineRemoteDeck: showsInlineRemoteDeck,
+                        showsRail: showsRail, isActive: isActive)
                 })
         } else {
             // The composer's own placeholder already says what to do.
@@ -1278,7 +1366,8 @@ private struct OrbitAskTabContent: View, Equatable {
     }
 
     private func transcript(
-        of thread: BrowserAskThread, width contentWidth: CGFloat, showsInlineRemoteDeck: Bool, showsRail: Bool
+        of thread: BrowserAskThread, width contentWidth: CGFloat, showsInlineRemoteDeck: Bool, showsRail: Bool,
+        isActive: Bool
     ) -> some View {
         let bodySize: CGFloat = 14
         let textWidth = max(0, contentWidth - 2 * OrbitTokens.inset)
@@ -1346,7 +1435,10 @@ private struct OrbitAskTabContent: View, Equatable {
             .environment(\.orbitAskWidth, textWidth)
             .padding(.horizontal, OrbitTokens.inset).padding(.vertical, isDrawer ? OrbitTokens.inset : 22)
             .frame(maxWidth: .infinity, alignment: .center)
-            .background { OrbitAskSpace(quoting: quoting).accessibilityHidden(true) }
+            .background {
+                OrbitAskSpace(quoting: quoting).accessibilityHidden(true)
+                PaceObserver(ask: ask, id: thread.id, pace: pace, isActive: isActive)
+            }
             .overlay {
                 OrbitAskQuoteOverlay(
                     quoting: quoting, thread: thread,

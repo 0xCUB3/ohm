@@ -43,8 +43,9 @@ struct OrbitMacShellView: View {
     @AppStorage(Self.sidebarWidthStorageKey) private var storedSidebarWidth = 0.0
     /// The Space and tab the drawer last took up with, so the person can close it beside an agent's tab.
     @State private var drawerPlace: [UUID?] = []
-    /// The width a page that comes with its chat keeps until the chat's sidebar has made room for itself.
-    @State private var arrivalWidth: CGFloat?
+    /// Final content width and anchor held while a pane slides so native cards lay out once.
+    @State private var settling: OrbitShellSettling?
+    @State private var settleTask: Task<Void, Never>?
     @State private var askDrawerAnchor = OrbitShellDrawerAnchor()
     @State private var sidebarAnchor = OrbitShellDrawerAnchor()
     @State private var toolbarSplitAnchor = BrowserToolbarSplitAnchor.Handle()
@@ -137,11 +138,16 @@ struct OrbitMacShellView: View {
         return min(Self.maximumSidebarWidth, max(Self.sidebarWidth, CGFloat(raw)))
     }
 
-    /// The sidebar takes its room a moment after the page shows. The page is as wide as it ends up from the start, so
-    /// nothing on it moves.
-    private var pageWidthOnArrival: CGFloat? {
-        guard arrivingThreadID != nil, !showsAskDrawer else { return arrivalWidth }
-        return max(minimumPageWidth, detail.frame.width - clampedAskDrawerWidth - Self.dividerWidth)
+    /// The final width and edge alignment held while a pane opens or closes so content lays out once.
+    private var activeSettling: OrbitShellSettling? {
+        if arrivingThreadID != nil, !showsAskDrawer {
+            let base = detail.paneWidth > 0 ? detail.paneWidth : detail.frame.width
+            let change = cardChange(toSidebar: showsSidebar, ask: true)
+            let inset = change.leading + change.trailing
+            let width = max(minimumPageWidth, base - clampedAskDrawerWidth - Self.dividerWidth - inset)
+            return OrbitShellSettling(width: width, alignment: .leading)
+        }
+        return settling
     }
 
     /// The chat the Space shows, beside its pages or in its Ask tab.
@@ -258,6 +264,8 @@ struct OrbitMacShellView: View {
                 model.isWindowFocusedBinding.wrappedValue = (state == .key)
             }
             .onDisappear {
+                settleTask?.cancel()
+                settleTask = nil
                 deferredDownloadsTask?.cancel()
                 deferredDownloadsTask = nil
                 agentBeads.onOpenInDrawer = nil
@@ -375,6 +383,7 @@ struct OrbitMacShellView: View {
                     }
                 }
                 shareAskFolder()
+                prefetchAskDrawerChat()
             }
             // An agent's tab comes with the chat that works in it, which stays until the person closes it.
             .onChange(of: shownPlace) { left, place in
@@ -383,9 +392,18 @@ struct OrbitMacShellView: View {
                     ohm?.intelligence?.ask.clearNotificationDestination(in: model.windowID)
                 }
                 if left[0] == place[0] { keepChat(besideTab: left[1]) }
-                arrivalWidth = pageWidthOnArrival
-                if let owner = arrivingThreadID { openAskInDrawer(owner, slides: false) }
+                if let owner = arrivingThreadID {
+                    if let arrival = activeSettling {
+                        settling = arrival
+                        scheduleSettleClear()
+                    }
+                    openAskInDrawer(owner, slides: false)
+                }
                 drawerPlace = place
+                prefetchAskDrawerChat()
+            }
+            .onChange(of: canShowAskDrawer) { _, canShow in
+                if canShow { prefetchAskDrawerChat() }
             }
             // The full Ask tab owns its conversation while it is selected.
             .onChange(of: model.isShowingAskSurface) { _, showingAsk in
@@ -597,10 +615,13 @@ struct OrbitMacShellView: View {
                 // Ask's own buttons are outside the page, and a click that picks an element is for Ask.
                 (detail.frame.minX...detail.frame.maxX).contains($0.x)
                     && model.pages.activePage?.isPickingElement != true
-            }
+            },
+            keepsMounted: ohm?.intelligence?.ask != nil,
+            onApproach: prefetchAskDrawerChat
         ) { _ in
             askPeekControls
             OrbitAskTabView(
+                isDrawerPresented: askPeek == .shown,
                 chats: askPeekChats,
                 // The row above stands in for the header, whose sidebar button would close Ask.
                 usesWindowToolbar: true,
@@ -705,7 +726,7 @@ struct OrbitMacShellView: View {
                 .environment(\.browserPagePresentationWindowID, model.pages.windowID)
                 .environment(\.askHoldsWindowControls, askHoldsWindowControls)
                 .environment(\.sidebarListsChats, sidebarListsChats)
-                .modifier(OrbitShellPane())
+                .modifier(OrbitShellPane(detail: detail, settling: activeSettling, onSettled: clearSettling))
                 .overlay { OrbitLiveSessionHost(model: model) }
                 .overlay(alignment: .top) { OrbitNoticeToastHost(model: model) }
                 .onChange(of: softwareUpdates?.status) { _, _ in
@@ -721,8 +742,8 @@ struct OrbitMacShellView: View {
                 SidebarPageCard(
                     insets: pageCardInsets, isSplit: model.browser.shownCards.count > 1, animation: paneAnimation)
             )
-            .frame(maxWidth: isReaderFocusMode ? 1120 : pageWidthOnArrival ?? .infinity)
-            .frame(maxWidth: .infinity, alignment: pageWidthOnArrival == nil ? .center : .leading)
+            .frame(maxWidth: isReaderFocusMode ? 1120 : .infinity)
+            .frame(maxWidth: .infinity)
             .overlay(alignment: .bottom) {
                 OrbitElementPickerBarHost(model: model)
             }
@@ -733,7 +754,6 @@ struct OrbitMacShellView: View {
             $0.frame(in: .named(shellSpace))
         } action: {
             if detail.frame != $0 { detail.frame = $0 }
-            if arrivalWidth != nil { arrivalWidth = nil }
         }
         // The hosted window's titlebar is transparent and takes no toolbar background of its own. The page's color stays
         // with the page, or a sidebar's glass would show it too.
@@ -856,6 +876,7 @@ struct OrbitMacShellView: View {
         var change = cardChange(toSidebar: opens, ask: isAskDrawerVisible)
         change.leading += sign * (width > 0 ? width : clampedSidebarWidth)
         settlePages(insetBy: change)
+        beginSettling(insetBy: change, alignment: .trailing)
         let pins = opens && sidebarPeek == .shown
         withAnimation(paneAnimation) {
             sidebarPeek = pins ? .pinning : .away
@@ -886,21 +907,86 @@ struct OrbitMacShellView: View {
             trailing: new.trailing - old.trailing)
     }
 
-    /// Has the pages on screen laid out once for a sidebar about to move beside them. Each card takes its share of
-    /// the width.
+    /// Holds web pages once for a sidebar or drawer move, using column shares for mixed splits.
     private func settlePages(insetBy change: EdgeInsets) {
+        guard !reduceMotion else { return }
         let cards = model.browser.shownCards
-        let pages = cards.compactMap { $0.nativeView == nil ? model.pages.residentPage(ofTab: $0.id) : nil }
-            .map { (page: $0, place: $0.nativeView.convert($0.nativeView.bounds, to: nil)) }
-            .sorted { $0.place.minX < $1.place.minX }
-        let width = pages.map(\.place.width).reduce(0, +)
-        guard !reduceMotion, !pages.isEmpty, pages.count == cards.count, width > 0 else { return }
+        guard !cards.isEmpty else { return }
+        let pagesByID = Dictionary(
+            uniqueKeysWithValues: cards.compactMap { card -> (UUID, BrowserPage)? in
+                guard card.nativeView == nil, let page = model.pages.residentPage(ofTab: card.id) else { return nil }
+                return (card.id, page)
+            })
+        guard !pagesByID.isEmpty else { return }
+        let totalChange = change.leading + change.trailing
         var left = layoutDirection == .rightToLeft ? change.trailing : change.leading
-        for (page, place) in pages {
-            let right = (change.leading + change.trailing) * place.width / width - left
-            page.settle(insetBy: NSEdgeInsets(top: change.top, left: left, bottom: change.bottom, right: right))
+        if pagesByID.count == cards.count {
+            let pages = pagesByID.values
+                .map { (page: $0, place: $0.nativeView.convert($0.nativeView.bounds, to: nil)) }
+                .sorted { $0.place.minX < $1.place.minX }
+            let width = pages.map(\.place.width).reduce(0, +)
+            guard width > 0 else { return }
+            for (page, place) in pages {
+                let right = totalChange * place.width / width - left
+                page.settle(insetBy: NSEdgeInsets(top: change.top, left: left, bottom: change.bottom, right: right))
+                left = -right
+            }
+            return
+        }
+        var ordered = Array(zip(cards, splitShares(for: cards)))
+        if layoutDirection == .rightToLeft { ordered.reverse() }
+        for (card, share) in ordered {
+            let right = totalChange * share - left
+            pagesByID[card.id]?.settle(
+                insetBy: NSEdgeInsets(top: change.top, left: left, bottom: change.bottom, right: right))
             left = -right
         }
+    }
+
+    private func splitShares(for cards: [TabStateModel]) -> [CGFloat] {
+        guard cards.count > 1 else { return cards.isEmpty ? [] : [1] }
+        if let spaceID = model.browser.shownSpace?.id,
+            let settled = model.browser.windowModel?.cards(in: spaceID),
+            settled.columnShares.count == cards.count
+        {
+            let values = settled.columnShares.map { CGFloat($0) }
+            let sum = values.reduce(0, +)
+            if sum > 0.01 { return values.map { $0 / sum } }
+        }
+        return Array(repeating: 1 / CGFloat(cards.count), count: cards.count)
+    }
+
+    private func beginSettling(insetBy change: EdgeInsets, alignment: Alignment) {
+        guard !reduceMotion, model.browser.shownCards.contains(where: { $0.nativeView != nil }) else { return }
+        let base = settling?.width ?? detail.paneWidth
+        guard base > 0 else { return }
+        let target = max(minimumPageWidth, base - (change.leading + change.trailing))
+        settling = OrbitShellSettling(width: target, alignment: alignment)
+        scheduleSettleClear()
+    }
+
+    private func scheduleSettleClear() {
+        settleTask?.cancel()
+        settleTask = Task { @MainActor in
+            try? await Task.sleep(for: .milliseconds(450))
+            guard !Task.isCancelled else { return }
+            clearSettling()
+        }
+    }
+
+    private func clearSettling() {
+        settleTask?.cancel()
+        settleTask = nil
+        if settling != nil { settling = nil }
+    }
+
+    private func prefetchAskDrawerChat() {
+        guard canShowAskDrawer, let ask = ohm?.intelligence?.ask, let spaceID = model.browser.shownSpace?.id
+        else { return }
+        let target =
+            model.browser.shownTab.flatMap { ask.chat(besideTab: $0.id, in: spaceID)?.id }
+            ?? ask.shellCurrentSummary(in: spaceID)?.id
+        if let target { ask.prefetchThread(target) }
     }
 
     /// The address field asking Ask, or searching where Ask isn't there to answer.
@@ -944,6 +1030,7 @@ struct OrbitMacShellView: View {
             change.trailing -= ask + Self.dividerWidth
         }
         settlePages(insetBy: change)
+        beginSettling(insetBy: change, alignment: .leading)
         showsAskDrawer = shown
     }
 
@@ -2258,15 +2345,36 @@ private struct OrbitStartPageToolbarBackground: View {
 @MainActor
 final class OrbitShellDetail {
     var frame = CGRect(x: 0, y: 0, width: 800, height: 600)
+    @ObservationIgnored var paneWidth: CGFloat = 0
+}
+
+private struct OrbitShellSettling: Equatable {
+    let width: CGFloat
+    let alignment: Alignment
 }
 
 /// Lays its content out for the size it has, and never on the way to it. AppKit resizes a pane in an animation of its
 /// own, and every size on the way would start another for all that is inside.
 private struct OrbitShellPane: ViewModifier {
+    let detail: OrbitShellDetail
+    let settling: OrbitShellSettling?
+    let onSettled: @MainActor () -> Void
+
     func body(content: Content) -> some View {
         GeometryReader { proxy in
             content
-                .frame(maxWidth: .infinity, maxHeight: .infinity)
+                .frame(
+                    minWidth: settling?.width, idealWidth: settling?.width,
+                    maxWidth: settling?.width ?? .infinity, maxHeight: .infinity
+                )
+                .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: settling?.alignment ?? .center)
+                .clipped()
+                .onGeometryChange(for: CGFloat.self) {
+                    $0.size.width
+                } action: { width in
+                    detail.paneWidth = width
+                    if let target = settling?.width, abs(width - target) < 1 { onSettled() }
+                }
                 .transaction(value: proxy.size) { $0.animation = nil }
         }
     }
@@ -2507,11 +2615,12 @@ private struct SidebarPageCard: ViewModifier {
     @Environment(\.colorScheme) private var colorScheme
 
     func body(content: Content) -> some View {
-        let shape = RoundedRectangle(cornerRadius: insets == nil ? 0 : 10, style: .continuous)
+        let hasInsets = insets != nil
+        let shape = RoundedRectangle(cornerRadius: hasInsets ? 10 : 0, style: .continuous)
         content
             .clipShape(shape)
             .background {
-                if insets != nil {
+                if hasInsets {
                     shape
                         .fill(Color(nsColor: .windowBackgroundColor))
                         .shadow(color: OrbitTokens.webCardShadow(for: colorScheme), radius: 4, y: 1)
@@ -2520,11 +2629,12 @@ private struct SidebarPageCard: ViewModifier {
                         .accessibilityHidden(true)
                 }
             }
+            .animation(animation, value: hasInsets)
             .padding(insets ?? EdgeInsets())
             .background {
-                if insets != nil { OrbitWindowGround().ignoresSafeArea() }
+                if hasInsets { OrbitWindowGround().ignoresSafeArea() }
             }
-            .animation(animation, value: insets)
+            .transaction(value: insets) { $0.animation = nil }
     }
 }
 
@@ -2635,6 +2745,10 @@ private struct EdgePeekHost<Panel: View>: View {
     var lightGround = Color(nsColor: .controlBackgroundColor)
     /// Whether a click outside the panel, at a point in the window, puts it away at once.
     var closesOnClick: (NSPoint) -> Bool = { _ in false }
+    /// Keeps the panel mounted (hidden and non-interactive) while available so the first peek does not hitch.
+    var keepsMounted = false
+    /// Called when the pointer enters the trigger edge so content can prefetch before the dwell ends.
+    var onApproach: () -> Void = {}
     /// The pane's rows, given how far the panel is from the window's edges.
     @ViewBuilder let panel: (CGFloat) -> Panel
 
@@ -2651,12 +2765,17 @@ private struct EdgePeekHost<Panel: View>: View {
 
     var body: some View {
         let isShown = peek == .shown
+        let isMounted = peek != .away || (keepsMounted && isAvailable)
+        let margin = isShown ? SidebarPageCard.margin : 0
+        let shape = RoundedRectangle(cornerRadius: isShown ? 16 : 0, style: .continuous)
+        let ground = colorScheme == .light ? lightGround : Color(nsColor: .controlBackgroundColor)
+        let hideOffset =
+            peek == .away && !reduceMotion
+            ? (edge == .leading ? -(width + 2 * SidebarPageCard.margin) : width + 2 * SidebarPageCard.margin)
+            : 0
         ZStack(alignment: alignment) {
-            if peek != .away {
+            if isMounted {
                 // It goes to the pane's own place as that one opens, and fades once nothing moves between them.
-                let margin = isShown ? SidebarPageCard.margin : 0
-                let shape = RoundedRectangle(cornerRadius: isShown ? 16 : 0, style: .continuous)
-                let ground = colorScheme == .light ? lightGround : Color(nsColor: .controlBackgroundColor)
                 VStack(spacing: 0) { panel(margin) }
                     .modifier(SidebarInk())
                     .frame(width: width)
@@ -2671,8 +2790,14 @@ private struct EdgePeekHost<Panel: View>: View {
                     }
                     .orbitHairlineRim(in: shape)
                     .padding(margin)
+                    .offset(x: hideOffset)
+                    .allowsHitTesting(peek != .away)
+                    .accessibilityHidden(peek == .away)
                     .animation(
-                        OhmMotion.resolved(OhmMotion.hoverFade.delay(0.25), reduceMotion: reduceMotion)
+                        OhmMotion.resolved(
+                            peek == .pinning ? OhmMotion.hoverFade.delay(0.25) : OhmMotion.hoverFade,
+                            reduceMotion: reduceMotion
+                        )
                     ) { $0.opacity(isShown ? 1 : 0) }
                     .transition(
                         reduceMotion
@@ -2686,7 +2811,7 @@ private struct EdgePeekHost<Panel: View>: View {
                 EdgePeekPointerArea(
                     isShown: isShown,
                     // A page's scroll bar is at its trailing edge, and a pointer on its way there is moving.
-                    waitsForStillness: edge == .trailing, closesOnClick: closesOnClick
+                    waitsForStillness: edge == .trailing, closesOnClick: closesOnClick, onApproach: onApproach
                 ) { peek = $0 ? .shown : .away }
                 .frame(width: isShown ? width + 2 * SidebarPageCard.margin : Self.edgeWidth)
                 .padding(.top, isShown ? 0 : topInset)
@@ -2710,6 +2835,7 @@ private struct EdgePeekPointerArea: NSViewRepresentable {
     let isShown: Bool
     let waitsForStillness: Bool
     let closesOnClick: (NSPoint) -> Bool
+    var onApproach: () -> Void = {}
     let show: (Bool) -> Void
 
     func makeNSView(context: Context) -> AreaView { AreaView() }
@@ -2717,6 +2843,7 @@ private struct EdgePeekPointerArea: NSViewRepresentable {
         view.isShown = isShown
         view.waitsForStillness = waitsForStillness
         view.closesOnClick = closesOnClick
+        view.onApproach = onApproach
         view.show = show
     }
     static func dismantleNSView(_ view: AreaView, coordinator: ()) {
@@ -2735,6 +2862,7 @@ private struct EdgePeekPointerArea: NSViewRepresentable {
         var isShown = false { didSet { if isShown, !oldValue { follow() } } }
         var waitsForStillness = false
         var closesOnClick: (NSPoint) -> Bool = { _ in false }
+        var onApproach: () -> Void = {}
         var show: (Bool) -> Void = { _ in }
         private(set) var wait: Task<Void, Never>?
 
@@ -2785,6 +2913,7 @@ private struct EdgePeekPointerArea: NSViewRepresentable {
             wait?.cancel()
             let shows = !isShown
             guard !shows || hasPointer else { return }
+            if shows { onApproach() }
             wait = Task { [weak self] in
                 repeat {
                     let place = NSEvent.mouseLocation

@@ -17,7 +17,11 @@ final class OrbitAskSites {
     // MARK: - Variables
 
     /// The icon of each site looked for, by host, and nil for one Ohm has none of.
-    private(set) var icons: [String: FaviconAssets.Image?] = [:]
+    @ObservationIgnored private var _icons: [String: FaviconAssets.Image?] = [:]
+    var icons: [String: FaviconAssets.Image?] {
+        _ = iconRevision
+        return _icons
+    }
     /// Bumps only when a real site icon arrives or goes, so prose blocks only rebuild when a mark of theirs changes.
     private(set) var iconRevision = 0
     @ObservationIgnored private weak var core: OhmKernel?
@@ -43,16 +47,16 @@ final class OrbitAskSites {
         search?.cancel()
         search = nil
         wanted.removeAll()
-        icons.removeAll()
+        _icons.removeAll()
         iconRevision += 1
         names.removeAll()
     }
 
     /// Forgets every icon once a new `host` would be one too many, and has prose that shows one drop its mark.
     private func makeRoom(for host: String) {
-        guard icons[host] == nil, icons.count >= Self.iconLimit else { return }
-        if icons.values.contains(where: { $0 != nil }) { iconRevision += 1 }
-        icons.removeAll()
+        guard _icons[host] == nil, _icons.count >= Self.iconLimit else { return }
+        if _icons.values.contains(where: { $0 != nil }) { iconRevision += 1 }
+        _icons.removeAll()
     }
 
     // MARK: - Actions - Icons
@@ -64,10 +68,10 @@ final class OrbitAskSites {
 
     /// Looks for the icon of `host` from now on.
     func want(_ host: String) {
-        guard icons[host].flatMap(\.self) == nil else { return }
+        guard _icons[host].flatMap(\.self) == nil else { return }
         if let live = iconOfTab(for: host) {
             makeRoom(for: host)
-            icons[host] = .some(live)
+            _icons[host] = .some(live)
             iconRevision += 1
             return
         }
@@ -77,7 +81,7 @@ final class OrbitAskSites {
 
     /// Whether Ohm currently has a real cached favicon for `host` (never a placeholder globe).
     func hasIcon(for host: String) -> Bool {
-        icons[host].flatMap(\.self) != nil
+        _icons[host].flatMap(\.self) != nil
     }
 
     private func look(after delay: Duration = .zero) {
@@ -104,9 +108,9 @@ final class OrbitAskSites {
                 }
                 if icon != nil { wanted.remove(host) }
                 makeRoom(for: host)
-                let hadRealIcon = icons[host].flatMap(\.self) != nil
-                if icons[host] != .some(icon) {
-                    icons[host] = .some(icon)
+                let hadRealIcon = _icons[host].flatMap(\.self) != nil
+                if _icons[host] != .some(icon) {
+                    _icons[host] = .some(icon)
                     if icon != nil, !hadRealIcon { iconRevision += 1 }
                 }
             }
@@ -194,11 +198,14 @@ struct OrbitAskLinks: Equatable {
     let turn: BrowserAskTurn
     let threadID: UUID
     let spaceID: UUID?
+    var workspacePath: String? = nil
+    var isRemote: Bool = false
 
     // MARK: - Actions
 
     static func == (one: Self, other: Self) -> Bool {
         one.turn.id == other.turn.id && one.turn.citedPage == other.turn.citedPage && one.spaceID == other.spaceID
+            && one.workspacePath == other.workspacePath && one.isRemote == other.isRemote
     }
 
     /// The site whose icon goes before a link to `url`: only when Ohm has a real favicon for that site, and never for
@@ -252,7 +259,8 @@ extension AskSessionStore {
     func links(of turn: BrowserAskTurn, in thread: BrowserAskThread) -> OrbitAskLinks? {
         sites.map {
             OrbitAskLinks(
-                sites: $0, ask: self, turn: turn, threadID: thread.id, spaceID: turn.spaceID ?? thread.spaceID)
+                sites: $0, ask: self, turn: turn, threadID: thread.id, spaceID: turn.spaceID ?? thread.spaceID,
+                workspacePath: thread.workspacePath, isRemote: thread.hostDeviceID != nil)
         }
     }
 }

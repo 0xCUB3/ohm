@@ -783,14 +783,32 @@ public actor OhmUnixMCPServer {
                 return OhmMCPProtocol.stoppedReply(id: id, method: method)
             }
             var args = (params?["arguments"] as? [String: Any]) ?? [:]
-            // MCP clients get compact JPEG screenshots unless they ask for PNG.
-            if name == "browser_screenshot"
+            var targetArgs = args
+            // MCP clients get compact JPEG screenshots unless they ask for PNG (including through `tool_call`).
+            if name == AgentToolCatalog.toolCallToolName,
+                let nestedName = (args["name"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines),
+                !nestedName.isEmpty
+            {
+                guard nestedName != AgentToolCatalog.toolCallToolName, isAllowed(nestedName) else {
+                    return OhmMCPProtocol.error(id: id, code: -32601, message: "Tool not found: \(nestedName)")
+                }
+                var nestedArgs = (args["arguments"] as? [String: Any]) ?? [:]
+                if nestedName == "browser_screenshot"
+                    || (nestedName == "device" && (nestedArgs["action"] as? String)?.lowercased() == "screenshot"),
+                    nestedArgs["format"] == nil
+                {
+                    nestedArgs["format"] = "jpeg"
+                    args["arguments"] = nestedArgs
+                }
+                targetArgs = nestedArgs
+            } else if name == "browser_screenshot"
                 || (name == "device" && (args["action"] as? String)?.lowercased() == "screenshot"),
                 args["format"] == nil
             {
                 args["format"] = "jpeg"
+                targetArgs = args
             }
-            let targetTabID = ((args["tabID"] ?? args["tabId"] ?? args["tab_id"]) as? String).flatMap(
+            let targetTabID = ((targetArgs["tabID"] ?? targetArgs["tabId"] ?? targetArgs["tab_id"]) as? String).flatMap(
                 UUID.init(uuidString:))
             let policy = await context.policy(targetTabID: targetTabID).withExcludedToolNames(excluded)
             let dispatcher = await session.dispatcher(from: context.dispatcherSource)

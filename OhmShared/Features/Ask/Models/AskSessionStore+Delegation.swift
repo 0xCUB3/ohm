@@ -383,9 +383,14 @@ extension AskSessionStore {
     func subagentSummary(for threadID: UUID) -> AskSubagentSummary {
         _ = backgroundWorkRevision
         access(keyPath: \.threads)
+        return subagentSummarySnapshot(for: threadID)
+    }
+
+    /// Unobserved snapshot of subagent activity for shell summary computation.
+    func subagentSummarySnapshot(for threadID: UUID) -> AskSubagentSummary {
         guard let index = threadIndex(threadID) else { return .init() }
-        let parent = threads[index]
-        let children = childThreadIndices(of: threadID).map { threads[$0] }
+        let parent = threadSnapshot(at: index)
+        let children = childThreadIndices(of: threadID).map { threadSnapshot(at: $0) }
         let given = Dictionary(parent.delegatedTasks.map { ($0.childThreadID, $0) }, uniquingKeysWith: { $1 })
         var starts: [UUID: Date] = given.filter { $0.value.isOpen }.mapValues(\.startedAt)
         // A chat whose Mac is another one has its subagents here, but not the tasks it gave them.
@@ -393,7 +398,7 @@ extension AskSessionStore {
         where child.needsPersonsInput || given[child.id] == nil && (child.isRunning || child.remoteIsWorking) {
             starts[child.id] = starts[child.id] ?? child.runningTurn?.startedAt ?? child.updatedAt
         }
-        let jobs = awaitedBackgroundTasks(for: threadID)
+        let jobs = awaitedBackgroundTasksSnapshot(for: threadID)
         var waitingSince: Date?
         if !parent.isRunning {
             if let earliest = (starts.values + jobs.map(\.startedAt)).min() {
@@ -427,6 +432,10 @@ extension AskSessionStore {
     /// approvals and background waiting state.
     func effectiveLifecycleState(of thread: BrowserAskThread) -> BrowserAskLifecycleState {
         effectiveLifecycleState(of: thread, subagents: subagentSummary(for: thread.id))
+    }
+
+    func effectiveLifecycleStateSnapshot(of thread: BrowserAskThread) -> BrowserAskLifecycleState {
+        effectiveLifecycleState(of: thread, subagents: subagentSummarySnapshot(for: thread.id))
     }
 
     func effectiveLifecycleState(
@@ -543,9 +552,16 @@ extension AskSessionStore {
     /// Awaited background jobs currently keeping `threadID` alive across explicit registrations and live providers.
     func awaitedBackgroundTasks(for threadID: UUID) -> [AskPendingBackgroundTask] {
         _ = backgroundWorkRevision
+        access(keyPath: \.threads)
+        return awaitedBackgroundTasksSnapshot(for: threadID)
+    }
+
+    private func awaitedBackgroundTasksSnapshot(for threadID: UUID) -> [AskPendingBackgroundTask] {
         let registered = pendingBackgroundTasksByThread[threadID] ?? []
         var seen = Set<String>()
-        let remote = threadMetadata(threadID).flatMap { $0.hostDeviceID == nil ? nil : $0.remotePendingBackgroundTasks }
+        let remote = threadMetadataSnapshot(threadID).flatMap {
+            $0.hostDeviceID == nil ? nil : $0.remotePendingBackgroundTasks
+        }
         let all = registered + orchestration.pendingWorkProviders.flatMap { $0.tasks(threadID) } + (remote ?? [])
         return all.filter { seen.insert($0.id).inserted }
     }

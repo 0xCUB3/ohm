@@ -465,4 +465,63 @@ final class BrowserAskMathRendererTests: XCTestCase {
         XCTAssertEqual(
             OrbitAskMarkdown.strippingScratchpad(from: unclosedFence, isStreaming: true).text, unclosedFence)
     }
+
+    @MainActor
+    func testChunkedAndStreamingCodeHighlightingMatchesUnchunkedSpans() {
+        let swift = OrbitCodeLanguage.named("swift")
+        let source = [
+            "/* block comment",
+            "continues here */",
+            "let a = \"\"\"",
+            "multi line",
+            "\"\"\"",
+            "func greet(_ name: String) -> Int { return 42 }",
+        ].joined(separator: "\n")
+
+        let whole = swift.spans(in: source).map { "\($0.token):\($0.range.location):\($0.range.length)" }
+        var chunkedSpans: [OrbitCodeLanguage.Span] = []
+        var state = OrbitCodeLanguage.LexState()
+        var utf16Offset = 0
+        OrbitCodeLanguage.forEachChunk(in: source, limit: 18) { slice, _ in
+            let result = swift.spans(in: slice, from: state, cached: true)
+            for span in result.spans {
+                let shifted = NSRange(location: span.range.location + utf16Offset, length: span.range.length)
+                if let last = chunkedSpans.last, last.token == span.token,
+                    NSMaxRange(last.range) == shifted.location
+                {
+                    chunkedSpans[chunkedSpans.count - 1] = OrbitCodeLanguage.Span(
+                        token: last.token,
+                        range: NSRange(location: last.range.location, length: last.range.length + shifted.length))
+                } else {
+                    chunkedSpans.append(OrbitCodeLanguage.Span(token: span.token, range: shifted))
+                }
+            }
+            state = result.endState
+            utf16Offset += slice.utf16.count
+        }
+        let chunked = chunkedSpans.map { "\($0.token):\($0.range.location):\($0.range.length)" }
+        XCTAssertEqual(chunked, whole)
+
+        // Streaming incrementally by appending text produces the same attributed string as a full highlight.
+        OrbitCodeText.relieveMemoryPressure()
+        var streamed: [NSAttributedString] = []
+        for end in [20, 35, 55, source.count] {
+            streamed = OrbitCodeText.code(String(source.prefix(end)), in: swift, size: 13)
+        }
+        let combined = NSMutableAttributedString()
+        for part in streamed { combined.append(part) }
+        OrbitCodeText.relieveMemoryPressure()
+        let fresh = NSMutableAttributedString()
+        for part in OrbitCodeText.code(source, in: swift, size: 13) { fresh.append(part) }
+        XCTAssertTrue(combined.isEqual(to: fresh))
+    }
+
+    func testPrewarmPopulatesMarkdownOffMainActor() async {
+        OrbitAskMarkdown.relieveMemoryPressure()
+        let reply = "Intro.\n\n```swift\nlet x = 1\n```\n\nConclusion."
+        await Task.detached(priority: .utility) {
+            OrbitAskMarkdown.prewarm(reply)
+        }.value
+        XCTAssertEqual(OrbitAskMarkdown.pieces(of: reply).count, 3)
+    }
 }

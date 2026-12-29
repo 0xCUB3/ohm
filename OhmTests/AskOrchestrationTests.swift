@@ -1780,13 +1780,36 @@ final class AskStreamingInvalidationTests: XCTestCase {
 
         // Any screen that reads one chat, as the iPhone's does, hears every change to it.
         var readerInvalidations = 0
+        var textOnlyContentInvalidations = 0
+        var textSignalInvalidations = 0
+        var currentInvalidations = 0
         withObservationTracking {
             _ = store.thread(streaming.id)
         } onChange: {
             MainActor.assumeIsolated { readerInvalidations += 1 }
         }
-        store.setTurn(turnID, in: streaming.id, syncsShell: false, notifiesThreads: false) { $0.reply += "more" }
+        withObservationTracking {
+            store.observeContent(of: streaming.id)
+        } onChange: {
+            MainActor.assumeIsolated { textOnlyContentInvalidations += 1 }
+        }
+        withObservationTracking {
+            store.observeText(of: streaming.id)
+        } onChange: {
+            MainActor.assumeIsolated { textSignalInvalidations += 1 }
+        }
+        withObservationTracking {
+            _ = store.current(in: spaceID)
+        } onChange: {
+            MainActor.assumeIsolated { currentInvalidations += 1 }
+        }
+        store.setTurn(turnID, in: streaming.id, syncsShell: false, notifiesThreads: false, textOnly: true) {
+            $0.reply += "more"
+        }
         XCTAssertEqual(readerInvalidations, 1, "A reader of one chat must hear what is written in it")
+        XCTAssertEqual(textSignalInvalidations, 1, "Pure text deltas must wake the text-only pace observer")
+        XCTAssertEqual(textOnlyContentInvalidations, 0, "Pure text deltas must not invalidate structural content")
+        XCTAssertEqual(currentInvalidations, 0, "current(in:) must not wake on pure streaming text deltas")
 
         // Finishing the turn must notify list/shell observers once so status chrome updates.
         backend.emit(.completed("Done."), threadID: streaming.id)
@@ -1802,16 +1825,60 @@ final class AskStreamingInvalidationTests: XCTestCase {
             archive: OhmLocalArchive(url: FileManager.default.temporaryDirectory.appending(path: "\(UUID()).json")))
         store.threadsNewsPause = .milliseconds(20)
         store.isSpaceLocked = { _ in false }
-        let chat = store.startThread(in: UUID())
+        let spaceID = UUID()
+        let chat = store.startThread(in: spaceID)
         store.send("hello", in: chat.id)
         let turnID = try XCTUnwrap(store.threadMetadataSnapshot(chat.id)?.turns.last?.id)
+        var shellInvalidations = 0
+        var currentInvalidations = 0
+        withObservationTracking {
+            _ = store.shellStatusSummaries(in: spaceID)
+        } onChange: {
+            MainActor.assumeIsolated { shellInvalidations += 1 }
+        }
+        withObservationTracking {
+            _ = store.current(in: spaceID)
+        } onChange: {
+            MainActor.assumeIsolated { currentInvalidations += 1 }
+        }
         let told = expectation(description: "The list heard")
         withObservationTracking {
             _ = store.threads
         } onChange: {
             told.fulfill()
         }
-        store.setTurn(turnID, in: chat.id, syncsShell: false, notifiesThreads: false) { $0.reply += "a word" }
+        store.setTurn(turnID, in: chat.id, syncsShell: false, notifiesThreads: false, textOnly: true) {
+            $0.reply += "a word"
+        }
+        XCTAssertEqual(currentInvalidations, 0, "current(in:) must stay quiet while streaming deltas flow")
+        XCTAssertEqual(shellInvalidations, 0, "Shell summaries must stay quiet while streaming deltas flow")
         await fulfillment(of: [told], timeout: 5)
+        XCTAssertEqual(shellInvalidations, 0, "Shell summaries must stay quiet on the tellThreadsSoon tick")
+
+        // A genuine lifecycle state change with syncsShell: false must still reach the shell promptly.
+        withObservationTracking {
+            _ = store.current(in: spaceID)
+        } onChange: {
+            MainActor.assumeIsolated { currentInvalidations += 1 }
+        }
+        let beforeLifecycle = currentInvalidations
+        store.setTurn(turnID, in: chat.id, syncsShell: false, notifiesThreads: false) {
+            $0.isReconnecting = true
+        }
+        XCTAssertGreaterThan(shellInvalidations, 0, "Shell summaries must update on lifecycle state changes")
+        XCTAssertGreaterThan(
+            currentInvalidations, beforeLifecycle, "current(in:) must update on lifecycle state changes")
+    }
+
+    func testPaceFollowIgnoresStaleOlderPrefixOfSameRunningTurn() {
+        let pace = OrbitAskPace()
+        pace.setActive(false)
+        let id = UUID()
+        let newer = BrowserAskTurn(id: id, prompt: "Hi", reply: "Hello world", state: .running)
+        let stale = BrowserAskTurn(id: id, prompt: "Hi", reply: "Hello", state: .running)
+        pace.follow(newer)
+        XCTAssertEqual(pace.reply(of: newer), "Hello world")
+        pace.follow(stale)
+        XCTAssertEqual(pace.reply(of: newer), "Hello world")
     }
 }

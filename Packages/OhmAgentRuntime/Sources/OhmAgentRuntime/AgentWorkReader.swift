@@ -121,15 +121,27 @@ struct AgentWorkReader {
     private mutating func started(
         _ id: String, tool: String, kind: HarnessToolKind, _ input: [String: Any]?
     ) -> HarnessEvent? {
+        var effectiveTool = tool
+        var effectiveInput = input
+        var effectiveKind = kind
+        if HarnessToolKind.canonicalOhmToolName(tool) == AgentToolCatalog.toolCallToolName,
+            let nested = input?["name"] as? String, !nested.isEmpty
+        {
+            effectiveTool = nested
+            effectiveInput = input?["arguments"] as? [String: Any]
+            effectiveKind = ClaudeCodeHarness.toolDetail(name: nested, input: effectiveInput).kind
+        }
         let call = Call(
-            tool: HarnessToolKind.canonicalOhmToolName(tool), kind: HarnessToolKind.ohmToolKind(for: tool) ?? kind,
-            isOhms: HarnessToolKind.isOhmToolName(tool),
-            file: input?["startLine"] == nil && input?["endLine"] == nil ? input.flatMap(Self.path) : nil)
+            tool: HarnessToolKind.canonicalOhmToolName(effectiveTool),
+            kind: HarnessToolKind.ohmToolKind(for: effectiveTool) ?? effectiveKind,
+            isOhms: HarnessToolKind.isOhmToolName(effectiveTool),
+            file: effectiveInput?["startLine"] == nil && effectiveInput?["endLine"] == nil
+                ? effectiveInput.flatMap(Self.path) : nil)
         calls[id] = call
-        guard !call.isPrivate, let input else { return nil }
-        var work = Self.given(input, to: call)
-        if call.kind == .edit, let path = Self.path(in: input) {
-            let content = input["content"] as? String
+        guard !call.isPrivate, let effectiveInput else { return nil }
+        var work = Self.given(effectiveInput, to: call)
+        if call.kind == .edit, let path = Self.path(in: effectiveInput) {
+            let content = effectiveInput["content"] as? String
             if let content, let old = files[path] {
                 work.changes = [AgentFileChange(path: path, from: old, to: content)]
             }
@@ -281,7 +293,13 @@ struct AgentWorkReader {
         if call.isQuestion {
             return AgentStepWork(output: UserQuestionResponse.summary(ofResult: text, details: details))
         }
-        let object = call.isOhms ? text.flatMap(OhmJSON.parseObject) : nil
+        let object: [String: Any]? =
+            if call.isOhms, let text {
+                OhmJSON.parseObject(text)
+                    ?? text.split(separator: "\n", maxSplits: 1).first.flatMap { OhmJSON.parseObject(String($0)) }
+            } else {
+                nil
+            }
         switch call.kind {
         case .command:
             if let object {

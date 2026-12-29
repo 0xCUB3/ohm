@@ -256,9 +256,21 @@ public enum OhmMCPProtocol {
         let full: [[String: Any]]
     }
 
-    private static let mcpToolSchemas: [CachedToolSchema] = decodeSchemas(AgentToolCatalog.mcpTools)
-    private static let askMCPToolSchemas: [CachedToolSchema] = decodeSchemas(AgentToolCatalog.askMCPTools)
-    private static let toolsListCache = Mutex<[Bool: CachedToolsList]>([:])
+    private static let eagerToolSchemas: [CachedToolSchema] = decodeSchemas(AgentToolCatalog.eagerTools)
+    private static let toolsListCache = Mutex<CachedToolsList?>(nil)
+
+    static func toolSchemaDictionary(
+        for definition: AgentToolDefinition, descriptionOverride: String? = nil, pack: AskPack = .current
+    ) -> [String: Any] {
+        let entry = decodeSchemas([definition])[0]
+        var tool: [String: Any] = [
+            "name": entry.name,
+            "description": descriptionOverride ?? pack.description(ofTool: entry.name),
+            "inputSchema": entry.schema,
+        ]
+        if !entry.annotations.isEmpty { tool["annotations"] = entry.annotations }
+        return tool
+    }
 
     private static func decodeSchemas(_ definitions: [AgentToolDefinition]) -> [CachedToolSchema] {
         definitions.map { def in
@@ -278,16 +290,17 @@ public enum OhmMCPProtocol {
         }
     }
 
-    /// `includeWorkspaceTools` selects the Ask agent tool list (adds orchestration and `ask_question`).
+    /// Serves the compact eager tool catalog (`browser_*` core + `tool_search`/`tool_call`).
+    /// Deferred tools are discovered via `tool_search` and invoked via `tool_call`.
     public static func toolsListResult(
-        includeWorkspaceTools: Bool = false,
+        includeWorkspaceTools _: Bool = false,
         excludedTools: Set<String> = [],
         pack: AskPack = .current
     ) -> [String: Any] {
-        let schemas = includeWorkspaceTools ? askMCPToolSchemas : mcpToolSchemas
+        let schemas = eagerToolSchemas
         let descriptions = schemas.map { pack.description(ofTool: $0.name) }
         let cached = toolsListCache.withLock { cache -> CachedToolsList in
-            if let hit = cache[includeWorkspaceTools], hit.descriptions == descriptions { return hit }
+            if let hit = cache, hit.descriptions == descriptions { return hit }
             let full: [[String: Any]] = zip(schemas, descriptions).map { entry, description in
                 var tool: [String: Any] = [
                     "name": entry.name,
@@ -298,7 +311,7 @@ public enum OhmMCPProtocol {
                 return tool
             }
             let built = CachedToolsList(descriptions: descriptions, full: full)
-            cache[includeWorkspaceTools] = built
+            cache = built
             return built
         }
         if excludedTools.isEmpty { return ["tools": cached.full] }
@@ -361,9 +374,18 @@ public enum OhmMCPProtocol {
                 "isError": false,
             ]
         }
-        var reply = toolTextResult(
-            (result.toolName == "computer" ? outline(in: result.contentJSON) : nil) ?? result.contentJSON,
-            isError: result.isError)
+        let formattedText: String? =
+            if result.isError {
+                nil
+            } else {
+                switch result.toolName {
+                case "computer": outline(in: result.contentJSON)
+                case "browser_snapshot": framedText(in: result.contentJSON, bodyKey: "tree")
+                case "browser_read": framedParagraphs(in: result.contentJSON)
+                default: nil
+                }
+            }
+        var reply = toolTextResult(formattedText ?? result.contentJSON, isError: result.isError)
         // The picture itself saves an agent the call that opens its file.
         if result.toolName == "computer", let meta = OhmJSON.parseObject(result.contentJSON),
             let path = meta["path"] as? String, let mimeType = meta["mimeType"] as? String,
@@ -379,11 +401,32 @@ public enum OhmMCPProtocol {
     private static func outline(in json: String) -> String? {
         guard var answer = OhmJSON.parseObject(json), let outline = answer.removeValue(forKey: "outline") as? String
         else { return nil }
-        let isChange = answer.removeValue(forKey: "changesOnly") != nil
+        let isChange = (answer.removeValue(forKey: "changesOnly") as? Bool) == true
         if answer["ok"] as? Bool == true { answer["ok"] = nil }
         answer["unchanged"] = nil
         let news = answer.isEmpty ? nil : OhmJSON.string(answer)
         return [news, isChange ? "Changed:" : nil, outline].compactMap(\.self).joined(separator: "\n")
+    }
+
+    /// Plain-text framing (header JSON line + raw body) to avoid JSON `\n`/`\"` escaping bloat.
+    private static func framedText(in json: String, bodyKey: String) -> String? {
+        guard var answer = OhmJSON.parseObject(json), let body = answer.removeValue(forKey: bodyKey) as? String,
+            !body.isEmpty
+        else { return nil }
+        let header = answer.isEmpty ? "{}" : OhmJSON.string(answer)
+        return "\(header)\n\(body)"
+    }
+
+    /// Plain-text framing for single-page `browser_read` replies (header JSON line + raw paragraphs).
+    /// Falls back to JSON when empty or when any paragraph contains a blank line so restoration stays lossless.
+    private static func framedParagraphs(in json: String) -> String? {
+        guard var answer = OhmJSON.parseObject(json),
+            let paragraphs = answer.removeValue(forKey: "paragraphs") as? [String],
+            !paragraphs.isEmpty,
+            !paragraphs.contains(where: { $0.contains("\n\n") })
+        else { return nil }
+        let header = answer.isEmpty ? "{}" : OhmJSON.string(answer)
+        return "\(header)\n\(paragraphs.joined(separator: "\n\n"))"
     }
 
     public static func toolTextResult(_ text: String, isError: Bool) -> [String: Any] {

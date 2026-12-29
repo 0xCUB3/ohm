@@ -121,21 +121,31 @@ struct OrchestrationAndCodexTests {
         #expect(detail?.target == "swift test --filter Foo")
     }
 
-    @Test("MCP tools/list includes orchestration only for Ask sockets and honors excluded tools")
-    func mcpToolsFiltering() {
-        let askTools =
-            ((OhmMCPProtocol.toolsListResult(includeWorkspaceTools: true, excludedTools: ["workspace_run"])["tools"]
+    @Test("MCP tools/list serves eager tools and tool_search exposes orchestration only for Ask sockets")
+    func mcpToolsFiltering() async {
+        let eagerAsk =
+            ((OhmMCPProtocol.toolsListResult(includeWorkspaceTools: true, excludedTools: ["browser_search"])["tools"]
             as? [[String: Any]]) ?? []).compactMap { $0["name"] as? String }
-        #expect(askTools.contains("delegate_task"))
-        #expect(askTools.contains("orchestrator_capabilities"))
-        #expect(askTools.contains("thread"))
-        #expect(!askTools.contains("workspace_run"))
+        #expect(Set(eagerAsk) == AgentToolCatalog.eagerToolNames.subtracting(["browser_search"]))
+        #expect(eagerAsk.contains("tool_search") && eagerAsk.contains("tool_call"))
 
-        let externalTools =
-            ((OhmMCPProtocol.toolsListResult(includeWorkspaceTools: false)["tools"] as? [[String: Any]]) ?? [])
+        let askDispatcher = AgentToolDispatcher(allowedToolNames: AgentToolCatalog.askMCPToolNames)
+        let askSearch = await askDispatcher.dispatch(
+            AgentToolCall(
+                name: "tool_search",
+                argumentsJSON: #"{"queries":["delegate_task","orchestrator_capabilities","thread"]}"#))
+        let askFound = Set(
+            ((OhmJSON.parseObject(askSearch.contentJSON)?["tools"] as? [[String: Any]]) ?? [])
+                .compactMap { $0["name"] as? String })
+        #expect(askFound == ["delegate_task", "orchestrator_capabilities", "thread"])
+
+        let externalDispatcher = AgentToolDispatcher(allowedToolNames: AgentToolCatalog.mcpToolNames)
+        let extSearch = await externalDispatcher.dispatch(
+            AgentToolCall(name: "tool_search", argumentsJSON: #"{"queries":["delegate_task","thread"]}"#))
+        let extFound =
+            ((OhmJSON.parseObject(extSearch.contentJSON)?["tools"] as? [[String: Any]]) ?? [])
             .compactMap { $0["name"] as? String }
-        #expect(!externalTools.contains("delegate_task"))
-        #expect(!externalTools.contains("thread"))
+        #expect(extFound.isEmpty)
     }
 
     @Test("AgentWorktreeManager creates isolated checkout from HEAD without uncommitted edits")

@@ -18,6 +18,7 @@ internal final class AskDeltaBatcher {
     private var flushTask: Task<Void, Never>?
     private var flushAt: ContinuousClock.Instant?
     private var lastFlush: ContinuousClock.Instant
+    private var lastTextFlush: ContinuousClock.Instant
     private var hasFlushedText = false
     private let interval: Duration
     private let onFlush: @MainActor (String, String, [String: String]) -> Void
@@ -27,6 +28,7 @@ internal final class AskDeltaBatcher {
     init(interval: Duration, onFlush: @escaping @MainActor (String, String, [String: String]) -> Void) {
         self.interval = interval
         self.lastFlush = .now - interval
+        self.lastTextFlush = .now - Self.maxTextInterval
         self.onFlush = onFlush
     }
 
@@ -58,9 +60,24 @@ internal final class AskDeltaBatcher {
         text = ""
         reasoning = ""
         output = [:]
-        if !flushedText.isEmpty { hasFlushedText = true }
-        lastFlush = .now
+        let now = ContinuousClock.now
+        if !flushedText.isEmpty {
+            hasFlushedText = true
+            lastTextFlush = now
+        }
+        if !flushedReasoning.isEmpty || !flushedOutput.isEmpty { lastFlush = now }
         onFlush(flushedText, flushedReasoning, flushedOutput)
+    }
+
+    private func flushTextNow() {
+        guard !text.isEmpty else { return }
+        let flushedText = text
+        text = ""
+        hasFlushedText = true
+        let now = ContinuousClock.now
+        lastTextFlush = now
+        if reasoning.isEmpty && output.isEmpty { lastFlush = now }
+        onFlush(flushedText, "", [:])
     }
 
     func cancel() {
@@ -70,19 +87,43 @@ internal final class AskDeltaBatcher {
     }
 
     private func schedule() {
-        let effectiveInterval = text.isEmpty ? interval : min(interval, Self.maxTextInterval)
-        let target = lastFlush + effectiveInterval
-        if (!hasFlushedText && !text.isEmpty) || ContinuousClock.now >= target {
+        let now = ContinuousClock.now
+        let hasStructural = !reasoning.isEmpty || !output.isEmpty
+        let hasText = !text.isEmpty
+        let structuralTarget = hasStructural ? lastFlush + interval : nil
+        if let structuralTarget, now >= structuralTarget {
             flushNow()
             return
         }
+        if hasText, !hasFlushedText || now >= lastTextFlush + Self.maxTextInterval {
+            flushTextNow()
+            guard hasStructural else {
+                flushTask?.cancel()
+                flushTask = nil
+                flushAt = nil
+                return
+            }
+        }
+        let textTarget = text.isEmpty ? nil : lastTextFlush + min(interval, Self.maxTextInterval)
+        guard let target = [structuralTarget, textTarget].compactMap(\.self).min() else { return }
         if let flushAt, flushAt <= target { return }
         flushTask?.cancel()
         flushAt = target
         flushTask = Task { @MainActor [weak self] in
             try? await Task.sleep(until: target, clock: .continuous)
-            guard !Task.isCancelled else { return }
-            self?.flushNow()
+            guard !Task.isCancelled, let self else { return }
+            self.flushTask = nil
+            self.flushAt = nil
+            if (!self.reasoning.isEmpty || !self.output.isEmpty)
+                && ContinuousClock.now >= self.lastFlush + self.interval
+            {
+                self.flushNow()
+            } else if !self.text.isEmpty {
+                self.flushTextNow()
+                self.schedule()
+            } else {
+                self.schedule()
+            }
         }
     }
 }

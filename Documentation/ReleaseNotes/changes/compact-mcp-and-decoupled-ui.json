@@ -1,0 +1,16 @@
+{
+  "entries": [
+    {
+      "id": "compact-mcp-tool-catalog-and-warm-context",
+      "category": "improved",
+      "platforms": ["mac"],
+      "message": "Cut agent tool catalog overhead by over 80% with on-demand tool discovery and deduplicated warm-session context."
+    },
+    {
+      "id": "decoupled-ask-streaming-and-120hz-panels",
+      "category": "improved",
+      "platforms": ["mac", "ios"],
+      "message": "Decoupled streaming Ask updates, off-main Markdown and code highlighting, and sidebar layout settling for smoother scrolling and panel animations."
+    }
+  ]
+}
