@@ -150,7 +150,7 @@ final class AskRestartRecoveryTests: XCTestCase {
     // MARK: - Actions - Staying put
 
     func testWhatIsThePersonsToDecideNeverGoesOn() async throws {
-        typealias Step = @MainActor (AskSessionStore, RestartStubBackend, UUID) async throws -> Void
+        typealias Step = @MainActor (AskSessionStore, TestBrowserAskBackend, UUID) async throws -> Void
         let nothing: Step = { _, _, _ in }
         let approval = BrowserAskApproval(id: UUID(), summary: "Pay", site: "example.com", toolName: "browser_act")
         let secret = BrowserAskSecretPrompt(
@@ -168,14 +168,14 @@ final class AskRestartRecoveryTests: XCTestCase {
             (
                 "failed",
                 { store, backend, id in
-                    backend.emit(.failed("There's an issue with the selected model"), in: id)
+                    backend.emit(.failed("There's an issue with the selected model"), threadID: id)
                     try await waitUntil { store.thread(id)?.isRunning == false }
                 }, nothing, 0
             ),
             (
                 "awaiting approval",
                 { store, backend, id in
-                    backend.emit(.approval(approval), in: id)
+                    backend.emit(.approval(approval), threadID: id)
                     try await waitUntil { store.thread(id)?.pendingApproval != nil }
                 }, nothing, 0
             ),
@@ -249,13 +249,25 @@ final class AskRestartRecoveryTests: XCTestCase {
         root.appending(path: "\(name)/restart-recovery.json")
     }
 
+    private func makeBackend() -> TestBrowserAskBackend {
+        TestBrowserAskBackend(
+            providers: [
+                BrowserAskProvider(
+                    id: "claude", title: "Claude Code", symbol: "sparkles",
+                    models: [
+                        BrowserAskModel(
+                            id: "sonnet", title: "Sonnet", efforts: [], defaultEffortID: "high", isDefault: true)
+                    ], isReady: true)
+            ], stopsStreamOnStop: true)
+    }
+
     /// Opens Ask on what the last launch left, `delay` seconds from now.
     private func launch(
         _ name: String = "ask", after delay: TimeInterval = 0
-    ) async -> (store: AskSessionStore, backend: RestartStubBackend) {
-        let backend = RestartStubBackend()
+    ) async -> (store: AskSessionStore, backend: TestBrowserAskBackend) {
+        let backend = makeBackend()
         let store = AskSessionStore(
-            local: backend, remote: RestartStubBackend(),
+            local: backend, remote: makeBackend(),
             deviceLink: DeviceLinkSessionStore(bridge: OhmDeviceLinkBridge(), hosting: nil),
             archive: OhmLocalArchive(url: root.appending(path: "\(name)/threads.json")))
         store.isSpaceLocked = { _ in false }
@@ -276,39 +288,4 @@ final class AskRestartRecoveryTests: XCTestCase {
         try await Task.sleep(for: .milliseconds(20))
     }
 
-}
-
-@MainActor
-private final class RestartStubBackend: BrowserAskBackend {
-    private(set) var requests: [BrowserAskTurnRequest] = []
-    private var continuations: [UUID: AsyncStream<BrowserAskEvent>.Continuation] = [:]
-
-    func providers() async -> [BrowserAskProvider] {
-        [
-            BrowserAskProvider(
-                id: "claude", title: "Claude Code", symbol: "sparkles",
-                models: [
-                    BrowserAskModel(
-                        id: "sonnet", title: "Sonnet", efforts: [], defaultEffortID: "high", isDefault: true)
-                ], isReady: true)
-        ]
-    }
-
-    func run(_ request: BrowserAskTurnRequest) -> AsyncStream<BrowserAskEvent> {
-        requests.append(request)
-        return AsyncStream { continuations[request.threadID] = $0 }
-    }
-
-    func emit(_ event: BrowserAskEvent, in threadID: UUID) { continuations[threadID]?.yield(event) }
-
-    func complete(_ threadID: UUID, _ reply: String = "Done") {
-        emit(.completed(reply), in: threadID)
-        continuations.removeValue(forKey: threadID)?.finish()
-    }
-
-    func stop(threadID: UUID, turnID: UUID, remoteSessionID: UUID?, hostDeviceID: UUID?) async {
-        continuations.removeValue(forKey: threadID)?.finish()
-    }
-    func answer(approvalID: UUID, allowed: Bool, always: Bool, hostDeviceID: UUID?) async -> Bool { false }
-    func shutdown() async {}
 }
