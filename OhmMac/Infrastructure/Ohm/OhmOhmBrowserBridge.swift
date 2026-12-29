@@ -2074,7 +2074,6 @@ final class OhmOhmBrowserBridge: OhmBrowserBridge {
             }
         }
         await mark(kind, at: rect, on: page, tabID: tabID)
-        if Self.isOnScreen(page) { try await Task.sleep(for: OhmAgentPointerView.lead) }
         if frame == nil, case .type(let text, let clearFirst) = kind, let editor = prepared.editor {
             guard await mayAskEditors(of: page, tabID: tabID) else { return nil }
             try ensureSnapshotGeneration(expectedGeneration, for: tabID, ref: ref)
@@ -2362,7 +2361,8 @@ final class OhmOhmBrowserBridge: OhmBrowserBridge {
     static func isOnScreen(_ page: BrowserPage) -> Bool {
         let view = page.nativeView
         guard let window = view.window else { return false }
-        return window.isVisible && !window.isMiniaturized && !view.isHiddenOrHasHiddenAncestor
+        return window.isVisible && !window.isMiniaturized && !window.ignoresMouseEvents
+            && !view.isHiddenOrHasHiddenAncestor
     }
 
     func takeTurn(on page: BrowserPage, tabID: UUID) async throws {
