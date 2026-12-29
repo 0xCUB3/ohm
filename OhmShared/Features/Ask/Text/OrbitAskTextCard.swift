@@ -47,20 +47,17 @@ struct OrbitAskCodeBlockView: View {
         let path = fence?.split(separator: ":", maxSplits: 1).dropFirst().first.map(String.init)
         return named ?? path ?? fence?.split(whereSeparator: \.isWhitespace).first.map(String.init) ?? ""
     }
-    private var headerTitle: String {
-        title.isEmpty ? String(localized: "Code") : title
-    }
-    private var language: OrbitCodeLanguage {
-        let named = OrbitCodeLanguage.named(fence)
-        return named.id.isEmpty ? OrbitCodeLanguage.ofFile(title) : named
-    }
 
     // MARK: - Body
 
     var body: some View {
+        let resolvedTitle = title
+        let header = resolvedTitle.isEmpty ? String(localized: "Code") : resolvedTitle
+        let named = OrbitCodeLanguage.named(fence)
+        let resolvedLanguage = named.id.isEmpty ? OrbitCodeLanguage.ofFile(resolvedTitle) : named
         OrbitAskTextCard {
             HStack(spacing: 6) {
-                Text(verbatim: headerTitle)
+                Text(verbatim: header)
                     .font(.system(size: 11, weight: .medium, design: .monospaced))
                     .foregroundStyle(.secondary)
                     .lineLimit(1)
@@ -78,13 +75,14 @@ struct OrbitAskCodeBlockView: View {
             .padding(.trailing, 6)
             .padding(.vertical, 4)
         } content: {
+            let parts = OrbitCodeText.code(code, in: resolvedLanguage, size: size)
             if wraps {
-                OrbitAskText(parts: OrbitCodeText.code(code, in: language, size: size), shape: .flow, found: found)
+                OrbitAskText(parts: parts, shape: .flow, found: found)
                     .padding(.horizontal, 12)
                     .padding(.vertical, 9)
             } else {
                 ScrollView(.horizontal, showsIndicators: false) {
-                    OrbitAskText(parts: OrbitCodeText.code(code, in: language, size: size), shape: .hug, found: found)
+                    OrbitAskText(parts: parts, shape: .hug, found: found)
                         .padding(.horizontal, 12)
                         .padding(.vertical, 9)
                 }

@@ -29,6 +29,11 @@ final class OrbitAskTurnPlaces {
         fileprivate func lies(in range: ClosedRange<CGFloat>) -> Bool {
             top <= range.upperBound && top + height >= range.lowerBound
         }
+        fileprivate func distance(to range: ClosedRange<CGFloat>) -> CGFloat {
+            if top + height < range.lowerBound { return range.lowerBound - (top + height) }
+            if top > range.upperBound { return top - range.upperBound }
+            return 0
+        }
     }
 
     // MARK: - Static Variables
@@ -56,6 +61,7 @@ final class OrbitAskTurnPlaces {
     @ObservationIgnored private var width: CGFloat = 0
     @ObservationIgnored private var shift: CGFloat = 0
     @ObservationIgnored private var resting: Task<Void, Never>?
+    @ObservationIgnored private var prewarmTask: Task<Void, Never>?
     @ObservationIgnored private var lastLookTime: ContinuousClock.Instant = .now
     @ObservationIgnored private var lastRoom: CGFloat = 0
 
@@ -114,7 +120,8 @@ final class OrbitAskTurnPlaces {
         let nextOrder = turns.map(\.id)
         if opening {
             resting?.cancel()
-            (resting, goal, shift, width, offset) = (nil, nil, 0, 0, 0)
+            prewarmTask?.cancel()
+            (resting, prewarmTask, goal, shift, width, offset) = (nil, nil, nil, 0, 0, 0)
             pendingPrependIDs.removeAll(keepingCapacity: true)
             let turnIDs = Set(nextOrder)
             slots = slots.filter { turnIDs.contains($0.key) }
@@ -133,7 +140,22 @@ final class OrbitAskTurnPlaces {
         if !opening, start < lastStartIndex { pendingPrependIDs.formUnion(order[start..<lastStartIndex]) }
         lastStartIndex = start
         realize(order.suffix(opening ? 3 : 1))
+        if opening { startPrewarm(turns[start...]) }
         topsRevision &+= 1
+    }
+
+    private func startPrewarm(_ turns: ArraySlice<BrowserAskTurn>) {
+        let items = turns.reversed().compactMap { turn -> (reply: String, page: BrowserAskReadPage?)? in
+            guard !turn.state.isRunning, !turn.reply.isEmpty else { return nil }
+            return (turn.reply, turn.citedPage)
+        }
+        guard !items.isEmpty else { return }
+        prewarmTask = Task.detached(priority: .utility) {
+            for item in items {
+                if Task.isCancelled { break }
+                OrbitAskMarkdown.prewarm(item.reply, about: item.page)
+            }
+        }
     }
 
     func loadEarlierTurns() {
@@ -191,13 +213,23 @@ final class OrbitAskTurnPlaces {
         (self.offset, lastRoom, lastLookTime) = (offset, room, .now)
         guard room > 0 else { return }
         let (near, seen) = (range(Self.reach, room), range(0.25, room))
-        var isBusy = false
+        let viewport = offset...(offset + room)
+        var (nearest, bestDistance): (Slot?, CGFloat) = (nil, .infinity)
         for id in order[tailStart...] {
             let slot = slot(of: id)
-            if !slot.isReal, slot.lies(in: seen) || (slot.lies(in: near) && !isBusy) {
-                (slot.isReal, isBusy) = (true, true)
+            guard !slot.isReal else { continue }
+            if slot.lies(in: seen) {
+                slot.isReal = true
+                nearest = nil
+                bestDistance = -1
+            } else if bestDistance >= 0, slot.lies(in: near) {
+                let distance = slot.distance(to: viewport)
+                if distance < bestDistance {
+                    (nearest, bestDistance) = (slot, distance)
+                }
             }
         }
+        nearest?.isReal = true
         scheduleRest()
     }
 
@@ -233,10 +265,11 @@ final class OrbitAskTurnPlaces {
                 let room = self.lastRoom
                 guard room > 0 else { break }
                 let ahead = self.range(Self.ahead, room)
+                let viewport = self.offset...(self.offset + room)
                 var (next, bestDistance): (Slot?, CGFloat) = (nil, .infinity)
                 for id in self.order[self.tailStart...] {
                     let slot = self.slot(of: id)
-                    let distance = abs(slot.top - self.offset)
+                    let distance = slot.distance(to: viewport)
                     if !slot.isReal, slot.lies(in: ahead), distance < bestDistance {
                         (next, bestDistance) = (slot, distance)
                     }
