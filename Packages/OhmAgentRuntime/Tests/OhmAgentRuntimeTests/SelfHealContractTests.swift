@@ -101,18 +101,41 @@ struct SelfHealContractTests {
         }
     }
 
-    @Test("External MCP tool catalog hides self-heal tools while internal Ask exposes them")
-    func mcpToolCatalogBoundary() {
+    @Test("External MCP tool catalog hides self-heal tools while internal Ask exposes them via deferred discovery")
+    func mcpToolCatalogBoundary() async throws {
+        #expect(!AgentToolCatalog.mcpToolNames.contains("ohm_diagnose"))
+        #expect(!AgentToolCatalog.mcpToolNames.contains("ohm_repair"))
+        #expect(AgentToolCatalog.askMCPToolNames.contains("ohm_diagnose"))
+        #expect(AgentToolCatalog.askMCPToolNames.contains("ohm_repair"))
+
         let externalTools =
             (OhmMCPProtocol.toolsListResult(includeWorkspaceTools: false)["tools"] as? [[String: Any]]) ?? []
         let externalNames = Set(externalTools.compactMap { $0["name"] as? String })
         #expect(!externalNames.contains("ohm_diagnose"))
         #expect(!externalNames.contains("ohm_repair"))
 
+        // Self-heal tools stay deferred out of the compact eager tools/list and are discoverable only inside Ask.
         let askTools = (OhmMCPProtocol.toolsListResult(includeWorkspaceTools: true)["tools"] as? [[String: Any]]) ?? []
         let askNames = Set(askTools.compactMap { $0["name"] as? String })
-        #expect(askNames.contains("ohm_diagnose"))
-        #expect(askNames.contains("ohm_repair"))
+        #expect(!askNames.contains("ohm_diagnose"))
+        #expect(!askNames.contains("ohm_repair"))
+
+        let dispatcher = AgentToolDispatcher(bridge: StubSelfHealBridge())
+        let internalSearch = await dispatcher.dispatch(
+            AgentToolCall(name: AgentToolCatalog.toolSearchToolName, argumentsJSON: #"{"query":"repair"}"#),
+            context: AgentPolicyContext(allowInternalAskTools: true)
+        )
+        #expect(!internalSearch.isError)
+        #expect(internalSearch.contentJSON.contains("ohm_diagnose"))
+        #expect(internalSearch.contentJSON.contains("ohm_repair"))
+
+        let externalSearch = await dispatcher.dispatch(
+            AgentToolCall(name: AgentToolCatalog.toolSearchToolName, argumentsJSON: #"{"query":"repair"}"#),
+            context: AgentPolicyContext(allowInternalAskTools: false)
+        )
+        #expect(!externalSearch.isError)
+        #expect(!externalSearch.contentJSON.contains("ohm_diagnose"))
+        #expect(!externalSearch.contentJSON.contains("ohm_repair"))
     }
 
     @Test("External clients are blocked at dispatcher and inside nested browser_repl")

@@ -5818,7 +5818,9 @@ public actor AgentToolDispatcher {
             queries = ["*"]
         }
         let eligible = AgentToolCatalog.allTools.filter {
-            (allowedToolNames?.contains($0.name) ?? true) && !context.excludedToolNames.contains($0.name)
+            (allowedToolNames?.contains($0.name) ?? true)
+                && !context.excludedToolNames.contains($0.name)
+                && (context.allowInternalAskTools || !AgentToolCatalog.selfHealToolNames.contains($0.name))
         }
         let eligibleByName = Dictionary(uniqueKeysWithValues: eligible.map { ($0.name.lowercased(), $0) })
         let deferred = eligible.filter { AgentToolCatalog.deferredToolNames.contains($0.name) }
@@ -5867,6 +5869,11 @@ public actor AgentToolDispatcher {
             "simulator": ["device"],
             "emulator": ["device"],
             "mac": ["computer"],
+            "diagnose": ["ohm_diagnose"],
+            "repair": ["ohm_repair", "ohm_diagnose"],
+            "broken": ["ohm_diagnose"],
+            "adblock": ["ohm_diagnose"],
+            "heal": ["ohm_diagnose", "ohm_repair"],
         ]
 
         for rawQuery in queries {

@@ -262,20 +262,35 @@ struct OrbitAskProse {
         var seen = Set<String>()
         var pictures: [BrowserAskMathParser.Picture] = []
         var hasOtherText = false
-        let attributed = BrowserAskRichParagraph.inlineMarkdown(body)
-        for run in attributed.runs {
-            let chunk = String(attributed[run.range].characters)
-            guard let url = run.link, let fileLink = ChatFileLink(url: url), fileLink.isImage else {
-                if chunk.contains(where: { !$0.isWhitespace && !$0.isPunctuation }) {
-                    hasOtherText = true
+        for inlineRun in BrowserAskRichParagraph.inlineRuns(in: body) {
+            switch inlineRun {
+            case .attributed(let attributed):
+                for run in attributed.runs {
+                    let chunk = String(attributed[run.range].characters)
+                    guard let url = run.link, let fileLink = ChatFileLink(url: url), fileLink.isImage else {
+                        if chunk.contains(where: { !$0.isWhitespace && !$0.isPunctuation }) {
+                            hasOtherText = true
+                        }
+                        continue
+                    }
+                    let source =
+                        localWorkspace.flatMap { ChatFileLink.resolve(fileLink.path, in: $0) } ?? fileLink.path
+                    guard seen.insert(source).inserted else { continue }
+                    pictures.append(
+                        BrowserAskMathParser.Picture(
+                            name: chunk.isEmpty ? fileLink.filename : chunk, source: source))
                 }
-                continue
+            case .math(_, let raw, let link):
+                guard let url = link, let fileLink = ChatFileLink(url: url), fileLink.isImage else {
+                    hasOtherText = true
+                    continue
+                }
+                let source =
+                    localWorkspace.flatMap { ChatFileLink.resolve(fileLink.path, in: $0) } ?? fileLink.path
+                guard seen.insert(source).inserted else { continue }
+                pictures.append(
+                    BrowserAskMathParser.Picture(name: raw.isEmpty ? fileLink.filename : raw, source: source))
             }
-            let source =
-                localWorkspace.flatMap { ChatFileLink.resolve(fileLink.path, in: $0) } ?? fileLink.path
-            guard seen.insert(source).inserted else { continue }
-            pictures.append(
-                BrowserAskMathParser.Picture(name: chunk.isEmpty ? fileLink.filename : chunk, source: source))
         }
         return (!hasOtherText && !pictures.isEmpty, pictures)
     }
